@@ -25,7 +25,7 @@ The review of PR #8071 found these in `we:blocks/renderers/jsx/render-strategy/c
 | a loop around `{{@item.name}}, ` | the space after the comma is lost |
 | an `if` whose condition is `0` or `NaN` | `{COND && BODY}` shows that number, where the page shows nothing |
 
-New with that PR: in very rare sources with several lone quotes in the braces of attributes, a part after them stays as it is, without a diagnostic. Before it, that part was converted.
+New with that PR: when the braces of two attributes each hold a lone quote, the part between them can stay as it is. Mostly a diagnostic says so. None does for a `{{` right after a `=` in a text, as in `<p a={/'/}>x={{q}}<i a={/'/}/></p>`, nor in very rare sources with several such quotes and a `}` in a text. Before it, that part was converted.
 
 ## `lower`
 

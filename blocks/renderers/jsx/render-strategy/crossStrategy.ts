@@ -768,7 +768,10 @@ class Lift {
         at = this.src[at] === '{' ? this.ends.afterBraces(at) : this.ends.after(this.src[at], at + 1);
         // A quote in a regular expression, a comment or a text can pair with one in a later tag, and then all between them is in here.
         const inside = this.src.slice(from, at < 0 ? end : at);
-        if (inside.includes('</') && /.\{\{|<\/?template[\s>]|\s(?:bind-text|on:[\w-]+)\s*=/s.test(inside)) (piece.unread ??= []).push(inside);
+        // Without an end tag in it, only what comes from the first ">" on counts, and no "={{", which is an object in JSX.
+        const unread = inside.includes('</') ? /.\{\{|<\/?template[\s>]|\s(?:bind-text|on:[\w-]+)\s*=/s.test(inside)
+          : /[^=]\{\{|<template[\s>]|\s(?:bind-text|on:[\w-]+)\s*=/.test(inside.slice(inside.indexOf('>') >>> 0));
+        if (unread) (piece.unread ??= []).push(inside);
       } else at++;
     }
     return all;

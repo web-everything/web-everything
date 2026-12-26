@@ -953,6 +953,19 @@ describe('a tag is read as a whole', () => {
     expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['directive-in-braces']);
   });
 
+  it.each([
+    "<p a={/'/}>{{q}}<b a={'}'}>x</b></p><p a={/'/}>x</p>", '<p a={/["]/}>{{q}} x<i a={/["]/}/></p>',
+    "<p a={/'/}><b bind-text=\"q\"/><i a={/'/}/></p>", "<p a={/'/}><b on:click=\"f($event)\"/><i a={/'/}/></p>",
+  ])('says so when quotes pair and no end tag stands between them: %s', (source) => {
+    const out = lift(source);
+    expect(out.code).toBe(source);
+    expect(out.diagnostics.map(({ rule }) => rule)).toEqual(['directive-in-braces']);
+  });
+
+  it.each(['<p a={() => <i style={{ b: 1 }}/>}>x</p>', '<p a={x > 1} style={{ b: 1 }}>x</p>', '<p a={() => <i/>}>x</p>'])('says nothing of plain JSX in the braces of an attribute: %s', (source) => {
+    expect(lift(source)).toEqual({ code: source, lossy: false, diagnostics: [] });
+  });
+
   it('reads a text in braces as one, after a lone quote in the braces of another tag', () => {
     const source = '<p a={/["]/}>x</p><p a={"{{q}}"}>x</p>';
     expect(lift(source)).toEqual({ code: source, lossy: false, diagnostics: [] });
