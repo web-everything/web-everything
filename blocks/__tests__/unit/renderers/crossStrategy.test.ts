@@ -1115,6 +1115,28 @@ describe('a tag is read as a whole', () => {
     }
   });
 
+  it.each([
+    ["// don't send it twice", (comment: string) => `<div\n  onClick={() => {\n    ${comment}\n    save();\n  }}\n>a</div>`],
+    ["/* don't */", (comment: string) => `<div title={${comment} x}>a</div>`],
+    ['/* } */', (comment: string) => `<div title={${comment} x}>a</div>`],
+  ])('leaves a directive in braces of JavaScript, after the comment %s in the braces of an attribute', (comment, element) => {
+    for (const directive of ['is="if" condition="ready"', 'type="for-each" items="rows"', 'type="for-each" items="rows as r"']) {
+      const template = `<template ${directive}><i>x</i></template>`;
+      const source = `<div>{ok ? ${element(comment)} : ${template}}</div>`;
+      expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });
+      // Between the tags of an element there it is converted.
+      const page = (one: string) => `<div>{ok && <p>${element(comment)}${one}</p>}</div>`;
+      expect(lift(page(template))).toMatchObject({ code: page(lift(template).code), lossy: false });
+    }
+  });
+
+  it('leaves a directive in braces of JavaScript, after a comment that only a wrong pairing of the tags shows', () => {
+    for (const directive of ['is="if" condition="ok"', 'type="for-each" items="rows"', 'type="for-each" items="rows as r"']) {
+      const source = `{<b>{//<b>\n}</b>,/*</b>//*/<em>\n}</em>,<template ${directive}><i>x</i></template>}`;
+      expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });
+    }
+  });
+
   it('converts a resource without an end tag beside a comment with a tag', () => {
     const page = (one: string) => `<div>{/* <i> */}${one}</div>`;
     const resource = '<template is="resource" from="r"/>';
