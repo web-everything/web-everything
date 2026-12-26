@@ -473,6 +473,16 @@ describe('DRAIN-SNAPSHOT shared refresh budget', () => {
     });
   }
 
+  // withFileLock's deadline uses whole-ms Date.now(); a 300 ms wait can measure just under 300 here.
+  const expectLockWait = elapsed => {
+    expect(elapsed).toBeGreaterThanOrEqual(295);
+    expect(elapsed).toBeLessThanOrEqual(500);
+  };
+  it('T8: lock-wait limits allow timer rounding and reject a skipped wait', () => {
+    for (const elapsed of [295, 299.1, 299.9, 300, 500]) expect(() => expectLockWait(elapsed)).not.toThrow();
+    for (const elapsed of [0, 294.9, 500.1, NaN]) expect(() => expectLockWait(elapsed)).toThrow();
+  });
+
   for (const reuse of [true, false]) {
     it(`T8: real lock holder refuses ${reuse ? 'reuse within the requested wait' : 'cold build after pre-clock null'}`, async () => {
       const f = refreshPass();
@@ -500,7 +510,7 @@ describe('DRAIN-SNAPSHOT shared refresh budget', () => {
         const started = performance.now();
         await expect(f.context()).rejects.toThrow(incomplete(unavailable));
         const elapsed = performance.now() - started;
-        if (reuse) { expect(elapsed).toBeGreaterThanOrEqual(300); expect(elapsed).toBeLessThanOrEqual(500); }
+        if (reuse) expectLockWait(elapsed);
         expect(waits).toHaveLength(reuse ? 1 : 2);
         expect(fetches).toBe(0);
         expect(holder.exitCode).toBeNull();
