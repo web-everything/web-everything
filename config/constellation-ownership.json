@@ -838,6 +838,12 @@
       "override": true
     },
     {
+      "glob": "scripts/__tests__/gen-cem.test.mjs",
+      "destination": "plateau",
+      "note": "Checks what the element manifest says about the blocks; goes with its generator.",
+      "override": true
+    },
+    {
       "glob": "scripts/__tests__/browser-test-folders.test.mjs",
       "destination": "longshore",
       "note": "Checks which browser test folders the CI workflow runs.",
