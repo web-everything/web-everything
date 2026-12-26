@@ -230,6 +230,10 @@ export function runVector(
   const longest = Math.max(...records.map((r, i) => (is('takes the longest record from the raw lists') || leaksWhole(i)
     ? rawSum(r.entry) : r.total ?? 0)));
   const isTiny = (value: number | null) => value !== null && value > 0 && (value / longest) * plot < signRoom;
+  // One mark as long as it is drawn, for `partLengths` and `marksSeen`: a right part draws none shorter than the least one,
+  // the faulty one draws each to scale, and a hole comes out of a later mark.
+  const markLength = (toScale: number, n: number) => (is('draws marks to scale however small') ? toScale
+    : Math.max(toScale, smallest)) - (n > 0 ? drawing.hole ?? 0 : 0);
   const tooShort = records.filter((r) => r.total !== null
     && (r.total / longest) * plot < r.cells.filter((c) => c.value !== null && c.value > 0).length * smallest);
   const marks = records.map((r) => {
@@ -284,8 +288,7 @@ export function runVector(
     const room = stack - gap * Math.max(0, drawn.length - 1);
     return drawn.map((c, n) => {
       const value = is('draws the parts of a record all the same length') ? (r.total as number) / drawn.length : c.value as number;
-      const hole = n > 0 ? drawing.hole ?? 0 : 0;
-      const mark = (value / (r.total as number)) * room - hole;
+      const mark = markLength((value / (r.total as number)) * room, n);
       // The driver counts a gap of up to 2 px half with the mark on each side of it, and no more of a wider one.
       const before = n > 0 ? limits.halfGap(gap + (drawing.hole ?? 0)) : 0;
       const after = n < drawn.length - 1 ? limits.halfGap(gap + (drawing.hole ?? 0)) : 0;
@@ -480,12 +483,8 @@ export function runVector(
     coloursMatch: !is('swaps two colours in the key'),
     images: is('makes each mark an image') ? marks.flat().length : 0,
     whyNot: records.flatMap((r) => r.cells.flatMap((c) => (c.why ? [c.why] : []))),
-    // A right part draws no mark shorter than the least one; the faulty one draws each to scale.
-    marksSeen: records.every((r) => r.cells.every((c) => {
-      if (c.value === null || c.value <= 0) return true;
-      const toScale = (c.value / longest) * plot;
-      return limits.markSeen(is('draws marks to scale however small') ? toScale : Math.max(toScale, smallest));
-    })),
+    marksSeen: records.every((r) => r.cells.filter((c) => c.value !== null && c.value > 0)
+      .every((c, n) => limits.markSeen(markLength(((c.value as number) / longest) * plot, n)))),
     summaryOwnPartial: statements,
     toneSaid,
     nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)),

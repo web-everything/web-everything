@@ -43,7 +43,7 @@ export type Fault =
   | 'rowsRedrawn' | 'closeControlGone' | 'earlyPane' | 'currentEmpty' | 'edgeFollows' | 'linksSwapped' | 'enterDead'
   | 'sendsSameOrigin' | 'sendsSameOriginPage' | 'abortsFirstOnly' | 'eventOnDocument' | 'eventOnDocumentToo'
   | 'firstOfShownLeft' | 'readsOnce' | 'eventStopped' | 'reloadDead' | 'enterOnRefused' | 'takenGivenUp' | 'paneNameLost' | 'paneNameWaits' | 'reloadShares' | 'returnsEarly' | 'showsStopped' | 'readsTwice' | 'keepsMiddleReads' | 'leavesRowBeside'
-  | 'lateReturnsEarly' | 'lateReadsTwice' | 'leavesRowAfter' | 'stopsRowBefore';
+  | 'lateReturnsEarly' | 'lateReadsTwice' | 'leavesRowAfter' | 'stopsRowBefore' | 'closeWithoutId';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -74,6 +74,10 @@ export interface Kind {
   aheadOnceCome?: boolean;
   /** The same with three records on each side, and shows an answer it has only once. */
   readsThreeBeside?: boolean;
+  /** The same with this many records on each side. */
+  window?: number;
+  /** Reads this many records after the one shown, and none before it. */
+  forward?: number;
   /** Explicit declared defaults, including fractional adjacent breakpoints. */
   ownWidths?: { pane: number; drawer: number };
 }
@@ -138,15 +142,21 @@ function judge(address: string | undefined, place: 'trail' | 'page', f: (name: F
   return { to: f('selfLink') ? new URL(BASE) : null, notAllowed: true };
 }
 
+/** The way of reading that a sample has: some are parts that read in one way, whatever right way they are run beside. */
+export function kindOf(fault: Fault | undefined, given: Kind): Kind {
+  const f = (name: Fault) => fault === name;
+  const late = f('lateReturnsEarly') || f('lateReadsTwice');
+  const nextAhead = late || f('returnsEarly') || f('showsStopped') || f('readsTwice');
+  return !nextAhead && !f('leavesRowAfter') ? given : {
+    ...given, readsNextAhead: nextAhead, aheadOnceCome: late, readsNeighbours: false, readsThreeBeside: false, readsAllRows: false,
+    window: undefined, forward: undefined,
+  };
+}
+
 /** What a driver would return for the case, or `'not-run'` where the contract says the case has not been run. */
 export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind = {}): Record<string, unknown> | 'not-run' {
   const f = (name: Fault) => fault === name;
-  // These faulty samples are parts that read the next record ahead, whatever right way of reading they are run beside.
-  const late = f('lateReturnsEarly') || f('lateReadsTwice');
-  const nextAhead = late || f('returnsEarly') || f('showsStopped') || f('readsTwice');
-  const kind: Kind = !nextAhead && !f('leavesRowAfter') ? given : {
-    ...given, readsNextAhead: nextAhead, aheadOnceCome: late, readsNeighbours: false, readsThreeBeside: false, readsAllRows: false,
-  };
+  const kind = kindOf(fault, given);
   const steps = vector.steps as Step[];
   if (kind.noDrag && steps.some((step) => step.do === 'close' && step.with === 'drag')) return 'not-run';
   if (kind.noDevice && steps.some((step) => step.do === 'dismiss' || step.do === 'keyboard-up')) return 'not-run';
@@ -210,7 +220,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   const underWay = (one: Read) => !one.answered && !one.aborted;
   /** For each record, at the start of the step that last asked for it: how many reads there were, and which of its own
    * were under way. And whether it was then shown from an answered read that no choice of it made. */
-  const askedAt = new Map<string, { count: number; open: Read[] }>();
+  const askedAt = new Map<string, { count: number; open: Read[]; shared?: boolean }>();
+  /** Which of those reads the part had kept, before anything later could rightly stop or answer them. */
+  const settleShared = () => {
+    for (const one of askedAt.values()) one.shared ??= one.open.some(underWay);
+  };
   const fromAhead = new Set<string>();
   /** `reload`: a read begun before it does not serve. */
   const asks = (id: string, reload = false) => {
@@ -225,7 +239,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     for (const one of reads) {
       if (kept.includes(one.id) && !one.aborted) continue;
       if (f('keepsMiddleReads') && Number(one.id) >= 3 && Number(one.id) <= 7) continue;
-      if (f('firstOfShownLeft') && reads.find((other) => other.id === '5' && !other.answered) === one) continue;
+      if (f('firstOfShownLeft') && reads.find((other) => other.id === '20' && !other.answered) === one) continue;
       if (!f('abortsFirstOnly') || reads.find((other) => other.id === one.id && !other.answered) === one) one.aborted = true;
     }
   };
@@ -240,7 +254,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     // The driver hears every event on its way down, and lists one that does not bubble or did not come from the panel,
     // or that never came back up to the document, as such, in its place.
     changes.push(f('eventOnDocument') || f('noBubble') ? 'not from the panel'
-      : f('eventStopped') ? 'did not reach the document' : shown);
+      : f('eventStopped') ? 'did not reach the document'
+        : f('closeWithoutId') && shown === null ? undefined as unknown as null : shown);
     if (f('eventOnDocumentToo')) changes.push('not from the panel');
   };
 
@@ -293,8 +308,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   };
   const hide = () => { abort(); shown = title = note = region = contentOf = null; says = null; fresh(); };
 
-  const answer = (id: string, what: string) => {
-    reads.filter((one) => one.id === id).forEach((one) => { one.answered = true; });
+  /** `which`: the reads the page answers. An `answer-read` step answers every read of the record. */
+  const answer = (id: string, what: string, which: Read[] = reads.filter((one) => one.id === id)) => {
+    which.forEach((one) => { one.answered = true; });
     if (id !== shown) {
       if (f('lateContent') && what === 'record') contentOf = id;
       if (f('olderClears')) says = null;
@@ -331,11 +347,12 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
       if (f('noLoadNotThere')) { says = null; tell('not-there'); }
       return;
     }
-    const readsBeside = kind.readsNextAhead || kind.readsNeighbours || kind.readsThreeBeside;
-    const far = kind.readsThreeBeside ? 3 : 1;
+    const readsBeside = kind.readsNextAhead || kind.readsNeighbours || kind.readsThreeBeside || !!kind.window || !!kind.forward;
+    const far = kind.window ?? kind.forward ?? (kind.readsThreeBeside ? 3 : 1);
+    const onlyAfter = kind.readsNextAhead || !!kind.forward;
     const beside = !readsBeside || !/^\d+$/.test(id) ? []
       : Array.from({ length: 2 * far + 1 }, (_, i) => Number(id) - far + i)
-        .filter((other) => other >= 1 && other !== Number(id) && (other > Number(id) || !kind.readsNextAhead)).map(String);
+        .filter((other) => other >= 1 && other <= 24 && other !== Number(id) && (other > Number(id) || !onlyAfter)).map(String);
     if (anew && f('reloadShares') && reads.some((one) => one.id === id && underWay(one))) return;
     const running = reads.find((one) => one.id === id && underWay(one));
     // One sample returns before it stops anything, another stops the read it is about to show.
@@ -346,9 +363,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     }
     /** A read of the record that the part still holds and may show. */
     const inHand = (wanted: string, ahead = false) => reads.find((one) => one.id === wanted && !one.aborted
-      && (!ahead || one.beside) && !(kind.readsThreeBeside && one.used));
+      && (!ahead || one.beside) && !((kind.readsThreeBeside || kind.window || kind.forward) && one.used && one.answered));
     // The read that is never given up is one the part has lost track of: it does not share it.
-    const lost = f('firstOfShownLeft') && id === '5';
+    const lost = f('firstOfShownLeft') && id === '20';
+    /** The read of this record that the part makes now, if it makes one. */
+    let made: Read[] = [];
     const shared = lost ? undefined : reads.find((one) => one.id === id && underWay(one));
     const ahead = lost ? undefined : inHand(id, true);
     if (f('showsStopped') && running) running.used = true;
@@ -358,7 +377,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
       else if (f('takenGivenUp')) shared.aborted = true;
       (shared ?? ahead)!.used = true;
     } else if (!f('readsOnce') || !reads.some((one) => one.id === id)) {
-      reads.push({ id, aborted: f('allAborted'), answered: false, used: true });
+      made = [{ id, aborted: f('allAborted'), answered: false, used: true }];
+      reads.push(...made);
     }
     if (f('stopsRowBefore') && left !== null && Number(left) - Number(id) === 1) {
       reads.filter((one) => one.id === id).forEach((one) => { one.aborted = true; });
@@ -370,12 +390,12 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     if (mode === 'held') held.push(id);
     else if ((how === 'at-once' && f('onlyPromise')) || (how === 'later' && f('onlyAtOnce'))) return;
     else if (how === 'throw' || how === 'reject') {
-      if (!f(how === 'throw' ? 'throwUncaught' : 'rejectUncaught')) answer(id, 'failure');
+      if (!f(how === 'throw' ? 'throwUncaught' : 'rejectUncaught')) answer(id, 'failure', made);
     } else if (how === 'none' || how === 'none-later') {
-      if (!f('noneLoads')) answer(id, f('noneFails') ? 'failure' : 'nobody');
+      if (!f('noneLoads')) answer(id, f('noneFails') ? 'failure' : 'nobody', made);
     } else {
       if (how === 'later' && f('nodeAsText')) nodeKept = false;
-      answer(id, id === 'nobody' ? 'nobody' : mode === 'failing' || id === 'broken' ? 'failure' : 'record');
+      answer(id, id === 'nobody' ? 'nobody' : mode === 'failing' || id === 'broken' ? 'failure' : 'record', made);
     }
   };
   const show = (id: string) => {
@@ -540,6 +560,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   let reachedBehind = false;
   for (const step of steps) {
     const before = shown;
+    // A question may stand between the step that asks and the read it leads to.
+    if (step.do !== 'decide') settleShared();
     if (step.do === 'choose') asks(step.row);
     if (step.do === 'call' && step.call === 'reload' && shown !== null) asks(shown, true);
     switch (step.do) {
@@ -751,9 +773,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   // Of the record that still has a read out, only the last read under way is out.
   const liveHolds = (id: string) => unanswered(id).at(-1)?.aborted === false
     && unanswered(id).slice(0, -1).every((one) => one.aborted);
-  // A read made since the step that last asked, or one that was under way then and still is: the part shares it.
+  // A read made since the step that last asked, or one under way then that the step did not stop: the part shares it,
+  // whatever a later step rightly does to it.
+  settleShared();
   const anew = (id: string) => reads.slice(askedAt.get(id)?.count ?? 0).some((one) => one.id === id)
-    || (askedAt.get(id)?.open.some(underWay) ?? false);
+    || (askedAt.get(id)?.shared ?? false);
   // Shown from a read made ahead, and so not read anew: not run, but only when the signals are as they should be.
   if ((expected.readAnew ?? []).some((id: string) => fromAhead.has(id) && !anew(id))
     && (expected.readAnew ?? []).every((id: string) => fromAhead.has(id) || anew(id))
@@ -903,7 +927,12 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     noText: wanted<string>('noText').filter((words) => !failureText.includes(words)),
   };
 
+  // Not a key of a case: the farthest record before the row shown that a read ahead began for while that row was shown.
+  const chosen = new Set(steps.flatMap((step) => (step.do === 'choose' ? [step.row] : [])));
+  const behind = reads.filter((one) => one.during && !chosen.has(one.id) && Number(one.during) > Number(one.id))
+    .sort((a, b) => (Number(b.during) - Number(b.id)) - (Number(a.during) - Number(a.id)))[0];
   return {
+    behindSeen: behind ? { shown: behind.during, read: behind.id } : null,
     failed,
     ...linkKeys,
     ...elementKeys,
@@ -1231,6 +1260,7 @@ export const samples: Record<string, Fault> = {
   'on a move to the row beside, the read of the row left keeps running': 'leavesRowBeside',
   'on a move to the row before, the read of the row left keeps running': 'leavesRowAfter',
   'on a move to the row before, the read of the chosen record is stopped too': 'stopsRowBefore',
+  'closing is told with no id': 'closeWithoutId',
   'a part that reads the next record only once the shown one has come shows a read still under way and returns before it stops the read of the row left': 'lateReturnsEarly',
   'a part that reads the next record only once the shown one has come reads the chosen record again beside a read still under way, and both run': 'lateReadsTwice',
   'a part that reads the next record ahead stops every read and then shows the one it has just stopped': 'showsStopped',
