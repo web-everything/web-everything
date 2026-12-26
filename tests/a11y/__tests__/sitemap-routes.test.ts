@@ -67,6 +67,7 @@ describe('deriveScopeCRoutes — scope-C filter over sitemap pathnames (#847/#77
   });
 });
 
+// That a violation fails the run on such a route is tested in page-violations.test.ts.
 it('a violation fails the run on every route: none has opted out (#2379)', () => {
   expect([...WARN_ROUTES]).toEqual([]);
 });

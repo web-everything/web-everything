@@ -15,9 +15,10 @@
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page, type TestInfo } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import { gatedRoutes, WARN_ROUTES, WCAG_TAGS, ELEVENTY_ORIGIN, navigateGatedRoute } from './sitemap-routes';
+import { gatedRoutes, WCAG_TAGS, ELEVENTY_ORIGIN, navigateGatedRoute } from './sitemap-routes';
+import { checkViolations, isEnforced, type Posture } from './page-violations';
 
 // Hit the WE-docs origin directly (11ty :8080), not the Vite dev server (:3000) whose root serves the demo
 // launcher shell rather than the docs home. The catalog routes proxy identically either way; pinning :8080
@@ -27,40 +28,30 @@ import { gatedRoutes, WARN_ROUTES, WCAG_TAGS, ELEVENTY_ORIGIN, navigateGatedRout
 // ELEVENTY_ORIGIN (sitemap-routes.ts) is the SAME env-driven origin the derived set is read from.
 test.use({ baseURL: ELEVENTY_ORIGIN });
 
-const ENFORCE_ALL = process.env.A11Y_ENFORCE === '1';
+/** Scans the page that is open, as the route `path`. A violation throws, or is reported if the route opted out. */
+async function scanPage(page: Page, path: string, testInfo: Pick<TestInfo, 'annotations' | 'attach'>, posture?: Posture): Promise<void> {
+  const { violations } = await new AxeBuilder({ page }).withTags([...WCAG_TAGS]).analyze();
+  if (violations.length === 0) return;
+
+  const summary = violations
+    .map((v) => `  [${v.impact ?? 'n/a'}] ${v.id}: ${v.help} (${v.nodes.length} node(s)) — ${v.helpUrl}`)
+    .join('\n');
+  await testInfo.attach(`axe-violations-${path.replace(/\W+/g, '_')}.json`, {
+    body: JSON.stringify(violations, null, 2),
+    contentType: 'application/json',
+  });
+  const message = `axe found ${violations.length} WCAG A/AA violation(s) on ${path}:\n${summary}`;
+  checkViolations(path, violations, message, testInfo.annotations, posture);
+}
 
 for (const path of gatedRoutes()) {
-  const enforce = ENFORCE_ALL || !WARN_ROUTES.has(path);
-  const route = { path };
-
-  test(`WE-docs a11y · ${route.path} ${enforce ? '(enforced)' : '(warn-only)'}`, async ({ page }, testInfo) => {
+  test(`WE-docs a11y · ${path} ${isEnforced(path) ? '(enforced)' : '(warn-only)'}`, async ({ page }, testInfo) => {
     // Playwright's 30 s are too few for the longest page: /research/ takes 24 to 27 s on a quiet machine.
     test.setTimeout(120_000);
     // An error page or a redirect target could pass axe. Warn-only routes fail here too.
-    const problem = await navigateGatedRoute(page, route.path);
+    const problem = await navigateGatedRoute(page, path);
     expect(problem, problem ?? '').toBeNull();
-
-    const { violations } = await new AxeBuilder({ page }).withTags([...WCAG_TAGS]).analyze();
-
-    if (violations.length === 0) return;
-
-    const summary = violations
-      .map((v) => `  [${v.impact ?? 'n/a'}] ${v.id}: ${v.help} (${v.nodes.length} node(s)) — ${v.helpUrl}`)
-      .join('\n');
-    const message = `axe found ${violations.length} WCAG A/AA violation(s) on ${route.path}:\n${summary}`;
-
-    await testInfo.attach(`axe-violations-${route.path.replace(/\W+/g, '_')}.json`, {
-      body: JSON.stringify(violations, null, 2),
-      contentType: 'application/json',
-    });
-
-    if (enforce) {
-      expect(violations, message).toEqual([]);
-    } else {
-      // The route opted out for a while: report the violations without failing the build.
-      console.warn(`⚠ [a11y warn-only] ${message}`);
-      testInfo.annotations.push({ type: 'a11y-warn', description: message });
-    }
+    await scanPage(page, path, testInfo);
   });
 }
 
@@ -103,6 +94,12 @@ const GUARD_CASES: { name: string; body?: string; location?: string; to?: string
   { name: 'late-failing-module', body: '<script type="module">import("/late-module.js").catch(() => {});</script>' },
 ];
 
+// A page as the site has them, but for what its body plants.
+const PLANTED_PAGES: Record<string, string> = {
+  '/planted/': '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">',
+  '/clean/': '<img alt="A dot" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">',
+};
+
 test.describe('route guard refuses HTTP and browser redirects', () => {
   let server: Server;
   let origin = '';
@@ -132,6 +129,10 @@ test.describe('route guard refuses HTTP and browser redirects', () => {
         }, 800);
         return;
       }
+      if (PLANTED_PAGES[url]) {
+        return void response.writeHead(200, { 'content-type': 'text/html' })
+          .end(`<!DOCTYPE html><html lang="en"><title>Planted</title><main><h1>Planted</h1>${PLANTED_PAGES[url]}</main></html>`);
+      }
       const found = GUARD_CASES.find((one) => url === `/${one.name}/`);
       if (found?.location) {
         response.writeHead(302, { location: found.location }).end();
@@ -156,6 +157,24 @@ test.describe('route guard refuses HTTP and browser redirects', () => {
     expect(failed).toEqual(['/late-module.js']);
   });
 
+  // The whole way of the site run once, with a page that has a violation: an image without a text alternative.
+  test('a violation on a page fails the run, unless its route opted out', async ({ page }) => {
+    const scan = async (path: string, posture: Posture) => {
+      const report = { annotations: [] as TestInfo['annotations'], attached: [] as string[], attach: async (name: string) => void report.attached.push(name) };
+      expect(await navigateGatedRoute(page, path, origin)).toBeNull();
+      const failure = await scanPage(page, path, report, posture).then(() => null, (error: Error) => error.message);
+      return { failure, reported: report.annotations.map(({ description }) => description), attached: report.attached };
+    };
+    const found = expect.stringMatching(/^axe found 1 WCAG A\/AA violation\(s\) on \/planted\/:\n {2}\[critical\] image-alt: /);
+    const attached = ['axe-violations-_planted_.json'];
+    const warnRoutes = new Set(['/planted/']);
+
+    expect(await scan('/planted/', { enforceAll: false })).toEqual({ failure: found, reported: [], attached });
+    expect(await scan('/planted/', { enforceAll: false, warnRoutes })).toEqual({ failure: null, reported: [found], attached });
+    expect(await scan('/planted/', { enforceAll: true, warnRoutes })).toEqual({ failure: found, reported: [], attached });
+    expect(await scan('/clean/', { enforceAll: true })).toEqual({ failure: null, reported: [], attached: [] });
+  });
+
   for (const { name, to, loading } of GUARD_CASES) {
     test(`route guard · ${name}`, async ({ page }) => {
       const expected = to ? `/${name}/ redirects to ${to}, so its own page was not checked.`
@@ -176,9 +195,7 @@ const MODE_PAGES = [
 ];
 
 for (const { path, modes } of MODE_PAGES) {
-  const enforce = ENFORCE_ALL || !WARN_ROUTES.has(path);
-
-  test(`WE-docs a11y · ${path} mode tabs ${enforce ? '(enforced)' : '(warn-only)'}`, async ({ page }) => {
+  test(`WE-docs a11y · ${path} mode tabs ${isEnforced(path) ? '(enforced)' : '(warn-only)'}`, async ({ page }) => {
     await page.goto(path, { waitUntil: 'load' });
 
     for (const mode of modes) {
@@ -211,13 +228,7 @@ for (const { path, modes } of MODE_PAGES) {
         .withRules(['color-contrast'])
         .analyze();
       const message = `contrast on ${path} in ${mode} mode: ${violations.flatMap((v) => v.nodes.map((n) => n.target.join(' '))).join(', ')}`;
-
-      if (enforce) {
-        expect(violations, message).toEqual([]);
-      } else if (violations.length) {
-        console.warn(`⚠ [a11y warn-only] ${message}`);
-        test.info().annotations.push({ type: 'a11y-warn', description: message });
-      }
+      checkViolations(path, violations, message, test.info().annotations);
     }
   });
 }
