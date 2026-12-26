@@ -138,6 +138,8 @@ admitted authoritative source(s) it codifies (the design-knowledge intake progra
 rows of [`designKnowledgeWatch.json`](../../src/_data/designKnowledgeWatch.json)); `v3` adds codified
 **distilled guidance** — what a critique should look for — for the single-source axes (§Distilled guidance
 below). This is AI over a *contract*: a codified heuristic carries its authoritative basis, never raw source text.
+Corrected 2026-12-25, within `v3`: the sources of axis 1 (WCAG 2.2) and of axes 7 and 8 (Apple's present
+design principles).
 
 **Axis vocabulary** (8 closed axes; tier-tag → grounding; the list itself is config + versioned, not
 frozen constants). **Grounded in** is the page's *declared WE standard* read as input (#1034 Fork 1);
@@ -146,14 +148,16 @@ id, #1586 ledger) — the two are orthogonal (WE-standard input vs codified desi
 
 | # | Axis | Tier | Grounded in (WE standard) | Provenance (admitted source) |
 |---|---|---|---|---|
-| 1 | Contrast & legibility | A | colour tokens + a11y gate (#763/#770) | `w3c-apg` (WCAG contrast) |
+| 1 | Contrast & legibility | A | colour tokens + a11y gate (#763/#770) | `w3c-wcag22` ([WCAG 2.2](https://www.w3.org/TR/WCAG22/), SC 1.4.3 and 1.4.11) |
 | 2 | Spacing & rhythm | A→B | `density` intent + spacing tokens | `apple-hig` (layout) |
 | 3 | Alignment & structure | A→B | `layout` intent | `apple-hig` (layout), `nielsen-heuristics` (#8 aesthetic & minimalist) |
 | 4 | Typographic scale | A | `typography` intent + type tokens | `apple-hig` (typography) |
 | 5 | Consistency / token use | A | design tokens (#364) | `nielsen-heuristics` (#4 consistency & standards) |
 | 6 | Grouping & proximity | B→C | `hierarchy` intent (Gestalt) | `apple-hig` (Gestalt grouping), `uicrit-uist24` |
-| 7 | Visual hierarchy & emphasis | C (B-assisted) | `typography` / `surface` intents | `uicrit-uist24`, `apple-hig` (clarity) |
-| 8 | Aesthetic polish / craft | C | generic (HIG "clarity"; no single WE standard) | `apple-hig` (clarity), `uicrit-uist24` |
+| 7 | Visual hierarchy & emphasis | C (B-assisted) | `typography` / `surface` intents | `uicrit-uist24`, `apple-hig` ([design principles](https://developer.apple.com/design/human-interface-guidelines/design-principles): Simplicity, "Establish hierarchy") |
+| 8 | Aesthetic polish / craft | C | generic (HIG "Craft"; no single WE standard) | `apple-hig` (design principles: Craft), `uicrit-uist24` |
+
+Preferences, such as dense or airy and plain or rich, are no quality and get no score.
 
 The **open-findings** contract carries provenance too: the severity scale `{severity 0–4}` is Nielsen's
 (`nielsen-heuristics`, cosmetic → catastrophe), and the closed-axes-plus-localized-findings output shape
@@ -170,14 +174,14 @@ its provenance source it codifies, then what a critique should concretely **flag
 backed by exactly one admitted source (#1589); a multi-source axis needs a credibility-weighted
 reconciliation of overlapping guidance first, so those stay pending.
 
-> **1 — Contrast & legibility.** Codified from the WCAG success criteria the APG (`w3c-apg`) builds on,
+> **1 — Contrast & legibility.** Codified from the WCAG 2.2 (`w3c-wcag22`) success criteria
 > SC 1.4.3 *Contrast (Minimum)* and SC 1.4.11 *Non-text Contrast*: text must stand clearly apart from what
 > sits behind it, and the visual cues a user needs to operate a control — its boundary, focus ring, or state
 > indicator — must stand apart from their surroundings too. The ratio itself is the a11y gate's call
 > (Tier A, consumed, never re-derived from pixels); the critique owns what the ratio misses. Flag: a gate
 > contrast failure surfaced as a finding on the element it names; text laid over an image or gradient whose
 > legibility changes across its extent; a focus or selected state distinguishable only by a faint tint;
-> information carried by colour alone.
+> information carried by colour alone (SC 1.4.1 *Use of Color*).
 
 > **2 — Spacing & rhythm.** Codified from Apple HIG's *Layout* guidance on consistent margins and padding:
 > space is a structural signal, so related content should sit on a steady, repeated spacing rhythm and
