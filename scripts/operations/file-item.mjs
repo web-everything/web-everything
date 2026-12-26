@@ -117,6 +117,24 @@ function rescoreOnTitle(hit, queryWords, scopeWords = []) {
   return { ...hit, score: hit.score >= FULL_COVERAGE ? Math.max(hit.score, score) : score };
 }
 
+/** Same default as capability-search EXACT_THRESHOLD; production resolves it through operatorTask policy. */
+const duplicateThresholdOf = (operatorTask) => operatorTask?.duplicateThreshold ?? 0.7;
+
+/** The cards the admission below would name: at or over the threshold, best first, at most a handful. */
+const matchesOf = (hits, threshold) => hits.filter(hit => hit.score >= threshold)
+  .sort((a, b) => b.score - a.score).slice(0, DUPLICATE_LIST_MAX);
+
+/**
+ * What the run record keeps of the search. A hit carries the whole card body (`text`) for the re-scoring
+ * above, which made every record several MB. The only later reader is {@link admitDuplicates} (also on a
+ * resume), and it needs the id and score of the cards it would name. Evidence that would be refused as
+ * incomplete is kept whole in number, so that it is still refused.
+ */
+function searchForRecord(hits, threshold) {
+  const kept = completeDuplicateSearch({ backlog: hits }) ? matchesOf(hits, threshold) : hits;
+  return { backlog: kept.map(hit => ({ id: hit?.id, score: hit?.score })) };
+}
+
 /** Refuse incomplete search evidence before declaring either effect. */
 function admitDuplicates(read, input) {
   const related = input.relatedTo?.trim();
@@ -126,8 +144,7 @@ function admitDuplicates(read, input) {
   if (related && !relatedReason) throw new Error('file-item: --relatedTo requires --relatedReason=...');
   if (relatedReason && !related) throw new Error('file-item: --relatedReason requires --relatedTo=<id>');
   const fallback = '--relatedTo=<id> --relatedReason=... or --notDuplicateReason="..."';
-  // Same default as capability-search EXACT_THRESHOLD; production resolves it through operatorTask policy.
-  const threshold = read.operatorTask?.duplicateThreshold ?? 0.7;
+  const threshold = duplicateThresholdOf(read.operatorTask);
   if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
     throw new Error('file-item: invalid duplicateThreshold; repair the operatorTask policy before filing');
   }
@@ -136,9 +153,7 @@ function admitDuplicates(read, input) {
   if (!complete && !reason) {
     throw new Error('file-item: duplicate search unavailable or incomplete; manually check the backlog and use --notDuplicateReason="..."');
   }
-  const matches = complete
-    ? search.backlog.filter(hit => hit.score >= threshold).sort((a, b) => b.score - a.score).slice(0, DUPLICATE_LIST_MAX)
-    : [];
+  const matches = complete ? matchesOf(search.backlog, threshold) : [];
   if (matches.length && !reason && !(related && relatedReason)) {
     throw new Error(`file-item: possible duplicate backlog cards ${matches.map(hit => hit.id).join(', ')}; use ${fallback}`);
   }
@@ -253,7 +268,8 @@ export function fileItemOperation({ readScaffoldContext, searchDuplicates, now =
             }
             const queryWords = wordsOf(view.input.title).filter(w => !GENERIC_WORDS.has(w));
             const scopeWords = wordsOf(view.input.scope).filter(w => !GENERIC_WORDS.has(w));
-            duplicateSearch = { backlog: [...best.values()].map(hit => rescoreOnTitle(hit, queryWords, scopeWords)) };
+            const scored = [...best.values()].map(hit => rescoreOnTitle(hit, queryWords, scopeWords));
+            duplicateSearch = searchForRecord(scored, duplicateThresholdOf(raw.operatorTask));
           }
         } catch { duplicateSearch = null; }
         return { duplicateSearch, ...shapeScaffoldRead(raw), operatorTask: raw.operatorTask, sessionRole: raw.sessionRole,
