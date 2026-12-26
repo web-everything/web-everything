@@ -198,17 +198,17 @@ describe('detail panel cases on the model', () => {
   });
 
   it('compares the walk as one list, and reports a wrong key where another cannot be asked', () => {
-    const walk = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-after-a-row-beside')!;
+    const walkCase = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-after-a-row-beside')!;
     const rows = (to: number) => Array.from({ length: to }, (_, i) => String(i + 1));
     const walked = rows(24).map((id) => ({ id, shown: id, running: false }));
     const got = (abortedReads: string[]) => ({ abortedReads, liveReads: ['24'], readsBegun: walked });
-    expect(judged(walk, got(rows(18))).passed).toBe(true);
-    expect(judged(walk, got(rows(17)))).toMatchObject({ wrong: ['abortedReads'], message: expect.stringContaining('five') });
+    expect(judged(walkCase, got(rows(18))).passed).toBe(true);
+    expect(judged(walkCase, got(rows(17)))).toMatchObject({ wrong: ['abortedReads'], message: expect.stringContaining('five') });
     // A row that the case does not list, and a list with a place that holds nothing, are wrong.
-    expect(broken(walk, got(rows(19)))).toEqual(['abortedReads']);
+    expect(broken(walkCase, got(rows(19)))).toEqual(['abortedReads']);
     const holed = got(rows(18));
     holed.liveReads.length = 2;
-    expect(broken(walk, holed)).toEqual(['liveReads']);
+    expect(broken(walkCase, holed)).toEqual(['liveReads']);
     const close = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-back-and-forth')!;
     const every = { readsAllRows: true };
     const readsBegun = ['9', '5', '6'].map((id) => ({ id, shown: id, running: false }));
@@ -241,8 +241,8 @@ describe('detail panel cases on the model', () => {
     const kind = { window: 3, afterAJump: 8 };
     const v = lifecycle('read-ahead-after-a-jump');
     expect(broken(v, runVector(v, undefined, kind) as Record<string, unknown>, kind)).toEqual(['readsBegun']);
-    const walk = lifecycle('read-ahead-walking-down');
-    expect(broken(walk, runVector(walk, undefined, kind) as Record<string, unknown>, kind)).toEqual([]);
+    const walkCase = lifecycle('read-ahead-walking-down');
+    expect(broken(walkCase, runVector(walkCase, undefined, kind) as Record<string, unknown>, kind)).toEqual([]);
   });
 
   it.each([{ direction: 5 }, { direction: 3 }, { forward: 5 }])(
