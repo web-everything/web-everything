@@ -43,6 +43,44 @@ describe('gen:cem', () => {
     expect(events({ opened: { class: 'OpenedEvent' }, rationale: 'Why it is so.' })).toEqual(['opened']);
   });
 
+  it('gives each element of a block what the block says is on it', () => {
+    const [{ declarations }] = cemModules({
+      id: 'rows', name: 'Rows', type: 'Component', exports: ['RowsElement', 'RowElement'],
+      tagName: [{ tag: 'x-rows', class: 'RowsElement' }, { tag: 'x-row', class: 'RowElement' }],
+      attributes: ['label', { name: 'note', on: ['x-rows', 'x-row'] }, { name: 'route', on: ['template'] }],
+      properties: [{ name: 'link', on: ['x-row'] }, { name: 'reload', kind: 'method', type: '() => void', on: ['x-row'] }],
+      events: { more: { on: ['x-row'] } }, slots: [{ name: '', on: ['x-rows'] }],
+    });
+    const has = (d) => [d.attributes, d.members, d.events, d.slots].map((list) => list?.map((e) => e.name));
+    expect(has(declarations[0])).toEqual([['label', 'note'], undefined, undefined, ['']]);
+    expect(has(declarations[1])).toEqual([['note'], ['link', 'reload'], ['more'], undefined]);
+    expect(declarations[1].members.map((m) => [m.kind, m.type])).toEqual([['field', undefined], ['method', undefined]]);
+  });
+
+  it('knows for every block with several elements where each entry is, and every type is one of TypeScript', () => {
+    let several = 0;
+    for (const block of loadBlocks()) {
+      const list = (value) => (Array.isArray(value) ? value : Object.values(value || {}));
+      const tags = Array.isArray(block.tagName) ? block.tagName.map((t) => t.tag ?? t) : [];
+      for (const p of list(block.properties)) expect(['array', 'function'], `${block.id}.${p.name}`).not.toContain(p.type);
+      if (tags.length < 2) continue;
+      several += 1;
+      for (const e of ['attributes', 'properties', 'slots', 'events'].flatMap((kind) => list(block[kind]))) {
+        expect(e.on?.length, `${block.id}: ${e.name ?? e.description}`).toBeGreaterThan(0);
+        for (const tag of e.on) expect([...tags, 'template', 'a'], `${block.id}: ${e.name}`).toContain(tag);
+        for (const [tag] of (e.description || '').matchAll(/(?<=\bOn <?)we-[a-z-]+/g)) expect(e.on, `${block.id}: ${e.name}`).toContain(tag);
+      }
+    }
+    expect(several).toBeGreaterThan(0);
+  });
+
+  it('asks for the token groups of a block that names component tokens', () => {
+    const block = { ...coordinator, componentTokens: 'card' };
+    expect(() => cemModules(block)).toThrow('pair names component tokens');
+    const [{ declarations: [main] }] = cemModules(block, { card: [{ name: '--card-gap', type: 'dimension', resolved: '1rem' }] });
+    expect(main.cssProperties.map((c) => c.name)).toEqual(['--card-gap']);
+  });
+
   it('says which properties can only be read, and only of those', () => {
     const [{ declarations: [main] }] = cemModules({
       ...coordinator, properties: [{ name: 'route', readonly: true }, { name: 'open' }],
@@ -64,7 +102,7 @@ describe('gen:cem', () => {
   it('declares the first export of every block, and each tag once', () => {
     const tags = [];
     for (const block of loadBlocks()) {
-      const modules = cemModules(block);
+      const modules = cemModules(block, {});
       if (block.exports?.length) expect(names(modules[0]), block.id).toContain(block.exports[0]);
       for (const d of modules.flatMap((m) => m.declarations)) {
         if (d.tagName) tags.push(d.tagName);

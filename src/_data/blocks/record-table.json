@@ -18,30 +18,30 @@
   "dependsOn": [],
   "composesWith": ["data-table"],
   "attributes": [
-    { "name": "caption", "type": "string", "description": "On we-record-table. The name of the table. Required." },
-    { "name": "empty", "type": "string", "description": "On we-record-table. What to say when there is no record. Without it the part uses its own words." },
-    { "name": "caption-hidden", "type": "boolean", "description": "On we-record-table. Hides the name from sight only." },
-    { "name": "empty-hidden", "type": "boolean", "description": "On we-record-table. Hides the empty text from sight only, for a page that says it beside the table." },
-    { "name": "zone", "type": "string", "description": "On we-record-table. The time zone in which times are written, an IANA name." },
-    { "name": "key", "type": "string", "description": "On we-record-column. The column's name for styling." },
-    { "name": "label", "type": "string", "description": "On we-record-column. The column header." },
-    { "name": "format", "type": "string", "description": "On we-record-column. text (default), number, date-time or status." },
-    { "name": "duration", "type": "string", "description": "On we-record-column. Numbers are whole or part seconds, written as largest (default when the attribute is empty), two or clock." },
-    { "name": "wide-only", "type": "boolean", "description": "On we-record-column. The column may move out of the narrow layout." },
-    { "name": "trend-text-hidden", "type": "boolean", "description": "On we-record-column. Hides the text beside a trend line from sight only." }
+    { "name": "caption", "on": ["we-record-table"], "type": "string", "description": "On we-record-table. The name of the table. Required." },
+    { "name": "empty", "on": ["we-record-table"], "type": "string", "description": "On we-record-table. What to say when there is no record. Without it the part uses its own words." },
+    { "name": "caption-hidden", "on": ["we-record-table"], "type": "boolean", "description": "On we-record-table. Hides the name from sight only." },
+    { "name": "empty-hidden", "on": ["we-record-table"], "type": "boolean", "description": "On we-record-table. Hides the empty text from sight only, for a page that says it beside the table." },
+    { "name": "zone", "on": ["we-record-table"], "type": "string", "description": "On we-record-table. The time zone in which times are written, an IANA name." },
+    { "name": "key", "on": ["we-record-column"], "type": "string", "description": "On we-record-column. The column's name for styling." },
+    { "name": "label", "on": ["we-record-column"], "type": "string", "description": "On we-record-column. The column header." },
+    { "name": "format", "on": ["we-record-column"], "type": "string", "description": "On we-record-column. text (default), number, date-time or status." },
+    { "name": "duration", "on": ["we-record-column"], "type": "string", "description": "On we-record-column. Numbers are whole or part seconds, written as largest (default when the attribute is empty), two or clock." },
+    { "name": "wide-only", "on": ["we-record-column"], "type": "boolean", "description": "On we-record-column. The column may move out of the narrow layout." },
+    { "name": "trend-text-hidden", "on": ["we-record-column"], "type": "boolean", "description": "On we-record-column. Hides the text beside a trend line from sight only." }
   ],
   "properties": [
-    { "name": "keys", "type": "array", "description": "On we-record-table. Optional. The host's key of each record, to find it again after a redraw. Never shown." },
-    { "name": "values", "type": "array", "description": "On we-record-column. One value per record, in the order shown." },
-    { "name": "absences", "type": "array", "description": "On we-record-column. Why a value is missing, at the same places as values." },
-    { "name": "tones", "type": "array", "description": "On we-record-column. neutral, info, success, warning or error, at the same places." },
-    { "name": "links", "type": "array", "description": "On we-record-column. A view link object, an address, null (no link) or false (refused), at the same places." },
-    { "name": "notes", "type": "array", "description": "On we-record-column. A second line of text, at the same places." },
-    { "name": "trends", "type": "array", "description": "On we-record-column. A list of readings, or null, at the same places." },
-    { "name": "coverage", "type": "array", "description": "On we-record-column. The used, of and missing counts of a figure, at the same places." }
+    { "name": "keys", "on": ["we-record-table"], "type": "readonly unknown[]", "description": "On we-record-table. Optional. The host's key of each record, to find it again after a redraw. Never shown." },
+    { "name": "values", "on": ["we-record-column"], "type": "readonly unknown[]", "description": "On we-record-column. One value per record, in the order shown." },
+    { "name": "absences", "on": ["we-record-column"], "type": "readonly unknown[]", "description": "On we-record-column. Why a value is missing, at the same places as values." },
+    { "name": "tones", "on": ["we-record-column"], "type": "readonly (string | null)[]", "description": "On we-record-column. neutral, info, success, warning or error, at the same places." },
+    { "name": "links", "on": ["we-record-column"], "type": "readonly unknown[]", "description": "On we-record-column. A view link object, an address, null (no link) or false (refused), at the same places." },
+    { "name": "notes", "on": ["we-record-column"], "type": "readonly (string | number | null)[]", "description": "On we-record-column. A second line of text, at the same places." },
+    { "name": "trends", "on": ["we-record-column"], "type": "readonly (readonly number[] | null)[]", "description": "On we-record-column. A list of readings, or null, at the same places." },
+    { "name": "coverage", "on": ["we-record-column"], "type": "readonly unknown[]", "description": "On we-record-column. The used, of and missing counts of a figure, at the same places." }
   ],
   "slots": [
-    { "name": "", "description": "The we-record-column elements, one per column, in column order." }
+    { "name": "", "on": ["we-record-table"], "description": "The we-record-column elements, one per column, in column order." }
   ],
   "webStandards": {
     "apgTable": {

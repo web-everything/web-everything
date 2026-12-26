@@ -28,41 +28,42 @@
   "dependsOn": [],
   "composesWith": ["record-table"],
   "attributes": [
-    { "name": "label", "type": "string", "description": "On list, tiles and items: the name of the list. On tile: the visible name of the count." },
-    { "name": "empty", "type": "string", "description": "On list, group, tiles and items: what to say when there is nothing." },
-    { "name": "title", "type": "string", "description": "On we-record-row. The text that names the record." },
-    { "name": "note", "type": "string", "description": "On row and tile. A second line." },
-    { "name": "state", "type": "string", "description": "On we-record-row. The state word." },
-    { "name": "tone", "type": "string", "description": "On row and tile: neutral, info, success, warning or error." },
-    { "name": "end", "type": "string", "description": "On we-record-row. Trailing text." },
-    { "name": "href", "type": "string", "description": "On we-record-row. A plain address for the title." },
-    { "name": "link-refused", "type": "boolean", "description": "On we-record-row. The host refused the link." },
-    { "name": "action", "type": "string", "description": "On we-record-row. The word of an action at the end, such as Review." },
-    { "name": "action-href", "type": "string", "description": "On we-record-row. A plain address for the action." },
-    { "name": "action-of", "type": "string", "description": "On we-record-row. What the action acts on, for its name. Without it, the title." },
-    { "name": "heading", "type": "string", "description": "On we-record-group. The name of the group." },
-    { "name": "heading-level", "type": "number", "description": "On we-record-group. 2 to 6, default 3." },
-    { "name": "count", "type": "number", "description": "On group: records in the group. On more: records the limit cut." },
-    { "name": "shown", "type": "number", "description": "On we-record-group. Records shown when a limit cut the group." },
-    { "name": "value", "type": "string", "description": "On we-record-tile. The count, as written by the host." },
-    { "name": "of", "type": "string", "description": "On we-record-more. Which list or group the control belongs to." },
-    { "name": "more", "type": "number", "description": "On we-record-items. How many texts are not listed." }
+    { "name": "label", "on": ["we-record-list", "we-record-tiles", "we-record-items", "we-record-tile"], "type": "string", "description": "On list, tiles and items: the name of the list. On tile: the visible name of the count." },
+    { "name": "empty", "on": ["we-record-list", "we-record-group", "we-record-tiles", "we-record-items"], "type": "string", "description": "On list, group, tiles and items: what to say when there is nothing." },
+    { "name": "title", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. The text that names the record." },
+    { "name": "note", "on": ["we-record-row", "we-record-tile"], "type": "string", "description": "On row and tile. A second line." },
+    { "name": "state", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. The state word." },
+    { "name": "tone", "on": ["we-record-row", "we-record-tile"], "type": "string", "description": "On row and tile: neutral, info, success, warning or error." },
+    { "name": "end", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. Trailing text." },
+    { "name": "href", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. A plain address for the title." },
+    { "name": "link-refused", "on": ["we-record-row"], "type": "boolean", "description": "On we-record-row. The host refused the link." },
+    { "name": "action", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. The word of an action at the end, such as Review." },
+    { "name": "action-href", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. A plain address for the action." },
+    { "name": "action-of", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. What the action acts on, for its name. Without it, the title." },
+    { "name": "heading", "on": ["we-record-group"], "type": "string", "description": "On we-record-group. The name of the group." },
+    { "name": "heading-level", "on": ["we-record-group"], "type": "number", "description": "On we-record-group. 2 to 6, default 3." },
+    { "name": "count", "on": ["we-record-group", "we-record-more"], "type": "number", "description": "On group: records in the group. On more: records the limit cut." },
+    { "name": "shown", "on": ["we-record-group"], "type": "number", "description": "On we-record-group. Records shown when a limit cut the group." },
+    { "name": "value", "on": ["we-record-tile"], "type": "string", "description": "On we-record-tile. The count, as written by the host." },
+    { "name": "of", "on": ["we-record-more"], "type": "string", "description": "On we-record-more. Which list or group the control belongs to." },
+    { "name": "more", "on": ["we-record-items"], "type": "number", "description": "On we-record-items. How many texts are not listed." }
   ],
   "properties": [
-    { "name": "link", "type": "object", "description": "On we-record-row. A view link object, an address, null or false." },
-    { "name": "actionLink", "type": "object", "description": "On we-record-row. The same for the action." },
-    { "name": "notes", "type": "array", "description": "On we-record-row. More note lines." },
-    { "name": "absence", "type": "object", "description": "On row, tile and group. Why the title, value or heading is missing." },
-    { "name": "coverage", "type": "object", "description": "On we-record-tile. The used, of and missing counts of a figure." },
-    { "name": "items", "type": "array", "description": "On we-record-items. The texts." }
+    { "name": "link", "on": ["we-record-row"], "type": "object | string | false | null", "description": "On we-record-row. A view link object, an address, null or false." },
+    { "name": "actionLink", "on": ["we-record-row"], "type": "object | string | false | null", "description": "On we-record-row. The same for the action." },
+    { "name": "notes", "on": ["we-record-row"], "type": "readonly (string | null)[]", "description": "On we-record-row. More note lines." },
+    { "name": "absence", "on": ["we-record-row", "we-record-tile", "we-record-group"], "type": "object", "description": "On row, tile and group. Why the title, value or heading is missing." },
+    { "name": "coverage", "on": ["we-record-tile"], "type": "object", "description": "On we-record-tile. The used, of and missing counts of a figure." },
+    { "name": "items", "on": ["we-record-items"], "type": "readonly string[]", "description": "On we-record-items. The texts." }
   ],
   "events": {
     "record-more": {
+      "on": ["we-record-more"],
       "description": "A reader asked for the records a limit cut. Sent by we-record-more; it bubbles, crosses shadow roots and has no detail."
     }
   },
   "slots": [
-    { "name": "", "description": "Rows in a list or group; tiles in a tile set." }
+    { "name": "", "on": ["we-record-list", "we-record-group", "we-record-tiles"], "description": "Rows in a list or group; tiles in a tile set." }
   ],
   "webStandards": {
     "namesAndDescriptions": {

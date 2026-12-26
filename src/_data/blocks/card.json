@@ -20,11 +20,11 @@
   "relatedProject": "webblocks",
   "dependsOn": [],
   "attributes": [
-    { "name": "title", "type": "string", "description": "On we-card. The text of the heading." },
-    { "name": "heading-level", "type": "number", "description": "On we-card. 2 to 6, default 3." }
+    { "name": "title", "on": ["we-card"], "type": "string", "description": "On we-card. The text of the heading." },
+    { "name": "heading-level", "on": ["we-card"], "type": "number", "description": "On we-card. 2 to 6, default 3." }
   ],
   "slots": [
-    { "name": "", "description": "The body." }
+    { "name": "", "on": ["we-card", "we-section-card"], "description": "The body." }
   ],
   "webStandards": {
     "article": {

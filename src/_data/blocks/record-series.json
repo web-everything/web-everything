@@ -27,11 +27,11 @@
     { "name": "from-lowest", "type": "boolean", "description": "The scale starts at the lowest value, not at zero." }
   ],
   "properties": [
-    { "name": "times", "type": "array", "description": "One date and time per reading." },
-    { "name": "values", "type": "array", "description": "One number or null per reading, at the same places." },
-    { "name": "texts", "type": "array", "description": "The host's own wording of a value. It states the same number." },
-    { "name": "absences", "type": "array", "description": "Why a value is missing, at the same places." },
-    { "name": "series", "type": "array", "description": "A name per reading. The small form draws one series only." }
+    { "name": "times", "type": "readonly string[]", "description": "One date and time per reading." },
+    { "name": "values", "type": "readonly (number | null)[]", "description": "One number or null per reading, at the same places." },
+    { "name": "texts", "type": "readonly (string | null)[]", "description": "The host's own wording of a value. It states the same number." },
+    { "name": "absences", "type": "readonly unknown[]", "description": "Why a value is missing, at the same places." },
+    { "name": "series", "type": "readonly (string | null)[]", "description": "A name per reading. The small form draws one series only." }
   ],
   "webStandards": {
     "nonTextContent": {
