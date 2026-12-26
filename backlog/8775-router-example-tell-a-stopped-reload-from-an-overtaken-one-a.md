@@ -1,4 +1,5 @@
 ---
+bornAs: xaj0sir
 kind: story
 size: 3
 status: open
