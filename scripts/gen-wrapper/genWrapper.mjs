@@ -44,43 +44,138 @@ const eventHandlerName = (name) => 'on' + pascal(name);
 const propertyMembers = (decl) =>
   (decl.members || []).filter((m) => m.kind === 'field' && m.privacy !== 'private' && m.static !== true && !m.readonly);
 /**
+ * Splits a type text into its signs, names and quoted texts. Blanks, new lines and comments only stand between them.
+ * Throws for a text that is no type.
+ */
+const typeTokens = (text) => {
+  const token = /\s+|\/\*[\s\S]*?\*\/|\/\/[^\n]*|(=>|\.\.\.|'(?:[^'\\]|\\[\s\S])*'|"(?:[^"\\]|\\[\s\S])*"|`(?:[^`\\]|\\[\s\S])*`|[\w$\u0080-\uffff]+|[[\](){}<>|&?:;,.=!*+-])/y;
+  const tokens = [];
+  while (token.lastIndex < text.length) {
+    const at = token.lastIndex;
+    const match = token.exec(text);
+    if (!match) throw new SyntaxError(`no type: ${text.slice(at)}`);
+    if (match[1]) tokens.push(match[1]);
+  }
+  return tokens;
+};
+const CLOSING = { '(': ')', '[': ']', '{': '}', '<': '>' };
+/** What a value of a type can be, the strongest first: of `string & { brand: 'x' }` the text counts, of a function with fields the function. */
+const KINDS = ['nothing', 'part', 'text', 'boolean', 'number', 'function', 'list', 'object', 'name of a boolean', 'name of a number', 'name'];
+const KIND_OF_NAME = [
+  [/^(?:null|undefined)$/, 'nothing'], [/^(?:string|bigint|symbol|\d.*)$/, 'text'], [/^boolean$/, 'boolean'], [/^number$/, 'number'],
+  [/^function$/i, 'function'], [/^(?:readonly)?array$/i, 'list'], [/^(?:object|record)$/i, 'object'], [/^(?:Readonly|Weak)?(?:Map|Set)$/, 'object'],
+  [/boolean/i, 'name of a boolean'], [/number/i, 'name of a number'], [/^/, 'name'],
+];
+
+/** The kinds of value that a type text allows, read once from left to right as TypeScript does. */
+const kindsOf = (text) => {
+  const tokens = typeTokens(text);
+  // Where each bracket ends.
+  const ends = new Map();
+  const open = [];
+  tokens.forEach((token, index) => {
+    if (CLOSING[token]) open.push(index);
+    else if (Object.values(CLOSING).includes(token)) {
+      const start = open.pop();
+      if (CLOSING[tokens[start]] !== token) throw new SyntaxError(`"${token}" closes nothing`);
+      ends.set(start, index);
+    }
+  });
+  if (open.length) throw new SyntaxError(`"${tokens[open[0]]}" is not closed`);
+  let at = 0;
+  const take = (...wanted) => (wanted.includes(tokens[at]) ? tokens[at++] : undefined);
+  /** Goes past the bracket that starts here. */
+  const skip = () => { at = ends.get(at) + 1; };
+  /** What a function gives back reaches to the end of the bracket that it stands in. */
+  const skipRest = () => { while (at < tokens.length && !/^[)\]}>,]$/.test(tokens[at])) { if (ends.has(at)) skip(); else at++; } };
+
+  const whole = () => {
+    take('|');
+    const kinds = new Set(both());
+    while (take('|')) for (const kind of both()) kinds.add(kind);
+    if (tokens[at] !== 'extends') return kinds;
+    skipRest(); // worked out by a condition
+    return new Set(['part']);
+  };
+  const both = () => {
+    take('&');
+    let kinds = postfixed();
+    while (take('&')) {
+      const more = postfixed();
+      kinds = new Set([...kinds].flatMap((a) => [...more].map((b) => KINDS[Math.min(KINDS.indexOf(a), KINDS.indexOf(b))])));
+    }
+    return kinds;
+  };
+  const postfixed = () => {
+    if (take('keyof', 'unique', 'infer')) { postfixed(); return new Set(['part']); }
+    if (take('...')) { postfixed(); return new Set(['list']); }
+    if (take('readonly', '?', '!')) return postfixed();
+    let kinds = single();
+    for (;;) {
+      if (tokens[at] === '[') {
+        kinds = new Set([ends.get(at) === at + 1 ? 'list' : 'part']); // Row[] or Row['name']
+        skip();
+      } else if (!take('=', '!') && !(tokens[at] === '?' && (at + 1 === tokens.length || /^[)\]}>,|]$/.test(tokens[at + 1])) && take('?'))) return kinds;
+    }
+  };
+  const single = () => {
+    if (tokens[at] === 'abstract' && tokens[at + 1] === 'new') at++;
+    if (tokens[at] === 'new' && /^[(<]$/.test(tokens[at + 1] ?? '')) at++;
+    if (tokens[at] === '<') skip(); // the types that a function is given
+    const start = tokens[at];
+    if (start === '(' && tokens[ends.get(at) + 1] === '=>') { skip(); skipRest(); return new Set(['function']); }
+    if (start === '(') {
+      const end = ends.get(at++);
+      const kinds = whole();
+      if (at !== end) throw new SyntaxError('no type in the brackets');
+      at++;
+      return kinds;
+    }
+    if (start === '[') { skip(); return new Set(['list']); }
+    if (start === '{') {
+      const empty = ends.get(at) === at + 1;
+      skip();
+      return new Set([empty ? 'name' : 'object']); // `{}` is anything but null
+    }
+    at++;
+    if (start === '-') { at++; return new Set(['text']); }
+    if (/^['"`]/.test(start ?? '')) return new Set(['text']);
+    if (start === '*') return new Set(['name']);
+    if (!/^[\w$\u0080-\uffff]/.test(start ?? '')) throw new SyntaxError(`"${start}" starts no type`);
+    return named(start);
+  };
+  const named = (start) => {
+    if (start === 'function' && tokens[at] === '(') { skipRest(); return new Set(['function']); } // as JSDoc writes it
+    let name = start === 'typeof' ? `typeof ${tokens[at++]}` : start;
+    if (/import$/.test(name) && tokens[at] === '(') skip();
+    while (tokens[at] === '.' && tokens[at + 1] !== '<') { name += `.${tokens[at + 1]}`; at += 2; }
+    take('.'); // Array.<string>
+    if (tokens[at] !== '<') return new Set([KIND_OF_NAME.find(([pattern]) => pattern.test(name))[1]]);
+    const end = ends.get(at);
+    if (!/^(?:Readonly|Partial|Required|NonNullable)$/.test(name)) { skip(); return new Set([KIND_OF_NAME.find(([pattern]) => pattern.test(name))[1]]); }
+    at++;
+    const kinds = whole();
+    if (at !== end) throw new SyntaxError(`${name} takes one type`);
+    at++;
+    return kinds;
+  };
+
+  if (!tokens.length) return new Set();
+  const kinds = whole();
+  if (at < tokens.length) throw new SyntaxError(`"${tokens[at]}" is left over`);
+  return kinds;
+};
+
+/**
  * What a type text allows: `lists`, `objects` and `functions`, which no attribute can hold, and the `others`.
- * A name alone, such as `Row`, doesn't tell, so it is one of the others.
+ * A name alone, such as `Row`, doesn't tell, so it is one of the others, and so is a text that can't be read.
  */
 const readType = (type) => {
-  let text = String(type?.text ?? '')
-    .replace(/`[^`]*`|'[^']*'|"[^"]*"/g, 'text')
-    .replaceAll('=>', '→')
-    .replaceAll('.<', '<');
-  // From the inside out, so that only the alternatives of the whole type are left.
-  const INSIDE = '[^[\\](){}<>]*';
-  const steps = [
-    [`(?<=[\\w$\\])>])\\[\\s*[^\\s[\\](){}<>]${INSIDE}\\]`, ' part '], // Row['name'], typeof SIZES[number]
-    [`\\(${INSIDE}\\)\\s*\\[\\]|(?<!\\)\\s*)\\[${INSIDE}\\]`, ' #list '], // (A | B)[], A[] and [A, B]
-    [`\\{\\s*\\}`, ' anything '],
-    [`\\{${INSIDE}\\}`, ' object '],
-    [`\\b(?:Readonly|Partial|Required|NonNullable)\\s*<(${INSIDE})>`, ' $1 '],
-    [`\\(${INSIDE}\\)\\s*→`, ' function '],
-    [`<${INSIDE}>`, ' '], // what a name is given
-    [`\\((${INSIDE})\\)(?!\\s*\\[)`, '$1'],
-  ].map(([pattern, by]) => [new RegExp(pattern, 'g'), by]);
-  for (let before; before !== text;) {
-    before = text;
-    for (const [pattern, by] of steps) text = text.replace(pattern, by);
-  }
-  const parts = text.split('|').map((part) => part.trim()).filter((part) => !['', 'null', 'undefined'].includes(part));
-  // What is worked out from another type, or is also a plain value, could be a text.
-  const isOpen = (part) => /[?:]|\b(?:extends|infer|keyof|is|part|text|string|number|boolean|bigint|symbol)\b(?!\s*#list)/.test(part);
-  const isFunction = (part) => /^function\b/i.test(part);
-  // A name counts alone and beside others: `Row & Array<string>`, `Record<string, number> & Row`.
-  const isList = (part) => !isOpen(part) && !isFunction(part) && /#list\b|(?:^|& *)(?:Readonly)?Array *(?:$|&)/i.test(part);
-  const isObject = (part) => !isOpen(part) && !isFunction(part)
-    && (/\bobject\b|(?:^|& *)Record *(?:$|&)/i.test(part) || /(?:^|& *)(?:Readonly|Weak)?(?:Map|Set) *(?:$|&)/.test(part));
+  let kinds;
+  try { kinds = kindsOf(String(type?.text ?? '')); } catch { kinds = new Set(['part']); }
   return {
-    lists: parts.some(isList),
-    objects: parts.some((part) => !isList(part) && isObject(part)),
-    functions: parts.some(isFunction),
-    others: parts.filter((part) => !isFunction(part) && !isList(part) && !isObject(part)),
+    lists: kinds.has('list'), objects: kinds.has('object'), functions: kinds.has('function'),
+    others: [...kinds].filter((kind) => !['nothing', 'list', 'object', 'function'].includes(kind)),
   };
 };
 /** What HTML and the browsers run as code when it stands in an attribute, each after `on`. */
@@ -175,11 +270,12 @@ function reactWrapper(decl) {
     'children',
   ].join(', ');
 
-  // Reactive properties: assigned on the element instance, never serialized to attributes.
+  // Reactive properties: assigned on the element instance, never serialized to attributes. One that is left out again
+  // gets the value that the element had before the first one was assigned; one that it did not have is taken off.
   const propEffects = props
     .map(
       (p) =>
-        `    if (${camel(p.name)} !== undefined) (el as unknown as Record<string, unknown>).${p.name} = ${camel(p.name)};`,
+        `    $put('${p.name}', ${camel(p.name)});`,
     )
     .join('\n');
 
@@ -208,13 +304,26 @@ ${propTypeLines.join('\n')}
  * Renders the existing custom element and forwards props/events; it does not reimplement it.
  */
 export function ${comp}({ ${destructure} }: ${comp}Props) {
-  const ref = useRef<HTMLElement>(null);
+  const ref = useRef<HTMLElement>(null);${props.length ? `
+  const $own = useRef(new Map<string, { value: unknown } | null>());` : ''}
 
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const cleanups: Array<() => void> = [];
-${propEffects ? propEffects + '\n' : ''}${eventEffects ? eventEffects + '\n' : ''}    return () => cleanups.forEach((c) => c());
+${props.length ? `    const $element = el as unknown as Record<string, unknown>;
+    const $put = (name: string, value: unknown) => {
+      if (value !== undefined) {
+        if (!$own.current.has(name)) $own.current.set(name, name in $element ? { value: $element[name] } : null);
+        $element[name] = value;
+      } else if ($own.current.has(name)) {
+        const before = $own.current.get(name);
+        if (!before && Object.prototype.hasOwnProperty.call($element, name)) delete $element[name]; // the element had none
+        else $element[name] = before?.value;
+        $own.current.delete(name);
+      }
+    };
+` : ''}${propEffects ? propEffects + '\n' : ''}${eventEffects ? eventEffects + '\n' : ''}    return () => cleanups.forEach((c) => c());
   });
 
   return React.createElement('${tag}', { ref${attrProps ? ', ' + attrProps : ''} }, children);

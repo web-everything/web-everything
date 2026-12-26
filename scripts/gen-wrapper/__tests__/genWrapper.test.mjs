@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { transformSync } from 'esbuild';
 import {
   generateWrapper,
   customElementDeclarations,
@@ -46,8 +47,8 @@ describe('generateWrapper — React', () => {
   });
 
   it('sets reactive properties on the instance (not as attributes)', () => {
-    expect(src).toContain('.open = open;');
-    expect(src).toContain('.value = value;');
+    expect(src).toContain("$put('open', open);");
+    expect(src).toContain("$put('value', value);");
   });
 
   it('omits private and method members from the property surface', () => {
@@ -137,6 +138,65 @@ describe('targets metadata', () => {
   });
 });
 
+describe('a property that is left out again (React)', () => {
+  /** Runs the generated component with stand-ins for React's hooks; the answer draws it on `element` with the props given. */
+  const component = (element) => {
+    const source = generateWrapper({
+      kind: 'class', name: 'ViewSample', customElement: true, tagName: 'view-sample',
+      attributes: [{ name: 'entries', type: { text: 'string[]' } }], members: ['entries', 'route'].map((name) => ({ kind: 'field', name, type: { text: 'string[]' } })),
+    }, 'react');
+    const { code } = transformSync(source.replace(/^import .*$/m, ''), { loader: 'tsx', format: 'cjs' });
+    const refs = [];
+    let next = 0;
+    const useRef = (value) => { refs[next] ??= { current: value }; return refs[next++]; };
+    let effect;
+    const module = { exports: {} };
+    new Function('module', 'React', 'useRef', 'useEffect', code)(module, { createElement: (_tag, { ref }) => { ref.current = element; } }, useRef, (run) => { effect = run; });
+    return (props) => { next = 0; module.exports.default(props); effect(); };
+  };
+
+  it('gets the value that the element had before the first one', () => {
+    const own = ['own'];
+    const element = { entries: own };
+    const draw = component(element);
+    draw({});
+    expect(element).toEqual({ entries: own });
+    draw({ entries: ['a'], route: ['b'] });
+    draw({ entries: ['c'], route: ['d'] });
+    expect(element).toEqual({ entries: ['c'], route: ['d'] });
+    draw({ entries: undefined });
+    expect(element.entries).toBe(own);
+    expect('route' in element).toBe(false); // the element had none
+    element.entries = ['its own']; // what the element does by itself then stays
+    draw({});
+    expect(element.entries).toEqual(['its own']);
+    draw({ entries: null });
+    expect(element.entries).toBe(null);
+    draw({});
+    expect(element.entries).toEqual(['its own']);
+  });
+
+  it('shows what the element brings along when it is defined only after the first value', () => {
+    const element = {};
+    const draw = component(element);
+    draw({ entries: ['a'] });
+    Object.setPrototypeOf(element, { get entries() { return ['own']; } });
+    draw({});
+    expect(element.entries).toEqual(['own']);
+  });
+
+  it('clears one that the element has taken over by then', () => {
+    const element = {};
+    const draw = component(element);
+    draw({ entries: ['a'] });
+    let held = element.entries;
+    delete element.entries;
+    Object.setPrototypeOf(element, { get entries() { return held; }, set entries(value) { held = value; } });
+    draw({});
+    expect(held).toBe(undefined);
+  });
+});
+
 describe('attributes and properties of different names', () => {
   const view = {
     kind: 'class', name: 'ViewSample', customElement: true, tagName: 'view-sample',
@@ -164,12 +224,12 @@ describe('attributes and properties of different names', () => {
   const entries = (text, settable, target) => generateWrapper({
     ...view, attributes: [{ name: 'entries', type: { text } }], members: settable ? [{ kind: 'field', name: 'entries', type: { text } }] : [],
   }, target);
-  const PROPERTY = /\.entries = entries;|'\.entries': props\.entries,/;
+  const PROPERTY = /\$put\('entries', entries\);|'\.entries': props\.entries,/;
   const ATTRIBUTE = /'ENTRIES': entries|'\^entries': props\.entries/;
 
   it.each(['string[]', 'number[]', 'boolean[]', 'Array<number>', 'readonly number[]', 'ReadonlyArray<string>', '[number, number]', '(string | number)[]', '({ a: string } | null)[]',
     '{ min: number }', 'Record<string, number>', 'object', 'Row & { min: number }', "('a' | 'b')[] | null", '{ a: string[] } | undefined',
-    'Readonly<string[]>', 'Partial<{ min: number }>', 'Array.<string>', 'array', 'typeof SIZES[]', 'Object', "['a']", 'Array<string> & Row', '(() => void)[]',
+    'Readonly<string[]>', 'Partial<{ min: number }>', 'Array.<string>', 'array', 'typeof SIZES[]', '(Row extends string ? A : B)[]', 'Object', "['a']", 'Array<string> & Row', '(() => void)[]',
     'Record<string, number> & Row', 'Row & Record<string, number>', 'Row & Record<string, number[]> & Other', 'Partial<Record<string, number>> & Row', 'Row & Partial<{ min: number }>',
     'Row & ReadonlyArray<string>', 'Map<string, number>', 'Row & Map<string, number>', 'Set<string> & Row', 'ReadonlySet<string> | null', 'ReadonlyMap<string, Row>', 'WeakMap<object, string>'])(
     'sets %s by its property, and refuses it where there is none',
@@ -182,8 +242,34 @@ describe('attributes and properties of different names', () => {
     }
   );
 
+  // Blanks, new lines, comments and the order say nothing about a type.
+  it.each([
+    ['string[]', ['string\n  []', '(string)[]', '| string[]', '| null\n  | string[]', 'readonly (string)[] | undefined', 'string[/* any */]', 'string[] // the names']],
+    ['Array<string> & Iterable<string>', ['Array<string>\n& Iterable<string>', 'Array<string>&Iterable<string>', 'Iterable<string>\t&\r\n  Array<string>', '& Iterable<string>\n& Array\n<string>', '(Iterable<string> & (Array<string>))']],
+    ['Record<string, number> & Row', ['Row\n  & Record<\n    string,\n    number\n  >', '{ [key: string]: number } & Row', 'Row & (Map<string, () => void> | null)', '(Row | null) & { a: 1 }']],
+  ])('reads %s in the same way however it is written', (_, spellings) => {
+    for (const text of spellings) for (const target of TARGETS) {
+      expect(entries(text, true, target), text).toMatch(PROPERTY);
+      expect(entries(text, true, target), text).not.toMatch(ATTRIBUTE);
+      expect(() => entries(text, false, target), text).toThrow('"entries" of <view-sample>');
+    }
+  });
+
+  it.each(['{ label: string } & ((value: string) => number)', '((value: string) => number) & { label: string }', '{ label: string }\n& (<T>(value: T) => string | T[])', 'Row & (new () => Row)', 'Row & Function',
+    'null | ((value: string) => number)', '(\n  value: string,\n) => number', 'function(string): number', 'abstract new () => Row'])('sets the function %s by its property, or writes its name where there is none', (text) => {
+    for (const target of TARGETS) {
+      expect(entries(text, true, target)).toMatch(PROPERTY);
+      expect(entries(text, false, target)).toMatch(ATTRIBUTE);
+    }
+    expect(entries(text, true, 'vue')).toContain('entries: { type: null,');
+  });
+
+  it.each(['string[', 'string)', '(string[]', 'Array<string', '[}', 'string[] string', '=> string[]', '(', '#', "'", '('.repeat(100_000)])('writes a text that is no type as an attribute: %.20s', (text) => {
+    for (const target of TARGETS) for (const settable of [true, false]) expect(entries(text, settable, target)).toMatch(ATTRIBUTE);
+  });
+
   it.each(["'record' | 'play'", "'object' | 'text'", "'array' | 'grid'", "'a[]' | '{'", 'RecordId', 'ObjectName', 'Row & RecordId', 'MapRecord & Row', 'MapStyle', 'set', 'string & Record<string, number>', "Record<string, 'a'>['b']", 'Row & Other', 'string | null', "Row['name']", 'number', 'Row', 'list', '',
-    'typeof SIZES[number]', 'Row[keyof Row]', 'Row[number]["name"]', 'string & {}', "string & { brand: 'x' }", '`a-${string[]}`', 'Row extends string[] ? A : B', 'keyof string[]', '{}'])(
+    'typeof SIZES[number]', 'Row[keyof Row]', 'Row[number]["name"]', 'string & {}', "string & { brand: 'x' }", '`a-${string[]}`', 'Row extends string[] ? A : B', 'keyof string[]', 'string[] extends Row ? A : B', '{}'])(
     'writes %s as an attribute, with a property or without',
     (text) => {
       for (const target of TARGETS) {
@@ -192,7 +278,7 @@ describe('attributes and properties of different names', () => {
     }
   );
 
-  it.each(['string | string[]', 'number | [number, number]', '(string | string[]) | null', 'string | { a: string }', '(entries: string[]) => void', '() => string[]', 'Function | null', '((a: { b: string }) => { c: string }) | undefined'])(
+  it.each(['string | string[]', 'keyof Row | string[]', 'number | [number, number]', '(string | string[]) | null', 'string | { a: string }', '(entries: string[]) => void', '() => string[]', 'Function | null', '((a: { b: string }) => { c: string }) | undefined'])(
     'sets %s by its property, or writes the text that it also takes',
     (text) => {
       for (const target of TARGETS) {
