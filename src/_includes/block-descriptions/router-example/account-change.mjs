@@ -46,7 +46,7 @@ function empty() {
   clear();
 }
 // The title last: a component may set it once more when it is taken out.
-function clear() { document.body.replaceChildren(); document.title = ''; }
+function clear() { document.body?.replaceChildren(); document.title = ''; } // a script in the head may find no body yet
 
 // After Back the browser may show a page as it was left. So each page is hidden when it is left, and loads anew
 // when it is brought back: the server names the account in the new document. It saves nothing then: what it holds may be
@@ -58,7 +58,11 @@ addEventListener('pageshow', (event) => { if (event.persisted) loadAnew(); });
 // A page that the browser has prepared ahead was never left, and the account may have changed since. So it is hidden
 // from its start on, and loads anew when it is shown. In a project a script in the head does this, before any content.
 if (document.prerendering) { hide(); document.addEventListener('prerenderingchange', loadAnew, { once: true }); }
-else if (performance.getEntriesByType('navigation')[0]?.activationStart > 0) { hide(); loadAnew(); } // shown before this ran
+else {
+  // It was shown before this ran, or only its document was fetched ahead, perhaps for the account before.
+  const [{ activationStart, deliveryType } = {}] = performance.getEntriesByType('navigation');
+  if (activationStart > 0 || deliveryType === 'navigational-prefetch') { hide(); loadAnew(); }
+}
 
 // For whatever asks for data and writes the answer to the page or a store. An old answer, or an old error, is dropped.
 // The promise gives false if the session is no longer the one it was asked in. A question can be asked again then; after

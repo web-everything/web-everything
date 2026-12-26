@@ -373,10 +373,12 @@ export class RouteViewElement extends HTMLElement {
     if (event.navigationType !== 'traverse') {
       let name = url.hash.slice(1);
       try { name = decodeURIComponent(name); } catch { /* taken as it is written */ }
-      const part = moves && name && document.getElementById(name);
+      const named = name && document.getElementById(name);
+      const part = moves && named;
       if (part) part.scrollIntoView({ behavior: 'instant' });
       else if (moves) scrollTo({ top: 0, left: 0, behavior: 'instant' });
-      if (url.hash && !part) { // no part to go on from: the focus goes to the page's heading or main part
+      const elsewhere = named && !this.contains(named) && named.closest(this.localName); // another view has the part, and the focus
+      if (url.hash && !part && !elsewhere) { // no part to go on from: the focus goes to the page's heading or main part
         const start = this.querySelector('h1, h2, h3') ?? this.querySelector('main') ?? this;
         if (!start.hasAttribute('tabindex')) start.tabIndex = -1;
         start.focus({ preventScroll: true });

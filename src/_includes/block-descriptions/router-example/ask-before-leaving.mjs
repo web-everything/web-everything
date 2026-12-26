@@ -3,13 +3,14 @@
 // that takes the place of another gets a new one:
 //   guards.confirmUnsaved = askBeforeLeaving(showDialog, document.querySelector('route-view'));
 // Needs the Navigation API. Without it, ask with confirm() instead.
+class Agreed extends Map {} // a kind of its own: a Map that the page itself gives as info holds no yes
 export function askBeforeLeaving(ask, view) {
   let drawn = 0; // pages this view has drawn
   let refused = 0; // times the person has said no here
   view.addEventListener('route-change', ({ target }) => { if (target === view) drawn += 1; }); // not a nested view's
   return function guard(to) {
     // The step that follows a yes carries, as its info, the guards that have agreed to it, so that nobody is asked twice.
-    const agreed = to.info instanceof Map ? to.info : new Map(); // each with its two counts at the yes: if one has grown, it asks again
+    const agreed = to.info instanceof Agreed ? to.info : new Agreed(); // each with its two counts at the yes: if one has grown, it asks again
     if (agreed.get(guard) === drawn + refused) return true;
     const asked = drawn; // a yes counts only if no page has been drawn since
     const entry = navigation.currentEntry; // a reload and a replace act on the current entry: a yes to one counts for this one only
