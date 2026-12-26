@@ -28,7 +28,7 @@ export async function askAndKeep(key, ask) {
 export function changeInPlace(account, language = app.current.language) {
   const other = account !== app.current.account; // at a change of language alone, the old content stays until the new is drawn
   // 1. The page's own work, then the old content goes from the screen.
-  app.saveDraft();
+  try { app.saveDraft(); } catch (error) { reportError(error); }
   if (other) {
     document.title = '';
     for (const part of [...app.outside, ...routers]) part.hidden = true;

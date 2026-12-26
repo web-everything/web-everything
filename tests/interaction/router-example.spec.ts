@@ -1302,6 +1302,37 @@ test.describe('a change of account', () => {
     expect([await path(page), await page.evaluate(() => { const { drafts } = sessionStorage; delete sessionStorage.drafts; return drafts; })]).toEqual(['/app/loaded', '']); // nothing is saved
   });
 
+  test('the title is emptied too, at a change and when the browser brings the page back', async ({ page }) => {
+    await open(page);
+    served.get(page)!.held = true; // the new document is a long time coming
+    expect(await page.evaluate(() => {
+      const { account } = (window as any).t;
+      const titles = [document.title];
+      account.accountChanged('ben');
+      titles.push(document.title);
+      document.title = 'left';
+      dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      return [...titles, document.title];
+    })).toEqual(['Router example', '', '']);
+  });
+
+  test('the title stays empty when a component sets it once more as it is taken out', async ({ page }) => {
+    await open(page);
+    served.get(page)!.held = true;
+    expect(await page.evaluate(() => {
+      const { account } = (window as any).t;
+      let count = 0;
+      customElements.define('page-title', class extends HTMLElement { disconnectedCallback() { count += 1; document.title = 'set by the component'; } });
+      const add = () => document.body.append(document.createElement('page-title'));
+      add();
+      account.accountChanged('ben');
+      const titles = [document.title];
+      add();
+      dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      return [...titles, document.title, count];
+    })).toEqual(['', '', 2]);
+  });
+
   test('is made when the server says that nobody is signed in, and only if the page held an account', async ({ page }) => {
     const nobody = '() => { throw new t.account.NobodySignedIn(); }';
     await open(page);
@@ -1666,6 +1697,21 @@ test.describe('a change of account in place', () => {
     expect(await page.evaluate(() => [document.title, document.getElementById('field')!.checkVisibility(), ...(window as any).t.routers.map((view: Element) => view.isConnected)])).toEqual(['', false, true, true]);
   });
 
+  test('a draft that cannot be saved does not hold the change up', async ({ page }) => {
+    await inPlace(page);
+    await set(page, 'load', 't.wait');
+    await page.evaluate(() => {
+      const { t, place, navigation } = window as any;
+      place.app.saveDraft = () => { throw new Error('full'); };
+      place.app.cache.set('mail', 'mail of ann');
+      t.steps = 0;
+      navigation.addEventListener('navigate', () => { t.steps += 1; });
+    });
+    await change(page, 'ben');
+    expect(await screen(page)).toEqual(['hidden', 'hidden']);
+    expect(await page.evaluate(() => { const { t, place } = window as any; return [document.title, place.app.current.account, place.app.cache.size, t.steps]; })).toEqual(['', 'ben', 0, 1]);
+  });
+
   test('2. the resource cache is a new one, and a late answer is written into neither', async ({ page }) => {
     await inPlace(page);
     await page.evaluate(() => {
@@ -1966,6 +2012,66 @@ test.describe('a view that is taken out of the document', () => {
     await set(page, 'leave', '() => { document.querySelector("route-view").remove(); return true; }');
     expect(await go(page, '/app/asked')).toBe('done');
     expect(await read(page, 'asked')).toEqual([]);
+  });
+
+  test('sends nobody on when the leave guard takes it out and answers with an address', async ({ page }) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await page.evaluate(() => { const { t, navigation } = window as any; t.steps = 0; navigation.addEventListener('navigate', () => { t.steps += 1; }); });
+    await set(page, 'leave', '() => { document.querySelector("route-view").remove(); return "/app/b"; }');
+    await go(page, '/app/a');
+    await settled(page);
+    expect([await path(page), await read(page, 'steps')]).toEqual(['/app/leave', 1]);
+  });
+
+  for (const [how, answers] of [['', 'true'], [', with redirects in between', '(t.asked.length % 2 ? true : "/app/asked?n=" + t.asked.length)']]) {
+    test(`keeps the count of its visit when the guard moves it each time${how}: it stops at the limit, and the page before is shown`, async ({ page }) => {
+      await open(page);
+      await shows(page, 'a');
+      // It moves at every ask, or at every other one. Far above the limit it ends by itself.
+      await set(page, 'answer', `() => { const answer = ${answers}; if (answer === true && t.asked.length < 60) document.body.append(document.querySelector("route-view")); return answer; }`);
+      await start(page, '/app/asked');
+      await poll(() => errors.get(page)!.length).toBe(1);
+      await poll(() => path(page)).toBe('/app/a');
+      await shows(page, 'a');
+      await settled(page);
+      expect((await read(page, 'asked')).length).toBe(21);
+      expect(errors.get(page)!.join()).toContain('/app/asked');
+    });
+  }
+
+  /** The guard takes the view out and puts it back in the same turn of the browser, up to so many times. Then it lets the person in. */
+  const putBack = (times: number) => `async () => {
+    if (t.asked.length > ${times}) return true;
+    const view = document.querySelector("route-view");
+    view.remove();
+    await null;
+    document.body.append(view);
+    return true;
+  }`;
+
+  test('keeps the count of its visit when the guard takes it out and puts it back each time: it stops at the limit, and the page before is shown', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await set(page, 'answer', putBack(100));
+    await start(page, '/app/asked');
+    await poll(() => errors.get(page)!.length).toBe(1);
+    await poll(() => path(page)).toBe('/app/a');
+    await shows(page, 'a');
+    await settled(page);
+    expect((await read(page, 'asked')).length).toBe(21);
+    expect(errors.get(page)!.join()).toContain('/app/asked');
+  });
+
+  test('draws its page when it is put back as often as the limit allows, and counts anew after that', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await set(page, 'answer', putBack(20));
+    await start(page, '/app/asked');
+    await shows(page, 'asked');
+    await page.evaluate(() => { const { t } = window as any; t.asked.length = 0; t.events.length = 0; document.body.append(document.querySelector('route-view')!); });
+    await poll(async () => (await read(page, 'events')).length).toBe(1);
+    expect([await views(page), (await read(page, 'asked')).length, errors.get(page)]).toEqual([['asked'], 21, []]);
   });
 
   for (const order of [[0, 1], [1, 0]]) test(`starts anew when it is put back, and draws once: the old loader answers ${order[0] ? 'last' : 'first'}`, async ({ page }) => {

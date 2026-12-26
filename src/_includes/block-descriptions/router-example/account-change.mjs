@@ -43,14 +43,16 @@ function renew() { old.add(page.session); page.session = {}; } // what was asked
 function empty() {
   if (!document.body.hasChildNodes()) return;
   try { page.saveDraft(); } catch (error) { reportError(error); }
-  document.body.replaceChildren();
+  clear();
 }
+// The title last: a component may set it once more when it is taken out.
+function clear() { document.body.replaceChildren(); document.title = ''; }
 
 // After Back the browser may show a page as it was left. So each page is hidden when it is left, and loads anew
 // when it is brought back: the server names the account in the new document. It saves nothing then: what it holds may be
 // older than what is stored.
 addEventListener('pagehide', () => { renew(); document.documentElement.style.display = 'none'; });
-addEventListener('pageshow', (event) => { if (event.persisted) { document.body.replaceChildren(); location.reload(); } });
+addEventListener('pageshow', (event) => { if (event.persisted) { clear(); location.reload(); } });
 
 // For whatever asks for data and writes the answer to the page or a store. An old answer, or an old error, is dropped.
 // The promise gives false if the session is no longer the one it was asked in. A question can be asked again then; after

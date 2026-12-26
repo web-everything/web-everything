@@ -7,7 +7,7 @@
 export const guards = {};
 export const loaders = {};
 
-const limit = 20; // redirects and restarts in one visit
+const limit = 20; // redirects and restarts in one visit, also when the view is moved, or taken out and put back
 const freshWindow = 30_000; // milliseconds
 // Where the person was, by the key of the history entry. The address stands in where the browser gives no key.
 const places = new Map();
@@ -48,7 +48,7 @@ export class RouteViewElement extends HTMLElement {
   #ahead = new Map(); // what was fetched ahead, by path and query
   #off = new AbortController();
   #drawn = false; // it has drawn a page before
-  #where = null; // where the last visit leads to
+  #where = null; // the last visit and where it leads to, until something is drawn or cleared
 
   connectedCallback() {
     const { signal } = this.#off = new AbortController();
@@ -66,9 +66,14 @@ export class RouteViewElement extends HTMLElement {
       if (this.#latest !== event) return;
       const to = this.#match(event);
       // Put back, the person stays in place. If it was moved while a visit was under way, that visit goes on to its place.
-      const where = this.#restart && this.#where.href === location.href ? this.#where : { stays: this.#drawn };
-      if (to) this.#visit(event, to, new Visit(), where).catch(reportError);
-      else this.#clear();
+      // Either way it is a restart of that visit, as long as nothing was drawn.
+      const again = this.#where?.href === location.href;
+      const visit = again ? this.#where.visit : new Visit();
+      const where = again && this.#restart ? this.#where : { stays: this.#drawn };
+      if (again) visit.count += 1;
+      if (!to) this.#clear();
+      else if (visit.count <= limit) this.#visit(event, to, visit, where).catch(reportError);
+      else { report('refused, started again too often:', to.target.path); this.#refuse(to, visit); }
     };
     if (performance.getEntriesByType('navigation')[0]?.domContentLoadedEventStart) start(); // added later
     else document.addEventListener('DOMContentLoaded', start, { once: true, signal });
@@ -141,6 +146,7 @@ export class RouteViewElement extends HTMLElement {
       if (typeof answer?.then === 'function') report('a leave guard answers at once; a promise cannot hold the person');
       if (answer === false || typeof answer === 'string') {
         event.preventDefault();
+        if (!this.isConnected) return; // the guard has taken the view out: nobody is sent on, and the page does not move
         this.#stay();
         const address = addressFrom(answer, left);
         if (address) { visit.count += 1; navigation.navigate(address, { info: visit }); }
@@ -175,7 +181,7 @@ export class RouteViewElement extends HTMLElement {
 
   /** Runs the steps. clearPrefetched() starts them again; what an earlier start still brings no longer counts. */
   #visit(event, to, visit, where) {
-    this.#where = { ...where, href: to.target.url.href };
+    this.#where = { ...where, visit, href: to.target.url.href };
     return new Promise((resolve, reject) => {
       const ends = AbortSignal.any([event.signal, this.#off.signal]); // a newer visit, or the view is taken out
       if (ends.aborted) { resolve(); return; }
@@ -259,7 +265,7 @@ export class RouteViewElement extends HTMLElement {
     this.#hold(target);
     this.#drawn = true;
     this.#moved = !!place; // until the page is in that place
-    this.#restart = null;
+    this.#restart = this.#where = null;
   }
 
   /** The address of the page shown, and its history entry. A move to another part changes the route's hash too. */
@@ -281,7 +287,7 @@ export class RouteViewElement extends HTMLElement {
 
   /** Nothing is shown, and no page is current. */
   #clear() {
-    this.#shown = this.#restart = this.route = null;
+    this.#shown = this.#restart = this.#where = this.route = null;
     this.#nodes.splice(0).forEach((node) => node.remove());
   }
 
