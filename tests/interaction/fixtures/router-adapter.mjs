@@ -1,6 +1,6 @@
 // What router-example.spec.ts and its page (router-example.html) need from a router. This one is for the example on the
 // Router page. For another router, give a file with the same exports and put its path in ROUTER_ADAPTER. The spec reads
-// it in Node and the page reads it in the browser, so it imports nothing.
+// it in Node and the page reads it in the browser, so it may import other .mjs or .js files only by a relative path.
 const EXAMPLE = '/src/_includes/block-descriptions/router-example';
 
 /** The module files the page loads, by their address on the test server. */
