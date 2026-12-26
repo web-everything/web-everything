@@ -100,7 +100,9 @@ import {
   decideContradictoryVerdictHeal, buildContradictoryVerdictHealComment,
   // The merge gate's own "does this test-gaming finding still hold the head" rule.
   shouldReparkForTestTampering,
+  REVIEW_HOLD_LABELS,
 } from './lib/review-escalation.mjs';
+import { CHANGES_HEAD } from './lib/review-head-index.mjs';
 // #4140 — `decideRestampHumanClearance` names the carried clearance's actor from TRUSTED comments only, so a later
 // untrusted `cleared-human` marker cannot rename it (the other three parsers it reaches gate themselves).
 import { isTrustedMarkerAuthor, AUTOMATION_LOGINS } from './lib/marker-authorship.mjs';
@@ -387,7 +389,8 @@ export function newRulingsSince({ first, fresh, pr, headSha, ownBody = '' }) {
   const head = String(headSha).toLowerCase();
   const text = body => String(body).replace(/\r\n/g, '\n').trim();
   const isVerdict = body => {
-    if (!/^(?:✅|🔁|📌) (?:human )?review — /.test(body) && !/^<!-- review-verdict-carried /m.test(body)) return false;
+    if (!CHANGES_HEAD.test(body) && !/^(?:✅|🔁|📌) (?:human )?review — /.test(body)
+      && !/^<!-- review-verdict-carried /m.test(body)) return false;
     const named = [...body.matchAll(/<!--\s*reviewed-sha:\s*([0-9a-f]{7,40})/gi)];
     return !named.length || named.some(([, sha]) => head.startsWith(sha.toLowerCase()));
   };
@@ -396,7 +399,8 @@ export function newRulingsSince({ first, fresh, pr, headSha, ownBody = '' }) {
     ...thread.filter(c => isTrustedMarkerAuthor(c) && typeof c?.body === 'string' && text(c.body) !== text(ownBody)
       && isVerdict(text(c.body))).map(c => ({ what: 'a review verdict', id: c.node_id ?? c.id ?? null, body: c.body })),
   ];
-  const key = r => `${r.what}\n${text(r.body)}`;
+  // The id tells a comment posted again with the same words; the words tell an edit, and stand alone without an id.
+  const key = r => `${r.id ?? ''}\n${r.what}\n${text(r.body)}`;
   const seen = new Map();
   for (const r of rulings(first)) seen.set(key(r), (seen.get(key(r)) ?? 0) + 1);
   return rulings(fresh).filter(r => {
@@ -1376,7 +1380,8 @@ export function runReviewLabelCli({
     // land in the durable comment: a clearance nobody authorised now requires inventing a name AND inventing a
     // quoted instruction, which is a far brighter line than quietly adding a label. `we:skills-src/review/`
     // `SKILL.md` binds the agent side: `--reason` must quote the operator's in-conversation instruction.
-    if (!actorArg.trim()) {
+    // Judged as the record will hold it: a name that the marker builder reduces to nothing is no name.
+    if (!buildClearedHumanMarker(actorArg)) {
       fail(
         '--to=clear-human requires an explicit --actor=<name> — the clearance record must name who asked for '
         + 'it, and the default actor is not an answer (#2895)',
@@ -2388,8 +2393,8 @@ export function runReviewLabelCli({
   const postComment = () => {
     // Refused or failed after the swap: put back the holds it removed, so none is dropped without a record.
     const failKeepingHolds = (message, code) => {
-      const holds = to === 'clear-human' && swapped ? removals.filter(l => [REVIEW_LABELS.human,
-        REVIEW_LABELS.heldMechanical, REVIEW_LABELS.changes, REVIEW_LABELS.awaitingAdvisory].includes(l)) : [];
+      const holds = to === 'clear-human' && swapped
+        ? removals.filter(l => [...REVIEW_HOLD_LABELS, REVIEW_LABELS.awaitingAdvisory].includes(l)) : [];
       let restore = '';
       if (holds.length) {
         try { provider.setLabels(repo, pr, { add: holds.join(','), remove: [] }); }

@@ -252,7 +252,8 @@ export function recordReview({ dir = defaultHeadIndexDir(), repo, pr, head, netP
  * Is a review owed for this PR head? Pure. `seed` (from seedFromReviewComments) stands in for a missing record. `index` is the result of readHeadIndex.
  * owed:null + held:true means unknown (fail closed): hold the PR, do not treat it as nothing-owed.
  */
-const ACCEPT_HEAD = /^✅ review — accepted(?:\r?\n|$)/, CHANGES_HEAD = /^(?:🔁 )?(?:human )?review — changes requested(?:\r?\n|$)/;
+const ACCEPT_HEAD = /^✅ review — accepted(?:\r?\n|$)/;
+export const CHANGES_HEAD = /^(?:🔁 )?(?:human )?review — changes requested(?:\r?\n|$)/;
 // Any other trusted daemon/operator control comment (re-arm, stand-down, escalation, hold, pause, load-flake, supersede, or an
 // unknown future hold): a symbol/emoji-led first line naming one of those. A later one withdraws an earlier accept.
 // The first non-empty line (BOM / zero-width / leading markdown emphasis stripped) is tested for the keywords; a wider net only

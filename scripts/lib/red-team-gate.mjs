@@ -674,7 +674,15 @@ export function redTeamHeadRecords(comments, pr, head) {
 
 /** The newest result or hold a clearance had seen, written beside its `cleared-human` marker. */
 export const buildClearedSeenMarker = id => (/^[\w=-]+$/.test(String(id ?? '')) ? `<!-- cleared-seen: ${id} -->` : '');
-const CLEARED_SEEN_RE = /^<!-- cleared-human: [^<>\n]*--> <!-- cleared-seen: ([\w=-]+) -->\r?$/m;
+const CLEARED_SEEN_RE = /<!-- cleared-seen: ([\w=-]+) -->/;
+const CLEARED_SEEN_OPEN_RE = /<!--\s*cleared[-_\s]*seen/gi;
+/** The comment id a clearance says it had seen, wherever the field stands: undefined when it has none (written before
+ *  the field), null when the field is damaged or appears more than once. PURE. */
+const clearedSeen = body => {
+  const opened = body.match(CLEARED_SEEN_OPEN_RE)?.length ?? 0;
+  if (!opened) return undefined;
+  return (opened === 1 && CLEARED_SEEN_RE.exec(body)?.[1]) || null;
+};
 
 /**
  * Did the operator rule on the head's confirmed breaks? The gate handed THIS result over (a `round-cap` record that
@@ -717,10 +725,11 @@ function operatorRuled(records, pr, head, index) {
       // (it cites the original human comment); a single comment alone never proves it.
       && !(parseLatestHumanClearedSha([r.c]) !== null
         || (r.c && parseLatestHumanClearedSha(trusted.filter(x => !x.from && x.at <= r.at).map(x => x.c)) === reviewedShaOf(recordBody(r)))));
-    // A clearance that names what it saw counts only up to that comment; one that is not in the thread counts for
-    // nothing. A clearance without the field is judged by thread order alone.
-    const seen = cleared && CLEARED_SEEN_RE.exec(recordBody(cleared))?.[1];
-    const upTo = seen ? records.find(r => [r.c?.id, r.c?.node_id].some(id => String(id) === seen))?.at ?? -1 : Infinity;
+    // A clearance that names what it saw counts only up to that comment; one that is not in the thread, or a field
+    // that cannot be read, counts for nothing. A clearance without the field is judged by thread order alone.
+    const seen = cleared ? clearedSeen(recordBody(cleared)) : undefined;
+    const upTo = seen === undefined ? Infinity
+      : records.find(r => [r.c?.id, r.c?.node_id].some(id => id != null && String(id) === seen))?.at ?? -1;
     if (cap && cleared && !reaccepted && cleared.at > result.at && result.at <= upTo && gates.every(r =>
       !holds(r) || (cleared.at > r.at && r.at <= upTo))) return cleared;
     // A ruling inherited through a carry cannot approve this head's own later gate decisions.

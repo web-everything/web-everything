@@ -6,9 +6,9 @@ import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { evaluatePrGates } from '../lib/merge-gate-ci.mjs';
 import { computeNetDiffSignals, readDrainAcceptance } from '../merge-ai-prs.mjs';
-import { decideSetLabel, runReviewLabelCli, buildVerdictComment, defaultReadHumanOnlyHold, defaultReadTestGamingHold, reassertHumanClearance, isHumanSurfacePark, HUMAN_SURFACE_REPARK_RE, buildMechanicalHandoffMarker, withdrawParkOnLiveClearance } from '../review-set-label.mjs';
+import { decideSetLabel, newRulingsSince, runReviewLabelCli, buildVerdictComment,defaultReadHumanOnlyHold, defaultReadTestGamingHold, reassertHumanClearance, isHumanSurfacePark, HUMAN_SURFACE_REPARK_RE, buildMechanicalHandoffMarker, withdrawParkOnLiveClearance } from '../review-set-label.mjs';
 import { buildHumanSurfaceReparkComment } from '../conveyor/human-surface-repark.mjs';
-import { buildClearedHumanMarker, buildReviewedShaMarker } from '../lib/review-escalation.mjs';
+import { buildClearedHumanMarker, buildReviewedShaMarker, REVIEW_LABELS } from '../lib/review-escalation.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { renderRedTeamComment } from '../operations/review-extra-seats.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS, GATE_OUTCOMES,readRedTeamDisposition, redTeamGateMarker, redTeamRulingNeeded } from '../lib/red-team-gate.mjs';
@@ -164,7 +164,7 @@ describe('clear-human CLI hold ceremony', () => {
 
     // `arrive(written, ledger)` answers whether the late record is in the thread, given what was written so far.
     // `state(written)` overrides a PR read (or throws); `post` runs before a comment is recorded.
-    function ceremony(prLabels, first, arrive = () => false, extra = late, { state = () => ({}), post = () => {} } = {}) {
+    function ceremony(prLabels, first, arrive = () => false, extra = late, { state = () => ({}), post = () => {}, swap = () => {}, actor = 'operator' } = {}) {
       const written = [];
       let live = [...prLabels];
       const ledger = { appendLedgerVerdict: vi.fn(() => ({ ok: true })), appendApproval: vi.fn(() => ({ ok: true })) };
@@ -174,7 +174,7 @@ describe('clear-human CLI hold ceremony', () => {
         readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
         readPrState: () => ({ state: 'OPEN', headRefOid: head, headRefName: 'lane/x', baseRefName: 'release', labels: [...live], comments: thread(), body: '', ...state(written) }),
         readComments: () => thread(), readLabels: () => [...live],
-        setLabels: vi.fn((_r, _n, { add, remove = [] }) => { written.push('labels'); live = [...new Set([...live.filter(l => !remove.includes(l)), ...String(add).split(',')])]; }),
+        setLabels: vi.fn((_r, _n, { add, remove = [] }) => { swap(); written.push('labels'); live = [...new Set([...live.filter(l => !remove.includes(l)), ...String(add).split(',')])]; }),
         postComment: vi.fn((_r, _n, body) => { post(); written.push(body); }),
       };
       vi.spyOn(process, 'exit').mockImplementation(code => { throw Object.assign(new Error('exit'), { exitCode: code }); });
@@ -182,10 +182,9 @@ describe('clear-human CLI hold ceremony', () => {
       const chunks = [];
       let exitCode = 0;
       try {
-        runReviewLabelCli({ argv: ['7', '--repo=o/n', '--to=clear-human', '--actor=operator', '--reason=ruled', `--expect-head=${head}`], allowClearHuman: true, defaultActor: 'test', usage: 'test', provider, readHumanOnlyHold: () => true, buildComment: buildVerdictComment, successResult: o => ({ ok: true, ...o }), refusalResult: ({ decision }) => ({ error: decision.reason }), emit: s => chunks.push(s), readGrantScope: () => null, ...ledger });
+        runReviewLabelCli({ argv: ['7', '--repo=o/n', '--to=clear-human', `--actor=${actor}`, '--reason=ruled', `--expect-head=${head}`], allowClearHuman: true, defaultActor: 'test', usage: 'test', provider, readHumanOnlyHold: () => true,buildComment: buildVerdictComment, successResult: o => ({ ok: true, ...o }), refusalResult: ({ decision }) => ({ error: decision.reason }), emit: s => chunks.push(s), readGrantScope: () => null, ...ledger });
       } catch (e) { if (typeof e.exitCode === 'number') exitCode = e.exitCode; else throw e; }
-      // A refusal is written to fd 1 by the CLI, not to `emit`.
-      return { provider, written, exitCode, live, ledger };
+      return { provider, written, exitCode, live, ledger, printed: chunks.join('') };
     }
 
     // An accepted PR with a hold label swaps first. Each place is the first one to read after `extra` arrived.
@@ -199,6 +198,7 @@ describe('clear-human CLI hold ceremony', () => {
       expect(r.ledger.appendLedgerVerdict).not.toHaveBeenCalled();
       expect(r.ledger.appendApproval).not.toHaveBeenCalled();
       expect(r.written).toEqual([]);
+      return r;
     }
     function beforeSwap(extra) {
       const r = ceremony(swapFirst, seen, (_written, ledger) => ledger.appendApproval.mock.calls.length > 0, extra);
@@ -308,6 +308,71 @@ describe('clear-human CLI hold ceremony', () => {
       const ruling = asRuling(buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: head, reason: 'ruled' }));
       expect(ruling.body).not.toContain('cleared-seen');
       expect(held([...seen, late, ruling])).toBeNull();
+    });
+
+    it('refuses an actor that is empty once sanitized, before writing anything', () => {
+      const r = ceremony(['review:human'], [], () => false, late, { actor: '<>' });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.written).toEqual([]);
+      expect(r.ledger.appendLedgerVerdict).not.toHaveBeenCalled();
+      expect(r.ledger.appendApproval).not.toHaveBeenCalled();
+    });
+    it('leaves the field out when the newest hold has no id', () => {
+      const r = ceremony(labels, [result(undefined, '2026-10-18T01:00:00Z'), cap(undefined, '2026-10-18T02:00:00Z')]);
+      expect(r.exitCode).toBe(0);
+      expect(r.provider.postComment.mock.calls[0][2]).not.toContain('cleared-seen');
+    });
+
+    function namesNew(extra) {
+      expect(beforeLedger(extra).printed).toContain(`(comment ${extra.id})`);
+    }
+    it('names the new hold in the refusal', () => namesNew(late));
+    it('names the new red-team result in the refusal', () => namesNew(newResult));
+    it('names the new review verdict in the refusal', () => namesNew(newVerdict));
+
+    // The comment after the swap fails; `label` was taken off by the swap.
+    function putsBack(label) {
+      const r = ceremony([...labels, label], seen, () => false, late, { post: () => { throw new Error('offline'); } });
+      expect(r.exitCode).toBe(1);
+      expect(r.provider.setLabels.mock.calls.at(-1)[2]).toEqual({ add: label, remove: [] });
+      expect(r.live).toContain(label);
+    }
+    it('puts review:pending back', () => putsBack(REVIEW_LABELS.pending));
+    it('puts review:changes back', () => putsBack(REVIEW_LABELS.changes));
+    it('puts review:human back', () => putsBack(REVIEW_LABELS.human));
+    it('puts the mechanical hold back', () => putsBack(REVIEW_LABELS.heldMechanical));
+    it('puts the awaiting-advisory label back', () => putsBack(REVIEW_LABELS.awaitingAdvisory));
+    it('names the holds it could not put back', () => {
+      let failed = false;
+      const r = ceremony([...labels, REVIEW_LABELS.pending, REVIEW_LABELS.human], seen, () => false, late, {
+        post: () => { failed = true; throw new Error('offline'); },
+        swap: () => { if (failed) throw new Error('offline'); },
+      });
+      expect(r.exitCode).toBe(1);
+      expect(r.live).not.toContain(REVIEW_LABELS.pending);
+      const [, named] = r.printed.split('could NOT put back ');
+      expect(named).toContain(REVIEW_LABELS.pending);
+      expect(named).toContain(REVIEW_LABELS.human);
+    });
+
+    const asThread = (...comments) => ({ first: seen, fresh: comments, pr: 7, headSha: head });
+    it('counts a hold posted again with the same words as new', () => {
+      const again = { ...seen[1], id: 'IC_cap_again' };
+      expect(newRulingsSince(asThread(seen[0], again)).map(r => r.id)).toEqual(['IC_cap_again']);
+      let reads = 0;
+      const r = ceremony(swapFirst, [seen[0]], () => true, seen[1], { state: () => (reads++ ? { comments: [seen[0], again] } : {}) });
+      expect(r.exitCode).toBe(1);
+      expect(r.written).toEqual([]);
+    });
+    it('matches records without an id by their words', () => {
+      const { id: _id, ...bare } = seen[1];
+      expect(newRulingsSince({ first: [bare], fresh: [{ ...bare }], pr: 7, headSha: head })).toEqual([]);
+    });
+    it('knows a changes heading without an emoji', () => {
+      for (const heading of ['review \u2014 changes requested', 'human review \u2014 changes requested']) {
+        const verdict = { ...bot, id: 'IC_plain', body: `${heading}\n\nRecorded by reviewer.` };
+        expect(newRulingsSince(asThread(...seen, verdict)).map(r => r.id)).toEqual(['IC_plain']);
+      }
     });
   });
   it('refuses an absent hold without writing', () => {
