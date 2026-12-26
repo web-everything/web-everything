@@ -8,7 +8,7 @@
 abstract class CustomExpressionParser {
     // null when the input does not match
     abstract tryParse(input: string, context?: ParseContext):
-        { parsed: ParsedExpression, remaining: string } | null;
+        { parsed: ParsedExpression, remaining: string, combines?: true } | null;
 }
 {% endhighlight %}
 
