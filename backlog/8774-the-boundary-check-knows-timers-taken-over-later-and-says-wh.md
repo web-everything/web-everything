@@ -19,6 +19,7 @@ A file with its own timer name can take the global one over later: a text for it
 - [A3] For a file that is replaced by renaming right after it is opened, the check and the text at the head of we:scripts/lib/constellation-boundary.mjs say the same. Today the check refuses it, and the text says that it is read whole. The next run reads the new file either way.
 - [A4] Code in a text is a finding in the blocked home however the text reaches what runs it, also through another program as in `node -e`; or the head of the module names the form as not seen, as it does today. Each has a test, and no file of today gets a new finding.
 - [A5] Test code that code of another home loads in a way that neither reader of the check can name counts as used, or the head of the module names the form, as it does today: a template with a computed part after the whole file name, a name that is joined from parts, a name that a call changes, and a text with a computed path.
+- [A6] A finding for an import that is computed, or that stands in a text that is run, also names each file that the check can still tell. A run that is limited to such a file then fails too.
 
 ## Non-goals
 
