@@ -386,6 +386,49 @@ describe('attributes and properties of different names', () => {
     expect(vue).toContain("'^keep-alive': props.keepAlive === true ? '' : props.keepAlive === false ? null : props.keepAlive,");
   });
 
+  it.each([
+    ['café', 'CAFé'],
+    ['straße', 'STRAßE'],
+    ['ﬃ-value', 'ﬃ-VALUE'],
+    ['cafe\u0301', 'CAFE\u0301'],
+    ['CAFÉ', 'CAFÉ'],
+    ['ONÉ', 'onÉ'],
+    ['onİ', 'onİ'],
+    ['onK', 'onK'],
+  ])('preserves non-ASCII attribute names in React: %s', (name, key) => {
+    const source = generateWrapper({
+      ...view, attributes: [{ name, fieldName: 'label', type: { text: 'string' } }], members: [],
+    }, 'react');
+    expect(source).toContain(`'${key}': label`);
+    const { code } = transformSync(source.replace(/^import .*$/m, ''), { loader: 'tsx', format: 'cjs' });
+    const module = { exports: {} };
+    // Capture the actual generated binding without requiring React in this tooling package.
+    new Function('module', 'React', 'useRef', 'useEffect', code)(module,
+      { createElement: (_tag, { ref, ...attributes }) => attributes }, () => ({ current: null }), () => {});
+    const bindings = module.exports.default({ label: 'supplied value' });
+    expect(bindings).toEqual({ [key]: 'supplied value' });
+  });
+
+  it('preserves non-ASCII attribute names in React', () => {
+    const source = generateWrapper({
+      ...view, attributes: [{ name: 'café', fieldName: 'label', type: { text: 'string' } }], members: [],
+    }, 'react');
+    expect(source).toContain("'CAFé': label");
+    const { code } = transformSync(source.replace(/^import .*$/m, ''), { loader: 'tsx', format: 'cjs' });
+    const module = { exports: {} };
+    const element = document.createElement('view-sample');
+    // Exercise the emitted binding with an attribute writer, not a full React renderer.
+    // The source assertion above is essential: happy-dom also lowercases non-ASCII letters.
+    new Function('module', 'React', 'useRef', 'useEffect', code)(module,
+      { createElement: (_tag, { ref, ...attributes }) => {
+        Object.entries(attributes).forEach(([name, value]) => element.setAttribute(name, value));
+        return element;
+      } }, () => ({ current: null }), () => {});
+    expect(module.exports.default({ label: 'supplied value' })).toBe(element);
+    expect(element.getAttributeNames()).toEqual(['café']);
+    expect(element.getAttribute('café')).toBe('supplied value');
+  });
+
   it.each(TARGETS)('leaves out read-only properties (%s)', (target) => {
     expect(generateWrapper(view, target)).not.toContain('shownRoute');
   });

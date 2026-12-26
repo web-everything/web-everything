@@ -266,10 +266,13 @@ const vuePropCtor = (type) => {
 /**
  * The key that makes React 19 write an attribute. By the attribute's own name it would set a property wherever the
  * element has one: for `scroll` it would replace the element's method, and a read-only property would throw. No
- * property is written in capitals, and in an HTML document an attribute's name is stored in small letters.
- * A name that starts with `on` stays in small letters, as React has rules of its own for those.
+ * property is written in capitals, and HTML lowercases only ASCII letters in attribute names.
+ * A name that starts with `on` uses ASCII lowercase, as React has rules of its own for those.
+ * Non-ASCII characters must stay unchanged, including those whose case mapping expands.
  */
-const reactAttribute = (name) => `'${/^on/i.test(name) ? name.toLowerCase() : name.toUpperCase()}'`;
+const reactAttribute = (name) => `'${/^on/i.test(name)
+  ? name.replace(/[A-Z]/g, (letter) => letter.toLowerCase())
+  : name.replace(/[a-z]/g, (letter) => letter.toUpperCase())}'`;
 /** What React writes there; nothing for null and undefined. */
 const reactValue = (a) => (isWord(a.name) ? `${attrFieldName(a)} == null ? undefined : String(${attrFieldName(a)})` : attrFieldName(a));
 
