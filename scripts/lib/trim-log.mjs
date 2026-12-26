@@ -6,8 +6,9 @@
  *   log lacks, and holds the old log's nine permission bits before the rename. If its owner or group is not the old
  *   log's, it keeps only the owner's read and write bits. A link or anything but a regular file is left alone. Never
  *   throws: on any error, and on a failed rename, the old file stays as it was and the temporary file is removed.
- *   There is no lock. Right before the rename the log is looked at again, and the trim is given up when its size,
- *   its rights, its owner or group, or the file under its name has changed. A line added between that look and the rename is lost, and so is one that a writer
+ *   There is no lock. The log is looked at again before the temporary file gets any group or other bit, and once more
+ *   right before the rename; the trim is given up when its size, its rights, its owner or group, or the file under
+ *   its name has changed. A line added between that look and the rename is lost, and so is one that a writer
  *   which opened the log before the rename adds after it.
  *   Only verify-lane's writer of the run log uses this; heavy-admission trims its own writes of that log in place.
  */
@@ -46,9 +47,15 @@ export function trimLog(file, maxBytes, { rename = renameSync } = {}) {
     temporary = path;
     writeFileSync(target, kept);
     const made = fstatSync(target);
-    fchmodSync(target, made.uid === old.uid && made.gid === old.gid ? rights : rights & 0o600);
-    const now = lstatSync(file);
-    if (['dev', 'ino', 'size', 'mode', 'uid', 'gid'].some((key) => now[key] !== old[key])) return;
+    const changed = () => {
+      const now = lstatSync(file);
+      return ['dev', 'ino', 'size', 'mode', 'uid', 'gid'].some((key) => now[key] !== old[key]);
+    };
+    // Group and other bits come last: only after a look at the log, and with one more look before the rename.
+    fchmodSync(target, rights & 0o600);
+    if (changed()) return;
+    if (made.uid === old.uid && made.gid === old.gid) fchmodSync(target, rights);
+    if (changed()) return;
     rename(temporary, file);
   } catch { /* the old log stays */ } finally {
     for (const fd of [source, target]) {
