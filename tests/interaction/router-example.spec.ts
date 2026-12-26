@@ -1,5 +1,5 @@
 import { expect, test as base, type Page } from '@playwright/test';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import * as sample from './fixtures/router-adapter.mjs';
 
@@ -7,13 +7,18 @@ import * as sample from './fixtures/router-adapter.mjs';
 // (src/_includes/block-descriptions/router-example/). The fixture stands at every address of the test site.
 // The tests reach the router's files, its registries, its messages and its numbers through an adapter:
 // fixtures/router-adapter.mjs for the example, or the file that ROUTER_ADAPTER names, for another router.
-const CHOSEN = process.env.ROUTER_ADAPTER ? resolve(process.env.ROUTER_ADAPTER) : undefined;
-const adapter: typeof sample = CHOSEN ? require(CHOSEN) : sample;
+const choose = (env: Record<string, string | undefined>): { file?: string; adapter: typeof sample } => {
+  const file = env.ROUTER_ADAPTER ? resolve(env.ROUTER_ADAPTER) : undefined;
+  return { file, adapter: file ? require(file) : sample };
+};
+const { file: CHOSEN, adapter } = choose(process.env);
 const { freshFor, kept, inARow } = adapter.limits;
+/** A reason is a text that says something. `true` is none. */
+const isReason = (why: unknown) => typeof why === 'string' && why.trim() !== '';
 /** Skips a test only if the adapter says that it cannot be made on its router, with the adapter's reason. */
 const checkable = (name: 'keysDropped' | 'expiresByItself') => {
-  const why = (adapter.unchecked as Record<string, string>)[name];
-  test.skip(!!why, `not checked, says the adapter: ${why}`);
+  const why = (adapter.unchecked as Record<string, unknown>)[name];
+  test.skip(isReason(why), `not checked, says the adapter: ${why}`);
 };
 const FIXTURE = 'tests/interaction/fixtures/router-example.html';
 /** Where the page finds the adapter. Another router's file may stand anywhere: the tab gets it at this address. */
@@ -27,15 +32,15 @@ const errors = new WeakMap<Page, string[]>();
  */
 const served = new WeakMap<Page, { body: string; count: number; held: boolean; most: number }>();
 
-/** Prepares a tab, once. */
-async function prepare(page: Page) {
+/** Prepares a tab, once. `file` is the adapter that its pages get, if it is not the example's. */
+async function prepare(page: Page, file = CHOSEN) {
   page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && adapter.isReport(message.text())) errors.get(page)!.push(message.text()); });
   await page.route((url) => url.pathname.startsWith('/app/') || ['/', '/login'].includes(url.pathname), (route) => {
     const now = served.get(page)!;
     now.count += 1;
     return route.fulfill(now.held || now.count > now.most ? { status: 204 } : { contentType: 'text/html', body: now.body });
   });
-  if (CHOSEN) await page.route((url) => url.pathname === ADAPTER, (route) => route.fulfill({ contentType: 'text/javascript', body: readFileSync(CHOSEN, 'utf8') }));
+  if (file) await page.route((url) => url.pathname === ADAPTER, (route) => route.fulfill({ contentType: 'text/javascript', body: readFileSync(file, 'utf8') }));
   return page;
 }
 
@@ -50,7 +55,7 @@ const test = base.extend({
 });
 
 /** Another tab beside it, for one test, which closes it. */
-const beside = async (page: Page) => prepare(await page.context().newPage());
+const beside = async (page: Page, file?: string) => prepare(await page.context().newPage(), file);
 
 /**
  * `first` runs in each document of this test, before the page's own scripts. With `most` it gives back the tab as soon as
@@ -181,8 +186,27 @@ test('the numbers and the reasons of the adapter are ones that the page allows',
   expect(freshFor > 0 && Number.isInteger(kept) && kept > 0, 'a fresh time, and a limited number of results').toBe(true);
   for (const [name, why] of Object.entries(adapter.unchecked)) {
     expect(['keysDropped', 'expiresByItself']).toContain(name);
-    expect(String(why).trim(), `the reason for ${name}`).not.toBe('');
+    expect(isReason(why), `the reason for ${name} is a text`).toBe(true);
   }
+  expect([true, 1, {}, '', ' ', undefined].filter(isReason)).toEqual([]);
+});
+
+test('ROUTER_ADAPTER chooses the adapter, for the spec and for the page', async ({ page }, testInfo) => {
+  // The adapter in use, with a mark that shows where it was read.
+  const file = testInfo.outputPath('marked-adapter.mjs');
+  const mark = "\nexport const mark = 'marked';\nif (globalThis.document) document.documentElement.dataset.adapter = mark;\n";
+  writeFileSync(file, readFileSync(CHOSEN ?? ADAPTER.slice(1), 'utf8') + mark);
+  expect(choose({})).toEqual({ file: undefined, adapter: sample });
+  const chosen = choose({ ROUTER_ADAPTER: file });
+  expect([chosen.file, (chosen.adapter as any).mark]).toEqual([file, 'marked']);
+  const markOf = (tab: Page) => tab.evaluate(() => document.documentElement.dataset.adapter);
+  await open(page);
+  expect(await markOf(page)).toBeUndefined();
+  const other = await beside(page, chosen.file);
+  await open(other);
+  await shows(other, 'a');
+  expect(await markOf(other)).toBe('marked');
+  await other.close();
 });
 
 test('a form sent with POST and a download go their normal way', async ({ page }) => {
