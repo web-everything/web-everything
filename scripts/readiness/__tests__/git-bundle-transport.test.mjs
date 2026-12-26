@@ -951,6 +951,16 @@ describe('what the client prints and saves about a refusal or a warning', () => 
     ['an object whose then returns a promise', text => () => ({ then: () => Promise.reject(new Error(text)) })],
     ['an object whose then throws', text => () => ({ then: () => { throw new Error(text); } })],
     ['an object that answers twice', text => () => ({ then: (_done, fail) => { fail(new Error(text)); return Promise.reject(new Error(text)); } })],
+    ['a thenable resolving to a rejected promise', text => () => ({ then(resolve) { resolve(Promise.reject(new Error(text))); } })],
+    ['a thenable resolving asynchronously to a rejected promise', text => () => ({ then(resolve) {
+      queueMicrotask(() => resolve(Promise.reject(new Error(text))));
+    } })],
+    ['a thenable resolving to another rejecting thenable', text => () => ({ then(resolve) {
+      resolve({ then(nestedResolve) { nestedResolve(Promise.reject(new Error(text))); } });
+    } })],
+    ['a thenable resolving to a value whose then getter throws', text => () => ({ then(resolve) {
+      resolve({ get then() { throw new Error(text); } });
+    } })],
   ];
   it.each(returned)('a warning callback may return %s', async (_form, make) => {
     const mark = made(), warningSink = vi.fn(), onWarning = vi.fn(make(`db_password=${mark}`));
