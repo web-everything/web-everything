@@ -24,6 +24,9 @@ The review of PR #8071 found these in `we:blocks/renderers/jsx/render-strategy/c
 | `<b>{{ '&lt;' }}</b>` | `{'&lt;'}` shows `&lt;`, where the page shows `<` |
 | a loop around `{{@item.name}}, ` | the space after the comma is lost |
 | an `if` whose condition is `0` or `NaN` | `{COND && BODY}` shows that number, where the page shows nothing |
+| `<template type="for-each" items="rows"><p title={item.name}>x</p></template>`, also with `as user` and `{user.name}` | the braces are kept, and their `item` is now the row, without a diagnostic; a template gives such braces no value |
+
+New with that PR: a loop without a name is converted too, so the row above about `title={item.name}` also happens where the source names no `item`: an `item` of the page in the braces of an attribute, as in `onClick={() => item.save()}`, then is the row.
 
 New with that PR: when the braces of two attributes each hold a lone quote, the part between them can stay as it is. Mostly a diagnostic says so. None does for a `{{` right after a `=` in a text, as in `<p a={/'/}>x={{q}}<i a={/'/}/></p>`, nor in very rare sources with several such quotes and a `}` in a text. Before it, that part was converted.
 
@@ -39,6 +42,7 @@ New with that PR: when the braces of two attributes each hold a lone quote, the 
 | `<p style={ok ? {a: 1} : null}>x</p>`, `{f({a: 1})}` | `{a: 1}` becomes `{{ a: 1 }}` |
 | `{a && <>x</>}` | the fragment stays in the template, and is there twice after `lift` |
 | `{xs.map(x => <li>{f(x)}</li>)}` | the loop ends at the first `)}` in its body |
+| `{a === "x" && <b onclick={f}>{c}</b>}`, `{/x/.test(a) && <b>{c}</b>}`, and every other condition that is refused | the outer braces stay, with a diagnostic, but what is in them is converted: `on:click` and `{{ c }}`. New with that PR; before it, the condition was written into the attribute, broken where it holds a `"`. Leave all of it as it is, or say in the message that only the outer braces are |
 | `{a && <b>` 400 times | 60 ms, and about eight times as much for each doubling |
 
 `lower` still works with patterns. Most of its rows go away if it reads its source once, as `lift` does since PR #8071.
