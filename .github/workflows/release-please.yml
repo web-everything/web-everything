@@ -42,6 +42,7 @@ jobs:
       pull-requests: write # it opens and updates the Release PR, and labels and comments on it
     outputs:
       releases_created: ${{ steps.release.outputs.releases_created == 'true' || steps.tagged.outputs.released == 'true' }}
+      version: ${{ steps.expected.outputs.version }}
     steps:
       - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         id: release
@@ -72,7 +73,7 @@ jobs:
           released=false
           draft="$(ask "repos/$repo/releases/tags/contracts-v$version" --jq .draft)"
           if [ "$draft" = false ]; then
-            commit="$(ask "repos/$repo/commits/contracts-v$version" --jq .sha)"
+            commit="$(ask "repos/$repo/commits/tags/contracts-v$version" --jq .sha)"
             if [ "$commit" = "$GITHUB_SHA" ]; then
               code="$(curl -sS --retry 3 -o /dev/null -w '%{http_code}' "https://registry.npmjs.org/@webeverything%2Fcontracts/$version")"
               case "$code" in
@@ -83,6 +84,23 @@ jobs:
             fi
           fi
           echo "released=$released" >> "$GITHUB_OUTPUT"
+      # Which version is being released, read from the commit itself. The two jobs below compare the package with it.
+      - name: Say which version this release is
+        id: expected
+        if: ${{ !cancelled() && (steps.release.outputs.releases_created == 'true' || steps.tagged.outputs.released == 'true') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/.release-please-manifest.json?ref=$GITHUB_SHA" | jq -r '.contracts // empty')"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The release manifest at this commit holds no version of the form 1.2.3; pre-releases are not published."
+            exit 1
+          fi
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/contracts-v$version" --jq .sha)" != "$GITHUB_SHA" ]; then
+            echo "::error::The release tag of this version is not on this commit. Run the tagged commit's run again."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   # Installs, checks and packs. It can read the repository and nothing else.
   pack:
@@ -90,7 +108,7 @@ jobs:
     # `always()`: a failure in the release-please job after the release was made does not skip the publish.
     # `releases_created == 'true'` still holds it to real releases. One package here: when a second one comes, this
     # output and the step that looks for the release need one answer per package.
-    if: always() && needs.release-please.outputs.releases_created == 'true'
+    if: always() && needs.release-please.outputs.releases_created == 'true' && needs.release-please.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read # checkout and the history fetch
@@ -116,6 +134,8 @@ jobs:
         run: npm run check:standards
       - name: Pack the package, and refuse one that is not whole
         id: pack
+        env:
+          VERSION: ${{ needs.release-please.outputs.version }}
         run: |
           out="$RUNNER_TEMP/pack"
           mkdir -p "$out/unpacked"
@@ -123,6 +143,10 @@ jobs:
           mv "$out"/*.tgz "$out/package.tgz"
           tar -xzf "$out/package.tgz" -C "$out/unpacked"
           node scripts/ci/check-packed-package.mjs "$out/unpacked/package"
+          if ! jq -e --arg version "$VERSION" '.name == "@webeverything/contracts" and .version == $version and ($version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$out/unpacked/package/package.json" > /dev/null 2>&1; then
+            echo "::error::The packed package does not have the name and version of the release."
+            exit 1
+          fi
           sum="$(sha256sum "$out/package.tgz")"
           echo "sha256=${sum%% *}" >> "$GITHUB_OUTPUT"
       - name: Keep the packed file for the publish job
@@ -139,6 +163,12 @@ jobs:
     needs: [release-please, pack]
     if: always() && needs.pack.result == 'success' && needs.release-please.outputs.releases_created == 'true'
     runs-on: ubuntu-latest
+    # One publish at a time, in either workflow, so that the look at `latest` is not overtaken.
+    concurrency:
+      group: npm-publish-contracts
+      cancel-in-progress: false
+      queue: max # a third publish waits too; it never cancels the one that waits
+    timeout-minutes: 15
     environment: npm-publish # to be limited to the branch main, in the repository's settings
     permissions:
       id-token: write # npm provenance (Sigstore OIDC), and npm's trusted publishing
@@ -171,6 +201,8 @@ jobs:
       # The name and publish settings must be the expected ones. The file is then made again from
       # the folder that was checked, so that what is published is what was looked at.
       - name: Check the packed package is the one expected
+        env:
+          VERSION: ${{ needs.release-please.outputs.version }}
         run: |
           file="$RUNNER_TEMP/pack/package.tgz"
           dir="$RUNNER_TEMP/expected"
@@ -180,16 +212,39 @@ jobs:
           if printf '%s\n' "$kinds" | grep -q -v '^[-d]' \
             || printf '%s\n' "$names" | grep -q -v -E '^package(/|$)' \
             || printf '%s\n' "$names" | grep -q -E '(^|/)\.\.(/|$)'; then
-            echo "::error::The packed package does not have the name and publish settings that are expected."
+            echo "::error::The packed package does not have the name, version and publish settings that are expected."
             exit 1
           fi
           mkdir "$dir"
           tar -xzf "$file" -C "$dir" package
-          if ! jq -e -s 'length == 1 and .[0].name == "@webeverything/contracts" and .[0].publishConfig == {"access":"public","provenance":true}' "$dir/package/package.json" > /dev/null 2>&1; then
-            echo "::error::The packed package does not have the name and publish settings that are expected."
+          if ! jq -e -s --arg version "$VERSION" 'length == 1 and .[0].name == "@webeverything/contracts" and .[0].version == $version and ($version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and .[0].publishConfig == {"access":"public","provenance":true}' "$dir/package/package.json" > /dev/null 2>&1; then
+            echo "::error::The packed package does not have the name, version and publish settings that are expected."
             exit 1
           fi
           tar -czf "$file" -C "$dir" package
+      # A run started again after a newer release must not move `latest` back. The registry is asked without a token.
+      - name: Refuse a version older than the latest published one
+        env:
+          VERSION: ${{ needs.release-please.outputs.version }}
+        run: |
+          code="$(curl -sS --retry 3 -o "$RUNNER_TEMP/registry.json" -w '%{http_code}' https://registry.npmjs.org/@webeverything%2Fcontracts)" || code=000
+          case "$code" in
+            404)
+              # Only the registry's own answer says that nothing is published yet.
+              if jq -e -s '. == [{"error":"Not found"}]' "$RUNNER_TEMP/registry.json" > /dev/null 2>&1; then exit 0; fi
+              latest='' ;;
+            200)
+              latest="$(jq -r -s 'if length == 1 then .[0]["dist-tags"].latest | strings | select(test("^[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?\\z")) else empty end' "$RUNNER_TEMP/registry.json" 2>/dev/null)" || latest='' ;;
+            *) echo "::error::The registry did not say what it has (HTTP $code). Run this job again."; exit 1 ;;
+          esac
+          if [ -z "$latest" ]; then
+            echo "::error::What the registry says is the latest version cannot be read. Run this job again."
+            exit 1
+          fi
+          if ! jq -e -n --arg version "$VERSION" --arg latest "$latest" 'def core: split("-")[0] | split(".") | map(tonumber); ($version | core) >= ($latest | core)' > /dev/null 2>&1; then
+            echo "::error::A newer version is published already. A fix of an older line is not published by this workflow."
+            exit 1
+          fi
       - name: Publish with trusted publishing
         if: vars.NPM_TRUSTED_PUBLISHING == 'true'
         run: npm publish "$RUNNER_TEMP/pack/package.tgz" --provenance --access public

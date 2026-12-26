@@ -587,6 +587,8 @@ const RIGHTS = {
     triggers: { push: { tags: ['contracts-v*'] }, workflow_dispatch: {} },
     workflow: job({}),
     jobs: {
+      expected: inSteps({ 'Say which version this release is': ['github.token'] },
+        { contents: 'read' }),
       pack: job({ contents: 'read' }),
       publish: inSteps({ Publish: ['NPM_TOKEN'] }, { 'id-token': 'write' }),
     },
@@ -595,7 +597,9 @@ const RIGHTS = {
     triggers: { push: { branches: ['main'] } },
     workflow: job({}),
     jobs: {
-      'release-please': inSteps({ 'Look for this commit\'s release': ['github.token'] },
+      'release-please': inSteps({
+        'Look for this commit\'s release': ['github.token'], 'Say which version this release is': ['github.token'],
+      },
         { contents: 'write', 'pull-requests': 'write' }),
       pack: job({ contents: 'read' }),
       publish: inSteps({ Publish: ['NPM_TOKEN'] }, { 'id-token': 'write' }),
@@ -1774,6 +1778,7 @@ describe('publishing: only a release, and one way at a time', () => {
   const SAME = 'Check the packed file is the one that was made';
   const EXPECTED = 'Check the packed package is the one expected';
   const CHECK = 'Look for this commit\'s release';
+  const NEWEST = 'Refuse a version older than the latest published one';
   const SETUP_NODE = 'actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020';
   const CHECKOUT = {
     uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'timeout-minutes': 3, with: { 'fetch-depth': 50 },
@@ -1789,21 +1794,19 @@ describe('publishing: only a release, and one way at a time', () => {
     { name: 'Install', run: 'pnpm install --frozen-lockfile' },
     { name: 'Repo health gate', run: 'npm run check:standards' },
   ];
-  const VERIFY_TAG = {
-    name: 'Verify tag matches contracts version', if: "github.event_name == 'push'",
-    run: 'PKG_VERSION="$(node -p "require(\'./contracts/package.json\').version")"\n'
-      + 'TAG_VERSION="${GITHUB_REF_NAME#contracts-v}"\n'
-      + 'if [ "$PKG_VERSION" != "$TAG_VERSION" ]; then\n'
-      + '  echo "::error::Tag ${GITHUB_REF_NAME} (${TAG_VERSION}) does not match contracts/package.json version (${PKG_VERSION})."\n'
-      + '  exit 1\n'
-      + 'fi\n',
-  };
-  const PACKING = [
+  const WHICH = 'Say which version this release is';
+  /** The version of the release, as the job named `from` says it. */
+  const versionOf = from => ({ VERSION: `\${{ needs.${from}.outputs.version }}` });
+  const packing = from => [
     {
-      name: PACK, id: 'pack',
+      name: PACK, id: 'pack', env: versionOf(from),
       run: 'out="$RUNNER_TEMP/pack"\nmkdir -p "$out/unpacked"\n(cd contracts && npm pack --pack-destination "$out")\n'
         + 'mv "$out"/*.tgz "$out/package.tgz"\ntar -xzf "$out/package.tgz" -C "$out/unpacked"\n'
-        + 'node scripts/ci/check-packed-package.mjs "$out/unpacked/package"\nsum="$(sha256sum "$out/package.tgz")"\n'
+        + 'node scripts/ci/check-packed-package.mjs "$out/unpacked/package"\n'
+        + 'if ! jq -e --arg version "$VERSION" \'.name == "@webeverything/contracts" and .version == $version'
+        + ' and ($version | test("^[0-9]+\\\\.[0-9]+\\\\.[0-9]+$"))\' "$out/unpacked/package/package.json" > /dev/null 2>&1; then\n'
+        + '  echo "::error::The packed package does not have the name and version of the release."\n  exit 1\nfi\n'
+        + 'sum="$(sha256sum "$out/package.tgz")"\n'
         + 'echo "sha256=${sum%% *}" >> "$GITHUB_OUTPUT"\n',
     },
     {
@@ -1816,10 +1819,12 @@ describe('publishing: only a release, and one way at a time', () => {
     },
   ];
   /** The job that publishes, whole: it checks nothing out and installs nothing. */
-  const publishJob = (start, dry, dryLogged) => ({
+  const publishJob = (start, from, dry, dryLogged) => ({
     ...start,
     'runs-on': 'ubuntu-latest',
     environment: 'npm-publish',
+    concurrency: { group: 'npm-publish-contracts', 'cancel-in-progress': false, queue: 'max' },
+    'timeout-minutes': 15,
     permissions: { 'id-token': 'write' },
     steps: [
       { name: SAY, env: { TRUSTED_PUBLISHING: `\${{ ${VARIABLE} }}` } },
@@ -1837,7 +1842,8 @@ describe('publishing: only a release, and one way at a time', () => {
         run: 'sum="$(sha256sum "$RUNNER_TEMP/pack/package.tgz")"\n'
           + 'if [ "${sum%% *}" != "$EXPECTED" ]; then echo "::error::The packed file is not the one that was made."; exit 1; fi\n',
       },
-      { name: EXPECTED },
+      { name: EXPECTED, env: versionOf(from) },
+      { name: NEWEST, env: versionOf(from) },
       { name: 'Publish with trusted publishing', if: ON, run: `${PUBLISH}${dryLogged}` },
       { name: 'Publish', if: OFF, run: `${PUBLISH}${dry}`, env: { NODE_AUTH_TOKEN: '${{ secrets.NPM_TOKEN }}' } },
     ],
@@ -1861,6 +1867,7 @@ describe('publishing: only a release, and one way at a time', () => {
           permissions: { contents: 'write', 'pull-requests': 'write' },
           outputs: {
             releases_created: "${{ steps.release.outputs.releases_created == 'true' || steps.tagged.outputs.released == 'true' }}",
+            version: '${{ steps.expected.outputs.version }}',
           },
           steps: [
             {
@@ -1871,13 +1878,18 @@ describe('publishing: only a release, and one way at a time', () => {
               name: CHECK, id: 'tagged', if: "${{ !cancelled() && steps.release.outputs.releases_created != 'true' }}",
               env: { GH_TOKEN: '${{ github.token }}' },
             },
+            {
+              name: WHICH, id: 'expected',
+              if: "${{ !cancelled() && (steps.release.outputs.releases_created == 'true' || steps.tagged.outputs.released == 'true') }}",
+              env: { GH_TOKEN: '${{ github.token }}' },
+            },
           ],
         },
-        pack: packJob({ needs: 'release-please', if: `always() && ${RELEASED}` },
-          [CHECKOUT, HISTORY, ...INSTALL, ...PACKING]),
+        pack: packJob({ needs: 'release-please', if: `always() && ${RELEASED} && needs.release-please.outputs.version != ''` },
+          [CHECKOUT, HISTORY, ...INSTALL, ...packing('release-please')]),
         publish: publishJob({
           needs: ['release-please', 'pack'], if: `always() && needs.pack.result == 'success' && ${RELEASED}`,
-        }, '', ''),
+        }, 'release-please', '', ''),
       },
     },
     [BY_HAND]: {
@@ -1891,13 +1903,22 @@ describe('publishing: only a release, and one way at a time', () => {
       },
       permissions: {},
       jobs: {
-        pack: packJob({}, [CHECKOUT, HISTORY, OWN_HISTORY, ...INSTALL, VERIFY_TAG, ...PACKING]),
-        publish: publishJob({ needs: 'pack' }, DRY, DRY_LOG),
+        expected: {
+          'runs-on': 'ubuntu-latest', permissions: { contents: 'read' },
+          outputs: { version: '${{ steps.expected.outputs.version }}' },
+          steps: [{
+            name: WHICH, id: 'expected', env: {
+              GH_TOKEN: '${{ github.token }}', DRY_RUN: "${{ github.event_name == 'workflow_dispatch' && inputs.dry-run }}",
+            },
+          }],
+        },
+        pack: packJob({ needs: 'expected' }, [CHECKOUT, HISTORY, OWN_HISTORY, ...INSTALL, ...packing('expected')]),
+        publish: publishJob({ needs: ['expected', 'pack'] }, 'expected', DRY, DRY_LOG),
       },
     },
   };
   /** The steps whose script is run below and not compared as text. */
-  const RUN_BELOW = [SAY, CHECK, EXPECTED];
+  const RUN_BELOW = [SAY, CHECK, EXPECTED, WHICH, NEWEST];
 
   /** Where `doc` is not as SHAPE has `file`: keys and numbers written here, no text of the file. */
   function publishingDiff(doc, file) {
@@ -2008,10 +2029,19 @@ describe('publishing: only a release, and one way at a time', () => {
 
   it.each([
     ['any tag starting it', doc => { doc.on.push.tags = ['*']; }],
-    ['a tag comparison that stops nothing', doc => {
-      const step = packStep(doc, 'Verify tag matches contracts version');
-      step.run = step.run.replace('exit 1', 'true');
+    ['a version step that stops nothing', doc => { stepNamed(doc, 'expected', WHICH)['continue-on-error'] = true; }],
+    ['a dry run that asks no tag said for every run', doc => {
+      stepNamed(doc, 'expected', WHICH).env.DRY_RUN = 'true';
     }],
+    ['another version compared', doc => { packStep(doc, PACK).env.VERSION = '1.2.3'; }],
+    ['no look at the latest published version', doc => {
+      doc.jobs.publish.steps = doc.jobs.publish.steps.filter(step => step.name !== NEWEST);
+    }],
+    ['that look stopping nothing', doc => { named(doc, NEWEST)['continue-on-error'] = true; }],
+    ['two publishes let to run at once', doc => { delete doc.jobs.publish.concurrency; }],
+    ['a third publish cancelling the one that waits', doc => { delete doc.jobs.publish.concurrency.queue; }],
+    ['a publish that may hang for hours', doc => { delete doc.jobs.publish['timeout-minutes']; }],
+    ['another version compared before the publish', doc => { named(doc, EXPECTED).env.VERSION = '1.2.3'; }],
   ])('sees %s', (_label, change) => {
     const doc = loaded(BY_HAND);
     change(doc);
@@ -2026,12 +2056,13 @@ describe('publishing: only a release, and one way at a time', () => {
   }
 
   /** Runs a step's script with `stubs` as the only tools beside `tools`. GitHub runs it as `bash -e`. */
-  function runScript(script, { env = {}, stubs = {}, tools = [] } = {}) {
+  function runScript(script, { env = {}, stubs = {}, tools = [], folders = [] } = {}) {
     need(!script.includes('${{'), RELEASE, 'a step run here has an expression this test does not fill in');
     const found = tools.map(name => [name, findTool(name)]);
     const dir = mkdtempSync(join(tmpdir(), 'publish-step-'));
     try {
       for (const [name, path] of found) symlinkSync(path, join(dir, name));
+      for (const name of folders) mkdirSync(join(dir, name));
       for (const [name, text] of Object.entries(stubs)) {
         writeFileSync(join(dir, name), text);
         chmodSync(join(dir, name), 0o755);
@@ -2075,12 +2106,13 @@ describe('publishing: only a release, and one way at a time', () => {
 
   const SHA = 'd'.repeat(40);
   const REPO = 'made-up/made-up';
-  // It answers the three questions the step asks and no other. 404 and 500 are answers GitHub gives with a status.
+  // It answers the three questions the step asks and no other. 404, 422 and 500 are answers GitHub gives with a status.
   const GH = `#!/bin/sh
 printf 'gh %s\\n' "$*" >> "$HOME/calls"
 answer() {
   case "$1" in
     404) echo '{"message":"Not Found"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+    422) echo '{"message":"No commit found for SHA"}'; echo 'gh: No commit found for SHA (HTTP 422)' >&2; exit 1 ;;
     500) echo 'gh: made up (HTTP 500)' >&2; exit 1 ;;
   esac
   if [ -n "$1" ]; then printf '%s\\n' "$1"; fi
@@ -2090,7 +2122,7 @@ case "$*" in
   "api -H Accept: application/vnd.github.raw+json repos/${REPO}/contents/.release-please-manifest.json?ref=${SHA}")
     answer "$STUB_MANIFEST" ;;
   "api repos/${REPO}/releases/tags/contracts-v1.2.3 --jq .draft") answer "$STUB_DRAFT" ;;
-  "api repos/${REPO}/commits/contracts-v1.2.3 --jq .sha") answer "$STUB_COMMIT" ;;
+  "api repos/${REPO}/commits/tags/contracts-v1.2.3 --jq .sha") answer "$STUB_COMMIT" ;;
 esac
 exit 64
 `;
@@ -2120,7 +2152,7 @@ exit "$STUB_CURL_EXIT"
     expect(look({}).calls).toEqual([
       `gh api -H Accept: application/vnd.github.raw+json repos/${REPO}/contents/.release-please-manifest.json?ref=${SHA}`,
       `gh api repos/${REPO}/releases/tags/contracts-v1.2.3 --jq .draft`,
-      `gh api repos/${REPO}/commits/contracts-v1.2.3 --jq .sha`,
+      `gh api repos/${REPO}/commits/tags/contracts-v1.2.3 --jq .sha`,
       'curl -sS --retry 3 -o /dev/null -w %{http_code} https://registry.npmjs.org/@webeverything%2Fcontracts/1.2.3',
     ]);
   });
@@ -2143,7 +2175,8 @@ exit "$STUB_CURL_EXIT"
   });
 
   const SETTINGS = { access: 'public', provenance: true };
-  const manifestOf = change => JSON.stringify({ name: '@webeverything/contracts', publishConfig: SETTINGS, ...change });
+  const manifestOf = change => JSON.stringify(
+    { name: '@webeverything/contracts', version: '1.2.3', publishConfig: SETTINGS, ...change });
   const MANIFEST = 'package/package.json';
   const KINDS = { file: '0', hardLink: '1', symbolicLink: '2', pipe: '6' };
 
@@ -2166,7 +2199,7 @@ exit "$STUB_CURL_EXIT"
   }
 
   /** Runs the step of `file` on a packed file with these entries. */
-  function onPacked(file, entries) {
+  function onPacked(file, entries, version = '1.2.3') {
     const temp = mkdtempSync(join(tmpdir(), 'expected-package-'));
     const packed = join(temp, 'pack', 'package.tgz');
     const tar = args => spawnSync('tar', args, { encoding: 'utf8' }).stdout;
@@ -2175,7 +2208,7 @@ exit "$STUB_CURL_EXIT"
       writeFileSync(packed, packedOf(entries));
       // `gzip` is what `tar` starts to read or write the file, where it does not do that itself.
       const run = runScript(String(named(loaded(file), EXPECTED).run),
-        { env: { RUNNER_TEMP: temp }, tools: ['tar', 'gzip', 'grep', 'mkdir', 'jq'] });
+        { env: { RUNNER_TEMP: temp, VERSION: version }, tools: ['tar', 'gzip', 'grep', 'mkdir', 'jq'] });
       // What the file holds afterwards, folders left out, and the package.json in it.
       const holds = tar(['-tzf', packed]).split('\n').filter(name => name && !name.endsWith('/')).sort();
       return { exit: run.exit, out: run.out, holds, manifest: tar(['-xzOf', packed, MANIFEST]) };
@@ -2185,8 +2218,18 @@ exit "$STUB_CURL_EXIT"
   }
 
   describe.each(Object.keys(SHAPE))('the packed package %s expects', file => {
-    const refused = '::error::The packed package does not have the name and publish settings that are expected.\n';
+    const refused = '::error::The packed package does not have the name, version and publish settings that are expected.\n';
     const good = [MANIFEST, manifestOf({})];
+
+    it.each([
+      ['another version', { version: '1.2.4' }, '1.2.3'],
+      ['a pre-release of the version', { version: '1.2.3-rc.0' }, '1.2.3'],
+      ['no version', { version: undefined }, '1.2.3'],
+      ['a pre-release, also when that is the release', { version: '1.2.3-rc.0' }, '1.2.3-rc.0'],
+      ['an empty version and no release version', { version: '' }, ''],
+    ])('is not one with %s', (_label, change, version) => {
+      expect(onPacked(file, [[MANIFEST, manifestOf(change)]], version)).toMatchObject({ exit: 1, out: refused });
+    });
 
     it('is passed on', () => {
       expect(onPacked(file, [good, ['package/a.ts']]))
@@ -2231,6 +2274,159 @@ exit "$STUB_CURL_EXIT"
       const run = onPacked(file, entries);
       expect(run).toMatchObject({ exit: 1, out: expect.stringContaining(refused) });
     });
+  });
+
+  /** Runs the pack step of `file`, with `npm` handing over a made-up packed file and the package check standing by. */
+  function packWith(file, manifest, version) {
+    const temp = mkdtempSync(join(tmpdir(), 'pack-step-'));
+    try {
+      writeFileSync(join(temp, 'made.tgz'), packedOf([[MANIFEST, manifestOf(manifest)]]));
+      return runScript(String(packStep(loaded(file), PACK).run), {
+        env: { RUNNER_TEMP: temp, VERSION: version, STUB_PACKED: join(temp, 'made.tgz'), GITHUB_OUTPUT: join(temp, 'out') },
+        stubs: { npm: '#!/bin/sh\ncp "$STUB_PACKED" "$3/made-up.tgz"\n', node: '#!/bin/sh\nexit 0\n' },
+        tools: ['cp', 'mv', 'mkdir', 'tar', 'gzip', 'jq', 'sha256sum'], folders: ['contracts'],
+      });
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+
+  describe.each(Object.keys(SHAPE))('the pack job of %s', file => {
+    it('passes on a package with the name and version of the release', () => {
+      expect(packWith(file, {}, '1.2.3')).toMatchObject({ exit: 0 });
+    });
+
+    it.each([
+      ['another version', { version: '1.2.4' }, '1.2.3'],
+      ['another name', { name: '@made-up/contracts' }, '1.2.3'],
+      ['no version', { version: undefined }, '1.2.3'],
+      ['a pre-release of the version', { version: '1.2.3-rc.0' }, '1.2.3'],
+      ['a pre-release, also when that is the release', { version: '1.2.3-rc.0' }, '1.2.3-rc.0'],
+      ['no release version', { version: '' }, ''],
+    ])('stops at %s', (_label, change, version) => {
+      expect(packWith(file, change, version))
+        .toMatchObject({ exit: 1, out: '::error::The packed package does not have the name and version of the release.\n' });
+    });
+  });
+
+  /** Runs the step that says the version, in `file`. Every call it makes to GitHub is kept. */
+  function which(file, { manifest = '{"contracts":"1.2.3"}', commit = SHA, event = 'push', ref = 'contracts-v1.2.3', dry = 'false' } = {}) {
+    const job = file === RELEASE ? 'release-please' : 'expected';
+    return runScript(String(stepNamed(loaded(file), job, WHICH).run), {
+      env: {
+        GITHUB_REPOSITORY: REPO, GITHUB_SHA: SHA, GITHUB_EVENT_NAME: event, GITHUB_REF_NAME: ref, DRY_RUN: dry,
+        STUB_MANIFEST: manifest, STUB_COMMIT: commit,
+      },
+      stubs: { gh: GH }, tools: ['jq', 'cat'],
+    });
+  }
+  const MANIFEST_CALL = `gh api -H Accept: application/vnd.github.raw+json repos/${REPO}/contents/.release-please-manifest.json?ref=${SHA}`;
+  const TAG_CALL = `gh api repos/${REPO}/commits/tags/contracts-v1.2.3 --jq .sha`;
+
+  describe.each(Object.keys(SHAPE))('the version %s releases', file => {
+    it('is the one of the manifest at this commit, with its tag on this commit', () => {
+      expect(which(file)).toMatchObject({ exit: 0, left: 'version=1.2.3\n', calls: [MANIFEST_CALL, TAG_CALL] });
+    });
+
+    it.each([
+      ['the manifest is not there', { manifest: '404' }],
+      ['the manifest has none for the package', { manifest: '{}' }],
+      // A dry run by hand, so that no tag is what refuses it.
+      ['it is a pre-release', { manifest: '{"contracts":"1.2.3-rc.0"}', event: 'workflow_dispatch', ref: 'main', dry: 'true' }],
+      ['it is no version', { manifest: '{"contracts":"made_up_name=made-up-value"}' }],
+      ['the tag is on another commit', { commit: 'e'.repeat(40) }],
+      ['the tag is not there', { commit: '422' }],
+      ['the tag is answered with not found', { commit: '404' }],
+      ['GitHub fails', { commit: '500' }],
+    ])('is not said when %s', (_label, answers) => {
+      const run = which(file, answers);
+      expect(run.exit).toBe(1);
+      expect(run.left).toBe('');
+      expect(run.out).not.toContain('made-up-value');
+    });
+  });
+
+  it.each(Object.keys(SHAPE))('%s says what to do about a pre-release and about a tag on another commit', file => {
+    expect(which(file, { manifest: '{"contracts":"1.2.3-rc.0"}' }).out).toContain('pre-releases are not published');
+    expect(which(file, { commit: 'e'.repeat(40) }).out).toContain('Run the tagged commit\'s run again.');
+  });
+
+  /** A registry that answers one address: it writes the answer where `-o` says and prints the status. */
+  const REGISTRY = `#!/bin/sh
+while [ $# -gt 1 ]; do if [ "$1" = -o ]; then out=$2; shift; fi; shift; done
+[ "$1" = 'https://registry.npmjs.org/@webeverything%2Fcontracts' ] || exit 64
+printf '%s' "$STUB_ANSWER" > "$out"
+printf '%s' "$STUB_CODE"
+exit "$STUB_CURL_EXIT"
+`;
+  const latest = version => JSON.stringify({ 'dist-tags': { latest: version } });
+  function newest(file, { answer = latest('1.2.2'), code = '200', curlExit = 0, version = '1.2.3' } = {}) {
+    const temp = mkdtempSync(join(tmpdir(), 'registry-'));
+    try {
+      return runScript(String(named(loaded(file), NEWEST).run), {
+        env: { RUNNER_TEMP: temp, VERSION: version, STUB_ANSWER: answer, STUB_CODE: code, STUB_CURL_EXIT: String(curlExit) },
+        stubs: { curl: REGISTRY }, tools: ['jq'],
+      });
+    } finally {
+      rmSync(temp, { recursive: true, force: true });
+    }
+  }
+
+  describe.each(Object.keys(SHAPE))('%s and the latest published version', file => {
+    it.each([
+      ['the latest is older', {}],
+      ['the latest is this one', { answer: latest('1.2.3') }],
+      ['the latest is a test version of this one', { answer: latest('1.2.3-rc.0') }],
+      ['the numbers are compared as numbers', { answer: latest('1.9.0'), version: '1.10.0' }],
+      ['nothing is published yet', { code: '404', answer: '{"error":"Not found"}' }],
+    ])('goes on when %s', (_label, answers) => {
+      expect(newest(file, answers)).toMatchObject({ exit: 0 });
+    });
+
+    it.each([
+      ['the latest is newer', { answer: latest('1.2.4') }],
+      ['the latest is a newer major', { answer: latest('2.0.0') }],
+      ['the latest is a test version of a newer one', { answer: latest('1.2.4-rc.0') }],
+    ])('stops, and says that an older line is not published here, when %s', (_label, answers) => {
+      expect(newest(file, answers)).toMatchObject({ exit: 1, out: expect.stringContaining('A fix of an older line is not published') });
+    });
+
+    it.each([
+      ['the answer names no latest', { answer: '{}' }],
+      ['the answer is empty', { answer: '' }],
+      ['the answer is cut short', { answer: '{"dist-tags":{"latest":"made-up-value-cut-sho' }],
+      ['the answer is two documents', { answer: latest('1.2.2') + latest('1.2.2') }],
+      ['the latest is a dash', { answer: latest('-') }],
+      ['the latest is not a number', { answer: latest('nan.0.0') }],
+      ['the latest has one number', { answer: latest('0') }],
+      ['the latest has a second line', { answer: latest('1.2.2\nmade-up-value') }],
+      ['the latest is no text', { answer: '{"dist-tags":{"latest":1}}' }],
+      ['not found comes from something else', { code: '404', answer: '<html>made-up-value</html>' }],
+      ['not found has another body', { code: '404', answer: '{}' }],
+    ])('stops, and says that it cannot be read, when %s', (_label, answers) => {
+      const run = newest(file, answers);
+      expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('cannot be read. Run this job again.') });
+      expect(run.out).not.toContain('made-up-value');
+    });
+
+    it.each([
+      ['the registry fails', { code: '500' }],
+      ['the registry is not reached', { code: '000', curlExit: 7 }],
+      ['the request fails after a status', { code: '200', curlExit: 18 }],
+    ])('stops, and says that the registry did not answer, when %s', (_label, answers) => {
+      expect(newest(file, answers)).toMatchObject({ exit: 1, out: expect.stringContaining('did not say what it has') });
+    });
+  });
+
+  it('refuses a pushed tag of another version than the manifest has', () => {
+    expect(which(BY_HAND, { ref: 'contracts-v1.2.4' })).toMatchObject({ exit: 1, left: '' });
+  });
+
+  it('asks no tag of a dry run by hand, and asks it of a publish by hand', () => {
+    const byHand = { event: 'workflow_dispatch', ref: 'main', commit: 'e'.repeat(40) };
+    expect(which(BY_HAND, { ...byHand, dry: 'true' }))
+      .toMatchObject({ exit: 0, left: 'version=1.2.3\n', calls: [MANIFEST_CALL] });
+    expect(which(BY_HAND, byHand)).toMatchObject({ exit: 1, left: '' });
   });
 
   const CHECKER = 'scripts/ci/check-packed-package.mjs';
@@ -2459,6 +2655,153 @@ exit "$STUB_CURL_EXIT"
     expect(checkPacked(files)).toMatchObject({ exit: 0 });
   });
 
+  // Conditions that load for nobody, and a part of the package that a closer pattern shuts.
+  it.each([
+    ['a number as a condition', { './a': { 1: './x.js', default: './x.js' } }],
+    ['a number as a condition further down', { './a': { import: { 0: './x.js' } } }],
+    ['a subpath with only an unknown word', { './a': { made: './x.js' } }],
+    ['a list with only an unknown word', { './a': [{ made: './x.js' }] }],
+    ['only an unknown word one level down', { './a': { import: { made: './x.js' } } }],
+    ['no subpaths and only unknown words one level down', { import: { made: './x.js' } }],
+    ['a list without subpaths that loads for nobody', [{ made: './x.js' }]],
+  ])('refuses `exports` with %s', (_label, exports) => {
+    const run = checkPacked(manifested({ exports }, A));
+    expect(run).toMatchObject({ exit: 1, out: expect.stringContaining('is not in a form Node takes') });
+  });
+
+  it.each([
+    ['a list where a later entry loads', [{ made: './x.js' }, './x.js']],
+    ['a list under a subpath where a later entry loads', { './a': [{ made: './x.js' }, { default: './x.js' }] }],
+    ['types for a version range as the only condition', { './a': { 'types@>=5': './x.d.ts' } }],
+  ])('passes `exports` with %s', (_label, exports) => {
+    expect(checkPacked(manifested({ exports }, A))).toMatchObject({ exit: 0 });
+  });
+
+  it('takes the longer of two patterns that start the same', () => {
+    const made = exports => checkPacked(manifested({ name: 'made-up', exports: { '.': './x.js', ...exports } },
+      { ...A, 'b.js': "import 'made-up/c/d.js';" })).exit;
+    expect(made({ './c/*': './x.js', './c/*.js': null })).toBe(1);
+    expect(made({ './c/*': null, './c/*.js': './x.js' })).toBe(0);
+  });
+
+  it.each([
+    ['without a declaration', './y.js', { 'y.js': '' }, 1],
+    ['with its declaration beside it', './y.js', { 'y.js': '', 'y.d.ts': '' }, 0],
+    ['that is a declaration', './y.d.ts', { 'y.d.ts': '' }, 0],
+    ['with a declaration only under another condition', { types: './y.d.ts', default: './z.js' }, { 'y.d.ts': '', 'z.js': '' }, 0],
+    ['that only adds an ending', './y.js', { 'y.js': '', 'y.js.d.ts': '' }, 1],
+  ])('looks for types behind a type import by its own name %s', (_label, target, files, exit) => {
+    const exports = { '.': './x.js', './y': target };
+    for (const [name, text] of [['b.ts', "import type { Y } from 'made-up/y';"], ['b.d.ts', "export * from 'made-up/y';"]]) {
+      expect(checkPacked(manifested({ name: 'made-up', exports }, { ...A, ...files, [name]: text })).exit, name).toBe(exit);
+    }
+  });
+
+  it('takes an import for its effect by the own name in a declaration, types or not', () => {
+    const made = manifested({ name: 'made-up', exports: { '.': './x.js', './y': './y.js' } },
+      { ...A, 'y.js': '', 'b.d.ts': "import 'made-up/y';" });
+    expect(checkPacked(made)).toMatchObject({ exit: 0 });
+  });
+
+  it.each([
+    ['a declaration for a style sheet', './y.css', { 'y.css': '', 'y.d.css.ts': '' }, 0],
+    ['only a `.tsx` beside a `.mjs`', './y.mjs', { 'y.mjs': '', 'y.tsx': '' }, 1],
+    ['a `.tsx` beside a `.js`', './y.js', { 'y.js': '', 'y.tsx': '' }, 0],
+  ])('looks behind a type import by its own name as behind a path, with %s', (_label, target, files, exit) => {
+    const made = manifested({ name: 'made-up', exports: { '.': './x.js', './y': target } },
+      { ...A, ...files, 'b.d.ts': "export * from 'made-up/y';" });
+    expect(checkPacked(made).exit).toBe(exit);
+  });
+
+  it('refuses an `imports` key that starts with `#/`, and `#` alone', () => {
+    const made = key => manifested({ exports: './x.js', imports: { [key]: './x.js' } }, A);
+    for (const key of ['#', '#/', '#/a', '#/*']) {
+      expect(checkPacked(made(key)), key)
+        .toMatchObject({ exit: 1, out: expect.stringContaining('is not in a form Node takes') });
+    }
+    for (const key of ['#a', '#a/b', '#*']) expect(checkPacked(made(key)), key).toMatchObject({ exit: 0 });
+  });
+
+  const imported = (key, target, more = {}) => manifested({ exports: './x.js', imports: { [key]: target } }, { ...A, ...more });
+  const NOT_A_FORM = { exit: 1, out: expect.stringContaining('is not in a form Node takes') };
+
+  it('refuses an `imports` key that ends in `/`', () => {
+    for (const key of ['#a/', '#a//', '#a/*/']) expect(checkPacked(imported(key, './x.js')), key).toMatchObject(NOT_A_FORM);
+  });
+
+  it('allows a `*` key of `imports` with a `*` target that fits a packed file', () => {
+    const files = { 'sub/y.js': '', 'sub/y.d.ts': '' };
+    for (const [key, target] of [['#a/*', './*.js'], ['#a/*', './sub/*.js'], ['#a/*', './*'], ['#a/*.js', './*.js'],
+      ['#a/*', './sub*.js'], ['#*', './*.js'], ['#a/*', './sub//*.js'], ['#a/*', ['./*.js']],
+      ['#a/*', { types: './sub/*.d.ts', default: './sub/*.js' }]]) {
+      expect(checkPacked(imported(key, target, files)), `${key} ${JSON.stringify(target)}`).toMatchObject({ exit: 0 });
+    }
+  });
+
+  it('refuses a `*` target of `imports` that fits no packed file or leaves the package', () => {
+    for (const target of ['./*.mjs', './none/*.js', './*/*.js']) {
+      expect(checkPacked(imported('#a/*', target)), target).toMatchObject({ exit: 1 });
+    }
+    for (const target of ['../*.js', './sub/../*.js', './node_modules/d/*.js', './%2e%2e/*.js']) {
+      expect(checkPacked(imported('#a/*', target)), target).toMatchObject(NOT_A_FORM);
+    }
+    // A key without `*` takes the `*` in its target as it stands.
+    expect(checkPacked(imported('#a', './*.js'))).toMatchObject({ exit: 1 });
+  });
+
+  it('refuses an `imports` key with two `*`', () => {
+    for (const key of ['#a/**', '#*/*']) expect(checkPacked(imported(key, './x.js')), key).toMatchObject(NOT_A_FORM);
+  });
+
+  it('refuses an `imports` target that is a URL, a built-in module or empty', () => {
+    for (const target of ['node:fs', 'fs', 'file:///x.js', 'https://made-up/x.js', '']) {
+      expect(checkPacked(imported('#a', target)), target).toMatchObject(NOT_A_FORM);
+    }
+    for (const target of ['dep', '@made-up/dep', 'dep/y.js']) {
+      expect(checkPacked(imported('#a', target)), target).toMatchObject({ exit: 0 });
+    }
+  });
+
+  it('refuses an `imports` target with a `/` behind the file name', () => {
+    expect(checkPacked(imported('#a', './x.js/'))).toMatchObject({ exit: 1 });
+  });
+
+  it('refuses `node_modules` written in any case of letters', () => {
+    const files = { 'Node_Modules/i.js': '' };
+    for (const [key, target] of [['#a', './Node_Modules/i.js'], ['#a/*', './NODE_MODULES/*.js']]) {
+      expect(checkPacked(imported(key, target, files)), target).toMatchObject(NOT_A_FORM);
+    }
+  });
+
+  it('takes a digit behind a repeated `*` as a digit', () => {
+    expect(checkPacked(imported('#a/*', './*/*0.js', { 'p/p0.js': '' }))).toMatchObject({ exit: 0 });
+  });
+
+  it('asks a repeated `*` to stand for the same text', () => {
+    expect(checkPacked(imported('#a/*', './*/*.js', { 'p/q.js': '' }))).toMatchObject({ exit: 1 });
+  });
+
+  it('does not count a file under `node_modules` as fitting a `*`', () => {
+    expect(checkPacked(imported('#a/*', './sub/*.js', { 'sub/node_modules/d/i.js': '' }))).toMatchObject({ exit: 1 });
+  });
+
+  it('refuses a `%` in a target', () => {
+    for (const [key, target] of [['#a/*', './%*/out.js'], ['#a', './a%20b.js']]) {
+      expect(checkPacked(imported(key, target, { '%q/out.js': '', 'a%20b.js': '' })), target).toMatchObject(NOT_A_FORM);
+    }
+  });
+
+  it('refuses `imports` with only an unknown word', () => {
+    expect(checkPacked(manifested({ imports: { '#a': { made: './x.js' } } }, A)).exit).toBe(1);
+  });
+
+  it('refuses an import of its own name that a closer pattern shuts, wherever that pattern stands', () => {
+    const exports = { '.': './x.js', './c/*': './x.js', './c/d/*': null };
+    const made = manifested({ name: 'made-up', exports }, { ...A, 'b.js': "import 'made-up/c/d/e';" });
+    expect(checkPacked(made).exit).toBe(1);
+    expect(checkPacked(manifested({ name: 'made-up', exports }, { ...A, 'b.js': "import 'made-up/c/e';" })).exit).toBe(0);
+  });
+
   it('refuses a number as a condition key in `exports`, as Node does', () => {
     for (const key of ['0', '42', '1.5', '4294967294']) {
       const exports = { './a': { [key]: './x.js', default: './x.js' } };
@@ -2472,7 +2815,7 @@ exit "$STUB_CURL_EXIT"
   });
 
   it('refuses a number as a condition key in `imports`, as Node does', () => {
-    const made = key => manifested({ exports: './x.js', imports: { '#a': { default: { [key]: './x.js' } } } }, A);
+    const made = key => manifested({ exports: './x.js', imports: { '#a': { default: { [key]: './x.js', default: './x.js' } } } }, A);
     expect(checkPacked(made('0'))).toMatchObject({ exit: 1, out: expect.stringContaining('is not in a form Node takes') });
     expect(checkPacked(made('01'))).toMatchObject({ exit: 0 });
   });
@@ -2528,6 +2871,7 @@ exit "$STUB_CURL_EXIT"
     ['there is no release for the version', { draft: '404' }],
     ['the release is a draft', { draft: 'true' }],
     ['the release is of another commit', { commit: 'e'.repeat(40) }],
+    ['the tag is answered with not found', { commit: '404' }],
     ['the version is on npm already, as in a second run', { code: '200' }],
   ])('reports nothing when %s', (_label, answers) => {
     expect(look(answers)).toMatchObject({ exit: 0, left: 'released=false\n' });
@@ -2540,6 +2884,7 @@ exit "$STUB_CURL_EXIT"
     ['GitHub fails on the manifest', { manifest: '500' }],
     ['GitHub fails on the release', { draft: '500' }],
     ['GitHub fails on the tag', { commit: '500' }],
+    ['the tag of the release is gone', { commit: '422' }],
     ['npm answers something else', { code: '500' }],
     ['npm cannot be reached', { code: '000', curlExit: 6 }],
   ])('stops, and reports nothing, when %s', (_label, answers) => {
