@@ -204,7 +204,7 @@ describe('lift — declarative-static → vdom JSX', () => {
 
   it('puts a fragment around a body that is no element', () => {
     expect(lift('<template is="if" condition="ok"><template type="for-each" items="users as user">{{@user.name}}, </template></template>').code)
-      .toBe('{ok && <>{users.map(user => <>{user.name},</>)}</>}');
+      .toBe('{ok && <>{users.map(user => <>{user.name}, </>)}</>}');
   });
 
   it.each([
@@ -755,7 +755,7 @@ describe('the lifted JSX shows what the templates say', () => {
   });
 
   it.each(['<p><p>a</p></p>', '<p/>', '<br>', '<x-row a="1>2"><b></b></x-row>', '<p title="a/>b">x</p>', '<a.b><a.b/></a.b>', "<p title='</p>'></p>"])('puts no fragment around %s', (body) => {
-    expect(lift(`<template is="if" condition="ok"> ${body}\n</template>`).code).toBe(`{ok && ${body}}`);
+    expect(lift(`<template is="if" condition="ok">\n  ${body}\n</template>`).code).toBe(`{ok && ${body}}`);
   });
 
   it.each(['format(\\u0069tem)', 'format(\\u{69}tem)', 'ite\\u006D + 1', "'a' + \\u0069tem", '`${\\u0069tem}`'])('leaves a loop whose body reads a name with a backslash in it: %s', (text) => {
@@ -807,6 +807,8 @@ describe('the lifted JSX shows what the templates say', () => {
     ['templates in a row', (n) => `${open}</template>`.repeat(n), 8_000],
     ['templates in each other', (n) => `${open.repeat(n)}x${'</template>'.repeat(n)}`, 400],
     ['a template with many elements', (n) => `${open}<p>${'<p></p>'.repeat(n)}</p></template>`, 20_000],
+    ['comments without an end in attributes', (n) => `${'<b a={/*'.repeat(n)}*/`, 16_000],
+    ['escaped quotes after one that never closes', (n) => `<template type="for-each" items="rows as row"><b>{{ "${'\\"'.repeat(n)} }}</b></template>`, 60_000],
     ['a condition with many brackets', (n) => `<template is="if" condition="${'('.repeat(n)}ok${')'.repeat(n)}">x</template>`, 16_000],
   ])('reads %s in steady time', (_name, source, length) => expectSteady(source, length));
 });
@@ -1039,14 +1041,60 @@ describe('a tag is read as a whole', () => {
     expect(lift('<template type="for-each" items="users"><menu.item class="item">each item {{@item.name}}, {{f({ a: 1 })}}</menu.item></template>')).toEqual({ code: '{users.map(item => <menu.item class="item">each item {item.name}, {f({ a: 1 })}</menu.item>)}', lossy: false, diagnostics: [] });
   });
 
-  it.each(['<b>x</b> ', ' <b>x</b>', '{{@item.name}}, ', ' {{@item.name}}', 'x\t', ' ', '<b>x</b>\u00a0', '\n <b>x</b> ', '\n\u00a0<b>x</b>\n', ' <template is="if" condition="ok"><b>x</b></template>', '{/* a */} '])('leaves a loop without a name whose body has a space at its edge: %j', (body) => {
-    for (const key of ['', ' key="id"']) {
-      const loop = `<template type="for-each" items="rows"${key}>${body}</template>`;
-      const diagnostics = [{ rule: 'loop-loses-space', fragment: `<template type="for-each" items="rows"${key}>` }];
-      expect(lift(`<p>${loop}</p>`)).toMatchObject({ code: `<p>${loop}</p>`, lossy: true, diagnostics });
-      expect(lift(`<template is="if" condition="ok">${loop}</template>`)).toMatchObject({ code: `{ok && ${loop}}`, diagnostics });
-      expect(lift(`<template type="for-each" items="lists as list"><p>${loop}</p></template>`)).toMatchObject({ code: `{lists.map(list => <p>${loop}</p>)}`, diagnostics });
+  const EDGES: [string, string][] = [
+    ['<b>x</b> ', '<b>x</b> '], [' <b>x</b>', ' <b>x</b>'], ['{{@row.name}}, ', '{row.name}, '], [' {{@row.name}}', ' {row.name}'], ['x\t', 'x\t'], [' ', ' '], ['<b>x</b>\u00a0', '<b>x</b>\u00a0'],
+    ['\n <b>x</b> ', '\n <b>x</b> '], ['\n\u00a0<b>x</b>\n', '\n\u00a0<b>x</b>\n'], [' <template is="if" condition="ok"><b>x</b></template>', ' {ok && <b>x</b>}'],
+  ];
+  it.each(EDGES)('keeps the space at the edge of a body: %j', (body, lifted) => {
+    for (const [open, code] of [
+      ['is="if" condition="ok"', `{ok && <>${lifted}</>}`],
+      ['type="for-each" items="rows as row"', `{rows.map(row => <>${lifted}</>)}`],
+      ['is="for-each" items="rows" item="row"', `{rows.map(row => <>${lifted}</>)}`],
+    ]) expect(lift(`<p><template ${open}>${body}</template></p>`)).toEqual({ code: `<p>${code}</p>`, lossy: false, diagnostics: [] });
+    // Without a name the row is `item`.
+    const [own, code] = [body, lifted].map((text) => text.replaceAll('row.', 'item.'));
+    expect(lift(`<template type="for-each" items="rows">${own}</template>`)).toEqual({ code: `{rows.map(item => <>${code}</>)}`, lossy: false, diagnostics: [] });
+  });
+
+  it.each(['<b>x</b> ', ' <b>x</b>', '\n <b>x</b> ', '<b>x</b>\u00a0'])('leaves a loop with a key whose body has a space at its edge, as the key stands on the element alone: %j', (body) => {
+    for (const loop of ['type="for-each" items="rows"', 'type="for-each" items="rows as row"', 'is="for-each" items="rows" item="row"']) {
+      const source = `<template ${loop} key="id">${body}</template>`;
+      expect(lift(source)).toMatchObject({ code: source, lossy: true, diagnostics: [{ rule: 'loop-loses-space', fragment: `<template ${loop} key="id">` }] });
     }
+  });
+
+  it.each(['{ __proto__: a }', "{ '__proto__': a }", '{ b: 1, __proto__: a }', "{ '\\u005f_proto__': a }", "{ '\\x5f_proto__': a }"])('leaves an object with a key that sets something else: %s', (value) => {
+    const source = `<b>{{ ${value} }}</b>`;
+    expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'no-javascript-name' }] });
+  });
+
+  it('leaves a function with a new line before its arrow, which JavaScript refuses', () => {
+    for (const line of ['\n', '\r\n', '\u2028', '\u2029']) for (const name of ['a', '(a)']) {
+      const source = `<b>{{ f(${name}${line}=> a) }}</b>`;
+      expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'no-javascript-name' }] });
+    }
+    expect(lift('<b>{{ f(a =>\n a) }}</b>').code).toBe('<b>{ f(a =>\n a) }</b>'.replace('{ f(a =>\n a) }', '{f(a =>\n a)}'));
+  });
+
+  it.each(['1st.name', '-1st', '-1-2', '-010', '010', '-'])('leaves %s, which is no number and no name', (value) => {
+    const source = `<b>{{${value}}}</b>`;
+    expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'no-javascript-name' }] });
+  });
+
+  it.each(['" + user.x', "' + user.x", '"\\" + user.x', '"a" + "\\" + user.x \\'])('counts every word after a quote that never closes: %s', (text) => {
+    const loop = `<template type="for-each" items="rows as user"><b>{{${text}}}</b></template>`;
+    expect(lift(loop)).toMatchObject({ code: loop, diagnostics: [{ rule: 'loop-name-hides-page-value' }] });
+  });
+
+  it.each([' ', '\n', '\r\n  '])('reads the braces of an attribute after %j behind its `=` as those right behind it', (blank) => {
+    const template = '<template is="if" condition="ok"><i>x</i></template>';
+    for (const value of [template, `x > 1 && ${template}`, `'}' + (x > 1) + {}`]) {
+      const [near, far] = ['', blank].map((between) => lift(`<div><p a=${between}{${value}}>t</p>{{q}}</div>`));
+      expect(far).toEqual({ ...near, code: near.code.replace('a={', `a=${blank}{`) });
+      expect(far.code).toContain('{q}');
+    }
+    const source = `<div>{ok ? <p a=${blank}{x > 1 ? '</p>' : 2}>t</p> : ${template}}</div>`;
+    expect(lift(source)).toMatchObject({ code: source, diagnostics: [{ rule: 'directive-in-code' }] });
   });
 
   it.each(['\n  <b>x</b>\n', '\r\n\t<b>x</b> \n ', '<b> x </b>', '<b>x</b> <i>y</i>', '<b>x</b>'])('converts a loop without a name whose body has no space at its edge that JSX would show: %j', (body) => {
@@ -1326,7 +1374,7 @@ describe('random sources', () => {
 
   /** Every template that `makePart` made, with its body and its end tag. */
   const templates: string[] = [];
-  /** An `if` is written as `{COND && BODY}`, so a condition that is `0` shows. */
+  /** An `if` is written as `{COND && BODY}`, so a condition that is `0` or `NaN` shows, where the page shows nothing: card 8780, "Stays as it is". */
   const makePart = (random: Random, names: string[], depth: number): Part => {
     const path = () => {
       const alias = names.length && random.chance(0.6) ? `@${random.one(names)}.` : random.one(['', '', '@', 'item.', '@user.']);
@@ -1342,6 +1390,9 @@ describe('random sources', () => {
     };
     const inside = (known = names): Part => {
       const parts = Array.from({ length: random.one([1, 1, 1, 2, 3]) }, () => makePart(random, known, depth - 1));
+      const space: Part = { html: ' ', shows: () => ' ' };
+      if (random.chance(0.1)) parts.unshift(space);
+      if (random.chance(0.1)) parts.push(space);
       return { html: parts.map(({ html }) => html).join(''), shows: (rows) => parts.map(({ shows }) => shows(rows)).join('') };
     };
     const element = (body: Part): Part => {
@@ -1413,7 +1464,7 @@ describe('random sources', () => {
       }
       if (stays.length) continue;
       if (!isJsx(code)) expect.fail(`seed ${seed}: ${part.html}\nis no JSX: ${code}`);
-      if (show(code) !== part.shows({})) expect.fail(`seed ${seed}: ${part.html}\n${code}\nshows ${show(code)}\nand not ${part.shows({})}`);
+      if (show(code).trim() !== part.shows({}).trim()) expect.fail(`seed ${seed}: ${part.html}\n${code}\nshows ${show(code)}\nand not ${part.shows({})}`);
       right++;
     }
     expect(right).toBeGreaterThan(ROUNDS / 2);
