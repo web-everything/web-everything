@@ -162,6 +162,43 @@ describe('the declaration end to end', () => {
       });
     });
 
+    describe('what the run record keeps of the search', () => {
+      const body = 'made up card body text '.repeat(2000);
+      const corpus = (count, score) => Array.from({ length: count }, (_, i) => ({
+        id: `#${i}`, score: score(i), title: `Unrelated subject ${i}`, text: body,
+      }));
+      const saved = (backlog, extra = {}) => {
+        const registry = buildRegistry({}, () => hits(backlog));
+        return begin(registry, { notDuplicateReason: 'Checked by hand for this made up case.', ...extra }).findings.read;
+      };
+
+      it('keeps only id and score of the few cards the admission could name, never a card body', () => {
+        const read = saved(corpus(400, (i) => (i % 2 ? 1 : 0.1)));
+        expect(read.duplicateSearch.backlog).toHaveLength(5);
+        for (const hit of read.duplicateSearch.backlog) expect(Object.keys(hit).sort()).toEqual(['id', 'score']);
+        expect(JSON.stringify(read).length).toBeLessThan(2000);
+      });
+
+      it('keeps nothing when no card reaches the threshold', () => {
+        expect(saved(corpus(400, () => 0.1)).duplicateSearch).toEqual({ backlog: [] });
+      });
+
+      it.each([
+        [(i) => (i === 37 ? 1 : 0.1)],
+        [(i) => (i % 3 === 0 ? 1 : 0.96)],
+        [(i) => (i < 9 ? 0.99 : 0.2)],
+      ])('names the same cards as ranking the whole corpus, also after the record is saved and read back (%#)', (score) => {
+        const backlog = corpus(60, score);
+        const expected = [...backlog].filter((h) => h.score >= 0.95)
+          .sort((a, b) => b.score - a.score).slice(0, 5).map((h) => h.id);
+        let message = '';
+        try { begin(buildRegistry({}, () => hits(backlog))); } catch (e) { message = e.message; }
+        expect(message.split(';')[0].match(/#\d+/g)).toEqual(expected);
+        const read = JSON.parse(JSON.stringify(saved(backlog)));
+        expect(read.duplicateSearch.backlog.map((h) => h.id)).toEqual(expected);
+      });
+    });
+
     it('refuses an exact duplicate before declaring write/queue effects, naming matching ids and both overrides', () => {
       expect(classifyVerdict(EXACT_THRESHOLD)).toBe('exact');
       const search = vi.fn(() => hits([hit('123', EXACT_THRESHOLD), hit('456', 0.9)]));

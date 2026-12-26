@@ -6677,19 +6677,38 @@ To delete or rename a timed unit test, add a line to `scripts/ci/removed-tests.j
 `"<old path>": {"reason": "<one line>", "replacedBy": "<test that now covers it>"}` (`null` if the tested code is gone),
 and leave the timing list alone. The check refuses a line whose file is still there, lacks either part, leaves the
 repository or, while the old path is still timed, names a replacement that no blocking suite finds. Such a line may stay after the bot drops
-the timing. The merge gate still holds
+the timing. The list must be a plain file with each path once. The merge gate still holds
 a pull request that deletes a test file for a person to look at.
 
-Known limit: a line with `replacedBy: null` also accounts for a timed test renamed out of all suites.
-The check does not prove that the tested code is gone, so a reviewer compares each new line with the renames
-in the diff. `null` has to work while the test is still timed: the bot measures `main` and drops a timing only
-after the deletion has landed. The committed-data freshness check and its regression fixtures use the same combined validator.
+Every tracked test file must be run by a suite of CI, or be named with a reason in `NOT_RUN` in
+`scripts/ci/__tests__/shard-assign.test.mjs`. A test file is a file or a link with a test name, or a file with a
+line that declares a case among the files the check reads: JS and TS files, files inside `__tests__/`, and files with
+`.test.`, `.spec.` or `.tests.` in the path. Markdown outside `__tests__/` is not a test file. Links are not read (one
+with a test name counts by its name), and neither are other files.
+A `via` entry requires a top-level side-effect import (`import './cases.test.mjs'`) in the file a suite runs.
+Imports with bindings receive no credit: the TypeScript runner can erase unused values as well as types.
+The inventory also checks that each counted suite has its command in `.github/workflows/ci.yml` or
+`live-tests.yml`, with neither the job nor step set to `if: false` (including `${{ false }}`). It checks the
+package script's runner/config too. This is a contract for the current commands, not a shell or Actions
+expression evaluator; reviewers still compare changes to other conditions and shell control flow.
+A line in `removed-tests.json` does not stand in for that. `null` has to work while the old path is still
+timed: the bot measures `main` and drops a timing only after the deletion has landed.
 
-The prevention work filed as #8760 requires both a blocking gate for tracked tests
-discovered by no configured suite (unit, integration, soak, browser)
-and a `scanTestTampering` hold for renames from a blocking suite into none. Those broader guards remain
-follow-up work; the merge scanner still does not hold every such rename, and naming a discovered replacement
-does not prove equivalent coverage.
+The check does not prove that the tested code is gone, or that a named replacement covers the same things, so
+a reviewer compares renames and new `NOT_RUN` entries with the diff. A hold in the merge scan remains
+follow-up work (#8760).
+
+The inventory check's named regressions in `scripts/ci/__tests__/shard-assign.test.mjs` pin these guarantees:
+`via import syntax` rejects apparent imports in templates and type-only declarations;
+`via imports survive the runner transformation` runs TypeScript wrappers with the actual unit runner config
+and checks registration through side-effect, unused default, named, namespace, and mixed type/value imports;
+`inventory suites have enabled workflow commands` checks both workflow files and refuses missing steps,
+replacement commands, disabled jobs/steps, unexecuted command arrays, and changed package scripts;
+`matches NOT_RUN paths case-sensitively` rejects a stale entry and reports the differently cased test as unaccounted for;
+`timing discovery requires exact path case` checks suite selection, removal entries and replacement paths.
+`reads the list only as a plain bounded file, with a plain refusal` and
+`refuses a list with a key that stands twice` assert full refusal messages so input text cannot be appended unnoticed.
+When changing a guarantee, name its regression test in the PR description.
 
 Added and renamed soak tests need neither a shared timing entry nor a timing sidecar
 for PR admission. The scheduled refresh currently updates unit timings and preserves

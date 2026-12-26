@@ -181,7 +181,7 @@ html`
           <!-- Accesses article's headings context -->
           <h3>In this article</h3>
           <template type="for-each" items="headings">
-            <a href="#{{ id }}" data-bind="text"></a>
+            {% raw %}<a href="#{{@item.id}}">{{@item.text}}</a>{% endraw %}
           </template>
         </nav>
       </template>
@@ -662,17 +662,29 @@ html`
 
   <h4 style="margin-top: 1.5rem;">Conditional Portaling (Disabled State)</h4>
   <p>
-    The <code>disabled</code> attribute renders content in-place instead of portaling:
+    The <code>disabled</code> attribute renders content in-place instead of portaling. The directive watches it, so a script
+    of the page turns the portal off and on. Needs the portal directive registered, as in "The Portal Directive" above;
+    without it the content is not shown:
   </p>
   {{ formatSelector("conditional-portal") }}
 {% highlight "html" %}
 <!-- Mobile: render inline. Desktop: portal to sidebar -->
-<!-- The attribute being present turns the portal off, whatever its value -->
-<template type="portal" target="sidebar" disabled>
+<portal-outlet id="sidebar"></portal-outlet>
+
+<template type="portal" target="sidebar">
   <nav class="table-of-contents">
     <!-- Same content, different render location based on viewport -->
   </nav>
 </template>
+
+<script type="module">
+  const mobile = window.matchMedia('(max-width: 768px)');
+  const portal = document.querySelector('template[type="portal"][target="sidebar"]');
+  // The attribute being present turns the portal off, whatever its value
+  const place = () => portal.toggleAttribute('disabled', mobile.matches);
+  mobile.addEventListener('change', place);
+  place();
+</script>
 {% endhighlight %}
   {{ jsxContent("conditional-portal") }}
 {% highlight "tsx" %}
@@ -712,7 +724,7 @@ html`
   <!-- Each notification portals to the same outlet -->
   <template type="for-each" items="notifications">
     <template type="portal" target="notification-area">
-      <div class="notification" data-bind="message"></div>
+      {% raw %}<div class="notification">{{@item.message}}</div>{% endraw %}
     </template>
   </template>
 </notification-manager>
@@ -1058,7 +1070,7 @@ function Modal({ children }) {
   <Teleport to="body">
     <div v-if="showModal" class="modal">
       <!-- Full access to component's data and methods -->
-      <p>{{ message }}</p>
+      {% raw %}<p>{{ message }}</p>{% endraw %}
       <button @click="showModal = false">Close</button>
     </div>
   </Teleport>
@@ -1081,7 +1093,7 @@ import { Portal, PortalModule } from '@angular/cdk/portal';
 
 // In template
 <ng-template cdkPortal>
-  <div class="tooltip-content">{{ tooltipText }}</div>
+  {% raw %}<div class="tooltip-content">{{ tooltipText }}</div>{% endraw %}
 </ng-template>
 
 // Attach to overlay

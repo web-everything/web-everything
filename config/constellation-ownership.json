@@ -941,6 +941,12 @@
       "override": true
     },
     {
+      "glob": "tests/interaction/picture-pair-held-write.spec.ts",
+      "destination": "everstandards-conformance",
+      "note": "Browser test of a conformance suite's write probe; it moves with conformance-vectors.",
+      "override": true
+    },
+    {
       "glob": "capability-manifest/**",
       "destination": "everstandards-conformance",
       "note": "Standard check entry points, conformance validators and runner tests.",

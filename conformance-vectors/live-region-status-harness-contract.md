@@ -1,0 +1,87 @@
+# Live Region Status: announcer cases
+
+The rules are on the [Live Region Status](/intents/live-region-status/) page. The cases are in
+`live-region-status.vectors.ts`.
+
+## Steps
+
+| Step | What the harness does |
+| --- | --- |
+| `mount` | Puts one announcer and its region on the page, with `pauseMs` as the pause, at time 0. |
+| `send` | At `atMs` on a clock that the harness controls, dispatches `statuschange` with `kind`, `message` and `tag`. |
+
+Steps with the same `atMs` are sent in their order, in one task. After the last
+step the harness lets the clock run until the region no longer changes.
+
+## Keys
+
+| Key | What is read |
+| --- | --- |
+| `said` | Every text written into the region, in order. |
+| `late` | The messages of `notAfter` (on `mount`) that are written later than their time, or never. |
+| `early` | The messages of `notBefore` (on `mount`) that are written sooner than their time. |
+
+Times are in milliseconds and take a settle window of 150 ms. A harness allows the same small slack on each.
+
+## An error at the end of a pause
+
+An error that is sent less than 150 ms before a pause ends is said when the pause ends, before its 150 ms are over.
+It then goes before the commit or move that is due at that moment. If it is the first error of that pause, the pause
+starts again, so that message cannot cover it.
+
+## Limit
+
+Only the first error said during a pause starts it again. A second error late in the same pause can still be
+followed by the waiting commit after 150 ms. That is the price of the limit. An error that itself begins a pause
+is not counted as its first.
+
+## Faulty samples
+
+Each sample is an announcer that is wrong in one way. It fails the named keys of the named cases, and it may fail
+other cases too.
+
+| Faulty sample | Cases | Keys |
+|---|---|---|
+| drops a move that loses | `move/kept-after-a-count` | `said` |
+| says a move without the pause | `move/kept-after-a-count` | `early` |
+| keeps the first position of a move | `move/latest-position`, `move/later-position-keeps-the-pause` | `said` |
+| keeps a move that was taken back | `move/replaced-by-its-commit`, `move/replaced-by-its-cancel` | `said` |
+| keeps every move with no tag | `move/with-no-tag` | `said` |
+| says the newest move first | `move/older-first` | `said` |
+| says another kind before a waiting move | `move/before-another-kind` | `late` |
+| lets every count go first | `commit/passed-by-a-count-once`, `move/passed-by-a-count-once` | `said` |
+| lets every loading message go first | `commit/passed-by-a-loading-once` | `said` |
+| lets no count go before the next commit | `commit/next-after-one-written` | `said` |
+| drops a count or loading message that is passed | `commit/result-not-lost`, `commit/later-messages-leave-the-pause` | `said` |
+| says the newest commit first | `commit/each-oldest-first` | `said`, `late` |
+| says a commit that was taken back | `commit/taken-back`, `commit/take-back-keeps-the-pause` | `said` |
+| keeps the mark of a passed commit after a take-back | `commit/take-back-clears-the-mark` | `said` |
+| ends the pause at a take-back | `commit/take-back-keeps-the-pause` | `early` |
+| lets a count pass again when a move ends | `move/replaced-by-its-cancel` | `said` |
+| starts the pause again after every error | `commit/second-error-leaves-the-pause` | `late` |
+| lets no error start the pause again | `commit/error-starts-the-pause-again`, `commit/error-goes-first-when-due`, `commit/second-error-leaves-the-pause`, `commit/error-that-begins-a-pause-is-not-counted` | `early` |
+| counts the error that begins a pause as its first | `commit/error-that-begins-a-pause-is-not-counted` | `early` |
+| lets a later message move the end of the pause | `commit/later-messages-leave-the-pause`, `move/later-position-keeps-the-pause`, `commit/next-after-one-written` | `late` |
+| says a due commit before an error | `commit/error-goes-first-when-due`, `commit/second-error-leaves-the-pause` | `said`, `early` |
+| says the commit with no time after an error | `commit/second-error-leaves-the-pause` | `early` |
+| says a message with no settle window | `text/window-from-the-last-message` | `said`, `early` |
+| runs the window from the first message | `text/window-from-the-last-message`, `commit/first-one-moves-the-window` | `early` |
+| pushes the window although a commit, a move or an error waits | `commit/window-held`, `move/window-held`, `error/window-held` | `late` |
+| lets a further commit, move or error move the window | `commit/window-held`, `move/window-held`, `error/window-held` | `late` |
+| takes back a waiting message at an empty one with no tag | `text/empty-with-no-tag-does-nothing` | `said` |
+| keeps the place of a replaced commit | `commit/replaced-goes-behind` | `said` |
+| says a waiting commit with no pause | `commit/passed-by-a-count-once`, `commit/error-starts-the-pause-again` | `early` |
+| drops a waiting commit when it says an error | `commit/error-starts-the-pause-again`, `commit/error-goes-first-when-due`, `commit/second-error-leaves-the-pause`, `commit/error-that-begins-a-pause-is-not-counted` | `said`, `late` |
+| lets any number of counts pass a move | `move/passed-by-a-count-once` | `said`, `late` |
+| says a waiting move before a commit | `move/behind-a-commit` | `said`, `late` |
+| starts the pause again for a later position | `move/later-position-keeps-the-pause` | `late` |
+| gives the commit that ends a move the place of the move | `commit/ends-a-move-in-its-own-turn` | `said` |
+| clears the mark when a message comes between a take-back and its commit | `move/replaced-by-its-cancel` | `said` |
+| says a new text before one that has waited | `text/longest-waiting-first` | `said` |
+| gives a newer text of a tag a new place | `text/longest-waiting-first` | `said` |
+| keeps only the latest error | `error/each-tag-is-said` | `said` |
+| says the newest error first | `error/each-tag-is-said` | `said` |
+
+## Running them
+
+`__tests__/live-region-status.vectors.test.ts` runs the cases on a small model and on each faulty sample.

@@ -276,6 +276,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/lib/permission-change.mjs', 'scripts/lib/__tests__/permission-change.test.mjs'],
   },
   {
+    test: 'scripts/__tests__/element-member-name-conformance.test.mjs',
+    scope: 'full',
+    why: 'no property or method of a block contract takes the name of a built-in element member with another type; reads the contracts from disk, so a contract change must re-run it',
+    matches: (f) => /^src\/_data\/blocks\/[^/]+\.json$/.test(f),
+    inputs: ['scripts/__tests__/element-member-name-conformance.test.mjs'],
+  },
+  {
     test: 'scripts/operations/__tests__/worker-result.test.mjs',
     scope: 'full',
     why: 'asserts the legacy outcome mapping is total over every `--outcome=` word in skills-src/**/*-brief*.md (item 117 S1); reads the briefs, so a brief change must re-run it',
@@ -307,7 +314,8 @@ export const REPO_SCAN_TESTS = Object.freeze([
  * @type {Readonly<Record<string, string>>}
  */
 export const DEFERRED_SCAN_TESTS = Object.freeze({
-  'scripts/lib/__tests__/disk-floor.test.mjs': 'fixed-source contract test: imports the three checked sources through ?raw and reads only temporary mirrors, never enumerates the repo; dependency selection is covered in-file by "selects disk-floor for every fixed-source contract dependency"',
+  'scripts/ci/__tests__/shard-assign.test.mjs': 'repo scan: a tracked file with test cases can be anywhere, so no path scope is narrower than the source tree; the CI unit shards run it, as "the unit suite finds the inventory check that is deferred to its shards" in repo-scan-tests.test.mjs holds',
+  'scripts/lib/__tests__/disk-floor.test.mjs':'fixed-source contract test: imports the three checked sources through ?raw and reads only temporary mirrors, never enumerates the repo; dependency selection is covered in-file by "selects disk-floor for every fixed-source contract dependency"',
   'scripts/readiness/__tests__/bundle-scan-tracked-sources-clean.test.mjs': 'fixed-source contract test: imports every checked source through ?raw and reads only temporary mirrors, never enumerates the repo; dependency selection is covered in-file by "selects bundle-scan-tracked-sources-clean for every source and scanner dependency"',
   'scripts/readiness/__tests__/heavy-admission-sandbox-preflight.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only mkdtemp sandbox-preflight fixtures to assert tombstone cleanup and preservation; imports heavy-admission.mjs, so vitest related selects it when admission changes',
   'scripts/readiness/__tests__/heavy-admission.test.mjs': 'false positive: readdirSync(join(root, ...)) lists only temporary admission lock fixtures to assert reclaim stays inside the granted pool; imports heavy-admission.mjs and file-locks.mjs, so vitest related selects it when either implementation changes',

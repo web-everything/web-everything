@@ -2,22 +2,33 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { detailPanelSuite } from '../detail-panel.vectors.js';
-import { earlierSamples, LINKS, runVector, samples, type Addresses, type Kind } from './detail-panel.fixture.js';
+import { detailPanelSuite, judgeDetailPanel } from '../detail-panel.vectors.js';
+import { earlierSamples, kindOf, LINKS, runVector, samples, type Addresses, type Kind } from './detail-panel.fixture.js';
 
 const short = (id: string) => id.replace('detail-panel/', '');
 /** The cases with a third part in their name; the model reaches no others. */
 const cases = detailPanelSuite.vectors.filter((v) => /^detail-panel\/[a-z]+\/[a-z-]+\/[a-z-]+$/.test(v.id));
 const keysOf = (v: (typeof cases)[number]) => v.observeVia;
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** What a driver passes on the way a part reads: what it read at page open, and how far back it declares it reads. */
+const seenOf = (kind: Kind) => ({
+  readEveryRowAtOpen: !!(kind.readsAllRows || kind.readsAhead),
+  behindSeen: behindSeen(kind),
+  readsBehind: distance(behindSeen(kind)),
+});
 
-/** The keys of the case that do not come out as expected. */
-function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
-  return [
-    ...(got.failed === true ? ['failed'] : []),
-    ...keysOf(v).filter((key) => !same(got[key], (v.expect as Record<string, unknown>)[key])),
-  ];
+/** The driver's proof: row `20` chosen with reads answered at once, and what the part then begins to read before it. */
+function behindSeen(kind: Kind) {
+  const source = cases.find((one) => short(one.id) === 'api/methods-and-row-refresh/reload')!;
+  const steps = [source.steps![0], { do: 'choose', row: '20', with: 'click' }] as (typeof source)['steps'];
+  return (runVector({ ...source, steps }, undefined, kind) as { behindSeen: { shown: string; read: string } | null }).behindSeen;
 }
+const distance = (seen: ReturnType<typeof behindSeen>) => (seen ? Number(seen.shown) - Number(seen.read) : 0);
+
+/** The judgement of the case by `judgeDetailPanel`. */
+const judged = (v: (typeof cases)[number], got: Record<string, unknown> | 'not-run', kind: Kind = {}) =>
+  judgeDetailPanel(v, got, seenOf(kind));
+/** The keys of the case that do not come out as expected. */
+const broken = (v: (typeof cases)[number], got: Record<string, unknown>, kind: Kind = {}) => judged(v, got, kind).wrong;
 
 const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../detail-panel-harness-contract.md');
 const contract = readFileSync(contractPath, 'utf8');
@@ -33,7 +44,7 @@ const lines = contract
 
 describe('detail panel cases on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(287);
+    expect(cases).toHaveLength(293);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 
@@ -44,7 +55,8 @@ describe('detail panel cases on the model', () => {
   });
 
   const kinds: Array<[string, Kind, RegExp | null]> = [
-    ['reads ahead', { readsAhead: true }, /^loading\/(failure-and-retry|late-answer-cannot-replace-current)\/|^loading\/title-and-status\/(while-loading|read|failed)$|^api\/load-lifecycle\/(answer-|a-|none|abort-)|^api\/styling-contract\/pieces-(while-loading|after-a-failure)$|^shared\/plain-parts-and-record-rules\/(targets|contrast)-after-a-failure$|\/(name-while-loading|narrow-after-a-failure)$/],
+    ['reads ahead', { readsAhead: true }, /^loading\/(failure-and-retry|late-answer-cannot-replace-current)\/|^loading\/title-and-status\/(while-loading|read|failed)$|^api\/load-lifecycle\/(answer-|a-|none|abort-)|^api\/styling-contract\/pieces-(while-loading|after-a-failure)$|^shared\/plain-parts-and-record-rules\/(targets|contrast)-after-a-failure$|\/(name-while-loading(-in-a-pane)?|narrow-after-a-failure|chosen-again-is-read-again)$/],
+    ['reads every row when the page opens, and again when chosen', { readsAllRows: true }, null],
     ['asks with the browser box', { browserBox: true }, /^unsaved\/restore-before-confirmation\/back(-after-a-link)?$/],
     ['builds no drag', { noDrag: true }, /^closing\/drag\//],
     ['was on no device', { noDevice: true }, /\/to-the-(record-before|list|list-leaves-no-step|record-before-adds-no-step)$|\/on-screen-keyboard$/],
@@ -53,19 +65,46 @@ describe('detail panel cases on the model', () => {
     ['gets no focus from a click', { clickGivesNoFocus: true }, null],
     ['makes no touch gestures', { noTouch: true }, /^gestures\/control-handle-and-edges\/(sheet-from-the-left-edge|sheet-from-the-right-edge|drawer-from-the-bottom-edge)$/],
     ['has other widths of its own', { otherOwnWidths: true }, null],
-    ['reads the next record ahead', { readsNextAhead: true }, /^api\/load-lifecycle\/abort-every-older-read$/],
+    ['reads the next record ahead', { readsNextAhead: true }, /^api\/load-lifecycle\/abort-on-the-row-before$/],
+    ['reads the records on both sides ahead', { readsNeighbours: true },
+      /^api\/load-lifecycle\/abort-(back-and-forth|on-the-row-before)$/],
+    ['reads the next record once the shown one has come', { readsNextAhead: true, aheadOnceCome: true },
+      /^api\/load-lifecycle\/abort-on-the-row-before$/],
+    ['reads both sides once the shown one has come', { readsNeighbours: true, aheadOnceCome: true },
+      /^api\/load-lifecycle\/abort-(back-and-forth|on-the-row-before)$/],
+    ['reads three on each side and shows each answer once', { readsThreeBeside: true },
+      /^api\/load-lifecycle\/(chosen-again-is-read-again|abort-back-and-forth|abort-on-the-row-before)$/],
     ['has own widths below the widths of the rule page', { ownWidths: { pane: 800, drawer: 500 } }, null],
+    ...[4, 8, 23].map((n): [string, Kind, RegExp] => [`reads ${n} on each side`, { window: n },
+      /^api\/load-lifecycle\/(chosen-again-is-read-again|abort-back-and-forth|abort-on-the-row-before)$/]),
+    ...[3, 4, 8, 23].map((n): [string, Kind, RegExp] => [`reads ${n} ahead and none behind`, { forward: n },
+      /^api\/load-lifecycle\/abort-on-the-row-before$/]),
+  ];
+  const name = (id: string) => id.replace('api/load-lifecycle/', '');
+  /** The cases that are not graded for a right part, by the way it reads. Any other such case fails the test. */
+  const FAR = ['abort-on-another-row', 'abort-every-older-read', 'abort-after-a-row-beside'];
+  const CLOSE = ['abort-back-and-forth', 'abort-on-the-row-before'];
+  const NOT_GRADED: Array<[keyof Kind, unknown, string[]]> = [
+    ['readsAllRows', true, [...CLOSE, ...FAR]],
+    ['readsAhead', true, [...CLOSE, ...FAR]],
+    ['window', 23, FAR],
   ];
   it.each(kinds)('a right part that %s fails nothing', (_, kind, notRun) => {
     const skipped: string[] = [];
+    const ungraded: string[] = [];
     const missed: Array<[string, string[]]> = [];
     for (const v of cases) {
       const got = runVector(v, undefined, kind);
-      if (got === 'not-run') skipped.push(short(v.id));
-      else if (broken(v, got).length) missed.push([short(v.id), broken(v, got)]);
+      // "Not graded" goes before "not run".
+      const grade = judged(v, got, kind);
+      if (grade.notGraded) ungraded.push(name(short(v.id)));
+      else if (got === 'not-run') skipped.push(short(v.id));
+      else if (grade.wrong.length) missed.push([short(v.id), grade.wrong]);
     }
     expect(missed).toEqual([]);
-    expect(skipped).toEqual(cases.map((v) => short(v.id)).filter((id) => notRun?.test(id)));
+    const due = NOT_GRADED.filter(([way, value]) => kind[way] === value).flatMap((row) => row[2]);
+    expect(ungraded.sort()).toEqual(due.sort());
+    expect(skipped).toEqual(cases.map((v) => short(v.id)).filter((id) => notRun?.test(id) && !due.includes(name(id))));
   });
 
   it.each([{ pane: 960, drawer: 959.5 }, { pane: 700.5, drawer: 700 }])(
@@ -118,15 +157,125 @@ describe('detail panel cases on the model', () => {
     const v = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-every-older-read')!;
     const got = runVector(v, 'readsOnce', { readsNextAhead: true });
     expect(got).not.toBe('not-run');
-    expect(broken(v, got as Record<string, unknown>)).toContain('readAgain');
+    expect(broken(v, got as Record<string, unknown>)).toContain('readAnew');
   });
 
-  it('a part that reads ahead and leaves no read of the record shown last has failed, and is not excused', () => {
-    const v = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-every-older-read')!;
-    const got = runVector(v, 'takenGivenUp', { readsNextAhead: true });
-    expect(got).not.toBe('not-run');
-    // `readAgain` is what a right part that reads ahead gives too; `liveReads` is what takes the excuse away.
-    expect(broken(v, got as Record<string, unknown>)).toEqual(['readAgain', 'liveReads']);
+  it.each([
+    ['one that reading ahead began', { readsNextAhead: true }, ['1', '2'], '2'],
+    ['one that the record\'s own choice began', { readsNeighbours: true }, ['1', '2', '1'], '1'],
+  ] as const)('a read still under way that the part shares counts, and one it gives up does not: %s', (_, kind, rows, last) => {
+    const source = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-every-older-read')!;
+    const steps = [...(source.steps as Array<{ do: string }>).slice(0, 2), ...rows.map((row) => ({ do: 'choose', row, with: 'click' }))];
+    const expectKeys = { readAnew: [last], liveReads: [last] };
+    const v = { ...source, steps, expect: expectKeys, observeVia: Object.keys(expectKeys) };
+    expect(broken(v, runVector(v, undefined, kind) as Record<string, unknown>)).toEqual([]);
+    expect(broken(v, runVector(v, 'takenGivenUp', kind) as Record<string, unknown>)).toEqual(['readAnew', 'liveReads']);
+  });
+
+  it('a read made before reload() is not the read it asks for', () => {
+    const v = cases.find((one) => short(one.id) === 'api/methods-and-row-refresh/reload')!;
+    for (const kind of [{}, { readsAhead: true }, { readsAllRows: true }]) {
+      expect(broken(v, runVector(v, undefined, kind) as Record<string, unknown>)).toEqual([]);
+      expect(broken(v, runVector(v, 'reloadDead', kind) as Record<string, unknown>)).toEqual(['readAnew', 'saysFailed']);
+    }
+  });
+
+  it.each([['reads nothing ahead', {}], ['reads both neighbours ahead', { readsNeighbours: true }]] as const)(
+    'a read under way before reload() does not serve it, in a part that %s', (_, kind) => {
+      const source = cases.find((one) => short(one.id) === 'api/methods-and-row-refresh/reload')!;
+      const [render, choose] = source.steps as Array<{ do: string }>;
+      const steps = [render, { do: 'reading', with: 'held' }, choose, { do: 'call', call: 'reload' }];
+      const expectKeys = { readAnew: ['2'], liveReads: ['2'] };
+      const v = { ...source, steps, expect: expectKeys, observeVia: Object.keys(expectKeys) };
+      expect(broken(v, runVector(v, undefined, kind) as Record<string, unknown>)).toEqual([]);
+      expect(broken(v, runVector(v, 'reloadShares', kind) as Record<string, unknown>)).toEqual(['readAnew']);
+    });
+
+  it.each([['nothing ahead', {}], ['the next one', { readsNextAhead: true }], ['both neighbours', { readsNeighbours: true }],
+    ['three on each side', { readsThreeBeside: true }]] as const)(
+    'reads left running in the middle of the walk are seen, in a part that reads %s', (_, kind) => {
+      const v = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-after-a-row-beside')!;
+      expect(broken(v, runVector(v, 'keepsMiddleReads', kind) as Record<string, unknown>)).toEqual(['abortedReads']);
+    });
+
+  it('does not pass a part that read every row at page open on the five cases that cannot grade it', () => {
+    const kind = { readsAllRows: true };
+    for (const name of ['abort-back-and-forth', 'abort-on-the-row-before', 'abort-on-another-row',
+      'abort-every-older-read', 'abort-after-a-row-beside']) {
+      const v = cases.find((one) => short(one.id) === `api/load-lifecycle/${name}`)!;
+      const got = runVector(v, undefined, kind) as Record<string, unknown>;
+      // The observations are as expected, and that does not pass the cases.
+      expect(judged(v, got, kind)).toEqual({ id: v.id, passed: false, wrong: [], notGraded: true });
+      expect(judged(v, got).passed).toBe(true);
+    }
+  });
+
+  it('asks of the walk only the reads of rows farther back than the part reads', () => {
+    const v = cases.find((one) => short(one.id) === 'api/load-lifecycle/abort-after-a-row-beside')!;
+    const got = (abortedReads: string[]) => ({ abortedReads, liveReads: ['20'] });
+    const rows = (to: number) => Array.from({ length: to }, (_, i) => String(i + 1));
+    const seen = { readEveryRowAtOpen: false, readsBehind: 8, behindSeen: { shown: '20', read: '12' } };
+    expect(judgeDetailPanel(v, got(rows(11)), seen).passed).toBe(true);
+    expect(judgeDetailPanel(v, got(rows(10)), seen).wrong).toEqual(['abortedReads']);
+    expect(judgeDetailPanel(v, got(rows(11)), { ...seen, readsBehind: 0 }).wrong).toEqual(['abortedReads']);
+    const all = { ...seen, readsBehind: 19, behindSeen: { shown: '20', read: '1' } };
+    expect(judgeDetailPanel(v, got([]), all)).toMatchObject({ passed: false, notGraded: true, wrong: [] });
+    // A wrong key that can be asked is not hidden by "not graded".
+    expect(judgeDetailPanel(v, { ...got([]), liveReads: [] }, all)).toMatchObject({ notGraded: false, wrong: ['liveReads'] });
+    expect(judgeDetailPanel(v, { ...got([]), failed: true }, all)).toMatchObject({ notGraded: false, wrong: ['failed'] });
+  });
+
+  /** Parts that say they read farther back than they do. `[how it reads, its fault, what it declares]`. */
+  it.each([
+    ['nothing ahead, and keeps every read', {}, 'neverAborts', 19],
+    ['the next one, and keeps the reads of rows 3 to 7', { readsNextAhead: true }, 'keepsMiddleReads', 18],
+    ['the next one, and declares 18', { readsNextAhead: true }, undefined, 18],
+    ['one on each side, and declares 18', { readsNeighbours: true }, 'keepsMiddleReads', 18],
+    ['four on each side, and declares 5', { window: 4 }, undefined, 5],
+    ['nothing ahead, and declares no number', {}, undefined, NaN],
+  ] as const)('a number that was not seen fails the three far cases: %s', (_, kind, fault, readsBehind) => {
+    for (const name of ['abort-on-another-row', 'abort-every-older-read', 'abort-after-a-row-beside']) {
+      const v = cases.find((one) => short(one.id) === `api/load-lifecycle/${name}`)!;
+      const got = runVector(v, fault, kind) as Record<string, unknown>;
+      const grade = judgeDetailPanel(v, got, { ...seenOf(kind), readsBehind });
+      expect(grade).toMatchObject({ passed: false, notGraded: false });
+      expect(grade.wrong).toContain('readsBehind');
+    }
+  });
+
+  it('does not pass a case that has not been run', () => {
+    for (const v of cases) {
+      expect(judged(v, 'not-run'), v.id).toEqual({ id: v.id, passed: false, wrong: [], notGraded: false });
+    }
+  });
+
+  it('tells a change told with no id from one told with null', () => {
+    const v = cases.find((one) => short(one.id) === 'api/change-event/closed')!;
+    expect(broken(v, { changes: ['2', null] })).toEqual([]);
+    expect(broken(v, { changes: ['2', undefined] })).toEqual(['changes']);
+  });
+
+  /** A case of the test's own, on the page of the case on `reload()`. */
+  const own = (steps: Array<{ do: string; [key: string]: unknown }>, expectKeys: Record<string, unknown>) => {
+    const source = cases.find((one) => short(one.id) === 'api/methods-and-row-refresh/reload')!;
+    return { ...source, steps: [source.steps![0], ...steps] as (typeof source)['steps'], expect: expectKeys,
+      observeVia: Object.keys(expectKeys) };
+  };
+  const pick = (row: string) => ({ do: 'choose', row, with: 'click' });
+
+  it('an answer to one read does not answer the other reads of that record', () => {
+    const v = own([{ do: 'reading', with: 'held' }, pick('2'), { do: 'reading', with: 'normal' },
+      { do: 'call', call: 'reload' } as { do: string }], { abortedReads: ['2'] });
+    expect(broken(v, runVector(v) as Record<string, unknown>)).toEqual([]);
+    expect(broken(v, runVector(v, 'neverAborts') as Record<string, unknown>)).toEqual(['abortedReads']);
+  });
+
+  it('a shared read counts for the choice that shared it, though a later choice rightly stops it', () => {
+    const v = own([{ do: 'reading', with: 'held' }, pick('1'), pick('2'), pick('1'), pick('5')],
+      { readAnew: ['1'], abortedReads: ['1'] });
+    const kind = { readsNeighbours: true };
+    expect(broken(v, runVector(v, undefined, kind) as Record<string, unknown>, kind)).toEqual([]);
+    expect(broken(v, runVector(v, 'takenGivenUp', kind) as Record<string, unknown>, kind)).toEqual(['readAnew']);
   });
 
   it('a right part asks about unsaved text when the platform closes, and does not lose it', () => {
@@ -229,10 +378,16 @@ describe('detail panel cases on the model', () => {
   });
 
   /**
-   * A right part that reads the next record ahead is excused on one case by what it did, not by the case's steps. These
-   * are all the faulty samples that the excuse may cover. A new name here is an excuse that has grown.
+   * In these three cases a right part is excused by what it did, not by the steps. These are all the faulty samples
+   * that such an excuse may cover. A new name here is an excuse that has grown.
    */
-  const EXCUSED_AHEAD = ['the first read of the record shown last is never given up'];
+  const BY_BEHAVIOUR = /\/(chosen-again-is-read-again|abort-back-and-forth|abort-on-the-row-before)$/;
+  const EXCUSED = [
+    'abort-back-and-forth: every signal is aborted',
+    'abort-back-and-forth: on a move to the row beside, the read of the row left keeps running',
+    'abort-on-the-row-before: on a move to the row before, the read of the chosen record is stopped too',
+    'chosen-again-is-read-again: a record opened a second time is not read again',
+  ];
 
   it.each(kinds)('each faulty sample breaks its keys, also in a right part that %s', (_, kind, notRun) => {
     const left: string[] = [];
@@ -240,21 +395,33 @@ describe('detail panel cases on the model', () => {
     for (const line of lines) {
       for (const name of line.where) {
         const v = cases.find((one) => short(one.id) === name)!;
-        const got = runVector(v, samples[line.words], kind);
+        const sample = samples[line.words];
+        const got = runVector(v, sample, kind);
+        const way = kindOf(sample, kind);
+        // A sample is left ungraded or not run only where the right part that reads the same way is too.
+        const right = runVector(v, undefined, way);
+        if (judged(v, got, way).notGraded) {
+          if (!judged(v, right, way).notGraded) left.push(`not graded: ${line.words} | ${name}`);
+          continue;
+        }
         if (got === 'not-run') {
-          if (!notRun?.test(name)) left.push(`not run: ${line.words} | ${name}`);
-          else if (kind.readsNextAhead) excused.push(line.words);
+          if (!notRun?.test(name) || right !== 'not-run') left.push(`not run: ${line.words} | ${name}`);
+          else if (BY_BEHAVIOUR.test(name)) excused.push(`${name.replace(/^.*\//, '')}: ${line.words}`);
           continue;
         }
         const row = differs.find((one) => one.way in kind && one.words === line.words && one.where === name);
-        const wrong = broken(v, got);
+        const wrong = broken(v, got, way);
         const due = (row?.keys ?? line.keys).filter((key) => keysOf(v).includes(key));
         const missed = due.filter((key) => !wrong.includes(key));
         if (!due.length || missed.length) left.push(`${line.words} | ${name} | ${missed.join(' ')}`);
       }
     }
     expect(left).toEqual([]);
-    expect(excused).toEqual(kind.readsNextAhead ? EXCUSED_AHEAD : []);
+    // Each of them is covered wherever the right part is excused on its case, and only there.
+    expect(excused.sort()).toEqual(EXCUSED.filter((entry) => {
+      const v = cases.find((one) => short(one.id) === `api/load-lifecycle/${entry.split(':')[0]}`)!;
+      return runVector(v, undefined, kind) === 'not-run' && !judged(v, 'not-run', kind).notGraded;
+    }));
   });
 
   it('the model reads the addresses of the link cases as the contract gives them', () => {
@@ -301,6 +468,15 @@ describe('detail panel cases on the model', () => {
     const map: { page: Array<{ block: string; promises: Promised[] }>; shared: Promised[] } =
       JSON.parse(readFileSync(join(here, '../detail-panel.coverage.json'), 'utf8'));
     const rulePage = readFileSync(join(here, '../../src/_includes/block-descriptions/master-detail.njk'), 'utf8');
+    /** The numbers of the record value rules, from the page that states them. */
+    const recordRules = new Set([...readFileSync(join(here, '../../src/_includes/block-descriptions/record-table.njk'), 'utf8')
+      .matchAll(/<li id="rv-(\d+)">/g)].map((match) => Number(match[1])));
+    /** Every rule of each `RV-a to RV-b` in the words. Both ends are known rules before anything is listed. */
+    const inRanges = (words: string) => [...words.matchAll(/RV-(\d+) to RV-(\d+)/g)].flatMap(([range, first, last]) => {
+      const [from, to] = [Number(first), Number(last)];
+      if (!(recordRules.has(from) && recordRules.has(to) && from <= to)) throw new Error(`not a range of known rules: ${range}`);
+      return Array.from({ length: to - from + 1 }, (_, i) => `RV-${from + i}`);
+    });
     const section = rulePage.slice(rulePage.indexOf('<h3 id="detail-panel-promise">'),
       rulePage.indexOf('<h3 id="master-detail-coordinator">'));
     const BLOCK = /<(li|p)\b[^>]*>([\s\S]*?)<\/\1>/g;
@@ -366,10 +542,15 @@ describe('detail panel cases on the model', () => {
       }
     });
 
+    it.each(['RV-6 to RV-999999999999', 'RV-0 to RV-8', 'RV-8 to RV-6', 'RV-6 to RV-99999999999999999999'])(
+      'does not expand %s', (words) => {
+        expect(() => inRanges(words)).toThrow('not a range of known rules');
+      });
+
     it('has an entry for every shared rule the page names', () => {
       const words = plain(section);
-      const ranges = [...words.matchAll(/RV-(\d+) to RV-(\d+)/g)].flatMap((match) => Array.from(
-        { length: Number(match[2]) - Number(match[1]) + 1 }, (_, i) => `RV-${Number(match[1]) + i}`));
+      const ranges = inRanges(words);
+      expect(ranges, at('the range of rules')).not.toEqual([]);
       const shared = map.page.find((block) => block.block === 'web-2')!.promises.map((entry) => entry.text).join(' ');
       const due = [...new Set([...(shared.match(/(PP|RV)-\d+/g) ?? []), ...ranges])];
       expect(due.filter((rule) => !map.shared.some((entry) => entry.rule === rule)), at('shared: rules with no entry')).toEqual([]);
@@ -385,6 +566,14 @@ describe('detail panel cases on the model', () => {
         .filter((rule) => !named(map.page.find((block) => block.block === rule.toLowerCase())!.promises).includes(short(v.id)))
         .map((rule) => `${short(v.id)} ${rule}`));
       expect(missed, at('cases missing under a rule they name')).toEqual([]);
+    });
+
+    it('has each case under every shared rule that the case names and the list holds', () => {
+      const missed = detailPanelSuite.vectors.flatMap((v) => (v.description?.match(/(PP|RV)-\d+/g) ?? [])
+        .filter((rule) => map.shared.some((entry) => entry.rule === rule
+          && !(entry.cases ?? []).includes(short(v.id))))
+        .map((rule) => `${short(v.id)} ${rule}`));
+      expect(missed, at('cases missing under a shared rule they name')).toEqual([]);
     });
 
     it('holds every group of the contract that is not graded', () => {

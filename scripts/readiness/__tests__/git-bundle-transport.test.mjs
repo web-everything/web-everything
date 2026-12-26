@@ -2,7 +2,7 @@
 /** R593: remote.transport=git-bundle - verified bundle ships a real worktree to Forge; default stays rsync. */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -862,7 +862,7 @@ describe('R857 advisory bundle credential policy',()=>{
         expect(await runWithRemoteDecision({targetExec:async()=>({code:0}),argv:options.argv,cwd:lane,env:{},policy,lockRoot,readTelemetry,log:()=>{},
           remoteExec:request=>runRemote({...options,...request})})).toEqual({handled:true,exitCode:0,remoteResult:expect.objectContaining({mode:"remote",code:0})});
         const rows=(await fs.readFile(join(lockRoot,'remote-fallbacks.jsonl'),'utf8')).trim().split('\n').map(JSON.parse);
-        expect(rows).toEqual([expect.objectContaining({reason:'credential-warn',detail:'note-00.md: high-entropy-key'})]);
+        expect(rows).toEqual([expect.objectContaining({reason:'credential-warn',detail:'note-00.md'})]);
       } else expect(await runRemote(options)).toMatchObject({mode:'remote',code:0});
       expect(request.manifest.git.head).toBe(head);
       if(rsync)expect(request.bundle).toBeUndefined();
@@ -878,6 +878,88 @@ describe('R857 advisory bundle credential policy',()=>{
         expect(onWarning).toHaveBeenCalledWith('credential-warn',`${rsync?'token-notes.md':'note-00.md'}: high-entropy-key`);
       }
       expect(JSON.stringify(onWarning.mock.calls)).not.toContain('q8Zr2LmX9vT4pW7kJ1nB5cY3');
+    });
+});
+
+describe('what the client prints and saves about a refusal or a warning', () => {
+  // All values are made at run time.
+  const made = () => `ZqMark${randomBytes(4).toString('hex')}`;
+  const answering = async call => {
+    if (call.file === 'git') return exec(call);
+    if (call.file === 'rsync') return { code: 0, stdout: '' };
+    const action = call.args.at(-1).split(' ').at(-1);
+    if (action === 'true') return { code: 0, stdout: '' };
+    if (action === 'bases') return { code: 254, stdout: '' };
+    if (action === 'prepare') return { code: 0, stdout: JSON.stringify({ run: 'r-' + JSON.parse(call.input).nonce,
+      capabilities: { commandClasses: 1, gitWorktree: 2, gitBundle: 1, gitBundleBase: runnerMain, gitBundleMainAgeMs: 0 } }) };
+    return { code: 255, stdout: '' };
+  };
+
+  it('the refusal line names the file only', async () => {
+    const token = 'ghp_' + randomBytes(18).toString('hex');
+    await commit(lane, { 'package-lock.json': '{"lockfileVersion":3,"packages":{}}\n', 'notes.txt': `key ${token}\n`,
+      'a.test.mjs': "import {execFileSync} from 'node:child_process';\nexecFileSync('git',['status']);\n" }, 'history');
+    const logged = [];
+    const result = await runRemote({ cwd: lane, argv: ['npm', 'run', 'test:unit', '--', 'a.test.mjs'], env: {},
+      transport: 'git-bundle', exec: answering, log: text => logged.push(text) });
+    expect(logged.join('')).toContain('bundle: refused (bundle-credential-hit: notes.txt); falling back\n');
+    expect(logged.join('')).not.toContain('github-token');
+    expect(logged.join('')).not.toContain(token);
+    expect(result).toMatchObject({ reason: 'bundle-credential-hit', detail: 'notes.txt: github-token' });
+  });
+
+  const warned = async (name, options) => {
+    const content = `key: ${randomBytes(24).toString('base64url')}`;
+    await commit(lane, { 'package-lock.json': '{"lockfileVersion":3,"packages":{}}\n', [name]: content }, 'history');
+    const logged = [], pool = join(root, 'pool');
+    await runRemote({ cwd: lane, argv: ['npm', 'run', 'check:standards'], env: { LANE_POOL_ROOT: pool }, transport: 'git-bundle',
+      exec: answering, log: text => logged.push(text), ...options });
+    return { logged, rows: async () => (await fs.readFile(join(pool, '.admission', 'heavy', 'remote-fallbacks.jsonl'), 'utf8'))
+      .trim().split('\n').map(JSON.parse) };
+  };
+
+  it.each([['a short name stays', () => 'note.md', name => `${name}: high-entropy-key`],
+    ['a name in the form of a key is left out', () => `${randomBytes(20).toString('hex')}.md`, () => 'unavailable']])(
+    'the client\'s own warning row: %s', async (_case, file, kept) => {
+      const name = file(), sent = await warned(name, {});
+      await vi.waitFor(async () => expect(await sent.rows()).toEqual(
+        [expect.objectContaining({ reason: 'credential-warn', detail: kept(name) })]));
+    });
+
+  it('the admission row keeps a whole file name that holds a colon and a blank', async () => {
+    const content = `key: ${randomBytes(24).toString('base64url')}`;
+    await commit(lane, { 'package-lock.json': '{"lockfileVersion":3,"packages":{}}\n', 'plan: draft.md': content }, 'history');
+    const lockRoot = join(root, 'heavy');
+    const policy = resolveAdmissionPolicy({ platform: { remote: { enabled: true, mode: 'always', transport: 'git-bundle' } } });
+    const { easternTimestamp } = await import('../forge-exec-run.mjs');
+    await runWithRemoteDecision({ argv: ['npm', 'run', 'check:standards'], cwd: lane, env: { WE_HEAVY_CONFIRM_WAIT_MS: '0' }, policy, lockRoot,
+      targetExec: async () => ({ code: 0 }), log: () => {},
+      readTelemetry: async () => ({ sampledAtET: easternTimestamp(Date.now()), cores: 8, loadPerCore: 0.1, memFreePct: 90, activeRuns: 0, recent: [] }),
+      remoteExec: request => runRemote({ ...request, env: {}, exec: answering, log: () => {} }) });
+    const rows = (await fs.readFile(join(lockRoot, 'remote-fallbacks.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse);
+    expect(rows.filter(row => row.reason === 'credential-warn').map(row => row.detail)).toEqual(['plan: draft.md']);
+  });
+
+  // An error's own text in the forms a masker can miss: quoted with blanks, a lowercase name, several lines, cut short.
+  const forms = [
+    ['quoted with blanks', mark => `password = "${mark} two words"`],
+    ['a lowercase name', mark => `db_password=${mark}`],
+    ['several lines', mark => `token: |\n  ${mark}\n  second line`],
+    ['cut short', mark => `${'x'.repeat(190)} ghp_${mark}`],
+  ];
+  it.each(forms)('a failing warning callback prints a code, never its text: %s', async (_form, text) => {
+    const mark = made(), warningSink = vi.fn();
+    const sent = await warned('note.md', { warningSink, onWarning: () => { throw new Error(text(mark)); } });
+    expect(sent.logged.join('')).toContain('remote-exec: onWarning callback failed (error); recording the warning');
+    expect(sent.logged.join('')).not.toContain(mark.slice(0, 6));
+  });
+
+  it.each([['throws', text => () => { throw new Error(text); }], ['rejects', text => async () => { throw new Error(text); }]])(
+    'a warning sink that %s prints a code, never its text', async (_form, sink) => {
+      const mark = made();
+      const sent = await warned('note.md', { warningSink: sink(`password = "${mark}"`) });
+      await vi.waitFor(() => expect(sent.logged.join('')).toContain('remote-exec: could not record credential-warn: error\n'));
+      expect(sent.logged.join('')).not.toContain(mark);
     });
 });
 

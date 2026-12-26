@@ -108,7 +108,10 @@ class UserCard extends HTMLElement {
         const userService = InjectorRoot.getProviderOf(this, 'services:user');
         const theme = InjectorRoot.getProviderOf(this, 'customContexts:theme');
 
-        this.innerHTML = `<h3 style="color: ${theme.primary}">${userService.name}</h3>`;
+        const heading = document.createElement('h3');
+        heading.style.color = theme.primary;
+        heading.textContent = userService.name; // a value goes in as text
+        this.replaceChildren(heading);
     }
 }
     {% endhighlight %}

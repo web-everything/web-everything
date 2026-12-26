@@ -3,6 +3,7 @@
 import {readFileSync, writeFileSync, renameSync, rmSync, lstatSync, readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {randomBytes, createHash} from 'node:crypto';
+import {constants as osConstants} from 'node:os';
 import {reserve, readLockEntry, releaseLockDir} from './file-locks.mjs';
 import {parseTelemetry} from './forge-exec-run.mjs';
 import {readForgeTelemetry, pingForge} from './forge-telemetry.mjs';
@@ -63,6 +64,10 @@ function quarantine(root,key,file,detail) {
   for(const n of old)rmSync(join(root,n),{force:true});
   console.error(`forge-remote-health: quarantined malformed state ${key}.json (${readFault(detail)}); continuing from fresh state`);
 }
+// The trigger names this module writes. A saved file can hold any other word, so only these are reported.
+const TRIGGERS=['forge-unreachable','telemetry-stale','maxLoadPerCore','minFreeRamPct','unconfirmed','copy-failed','forge-busy'];
+const backoffReason=trigger=>`backoff-${trigger===''||TRIGGERS.includes(trigger)?trigger:'unknown'}`;
+const faultCode=error=>Object.hasOwn(osConstants.errno,error?.code)?error.code:'error';
 const UNREACHABLE_BACKOFF_MS=15000;
 async function transaction(root,action,host='forge',onQuarantine=()=>{}) {
   const key=stateKey(host);
@@ -84,7 +89,7 @@ async function transaction(root,action,host='forge',onQuarantine=()=>{}) {
     catch(error){
       if(error.message!=='remote-health-unreadable')throw error;
       try{quarantine(root,key,file,error.detail);}
-      catch(qe){const e=new Error('remote-health-unreadable');e.detail=`${error.detail}; quarantine failed: ${qe.message}`.slice(0,300);throw e;}
+      catch(qe){const e=new Error('remote-health-unreadable');e.detail=`${readFault(error.detail)}; quarantine failed: ${faultCode(qe)}`;throw e;}
       onQuarantine(`quarantined:${readFault(error.detail)}`);
       state={...freshState(),...error.salvage};
     }
@@ -110,7 +115,7 @@ export async function checkRemoteHealth({root,settings,clock=Date.now,readTeleme
       let lifted=false;
       if(state.trigger==='forge-unreachable'){try{lifted=(await ping({host}))===true;}catch{lifted=false;}}
       if(lifted){state.backoffUntil=0;state.lastReadAt=null;}
-      else return state.trigger==='forge-unreachable'?{ok:false,reason:`backoff-${state.trigger}`,detail:`${state.backoffUntil-now}ms left`}:{ok:false,reason:`backoff-${state.trigger}`};
+      else return state.trigger==='forge-unreachable'?{ok:false,reason:backoffReason(state.trigger),detail:`${state.backoffUntil-now}ms left`}:{ok:false,reason:backoffReason(state.trigger)};
     }
     const stale=()=>{
       const age=clock()-Date.parse(state.telemetry?.sampledAtET);
@@ -183,5 +188,5 @@ export function peekRemoteBreaker({root,host,clock=Date.now}) {
   try { state=readState(remoteHealthFile(root,host),()=>seedLegacyBackoff(root,host)); }
   catch(error) { if(!error.salvage)return {open:false};state=error.salvage; }
   return state.backoffUntil>0 && state.trigger!=='forge-unreachable' && clock()<state.backoffUntil
-    ? {open:true,reason:`backoff-${state.trigger}`} : {open:false};
+    ? {open:true,reason:backoffReason(state.trigger)} : {open:false};
 }

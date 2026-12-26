@@ -10,25 +10,15 @@
 // surface + one representative detail page per path-prefix group. The hand-maintained allowlist (#770) is
 // gone — a new published surface is gated without a hand-edit.
 //
-// Posture: warn → enforce ratchet (#763 Fork 2 = A). A route is build-blocking only when it is in
-// ENFORCED_ROUTES or A11Y_ENFORCE=1 flips the whole lane; otherwise violations are reported
-// (console.warn + a step annotation) and the test passes — advisory until the route is promoted.
+// Posture: enforce by default (#867 Fork 2 (b), carried out by #2379). A violation fails the test on every
+// route except those in WARN_ROUTES, where it is only reported; A11Y_ENFORCE=1 makes those fail the run too.
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page, type TestInfo } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
-import {
-  gatedRoutes,
-  ENFORCED_ROUTES,
-  WCAG_TAGS,
-  deriveScopeCRoutes,
-  fetchSitemapPaths,
-  isDrainComplete,
-  pendingWarnOnlyRoutes,
-  ELEVENTY_ORIGIN,
-  navigateGatedRoute,
-} from './sitemap-routes';
+import { gatedRoutes, WCAG_TAGS, ELEVENTY_ORIGIN, navigateGatedRoute } from './sitemap-routes';
+import { checkViolations, isEnforced, type Posture } from './page-violations';
 
 // Hit the WE-docs origin directly (11ty :8080), not the Vite dev server (:3000) whose root serves the demo
 // launcher shell rather than the docs home. The catalog routes proxy identically either way; pinning :8080
@@ -38,38 +28,30 @@ import {
 // ELEVENTY_ORIGIN (sitemap-routes.ts) is the SAME env-driven origin the derived set is read from.
 test.use({ baseURL: ELEVENTY_ORIGIN });
 
-const ENFORCE_ALL = process.env.A11Y_ENFORCE === '1';
+/** Scans the page that is open, as the route `path`. A violation throws, or is reported if the route opted out. */
+async function scanPage(page: Page, path: string, testInfo: Pick<TestInfo, 'annotations' | 'attach'>, posture?: Posture): Promise<void> {
+  const { violations } = await new AxeBuilder({ page }).withTags([...WCAG_TAGS]).analyze();
+  if (violations.length === 0) return;
+
+  const summary = violations
+    .map((v) => `  [${v.impact ?? 'n/a'}] ${v.id}: ${v.help} (${v.nodes.length} node(s)) — ${v.helpUrl}`)
+    .join('\n');
+  await testInfo.attach(`axe-violations-${path.replace(/\W+/g, '_')}.json`, {
+    body: JSON.stringify(violations, null, 2),
+    contentType: 'application/json',
+  });
+  const message = `axe found ${violations.length} WCAG A/AA violation(s) on ${path}:\n${summary}`;
+  checkViolations(path, violations, message, testInfo.annotations, posture);
+}
 
 for (const path of gatedRoutes()) {
-  const enforce = ENFORCE_ALL || ENFORCED_ROUTES.has(path);
-  const route = { path };
-
-  test(`WE-docs a11y · ${route.path} ${enforce ? '(enforced)' : '(warn-only)'}`, async ({ page }, testInfo) => {
+  test(`WE-docs a11y · ${path} ${isEnforced(path) ? '(enforced)' : '(warn-only)'}`, async ({ page }, testInfo) => {
+    // Playwright's 30 s are too few for the longest page: /research/ takes 24 to 27 s on a quiet machine.
+    test.setTimeout(120_000);
     // An error page or a redirect target could pass axe. Warn-only routes fail here too.
-    const problem = await navigateGatedRoute(page, route.path);
+    const problem = await navigateGatedRoute(page, path);
     expect(problem, problem ?? '').toBeNull();
-
-    const { violations } = await new AxeBuilder({ page }).withTags([...WCAG_TAGS]).analyze();
-
-    if (violations.length === 0) return;
-
-    const summary = violations
-      .map((v) => `  [${v.impact ?? 'n/a'}] ${v.id}: ${v.help} (${v.nodes.length} node(s)) — ${v.helpUrl}`)
-      .join('\n');
-    const message = `axe found ${violations.length} WCAG A/AA violation(s) on ${route.path}:\n${summary}`;
-
-    await testInfo.attach(`axe-violations-${route.path.replace(/\W+/g, '_')}.json`, {
-      body: JSON.stringify(violations, null, 2),
-      contentType: 'application/json',
-    });
-
-    if (enforce) {
-      expect(violations, message).toEqual([]);
-    } else {
-      // Warn-only rung of the ratchet: surface the violations without failing the build.
-      console.warn(`⚠ [a11y warn-only] ${message}`);
-      testInfo.annotations.push({ type: 'a11y-warn', description: message });
-    }
+    await scanPage(page, path, testInfo);
   });
 }
 
@@ -78,12 +60,12 @@ for (const path of gatedRoutes()) {
 // `to` is where it ends when that is not the page asked for, `loading` what is named as never arrived.
 const GUARD_CASES: { name: string; body?: string; location?: string; to?: string; loading?: string }[] = [
   { name: 'http', location: '/other/', to: '/other/' },
-  { name: 'query', location: '/query/?fallback=1', to: '/query/?fallback=1' },
+  { name: 'query', location: '/query/?fallback=1', to: '/query/ with a query' },
   { name: 'meta', body: '<meta http-equiv="refresh" content="0;url=/other/">', to: '/other/' },
   { name: 'script', body: '<script>location.replace("/other/")</script>', to: '/other/' },
   { name: 'late-script', body: '<script>onload = () => setTimeout(() => location.replace("/other/"), 200)</script>', to: '/other/' },
   { name: 'fragment-other-path', body: '<script>location.replace("/other/#section")</script>', to: '/other/' },
-  { name: 'fragment-other-query', body: '<script>history.replaceState(null, "", "?tab=1#section")</script>', to: '/fragment-other-query/?tab=1' },
+  { name: 'fragment-other-query', body: '<script>history.replaceState(null, "", "?tab=1#section")</script>', to: '/fragment-other-query/ with a query' },
   { name: 'none', body: '<h1>Mission</h1>' },
   { name: 'own-fragment', body: '<script>location.hash = "section"</script>' },
   { name: 'open-connection', body: '<script>new EventSource("/never")</script>' },
@@ -102,9 +84,21 @@ const GUARD_CASES: { name: string; body?: string; location?: string; to?: string
     fetch("/never?token=secret");
   </script>`, loading: '/never' },
   { name: 'endless-stream', body: '<script>fetch("/stream").then((r) => r.text())</script>', loading: '/stream' },
+  // `load` comes a second after the last answer, so the network is quiet, for good, before this import starts.
+  { name: 'import-after-quiet', body: '<script src="/busy.js"></script><script>onload = () => setTimeout(() => import("/never"), 100)</script>', loading: '/never' },
+  // The same, and the module arrives 2 s later: it is waited for, not reported.
+  { name: 'slow-import-after-quiet', body: '<script src="/busy.js"></script><script>onload = () => setTimeout(() => import("/slow.js"), 100)</script>' },
+  // What the page before a redirect still had open is not waited for.
+  { name: 'redirect-while-loading', body: '<script>fetch("/never"); setTimeout(() => location.replace("/other/"), 100)</script>', to: '/other/' },
   // Loaded as the site loads its components: an import() that `load` does not wait for.
   { name: 'late-failing-module', body: '<script type="module">import("/late-module.js").catch(() => {});</script>' },
 ];
+
+// A page as the site has them, but for what its body plants.
+const PLANTED_PAGES: Record<string, string> = {
+  '/planted/': '<img src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">',
+  '/clean/': '<img alt="A dot" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">',
+};
 
 test.describe('route guard refuses HTTP and browser redirects', () => {
   let server: Server;
@@ -118,6 +112,13 @@ test.describe('route guard refuses HTTP and browser redirects', () => {
       if (url === '/cut') return void response.destroy();
       if (url === '/moved') return void response.writeHead(302, { location: '/kept' }).end();
       if (url === '/kept') return void response.writeHead(200, { 'cache-control': 'max-age=60' }).end('kept');
+      // Holds the page back without asking for anything.
+      if (url === '/busy.js') {
+        return void response.writeHead(200, { 'content-type': 'text/javascript' }).end('const end = Date.now() + 1000; while (Date.now() < end);');
+      }
+      if (url === '/slow.js') {
+        return void setTimeout(() => response.writeHead(200, { 'content-type': 'text/javascript' }).end(''), 2000);
+      }
       // Answers, and then never ends.
       if (url === '/stream') return void response.writeHead(200, { 'content-type': 'text/plain' }).write('on and on');
       // A component module that arrives late and broken: the answer is cut off after 800 ms.
@@ -127,6 +128,10 @@ test.describe('route guard refuses HTTP and browser redirects', () => {
           response.write('export', () => response.destroy());
         }, 800);
         return;
+      }
+      if (PLANTED_PAGES[url]) {
+        return void response.writeHead(200, { 'content-type': 'text/html' })
+          .end(`<!DOCTYPE html><html lang="en"><title>Planted</title><main><h1>Planted</h1>${PLANTED_PAGES[url]}</main></html>`);
       }
       const found = GUARD_CASES.find((one) => url === `/${one.name}/`);
       if (found?.location) {
@@ -152,6 +157,24 @@ test.describe('route guard refuses HTTP and browser redirects', () => {
     expect(failed).toEqual(['/late-module.js']);
   });
 
+  // The whole way of the site run once, with a page that has a violation: an image without a text alternative.
+  test('a violation on a page fails the run, unless its route opted out', async ({ page }) => {
+    const scan = async (path: string, posture: Posture) => {
+      const report = { annotations: [] as TestInfo['annotations'], attached: [] as string[], attach: async (name: string) => void report.attached.push(name) };
+      expect(await navigateGatedRoute(page, path, origin)).toBeNull();
+      const failure = await scanPage(page, path, report, posture).then(() => null, (error: Error) => error.message);
+      return { failure, reported: report.annotations.map(({ description }) => description), attached: report.attached };
+    };
+    const found = expect.stringMatching(/^axe found 1 WCAG A\/AA violation\(s\) on \/planted\/:\n {2}\[critical\] image-alt: /);
+    const attached = ['axe-violations-_planted_.json'];
+    const warnRoutes = new Set(['/planted/']);
+
+    expect(await scan('/planted/', { enforceAll: false })).toEqual({ failure: found, reported: [], attached });
+    expect(await scan('/planted/', { enforceAll: false, warnRoutes })).toEqual({ failure: null, reported: [found], attached });
+    expect(await scan('/planted/', { enforceAll: true, warnRoutes })).toEqual({ failure: found, reported: [], attached });
+    expect(await scan('/clean/', { enforceAll: true })).toEqual({ failure: null, reported: [], attached: [] });
+  });
+
   for (const { name, to, loading } of GUARD_CASES) {
     test(`route guard · ${name}`, async ({ page }) => {
       const expected = to ? `/${name}/ redirects to ${to}, so its own page was not checked.`
@@ -163,8 +186,8 @@ test.describe('route guard refuses HTTP and browser redirects', () => {
 });
 
 // The scan above sees each page as it loads. Panes that stay hidden until a mode tab is used, and the
-// active-tab colour that the selector script sets, are scanned here after the click. Same ratchet: the
-// contrast result blocks only on an enforced route or with A11Y_ENFORCE=1. A missing tab or a pane that
+// active-tab colour that the selector script sets, are scanned here after the click. The
+// contrast violation fails the run unless the route is in WARN_ROUTES. A missing tab or a pane that
 // does not open fails on every route.
 const MODE_PAGES = [
   { path: '/plugs/customattribute/', modes: ['unplugged', 'comparison'] },
@@ -172,9 +195,7 @@ const MODE_PAGES = [
 ];
 
 for (const { path, modes } of MODE_PAGES) {
-  const enforce = ENFORCE_ALL || ENFORCED_ROUTES.has(path);
-
-  test(`WE-docs a11y · ${path} mode tabs ${enforce ? '(enforced)' : '(warn-only)'}`, async ({ page }) => {
+  test(`WE-docs a11y · ${path} mode tabs ${isEnforced(path) ? '(enforced)' : '(warn-only)'}`, async ({ page }) => {
     await page.goto(path, { waitUntil: 'load' });
 
     for (const mode of modes) {
@@ -194,48 +215,20 @@ for (const { path, modes } of MODE_PAGES) {
         for (const sibling of siblings) await expect(sibling).toBeHidden();
       }
 
+      // In each selector only the clicked tab is marked active: the scan below reads the colours that go with it.
+      const selectors = await page.locator('.mode-selector-container', { has: page.locator(`.mode-tab[data-mode="${mode}"]`) }).all();
+      for (const selector of selectors) {
+        const active = selector.locator('.mode-tab.active');
+        await expect(active).toHaveCount(1);
+        await expect(active).toHaveAttribute('data-mode', mode);
+      }
+
       const { violations } = await new AxeBuilder({ page })
         .include('.mode-selector-container')
         .withRules(['color-contrast'])
         .analyze();
       const message = `contrast on ${path} in ${mode} mode: ${violations.flatMap((v) => v.nodes.map((n) => n.target.join(' '))).join(', ')}`;
-
-      if (enforce) {
-        expect(violations, message).toEqual([]);
-      } else if (violations.length) {
-        console.warn(`⚠ [a11y warn-only] ${message}`);
-        test.info().annotations.push({ type: 'a11y-warn', description: message });
-      }
+      checkViolations(path, violations, message, test.info().annotations);
     }
   });
 }
-
-// #867 Fork-2 self-announcing drain trigger — the rider pulled FORWARD into the promotion spin-off #2378.
-// When every derived scope-C route is enforced (no warn-only rung left), the ratchet has DRAINED and the
-// #867 (b) endgame flip is due: invert to enforce-by-default with an explicit WARN_ROUTES opt-out, make a
-// sitemap-fetch failure hard-fail, and rewrite the "FORCED INVARIANT (#774)" headers with the supersession
-// lineage (that inversion is spin-off #5's job, NOT this test's). This meta-check is the forcing function:
-// the whole (b) case rests on the milestone being NOTICED, and a red *enforced* lane already went unnoticed
-// for a week — so once drained, FAIL the lane loudly with "drain complete — execute the #867 flip" rather
-// than let the milestone rot. Until then it asserts the count of warn-only routes still to drain (green).
-//
-// Reads the freshly-DERIVED set directly (not gatedRoutes(), whose fetch-fail fallback == ENFORCED_ROUTES
-// would look drained). No site at the origin yields an empty derived set → treated as NOT-drained
-// (indeterminate); a site that answers badly makes the read throw. Neither can false-fire the trigger.
-test('WE-docs a11y · #867 drain trigger — flip to enforce-by-default when the ratchet drains', async () => {
-  const derived = deriveScopeCRoutes(fetchSitemapPaths());
-  const pending = pendingWarnOnlyRoutes(derived);
-
-  console.info(
-    `[a11y drain] ${ENFORCED_ROUTES.size} enforced · ${derived.length} derived · ` +
-      `${pending.length} warn-only remaining${pending.length ? `: ${pending.join(', ')}` : ''}`,
-  );
-
-  expect(
-    isDrainComplete(derived),
-    `drain complete — execute the #867 flip: all ${derived.length} derived scope-C route(s) are now ` +
-      `enforced, so the a11y ratchet has drained. Invert the gate to enforce-by-default with an explicit ` +
-      `WARN_ROUTES opt-out set, hard-fail on sitemap-fetch failure, and rewrite the "FORCED INVARIANT ` +
-      `(#774)" headers with the supersession lineage — see backlog/867 Fork 2 (b) / spin-off #5.`,
-  ).toBe(false);
-});

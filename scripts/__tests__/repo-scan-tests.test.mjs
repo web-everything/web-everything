@@ -15,6 +15,7 @@ import {
   DEFERRED_SCAN_TESTS, REPO_SCAN_TESTS, SCAN_FILES_ENV, SCAN_ROOT_ENV, SCAN_TEST_TAG,
   scanCommands, scanRoot, scanScope, scopedScanFiles, selectScanTests,
 } from '../lib/repo-scan-tests.mjs';
+import { listUnitTestFiles } from '../ci/shard-assign.mjs';
 import { resolveDefaultGate } from '../lib/verify-lane-gate.mjs';
 import { makeGitOverlay } from '../lib/hermetic-git-overlay.mjs';
 
@@ -675,6 +676,12 @@ describe('guard: every repo-scanning test is marked or deferred with a reason', 
       && readFileSync(join(root, f), 'utf8').includes(`${SCAN_TEST_TAG} scope=`));
     expect(tagged.sort()).toEqual(REPO_SCAN_TESTS.map((e) => e.test).sort());
   });
+
+  it('the unit suite finds the inventory check that is deferred to its shards', async () => {
+    const test = 'scripts/ci/__tests__/shard-assign.test.mjs';
+    expect(DEFERRED_SCAN_TESTS[test]).toContain('the CI unit shards run it');
+    expect(await listUnitTestFiles(root)).toContain(test);
+  }, 30_000);
 
   it('deferred entries name real tests and carry a reason', () => {
     for (const [f, why] of Object.entries(DEFERRED_SCAN_TESTS)) {

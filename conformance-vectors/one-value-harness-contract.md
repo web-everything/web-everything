@@ -31,7 +31,7 @@ The state is one context, named `state`, and it is the default one.
 | Step | What the harness does |
 |---|---|
 | `provideContext` | puts the entries of `value` in the state |
-| `provideFilter` | defines the pipe filter `name`: the value as text, in capitals |
+| `provideFilter` | defines the pipe filter `name`, which gives the value as text: in capitals when `transform` is `toUpperCase`, with `x` added at its end when it is `appendX` |
 | `provideHandler` | defines the action `name`, and records each call with its arguments |
 | `parse` | parses `text` with the value, pipe and call parsers |
 | `showText` | shows `text` as `{{text}}` |
@@ -115,3 +115,7 @@ cases of its line, and no other.
 | lists one path for each context | list | `parse/every-path-is-listed` |
 | leaves out the paths of the arguments | list | `parse/every-path-is-listed` `parse/magic-name-is-listed` |
 | leaves magic names out of the queries | list | `parse/magic-name-is-listed` |
+| lists only the filter for a pipe | list | `parse/pipe-takes-the-place` |
+| skips a pipe that follows a pipe | combine | `text/two-pipes-are-one-value` |
+| reports and subscribes to the first anyway | refuse | `subscribe/two-refused` `subscribe/text-left-over-refused` |
+| refuses a filter used twice in a chain | combine | `text/two-pipes-are-one-value` |

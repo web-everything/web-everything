@@ -388,6 +388,8 @@ describe('health-watch destructive lane action call-site contract', () => {
       "helper:../operations/live-state-io.mjs#defaultDrainHistoryPath:defaultDrainHistoryPath",
       "helper:../operations/needs-you-feed.mjs#publishAttention:publishAttention",
       "helper:../operations/review-extra-seats.mjs#readSeatCapUsage:readSeatCapUsage",
+      // Pure path helper: names the folder of a review's helper files. No lane actions.
+      "helper:../operations/review-job-store.mjs#reviewJobSideDir:reviewJobSideDir",
       "helper:../operations/run-store.mjs#daemonJobsRoot:daemonJobsRoot",
       // Archive-only hook: handles run/session files, never lane actions. Keep its exact count below.
       "helper:./archive-retention-tick.mjs#runArchiveRetentionTick:runArchiveRetentionTick",
@@ -513,6 +515,7 @@ describe('health-watch destructive lane action call-site contract', () => {
       "helper:../operations/live-state-io.mjs#defaultDrainHistoryPath:defaultDrainHistoryPath": 1,
       "helper:../operations/needs-you-feed.mjs#publishAttention:publishAttention": 1,
       "helper:../operations/review-extra-seats.mjs#readSeatCapUsage:readSeatCapUsage": 1,
+      "helper:../operations/review-job-store.mjs#reviewJobSideDir:reviewJobSideDir": 1,
       "helper:../operations/run-store.mjs#daemonJobsRoot:daemonJobsRoot": 1,
       // Non-destructive to lanes; repeats still require review like every other maintenance helper.
       "helper:./archive-retention-tick.mjs#runArchiveRetentionTick:runArchiveRetentionTick": 1,

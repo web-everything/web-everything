@@ -155,13 +155,25 @@ two of the 16 named families. Both are genuinely gated the way the slices sectio
 a consuming demo and no FUI-hosted equivalent exists yet), so they need one slice per demo as FUI ships it,
 not a blanket blocker on this epic.
 
-## Still missing (checked 2026-12-25)
+## Resource loader and stepper: deleted 2026-12-25
 
-Router copy is gone. Missing: we:blocks/resource-loader runtime and we:blocks/stepper/StepperBehavior.ts (only their own tests import them); several renderers (audit-timeline, auto-define, decision-trace, status-indicator) also still exist in both repos.
+This replaces the "Still residual" paragraph above.
 
-## Ready to start (2026-12-25)
+`we:blocks/resource-loader/` and `we:blocks/stepper/StepperBehavior.ts` are gone, with their tests. Nothing but those
+tests imported them. `we:blocks/stepper/contract.ts` stays: it is the contract that Frontier UI imports. Frontier UI's
+copies were the same or further along (`withReplacement` fills an author's template there), and it runs the same tests.
 
-- Gets: one copy of the resource loader and stepper, so a fix cannot land in only one.
-- Files: we:blocks/resource-loader/ (we:ResourceLoader.ts, we:index.ts, traits, we:types.ts), we:blocks/stepper/StepperBehavior.ts (keep we:contract.ts), and their tests under we:blocks/__tests__/. Frontier UI has its own tests for both; compare them first, because three source files differ.
-- Test: Web Everything type check, unit tests and check:standards; Frontier UI resource-loader and stepper tests.
-- Waits for: nothing. No importer in Web Everything or Plateau code besides the copies' own tests. The duplicate renderers are a separate slice, and the JSX renderer must stay because Plateau imports it.
+## Still missing
+
+Several renderers (audit-timeline, auto-define, decision-trace, status-indicator) exist in both repositories. They are a
+slice of their own. The JSX renderer must stay, because Plateau imports it. Demos, the JSX factory in
+`we:vite.config.mts` and some tests still import `we:blocks/renderers/`.
+
+Step 3 of the plan above keeps conformance vectors in web-everything. `we:conformance-vectors/` has no file for the
+loader or the stepper, so web-everything now has only prose and types for them, plus two server cases for the loader in
+`we:conformance-vectors/webdirectives-ssr.vectors.ts`: `webdirectives-ssr/resource-loader/value-escaped` and
+`webdirectives-ssr/resource-loader/resolved-data-inline`.
+
+Still code under `we:blocks/`: `we:blocks/renderers/`, `we:blocks/router/` (route data and emitters), and, outside the 16
+named families and not examined here, `we:blocks/trusted-html/` (a behavior that works on the page) and
+`we:blocks/adapters/` (functions over data). The other folders there hold contracts and tests.

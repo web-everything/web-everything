@@ -5,6 +5,15 @@
  */
 import type { ConformanceVector } from '../schema.js';
 
+/** A browser's measures are not exact, so a length is rounded before it meets a limit. */
+const toHundredth = (pixels: number) => Math.round(pixels * 100) / 100;
+
+/** Every limit that the contract sets on a measure of a row, as the model grades it. */
+export const limits = {
+  /** `actionBigEnough`: the press area is at least 24 by 24 CSS pixels. */
+  pressAreaBigEnough: (width: number, height: number) => toHundredth(width) >= 24 && toHundredth(height) >= 24,
+};
+
 /** The faulty samples, by the words of their line in the harness contract. */
 export const samples = [
   'joins the note lines into one', 'draws the note lines last first', 'draws a line for an empty entry',
@@ -146,7 +155,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     pressRowSafe: presses.filter((press) => !press.inActionBox).every((press) => !press.followsAction),
     nested: inside,
     actionClear: points.filter((point) => point.inShape).every((point) => point.toAction),
-    actionBigEnough: !is('makes a small press area'),
+    // A right part's press area is the least one; the faulty one's is as tall as its line of text.
+    actionBigEnough: limits.pressAreaBigEnough(24, is('makes a small press area') ? 16 : 24),
     saysRefused: refusedNote !== '',
     actionShown: wordShown && !hidden,
     sideScroll: narrow && is('keeps one line on a narrow screen'),

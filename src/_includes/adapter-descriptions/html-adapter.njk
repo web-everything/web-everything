@@ -24,8 +24,12 @@
     class UserCard extends HTMLElement {
         static observedAttributes = ['name', 'avatar'];
 
-        connectedCallback() {
+        constructor() {
+            super();
             this.attachShadow({ mode: 'open' });
+        }
+
+        connectedCallback() {
             this.render();
         }
 
@@ -36,10 +40,21 @@
         render() {
             this.shadowRoot.innerHTML = `
                 <div class="user-card">
-                    <img src="${this.getAttribute('avatar')}" />
-                    <span>${this.getAttribute('name')}</span>
+                    <img />
+                    <span></span>
                 </div>
             `;
+
+            // Values go in after the markup: text as text, an address only after a check
+            this.shadowRoot.querySelector('span').textContent = this.getAttribute('name');
+            const avatar = this.getAttribute('avatar')?.trim();
+            if (!avatar) return;
+            if (/^https?:$/.test(URL.parse(avatar, document.baseURI)?.protocol)) {
+                this.shadowRoot.querySelector('img').src = avatar;
+            } else if (this.refused !== avatar) {
+                this.refused = avatar; // one warning, however often the card is drawn
+                console.warn('user-card img: src left out, the address is refused');
+            }
         }
     }
     customElements.define('user-card', UserCard);

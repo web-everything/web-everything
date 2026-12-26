@@ -32,6 +32,61 @@ const focus = (to: string) => ({ do: 'focus', to });
 const dismiss = (by: 'platform-back' | 'screen-reader') => ({ do: 'dismiss', by });
 const filtered = type('ab', 'filter');
 
+/** The two cases that cannot grade a part that reads every record when the page opens. */
+const NOT_GRADED_AFTER_EVERY_ROW = ['detail-panel/api/load-lifecycle/abort-back-and-forth',
+  'detail-panel/api/load-lifecycle/abort-on-the-row-before'];
+
+/** The cases whose `abortedReads` names records that a part reading far enough back still wants. */
+const FAR_ABORTS = ['detail-panel/api/load-lifecycle/abort-on-another-row',
+  'detail-panel/api/load-lifecycle/abort-every-older-read', 'detail-panel/api/load-lifecycle/abort-after-a-row-beside'];
+
+/** Equality that tells a missing value from `null`, which `JSON.stringify` does not inside a list. */
+function same(a: unknown, b: unknown): boolean {
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>];
+  const keys = Object.keys(left);
+  return Array.isArray(a) === Array.isArray(b) && keys.length === Object.keys(right).length
+    && keys.every((key) => key in right && same(left[key], right[key]));
+}
+
+/**
+ * The judgement of one case from what a driver observed, or `'not-run'` for a case that has not been run. A case that
+ * is not graded has not passed, so the run is not green; a wrong `failed` or other key is reported before that.
+ * `seen` is what the driver knows of the part (the contract says how): `readEveryRowAtOpen`, whether it had read
+ * records `1` to `24` before the first row was chosen; `readsBehind`, the declared number; `behindSeen`, the row that
+ * was shown and the record before it that the part then began to read, or `null`.
+ */
+export function judgeDetailPanel(
+  vector: ConformanceVectorSuite['vectors'][number],
+  observed: Readonly<Record<string, unknown>> | 'not-run',
+  seen: {
+    readonly readEveryRowAtOpen: boolean;
+    readonly readsBehind: number;
+    readonly behindSeen: { readonly shown: string; readonly read: string } | null;
+  },
+) {
+  const expected = vector.expect as Readonly<Record<string, unknown>>;
+  const far = FAR_ABORTS.includes(vector.id);
+  const rows = (vector.steps as Array<{ do: string; row?: string }>).filter((step) => step.do === 'choose');
+  const last = Number(rows.at(-1)?.row);
+  /** The records farther back from the last row chosen than the part reads. */
+  const beyond = (list: unknown) => (Array.isArray(list) ? list.filter((id) => last - Number(id) > seen.readsBehind) : list);
+  const everyRow = seen.readEveryRowAtOpen && (far || NOT_GRADED_AFTER_EVERY_ROW.includes(vector.id));
+  const shownBehind = seen.behindSeen ? Number(seen.behindSeen.shown) - Number(seen.behindSeen.read) : 0;
+  // A number that was not seen is the driver's fault or the part's, and never a reason to ask less.
+  const unproven = far && !everyRow
+    && !(Number.isInteger(seen.readsBehind) && seen.readsBehind >= 0 && seen.readsBehind <= Math.max(0, shownBehind));
+  /** Whether `abortedReads` cannot be asked of this part. */
+  const unasked = everyRow || (far && !unproven && same(beyond(expected.abortedReads), []));
+  const wrong = observed === 'not-run' ? [] : vector.observeVia.filter((key) => !(key === 'abortedReads'
+    ? unasked || same(far ? beyond(observed[key]) : observed[key], far ? beyond(expected[key]) : expected[key])
+    : same(observed[key], expected[key])));
+  if (observed !== 'not-run' && observed.failed === true) wrong.unshift('failed');
+  if (observed !== 'not-run' && unproven) wrong.unshift('readsBehind');
+  const notGraded = unasked && wrong.length === 0;
+  return { id: vector.id, passed: observed !== 'not-run' && !unasked && wrong.length === 0, wrong, notGraded };
+}
+
 /** A case given by its steps and what must be seen; `observeVia` is the keys of `expect`, lists compared as lists. */
 function graded(id: string, description: string, steps: Array<Record<string, unknown> & { do: string }>, expect: Record<string, unknown>) {
   const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
@@ -435,13 +490,29 @@ const element = [
     api(`load-lifecycle/a-${how}`, 'load, DP-9', [page(390), load(how), choose('2')], { saysFailed: true, stillLoading: false })),
   ...(['none', 'none-later'] as const).map((how) =>
     api(`load-lifecycle/${how}`, 'load, DP-9', [page(390), load(how), choose('2')], { saysNotThere: true, stillLoading: false })),
-  api('load-lifecycle/abort-on-another-row', 'load signal', [page(1400), reading('held'), choose('1'), choose('2')],
-    { abortedReads: ['1'], liveReads: ['2'] }),
-  api('load-lifecycle/abort-every-older-read', 'load signal',
-    [page(1400), reading('held'), choose('1'), choose('2'), choose('1'), choose('2')],
-    { readAgain: ['1', '2'], abortedReads: ['1'], liveReads: ['2'] }),
-  api('load-lifecycle/abort-on-close','load signal', [page(390), reading('held'), choose('1'), close('Close')],
-    { abortedReads: ['1'] }),
+  // The rows are far apart. A part may read any number of records ahead: `judgeDetailPanel` asks only for the reads
+  // of records farther back than the part reads.
+  api('load-lifecycle/abort-on-another-row', 'load signal of a read not yet answered',
+    [page(1400), reading('held'), choose('1'), choose('20')], { abortedReads: ['1'], liveReads: ['20'] }),
+  api('load-lifecycle/abort-every-older-read', 'load signal of a read not yet answered',
+    [page(1400), reading('held'), choose('1'), choose('20'), choose('1'), choose('20')],
+    { readAnew: ['1', '20'], abortedReads: ['1'], liveReads: ['20'] }),
+  // One row at a time: each step goes to the row beside, and every row before the last one is left.
+  api('load-lifecycle/abort-after-a-row-beside', 'load signal of a read not yet answered',
+    [page(1400), reading('held'), ...Array.from({ length: 20 }, (_, i) => choose(String(i + 1)))],
+    { abortedReads: Array.from({ length: 19 }, (_, i) => String(i + 1)), liveReads: ['20'] }),
+  // Back and forth between two rows, far from the row first shown, whose record has come.
+  api('load-lifecycle/abort-back-and-forth', 'load signal of a read not yet answered',
+    [page(1400), choose('9'), reading('held'), choose('5'), choose('6'), choose('5'), choose('6')],
+    { abortedReads: ['5'], liveReads: ['6'] }),
+  // One step back, from the same start.
+  api('load-lifecycle/abort-on-the-row-before', 'load signal of a read not yet answered',
+    [page(1400), choose('9'), reading('held'), choose('6'), choose('5')],
+    { abortedReads: ['6'], liveReads: ['5'] }),
+  api('load-lifecycle/abort-on-close', 'load signal of a read not yet answered',
+    [page(390), reading('held'), choose('1'), close('Close')], { abortedReads: ['1'] }),
+  api('load-lifecycle/chosen-again-is-read-again', 'load: a record that was read is read again when chosen again',
+    [page(1400), choose('2'), choose('5'), choose('2')], { readAnew: ['2'] }),
 
   api('methods-and-row-refresh/open', 'open()', [page(1400), call('open', { id: '5' })], open('5')),
   api('methods-and-row-refresh/open-another', 'open()', [page(1400), choose('2'), call('open', { id: '5' })], open('5')),
@@ -460,7 +531,7 @@ const element = [
   api('methods-and-row-refresh/mark-row', 'markRow(), DP-10', [page(1400), choose('2'), { do: 'redraw-list' }, call('markRow')],
     { currentRow: '2' }),
   api('methods-and-row-refresh/reload', 'reload()', [page(390), choose('2'), reading('failing'), call('reload')],
-    { readAgain: ['2'], saysFailed: true }),
+    { readAnew: ['2'], saysFailed: true }),
 
   ...([
     ['another-row', [page(1400), choose('2'), choose('5')], ['2', '5']],
@@ -553,6 +624,8 @@ const layout = [
   names('sheet', 'DP-10', open2(390), { panelRole: 'dialog', modal: true, namedByTitle: true }),
   names('name-after-a-link', 'DP-10', [page(390), choose('4'), follow], { namedByTitle: true }),
   names('name-while-loading', 'DP-10, DP-9', [page(390), reading('held'), choose('5')], { namedByTitle: true }),
+  names('name-after-a-link-in-a-pane', 'DP-10', [page(1400), choose('4'), follow], { namedByTitle: true }),
+  names('name-while-loading-in-a-pane', 'DP-10, DP-9', [page(1400), reading('held'), choose('5')], { namedByTitle: true }),
   names('current-row-after-another-row', 'DP-10', [page(1400), choose('2'), choose('5')],
     { currentRow: '5', currentRows: 1, currentValue: 'true' }),
   names('current-row-after-a-link', 'DP-10', [page(390), choose('4'), follow], { currentRow: '5', currentRows: 1 }),

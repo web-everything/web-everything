@@ -14,3 +14,5 @@ When an item lands, the drain renumbers its hash id to NNN and sweeps backlog bl
 ## Done when
 
 1. **Executable** — TODO: a command that fails before this item lands and passes after.
+
+What speaks for closing (2026-12-25): the landing drain now rewrites pending-hash citations in `we:docs/agent/*.md` (#2428; test "rewrites a pending-hash citation in docs/agent/*.md — the statute layer (#2428)" in `we:scripts/__tests__/lane-drain-numbering.test.mjs`); files under `docs/` outside `docs/agent/` are not swept.
