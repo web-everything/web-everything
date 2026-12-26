@@ -173,7 +173,7 @@ export class RouteViewElement extends HTMLElement {
     // person and its page is on the screen.
     const leave = own || !event.cancelable || !this.#nodes.length ? undefined : this.#named(guards, shown?.definition.guardLeave, 'route:guard-leave');
     if (leave) {
-      const answer = leave(to.target, shown.target);
+      const answer = leave({ ...to.target, info: event.info }, shown.target);
       if (event.signal.aborted) return; // the guard has navigated on by itself
       if (typeof answer?.then === 'function') report('a leave guard answers at once; a promise cannot hold the person');
       if (answer === false || typeof answer === 'string') {
@@ -373,10 +373,12 @@ export class RouteViewElement extends HTMLElement {
     if (event.navigationType !== 'traverse') {
       let name = url.hash.slice(1);
       try { name = decodeURIComponent(name); } catch { /* taken as it is written */ }
-      const part = moves && name && document.getElementById(name);
+      const named = name && document.getElementById(name);
+      const part = moves && named;
       if (part) part.scrollIntoView({ behavior: 'instant' });
       else if (moves) scrollTo({ top: 0, left: 0, behavior: 'instant' });
-      if (url.hash && !part) { // no part to go on from: the focus goes to the page's heading or main part
+      const elsewhere = named && !this.contains(named) && named.closest(this.localName); // another view has the part, and the focus
+      if (url.hash && !part && !elsewhere) { // no part to go on from: the focus goes to the page's heading or main part
         const start = this.querySelector('h1, h2, h3') ?? this.querySelector('main') ?? this;
         if (!start.hasAttribute('tabindex')) start.tabIndex = -1;
         start.focus({ preventScroll: true });
@@ -415,14 +417,16 @@ export class RouteViewElement extends HTMLElement {
       const [oldest] = [...this.#ahead].find(([, { waits }]) => !waits || waits.aborted);
       this.#drop(oldest);
     }
-    ahead.result = (async () => loader({ params, query, signal: ahead.run.signal }))().then(
+    // A visit that waits goes on as soon as this is dropped, also with a loader that does not heed its signal.
+    const dropped = new Promise((resolve) => { ahead.run.signal.addEventListener('abort', () => resolve(null)); });
+    ahead.result = Promise.race([dropped, (async () => loader({ params, query, signal: ahead.run.signal }))().then(
       (data) => {
         ahead.until = Date.now() + freshWindow;
         if (this.#ahead.get(key) === ahead) ahead.timer = setTimeout(() => this.#drop(key), freshWindow);
         return { data };
       },
       () => { if (this.#ahead.get(key) === ahead) this.#drop(key); return null; },
-    );
+    )]);
   }
 
   /** Takes one off the list. Its fetch is stopped, unless a visit has used it. */

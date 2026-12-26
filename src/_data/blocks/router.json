@@ -27,7 +27,7 @@
     {
       "name": "entry",
       "type": "string",
-      "description": "On <we-route-view>: path in the route space (under base) to show when the address at load matches no route, for example when the app is served from /demos/x/index.html. An address that does match wins, also when only a catch-all route matches it. A trailing index.html is removed before matching; when the rest matches a route, the address is replaced by it, whether or not entry is set. Without entry, an address that matches no route is left as it is. With entry, such an address is replaced by the entry path under base, with its query and fragment kept and no new history entry; an entry that names no route still replaces the address, and nothing is shown. Read once, when the element first connects; a later change has no effect."
+      "description": "On <we-route-view>: path in the route space (under base) to show when the address at load matches no route, for example when the app is served from /demos/x/index.html. An address that does match wins, also when only a catch-all route matches it. A trailing index.html is removed before matching; when the rest matches a route, the address is replaced by it, whether or not entry is set. Without entry, an address that matches no route is left as it is. With entry, such an address is replaced, also one outside base (so only one router on a page may have an entry), by the entry path under base, with its query and fragment kept and no new history entry; an entry that names no route still replaces the address, and nothing is shown. Read once, when the element first connects; a later change has no effect."
     },
     {
       "name": "name",
