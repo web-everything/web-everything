@@ -895,10 +895,27 @@ describe('acceptance payload red-team obligation', () => {
     vi.stubEnv('WE_REVIEW_RED_TEAM', '1');
     vi.stubEnv('WE_REVIEW_EXTRA_SEATS', '1');
     vi.stubEnv('WE_RED_TEAM_SKIP_CARD_ONLY', String(skip));
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0'); // its own cases are below
     const { registry } = registryFor({ netRev: PINNED_HEAD });
     const { run } = atConfirm({ registry, input: BASE_INPUT, answer: answer === 'changes' ? BLOCKING_ANSWER : CLEAN_ANSWER });
     if (cards) run.findings.read.netChangedFiles = ['backlog/1-card.md'];
     const declared = await driveToRecordDeclared({ run, registry, answer });
+    expect(declared.effects.find(e => e.type === REVIEW_EFFECTS.LABEL).payload.redTeamOwed).toBe(owed);
+  });
+
+  it.each([
+    ['plain paths', 'blocks/button/button.ts', '1', false],
+    ['a listed path', 'worker.js', '1', true],
+    ['plain paths with the setting off', 'blocks/button/button.ts', '0', true],
+  ])('no way in: %s', async (_name, path, setting, owed) => {
+    vi.stubEnv('WE_REVIEW_RED_TEAM', '1');
+    vi.stubEnv('WE_REVIEW_EXTRA_SEATS', '1');
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', setting);
+    const { registry } = registryFor({ netRev: PINNED_HEAD });
+    const { run } = atConfirm({ registry, input: BASE_INPUT, answer: CLEAN_ANSWER });
+    Object.assign(run.findings.read, { repo: 'web-everything/web-everything', netChangedFiles: [path], netRenameSources: [],
+      degraded: false, hasReferralRecord: false, diffScored: true, netBasis: { ...run.findings.read.netBasis, scored: true } });
+    const declared = await driveToRecordDeclared({ run, registry, answer: 'accept' });
     expect(declared.effects.find(e => e.type === REVIEW_EFFECTS.LABEL).payload.redTeamOwed).toBe(owed);
   });
 
