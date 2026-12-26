@@ -1,7 +1,12 @@
 // @vitest-environment node
 // Operator ruling review.fastUntilRelease20261226: producer, settlement and merge service agree on which head owes a red team.
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRegistry } from '../registry.mjs';
+import { createMemoryRunStore } from '../run-store.mjs';
+import { judgeOutcome } from '../cli-adapter.mjs';
+import { REVIEW_EFFECTS, reviewPrOperation } from '../review-pr.mjs';
+import { runReviewLoopOnce } from '../review-loop-cli.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { redTeamEnqueueHold } from '../../lib/drain-queue-safety.mjs';
@@ -38,6 +43,24 @@ function merge(redTeam, loopPayload, env = ON) {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
+/** Drive a clean review of a plain change to its recorded accept and return every publication that says what is owed. */
+async function acceptance() {
+  const readPr = ({ pr: n, repo: r }) => ({ state: 'OPEN', clearerId: undefined, createdAt: '', comments: [],
+    detail: { pr: n, repo: r, title: 't', url: `https://example.invalid/${n}`, labels: ['review:pending'], humanRequired: false,
+      reviewClass: 'pending', disposition: { mode: 'converge', autoLand: false }, escalationReason: [], advisoryComment: null,
+      humanComment: null, diffStat: [{ path: 'blocks/button/button.ts', additions: 1, deletions: 0 }] },
+    headRefName: 'lane/thing', body: 'd', net: { paths: ['blocks/button/button.ts'], base: 'abc123', rev: head, scored: true },
+    diff: { text: '--- a/x\n+++ b/x\n+one line\n', scored: true } });
+  const declaration = reviewPrOperation({ readPr, minNonClaudeSeats: 0 }), registry = createRegistry(), seen = [];
+  registry.register(declaration);
+  await runReviewLoopOnce({ declaration, registry, argv: [`--pr=${pr}`, `--repo=${repo}`], store: createMemoryRunStore(),
+    sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async payload => { seen.push(payload); return { ok: true }; }])),
+    makeJudge: () => async () => judgeOutcome({ summary: 'nothing blocking', findings: [] }, {}), mintRunId: () => 'r-owed',
+    findFiledRoundCards: () => null, findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
+    advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null });
+  return seen.filter(p => typeof p?.redTeamOwed === 'boolean');
+}
+
 describe('no way in: the red team is skipped and the merge service sees it', () => {
   it('a plain change is skipped with the reason code, settled with the ruling and released', async () => {
     const payload = review(), out = await produce(payload);
@@ -71,6 +94,8 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
     ['break recorded as a changes verdict', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', foldedVerdict: 'changes' }]],
     ['finished pass whose row does not say how it ended', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok' }]],
     ['finished pass whose row lacks its count', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', foldedVerdict: 'accept' }]],
+    ['row with a negative count', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: -1, foldedVerdict: 'accept' }]],
+    ['row with an empty verdict', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 0, foldedVerdict: '' }]],
     ['unreadable records', () => { throw Error('store unreadable'); }],
   ])('%s keeps the pass', async (_name, records) => {
     expect(await produce(review(), { records })).toEqual(REACHED);
@@ -108,6 +133,60 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
     expect(redTeamSkipNeedsSettlement(stored(review()))).toBe(true);
     expect(redTeamSkipNeedsSettlement(stored(review(['worker.js'])))).toBe(false);
     expect(redTeamSkipNeedsSettlement({ ...stored(review()), result: { status: 'skipped', policy: 'other' } })).toBe(false);
+  });
+
+  const BROKE = JSON.stringify({ version: 1, records: [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 1 }] });
+  it.each([
+    ['no earlier pass', null, false],
+    ['an earlier confirmed break', BROKE, true],
+    ['an unreadable store', '{"version":1,"records":[{"seat":"red-team"', true],
+  ])('earlier break keeps acceptance and producer obligations aligned: %s', async (_name, content, owed) => {
+    const root = mkdtempSync(join(tmpdir(), 'no-way-in-accept-'));
+    try {
+      const storePath = join(root, '.conveyor', 'run-scorecards.json');
+      mkdirSync(join(root, '.conveyor'));
+      if (content !== null) writeFileSync(storePath, content);
+      vi.stubEnv('CONVEYOR_STATE_ROOT', root);
+      vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '1');
+      vi.stubEnv('WE_REVIEW_RED_TEAM', '1');
+      vi.stubEnv('WE_REVIEW_EXTRA_SEATS', '1');
+      expect((await acceptance()).map(p => p.redTeamOwed)).toContain(owed);
+      expect((await acceptance()).map(p => p.redTeamOwed)).not.toContain(!owed);
+      expect(await produce(review(), { records: createRedTeamIo({ env: ON, storePath }).readRecords })).toEqual(owed ? REACHED : noWayIn);
+    } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('a ruled rerun on plain paths with an empty history keeps its pass', async () => {
+    const payload = review();
+    expect(await speculateRedTeam({ repo, pr, read: payload.findings.read, loopPayload: payload, env: ON,
+      ruledResult: { id: 'r', at: 1 } }, seatIo())).toEqual(REACHED);
+  });
+
+  it.each([[true, noWayIn], [false, REACHED]])('skipNoWayIn: %s in the file, with no environment override, reaches the producer', async (value, expected) => {
+    const dir = mkdtempSync(join(tmpdir(), 'no-way-in-file-'));
+    try {
+      const redTeamSettingsFile = join(dir, 'red-team.json'), payload = review();
+      writeFileSync(redTeamSettingsFile, JSON.stringify({ redTeam: { skipNoWayIn: value } }));
+      const env = { WE_REVIEW_RED_TEAM: '1', WE_REVIEW_EXTRA_SEATS: '1' };
+      expect(await speculateRedTeam({ repo, pr, read: payload.findings.read, loopPayload: payload, env }, { ...seatIo(), redTeamSettingsFile })).toEqual(expected);
+      // The repository's own file has it on.
+      expect(await produce(payload, { env })).toEqual(noWayIn);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('a failed clear is not retried once the setting is off', () => {
+    const stored = { repo, pr, head, status: 'finished', result: { status: 'skipped', policy: 'no-way-in' }, loopPayload: review() };
+    expect(redTeamSkipNeedsSettlement(stored, { env: OFF })).toBe(false);
+  });
+
+  it('a pass the job added on proof is never cleared as no-way-in', () => {
+    const comments = [], dir = mkdtempSync(join(tmpdir(), 'no-way-in-owed-'));
+    try {
+      const settled = settleRedTeamSkip({ redTeam: noWayIn, repo, pr, head, readHead: head, comments: [], passOwed: true,
+        io: { env: { WE_SHARED_RUNS_DIR: join(dir, 'runs') }, log: () => {}, publishNeedsYou: () => {}, postComment: c => comments.push(c) } });
+      expect(settled.outcome).toBe('non-policy');
+      expect(comments).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('an invented or inherited reason code never settles', () => {

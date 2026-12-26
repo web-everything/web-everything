@@ -1,5 +1,5 @@
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
-import { redTeamCardOnly, redTeamEnabled, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
+import { redTeamCardOnly, redTeamEnabled, redTeamMayHaveBrokenPr, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
 import { resolveExternalJurorSettings } from '../lib/review-seat-settings.mjs';
 import { readRedTeamProbes } from '../lib/red-team-gate.mjs';
 import { isCardOnlyDiff } from '../ci-card-only.mjs';
@@ -2397,7 +2397,9 @@ function acceptanceRedTeamOwed(verdict, read) {
   const { skipCardOnly, skipNoWayIn } = readRedTeamProbes({ env: process.env }).value;
   return redTeamOwedFor({ verdict, findings: { read, confirm: 'accept' } })
     && !(skipCardOnly && redTeamCardOnly(read))
-    && !(skipNoWayIn && redTeamNoWayIn({ repo: read?.repo, read, loopPayload: { verdict } }))
+    // An earlier confirmed break keeps the pass owed, asked the same way as the producer asks it.
+    && !(skipNoWayIn && redTeamNoWayIn({ repo: read?.repo, read, loopPayload: { verdict } })
+      && !redTeamMayHaveBrokenPr({ pr: read.pr, repo: read.repo }))
     && redTeamEnabled(process.env);
 }
 

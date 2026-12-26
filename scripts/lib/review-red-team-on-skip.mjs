@@ -21,7 +21,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
   readCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
-import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision, isPublishableRedTeamResult } from './red-team-gate.mjs';
+import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision, isPublishableRedTeamResult, readRedTeamProbes } from './red-team-gate.mjs';
 import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly, redTeamNoWayIn } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
@@ -614,7 +614,7 @@ export function normalizeRedTeamResult(result) {
 }
 
 /** Historical card-only skips need a result comment, not a resumed model pass. PURE. */
-export function redTeamSkipNeedsSettlement(status) {
+export function redTeamSkipNeedsSettlement(status, { env = process.env } = {}) {
   const read = status?.loopPayload?.findings?.read;
   const result = status?.result;
   const noWayIn = result && typeof result === 'object' && result.policy === NO_WAY_IN;
@@ -626,7 +626,8 @@ export function redTeamSkipNeedsSettlement(status) {
   return typeof read?.diffText === 'string' && read.diffText.trim().length > 0
     && isRealHead(status?.head) && read.netBasis?.rev === status.head
     && status?.status === 'finished' && normalizeRedTeamResult(status.result).priorResult === 'skipped'
-    && (noWayIn ? redTeamNoWayIn({ repo: status.repo, read, loopPayload: status.loopPayload })
+    // A failed clear is retried only while the setting is still on.
+    && (noWayIn ? readRedTeamProbes({ env }).value.skipNoWayIn === true && redTeamNoWayIn({ repo: status.repo, read, loopPayload: status.loopPayload })
       : status.skipCardOnly === true && redTeamCardOnly(status.loopPayload?.findings?.read));
 }
 

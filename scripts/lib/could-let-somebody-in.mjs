@@ -18,12 +18,14 @@ export const WAYS_IN = Object.freeze(['sign-in and access', 'reachable from outs
 /** The same in every repository. */
 const EVERYWHERE = {
   'sign-in and access': ['**sign-in**', '**signed-out**', '**login**', '**oauth**', '**session-role**'],
-  'reachable from outside': ['**wrangler.*', 'worker.js', 'functions/', '**vite*.config.*'],
+  // the files a test config loads run like the config itself, guard tests included
+  'reachable from outside': ['**wrangler.*', 'worker.js', 'functions/', '**vite*.config.*', '**vitest.setup.*', '**vitest.shared.*', '**vitest.globalSetup.*'],
   'keys and secrets': ['**.env*', '**.dev.vars*', '**secret**', '**credential**', '**password**', '**api-key**', '**scrub**', '**redact**',
     // installed packages run beside the keys
     '**package.json', '**package-lock.json', '**pnpm-lock.yaml', '**pnpm-workspace.yaml', '**.npmrc', '**.pnpmfile.cjs', 'patches/'],
   'who may approve or merge': ['.github/', '**release-please*'],
-  'guards on these': ['.githooks/', '.husky/', '.claude/', '.gitmodules', '**could-let-somebody-in**'],
+  // the last four are what every agent with push and merge rights is told
+  'guards on these': ['.githooks/', '.husky/', '.claude/', '.gitmodules', '**could-let-somebody-in**', '**CLAUDE.md', '**AGENTS.md', 'docs/agent/', 'agent-memory-src/'],
 };
 const repository = own => Object.freeze(Object.fromEntries(WAYS_IN.map(way => [way, Object.freeze([...EVERYWHERE[way], ...(own[way] ?? [])])])));
 
@@ -51,13 +53,16 @@ export const WAY_IN_PATHS = Object.freeze({
   }),
   'frontier-ui/frontierui': repository({
     'sign-in and access': ['plugs/webidentity/', 'webpolicy/'],
-    'reachable from outside': ['embed/', 'tools/maas/', '.eleventy.js', 'tools/component-render/'],
+    'reachable from outside': ['embed/', 'tools/maas/', '.eleventy.js', 'tools/component-render/',
+      // what tools/component-render/cli.ts loads: the web-everything deploy job runs that bundle before the token step
+      'blocks/badge/Badge.ts', 'blocks/card/Card.ts', 'blocks/tag/Tag.ts', 'blocks/light-leaf/pieces.ts',
+      'blocks/renderers/component-render/', 'blocks/renderers/serializeMarkup.ts'],
     'who may approve or merge': ['scripts/', 'web-everything.commit', 'packages/auto-update-orchestrator/'],
     'guards on these': ['blocks/content-security/', 'blocks/guard/', 'plugs/webguards/'],
   }),
   'longshoreai/longshore': repository({
     'reachable from outside': ['packages/runner-**', 'packages/executor-**', 'packages/builder/', 'packages/starter/', 'packages/rehearse/', 'packages/workspaces/'],
-    'keys and secrets': ['packages/forge-**', 'packages/model-**', 'packages/core/', 'packages/ports/', 'ports/'],
+    'keys and secrets': ['packages/forge-**', 'packages/model-**', 'packages/core/', 'packages/ports/', 'ports/', 'packages/trial/'],
     'who may approve or merge': ['scripts/', 'packages/drain/', 'packages/deliver**', 'packages/review-**', 'packages/after-review/',
       'packages/fix-command/', 'packages/ci-heal/', 'packages/flow**', 'packages/recover/', 'packages/run-loop/'],
     'guards on these': ['conformity.policy.json', 'packages/conformity/', 'packages/confine/', 'packages/security-**', 'packages/repo-test/'],

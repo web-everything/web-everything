@@ -4,7 +4,26 @@ import { redTeamRequired, VERDICTS } from './jury-core.mjs';
 import { ADVISORY_OUTCOMES } from './advisory-labels.mjs';
 import { advisoryLabelOutcome } from './review-advisory-outcome.mjs';
 import { couldLetSomebodyIn } from './could-let-somebody-in.mjs';
-import { isSecurityFinding } from './red-team-run-result.mjs';
+import { completedRedTeamSeat, isSecurityFinding } from './red-team-run-result.mjs';
+import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
+import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
+
+/** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. Only a finished
+ *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list count as a break. PURE. */
+export function redTeamBrokePr(records, pr, repo) {
+  return !Array.isArray(records) || records.some(r => r?.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && r.seat === 'red-team'
+    && Number(r.pr) === Number(pr) && (r.repo == null || r.repo === repo)
+    && (r.confirmedMissCount > 0 || r.foldedVerdict === 'changes'
+      || (completedRedTeamSeat(r) && !(r.confirmedMissCount === 0 && r.foldedVerdict === 'accept'))));
+}
+
+/**
+ * The same question of the store itself, asked by the producer and by every acceptance publication. The read is strict:
+ * a damaged store throws (the ordinary read hands it over as empty), and an unreadable one may hold a break.
+ */
+export function redTeamMayHaveBrokenPr({ pr, repo, readRecords = () => readStore({ path: resolveScorecardStorePath(process.env), strict: true }).records }) {
+  try { return redTeamBrokePr(readRecords(), pr, repo); } catch { return true; }
+}
 
 /** Kill switch: `0` (or `off`/`false`) turns every added seat off. Unset = on. */
 export const EXTRA_SEATS_ENV = 'WE_REVIEW_EXTRA_SEATS';

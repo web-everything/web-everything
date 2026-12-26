@@ -17,7 +17,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, redTeamBrokePr, redTeamCardOnly, redTeamMayHaveBrokenPr, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
 import { ownReviewScratch, removeReviewScratch, retainReviewScratch, REVIEW_SCRATCH_PREFIXES } from '../lib/review-scratch.mjs';
 import { openOperatorSendBacks, renderOperatorSendBackReviewBlock } from '../lib/operator-send-backs.mjs';
@@ -1373,18 +1373,7 @@ export function priorRedTeamRow(records, pr, rev, repo) {
   return seatRows(records).filter((r) => r.seat === RED_TEAM_SEAT.seat && r.repo === repo && r.pr === Number(pr) && r.rev === rev && completedRedTeamSeat(r)).at(-1) ?? null;
 }
 
-/** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. A finished pass
- *  whose row does not say, and records that are no list, count as a break: no result is never "no harm". PURE. */
-export function redTeamBrokePr(records, pr, repo) {
-  return !Array.isArray(records) || seatRows(records).some((r) => r.seat === RED_TEAM_SEAT.seat && Number(r.pr) === Number(pr) && (r.repo == null || r.repo === repo)
-    && (r.confirmedMissCount > 0 || r.foldedVerdict === 'changes'
-      || (completedRedTeamSeat(r) && !(Number.isSafeInteger(r.confirmedMissCount) && typeof r.foldedVerdict === 'string'))));
-}
-
-/** The same question of the store itself. The strict read throws on a damaged store, which the ordinary read hands over as empty. */
-function redTeamMayHaveBrokenPr(io, pr, repo) {
-  try { return redTeamBrokePr(io.readRecords({ strict: true }), pr, repo); } catch { return true; }
-}
+export { redTeamBrokePr };
 
 /**
  * Has this `(repo, pr, head)` already had a completed red-team execution? PURE. A completed row stops the MODEL from
@@ -1945,7 +1934,7 @@ export async function speculateRedTeam({
     if (!read || typeof read.diffText !== 'string' || !read.diffText.trim()) return { status: 'skipped', reason: 'the review printed no diff' };
     const rev = read.netBasis?.rev;
     if (!isPinnedRev(rev)) return { status: 'skipped', reason: 'the review printed no pinned head commit (netBasis.rev)' };
-    const settings = readRedTeamProbes({ env, log: io.log });
+    const settings = readRedTeamProbes({ env, log: io.log, path: io.redTeamSettingsFile });
     const now = io.now();
     let records = [];
     try { records = io.readRecords(); } catch (e) {
@@ -1969,7 +1958,7 @@ export async function speculateRedTeam({
     // Operator ruling 2026-12-26: no fault here could let somebody in. An early pass (`resume: false`) knows only the
     // paths; its skip settles nothing, and the job asks again with the finished review. Unreadable records, a ruled
     // rerun or an earlier confirmed break on this PR keep the pass.
-    if (settings.value.skipNoWayIn && !ruledResult && !redTeamMayHaveBrokenPr(io, pr, repo)
+    if (settings.value.skipNoWayIn && !ruledResult && !redTeamMayHaveBrokenPr({ pr, repo, readRecords: () => io.readRecords({ strict: true }) })
       && (loopPayload ? redTeamNoWayIn({ repo, read, loopPayload }) : !resume && redTeamPathsNoWayIn({ repo, read }))) {
       io.log(`red team skipped: ${NO_WAY_IN}`);
       return { status: 'skipped', policy: NO_WAY_IN, reason: `red team skipped: ${NO_WAY_IN}` };

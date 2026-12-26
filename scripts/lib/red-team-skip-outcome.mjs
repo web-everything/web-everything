@@ -186,8 +186,10 @@ export function settleRedTeamSkip(input = {}) {
     // Ordinary job settlement retains its contradictory-not-owed refusal.
     const storedClear = input.storedReviewPolicyClear === true && input.accepted === true
       && redTeam?.status === 'not-owed' && !redTeam.deferredByGuard && !redTeam.deferredByCap;
-    const classified = storedClear ? { kind: 'policy', reason: 'not owed (stored review)' }
+    let classified = storedClear ? { kind: 'policy', reason: 'not owed (stored review)' }
       : classifyRedTeamSkip(redTeam);
+    // A pass the job added on proof (`passOwed`) is not cleared because the paths have no way in.
+    if (input.passOwed === true && classified.policy === NO_WAY_IN) classified = { kind: 'non-policy', reason: 'no-way-in does not clear an added pass' };
     // R730: a non-policy skip may still settle when the exact-head stored review owes no red team.
     // The carry machine only models a card-only skip, so a carry settlement never takes this rule: it would be
     // recorded as card-only with the rule unnamed. It keeps its existing refusal instead (fail closed).

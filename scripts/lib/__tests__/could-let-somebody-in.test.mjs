@@ -1,6 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { matchesSome } from '../audit-path.mjs';
+import { RED_TEAM_PROBE_DEFAULTS } from '../red-team-gate.mjs';
+import { SAFE_DIRECTION } from '../settings-safe-direction.mjs';
 import { WAYS_IN, WAY_IN_PATHS, couldLetSomebodyIn } from '../could-let-somebody-in.mjs';
 import { redTeamNoWayIn, redTeamPathsNoWayIn } from '../review-red-team-policy.mjs';
 
@@ -36,7 +39,7 @@ describe('could a fault here let somebody in', () => {
   it.each([
     [WE, 'blocks/button/button.ts'], [WE, 'src/_includes/card.njk'], [WE, 'src/_data/blocks/button.json'], [WE, 'scripts/gen-wrapper/cli.mjs'],
     ['plateauapp/plateau-app', 'src/plateau/views/board.ts'], ['plateauapp/plateau-app', 'src/styles/main.css'],
-    ['frontier-ui/frontierui', 'blocks/badge/Badge.ts'], ['longshoreai/longshore', 'packages/operator-feed/src/index.mjs'],
+    ['frontier-ui/frontierui', 'blocks/button/Button.ts'], ['longshoreai/longshore', 'packages/operator-feed/src/index.mjs'],
   ])('a plain change answers no: %s %s', (repo, path) => {
     expect(ask(repo, path)).toMatchObject({ answer: false });
   });
@@ -57,8 +60,21 @@ describe('could a fault here let somebody in', () => {
     ['plateauapp/plateau-app', 'mocks/api/me/GET.json'], ['frontier-ui/frontierui', 'tools/component-render/render.mjs'],
     ['longshoreai/longshore', 'packages/repo-test/already-tested.mjs'],
     ['longshoreai/longshore', 'packages/drain/src/index.mjs'], ['frontier-ui/frontierui', 'packages/vite-plugin/package.json'],
+    [WE, 'vitest.setup.ts'], [WE, 'vitest.shared.ts'], [WE, 'vitest.globalSetup.mjs'],
+    ['frontier-ui/frontierui', 'blocks/badge/Badge.ts'], ['frontier-ui/frontierui', 'blocks/card/Card.ts'], ['frontier-ui/frontierui', 'blocks/tag/Tag.ts'],
+    ['frontier-ui/frontierui', 'blocks/light-leaf/pieces.ts'], ['frontier-ui/frontierui', 'blocks/renderers/component-render/buildHarness.ts'],
+    ['frontier-ui/frontierui', 'blocks/renderers/serializeMarkup.ts'], ['longshoreai/longshore', 'packages/trial/src/drive.mjs'],
+    ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['CLAUDE.md', 'AGENTS.md', 'docs/agent/platform-decisions.md', 'agent-memory-src/note.md'].map(path => [repo, path])),
   ])('a known way in answers yes: %s %s', (repo, path) => {
     expect(ask(repo, path)).toMatchObject({ answer: true });
+  });
+
+  it('every relative import and setup file of the root test config answers yes', () => {
+    const config = readFileSync(new URL('../../../vitest.config.ts', import.meta.url), 'utf8');
+    const loaded = [...new Set([...config.matchAll(/(?:from |['"`])['"]?(\.\/[\w./-]+)['"]/g)].map(m => m[1].slice(2)))]
+      .filter(path => /^(vitest\.|scripts\/)/.test(path));
+    expect(loaded).toEqual(expect.arrayContaining(['vitest.shared', 'vitest.setup.ts', 'vitest.globalSetup.mjs', 'scripts/test-cache/trace-setup.mjs']));
+    for (const path of loaded) expect(ask(WE, /\.(ts|mjs)$/.test(path) ? path : `${path}.ts`), path).toMatchObject({ answer: true });
   });
 
   it('one listed path among plain ones answers yes and names it', () => {
@@ -79,6 +95,14 @@ describe('could a fault here let somebody in', () => {
     ['nothing at all', undefined],
   ])('fails closed on %s', (_name, change) => {
     expect(couldLetSomebodyIn(change).answer).toBe(true);
+  });
+});
+
+describe('the skip switches are safety keys', () => {
+  it('turning any skip switch off is the safe direction', () => {
+    const skips = Object.entries(RED_TEAM_PROBE_DEFAULTS).filter(([key, value]) => key.startsWith('skip') && typeof value === 'boolean');
+    expect(skips.length).toBeGreaterThan(1);
+    for (const [key] of skips) expect(SAFE_DIRECTION[`redTeam.${key}`], key).toEqual({ kind: 'safety', safe: 'false' });
   });
 });
 
