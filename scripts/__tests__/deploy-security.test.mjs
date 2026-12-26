@@ -479,9 +479,11 @@ function rightsOf(text, file, label = describedAs) {
     triggers: triggersIn(root.get('on')),
     // `on` only declares which secrets a caller may pass; every other key outside `jobs` reaches every job.
     workflow: holds(root, [...root].filter(([key]) => key !== 'jobs' && key !== 'on'), 'the workflow'),
-    // A key that is no job id is told by its number: it may be any text of the file.
-    jobs: Object.fromEntries([...mapOf(root.get('jobs'), file, '`jobs`')]
-      .map(([id, value], j) => [/^[a-z_][a-z0-9_-]*$/.test(id) ? id : `job ${j + 1}`, holdsJob(value, `job ${j + 1}`)])),
+    // A job that `RIGHTS` does not name for this file is told by its number: its id may be any text of the file.
+    jobs: Object.fromEntries([...mapOf(root.get('jobs'), file, '`jobs`')].map(([id, value], j) => [
+      Object.hasOwn(RIGHTS, file) && Object.hasOwn(RIGHTS[file].jobs, id) ? id : `job ${j + 1}`,
+      holdsJob(value, `job ${j + 1}`),
+    ])),
   };
 }
 
@@ -663,7 +665,11 @@ const RIGHTS_HELP = 'If this is meant, change the file\'s entry in RIGHTS in scr
   + 'in the same pull request and ask its reviewer to look at that line; a new write right or a new secret needs a '
   + 'security review. `?` is a mention of secrets without a name, or with a name this test does not write yet. In a '
   + 'trigger, `?` is a filter this test does not know, or a value to copy from the workflow. Elsewhere it is a right or '
-  + 'an event this test does not know. `job 2` is a job by its place: its id is not in lower case, so give it one that is.';
+  + 'an event this test does not know. Add an unknown filter, right or event to FILTERS, RIGHT_NAMES or EVENT_NAMES first, '
+  + 'then write its name in RIGHTS. `job 2` is the second job of the file: '
+  + 'RIGHTS does not name it yet. Write its id there, in lower case, not its number. '
+  + '`step 3` is the third step of its job: write its `name` there or, where it has none, its action without `@` and what follows, or the '
+  + 'first line of its script.';
 
 // A word in a list is told only where this test already writes it: a secret's "name" may be any text of the file.
 const WRITTEN = new Set([...EVENT_NAMES, ...textsIn(RIGHTS)]);
@@ -683,7 +689,7 @@ function listDiff(files, load = read) {
   const found = files.filter(file => file.startsWith(W));
   return [
     ...found.filter(file => !Object.hasOwn(RIGHTS, file))
-      // Steps are told by number: a description is text of the file.
+      // Jobs and steps are told by number: an id and a description are text of the file.
       .map(file => `${file} is not in RIGHTS; add ${asTold(unvalued(rightsOf(load(file), file, numbered)))}`),
     ...Object.keys(RIGHTS).filter(file => !found.includes(file)).map(file => `${file} is in RIGHTS and is no file`),
   ];
@@ -1097,6 +1103,18 @@ describe('workflows and local actions: outside actions are pinned', () => {
     expect(rightsDiff(read(file), file), RIGHTS_HELP).toEqual([]);
   });
 
+  // A `job 2`, `step 3` or `?` copied from a message would take any job, step, right or event there.
+  it.each(Object.keys(RIGHTS))('names each job, step, right and event of %s, not its number or `?`', file => {
+    const { triggers, workflow, jobs } = RIGHTS[file];
+    expect(textsIn(triggers), RIGHTS_HELP).not.toContain('?');
+    expect(textsIn(workflow.permissions), RIGHTS_HELP).not.toContain('?');
+    for (const [id, { permissions, steps = {} }] of Object.entries(jobs)) {
+      expect(id, RIGHTS_HELP).toMatch(/^[a-z_][a-z0-9_-]*$/);
+      expect(textsIn(permissions), RIGHTS_HELP).not.toContain('?');
+      for (const name of Object.keys(steps)) expect(name, RIGHTS_HELP).not.toMatch(/^step \d+$/);
+    }
+  });
+
   const SAMPLED = ['.github/workflows/ci.yml', WORKFLOW];
 
   it.each(['added.yml', 'added.yaml', 'sub/added.yml', 'added.yml.disabled'])('sees a new file, %s', name => {
@@ -1280,7 +1298,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
     const steps = `      - name: N\n        env: &e\n          T: \${{ secrets.X }}\n      - uses: o/r@${ID}\n`
       + '        env: *e\n      - run: |\n          first line\n          second\n        env: *e\n'
       + '      - parallel:\n          - name: N\n            env: *e\n      - name: quiet\n        run: x\n';
-    expect(rightsOf(`jobs:\n  a:\n    steps:\n${steps}`, 'made-up.yml').jobs.a).toEqual({
+    expect(rightsOf(`jobs:\n  a:\n    steps:\n${steps}`, 'made-up.yml').jobs['job 1']).toEqual({
       permissions: 'no block', secrets: [], steps: { N: ['X'], 'o/r': ['X'], 'first line': ['X'], 'N (2)': ['X'] },
     });
   });
@@ -1321,17 +1339,21 @@ describe('workflows and local actions: outside actions are pinned', () => {
     expect(said.join('\n')).not.toMatch(/made[_-]up/);
   });
 
-  it('tells a key that is no job id by its number', () => {
+  it.each([
+    ['that is no job id', 'made up value'], ['written like a job id', 'made_up_value'],
+    ['in upper case', 'MADE_UP_VALUE'], ['every object has', 'constructor'],
+  ])('tells a key %s by its number', (_label, key) => {
     const file = `${W}review-gate.yml`;
     const doc = parse(read(file), file);
-    alter(() => { doc.jobs['made up value'] = {}; });
+    alter(() => { doc.jobs[key] = {}; });
     const added = `${W}added.yml`;
     const said = [
       ...rightsDiff(yaml.dump(doc), file),
       ...listDiff([...FILES, added], name => (name === added ? yaml.dump(doc) : read(name))),
     ].join('\n');
-    expect(said).toContain(`job ${Object.keys(doc.jobs).length}`);
-    expect(said).not.toContain('made up value');
+    expect(said).toContain(`${file} job ${Object.keys(doc.jobs).length}: has `);
+    expect(said).toContain(`"job ${Object.keys(doc.jobs).length}":{`); // in the entry for the added file
+    expect(said.toLowerCase()).not.toContain(key.toLowerCase());
   });
 
   it.each(SAMPLED.flatMap(file => [
@@ -1371,7 +1393,7 @@ describe('workflows and local actions: outside actions are pinned', () => {
     const doc = parse(read(file), file);
     alter(() => { doc.jobs.added = { 'runs-on': 'ubuntu-latest' }; });
     expect(rightsDiff(yaml.dump(doc), file))
-      .toEqual([`${file} added: has {"permissions":"no block","secrets":[]}, RIGHTS says nothing`]);
+      .toEqual([`${file} job ${Object.keys(doc.jobs).length}: has {"permissions":"no block","secrets":[]}, RIGHTS says nothing`]);
   });
 
   it.each([
