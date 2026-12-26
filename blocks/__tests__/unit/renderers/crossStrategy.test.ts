@@ -1002,7 +1002,7 @@ describe('a tag is read as a whole', () => {
  * letter by letter. `CONVERTER_ROUNDS` makes more of them.
  */
 describe('random sources', () => {
-  const ROUNDS = Number(process.env.CONVERTER_ROUNDS ?? 3_000);
+  const ROUNDS = Math.max(3_000, Number(process.env.CONVERTER_ROUNDS ?? 0));
   /** Random numbers that are the same on each run. */
   const randomFrom = (seed: number) => {
     let state = seed;
@@ -1158,7 +1158,8 @@ describe('random sources', () => {
       const { code, lossy } = lift(`<b bind-text="${text}"></b>`);
       if (code.includes('bind-text')) { expect(lossy).toBe(true); continue; }
       const js = code.slice('<b>{'.length, -'}</b>'.length);
-      const strict = () => { try { new Function(`"use strict"; return [(${js}\n)];`); return true; } catch (error) { return /import\.meta/.test(String(error)); } };
+      // `new Function` knows no `import.meta`; `this` can stand and can't stand in the same places.
+      const strict = () => { try { new Function(`"use strict"; return [(${js.replace(/(?<![\w$.])import\.meta(?![\w$])/g, 'this')}\n)];`); return true; } catch { return false; } };
       if (!isJsx(code) || !strict()) expect.fail(`seed ${seed}: ${text}\nis no JavaScript: ${js}`);
       lifted++;
     }
