@@ -12,7 +12,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { computeNetDiffPaths, parseNumstat, computeNetDiffChangedFiles, computeNetDiffText, resolveNetDiffBasis, computeNetDiffSignals } from '../merge-ai-prs.mjs';
+import { computeNetDiffPaths, parseNumstat, computeNetDiffChangedFiles, computeNetDiffText, resolveNetDiffBasis, computeNetDiffSignals, netDiffExecIn } from '../merge-ai-prs.mjs';
 import { resolveProducerReviewLabel } from '../pr-land.mjs';
 import { scoreEscalation, diffHunksFrom, shouldReparkForTestTampering } from '../lib/review-escalation.mjs';
 import { prestagePorts } from './fixtures/merge-ai-prs-fake-ports.mjs';
@@ -58,6 +58,42 @@ function fixtureArgs(args) {
   while (args[0] === '-c') args = args.slice(2);
   return args.map(a => a.replaceAll(BASE_SHA, 'origin/main'));
 }
+
+describe('a net diff larger than 1 MiB', () => {
+  const inRepo = (check) => {
+    const cwd = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'netdiff-large-'));
+    const git = (...args) => String(execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } })).trim();
+    const commit = (text) => { writeFileSync(join(cwd, 'large.txt'), text); git('add', 'large.txt'); git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'x'); return git('rev-parse', 'HEAD'); };
+    try {
+      git('init', '-q', '-b', 'main');
+      const base = commit('one\n');
+      const head = commit(`${'a line of the large change\n'.repeat(150_000)}the last line\n`);
+      git('remote', 'add', 'origin', cwd);
+      git('update-ref', 'refs/heads/main', base);
+      git('update-ref', 'refs/remotes/origin/main', base);
+      git('checkout', '-q', '--detach', head);
+      check({ cwd, head });
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  };
+
+  it('is read whole by the drain', () => {
+    inRepo(({ cwd, head }) => {
+      const signals = computeNetDiffSignals({ exec: netDiffExecIn(cwd), rev: head, pinRev: true });
+      expect(signals.netDiffText).toMatchObject({ scored: true, revSha: head });
+      expect(signals.netDiffText.text.length).toBeGreaterThan(3 * 1024 * 1024);
+      expect(signals.netDiffText.text.trimEnd().endsWith('+the last line')).toBe(true);
+    });
+  }, 30_000);
+
+  it('stays unread, never cut short, when it is larger than the drain reads', () => {
+    inRepo(({ cwd, head }) => {
+      const signals = computeNetDiffSignals({ exec: netDiffExecIn(cwd, 1024 * 1024), rev: head, pinRev: true });
+      expect(signals.netDiffText).toMatchObject({ scored: false, text: '', reason: 'diff-failed' });
+      expect(signals.diffHunks).toBe(null);
+    });
+  }, 30_000);
+});
 
 describe('parseNumstat (#1821 — net two-dot diff for the review-escalation backstop)', () => {
   it('parses `<added>\\t<deleted>\\t<path>` lines into changedFiles + total diffLines', () => {

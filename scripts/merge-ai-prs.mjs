@@ -4117,6 +4117,11 @@ export function parseNumstat(numstat) {
   return { changedFiles, diffLines };
 }
 
+/** The largest net diff the drain reads. A larger one fails the read, and the PR stays parked for a person. */
+export const NET_DIFF_MAX_BUFFER = 64 * 1024 * 1024;
+/** Runs git in one clone for the drain's net-diff reads. Node's own limit of 1 MiB made every larger PR unreadable. */
+export const netDiffExecIn = (cwd, maxBuffer = NET_DIFF_MAX_BUFFER) => (cmd, args, opts) => execFileSync(cmd, args, { cwd, maxBuffer, ...opts });
+
 // Keep injected exec's (command, argv, options) contract; isolate all net-diff Git reads.
 function netDiffGit(exec, args, opts = {}) {
   const measuresDiff = args[0] === 'diff' || args[0] === 'log';
@@ -6818,7 +6823,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       // The clone-pinned git runner, kept for the test-gaming carry's SHA-bound re-read below (null = no clone).
       let diffExec = null;
       if (v.headRef && (isLocalRepo(v.repo) || escCwd)) {
-        const exec = (cmd, args, opts) => execFileSync(cmd, args, { cwd: escCwd, ...opts });
+        const exec = netDiffExecIn(escCwd);
         diffExec = exec;
         const sig = computeNetDiffSignals({ exec, rev: /^[0-9a-f]{40}$/i.test(v.listedHeadSha || '') ? v.listedHeadSha : null, baseRev: v.base, fetchExtraRefs: [v.headRef], pinRev: true });
         if (sig.netDiffText.scored) process.stderr.write(`net-diff #${v.num}: base=${sig.netDiffText.base} head=${sig.netDiffText.rev}\n`);
