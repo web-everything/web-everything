@@ -4,24 +4,60 @@
   "status": "active",
   "type": "Module",
   "implementedBy": "@frontierui/blocks/button/",
-  "summary": "Chrome button family: icon-only buttons, icon links (rendered as <a> when given an href, e.g. the GitHub control), and aria-pressed/aria-expanded toggle buttons (the mobile-nav hamburger). Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C).",
+  "summary": "A native button or link with a name in words. It is an action, a switch that is on or off, or a control that shows and hides an element; with an address it is a link. Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C).",
   "exports": [
     "createButton",
     "mountButton",
     "setButtonPressed",
-    "mountInDocument"
+    "mountInDocument",
+    "ButtonHostElement",
+    "registerButton"
+  ],
+  "tagName": [{ "tag": "we-button", "class": "ButtonHostElement" }],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "The visible words. Without it, the text of the content. With variant \"icon\" it is the name and not shown." },
+    { "name": "aria-label", "type": "string", "description": "A longer name that starts with the visible words, or the name where only an icon shows." },
+    { "name": "icon", "type": "string", "description": "A mark such as a sign, written as text." },
+    { "name": "variant", "type": "string", "description": "\"icon\" shows the icon alone; the label is then its name." },
+    { "name": "href", "type": "string", "description": "An address. With it the button is a link." },
+    { "name": "type", "type": "string", "description": "The type of the native button: button (default) or another the page gives." },
+    { "name": "pressed", "type": "string", "description": "Makes it a switch: \"false\" is off, anything else is on." },
+    { "name": "controls", "type": "string", "description": "The id of the element it shows and hides." },
+    { "name": "open", "type": "string", "description": "With controls: whether that element is open. \"false\" or not given is closed." },
+    { "name": "disabled", "type": "boolean", "description": "Goes to the native element, as other native attributes do." }
+  ],
+  "properties": [
+    { "name": "pressed", "type": "boolean | null", "description": "The state of a switch; null: it is no switch. Setting it sends no event." },
+    { "name": "open", "type": "boolean", "description": "The state of a control that shows and hides. Setting it sends no event." }
+  ],
+  "slots": [
+    { "name": "", "description": "The words, as text, and a drawing if there is one." }
+  ],
+  "events": [
+    {
+      "name": "button-change",
+      "class": "CustomEvent",
+      "detail": "{ on: boolean } for a switch, { open: boolean } for a control that shows and hides",
+      "description": "A press turned a switch over, or opened or closed what the button controls. Bubbles, can't be cancelled, sent after the state has changed."
+    }
   ],
   "webStandards": {
     "ariaPressed": {
       "status": "WAI-ARIA",
       "pattern": "aria-pressed turns a button into a toggle button with announced on/off state",
-      "adoption": "The toggle variant maintains aria-pressed and mirrors aria-expanded when it controls a target",
+      "adoption": "A switch carries aria-pressed, and its name stays the same in both states",
       "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Roles/button_role"
+    },
+    "ariaExpanded": {
+      "status": "WAI-ARIA",
+      "pattern": "aria-expanded and aria-controls on the button that shows and hides an element",
+      "adoption": "A button with controls carries aria-expanded and aria-controls, and no aria-pressed",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/"
     },
     "accessibleName": {
       "status": "WAI-ARIA",
       "pattern": "Icon-only controls need an accessible name via aria-label",
-      "adoption": "Icon buttons/links set aria-label from the configured label",
+      "adoption": "The visible words name the button; where only an icon shows, aria-label or else label names it",
       "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-label"
     }
   }

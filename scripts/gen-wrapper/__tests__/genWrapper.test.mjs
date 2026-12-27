@@ -90,17 +90,20 @@ describe('generateWrapper — Vue', () => {
   const src = generateWrapper(fixture, 'vue');
 
   it('renders the custom-element tag via h()', () => {
-    expect(src).toContain('h(\n        "fui-combo-box"');
+    expect(src).toContain('return h(\n        "fui-combo-box"');
   });
 
   it('declares typed props for attributes and properties', () => {
     expect(src).toContain('label: { type: String, required: false }');
-    expect(src).toContain('open: { type: Boolean, required: false }');
+    expect(src).toContain('open: { type: Boolean, required: false, default: undefined }');
   });
 
-  it('binds properties via the .prop syntax', () => {
-    expect(src).toContain('".open": props.open');
-    expect(src).toContain('".value": props.value');
+  it('assigns properties through vnode hooks without Vue DOM coercion', () => {
+    expect(src).toContain('["open", props.open],');
+    expect(src).toContain('["value", props.value],');
+    expect(src).toContain('$element[name] = value;');
+    expect(src).toContain('onVnodeBeforeMount: $setProperties,');
+    expect(src).toContain('onVnodeUpdated: $setProperties,');
   });
 
   it('declares and re-emits events', () => {
@@ -111,6 +114,239 @@ describe('generateWrapper — Vue', () => {
 
   it('forwards the default slot', () => {
     expect(src).toContain('slots.default ? slots.default()');
+  });
+});
+
+describe('Vue property updates without DOM coercion', () => {
+  /** Execute the generated wrapper, including Vue's null coercion and vnode hooks. */
+  const drawInto = (declaration, element) => {
+    const source = generateWrapper(declaration, 'vue');
+    const { code } = transformSync(source.replace(/^import .*$/gm, ''), { loader: 'ts', format: 'cjs' });
+    const module = { exports: {} };
+    new Function('module', 'defineComponent', 'h', code)(module, (options) => options, (_tag, bindings) => bindings);
+    const props = {};
+    const render = module.exports.default.setup(props, { slots: {}, emit: () => {} });
+    let previous = {};
+    let mounted = false;
+    return (next) => {
+      Object.keys(props).forEach((key) => delete props[key]);
+      Object.assign(props, next);
+      const bindings = render();
+      if (mounted) bindings.onVnodeUpdated?.({ el: element });
+      for (const key of new Set([...Object.keys(previous), ...Object.keys(bindings)])) {
+        if (!key.startsWith('.') || Object.is(previous[key], bindings[key])) continue;
+        const name = key.slice(1);
+        let value = bindings[key];
+        // Vue 3.5.27 runtime-dom/modules/props.ts: nullish values are converted
+        // according to the current property's type, even for a forced .prop.
+        if (value == null) {
+          const type = typeof element[name];
+          if (type === 'boolean') value = false;
+          else if (type === 'string') value = '';
+          else if (type === 'number') value = 0;
+        }
+        element[name] = value;
+      }
+      if (!mounted) bindings.onVnodeBeforeMount?.({ el: element });
+      mounted = true;
+      previous = bindings;
+      return bindings;
+    };
+  };
+  const manifest = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../../custom-elements.json'), 'utf8'));
+  const button = customElementDeclarations(manifest).find(({ declaration }) => declaration.tagName === 'we-button').declaration;
+
+  it.each([true, false, null])('ends a switch with null after %s and can start it again', (initial) => {
+    let pressed = null;
+    const writes = [];
+    const element = document.createElement('div');
+    Object.defineProperty(element, 'pressed', {
+      get: () => pressed,
+      set: (value) => {
+        writes.push(value);
+        pressed = value;
+        if (value == null) element.removeAttribute('aria-pressed');
+        else element.setAttribute('aria-pressed', String(value));
+      },
+    });
+    const draw = drawInto(button, element);
+    draw({ label: 'Mute' });
+    expect(writes).toEqual([]);
+    draw({ label: 'Mute', pressed: initial });
+    if (initial !== null) draw({ label: 'Mute', pressed: null });
+    expect(element.pressed).toBe(null);
+    expect(element.hasAttribute('aria-pressed')).toBe(false);
+    draw({ label: 'Mute', pressed: true });
+    expect(element.getAttribute('aria-pressed')).toBe('true');
+    const expected = initial === null ? [null, true] : [initial, null, true];
+    expect(writes).toEqual(expected);
+    // An unrelated render must not overwrite state changed by the element itself.
+    element.pressed = false;
+    draw({ label: 'Muted', pressed: true });
+    expect(element.pressed).toBe(false);
+    draw({ label: 'Mute', pressed: undefined });
+    // Left out again: back to what the element had before anything was given, and only once.
+    expect(writes).toEqual([...expected, false, null]);
+    draw({ label: 'Mute again', pressed: undefined });
+    expect(writes).toEqual([...expected, false, null]);
+    // Giving the prop again resumes ownership, even if its value is unchanged.
+    const bindings = draw({ label: 'Mute', pressed: true });
+    expect(element.pressed).toBe(true);
+    expect(() => bindings.onVnodeBeforeMount({ el: null })).not.toThrow();
+    const replacement = { pressed: null };
+    bindings.onVnodeBeforeMount({ el: replacement });
+    expect(replacement.pressed).toBe(true);
+  });
+
+  it.each([['string | null', 'given'], ['number | null', 7], ['boolean | string | null', false]])(
+    'preserves explicit null for other property types: %s', (type, initial) => {
+      const declaration = { ...button, attributes: [], members: [{ kind: 'field', name: 'value', type: { text: type } }] };
+      const element = { value: initial };
+      const draw = drawInto(declaration, element);
+      draw({ value: initial });
+      draw({ value: null });
+      expect(element.value).toBe(null);
+      draw({ value: initial });
+      expect(element.value).toBe(initial);
+    },
+  );
+});
+
+describe('Vue properties that are left out, and Vue\'s own hooks', () => {
+  const vueOf = (members, events = []) => {
+    const source = generateWrapper({ kind: 'class', customElement: true, name: 'Lamp', tagName: 'x-lamp', attributes: [], members, events }, 'vue');
+    const { code } = transformSync(source.replace(/^import .*$/gm, ''), { loader: 'ts', format: 'cjs' });
+    const module = { exports: {} };
+    new Function('module', 'defineComponent', 'h', code)(module, (options) => options, (_tag, bindings) => bindings);
+    return module.exports.default;
+  };
+  const field = (name, text) => ({ kind: 'field', name, type: { text } });
+
+  it('a property that is left out gets back what each element had before', () => {
+    const props = { enabled: true, size: 9 };
+    const render = vueOf([field('enabled', 'boolean'), field('size', 'number')]).setup(props, { slots: {}, emit: () => {} });
+    const element = { enabled: false, size: 3 };
+    render().onVnodeBeforeMount({ el: element });
+    expect(element).toEqual({ enabled: true, size: 9 });
+    props.enabled = undefined;
+    render().onVnodeUpdated({ el: element });
+    expect(element).toEqual({ enabled: false, size: 9 });
+    // Another element of the same component keeps its own first values.
+    const other = { enabled: true, size: 5 };
+    render().onVnodeBeforeMount({ el: other });
+    props.size = undefined;
+    render().onVnodeUpdated({ el: other });
+    expect(other).toEqual({ enabled: true, size: 5 });
+  });
+
+  it('what is left out goes back before anything is given, so it cannot replace that', () => {
+    // Two names for one state, as in a number field: writing one changes the other.
+    let text = '';
+    const element = {
+      get value() { return text; }, set value(next) { text = next; },
+      get valueAsNumber() { return text === '' ? NaN : Number(text); }, set valueAsNumber(next) { text = Number.isNaN(next) ? '' : String(next); },
+    };
+    const props = { valueAsNumber: 5 };
+    const render = vueOf([field('value', 'string'), field('valueAsNumber', 'number')]).setup(props, { slots: {}, emit: () => {} });
+    render().onVnodeBeforeMount({ el: element });
+    expect(text).toBe('5');
+    delete props.valueAsNumber;
+    props.value = '7';
+    render().onVnodeUpdated({ el: element });
+    expect(text).toBe('7');
+    // The first values were read before anything was set: the empty text, not '5'.
+    delete props.value;
+    render().onVnodeUpdated({ el: element });
+    expect(text).toBe('');
+  });
+
+  it.each([
+    [['value', 'valueAsNumber'], false],
+    [['valueAsNumber', 'value'], false],
+    [['value', 'valueAsNumber'], true],
+    [['valueAsNumber', 'value'], true],
+  ])('reapplies an unchanged supplied property after restoration: %j, restoration throws: %s', (names, fails) => {
+    let text = '';
+    let rejectRestore = fails;
+    const element = {
+      get value() { return text; }, set value(next) { text = next; },
+      get valueAsNumber() { return text === '' ? NaN : Number(text); },
+      set valueAsNumber(next) {
+        text = Number.isNaN(next) ? '' : String(next);
+        if (Number.isNaN(next) && rejectRestore) throw new Error('restore failed after write');
+      },
+    };
+    const props = { value: '7', valueAsNumber: 7 };
+    const render = vueOf(names.map((name) => field(name, name === 'value' ? 'string' : 'number')))
+      .setup(props, { slots: {}, emit: () => {} });
+    render().onVnodeBeforeMount({ el: element });
+    expect(text).toBe('7');
+    delete props.valueAsNumber;
+    const update = () => render().onVnodeUpdated({ el: element });
+    if (fails) expect(update).toThrow('restore failed after write');
+    else expect(update).not.toThrow();
+    expect(text).toBe('7');
+    rejectRestore = false;
+    update(); // A failed restoration is retried, then the supplied value must still win.
+    expect(text).toBe('7');
+    element.value = '8';
+    update(); // Once restoration is complete, unrelated renders preserve element-owned changes.
+    expect(text).toBe('8');
+  });
+
+  it('an update writes a property after the attributes it depends on', () => {
+    let limit = 5;
+    let stored;
+    const element = { get value() { return stored; }, set value(next) { stored = next === undefined ? next : Math.min(next, limit); } };
+    const props = { value: 3 };
+    const render = vueOf([field('value', 'number')]).setup(props, { slots: {}, emit: () => {} });
+    render().onVnodeBeforeMount({ el: element });
+    expect(stored).toBe(3);
+    props.value = 8;
+    // As Vue does it: the hook before the update, the attributes, the hook after it.
+    const next = render();
+    next.onVnodeBeforeUpdate?.({ el: element });
+    limit = 10;
+    next.onVnodeUpdated({ el: element });
+    expect(stored).toBe(8);
+  });
+
+  it('a property that cannot be read yet is still set, and cleared when it is left out', () => {
+    let size;
+    const element = { get size() { if (size === undefined) throw new Error('not initialized'); return size; }, set size(next) { size = next; } };
+    const props = { size: 2 };
+    const render = vueOf([field('size', 'number')]).setup(props, { slots: {}, emit: () => {} });
+    render().onVnodeBeforeMount({ el: element });
+    expect(size).toBe(2);
+    delete props.size;
+    render().onVnodeUpdated({ el: element });
+    expect(size).toBe(undefined);
+  });
+
+  it('a way back that fails is not hidden, and is tried again at the next update', () => {
+    let size = 3;
+    let closed = false;
+    const element = { get size() { return size; }, set size(next) { if (closed) throw new Error('closed'); size = next; } };
+    const props = { size: 9, label: 'one' };
+    const render = vueOf([field('size', 'number'), field('label', 'string')]).setup(props, { slots: {}, emit: () => {} });
+    render().onVnodeBeforeMount({ el: element });
+    delete props.size;
+    props.label = 'two';
+    closed = true;
+    expect(() => render().onVnodeUpdated({ el: element })).toThrow('closed');
+    // What is given is written all the same.
+    expect(element.label).toBe('two');
+    closed = false;
+    render().onVnodeUpdated({ el: element });
+    expect(size).toBe(3);
+  });
+
+  it('refuses an event that would take the place of the hook before the mount', () => {
+    expect(() => vueOf([field('enabled', 'boolean')], [{ name: 'vnode-before-mount' }])).toThrow('two names that become one, "onVnodeBeforeMount"');
+  });
+
+  it('refuses an event that would take the place of the hook before an update', () => {
+    expect(() => vueOf([field('enabled', 'boolean')], [{ name: 'vnode-updated' }])).toThrow('two names that become one, "onVnodeUpdated"');
   });
 });
 
@@ -643,6 +879,52 @@ describe('attributes and properties of different names', () => {
     expect(given(declaration, 'vue', 'café', { label: 'supplied value' }).value).toBe('supplied value');
   });
 
+  describe('text in the attribute and a boolean in the property of the same name', () => {
+    const both = (attribute, property, more = {}) => ({
+      ...view, attributes: [{ name: 'pressed', type: { text: attribute } }], members: [{ kind: 'field', name: 'pressed', type: { text: property }, ...more }],
+    });
+
+    it.each([['string', 'boolean'], ['string | null', 'boolean | undefined'], ["'true' | 'false'", 'true | false']])('takes the boolean and sets the property: %s, %s', (attribute, property) => {
+      const react = generateWrapper(both(attribute, property), 'react');
+      expect(react).toContain(`/** property */ pressed?: ${property};`);
+      expect(react).toContain('["pressed", pressed],');
+      expect(react).not.toMatch(/\/\*\* attribute \*\/|"pRESSED"/);
+      const vue = generateWrapper(both(attribute, property), 'vue');
+      expect(vue).toContain('pressed: { type: Boolean, required: false, default: undefined },');
+      expect(vue).not.toContain('"^pressed"');
+    });
+
+    it.each([
+      ['a boolean attribute', 'boolean', 'boolean'], ['text in both', 'string', 'string'], ['a property that also takes text', 'string', 'string | boolean'],
+      ['an attribute that also takes a number', 'string | number', 'boolean'], ['an attribute with a third word', "'true' | 'false' | 'mixed'", 'boolean'], ['a read-only property', 'string', 'boolean', { readonly: true }],
+    ])('writes the attribute for %s', (_name, ...types) => {
+      expect(generateWrapper(both(...types), 'react')).toContain('"pRESSED": pressed');
+      expect(generateWrapper(both(...types), 'vue')).toContain('"^pressed": props.pressed');
+    });
+
+    it('still refuses a type for React that is not one TypeScript type', () => {
+      expect(() => generateWrapper(both('string!', 'boolean'), 'react')).toThrow('the attribute "pressed" of <view-sample> has a type that is not one TypeScript type');
+      expect(generateWrapper(both('string!', 'boolean'), 'vue')).toContain('pressed: { type: Boolean');
+    });
+
+    it.each(TARGETS)('still refuses two attributes for the same property (%s)', (target) => {
+      const one = both('string', 'boolean');
+      const two = { ...one, attributes: [...one.attributes, { name: 'on', fieldName: 'pressed', type: { text: 'string' } }] };
+      expect(() => generateWrapper(two, target)).toThrow('two names that become one, "pressed": "pressed" and "on"');
+    });
+
+    it.each(TARGETS)('refuses a property whose prop has the name of another attribute (%s)', (target) => {
+      const declaration = {
+        ...view, attributes: [{ name: 'foo_bar', fieldName: 'foo_bar', type: { text: 'string' } }, { name: 'foo-bar', type: { text: 'string' } }],
+        members: [{ kind: 'field', name: 'foo_bar', type: { text: 'boolean' } }],
+      };
+      expect(() => generateWrapper(declaration, target)).toThrow('two names that become one, "fooBar": "foo_bar" and "foo-bar"');
+      expect(() => generateWrapper({ ...declaration, attributes: declaration.attributes.slice(0, 1) }, target)).not.toThrow();
+      const sameField = [declaration.attributes[0], { name: 'other', fieldName: 'foo_bar', type: { text: 'boolean' } }];
+      for (const attributes of [sameField, [...sameField].reverse()]) expect(() => generateWrapper({ ...declaration, attributes }, target)).toThrow('two names that become one, "foo_bar"');
+    });
+  });
+
   it.each(TARGETS)('leaves out read-only properties (%s)', (target) => {
     expect(generateWrapper(view, target)).not.toContain('shownRoute');
   });
@@ -650,7 +932,7 @@ describe('attributes and properties of different names', () => {
   const entries = (text, settable, target) => generateWrapper({
     ...view, attributes: [{ name: 'entries', type: { text } }], members: settable ? [{ kind: 'field', name: 'entries', type: { text } }] : [],
   }, target);
-  const PROPERTY = /\["entries", entries\],|"\.entries": props\.entries,/;
+  const PROPERTY = /\["entries", (?:props\.)?entries\],/;
   const ATTRIBUTE = /"eNTRIES": entries|"\^entries": props\.entries/;
 
   // Vue is told of them; a file of TypeScript can't hold them.
@@ -854,7 +1136,9 @@ describe('attributes and properties of different names', () => {
     const component = load('vue', ['defineComponent', 'h'], [(options) => options, (tag, props) => [tag, props]]);
     const [tag, props] = component.setup({ ab: 'given' }, { slots: {}, emit: (name) => emitted.push(name) })();
     props.onAb({});
-    expect([tag, component.emits, emitted, props[`.${odd}`]]).toEqual([tagName, [odd], [odd], 'given']);
+    const vueElement = {};
+    props.onVnodeBeforeMount({ el: vueElement });
+    expect([tag, component.emits, emitted, vueElement[odd]]).toEqual([tagName, [odd], [odd], 'given']);
   });
 
   // The words that the wrapper had for its own variables.
@@ -1001,7 +1285,7 @@ describe('attributes and properties of different names', () => {
     expect(generateWrapper(same, 'vue')).toContain(`"^${name}": props.${prop},`);
     const onlyProperty = { ...view, attributes: [], members };
     expect(generateWrapper(onlyProperty, 'react')).toContain(`["${name}", ${prop}],`);
-    expect(generateWrapper(onlyProperty, 'vue')).toContain(`".${name}": props.${prop},`);
+    expect(generateWrapper(onlyProperty, 'vue')).toContain(`["${name}", props.${prop}],`);
     const inherited = { ...view, attributes: [], members: [{ ...members[0], name: 'toString' }] };
     expect(generateWrapper(inherited, 'react')).toContain('["toString", toString],');
     const both = { ...view, attributes: [{ name }, { name: `element-${name}` }], members: [] };

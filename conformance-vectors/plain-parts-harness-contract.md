@@ -261,3 +261,75 @@ input, and `observe` returns the values above. A runner then drives each vector 
 it. A JavaScript implementation imports the suites from `@webeverything/conformance-vectors`. Any other language
 reads `plain-parts.vectors.json`, which holds the same five suites as plain data. The TypeScript files are the
 source: after a change there, run `pnpm run gen:plain-parts-vectors`. A test fails when the file is out of date.
+
+## Button
+
+Suite: `button.vectors.ts`; the rules are on the button's block page. It is not one of the five suites above, and
+`plain-parts.vectors.json` does not hold it. The steps and keys above hold, with these. `name` is the accessible name
+of the native `button` or `a`. "The native element" is that element.
+
+| Step | What the driver does |
+|---|---|
+| `set` | set these `attributes` on the last part built, after it is drawn, as a page does (on the tag, or through what the factory returns), then wait until it has drawn again. With `properties`, set these properties of the tag instead. No step of the reader takes place |
+
+`activate` acts as a reader's input does, also on a disabled button, and stops a link from leaving the page. In
+`children`, an entry with the element `svg` is an SVG element given by the page.
+
+| Key | The driver returns |
+|---|---|
+| `nativeType` | the `type` in effect on the native `button`; `null`: there is none |
+| `linkTo` | the `href` attribute of the native link; `null`: there is no link |
+| `pressedState` | what assistive technology gets as pressed: `true` or `false`; `null`: the part is no switch |
+| `expandedState` | what assistive technology gets as expanded: `true` or `false`; `null`: nothing |
+| `pressedProperty` | the `pressed` property of the tag, read after the last step |
+| `controlsId` | the id that the native element names with `aria-controls`; `null`: none |
+| `told` | the `detail` of each `button-change` that reached a listener on the document, in order; `cancelable: true` is added to one that can be cancelled |
+| `stateWhenTold` | for each of those events, `pressedState` or `expandedState` as read inside the listener |
+| `clicks` | how many native `click` events reached a listener on the document |
+| `pageUntouched` | whether the element of the `page` step has the same attributes and text as before, and is shown as before |
+| `drawingHidden` | whether the part holds the drawing given by the page and it is hidden from assistive technology |
+| `nativeAttributes` | for each name in the expected object, that attribute of the native element; `null`: not there |
+
+### Faulty samples for the button
+
+Each sample MUST fail its case, on the keys of its line, and no other case. The names of the cases are those under
+`button/`.
+
+| Faulty sample | Case | Keys |
+|---|---|---|
+| gives a plain button no type | `kind/plain-is-a-button` | `nativeType` |
+| writes button over the type the page gave | `kind/own-type-is-kept` | `nativeType` |
+| keeps only the origin of a web address | `kind/address-makes-a-link` | `linkTo` |
+| puts a button inside the link | `kind/address-makes-a-link` | `noRole` |
+| makes a link with pressed a switch | `kind/link-is-no-switch` | `pressedState` |
+| takes no name from the content | `name/from-the-content` | `name` `text` |
+| ignores aria-label where words show | `name/longer-aria-label-is-kept` | `name` |
+| takes any aria-label | `name/other-aria-label-is-not-used` | `name` |
+| draws a button named by spaces | `empty/no-words-draws-nothing` | `drawn` `anyRole` |
+| never draws a button that began with no words | `empty/words-that-come-later-are-drawn` | `drawn` `role` `name` |
+| keeps the last words when they go | `empty/words-that-go-take-the-button` | `drawn` `anyRole` |
+| reads the icon as markup | `icon/markup-is-shown-as-text` | `text` `noElement` |
+| puts a text icon in the name | `icon/markup-is-shown-as-text` | `nameLacks` |
+| leaves a drawing open to assistive technology | `icon/drawing-is-hidden` | `drawingHidden` |
+| shows the label beside an icon that stands alone | `icon/variant-shows-the-icon-alone` | `noText` |
+| renames a switch when it is pressed | `switch/press-turns-it-over` | `name` |
+| tells the page of a switch before turning it over | `switch/press-turns-it-over` | `stateWhenTold` |
+| reads false where it is no switch | `switch/plain-button-reads-null` | `pressedProperty` |
+| stays a switch when the page sets null | `switch/null-ends-the-switch` | `pressedState` `pressedProperty` |
+| takes no pressed that is set as a property | `switch/property-makes-a-switch` | `pressedState` `pressedProperty` |
+| adds aria-pressed to a control that shows and hides | `controls/press-shows-and-hides` | `pressedState` |
+| sends an event that can be cancelled when it shows or hides | `controls/press-shows-and-hides` | `told` |
+| hides the element it names | `controls/press-shows-and-hides` | `pageUntouched` |
+| names no element with aria-controls | `controls/press-shows-and-hides` | `controlsId` |
+| tells the page when it sets pressed | `state/pressed-set-by-the-page` | `told` |
+| tells the page when it sets open | `state/open-set-by-the-page` | `told` |
+| stays closed when the page sets open | `state/open-set-by-the-page` | `expandedState` |
+| allows a javascript address | `address/javascript-is-refused` | `anyRole` `partWords` |
+| finds javascript only where it is written plainly | `address/disguised-javascript-is-refused` | `anyRole` `partWords` |
+| allows a data address | `address/data-is-refused` | `anyRole` `partWords` |
+| refuses a mailto address | `address/mailto-is-allowed` | `role` `linkTo` |
+| counts Enter twice on a button | `press/enter-counts-once` | `clicks` |
+| does not turn a switch over with Space | `press/space-counts-once` | `pressedState` `told` |
+| counts Space on a link | `press/link-takes-enter-only` | `clicks` |
+| keeps name, value and form on the tag | `native/attributes-reach-the-element` | `nativeAttributes` |
+| tells the page of a press on a disabled button | `native/disabled-tells-nothing` | `told` |
