@@ -1,20 +1,50 @@
 <h2>Input Family</h2>
-<p>Native-first over the text-ish <code>&lt;input&gt;</code> family — <strong>text / number / currency /
-phone / masked</strong>: the formatting, masking, and typing affordances the bare element can't express,
-while keeping the native input as the substrate. It realizes the <a href="/intents/input/">input</a>
-intent. Sliced from the
+<p>Native-first over the text-ish <code>&lt;input&gt;</code> family. Two elements are described by rules below, the
+<strong>text field</strong> (<code>we-text-field</code>) and the <strong>number field</strong>
+(<code>we-number-input</code>): each is the platform's own <code>&lt;input&gt;</code> with words around it.
+Currency, phone and masked fields are <a href="#input-planned">planned</a>. It realizes the
+<a href="/intents/input/">input</a> intent. Sliced from the
 <a href="/backlog/468-form-control-block-inventory-datepicker-timepicker-input-fam/">form-control
 inventory (#468)</a>.</p>
 
-<h3>What it provides</h3>
+<h3 id="input-rules">Rules</h3>
+<p><a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) hold, on light and dark pages. The focus is always seen on the field.</p>
+
+<h4 id="input-rules-both">Both fields</h4>
 <ul>
-  <li>A native <code>&lt;input&gt;</code> carrying the most specific platform <code>type</code>
-    (<code>number</code>, <code>tel</code>, <code>email</code>, <code>url</code>, or <code>text</code>) —
-    the correct mobile keyboard, constraint-validation hooks, and submitted value come for free.</li>
-  <li>A <strong>display-format layer</strong> via <code>Intl.NumberFormat</code> for currency/number
-    (locale grouping + decimals), kept separate from the raw submitted value.</li>
-  <li>An optional <strong>input mask</strong> (phone, SSN, segmented patterns) over the raw value — the
-    one typing affordance the platform doesn't provide.</li>
+  <li id="in-1"><strong>IN-1 A native input.</strong> The field is the platform's own input. It takes part in a form under its <code>name</code>, in autofill, in undo and in the browser's own checks as if the page had written it; the field passes on the input's <code>validity</code> and its methods for checking. <code>type</code> for text is <code>text</code> (the default), <code>search</code>, <code>email</code>, <code>url</code>, <code>tel</code> or <code>password</code>; an unknown word is <code>text</code>.</li>
+  <li id="in-2"><strong>IN-2 Name.</strong> <code>label</code> is its name and is seen; a press on it goes to the field. With <code>label-hidden</code> it is only told to assistive technology (a search field beside a list). Without <code>label</code> the developer MUST be warned. A placeholder never stands for the label: beside a <code>label</code> it is not the name, and without one the warning comes all the same, because what the platform then reads out is no name that the page gave.</li>
+  <li id="in-3"><strong>IN-3 Help.</strong> <code>help</code> is seen under the field and told as its description. It stays while an error is shown.</li>
+  <li id="in-4"><strong>IN-4 Error.</strong> With <code>error</code> the field is told to be wrong, and the words are seen and told as part of its description, not by colour alone (<a href="/blocks/badge/#pp-5">PP-5</a>). An error that comes while the reader is in the field is said once, politely. Taken away, nothing of it stays.</li>
+  <li id="in-5"><strong>IN-5 Required.</strong> <code>required</code> is told to assistive technology and seen as a word or a sign. An empty required field is not called wrong before the reader has left it or tried to send.</li>
+  <li id="in-6"><strong>IN-6 Value.</strong> The page reads and sets <code>value</code>; setting it sends no event. The platform's <code>input</code> and <code>change</code> events reach the page.</li>
+  <li id="in-7"><strong>IN-7 Changed later.</strong> Any attribute can change while the reader types: what is typed, the place of the cursor and the focus stay. An attribute the field doesn't know (<code>maxlength</code>, <code>autocomplete</code>, <code>inputmode</code>, <code>data-…</code>) goes to the input.</li>
+  <li id="in-8"><strong>IN-8 Off and read-only.</strong> <code>disabled</code> and <code>readonly</code> are the platform's: disabled is not sent and takes no focus; read-only is sent and can be read and copied.</li>
+</ul>
+
+<h4 id="input-rules-number">Number field</h4>
+<ul>
+  <li id="in-9"><strong>IN-9 What it holds.</strong> <code>min</code>, <code>max</code>, <code>step</code>, <code>unit</code>. <code>value</code> is the number, or nothing when the field is empty or holds no number. The two are different for the reader: empty is not wrong unless required; "no number" is. The page tells them apart by the platform's own check (<code>validity.badInput</code>), which the field passes on.</li>
+  <li id="in-10"><strong>IN-10 Never changed behind the reader's back.</strong> A typed number outside <code>min</code> and <code>max</code>, or between two steps, stays as typed and is told to be wrong, with words that say what is allowed, in the place of <code>error</code>; where the page gives an <code>error</code>, the page's words win. Nothing is cut or rounded silently.</li>
+  <li id="in-11"><strong>IN-11 Less and more.</strong> Two buttons, each named with the field's label, go one step along the steps that start at <code>min</code> (else 0), stop at the ends, and send <code>input</code> and <code>change</code>. The result has no more decimals than <code>step</code> and the start. At an end that button does nothing and says so. The arrow keys do the same. <code>no-steps</code> leaves out the buttons, not the keys.</li>
+  <li id="in-12"><strong>IN-12 Not by accident.</strong> Scrolling over the field never changes the number.</li>
+  <li id="in-13"><strong>IN-13 Unit.</strong> <code>unit</code> is seen beside the number and told with it; it is not part of the value.</li>
+</ul>
+
+<h3 id="input-left-out">Left out for now</h3>
+<p>Several lines of text, currency, phone and other masks, a formatted read-out beside the number, showing a
+password, a counter, async checks, a summary of a form's errors, a clear button and <kbd>Escape</kbd> in search
+fields, which decimal sign is taken (the browser decides), and a place for the page's own content beside the field.</p>
+
+<h3 id="input-planned">Planned, not promised by the rules above</h3>
+<ul>
+  <li>A <strong>display-format layer</strong> via <code>Intl.NumberFormat</code> for currency and number fields
+    (locale grouping and decimals), kept apart from the submitted value: the
+    <a href="/blocks/data-table/">data-table formatter</a> rule, show <code>$1,234.50</code>, submit
+    <code>1234.5</code>. A currency field would be a <code>type=text inputmode=decimal</code> with that layer
+    mirroring its raw value, because <code>type=number</code> can't show grouped currency.</li>
+  <li>An opt-in <strong>input mask</strong> (phone, SSN, segmented patterns) over the raw value. It constrains typing
+    and never writes <code>innerHTML</code>.</li>
 </ul>
 
 <h3>Web Standards Alignment</h3>
@@ -25,31 +55,24 @@ inventory (#468)</a>.</p>
     <td><a href="https://html.spec.whatwg.org/multipage/input.html#the-input-element">HTML <code>&lt;input&gt;</code> types</a> + <code>inputmode</code></td>
     <td>WHATWG HTML</td>
     <td>The platform <code>type</code>/<code>inputmode</code> carries semantics, keyboard, and native
-      validation; the block layers formatting/masking on top rather than replacing the element.</td>
+      validation; the field adds words around the element rather than replacing it.</td>
   </tr>
   <tr>
     <td><a href="https://tc39.es/ecma402/#numberformat-objects"><code>Intl.NumberFormat</code></a></td>
     <td>ECMA-402</td>
-    <td>Currency/number display is locale-aware and native — grouping, decimals, and currency symbol —
-      while the form value stays the unformatted raw number.</td>
+    <td>Planned: locale-aware currency and number display, while the form value stays the unformatted number.</td>
   </tr>
   <tr>
     <td><a href="https://html.spec.whatwg.org/multipage/input.html#attr-input-pattern"><code>pattern</code> / <code>maxlength</code></a></td>
     <td>WHATWG HTML</td>
-    <td>Constraint validation stays native; the opt-in mask is a typing affordance <em>distinct</em> from
+    <td>Constraint validation stays native. The planned mask is a typing affordance <em>distinct</em> from
       validation, degrading to a plain typed input when JS is off.</td>
   </tr>
 </table>
 </we-data-table>
 
 <h3>Native-first</h3>
-<p>A plain typed input is <strong>zero JavaScript</strong> — the native element with the right
-<code>type</code> is the block. The format and mask layers are <strong>opt-in</strong>: display formatting
-is presentational (the
-<a href="/blocks/data-table/">data-table formatter</a> rule — show <code>$1,234.50</code>, submit
-<code>1234.5</code>), and masking constrains typing over the raw value, never writing
-<code>innerHTML</code>. A currency field is a <code>type=text inputmode=decimal</code> with the Intl layer
-mirroring its raw value, because <code>type=number</code> can't render grouped currency.</p>
+<p>A plain typed input is <strong>zero JavaScript</strong>: where a page needs none of the words and buttons above,
+the native element with the right <code>type</code> is enough. The part adds no validation engine.</p>
 
-<p class="text-sm text-gray-600"><em>Status: draft standard. The native element carries the standard
-case; the format/mask behavior is a deferred Frontier UI build.</em></p>
+<p class="text-sm text-gray-600"><em>Status: draft standard. The format and mask behaviour is a deferred Frontier UI build.</em></p>

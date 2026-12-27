@@ -11,9 +11,11 @@
 export * from './schema.js';
 export { validatorResolutionSuite } from './validator-resolution.vectors.js';
 export { sessionReplayEnvelopeSuite } from './session-replay-envelope.vectors.js';
+export { notificationSuite } from './notification.vectors.js';
 export { slideTransitionReducedMotionSuite } from './slide-transition-reduced-motion.vectors.js';
 export { presentationA11ySuite } from './presentation-a11y.vectors.js';
 export { navListA11ySuite } from './nav-list-a11y.vectors.js';
+export { inputFamilySuite } from './input-family.vectors.js';
 export { textNodeSuite } from './text-node.vectors.js';
 export { treegridArbitrationSuite } from './treegrid-arbitration.vectors.js';
 export { webpolicySuite } from './webpolicy.vectors.js';
@@ -63,9 +65,11 @@ export type { SsrWireVector, SsrRefusalVector, SsrWireVectorSuite } from './webd
 import type { ConformanceVectorSuite } from './schema.js';
 import { validatorResolutionSuite } from './validator-resolution.vectors.js';
 import { sessionReplayEnvelopeSuite } from './session-replay-envelope.vectors.js';
+import { notificationSuite } from './notification.vectors.js';
 import { slideTransitionReducedMotionSuite } from './slide-transition-reduced-motion.vectors.js';
 import { presentationA11ySuite } from './presentation-a11y.vectors.js';
 import { navListA11ySuite } from './nav-list-a11y.vectors.js';
+import { inputFamilySuite } from './input-family.vectors.js';
 import { textNodeSuite } from './text-node.vectors.js';
 import { treegridArbitrationSuite } from './treegrid-arbitration.vectors.js';
 import { webpolicySuite } from './webpolicy.vectors.js';
@@ -99,9 +103,11 @@ import { tabsSuite } from './tabs.vectors.js';
 export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   validatorResolutionSuite,
   sessionReplayEnvelopeSuite,
+  notificationSuite,
   slideTransitionReducedMotionSuite,
   presentationA11ySuite,
   navListA11ySuite,
+  inputFamilySuite,
   textNodeSuite,
   treegridArbitrationSuite,
   webpolicySuite,
