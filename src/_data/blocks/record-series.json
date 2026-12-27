@@ -24,7 +24,8 @@
     { "name": "stepped", "type": "boolean", "description": "A value holds until the next reading." },
     { "name": "until", "type": "string", "description": "With stepped, the time up to which the last value holds." },
     { "name": "silence", "type": "number", "description": "Seconds. Readings further apart are not joined. With stepped, a value is held no longer than this after its reading." },
-    { "name": "from-lowest", "type": "boolean", "description": "The scale starts at the lowest value, not at zero." }
+    { "name": "from-lowest", "type": "boolean", "description": "The scale starts at the lowest value, not at zero." },
+    { "name": "domain-max", "type": "number", "description": "Fixes the top of the scale, so that several lines share one height." }
   ],
   "properties": [
     { "name": "times", "type": "readonly string[]", "description": "One date and time per reading." },

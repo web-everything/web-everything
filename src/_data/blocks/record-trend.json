@@ -1,0 +1,39 @@
+{
+  "id": "record-trend",
+  "name": "Record Trend",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A read-only trend: the readings of one number in their order as a small line without axes, with the last reading as text beside it. The line is one picture with one name. The shared record value rules are on the Record Table page.",
+  "tagName": "we-record-trend",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "What the number is; the name starts with it." },
+    { "name": "unit", "type": "string", "description": "The unit written after numbers." },
+    { "name": "format", "type": "string", "description": "number (the default), or largest, two or clock for readings that are seconds." },
+    { "name": "summary", "type": "string", "description": "Words that stand in the name in place of the last reading, the lowest and the highest; the label and what the part itself knows stay." },
+    { "name": "max", "type": "string", "description": "Fixes the upper end of the range." },
+    { "name": "min", "type": "string", "description": "Fixes the lower end of the range." },
+    { "name": "max-readings", "type": "string", "description": "How many of the last readings are drawn." },
+    { "name": "text-hidden", "type": "boolean", "description": "Hides the text beside the line from sight only, never a missing or hidden last reading." },
+    { "name": "empty", "type": "string", "description": "What to say when there is no reading. Without it the part uses its own words." }
+  ],
+  "properties": [
+    { "name": "values", "type": "readonly (number | null)[]", "description": "The readings, in their order." },
+    { "name": "absences", "type": "readonly unknown[]", "description": "Why a reading is missing." }
+  ],
+  "webStandards": {
+    "ariaImg": {
+      "status": "W3C Recommendation",
+      "pattern": "The img role with a name",
+      "usage": "The trend is one image for assistive technology; its name says what the line shows",
+      "reference": "https://www.w3.org/TR/wai-aria-1.2/#img"
+    },
+    "wcag22": {
+      "status": "W3C Recommendation",
+      "pattern": "1.1.1 Non-text Content, 1.4.1 Use of Color",
+      "usage": "The name and the text stand for the picture; colour means nothing",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    }
+  }
+}

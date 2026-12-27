@@ -33,8 +33,17 @@ export const samples = [
   'spaces the readings evenly', 'takes every entry of series for another series',
   'reads an empty limit as zero', 'calls an empty limit unreadable',
   'calls an unreadable newest reading missing', 'names what a hidden reading would show',
+  'ignores domain-max', 'draws a value above domain-max outside the drawing', 'says nothing of values above domain-max',
+  'draws a limit above domain-max', 'draws nothing when domain-max cannot be read',
+  'takes a domain-max it cannot read as zero',
+  'uses a domain-max that is not above the start', 'does not warn of a domain-max it cannot use',
+  'measures three times also under a domain-max', 'takes in zero above a domain-max below zero',
+  'looks only at the first of several entries',
+  'does not say that a domain-max below zero leaves zero out',
 ] as const;
 export type Sample = (typeof samples)[number];
+
+type Absence = { reason?: string; hidden?: boolean } | null;
 
 /** Right parts that are built another way. They must pass every case too. */
 export const rightKinds = ['margins and whole pixels', 'names the lowest and highest value'] as const;
@@ -49,7 +58,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     attributes: Record<string, string>;
     properties: {
       times: string[]; values: unknown[]; texts?: string[]; series?: string[];
-      absences?: ({ reason?: string; hidden?: boolean } | null)[];
+      absences?: (Absence | Absence[])[];
     };
   };
   const a = step.attributes;
@@ -73,9 +82,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const from = badPeriod ? -Infinity : readTime(a.from);
   const to = badPeriod ? Date.parse(p.times[p.times.length - 1] ?? '') : readTime(a.to);
 
+  /** The first entry of a place, and whether any entry there says hidden. */
+  const entriesAt = (place: number) => {
+    const raw = p.absences?.[place];
+    const entries = (Array.isArray(raw) ? raw : [raw]).slice(0, is('looks only at the first of several entries') ? 1 : undefined);
+    return { absence: entries[0], says: entries.some((one) => one?.hidden === true || one?.reason === 'hidden') };
+  };
   const all = p.values.map((given, place) => {
-    const absence = p.absences?.[place];
-    const hidden = (absence?.hidden === true || absence?.reason === 'hidden') && !is('shows a hidden value');
+    const { absence, says } = entriesAt(place);
+    const hidden = says && !is('shows a hidden value');
     const value = hidden || given === '' ? null : given;
     const readable = typeof value === 'number' &&
       (Number.isFinite(value) || is('takes a number that is not finite as a reading'));
@@ -107,6 +122,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const badLimit = limit !== undefined && !Number.isFinite(limit);
   const nothing = refused || twoSeries || !drawable.length ||
     (badLimit && is('draws nothing when the limit cannot be read')) ||
+    (a['domain-max'] !== undefined && !Number.isFinite(Number(a['domain-max'])) && is('draws nothing when domain-max cannot be read')) ||
     (fromLowest && lowest === highest && is('draws nothing when all values are the same'));
   const image = !nothing || (!twoSeries && !refused && is('draws an image of nothing'));
 
@@ -159,7 +175,20 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const far = is('measures three times from the highest value')
     ? Math.abs(highest)
     : Math.max(Math.abs(lowest), Math.abs(highest));
-  const fits = limit !== undefined && !badLimit && !(raised && limit < base) && Math.abs(limit) <= far * 3;
+  // A top that the page fixes, when it can be read and is above the start of the scale.
+  const askedTop = a['domain-max'] === undefined || a['domain-max'].trim() === '' || is('ignores domain-max')
+    ? undefined : Number(a['domain-max']);
+  const unreadTop = askedTop !== undefined && !Number.isFinite(askedTop);
+  const lowTop = askedTop !== undefined && !unreadTop && !(askedTop > base);
+  const fixed = unreadTop && is('takes a domain-max it cannot read as zero') ? 0 : unreadTop || (lowTop && !is('uses a domain-max that is not above the start')) ? undefined : askedTop;
+  const warned = (unreadTop || lowTop) && !is('does not warn of a domain-max it cannot use')
+    && !(lowTop && is('uses a domain-max that is not above the start'));
+  const above = fixed === undefined ? 0 : values.filter((value) => value > fixed).length;
+  // Under a fixed top a limit cannot press the readings together, so between the start and the top it is always drawn.
+  const underTop = limit !== undefined && fixed !== undefined && limit >= base && limit <= fixed
+    && !is('measures three times also under a domain-max');
+  const fits = limit !== undefined && !badLimit && !(raised && limit < base) && (underTop || Math.abs(limit) <= far * 3)
+    && (fixed === undefined || limit <= fixed || is('draws a limit above domain-max'));
   const limitDrawn = !nothing && !is('never draws the limit') && (is('always draws the limit') ? limit !== undefined : fits);
 
   const candidates = is('takes the last readable reading as the newest') ? inside.filter((r) => !r.unreadable) : inside;
@@ -205,6 +234,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   if (missingSaid) visible.push(`${missingSaid} missing${reasons.length ? ` (${reasons.join(', ')})` : ''}.`);
   if (quietSeen && !is('does not say that there are times without readings')) visible.push('Times without readings.');
   if (saysStart) visible.push(`Scale starts at ${lowest}.`);
+  const aboveSaid = nothing || is('says nothing of values above domain-max') ? 0 : above;
+  if (aboveSaid) visible.push(`${aboveSaid} above ${fixed}.`);
+  const zeroOut = fixed !== undefined && fixed < 0 && !is('takes in zero above a domain-max below zero');
+  if (!nothing && zeroOut && !is('does not say that a domain-max below zero leaves zero out')) visible.push(`Scale ends at ${fixed}.`);
   if (limit !== undefined && !is('drops a limit without a word')) {
     if (badLimit) visible.push('Limit not readable');
     else if (!fits) visible.push(`Limit ${limit} not drawn`);
@@ -215,12 +248,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   // What a hidden reading would have shown, when a fault puts it in the name.
   if (image && is('names what a hidden reading would show')) {
     p.values.forEach((given, place) => {
-      const absence = p.absences?.[place];
-      if (absence?.hidden === true || absence?.reason === 'hidden') name += `, ${p.texts?.[place] ?? String(given)}`;
+      if (entriesAt(place).says) name += `, ${p.texts?.[place] ?? String(given)}`;
     });
   }
   // A part that does not hide a value writes it beside its point too.
-  const pointLabels = image && is('shows a hidden value') ? drawable.map(words) : [];
+  const pointLabels = image && (is('shows a hidden value') || is('looks only at the first of several entries')) ? drawable.map(words) : [];
   const written = [name, text, ...pointLabels].join(' ');
   const expected = vector.expect as Record<string, unknown>;
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
@@ -232,10 +264,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     const due = list('strokeEnds').find((t) => Math.abs(Date.parse(t) - at) <= period * 0.03);
     return due ?? iso(Math.round(at / 1000) * 1000);
   };
-  const share = highest === base ? 0 : (lowest - base) / (highest - base);
+  // How high a value is drawn: at the edge when it is above a fixed top.
+  const drawnAt = (value: number) => (fixed === undefined || is('draws a value above domain-max outside the drawing')
+    ? value : Math.min(value, fixed));
+  const share = drawnAt(highest) === base ? 0 : (drawnAt(lowest) - base) / (drawnAt(highest) - base);
   // The top of the scale takes in zero too, when every reading is below it.
   const top = raised || is('leaves zero out when all readings are below it') ? highest : Math.max(0, highest);
-  const under = top === lowest ? 0 : (top - highest) / (top - lowest);
+  const ceiling = fixed === undefined ? top : is('takes in zero above a domain-max below zero') ? Math.max(0, fixed) : fixed;
+  const under = ceiling === drawnAt(lowest) ? 0 : (ceiling - drawnAt(highest)) / (ceiling - drawnAt(lowest));
   const underShare = pixels ? Math.round(3 + under * 50) / 53 : under;
   // 3 px of room below and above a plot of 50 px.
   const readShare = pixels ? Math.round(3 + share * 50) / 53 : share;
@@ -286,6 +322,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     between: (stepped && !is('slopes between steps')) || is('draws steps that were not asked for') ? 'level' : 'straight',
     strokeEnds: strokes.map((s) => readEnd(s.end)),
     lowOverHigh: within(readShare, expected.lowOverHigh as number | undefined, 0.15),
+    aboveCount: aboveSaid,
+    warned,
     limitDrawn,
     limitDiffers: limitDrawn && !is('draws the limit like the readings'),
   };

@@ -48,6 +48,8 @@ and `limitDiffers` may be read from a picture of the part.
 | `between` | `level` when the line stays level from a reading to the next time and then jumps, else `straight` |
 | `strokeEnds` | for each stroke, in time order, the time at which it ends, read from its place across the period; a time within 3% of the period of the expected one is returned as that one |
 | `lowOverHigh` | the height of the lowest reading above the bottom of the drawing, divided by that of the highest; a value within 0.15 of the expected one is returned as that one |
+| `aboveCount` | the number of readings that the visible words say stand above the top of the scale, written as a digit or as a word; `0` when they say none |
+| `warned` | whether the developer gets a warning while the case runs |
 | `limitDrawn` | whether a line for the limit is drawn |
 | `limitDiffers` | whether that line differs from the line of the readings in pattern or width, or by a shape or a word on it, not only in colour |
 
@@ -69,8 +71,8 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | draws ticks without text | `look/nothing-but-the-line` `limit/drawn-and-named` | `otherMarks` |
 | names both times without saying that the newest has no value | `name/newest-missing-is-said` `name/newest-unreadable-is-said` `name/newest-hidden-is-said` | `newestSaid` |
 | calls an unreadable newest reading missing | `name/newest-unreadable-is-said` | `newestSaidUnreadable` |
-| names what a hidden reading would show | `gap/missing-value-breaks` `name/newest-hidden-is-said` | `nowhere` |
-| shows a hidden value | `gap/missing-value-breaks` `name/newest-hidden-is-said` | `strokes` `places` `missingCount` `nowhere` `nameHas` `newestSaid` |
+| names what a hidden reading would show | `gap/missing-value-breaks` `name/newest-hidden-is-said` `gap/one-of-several-entries-says-hidden` | `nowhere` |
+| shows a hidden value | `gap/missing-value-breaks` `name/newest-hidden-is-said` `gap/one-of-several-entries-says-hidden` | `strokes` `places` `missingCount` `nowhere` `nameHas` `newestSaid` |
 | pins the limit to the top | `limit/drawn-and-named` | `limitOverHigh` |
 | scales by a hidden value | `gap/missing-value-breaks` | `highInUpperHalf` |
 | calls every missing reading hidden | `gap/unknown-value-says-why` | `reasonsSaid` |
@@ -110,9 +112,9 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | ignores from-lowest | `scale/from-lowest-and-said` `limit/below-a-raised-start-is-said` | `lowOverHigh` `limitDrawn` |
 | does not say where a raised scale starts | `scale/from-lowest-and-said` `scale/from-lowest-all-equal` | `text` `visibleWords` |
 | draws nothing when all values are the same | `scale/from-lowest-all-equal` | `strokes` `text` |
-| joins across a missing value | `gap/missing-value-breaks` `gap/unreadable-value-breaks` `gap/unknown-value-says-why` `steps/held-up-to-a-missing-reading` | `strokes` |
-| says nothing of missing readings | `gap/missing-value-breaks` `gap/unknown-value-says-why` `empty/every-value-missing` | `missingCount` `reasonsSaid` |
-| gives no reason | `gap/missing-value-breaks` | `reasonsSaid` |
+| joins across a missing value | `gap/missing-value-breaks` `gap/unreadable-value-breaks` `gap/unknown-value-says-why` `steps/held-up-to-a-missing-reading` `gap/one-of-several-entries-says-hidden` | `strokes` |
+| says nothing of missing readings | `gap/missing-value-breaks` `gap/unknown-value-says-why` `empty/every-value-missing` `gap/one-of-several-entries-says-hidden` | `missingCount` `reasonsSaid` |
+| gives no reason | `gap/missing-value-breaks` `gap/one-of-several-entries-says-hidden` | `reasonsSaid` |
 | joins across a long silence | `gap/long-silence-breaks` | `strokes` |
 | does not say that there are times without readings | `gap/long-silence-breaks` `steps/held-no-longer-than-the-silence` `steps/silence-ends-the-line-before-until` | `visibleWords` |
 | slopes between steps | `steps/level-then-jump` | `between` |
@@ -132,6 +134,18 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | draws two series as one line | `series/more-than-one-draws-no-line` | `noRole` `visibleWords` |
 | reads an empty limit as zero | `limit/empty-is-no-limit` | `limitDrawn` |
 | calls an empty limit unreadable | `limit/empty-is-no-limit` | `visibleWords` |
+| ignores domain-max | `scale/a-domain-max-fixes-the-top` | `highUnderLow` |
+| measures three times also under a domain-max | `limit/far-from-the-readings-under-a-domain-max` | `limitDrawn` |
+| takes in zero above a domain-max below zero | `scale/a-domain-max-below-zero-leaves-zero-out` | `highUnderLow` |
+| does not say that a domain-max below zero leaves zero out | `scale/a-domain-max-below-zero-leaves-zero-out` | `text` `visibleWords` `wordsRead` |
+| draws a value above domain-max outside the drawing | `scale/above-a-domain-max-is-drawn-at-the-edge-and-said` | `lowOverHigh` `highUnderLow` |
+| says nothing of values above domain-max | `scale/above-a-domain-max-is-drawn-at-the-edge-and-said` | `aboveCount` `visibleWords` `wordsRead` |
+| draws a limit above domain-max | `limit/above-a-domain-max-is-said` | `limitDrawn` `text` `nameLacks` `visibleWords` |
+| draws nothing when domain-max cannot be read | `scale/a-domain-max-that-cannot-be-read-is-not-used` | `strokes` |
+| takes a domain-max it cannot read as zero | `scale/a-domain-max-that-cannot-be-read-is-not-used` | `lowOverHigh` `aboveCount` |
+| uses a domain-max that is not above the start | `scale/a-domain-max-not-above-the-start-is-not-used` | `warned` `aboveCount` |
+| does not warn of a domain-max it cannot use | `scale/a-domain-max-that-cannot-be-read-is-not-used` `scale/a-domain-max-not-above-the-start-is-not-used` | `warned` |
+| looks only at the first of several entries | `gap/one-of-several-entries-says-hidden` | `strokes` `missingCount` `reasonsSaid` `nowhere` |
 
 ## Not graded
 

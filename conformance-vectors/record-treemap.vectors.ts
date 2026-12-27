@@ -7,12 +7,13 @@ import type { ConformanceVectorSuite } from './schema.js';
 const contract = '@webeverything/record-treemap';
 
 type Lists = Record<string, unknown>;
-type Extra = { width?: number; textSize?: number; direction?: 'rtl'; motion?: 'reduce'; attributes?: Record<string, string> };
+type Extra = { lang?: string; width?: number; textSize?: number; direction?: 'rtl'; motion?: 'reduce'; attributes?: Record<string, string> };
 
 const render = (properties: Lists, extra: Extra = {}) => ({
   do: 'render',
   width: extra.width ?? 800,
   ...(extra.textSize ? { textSize: extra.textSize } : {}),
+  ...(extra.lang ? { lang: extra.lang } : {}),
   ...(extra.direction ? { direction: extra.direction } : {}),
   ...(extra.motion ? { motion: extra.motion } : {}),
   attributes: { label: 'Where the hours went', 'root-label': 'All work', ...extra.attributes },
@@ -21,7 +22,7 @@ const render = (properties: Lists, extra: Extra = {}) => ({
 const press = (...on: unknown[]) => ({ do: 'press', on });
 const focus = (...on: unknown[]) => ({ do: 'focus', on });
 const key = (name: 'Enter' | ' ') => ({ do: 'key', key: name });
-const set = (change: { attributes?: Record<string, string>; properties?: Lists }) => ({ do: 'set', ...change });
+const set = (change: { attributes?: Record<string, string | null>; properties?: Lists }) => ({ do: 'set', ...change });
 
 const vector = (id: string, steps: ConformanceVectorSuite['vectors'][number]['steps'], expect: Record<string, unknown>) => {
   const deep = Object.keys(expect).filter((name) => expect[name] !== null && typeof expect[name] === 'object');
@@ -70,6 +71,18 @@ const five = (): Lists => ({
 });
 
 const intoSearch = { trail: ['All work', 'Search'], boxes: [2, 3, 0], events: [[null, 'zq-a']] };
+
+const off = { attributes: { 'table-hidden': '' } };
+
+/** The rows of the tree with its links, as they are when the part has its own table. */
+const linked = () => tree({ links: [null, '/billing', null, null, '/reports'] });
+const withTable = {
+  rowOrder: [0, 1, 4], rowsReached: [0, 1, 4], rowOpens: [0, 1], amounts: { 0: 10, 1: 6, 4: 4 },
+  linkTargets: { 1: 'https://app.example/billing', 4: 'https://app.example/reports' },
+};
+const withoutTable = { rowOrder: [], rowsReached: [], rowOpens: [], amounts: {}, linkTargets: {} };
+
+const search = 'https://app.example/search';
 
 export const recordTreemapSuite: ConformanceVectorSuite = {
   standard: 'record-treemap',
@@ -211,7 +224,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     vector('redraw/new-amounts-keep-level-and-focus', [
       render(tree()), press('box', 0),
       set({ properties: { values: [2, 1, null, 9, 4, 4, 1, 5], notes: at(3, 'grew') } }),
-    ], {
+    ], { announced: false,
       trail: ['All work', 'Search'], boxes: [3, 2, 0], areas: [6, 3, 1], events: [[null, 'zq-a']], focusOn: ['box', 2], redraws: 1,
     }),
     vector('redraw/the-open-box-is-gone', [
@@ -255,5 +268,124 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     vector('text/keys-are-never-shown', [render(tree()), press('box', 0)], {
       ...intoSearch, nowhere: ['zq-a', 'zq-b', 'zq-c', 'zq-d', 'zq-e', 'zq-f', 'zq-g', 'zq-h'],
     }),
+
+    // The table left out.
+    vector('table/set-leaves-it-out', [render(linked()), set(off)], {
+      rowsBefore: [0, 1, 4], ...withoutTable, boxes: [0, 1, 4], events: [],
+    }),
+    vector('table/taken-away-brings-it-back', [render(linked(), off), set({ attributes: { 'table-hidden': null } })], {
+      rowsBefore: [], ...withTable, boxes: [0, 1, 4], events: [],
+    }),
+    map('table/the-words-beside-the-map-stay', flat([5, null, 73519, 3, 4], {
+      parents: [null, null, null, null, 'zq-z'], absences: [null, { reason: 'unknown' }, { reason: 'hidden' }],
+    }), {
+      rowOrder: [], boxes: [0, 3], aside: { 1: 'unknown', 2: 'hidden' }, asideRecords: [1, 2], unplaced: [[4, 4]],
+      warned: true, nowhere: hiddenNumbers,
+    }, off),
+    map('table/a-box-too-small-to-press-gets-no-row', {
+      keys: ['zq-a', 'zq-b', 'zq-c'], labels: ['Search', 'Tiny', 'Speck'], parents: [null, null, 'zq-b'],
+      values: [100000, null, 1],
+    }, { boxes: [0, 'other'], otherSays: [1, 1], rowOrder: [], rowOpens: [] }, off),
+
+    // A box that is a link.
+    map('links/a-box-that-opens-nothing-is-its-link', flat([5, 3, 2], {
+      links: ['/search', 'https://other.example/billing'],
+    }), {
+      boxLinks: { 0: search, 1: 'https://other.example/billing' }, boxLinkNames: { 0: 'Search', 1: 'Billing' },
+      boxOrigins: { 1: 'https://other.example' }, rowOrigins: { 1: 'https://other.example' }, boxStops: [0, 1], opens: [], noHandle: true, originOnly: true,
+      askedFor: false,
+    }),
+    vector('links/the-keyboard-follows-the-link-of-a-box', [
+      render(flat([5, 3], { links: [null, '/billing'] })), focus('box', 1),
+    ], {
+      focusOn: ['box', 1], boxStops: [1], boxKeyLinks: { 1: 'https://app.example/billing' },
+      boxLinkNames: { 1: 'Billing' },
+    }),
+    map('links/a-refused-address-leaves-a-plain-box', flat([9, 7, 5, 3, 1], {
+      links: ['javascript:void(0)', 'mailto:review@example.invalid', 'https://someone@other.example/x', false, '/search'],
+    }), {
+      boxes: [0, 1, 2, 3, 4], boxStops: [4], boxLinks: { 4: search }, boxKeyLinks: { 4: search },
+      boxLinkNames: { 4: 'Alerts' }, linkTargets: { 4: search }, rowRefused: [0, 1, 2, 3],
+    }),
+    map('links/a-password-or-another-scheme-is-refused', flat([9, 7, 5, 3], {
+      links: ['https://:word@other.example/x', 'data:text/plain,x', {
+        kind: 'address', state: 'resolved', href: 'https://someone@other.example/x', origin: 'https://other.example',
+      }, '/search'],
+    }), {
+      boxStops: [3], boxLinks: { 3: search }, boxKeyLinks: { 3: search }, linkTargets: { 3: search }, rowRefused: [0, 1, 2],
+    }),
+    map('links/nothing-to-link-leaves-a-plain-box', flat([9, 7, 5, 3, 1], {
+      labels: ['Search', 'Billing', 'Reports', 'Exports', null],
+      links: [null, '', { kind: 'address', state: 'absent' }, '/search', '/alerts'],
+    }), {
+      boxes: [0, 1, 2, 3, 4], boxStops: [3], boxLinks: { 3: search }, boxKeyLinks: { 3: search },
+      linkTargets: { 3: search }, rowRefused: [],
+    }),
+    map('links/an-object-says-where-it-leads', flat([9, 7, 5, 3], {
+      links: [
+        { kind: 'address', state: 'resolved', href: search, origin: 'https://app.example' },
+        {
+          kind: 'address', state: 'resolved', href: 'https://other.example/billing', origin: 'https://other.example',
+          flag: 'text-names-another-address',
+        },
+        { kind: 'record', state: 'resolved', href: 'https://other.example/reports/7', standard: 'report', id: '7' },
+        { kind: 'record', state: 'resolved', href: '/exports/8', standard: 'export', id: '8' },
+      ],
+    }), {
+      boxLinks: {
+        0: search, 1: 'https://other.example/billing', 2: 'https://other.example/reports/7', 3: 'https://app.example/exports/8',
+      },
+      boxOrigins: { 0: 'https://app.example', 1: 'https://other.example', 2: 'https://other.example' }, boxWarnings: [1],
+      rowOrigins: { 0: 'https://app.example', 1: 'https://other.example', 2: 'https://other.example' }, rowWarnings: [1],
+    }),
+    map('links/an-object-that-lacks-something-is-no-link', flat([9, 7, 5, 3, 1, 1], {
+      links: [
+        { kind: 'address', state: 'resolved', href: '/billing' },
+        { kind: 'record', state: 'resolved', href: '/reports/7', standard: 'report' },
+        { kind: 'record', state: 'resolved', href: '/exports/8', id: '8' },
+        { kind: 'record', state: 'resolved', standard: 'alert', id: '9' },
+        { kind: 'address', state: 'resolved', href: '', origin: 'https://app.example' },
+      ],
+    }), {
+      boxes: [0, 1, 2, 3, 4, 5], boxStops: [], boxLinks: {}, boxKeyLinks: {}, linkTargets: {}, rowRefused: [],
+    }),
+    map('links/an-object-of-another-form-is-no-link', flat([9, 7, 5, 3, 1], {
+      links: [
+        { kind: 'page', state: 'resolved', href: '/billing', origin: 'https://app.example' },
+        { kind: 'address', href: '/reports', origin: 'https://app.example' },
+        { kind: 'address', state: 'refused', reason: 'not allowed here' }, { kind: 'address', state: 'refused' }, '/search',
+      ],
+    }), {
+      boxes: [0, 1, 2, 3, 4], boxStops: [4], boxLinks: { 4: search }, boxKeyLinks: { 4: search }, linkTargets: { 4: search },
+      rowRefused: [0, 1, 2],
+    }),
+    vector('links/a-box-that-opens-stays-what-it-is', [
+      render(tree({ links: ['/search'] })), press('box', 0), press('trail', 'All work'),
+    ], {
+      events: [[null, 'zq-a'], ['zq-a', null]], boxes: [0, 1, 4], opens: [0, 1], boxStops: [0, 1], boxLinks: {},
+      boxKeyLinks: {}, boxLinkNames: {}, linkTargets: { 0: search },
+    }),
+    map('links/the-link-of-a-hidden-record-is-given-nowhere', flat([5, 73519], {
+      absences: [null, { reason: 'hidden' }], links: ['/search', '/pay/zed-5521'],
+    }), {
+      nowhere: ['zed-5521', ...hiddenNumbers], boxLinks: { 0: search }, linkTargets: { 0: search },
+      sameWhateverHidden: true,
+    }),
+    map('links/a-hidden-record-that-opens-gives-no-link', tree({ absences: at(0, { reason: 'hidden' }), links: ['/pay/zed-5521'] }), {
+      opens: [0, 1], linkTargets: {}, nowhere: ['zed-5521'],
+    }),
+    map('links/an-amount-that-is-not-known-keeps-the-link', flat([5, null], {
+      absences: at(1, { reason: 'unknown' }), links: [null, '/search'],
+    }), { boxes: [0], aside: { 1: 'unknown' }, linkTargets: { 1: search } }),
+
+    // One entry of several, and how a number is written.
+    map('hidden/one-of-several-entries-says-so', flat([5, 73519], {
+      absences: [null, [{ reason: 'unknown' }, { reason: 'hidden' }]],
+    }), { boxes: [0], areas: [10], aside: { 1: 'hidden' }, nowhere: hiddenNumbers, sameWhateverHidden: true }),
+    map('text/the-empty-text-is-never-markup', {}, { noElement: ['i'], text: ['<i>None</i>'] }, {
+      attributes: { empty: '<i>None</i>' },
+    }),
+    map('text/numbers-in-the-language-of-the-page', flat([1234.5, 1]), { text: ['1.234,5'], nowhere: ['1,234.5'] }, { lang: 'de' }),
+    map('text/a-small-number-is-not-zero', flat([0.0004]), { boxes: [0], readsZero: [] }),
   ],
 };

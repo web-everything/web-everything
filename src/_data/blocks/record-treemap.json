@@ -15,6 +15,7 @@
     { "name": "own-label", "type": "string", "description": "The words for what an open box has itself." },
     { "name": "root-label", "type": "string", "description": "The name of the whole in the trail." },
     { "name": "caption-hidden", "type": "boolean", "description": "Hides the name from sight only." },
+    { "name": "table-hidden", "type": "boolean", "description": "Leaves out the own table of the part, for a page that shows the records of the level as a table itself." },
     { "name": "empty", "type": "string", "description": "What to say when there is nothing to show. Without it the part uses its own words." }
   ],
   "properties": [

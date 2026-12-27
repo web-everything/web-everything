@@ -117,6 +117,27 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
       limitDrawn: false, text: ['20'],
     }),
     small('scale/from-zero', {}, high, { lowOverHigh: 0.5 }),
+    small('scale/a-domain-max-fixes-the-top', { 'domain-max': '200' }, { times: hours('09:00', '10:00'), values: [50, 100] }, {
+      highUnderLow: 0.67,
+    }),
+    small('scale/above-a-domain-max-is-drawn-at-the-edge-and-said', { 'domain-max': '40' },
+      { times: hours('08:00', '09:00', '10:00'), values: [20, 200, 100] }, {
+        lowOverHigh: 0.5, highUnderLow: 0, aboveCount: 2, visibleWords: true, wordsRead: true,
+      }),
+    small('limit/above-a-domain-max-is-said', { limit: '90', 'domain-max': '80' }, two, {
+      limitDrawn: false, text: ['90'], nameLacks: ['90'], visibleWords: true,
+    }),
+    small('limit/far-from-the-readings-under-a-domain-max', { limit: '90', 'domain-max': '100' }, low, { limitDrawn: true }),
+    small('scale/a-domain-max-below-zero-leaves-zero-out', { 'domain-max': '-50' }, { times: hours('09:00', '10:00'), values: [-60, -100] }, {
+      highUnderLow: 0.2,
+      text: ['-50'], visibleWords: true, wordsRead: true,
+    }),
+    small('scale/a-domain-max-that-cannot-be-read-is-not-used', { 'domain-max': 'full' }, { times: hours('09:00', '10:00'), values: [50, 100] }, {
+      strokes: [[0, 1]], lowOverHigh: 0.5, aboveCount: 0, warned: true,
+    }),
+    small('scale/a-domain-max-not-above-the-start-is-not-used', { 'domain-max': '50', 'from-lowest': '' }, { times: hours('09:00', '10:00'), values: [50, 100] }, {
+      aboveCount: 0, warned: true,
+    }),
     small('scale/all-below-zero-takes-in-zero', {}, { times: hours('09:00', '10:00'), values: [-50, -100] }, {
       highUnderLow: 0.5,
     }),
@@ -134,6 +155,10 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
       strokes: [[0, 1], [3, 4]], places: [0, 1, 3, 4], missingCount: 1, reasonsSaid: ['hidden'], nowhere: ['777'],
       highInUpperHalf: true,
     }),
+    small('gap/one-of-several-entries-says-hidden', {}, {
+      times: hours('08:00', '09:00', '10:00'), values: [40, 777, 60],
+      absences: [null, [{ reason: 'unknown' }, { reason: 'hidden' }], null],
+    }, { strokes: [[0], [2]], missingCount: 1, reasonsSaid: ['hidden'], nowhere: ['777'] }),
     small('gap/unknown-value-says-why', {}, {
       times: hours('08:00', '09:00', '10:00'), values: [40, '', 60], absences: [null, { reason: 'unknown' }, null],
     }, {

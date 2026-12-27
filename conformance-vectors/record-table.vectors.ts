@@ -264,6 +264,10 @@ export const recordTableSuite: ConformanceVectorSuite = {
     table('trend/hidden-trend-text-never-hides-a-missing-value', [
       column('open', 'Open', [null], { absences: [unknown], trends: [[1, 2]] }, { 'trend-text-hidden': '' }),
     ], { reasonsSaid: ['unknown'], strokes: [] }),
+    vector('trend/the-last-mark-is-for-the-newest-reading-only', [
+      render([column('open', 'Open', [2], { trends: [[3, 4, 2]] }, { format: 'number' })]),
+      { do: 'set', properties: {}, columns: { open: { trends: [[3, 4, 2, null]] } } },
+    ], { markedBefore: [2], marked: [], strokes: [[0, 1, 2]] }),
 
     // Narrow space.
     table('narrow/values-stay-reachable-and-said-where', [
