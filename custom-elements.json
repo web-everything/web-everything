@@ -1182,6 +1182,55 @@
           "kind": "class",
           "name": "CodeViewElement",
           "description": "Renders syntax-highlighted component source with a copy affordance — the source-code-view feature from the workbench inventory (#625), ratified by #626 as a forced block mint. The copy affordance composes the data-transfer copy intent (the copy-out half). Native-first: highlighting paints token ranges via the CSS Custom Highlight API over a tokenizer rather than wrapping every token in a <span>, with library highlighters (Prism/Shiki/highlight.js) as opt-in adapters. A live-editable sandbox embed is explicitly out of scope (that is the assembler/playground concern). Extended for code presentation (#1196) with line-focus (a stepped emphasis range that dims unfocused lines) and magic-move (a token-level View Transition that morphs code spans between steps when the source changes) — the deck/walkthrough step-through over code, layered on the same Highlight API ranges.",
+          "attributes": [
+            {
+              "name": "language",
+              "type": {
+                "text": "string"
+              },
+              "description": "The language of the source; without it, the `language-…` class on the content's `code` element. A language the part does not know shows plain source."
+            },
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the region that scrolls when the source is wider than its space; without it, the part's own word."
+            },
+            {
+              "name": "no-copy",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "No copy button."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "code",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The source. It wins over the content; once it is set, content that changes later is not followed."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The source as text (default slot), best in `<pre><code>`, which is readable without the script."
+            }
+          ],
+          "events": [
+            {
+              "name": "code-copy",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Sent after the reader's attempt to copy, with `ok` and `text`; bubbles."
+            }
+          ],
           "x-webeverything": {
             "composesIntents": [
               "data-transfer"
@@ -7727,6 +7776,36 @@
                 "text": "string"
               },
               "description": "Shared group name making the panels mutually exclusive — the native exclusive-group (`name`) semantics the ARIA Tabs pattern is built on."
+            },
+            {
+              "name": "default",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the tab that starts; without it, or when it names no tab that can be chosen, the first one that can."
+            },
+            {
+              "name": "activation",
+              "type": {
+                "text": "'automatic' | 'manual'"
+              },
+              "description": "Whether an arrow key chooses at once, or only moves the focus until Enter or Space. An unknown word is `automatic`.",
+              "default": "automatic"
+            },
+            {
+              "name": "orientation",
+              "type": {
+                "text": "'horizontal' | 'vertical'"
+              },
+              "description": "Which arrow keys move along the list, and what the list says of its direction.",
+              "default": "horizontal"
+            },
+            {
+              "name": "sync",
+              "type": {
+                "text": "'hash' | 'session' | 'local'"
+              },
+              "description": "Keeps the chosen tab in the address hash or in storage."
             }
           ],
           "members": [
@@ -7737,19 +7816,28 @@
               "type": {
                 "text": "string"
               },
-              "description": "The id of the currently selected tab; setting it switches the shown panel via the composed View behavior.",
+              "description": "The name of the chosen tab. Setting it to the name of a tab that can be chosen shows that panel and sends no event; any other name changes nothing.",
               "reflects": true,
               "attribute": "active"
             }
           ],
           "slots": [
             {
-              "name": "tab",
-              "description": "Each tab trigger (uses the `commandfor`/`command` invoker pattern)."
+              "name": "triggers",
+              "description": "Each tab trigger."
             },
             {
-              "name": "panel",
+              "name": "panels",
               "description": "Each tab panel, shown one at a time and wired to its tab via ARIA."
+            }
+          ],
+          "events": [
+            {
+              "name": "tab-change",
+              "type": {
+                "text": "TabChangeEvent"
+              },
+              "description": "Sent before the reader's choice changes the shown panel, with `from`, `to` and `trigger`; bubbles and can be cancelled."
             }
           ],
           "x-webeverything": {
@@ -7757,7 +7845,7 @@
             "traits": [
               {
                 "name": "withCloseableTabs",
-                "description": "Adds close buttons to tabs for dismissible panels",
+                "description": "Adds close buttons to tabs for dismissible panels; closing sends a cancelable `tab-close` event",
                 "intentDimension": null
               },
               {

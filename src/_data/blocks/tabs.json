@@ -5,6 +5,28 @@
       "name": "name",
       "type": "string",
       "description": "Shared group name making the panels mutually exclusive — the native exclusive-group (`name`) semantics the ARIA Tabs pattern is built on."
+    },
+    {
+      "name": "default",
+      "type": "string",
+      "description": "The name of the tab that starts; without it, or when it names no tab that can be chosen, the first one that can."
+    },
+    {
+      "name": "activation",
+      "type": "'automatic' | 'manual'",
+      "default": "automatic",
+      "description": "Whether an arrow key chooses at once, or only moves the focus until Enter or Space. An unknown word is `automatic`."
+    },
+    {
+      "name": "orientation",
+      "type": "'horizontal' | 'vertical'",
+      "default": "horizontal",
+      "description": "Which arrow keys move along the list, and what the list says of its direction."
+    },
+    {
+      "name": "sync",
+      "type": "'hash' | 'session' | 'local'",
+      "description": "Keeps the chosen tab in the address hash or in storage."
     }
   ],
   "properties": [
@@ -13,17 +35,24 @@
       "type": "string",
       "reflects": true,
       "attribute": "active",
-      "description": "The id of the currently selected tab; setting it switches the shown panel via the composed View behavior."
+      "description": "The name of the chosen tab. Setting it to the name of a tab that can be chosen shows that panel and sends no event; any other name changes nothing."
     }
   ],
   "slots": [
     {
-      "name": "tab",
-      "description": "Each tab trigger (uses the `commandfor`/`command` invoker pattern)."
+      "name": "triggers",
+      "description": "Each tab trigger."
     },
     {
-      "name": "panel",
+      "name": "panels",
       "description": "Each tab panel, shown one at a time and wired to its tab via ARIA."
+    }
+  ],
+  "events": [
+    {
+      "name": "tab-change",
+      "class": "TabChangeEvent",
+      "description": "Sent before the reader's choice changes the shown panel, with `from`, `to` and `trigger`; bubbles and can be cancelled."
     }
   ],
   "fuiDemo": {
@@ -151,7 +180,7 @@
     },
     "events": {
       "tab-change": {
-        "description": "Fired when the active tab changes",
+        "description": "Fired before the reader's choice changes the active tab",
         "taxonomy": "notification",
         "detail": {
           "from": "string|null",
@@ -163,25 +192,13 @@
         "class": "TabChangeEvent",
         "provider": "customEvents:tab-change"
       },
-      "tab-close": {
-        "description": "Fired when a closeable tab is dismissed",
-        "taxonomy": "notification",
-        "detail": {
-          "panel": "string",
-          "trigger": "HTMLElement"
-        },
-        "bubbles": true,
-        "cancelable": true,
-        "class": "TabCloseEvent",
-        "provider": "customEvents:tab-close"
-      },
       "rationale": "Typed event classes registered via provider key. Module-prefixed names ('tab-change') reduce accidental collision; provider-based instanceof discrimination provides structural guarantee via Web Events."
     }
   },
   "traits": [
     {
       "name": "withCloseableTabs",
-      "description": "Adds close buttons to tabs for dismissible panels",
+      "description": "Adds close buttons to tabs for dismissible panels; closing sends a `tab-close` event (`TabCloseEvent`, provider `customEvents:tab-close`, with `panel` and `trigger`) that bubbles and can be cancelled",
       "intentDimension": null
     },
     {
