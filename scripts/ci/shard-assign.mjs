@@ -50,14 +50,15 @@ export function assertTimingKeys(timings) {
 
 /**
  * The text of the regular file at `path` of at most `limit` bytes, or undefined for anything else. A link at `path` is
- * not followed, and nothing is read unless `allowed` answers yes for the opened file.
+ * not followed, and nothing is read unless `allowed` answers yes. It is given the stat of the opened file, so that it can
+ * tell whether a path still leads to that file.
  */
 export function readBounded(path, limit, read = readSync, allowed = () => true) {
   let fd;
   try {
     fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stat = fstatSync(fd);
-    if (stat.isFile() && stat.size <= limit && allowed()) {
+    if (stat.isFile() && stat.size <= limit && allowed(stat)) {
       // Read into a buffer of the size just checked, so a file that grows cannot make the read larger.
       const buffer = Buffer.alloc(stat.size);
       let length = 0;
@@ -86,8 +87,12 @@ function isAbsent(root, name) {
 /** A committed file of the checkout, parsed; an error says which file, and which line if the parser gives one. */
 export function readCommitted(root, name, parse) {
   const path = join(root, name);
-  // The file must stand at its own path in the checkout.
-  const inPlace = () => realpathSync(path) === join(realpathSync(root), name);
+  // The file must stand at its own path in the checkout, and that path must lead to the file that was opened.
+  const inPlace = (opened) => {
+    if (realpathSync(path) !== join(realpathSync(root), name)) return false;
+    const there = lstatSync(path);
+    return there.dev === opened.dev && there.ino === opened.ino;
+  };
   const text = readBounded(path, COMMITTED_LIMIT, readSync, inPlace);
   if (text === undefined) {
     throw new Error(`${name}: ${isAbsent(root, name)

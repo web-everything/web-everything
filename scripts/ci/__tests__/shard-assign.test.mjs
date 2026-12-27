@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendFileSync, chmodSync, closeSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -11,11 +11,12 @@ import { assignByTime, balanceRatio, predictedBalance, staleRatio, median, ambig
 import { validateNoDuplicateManifestKeys } from '../../check-standards-rules.mjs';
 import { listAllSoakFiles } from '../../conveyor/soak/shard-files.mjs';
 
-// Every call goes through to the real file system; only `closeSync` is also recorded.
+// Every call goes through to the real file system; `closeSync` and `realpathSync` are also recorded.
 vi.mock('node:fs', async (importOriginal) => {
   const fs = await importOriginal();
   const closeSync = vi.fn(fs.closeSync);
-  return { ...fs, closeSync, default: { ...fs, closeSync } };
+  const realpathSync = vi.fn(fs.realpathSync);
+  return { ...fs, closeSync, realpathSync, default: { ...fs, closeSync, realpathSync } };
 });
 
 beforeEach(() => {
@@ -62,6 +63,37 @@ describe('shard-assign — balance by measured time (card 11)', () => {
 
   it('rejects a bad shard count', () => {
     expect(() => assignByTime(files, timings, 0)).toThrow();
+  });
+});
+
+describe('shard-assign — a committed file is read at its own place only', () => {
+  let root;
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'shard-place-')); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it('reads nothing when the file is not allowed', () => {
+    const file = join(root, 'a.json');
+    writeFileSync(file, '{}');
+    const read = vi.fn(readSync);
+    expect(readBounded(file, 100, read, () => false)).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    expect(readBounded(file, 100, read, () => true)).toBe('{}');
+  });
+
+  it('refuses a file whose folder is replaced while it is opened', () => {
+    const [checkout, outside] = [join(root, 'checkout'), join(root, 'outside')];
+    for (const folder of [checkout, outside]) mkdirSync(folder);
+    writeFileSync(join(outside, 'a.json'), '"outside"');
+    symlinkSync(outside, join(checkout, 'ci'));
+    const real = realpathSync.getMockImplementation();
+    realpathSync.mockImplementationOnce((path) => { // the outside file is open now; a real folder takes the link's place
+      rmSync(join(checkout, 'ci'));
+      mkdirSync(join(checkout, 'ci'));
+      writeFileSync(join(checkout, 'ci', 'a.json'), '"inside"');
+      return real(path);
+    });
+    expect(() => readCommitted(checkout, 'ci/a.json', JSON.parse)).toThrow('must be a readable regular file');
+    expect(readCommitted(checkout, 'ci/a.json', JSON.parse)).toBe('inside');
   });
 });
 
