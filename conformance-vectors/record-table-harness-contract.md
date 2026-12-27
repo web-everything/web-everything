@@ -29,10 +29,12 @@ Where the cell of a `focus` step holds an element, put the focus on that element
 | `kind` | The driver builds |
 |---|---|
 | `link` | a link of the page to the address `href`, that shows `words` |
+| `holder` | a plain element with a link inside it to the address `href`; the link shows `words` |
 | `button` | a button that shows `words`; the page listens on that button for its press |
 | `badge` | a plain element that shows `words` and takes no focus and no press |
 | `field` | a text field for one line, whose label for assistive technology is `name` |
 | `drawing` | a picture with no text in it, with `name`, where given, as its name for assistive technology |
+| `closed` | an element that shows `words` but lets no code outside it read them (on the web, inside a shadow root of its own), with `name`, where given, as its name for assistive technology |
 
 With `decoration`, the page marks the element as decoration (on the web `aria-hidden="true"` on that element).
 
@@ -141,8 +143,10 @@ pass every case for which it has no line.
 | drops the text with the address it will not link | `links/only-a-plain-web-address-is-linked` | `rows` |
 | takes false for no link given | `links/a-refused-link-keeps-its-text-and-says-so` | `refusedSaid` |
 | takes false for no link given | `element/a-refused-link-does-not-come-back-in-an-element` | `refusedSaid` |
+| takes false for no link given | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` |
 | drops a refused link without a word | `links/a-refused-link-keeps-its-text-and-says-so` | `refusedSaid` |
 | drops a refused link without a word | `element/a-refused-link-does-not-come-back-in-an-element` | `refusedSaid` |
+| drops a refused link without a word | `element/a-refusal-that-comes-later-takes-the-elements-out` | `refusedSaid` |
 | follows a link object that has no kind | `links/a-refused-link-keeps-its-text-and-says-so` | `linkTargets` `refusedSaid` |
 | leads away without showing where | `links/another-origin-is-shown` | `originsShown` |
 | leaves out the origin of an address object on its own site | `links/another-origin-is-shown` | `originsShown` |
@@ -221,11 +225,14 @@ pass every case for which it has no line.
 | takes an element out of its place in a redraw | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `focusOn` |
 | builds a given element anew in a redraw | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `elementsKept` `typed` |
 | leaves the elements at their old places | `element/records-in-another-order-move-the-element` | `elementsIn` |
+| leaves the elements at their old places | `element/an-element-that-goes-leaves-the-focus-on-the-part` | `elementsIn` `focusOn` |
 | loses the focus of an element that moves | `element/records-in-another-order-move-the-element` | `focusOn` |
 | clears what was typed when an element moves | `element/records-in-another-order-move-the-element` | `typed` |
 | moves one element to the second cell that was given it | `element/one-element-given-for-two-cells-stands-once` | `elementsIn` |
 | leaves the other cells as they were while the elements keep their places | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `textRead` |
+| leaves the other cells as they were while the elements keep their places | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
 | shows an element with a link where the link is refused | `element/a-refused-link-does-not-come-back-in-an-element` | `elementsIn` `linkTargets` |
+| shows an element with a link where the link is refused | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `warned` |
 | leaves an element with nothing to say as it is | `element/an-element-with-nothing-to-say-is-missing` | `whyNot` `warned` |
 | leaves an element with nothing to say as it is | `element/what-names-a-row-is-no-decoration` | `whyNot` `warned` |
 | leaves an element with nothing to say as it is | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
@@ -233,6 +240,10 @@ pass every case for which it has no line.
 | calls a decoration missing | `element/a-given-reason-stands-beside-a-decoration` | `warned` |
 | takes the element that names a row for decoration | `element/what-names-a-row-is-no-decoration` | `whyNot` `warned` |
 | drops a given reason beside a decoration | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
+| leaves the focus nowhere when the element that had it goes | `element/an-element-that-goes-leaves-the-focus-on-the-part` | `focusOn` |
+| does not see a link that is refused later | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
+| shows a closed element where the link is refused | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` |
+| looks for a link only at the element itself | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` |
 
 The case names are short for `record-table/<name>`.
 

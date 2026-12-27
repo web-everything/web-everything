@@ -49,6 +49,9 @@ export const samples = [
   'does not say that the link beside an element is refused', 'does not warn about an element whose link is refused',
   'calls a decoration missing', 'takes out a decoration', 'takes a title for decoration',
   'keeps quiet when the mark of decoration goes', 'says only of a title that it is missing',
+  'looks for a link only at the element itself', 'shows a closed element where the link is refused',
+  'takes null for a refused link', 'does not take false for a refused link beside an element',
+  'does not take a refused link object beside an element', 'takes one mark of decoration for the whole place',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -67,11 +70,17 @@ const withoutTags = (text: string) => text.split('<')
 
 /** What a right row, or one with a named fault, shows of the page's own elements. */
 function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
-  const [first, ...later] = vector.steps as unknown as Array<{
+  const [drawn, ...later] = vector.steps as unknown as Array<{
     do: string; element?: string; words?: string; attributes: Record<string, string>;
-    properties: { absence?: { reason?: string }; link?: false | { state?: string } }; elements: Element[];
+    properties: { absence?: { reason?: string }; link?: false | null | { state?: string } }; elements: Element[];
   }>;
   const is = (sample: Sample) => fault === sample;
+  // What is set later is added to what was given first, as in the ordinary row.
+  const first = later.filter((one) => one.do === 'set' && !is('keeps its first drawing when something is set later')).reduce((all, one) => ({
+    ...all,
+    attributes: { ...all.attributes, ...one.attributes },
+    properties: { ...all.properties, ...one.properties },
+  }), drawn);
   const a = first.attributes;
   let given = first.elements.map((one) => ({ ...one }));
   const firstRead = Object.fromEntries(first.elements.map((one) => [one.id, one.words]));
@@ -95,8 +104,13 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   }
   // Where the host refused the title's link, an element that holds one, or that cannot be looked into, is not shown.
   const titleLink = first.properties.link;
-  const refused = titleLink === undefined ? 'link-refused' in a : titleLink === false || titleLink.state === 'refused';
-  const keptOut = (one: Element) => refused && one.slot === 'title' && (one.kind === 'link' || one.kind === 'closed')
+  const refused = titleLink === undefined ? 'link-refused' in a
+    : titleLink === null ? is('takes null for a refused link')
+      : titleLink === false ? !is('does not take false for a refused link beside an element')
+        : titleLink.state === 'refused' && !is('does not take a refused link object beside an element');
+  const keptOut = (one: Element) => refused && one.slot === 'title' && (one.kind === 'link'
+    || (one.kind === 'holder' && !is('looks for a link only at the element itself'))
+    || (one.kind === 'closed' && !is('shows a closed element where the link is refused')))
     && !is('shows an element with a link where the link is refused');
   const beside = is('shows an element beside a hidden entry');
   const shown = placed.filter((one) => !keptOut(one) && !(hidden && one.slot === 'title' && !beside)
@@ -120,7 +134,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   const saysNothing = (slot: (typeof order)[number]) => {
     const here = given.filter((one) => one.slot === slot);
     const decoration = (slot !== 'title' || is('takes a title for decoration')) && !is('calls a decoration missing')
-      && here.every((one) => one.decoration);
+      && (is('takes one mark of decoration for the whole place') ? here.some((one) => one.decoration) : here.every((one) => one.decoration));
     return here.length > 0 && !(slot === 'title' && hidden) && !decoration
       && !(slot !== 'title' && is('says only of a title that it is missing'))
       && here.every((one) => silent(one) && !keptOut(one));
@@ -178,7 +192,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   const told = inRow(true);
 
   const around = is('puts its link around the element') && a.href !== undefined && titles.length > 0;
-  const controls = shown.filter((one) => ['link', 'button', 'field'].includes(one.kind)).map((one) => says(one) as string);
+  const controls = shown.filter((one) => ['link', 'holder', 'button', 'field'].includes(one.kind)).map((one) => says(one) as string);
   const [ownLink, actionStop] = [plain.titleStop, plain.actionStop];
   let tabStops = [...ownLink, ...controls, ...actionStop];
   if (is('reaches the elements after the action')) tabStops = [...ownLink, ...actionStop, ...controls];
@@ -203,7 +217,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
     }
     return found;
   };
-  const link = shown.find((one) => one.kind === 'link');
+  const link = shown.find((one) => one.kind === 'link' || one.kind === 'holder');
 
   return {
     ...plain.observed,

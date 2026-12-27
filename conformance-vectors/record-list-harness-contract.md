@@ -26,6 +26,7 @@ An element's `kind` says what the driver builds:
 | `kind` | The driver builds |
 |---|---|
 | `link` | a link of the page to the address `href`, that shows `words` |
+| `holder` | a plain element with a link inside it to the address `href`; the link shows `words` |
 | `button` | a button that shows `words` |
 | `badge` | a plain element that shows `words`, takes no focus and no press, and has `name`, where given, as its name for assistive technology |
 | `field` | a text field for one line, whose label for assistive technology is `name` |
@@ -122,7 +123,7 @@ a button that leads nowhere.
 | does not know the attribute that refuses | `refused-by-attribute-says-so` `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` `pressAction` |
 | shows no refusal where there is no address | `refused-by-attribute-with-no-address` | `text` `saysRefused` |
 | draws a button for a refused action | `refused-by-attribute-with-no-address` `a-refused-action-beside-an-element-says-so` | `tabStops` `pressAction` |
-| keeps its first drawing when something is set later | `refusal-set-later` `address-set-later` `hidden-title-set-later` | `tabStops` `saysRefused` `pressAction` `noText` `saysHidden` |
+| keeps its first drawing when something is set later | `refusal-set-later` `address-set-later` `hidden-title-set-later` `a-refusal-that-comes-later-takes-the-element-out` | `tabStops` `saysRefused` `pressAction` `noText` `saysHidden` |
 | leaves the place of a hidden title blank | `hidden-title-set-later` | `saysHidden` |
 | takes false for no link given | `refused-by-false-says-so` | `tabStops` `saysRefused` |
 | keeps one line on a narrow screen | `narrow-screen-keeps-the-action` | `sideScroll` |
@@ -130,19 +131,25 @@ a button that leads nowhere.
 | copies a badge into its place | `elements-in-the-four-places` | `elementsKept` |
 | shows the text beside the element | `elements-in-the-four-places` | `noText` |
 | places the elements as the page added them | `elements-in-the-four-places` | `elementsShown` `textInOrder` `toldInOrder` |
-| shows only the first element of a place | `two-elements-for-one-place` | `elementsShown` `textInOrder` |
+| shows only the first element of a place | `two-elements-for-one-place` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `elementsShown` `textInOrder` |
 | reads a text of the page as markup | `a-text-of-markup-stays-text` | `text` `noElement` |
 | puts its link around the element | `a-link-beside-a-title-element-is-not-used` | `followed` `nested` |
 | drops the link beside an element without a warning | `a-link-beside-a-title-element-is-not-used` | `warned` |
 | reaches the elements after the action | `the-keyboard-reaches-the-pages-controls` | `tabStops` |
 | lets the row's press area cover an element | `the-keyboard-reaches-the-pages-controls` | `elementsClear` |
 | says the words and the name of an element | `the-action-takes-the-elements-words-once` | `tabStops` |
-| leaves an element with nothing to say as it is | `an-element-with-nothing-to-say-is-missing` `a-closed-element-without-a-name-is-missing` `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` `a-title-is-no-decoration` | `saysMissing` `warned` |
-| says only of a title that it is missing | `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `an-element-with-nothing-to-say-is-missing` `a-closed-element-without-a-name-is-missing` `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` `a-title-is-no-decoration` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
+| says only of a title that it is missing | `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
 | calls a decoration missing | `a-decoration-needs-no-words` | `saysMissing` `warned` |
-| takes out a decoration | `a-decoration-needs-no-words` | `elementsShown` |
+| takes out a decoration | `a-decoration-needs-no-words` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `elementsShown` |
 | keeps quiet when the mark of decoration goes | `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
 | takes a title for decoration | `a-title-is-no-decoration` | `saysMissing` `warned` |
+| takes one mark of decoration for the whole place | `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
+| does not take a refused link object beside an element | `a-closed-element-beside-a-refused-link-is-kept-out` | `elementsShown` `text` `saysRefused` `warned` |
+| does not take false for a refused link beside an element | `an-element-that-holds-a-link-is-kept-out-too` | `elementsShown` `followed` `saysRefused` `warned` |
+| takes null for a refused link | `null-beside-an-element-is-no-refusal` | `elementsShown` `followed` `saysRefused` `warned` |
+| shows a closed element where the link is refused | `a-closed-element-beside-a-refused-link-is-kept-out` | `elementsShown` `text` `warned` |
+| looks for a link only at the element itself | `an-element-that-holds-a-link-is-kept-out-too` | `elementsShown` `followed` `warned` |
 | calls an element without visible words missing | `an-element-named-for-assistive-technology-is-not-missing` | `saysMissing` `warned` |
 | calls an element it cannot read missing | `a-closed-element-with-a-name-is-not-missing` | `saysMissing` |
 | shows an element beside a hidden entry | `a-hidden-title-shows-no-element` | `elementsShown` `noText` `notTold` |
@@ -153,10 +160,10 @@ a button that leads nowhere.
 | names the action without an element's name for assistive technology | `an-element-named-for-assistive-technology-is-not-missing` | `tabStops` |
 | takes out an element it cannot read | `a-closed-element-with-a-name-is-not-missing` `a-closed-element-without-a-name-is-missing` | `elementsShown` |
 | says nothing of a nameless element it cannot read | `a-closed-element-without-a-name-is-missing` | `saysMissing` `warned` |
-| shows an element with a link where the link is refused | `a-refused-link-does-not-come-back-in-an-element` | `elementsShown` `followed` |
-| drops the words of an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` | `text` |
-| does not say that the link beside an element is refused | `a-refused-link-does-not-come-back-in-an-element` | `saysRefused` |
-| does not warn about an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` | `warned` |
+| shows an element with a link where the link is refused | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` | `elementsShown` `followed` |
+| drops the words of an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` | `text` |
+| does not say that the link beside an element is refused | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` | `saysRefused` |
+| does not warn about an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` | `warned` |
 | warns about an element it cannot read although it has a name | `a-closed-element-with-a-name-is-not-missing` | `warned` |
 | says nothing at the place of a hidden element | `a-hidden-title-shows-no-element` | `saysHidden` |
 | does not see that an element was taken out | `an-element-taken-out-gives-the-text-back` | `elementsShown` `noText` `tabStops` |
