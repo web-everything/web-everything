@@ -173,3 +173,33 @@ export function couldLetSomebodyIn({ repo, paths, complete } = {}) {
   }
   return { answer: false, reason: 'no path is behind one of the five ways in' };
 }
+
+/** A fixed id for each way in, for a record or a policy that names them. */
+export const WAY_IDS = Object.freeze({
+  'sign-in and access': 'sign-in-and-access',
+  'reachable from outside': 'reachable-from-outside',
+  'keys and secrets': 'keys-and-secrets',
+  'who may approve or merge': 'approve-or-merge',
+  'guards on these': 'guard-on-one-of-these',
+});
+
+/**
+ * The same question, answered for a record: every way that the change touches, each with all its paths, in the order
+ * given. `couldLetSomebodyIn` stops at the first and stays the one that decides. Where it says yes because it cannot
+ * tell, `known` is false, `why` says so and no way is named; a reader takes that as yes.
+ *
+ * @param {{repo: string, paths: string[], complete: boolean}} change - as for `couldLetSomebodyIn`
+ * @returns {{known: true, ways: Record<string, string[]>} | {known: false, why: string}}
+ */
+export function waysIn({ repo, paths, complete } = {}) {
+  if (typeof repo !== 'string' || !Object.hasOwn(WAY_IN_PATHS, repo)) return { known: false, why: 'unknown repository' };
+  if (complete !== true || !Array.isArray(paths) || !paths.length) return { known: false, why: 'file list missing or cut off' };
+  if (paths.some(path => matchesSome(path, []))) return { known: false, why: 'unreadable path' };
+  const listed = WAY_IN_PATHS[repo], out = NOT_A_WAY_IN[repo] ?? [];
+  const touches = (way, path) => {
+    if (matchesSome(path, listed[way]) && !(way === 'who may approve or merge' && out.some(start => path.startsWith(start)))) return true;
+    const forms = spellings(path);
+    return (way === 'sign-in and access' && forms.some(form => ACCESS_WORD.test(form))) || forms.slice(1).some(form => matchesSome(form, EVERYWHERE[way]));
+  };
+  return { known: true, ways: Object.fromEntries(WAYS_IN.map(way => [WAY_IDS[way], paths.filter(path => touches(way, path))])) };
+}

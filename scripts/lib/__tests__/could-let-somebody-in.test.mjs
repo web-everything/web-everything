@@ -8,7 +8,7 @@ import { matchesSome } from '../audit-path.mjs';
 import { GUARD_FLOOR } from '../protected-path-floor.mjs';
 import { RED_TEAM_PROBE_DEFAULTS } from '../red-team-gate.mjs';
 import { SAFE_DIRECTION } from '../settings-safe-direction.mjs';
-import { NOT_A_WAY_IN, WAYS_IN, WAY_IN_PATHS, couldLetSomebodyIn } from '../could-let-somebody-in.mjs';
+import { ACCESS_WORDS, NOT_A_WAY_IN, WAYS_IN, WAY_IDS, WAY_IN_PATHS, couldLetSomebodyIn, waysIn } from '../could-let-somebody-in.mjs';
 import { redTeamBrokePr, redTeamNoWayIn, redTeamPathsNoWayIn } from '../review-red-team-policy.mjs';
 import * as redTeamRunResult from '../red-team-run-result.mjs';
 
@@ -555,5 +555,62 @@ describe('may the red team be skipped', () => {
     expect(redTeamNoWayIn({ repo: WE, read: read() })).toBe(false);
     for (const flags of [{ trustedAcceptHead: 'a'.repeat(40) }, { operatorClearedHead: 'a'.repeat(40) }, { carriedFrom: 'b'.repeat(40) }])
       expect(skip(read(), verdict(), flags)).toBe(false);
+  });
+});
+
+describe('every way in that a change touches', () => {
+  const all = (repo, ...paths) => waysIn({ repo, paths, complete: true });
+  const none = Object.fromEntries(Object.values(WAY_IDS).map(id => [id, []]));
+
+  it('has one id for each way', () => {
+    expect(Object.keys(WAY_IDS)).toEqual([...WAYS_IN]);
+    expect(new Set(Object.values(WAY_IDS)).size).toBe(WAYS_IN.length);
+  });
+
+  it('names each way with all its paths, also a path behind several of them', () => {
+    expect(all(WE, 'src/a.css', 'package.json', '.github/workflows/secret-scan.yml', 'src/useSignIn.ts', 'scripts/a.mjs')).toEqual({
+      known: true,
+      ways: {
+        ...none,
+        'sign-in-and-access': ['src/useSignIn.ts'],
+        'keys-and-secrets': ['package.json', '.github/workflows/secret-scan.yml'],
+        'approve-or-merge': ['.github/workflows/secret-scan.yml', 'scripts/a.mjs'],
+        'guard-on-one-of-these': ['.github/workflows/secret-scan.yml'],
+      },
+    });
+  });
+
+  it('names none for a change behind none', () => {
+    expect(all(WE, 'src/a.css')).toEqual({ known: true, ways: none });
+  });
+
+  it.each([
+    ['unknown repository', { repo: 'someone/else', paths: ['a.css'], complete: true }],
+    ['unknown repository', { repo: 'constructor', paths: ['a.css'], complete: true }],
+    ['unknown repository', undefined],
+    ['file list missing or cut off', { repo: WE, paths: ['a.css'], complete: false }],
+    ['file list missing or cut off', { repo: WE, paths: ['a.css'] }],
+    ['file list missing or cut off', { repo: WE, paths: [], complete: true }],
+    ['file list missing or cut off', { repo: WE, paths: 'a.css', complete: true }],
+    ['unreadable path', { repo: WE, paths: ['a.css', ''], complete: true }],
+    ['unreadable path', { repo: WE, paths: ['scripts/a.mjs', null], complete: true }],
+  ])('cannot tell: %s %#', (why, change) => {
+    expect(waysIn(change)).toEqual({ known: false, why });
+    expect(couldLetSomebodyIn(change).answer).toBe(true);
+  });
+
+  it.each(Object.keys(WAY_IN_PATHS))('agrees with couldLetSomebodyIn on every listed path of %s', repo => {
+    const paths = [
+      ...Object.values(WAY_IN_PATHS[repo]).flat().map(sample),
+      ...(NOT_A_WAY_IN[repo] ?? []).flatMap(start => [`${start}a.mjs`, `${start}secret.mjs`, `${start}authGuard.ts`]),
+      ...ACCESS_WORDS.map(word => `src/${word}.ts`),
+      'src/accessToken.ts', 'src/designToken.ts', 'src/design-tokens.ts', 'src/tokens.css', 'src/useSignIn.ts', 'src/EscapeHtml.ts',
+      'src/a.css', 'images/a.png', 'a.txt',
+    ];
+    const different = paths.filter(path => {
+      const said = all(repo, path);
+      return couldLetSomebodyIn({ repo, paths: [path], complete: true }).answer !== (!said.known || Object.values(said.ways).some(hits => hits.length > 0));
+    });
+    expect(different).toEqual([]);
   });
 });
