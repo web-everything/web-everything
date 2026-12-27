@@ -53,6 +53,14 @@ interface Step {
 const NOT_ALLOWED = 'This link is not allowed.';
 const ALLOWED = ['http:', 'https:', 'mailto:', 'tel:'];
 
+/** Exact witness inputs keep deliberately faulty samples out of the URL validator. */
+const ADDRESS_FAULTS: Partial<Record<Sample, { address: string; kind: 'link' | 'refused' }>> = {
+  'allows a javascript address': { address: 'javascript:alert(1)', kind: 'link' },
+  'finds javascript only where it is written plainly': { address: ' Java\tScript:alert(1)', kind: 'link' },
+  'allows a data address': { address: 'data:text/html,hello', kind: 'link' },
+  'refuses a mailto address': { address: 'mailto:team@example.com', kind: 'refused' },
+};
+
 /** Runs a case on the model and reads what its `observeVia` asks for. */
 export function observe(v: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const steps = v.steps as unknown as Step[];
@@ -82,12 +90,9 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
 
   const kind = (): 'button' | 'link' | 'refused' => {
     if (attributes.href === undefined) return 'button';
+    const witness = fault === undefined ? undefined : ADDRESS_FAULTS[fault];
+    if (witness !== undefined && attributes.href === witness.address) return witness.kind;
     const { protocol } = new URL(attributes.href, 'https://page.example/here');
-    const plain = attributes.href.startsWith('javascript:');
-    if (plain && fault === 'allows a javascript address') return 'link';
-    if (protocol === 'javascript:' && !plain && fault === 'finds javascript only where it is written plainly') return 'link';
-    if (protocol === 'data:' && fault === 'allows a data address') return 'link';
-    if (protocol === 'mailto:' && fault === 'refuses a mailto address') return 'refused';
     return ALLOWED.includes(protocol) ? 'link' : 'refused';
   };
 

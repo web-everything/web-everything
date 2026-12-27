@@ -36,6 +36,57 @@ describe('the button on the model', () => {
     expect(broken(v, observe(v))).toEqual([]);
   });
 
+  describe('URL schemes', () => {
+    const withAddress = (address: string) => ({
+      ...cases.find((v) => short(v.id) === 'kind/address-makes-a-link')!,
+      steps: [
+        { do: 'render', attributes: { label: 'Docs', href: address } },
+        { do: 'activate', with: 'click' },
+      ],
+      expect: {},
+      observeVia: ['anyRole', 'linkTo', 'clicks', 'partWords'],
+    });
+    const refused = { anyRole: null, linkTo: null, clicks: 0, partWords: true };
+    const otherRefusedAddresses = [
+      'vbscript:docs', ' VbScRiPt:docs', 'vb\tscript:docs',
+      'javascript:void(0)', 'JaVaScRiPt:void(0)', 'java\tscript:void(0)',
+      'data:text/plain,docs', 'DaTa:text/plain,docs',
+      'ftp://example.com/docs', 'custom:docs',
+    ];
+
+    it.each(otherRefusedAddresses)('refuses an address outside the allowlist: %s', (address) => {
+      expect(observe(withAddress(address))).toEqual(refused);
+    });
+
+    describe.each([
+      'allows a javascript address',
+      'finds javascript only where it is written plainly',
+      'allows a data address',
+      'refuses a mailto address',
+    ] as const)('the fault that %s', (fault) => {
+      it.each(otherRefusedAddresses)('keeps a non-witness refused: %s', (address) => {
+        expect(observe(withAddress(address), fault)).toEqual(refused);
+      });
+
+      it('keeps a non-witness mailto address allowed', () => {
+        const address = 'mailto:docs@example.com';
+        expect(observe(withAddress(address), fault)).toEqual({
+          anyRole: 'link', linkTo: address, clicks: 1, partWords: false,
+        });
+      });
+    });
+
+    it.each([
+      'http://example.com/docs', 'HTTPS://example.com/docs',
+      'mailto:docs@example.com', 'tel:+15551234567',
+      '/docs', '../docs', '?docs=1', '#docs', '//example.com/docs',
+    ])('keeps an allowed address: %s', (address) => {
+      expect(observe(withAddress(address))).toEqual({
+        anyRole: 'link', linkTo: address, clicks: 1, partWords: false,
+      });
+    });
+  });
+
   it('a part that returns nothing passes no case', () => {
     expect(cases.filter((v) => broken(v, {}).length === 0).map((v) => v.id)).toEqual([]);
   });
