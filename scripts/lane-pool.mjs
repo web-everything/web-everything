@@ -1306,7 +1306,7 @@ function ensureAlternatesFor(repo, n, dir = laneDir(repo, n)) {
     return { status: 'skipped', reason: 'error' };
   }
 }
-function fetchOriginHealing(repo, n, { allowReclone = false, dietConfig } = {}) {
+function fetchOriginHealing(repo, n, { allowReclone = false, unheld = false, dietConfig } = {}) {
   const dir = laneDir(repo, n);
   // Only a caller that holds the lane's lease (or finds none) may touch it; a refresh of someone else's live lane may not.
   if (allowReclone) ensureAlternatesFor(repo, n);
@@ -1327,7 +1327,7 @@ function fetchOriginHealing(repo, n, { allowReclone = false, dietConfig } = {}) 
     } catch (e2) {
       const after = diagnoseLane(dir);
       if (!allowReclone || (after.ok && !looksLikeCorruption(msgOf(e2)))) throw e2;
-      recloneLane(repo, n, after.problems.join('; ') || msgOf(e2).trim().split('\n')[0]);
+      recloneLane(repo, n, after.problems.join('; ') || msgOf(e2).trim().split('\n')[0], { unheld });
       return fetchOriginPruneWithRetry(dir);
     }
   }
@@ -1335,17 +1335,28 @@ function fetchOriginHealing(repo, n, { allowReclone = false, dietConfig } = {}) 
 
 // xj1vryw — quarantine + re-provision lane-N in place, carrying its lease marker across. Only callers that hold
 // the lane's lease (or know it has none) may use this; the old clone is MOVED to `<poolDir>/.quarantine/`, never deleted.
-function recloneLane(repo, n, reason) {
+// `unheld` is for a caller that holds no lease on the lane: it looks once more before the move.
+function recloneLane(repo, n, reason, { unheld = false } = {}) {
   const dir = laneDir(repo, n);
+  const leaseText = () => {
+    try { return readFileSync(LEASE_MARKER(dir), 'utf8'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+  };
+  // What the lease file said before the clone: a caller without the lease moves nothing once it says anything else.
+  const before = unheld ? leaseText() : null;
   // Build beside the pool first. A failed or killed network clone holds no mutation lock and
   // leaves the old lane and lease intact. Only the local marker carry and swap need exclusion.
   const staging = mkdtempSync(join(repo.poolDir, '.reclone-'));
   try {
     cloneLane({ ...repo, poolDir: staging }, n);
     withLaneLeaseMutation(LEASE_MARKER(dir), () => {
-      let lease = null;
-      try { lease = readFileSync(LEASE_MARKER(dir), 'utf8'); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
+      const lease = leaseText();
+      if (unheld) {
+        // Right before the swap, under the lock lease writes use: the lease and the hold are both asked again.
+        const stop = (why) => Object.assign(new Error(why), { keptDuringClone: true });
+        if (lease !== before || !leaseAllowsRefresh(dir)) throw stop('taken during the clone');
+        if (laneHoldRefuses(dir, 'reset')) throw stop('held during the clone');
+      }
       if (lease) writeFileSync(LEASE_MARKER(laneDir({ ...repo, poolDir: staging }, n)), lease);
       quarantineLane(dir, join(repo.poolDir, '.quarantine'), { log, reason });
       renameSync(laneDir({ ...repo, poolDir: staging }, n), dir);
@@ -1733,6 +1744,7 @@ function localRemoteShas(dir, fetchedSpecs) {
 function refreshLane(repo, n, { force = false } = {}) {
   const dir = laneDir(repo, n);
   // Acquire scrubs before ITS fetch; refresh's fetch ran a lane-set credential helper / `core.gitProxy` (PR #5775 self-review).
+  let cloneAgain = false;
   try {
     scrubClaimedLaneConfig(dir, 'before refresh fetch', { refuse: refuseLane, hidden: !force });
   } catch (e) {
@@ -1740,17 +1752,24 @@ function refreshLane(repo, n, { force = false } = {}) {
     // A damaged lane that nobody holds and whose settings cannot be read is cloned again, and the old folder is
     // moved aside whole. Nothing is fetched in that folder. A lease file that cannot be read counts as in use, and
     // the hold rule is asked before anything moves.
-    let leaseUnread = false;
-    const held = e.settingsUnreadable ? readLease(dir, () => { leaseUnread = true; }) : null;
-    if (!e.settingsUnreadable || leaseUnread || (held && !isLeaseStale(held, Date.now(), ttlMsFromFlags()))
-      || diagnoseLane(dir).ok || laneHoldRefuses(dir, 'reset')) {
+    if (!e.settingsUnreadable || !leaseAllowsRefresh(dir)
+      || diagnoseLane(dir).ok || laneHoldRefuses(dir, 'reset')
+      // Asked again just before the move: one failed look can come from a busy host.
+      || diagnoseLane(dir).ok) {
       log(`  lane-${n}: SKIPPED (${e.message})`);
       return { skipped: true, dirty: false, uncommitted: 0, ahead: 0 };
     }
-    recloneLane(repo, n, 'damaged, and its settings cannot be read');
+    cloneAgain = true;
   }
-  // xj1vryw — self-healing fetch; may quarantine + re-clone a corrupt lane ONLY when no live lease holds it.
-  fetchOriginHealing(repo, n, { allowReclone: !liveLease(dir, Date.now(), ttlMsFromFlags()) });
+  try {
+    if (cloneAgain) recloneLane(repo, n, 'damaged, and its settings cannot be read', { unheld: true });
+    // xj1vryw — self-healing fetch; may quarantine + re-clone a corrupt lane ONLY when no live lease holds it.
+    fetchOriginHealing(repo, n, { allowReclone: leaseAllowsRefresh(dir), unheld: true });
+  } catch (e) {
+    if (!e?.keptDuringClone) throw e;
+    log(`  lane-${n}: SKIPPED (${e.message})`);
+    return { skipped: true, dirty: false, uncommitted: 0, ahead: 0 };
+  }
   gitQuiet(['config', '--local', 'gc.auto', '0'], dir);
   // #2337(b) — a LIVE lease is an ownership hold (a process is presumed alive within TTL), distinct from the
   // dirty/ahead STALENESS guard below. `--force` exists to recycle stale residue, not to stomp an active
@@ -1765,6 +1784,11 @@ function refreshLane(repo, n, { force = false } = {}) {
       : `LIVE lease; --force does not override it (#2337); use \`release --lane=${n} --force\` first`;
     log(`  lane-${n}: SKIPPED (${describeLease(lease)}) — ${escape}`);
     return { skipped: true, leased: true, dirty: false, uncommitted: 0, ahead: 0 };
+  }
+  // A lease file that is not complete, or cannot be read, names nobody and still keeps the lane.
+  if (!leaseAllowsRefresh(dir)) {
+    log(`  lane-${n}: SKIPPED (its lease file is not complete or cannot be read) — inspect it first`);
+    return { skipped: true, dirty: false, uncommitted: 0, ahead: 0 };
   }
   // xbdixjc — not even `refresh --force` resets a lane the hold rule protects (its own setting is the escape).
   if (laneHoldRefuses(dir, 'reset')) return { skipped: true, held: true, dirty: false, uncommitted: 0, ahead: 0 };
@@ -2120,6 +2144,8 @@ function provisionLane(repo, n, force) {
   if (!existsSync(laneDir(repo, n))) cloneLane(repo, n);
   else log(`  lane-${n} exists`);
   const result = refreshLane(repo, n, { force });
+  // A lane that was skipped or refused gets nothing written and nothing installed.
+  if (result.skipped) return result;
   writeLaneEnv(repo, n);
   writeLaneClaudeSettings(repo, n);
   if (!flags['no-install']) ensureDeps(laneDir(repo, n));
@@ -2276,6 +2302,7 @@ function cmdRefresh(repo) {
   for (const n of lanes) {
     const result = tryLaneWork(n, () => {
       const refreshed = refreshLane(repo, n, { force });
+      if (refreshed.skipped) return refreshed; // nothing is written or installed in a lane that was left alone
       writeLaneEnv(repo, n);
       writeLaneClaudeSettings(repo, n);
       if (!flags['no-install']) ensureDeps(laneDir(repo, n));
@@ -2712,7 +2739,7 @@ function logReclaimedAheadCommits(dir, branch, n) {
 const acquireResetSnapshots = new Map();
 
 const HIDING_SETTING = 'a setting of the lane can hide work';
-const PROGRAM_SETTING = 'a filter or hook setting could not be removed';
+const PROGRAM_SETTING = 'a filter or hook setting could not be removed, or one that steers the fetch';
 
 /** The lane's own settings with their scope, or null when they cannot be read. */
 const laneConfigListing = (dir) => releaseEvidenceGit(['config', '--show-scope', '--list', '--includes', '-z'], dir);
@@ -2738,8 +2765,9 @@ function scrubClaimedLaneConfig(dir, reason, { refuse, hidden = false } = {}) {
     // Look again only when there was something to clean.
     const after = removed.length || kept.length ? laneConfigListing(dir) : '';
     if (after === null) refuse(dir, PROGRAM_SETTING, { settingsUnreadable: true });
-    else if (namesLanePrograms(after)) refuse(dir, PROGRAM_SETTING);
-    else if (hidden && listing !== null && hidingLaneSettings(listing).length) refuse(dir, HIDING_SETTING);
+    // The first listing failed, so nothing was cleaned: the lane is not used on the second one alone.
+    else if (listing === null || namesLanePrograms(after)) refuse(dir, PROGRAM_SETTING);
+    else if (hidden && (hidingLaneSettings(listing).length || hidingLaneSettings(after).length)) refuse(dir, HIDING_SETTING);
   }
   // A lane config key can embed a credentialed URL (url.<base>.insteadOf, http.<url>.*): journal it redacted.
   if (removed.length) {
@@ -5412,6 +5440,14 @@ function moveUnborrowedToTrash(repo, picks, remoteShasBox = null) {
 function stillHeld(dir, { session, lease }) {
   const now = readLease(dir);
   return lease ? sameLeaseVersion(now, lease) : now?.session === session;
+}
+
+/** May a caller that holds no lease treat the lane as nobody's? A live, incomplete or unreadable lease says no. */
+function leaseAllowsRefresh(dir) {
+  try {
+    const lease = readRemovalLease(dir);
+    return !lease || isLeaseStale(lease, Date.now(), ttlMsFromFlags());
+  } catch { return false; }
 }
 
 /** Destruction requires readable, complete lease evidence; a missing marker alone means unclaimed. */

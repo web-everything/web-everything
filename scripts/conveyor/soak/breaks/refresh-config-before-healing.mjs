@@ -74,6 +74,7 @@ export default {
         },
         // No lease; the hold stand-in lets a damaged lane be cloned again and stops a sound one before the reset.
         liveLease: () => null, readLease: () => null, isLeaseStale: () => false, ttlMsFromFlags: () => 0, recloneLane,
+        leaseAllowsRefresh: () => true,
         laneHoldRefuses: (dir) => !(broken && dir.endsWith('lane-1')),
       });
       try { for (const n of [1, 2]) refresh({}, n); }

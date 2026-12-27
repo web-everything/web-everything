@@ -122,6 +122,186 @@ describe('refresh and a lane whose settings cannot be read', () => {
   });
 });
 
+/** Puts a `git` in front of the real one that does `first` (shell text) and then passes the call on. */
+const gitDoing = (first) => {
+  const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin', 'git'), `#!/bin/sh\n${first}\nexec "${real}" "$@"\n`, { mode: 0o755 });
+};
+
+describe('one more look before a lane is moved', () => {
+  /** A live lease taken from lane 1 appears on lane 2 while the new clone is made. */
+  const leaseStartsDuringClone = () => {
+    expect(run(['acquire', '--lane=1', '--session=other', '--force']).code).toBe(0);
+    const held = join(base, 'pool', 'healpool', 'lane-1', '.git', '.lane-lease');
+    return `case " $* " in *" clone "*) cp '${held}' '${join(lane, '.git', '.lane-lease')}';; esac`;
+  };
+  const stays = (r) => {
+    expect(r.text).toContain('taken during the clone');
+    expect(existsSync(aside())).toBe(false);
+    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+    expect(readdirSync(join(base, 'pool', 'healpool')).filter((name) => name.startsWith('.reclone-'))).toEqual([]);
+  };
+
+  it('leaves a lane whose settings cannot be read when a lease starts during the clone', () => {
+    gitDoing(leaseStartsDuringClone());
+    unreadable();
+    stays(run(['refresh', '--lane=2', '--force']));
+  });
+
+  it('leaves a lane whose fetch fails when a lease starts during the clone', () => {
+    const lease = leaseStartsDuringClone();
+    writeFileSync(join(lane, '.damaged'), '');
+    gitDoing(`${lease}\nif [ -e .damaged ]; then case " $* " in *" fetch "*) echo 'fatal: bad object HEAD' >&2; exit 128;; esac; fi`);
+    stays(run(['refresh', '--lane=2', '--force']));
+  });
+
+  it('moves nothing when the first diagnosis fails and the second is sound', () => {
+    const failed = join(base, 'failed-once');
+    gitDoing(`case " $* " in *"config --show-scope --list"*) exit 1;; *" ls-files --stage "*) if [ ! -e '${failed}' ]; then : > '${failed}'; exit 1; fi;; esac`);
+    const r = run(['refresh', '--lane=2', '--force']);
+    expect(existsSync(failed)).toBe(true);
+    expect(r.text).toContain('a filter or hook setting could not be removed');
+    expect(existsSync(aside())).toBe(false);
+    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+  });
+});
+
+describe('both questions are asked again right before the swap', () => {
+  /** A verification starts on the lane (a hold) while the new clone is made. */
+  const holdStartsDuringClone = () => {
+    const record = JSON.stringify({ status: 'running', sha: git(['rev-parse', 'HEAD'], lane), startedAt: new Date().toISOString() });
+    return `case " $* " in *" clone "*) printf '%s' '${record}' > '${join(lane, '.git', VERIFY_FILENAME)}';; esac`;
+  };
+  const stays = (r) => {
+    expect(r.text).toContain('held during the clone');
+    expect(existsSync(aside())).toBe(false);
+    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+    expect(readdirSync(join(base, 'pool', 'healpool')).filter((name) => name.startsWith('.reclone-'))).toEqual([]);
+  };
+
+  it('leaves a lane whose settings cannot be read when a hold starts during the clone', () => {
+    gitDoing(holdStartsDuringClone());
+    unreadable();
+    stays(run(['refresh', '--lane=2', '--force']));
+  });
+
+  it('leaves a lane whose fetch fails when a hold starts during the clone', () => {
+    const hold = holdStartsDuringClone();
+    writeFileSync(join(lane, '.damaged'), '');
+    gitDoing(`${hold}\nif [ -e .damaged ]; then case " $* " in *" fetch "*) echo 'fatal: bad object HEAD' >&2; exit 128;; esac; fi`);
+    stays(run(['refresh', '--lane=2', '--force']));
+  });
+});
+
+describe('a lease file that is not complete', () => {
+  it.each([['an empty object', '{}'], ['no time', '{"session":"s"}']])('keeps a damaged lane whose settings cannot be read: %s', (_name, text) => {
+    writeFileSync(join(lane, '.git', '.lane-lease'), text);
+    unreadable();
+    run(['refresh', '--lane=2', '--force']);
+    expect(existsSync(aside())).toBe(false);
+    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+  });
+
+  it('keeps a lane whose fetch fails', () => {
+    writeFileSync(join(lane, '.git', '.lane-lease'), '{}');
+    writeFileSync(join(lane, '.damaged'), '');
+    gitDoing(`if [ -e .damaged ]; then case " $* " in *" fetch "*) echo 'fatal: bad object HEAD' >&2; exit 128;; esac; fi`);
+    run(['refresh', '--lane=2', '--force']);
+    expect(existsSync(aside())).toBe(false);
+    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+  });
+
+  it('keeps a sound lane from being reset', () => {
+    writeFileSync(join(lane, '.git', '.lane-lease'), '{}');
+    const r = run(['refresh', '--lane=2', '--force']);
+    expect(r.text).toContain('its lease file is not complete or cannot be read');
+    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+  });
+});
+
+describe('a settings listing that fails once', () => {
+  /** The first listing made in lane 2 fails, the next ones answer. Origin has moved on meanwhile. */
+  const failsOnce = () => {
+    const head = git(['rev-parse', 'HEAD'], lane);
+    writeFileSync(join(referenceDir, 'file.txt'), 'v2\n');
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-am', 'v2'], referenceDir);
+    git(['push', '--quiet', 'origin', 'main'], referenceDir);
+    writeFileSync(join(lane, '.git', 'fail-once'), '');
+    gitDoing('if [ -e .git/fail-once ]; then case "$*" in *"config --show-scope --list"*) rm .git/fail-once; exit 1;; esac; fi');
+    return head;
+  };
+
+  it('keeps a lane that has a setting which hides files', () => {
+    writeFileSync(join(base, 'excluded'), 'kept.txt\n');
+    git(['config', 'core.excludesFile', join(base, 'excluded')], lane);
+    const head = failsOnce();
+    const r = run(['refresh', '--lane=2']);
+    expect(existsSync(join(lane, '.git', 'fail-once'))).toBe(false);
+    expect(r.text).toContain('not used');
+    expect(git(['rev-parse', 'HEAD'], lane)).toBe(head);
+  });
+
+  it('keeps the lane under --force too, since nothing was cleaned', () => {
+    const head = failsOnce();
+    const r = run(['refresh', '--lane=2', '--force']);
+    expect(r.text).toContain('not used');
+    expect(git(['rev-parse', 'HEAD'], lane)).toBe(head);
+    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+  });
+});
+
+describe('nothing is written into a lane that was left alone', () => {
+  const written = (n) => existsSync(join(base, 'pool', 'healpool', `lane-${n}`, '.claude', 'settings.local.json'));
+  /** A `.claude` folder in each lane, with an ignored file in it so the clean step of a refresh leaves the folder. */
+  const folders = () => {
+    for (const n of [1, 2]) {
+      const dir = join(base, 'pool', 'healpool', `lane-${n}`);
+      mkdirSync(join(dir, '.claude'));
+      writeFileSync(join(dir, '.claude', 'stays'), '');
+      appendFileSync(join(dir, '.git', 'info', 'exclude'), '.claude/stays\n');
+    }
+  };
+  const commands = [['refresh', ['refresh', '--force']], ['provision', ['provision', '--count=2', '--force']]];
+
+  it.each(commands)('%s: a leased lane, while the free one is set up as before', (_name, args) => {
+    expect(run(['acquire', '--lane=2', '--session=s', '--force']).code).toBe(0);
+    folders();
+    run(args);
+    expect(written(1)).toBe(true);
+    expect(written(2)).toBe(false);
+  });
+
+  it.each(commands)('%s: a lane whose settings are refused', (_name, args) => {
+    folders();
+    git(['config', 'filter.made.smudge', program], lane);
+    writeFileSync(join(lane, '.git', 'config.lock'), '');
+    run(args);
+    expect(written(1)).toBe(true);
+    expect(written(2)).toBe(false);
+  });
+});
+
+describe('refresh and a setting that steers the fetch', () => {
+  it.each([
+    ['core.gitProxy'],
+    ['url.https://example.invalid/.insteadOf'],
+    ['gc.recentObjectsHook'],
+  ])('skips the lane when %s cannot be removed', (key) => {
+    git(['config', key, 'made-up-value'], lane);
+    gitDoing('case " $* " in *" --unset-all "*) exit 1;; esac');
+    const r = run(['refresh', '--lane=2', '--force']);
+    expect(r.text).toContain('or one that steers the fetch');
+    expect(existsSync(aside())).toBe(false);
+    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+  });
+
+  it('removes a recent-objects hook before the fetch', () => {
+    git(['config', 'gc.recentObjectsHook', program], lane);
+    run(['refresh', '--lane=2', '--force']);
+    expect(spawnSync('git', ['config', '--get', 'gc.recentObjectsHook'], { cwd: lane }).status).toBe(1);
+  });
+});
+
 describe('refresh and a lane whose settings are read and refused', () => {
   it('leaves it where it is, damaged or not', () => {
     git(['config', 'filter.made.smudge', program], lane);
