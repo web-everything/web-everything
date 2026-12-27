@@ -2,14 +2,15 @@ import { expect, test as base, type Page } from '@playwright/test';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import * as sample from './fixtures/router-adapter.mjs';
-import { ADAPTER, CHOSEN, adapter, errors, open, prepare, served } from './fixtures/router-tab';
+import { ADAPTER, CHOSEN, loadAdapter, errors, open, prepare, served } from './fixtures/router-tab';
 
 // The rules of the Router page, tried on the example that the page shows
 // (src/_includes/block-descriptions/router-example/). The fixture stands at every address of the test site.
 // The tests reach the router's files, its registries, its messages and its numbers through an adapter:
 // fixtures/router-adapter.mjs for the example, or the file that ROUTER_ADAPTER names, for another router.
 // fixtures/router-tab.ts reads that choice and opens the pages with it.
-const { freshFor, kept, inARow } = adapter.limits;
+let adapter: typeof sample;
+let freshFor: number, kept: number, inARow: number;
 /** Zero is the page's explicit no-reuse setting. */
 const isFreshTime = (time: unknown) => typeof time === 'number' && Number.isFinite(time) && time >= 0;
 /** A reason is a text that says something. `true` is none. */
@@ -29,6 +30,10 @@ const test = base.extend({
     shared ??= await prepare(await (await browser.newContext({ baseURL })).newPage());
     await use(shared);
   },
+});
+test.beforeAll(async () => {
+  adapter = await loadAdapter();
+  ({ freshFor, kept, inARow } = adapter.limits);
 });
 
 /** Another tab beside it, for one test, which closes it. */
@@ -161,38 +166,42 @@ test('freshness accepts zero and positive times, but rejects invalid limits', ()
   expect([-1, NaN, Infinity, -Infinity, '0', null, undefined, false].filter(isFreshTime)).toEqual([]);
 });
 
-test('ROUTER_ADAPTER chooses the adapter, for the spec and for the page', async ({ page }, testInfo) => {
-  expect(CHOSEN).toBe(process.env.ROUTER_ADAPTER ? resolve(process.env.ROUTER_ADAPTER) : undefined);
-  // An adapter with a mark, which it imports from a file beside it. All else comes from the adapter in use, at its own place.
-  const file = testInfo.outputPath('marked-adapter.mjs');
-  writeFileSync(testInfo.outputPath('mark.mjs'), "export const mark = 'marked';\n");
-  writeFileSync(file, `import { mark } from './mark.mjs';
+for (const waitingIn of ['neither', 'adapter', 'dependency'] as const) {
+  test(`ROUTER_ADAPTER chooses the adapter, for the spec and for the page (top-level await in ${waitingIn})`, async ({ page }, testInfo) => {
+    expect(CHOSEN).toBe(process.env.ROUTER_ADAPTER ? resolve(process.env.ROUTER_ADAPTER) : undefined);
+    // An adapter with a mark, which it imports from a file beside it. All else comes from the adapter in use, at its own place.
+    const file = testInfo.outputPath('marked adapter #%.mjs');
+    writeFileSync(testInfo.outputPath('mark.mjs'), `${waitingIn === 'dependency' ? 'await Promise.resolve();' : ''}\nexport const mark = 'marked';\n`);
+    writeFileSync(file, `import { mark } from './mark.mjs';
 export * from ${JSON.stringify(`./${relative(dirname(file), CHOSEN ?? resolve(ADAPTER.slice(1)))}`)};
 export { mark };
+${waitingIn === 'adapter' ? 'await Promise.resolve();' : ''}
 if (globalThis.document) document.documentElement.dataset.adapter = mark;
 `);
-  // fixtures/router-tab.ts, as a run reads it that has this in ROUTER_ADAPTER.
-  const TAB = require.resolve('./fixtures/router-tab');
-  const readWith = (value?: string): typeof import('./fixtures/router-tab') => {
-    const [now, loaded] = [process.env.ROUTER_ADAPTER, require.cache[TAB]];
-    const put = (to?: string) => { if (to === undefined) delete process.env.ROUTER_ADAPTER; else process.env.ROUTER_ADAPTER = to; };
-    put(value);
-    delete require.cache[TAB];
-    try { return require(TAB); } finally { put(now); require.cache[TAB] = loaded; }
-  };
-  const [none, marked] = [readWith(), readWith(file)];
-  expect([none.CHOSEN, (none.adapter as any).mark]).toEqual([undefined, undefined]);
-  expect(none.adapter.modules).toBe(sample.modules);
-  expect([marked.CHOSEN, (marked.adapter as any).mark]).toEqual([file, 'marked']);
-  expect(marked.adapter.modules).toEqual(adapter.modules);
-  for (const [tab, mark] of [[none, undefined], [marked, 'marked']] as const) {
-    const other = await tab.prepare(await page.context().newPage());
-    await tab.open(other);
-    await shows(other, 'a');
-    expect(await other.evaluate(() => document.documentElement.dataset.adapter)).toBe(mark);
-    await other.close();
-  }
-});
+    // fixtures/router-tab.ts, as a run reads it that has this in ROUTER_ADAPTER.
+    const TAB = require.resolve('./fixtures/router-tab');
+    const readWith = (value?: string): typeof import('./fixtures/router-tab') => {
+      const [now, loaded] = [process.env.ROUTER_ADAPTER, require.cache[TAB]];
+      const put = (to?: string) => { if (to === undefined) delete process.env.ROUTER_ADAPTER; else process.env.ROUTER_ADAPTER = to; };
+      put(value);
+      delete require.cache[TAB];
+      try { return require(TAB); } finally { put(now); require.cache[TAB] = loaded; }
+    };
+    const [none, marked] = [readWith(), readWith(file)];
+    const [defaultAdapter, markedAdapter] = await Promise.all([none.loadAdapter(), marked.loadAdapter()]);
+    expect([none.CHOSEN, (defaultAdapter as any).mark]).toEqual([undefined, undefined]);
+    expect(defaultAdapter.modules).toBe(sample.modules);
+    expect([marked.CHOSEN, (markedAdapter as any).mark]).toEqual([file, 'marked']);
+    expect(markedAdapter.modules).toEqual(adapter.modules);
+    for (const [tab, mark] of [[none, undefined], [marked, 'marked']] as const) {
+      const other = await tab.prepare(await page.context().newPage());
+      await tab.open(other);
+      await shows(other, 'a');
+      expect(await other.evaluate(() => document.documentElement.dataset.adapter)).toBe(mark);
+      await other.close();
+    }
+  });
+}
 
 test('a form sent with POST and a download go their normal way', async ({ page }) => {
   await open(page);
@@ -598,7 +607,7 @@ test.describe('redirects', () => {
     expect((await read(page, 'asked')).length).toBe(asks);
   });
 
-  test(`stop at ${inARow} in a row and refuse; a new visit counts anew`, async ({ page }) => {
+  test('stop at the adapter limit in a row and refuse; a new visit counts anew', async ({ page }) => {
     await open(page);
     await shows(page, 'a');
     await set(page, 'answer', '(to) => "/app/asked?n=" + (Number(to.query.get("n")) + 1)');
@@ -1264,9 +1273,7 @@ test.describe('two route views', () => {
 });
 
 test.describe('fetched ahead', () => {
-  test(freshFor === 0
-    ? 'with zero freshness, completed results are never reused by a link or a visit'
-    : 'a visit uses a fresh result once, and a second link starts no second fetch', async ({ page }) => {
+  test('links and visits reuse completed results only within the freshness window; zero disables reuse', async ({ page }) => {
     await open(page);
     await set(page, 'load', '() => `load ${t.loads.length}`');
     await ahead(page, '/app/loaded?x=1');
@@ -1283,9 +1290,7 @@ test.describe('fetched ahead', () => {
     expect(await read(page, 'loads')).toEqual(Array(freshFor === 0 ? 4 : 2).fill('x=1'));
   });
 
-  test(freshFor === 0
-    ? 'with zero freshness, a visit runs its own loader without waiting for a pending fetch or using its late result'
-    : 'a visit waits for a fetch still running; one that failed counts as nothing', async ({ page }) => {
+  test('a visit waits for a pending fetch only with nonzero freshness; failed fetches count as nothing', async ({ page }) => {
     await open(page);
     await set(page, 'load', '() => t.wait()');
     await ahead(page, '/app/loaded');
@@ -1367,9 +1372,7 @@ test.describe('fetched ahead', () => {
     });
   }
 
-  test(freshFor === 0
-    ? 'with zero freshness, dropping a pending fetch leaves the visit on its own loader'
-    : 'a visit that waits for a fetch goes on with its own loader when that fetch is dropped', async ({ page }) => {
+  test('dropping a pending fetch leaves the visit on its own loader, including with zero freshness', async ({ page }) => {
     await open(page);
     await set(page, 'load', '() => t.wait()'); // it does not heed its signal
     await ahead(page, '/app/loaded');
@@ -1399,9 +1402,7 @@ test.describe('fetched ahead', () => {
     expect(await stopped()).toEqual([true, ...Array(kept).fill(false)]);
   });
 
-  test(freshFor === 0
-    ? 'with zero freshness, a visit does not protect a pending fetch from eviction'
-    : 'the one that a visit waits for is not the oldest to go', async ({ page }) => {
+  test('only a fetch that a visit waits for is protected from eviction; zero freshness gives no protection', async ({ page }) => {
     await open(page);
     await set(page, 'load', '({ signal }) => { (t.signals ??= []).push(signal); return t.wait(); }');
     await ahead(page, '/app/loaded?0');
@@ -3005,10 +3006,9 @@ test.describe('a view that is taken out of the document', () => {
     expect([await path(page), await read(page, 'steps')]).toEqual(['/app/leave', 1]);
   });
 
-  const far = 3 * inARow; // far above the limit a test ends by itself
-
   for (const [how, answers] of [['', 'true'], [', with redirects in between', '(t.asked.length % 2 ? true : "/app/asked?n=" + t.asked.length)']]) {
     test(`keeps the count of its visit when the guard moves it each time${how}: it stops at the limit, and the page before is shown`, async ({ page }) => {
+      const far = 3 * inARow; // far above the limit a test ends by itself
       await open(page);
       await shows(page, 'a');
       // It moves at every ask, or at every other one. Far above the limit it ends by itself.

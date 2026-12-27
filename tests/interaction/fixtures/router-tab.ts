@@ -1,12 +1,17 @@
 import type { Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import * as sample from './router-adapter.mjs';
 
 // Opens the page of router-example.spec.ts with the chosen adapter: router-adapter.mjs, or the file that ROUTER_ADAPTER
 // names. The choice is made once, when this file is read.
 export const CHOSEN = process.env.ROUTER_ADAPTER ? resolve(process.env.ROUTER_ADAPTER) : undefined;
-export const adapter: typeof sample = CHOSEN ? require(CHOSEN) : sample;
+let loading: Promise<typeof sample> | undefined;
+/** Await the whole ES module graph, including top-level await in relative dependencies. */
+export function loadAdapter(): Promise<typeof sample> {
+  return loading ??= CHOSEN ? import(pathToFileURL(CHOSEN).href) : Promise.resolve(sample);
+}
 
 const FIXTURE = 'tests/interaction/fixtures/router-example.html';
 /** Where the page finds the example's adapter: on the test server. */
@@ -24,6 +29,7 @@ export const served = new WeakMap<Page, { body: string; count: number; held: boo
 
 /** Prepares a tab, once. */
 export async function prepare(page: Page) {
+  const adapter = await loadAdapter();
   page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && adapter.isReport(message.text())) errors.get(page)!.push(message.text()); });
   await page.route((url) => url.pathname.startsWith('/app/') || ['/', '/login'].includes(url.pathname), (route) => {
     const now = served.get(page)!;
@@ -44,6 +50,7 @@ export async function prepare(page: Page) {
  * the first document is there: while the next one is awaited, the browser does not say that the page has loaded.
  */
 export async function open(page: Page, address = '/app/a', { two = false, alone = false, css = '', first = () => {}, most = Infinity } = {}) {
+  const adapter = await loadAdapter();
   const scripts = [first];
   if (two) scripts.push(() => { (window as any).two = true; });
   if (alone) { // the browser does not bring the place back by itself, so that only the router's part is seen
