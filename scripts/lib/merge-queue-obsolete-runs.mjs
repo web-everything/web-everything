@@ -6,8 +6,13 @@ import { PLATFORM_PREFERENCES_PATH } from './merge-delivery-policy.mjs';
 
 const queueRun = run => run.event === 'merge_group' && run.status !== 'completed' && run.head_branch?.startsWith('gh-readonly-queue/');
 
-/** Pure: only missing/rebuilt refs justify cancellation; age guards ref-creation races. */
-export function planObsoleteRunCancels({ runs, liveRefs, nowMs, settings }) {
+/** Keep reason for a second attempt: the drain asks for it after the queue dropped the entry, so its branch is gone. */
+export const QUEUE_RERUN_EVIDENCE = 'rerun-evidence';
+// Unread facts (null) keep the run for this round; the attempt's own job time limits end it in any case.
+const rerunStillWanted = facts => !facts || (facts.state === 'OPEN' && !facts.inQueue && facts.head === facts.testedHead);
+
+/** Pure apart from the injected reader: only missing/rebuilt refs justify cancellation; age guards ref-creation races. */
+export function planObsoleteRunCancels({ runs, liveRefs, nowMs, settings, readRerunFacts = () => null }) {
   const cancel = [], keep = [];
   const refs = liveRefs instanceof Map ? liveRefs : new Map(Object.entries(liveRefs));
   for (const run of runs) {
@@ -16,8 +21,9 @@ export function planObsoleteRunCancels({ runs, liveRefs, nowMs, settings }) {
     if (!Number.isFinite(ageMs)) { keep.push({ id: run.id, reason: 'invalid-created-at' }); continue; }
     if (ageMs < settings.minAgeSeconds * 1000) { keep.push({ id: run.id, reason: 'too-young' }); continue; }
     const reason = !refs.has(run.head_branch) ? 'ref-deleted' : refs.get(run.head_branch) !== run.head_sha ? 'ref-rebuilt' : null;
-    if (reason) cancel.push({ id: run.id, name: run.name, headBranch: run.head_branch, reason });
-    else keep.push({ id: run.id, reason: 'live-ref' });
+    if (!reason) keep.push({ id: run.id, reason: 'live-ref' });
+    else if (run.run_attempt > 1 && rerunStillWanted(readRerunFacts(run))) keep.push({ id: run.id, reason: QUEUE_RERUN_EVIDENCE });
+    else cancel.push({ id: run.id, name: run.name, headBranch: run.head_branch, reason });
   }
   return { cancel: cancel.sort((a, b) => a.id - b.id), keep };
 }
@@ -59,6 +65,27 @@ export function formatCancelObsoleteRunsSettings(s) {
 
 const errorLine = error => String(error?.stderr || error?.message || error).trim().split('\n')[0];
 
+// The branch name holds the pull request number only. The head the run tests is the second parent of its group
+// commit, which is what the drain reads from a removal record (`beforeCommit.parents[1]`); state, head and queue
+// membership come with it in one call.
+const QUEUE_PR = /^gh-readonly-queue\/.+\/pr-([1-9][0-9]*)-[0-9a-f]{40}$/;
+const RERUN_FACTS_QUERY = 'query($owner:String!,$name:String!,$pr:Int!,$oid:GitObjectID!){repository(owner:$owner,name:$name){pullRequest(number:$pr){state headRefOid isInMergeQueue} object(oid:$oid){... on Commit{parents(first:2){nodes{oid}}}}}}';
+
+/** Null when the facts cannot be read. A closed or queued pull request needs no tested head. */
+function readPrRerunFacts({ api, repo, run }) {
+  const number = QUEUE_PR.exec(run.head_branch)?.[1];
+  if (!number) return null;
+  try {
+    const [owner, name] = repo.split('/');
+    const answer = JSON.parse(api(['graphql', '-f', `query=${RERUN_FACTS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `pr=${number}`, '-f', `oid=${run.head_sha}`]));
+    const pr = answer?.data?.repository?.pullRequest;
+    if (answer?.errors?.length || typeof pr?.state !== 'string' || typeof pr.headRefOid !== 'string' || typeof pr.isInMergeQueue !== 'boolean') return null;
+    const testedHead = answer.data.repository.object?.parents?.nodes?.[1]?.oid;
+    if (pr.state === 'OPEN' && !pr.isInMergeQueue && !testedHead) return null;
+    return { state: pr.state, inQueue: pr.isInMergeQueue, head: pr.headRefOid, testedHead };
+  } catch { return null; }
+}
+
 /** Thin synchronous IO shell. All reads finish before the first cancellation; failures never escape. */
 export function cancelObsoleteQueueRuns({ repo, exec = execFileSync, nowMs = Date.now(), settings = resolveCancelObsoleteRunsSettings(), dryRun = false, log = process.stderr }) {
   const say = line => typeof log === 'function' ? log(line) : log.write(`${line}\n`);
@@ -83,7 +110,12 @@ export function cancelObsoleteQueueRuns({ repo, exec = execFileSync, nowMs = Dat
     if (refs.some(ref => typeof ref?.ref !== 'string' || !ref.ref.startsWith('refs/heads/gh-readonly-queue/') || typeof ref?.object?.sha !== 'string' || !ref.object.sha)) throw new Error('invalid queue ref');
     const liveRefs = new Map(refs.map(ref => [ref.ref.slice('refs/heads/'.length), ref.object.sha]));
     // A run can move from queued to in_progress between paginated reads; cancel each id only once.
-    plan = planObsoleteRunCancels({ runs: [...new Map(runs.map(run => [run.id, run])).values()], liveRefs, nowMs, settings });
+    const readRerunFacts = run => {
+      const facts = readPrRerunFacts({ api, repo, run });
+      if (rerunStillWanted(facts)) say(`merge-queue: keeping second attempt of merge_group run ${run.id} on ${run.head_branch} (${facts ? 'pull request open at the tested head' : 'pull request facts unreadable, asked again next round'})`);
+      return facts;
+    };
+    plan = planObsoleteRunCancels({ runs: [...new Map(runs.map(run => [run.id, run])).values()], liveRefs, nowMs, settings, readRerunFacts });
   } catch (e) {
     const error = errorLine(e);
     say(`⚠ merge-queue: obsolete run read failed (${error}); no runs cancelled`);
