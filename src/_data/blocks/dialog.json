@@ -71,6 +71,10 @@
   ],
   "name": "Dialog",
   "status": "draft",
+  "implementedBy": "@frontierui/blocks/dialog/index.ts",
+  "exports": [
+    "DialogElement"
+  ],
   "type": "Component",
   "summary": "The abstract substrate every dialog-based surface conforms to — a top-layer surface that interrupts or overlays the page, owning the shared modal-surface machinery: focus containment, escape/outside/backdrop dismissal, scroll-lock, modal-vs-non-modal mode, and the native-first top-layer mount. Like droplist, the base is not a shippable widget — it is the family substrate. Its concrete members are distinct configurations of the Modal Intent's placement over this one substrate: a centered modal (placement=center, the tag we-dialog of this block), and, as blocks of their own, an edge Drawer (placement=start/end + slide, #360), and a bottom Sheet (placement=bottom). Native-first by construction: built on the native <dialog> element (showModal for the modal focus-trap, inert background, and ::backdrop; the platform top layer) and the Popover API for the non-modal case — never a position:fixed + z-index re-implementation. It realizes the Modal Intent and composes Focus Containment (the trap), Surface (elevation/material), and Motion (enter/exit).",
   "implementsIntent": "modal",

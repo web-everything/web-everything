@@ -2471,9 +2471,9 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Dialog",
+          "name": "DialogElement",
           "declaration": {
-            "name": "Dialog",
+            "name": "DialogElement",
             "module": "@frontierui/blocks/dialog/index.ts"
           }
         }
@@ -4054,7 +4054,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Menu",
+          "name": "MenuElement",
           "description": "Composition manifest for the action-invocation menu family — the ARIA menu / menubar / menuitem surface for invoking COMMANDS, not selecting values. One block with a shape: menubar | menu | context dimension (orientation derived); roving focus as a fixed mechanic (overriding the droplist family virtual default); every item composes the command intent for invocation; checkable items reuse Selection under a checkable trait; submenus compose Disclosure + Anchor (not the tree-select hierarchy intent); separator and group are owned directly. Distinct from the droplist family, which are listbox/combobox value selectors. Ratified in #173.",
           "customElement": true,
           "tagName": "we-menu",
@@ -4139,9 +4139,9 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Menu",
+          "name": "MenuElement",
           "declaration": {
-            "name": "Menu",
+            "name": "MenuElement",
             "module": "@frontierui/blocks/menu/index.ts"
           }
         }
@@ -6654,6 +6654,156 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-strip/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordStrip",
+          "description": "A read-only strip of small cells: several things of one record in their order, either all as wide as each other or each as wide as its share. The strip is one picture with one name that says what the cells say. The shared record value rules are on the Record Table page.",
+          "customElement": true,
+          "tagName": "we-record-strip",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the strip shows; the name starts with it."
+            },
+            {
+              "name": "shape",
+              "type": {
+                "text": "string"
+              },
+              "description": "equal (the default) or share."
+            },
+            {
+              "name": "summary",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words that stand in the name in place of the list of cells."
+            },
+            {
+              "name": "whole",
+              "type": {
+                "text": "string"
+              },
+              "description": "For shares: the size that the full width stands for, when larger than the sum."
+            },
+            {
+              "name": "max-cells",
+              "type": {
+                "text": "string"
+              },
+              "description": "For equal cells: how many of the last cells are shown. 14 when not given."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "What to say when there is no cell. Without it the part uses its own words."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "labels",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "Which cell it is: a day, a step."
+            },
+            {
+              "kind": "field",
+              "name": "texts",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The state of each cell in words."
+            },
+            {
+              "kind": "field",
+              "name": "tones",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The tone word of each cell."
+            },
+            {
+              "kind": "field",
+              "name": "values",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | null)[]"
+              },
+              "description": "For equal cells: the number that sets the shade, zero or more."
+            },
+            {
+              "kind": "field",
+              "name": "sizes",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | null)[]"
+              },
+              "description": "For shares: the size of each cell, zero or more."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a value is missing."
+            },
+            {
+              "kind": "field",
+              "name": "keys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "ariaImg": {
+                "status": "W3C Recommendation",
+                "pattern": "The img role with a name",
+                "usage": "The strip is one image for assistive technology; its name says what the cells say",
+                "reference": "https://www.w3.org/TR/wai-aria-1.2/#img"
+              },
+              "wcag22": {
+                "status": "W3C Recommendation",
+                "pattern": "1.1.1 Non-text Content, 1.4.1 Use of Color",
+                "usage": "The name stands for the picture; a tone is never colour alone",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordStrip",
+          "declaration": {
+            "name": "RecordStrip",
+            "module": "@frontierui/blocks/record-strip/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/record-table/index.ts",
       "declarations": [
         {
@@ -6874,6 +7024,197 @@
           "declaration": {
             "name": "registerRecordTable",
             "module": "@frontierui/blocks/record-table/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-treemap/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordTreemap",
+          "description": "A read-only tree map: amounts in a tree drawn as boxes whose area stands for the amount. One level is shown at a time, also as rows of text, and a box opens to show what is in it. The shared record value rules are on the Record Table page.",
+          "customElement": true,
+          "tagName": "we-record-treemap",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the tree map."
+            },
+            {
+              "name": "unit",
+              "type": {
+                "text": "string"
+              },
+              "description": "The unit written after amounts."
+            },
+            {
+              "name": "level",
+              "type": {
+                "text": "string"
+              },
+              "description": "The key of the box that one is in. None is the whole."
+            },
+            {
+              "name": "max-boxes",
+              "type": {
+                "text": "string"
+              },
+              "description": "How many boxes a level may have; the rest goes into one box for the others."
+            },
+            {
+              "name": "own-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words for what an open box has itself."
+            },
+            {
+              "name": "root-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the whole in the trail."
+            },
+            {
+              "name": "caption-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Hides the name from sight only."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "What to say when there is nothing to show. Without it the part uses its own words."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "keys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly string[]"
+              },
+              "description": "The host's key of each record, by which parents and the level name it. Never shown."
+            },
+            {
+              "kind": "field",
+              "name": "parents",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The key of what each record belongs to, or null for the top level."
+            },
+            {
+              "kind": "field",
+              "name": "labels",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The name of each record."
+            },
+            {
+              "kind": "field",
+              "name": "values",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | null)[]"
+              },
+              "description": "What each record has itself, zero or more."
+            },
+            {
+              "kind": "field",
+              "name": "notes",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "A short note per record."
+            },
+            {
+              "kind": "field",
+              "name": "links",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "A link per record."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why an amount is missing."
+            },
+            {
+              "kind": "field",
+              "name": "coverage",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The used, of and missing counts of an amount."
+            },
+            {
+              "kind": "field",
+              "name": "unassigned",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (boolean | null)[]"
+              },
+              "description": "True for the record that holds what belongs to nothing at its level."
+            }
+          ],
+          "events": [
+            {
+              "name": "level-change",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Sent once after the reader opens a box or goes back, with the key of the level left and of the level shown; null is the whole."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "nonTextContent": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.1.1 Non-text Content and 1.4.1 Use of Color",
+                "usage": "The level that is drawn is also given as rows of text; colour means nothing",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              },
+              "apgTable": {
+                "status": "W3C WAI-ARIA APG",
+                "pattern": "A static table for the values",
+                "usage": "The rows give name, amount, share, note, link and the way to open",
+                "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/table/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordTreemap",
+          "declaration": {
+            "name": "RecordTreemap",
+            "module": "@frontierui/blocks/record-treemap/index.ts"
           }
         }
       ]
@@ -9028,9 +9369,9 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Tooltip",
+          "name": "TooltipElement",
           "declaration": {
-            "name": "Tooltip",
+            "name": "TooltipElement",
             "module": "@frontierui/blocks/tooltip/index.ts"
           }
         }

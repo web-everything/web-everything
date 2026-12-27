@@ -1,0 +1,48 @@
+{
+  "id": "record-treemap",
+  "name": "Record Treemap",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A read-only tree map: amounts in a tree drawn as boxes whose area stands for the amount. One level is shown at a time, also as rows of text, and a box opens to show what is in it. The shared record value rules are on the Record Table page.",
+  "tagName": "we-record-treemap",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "The name of the tree map." },
+    { "name": "unit", "type": "string", "description": "The unit written after amounts." },
+    { "name": "level", "type": "string", "description": "The key of the box that one is in. None is the whole." },
+    { "name": "max-boxes", "type": "string", "description": "How many boxes a level may have; the rest goes into one box for the others." },
+    { "name": "own-label", "type": "string", "description": "The words for what an open box has itself." },
+    { "name": "root-label", "type": "string", "description": "The name of the whole in the trail." },
+    { "name": "caption-hidden", "type": "boolean", "description": "Hides the name from sight only." },
+    { "name": "empty", "type": "string", "description": "What to say when there is nothing to show. Without it the part uses its own words." }
+  ],
+  "properties": [
+    { "name": "keys", "type": "readonly string[]", "description": "The host's key of each record, by which parents and the level name it. Never shown." },
+    { "name": "parents", "type": "readonly (string | null)[]", "description": "The key of what each record belongs to, or null for the top level." },
+    { "name": "labels", "type": "readonly (string | null)[]", "description": "The name of each record." },
+    { "name": "values", "type": "readonly (number | null)[]", "description": "What each record has itself, zero or more." },
+    { "name": "notes", "type": "readonly (string | null)[]", "description": "A short note per record." },
+    { "name": "links", "type": "readonly unknown[]", "description": "A link per record." },
+    { "name": "absences", "type": "readonly unknown[]", "description": "Why an amount is missing." },
+    { "name": "coverage", "type": "readonly unknown[]", "description": "The used, of and missing counts of an amount." },
+    { "name": "unassigned", "type": "readonly (boolean | null)[]", "description": "True for the record that holds what belongs to nothing at its level." }
+  ],
+  "events": [
+    { "name": "level-change", "detail": "{ from: string | null, to: string | null }", "description": "Sent once after the reader opens a box or goes back, with the key of the level left and of the level shown; null is the whole." }
+  ],
+  "webStandards": {
+    "nonTextContent": {
+      "status": "W3C Recommendation",
+      "pattern": "WCAG 2.2 1.1.1 Non-text Content and 1.4.1 Use of Color",
+      "usage": "The level that is drawn is also given as rows of text; colour means nothing",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    },
+    "apgTable": {
+      "status": "W3C WAI-ARIA APG",
+      "pattern": "A static table for the values",
+      "usage": "The rows give name, amount, share, note, link and the way to open",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/table/"
+    }
+  }
+}

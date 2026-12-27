@@ -47,6 +47,8 @@ export { recordSeriesSuite } from './record-series.vectors.js';
 export { recordChartSuite } from './record-chart.vectors.js';
 export { recordListSuite } from './record-list.vectors.js';
 export { recordTableSuite } from './record-table.vectors.js';
+export { recordStripSuite } from './record-strip.vectors.js';
+export { recordTreemapSuite } from './record-treemap.vectors.js';
 export { picturePairSuite } from './picture-pair.vectors.js';
 export { liveRegionStatusSuite } from './live-region-status.vectors.js';
 export { oneValueSuite } from './one-value.vectors.js';
@@ -106,6 +108,8 @@ import { recordSeriesSuite } from './record-series.vectors.js';
 import { recordChartSuite } from './record-chart.vectors.js';
 import { recordListSuite } from './record-list.vectors.js';
 import { recordTableSuite } from './record-table.vectors.js';
+import { recordStripSuite } from './record-strip.vectors.js';
+import { recordTreemapSuite } from './record-treemap.vectors.js';
 import { picturePairSuite } from './picture-pair.vectors.js';
 import { liveRegionStatusSuite } from './live-region-status.vectors.js';
 import { oneValueSuite } from './one-value.vectors.js';
@@ -150,6 +154,8 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   recordChartSuite,
   recordListSuite,
   recordTableSuite,
+  recordStripSuite,
+  recordTreemapSuite,
   picturePairSuite,
   liveRegionStatusSuite,
   oneValueSuite,
