@@ -12,9 +12,9 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { computeNetDiffPaths, parseNumstat, computeNetDiffChangedFiles, computeNetDiffText, resolveNetDiffBasis, computeNetDiffSignals, netDiffExecIn } from '../merge-ai-prs.mjs';
+import { computeNetDiffPaths, parseNumstat, computeNetDiffChangedFiles, computeNetDiffText, resolveNetDiffBasis, computeNetDiffSignals, netDiffExecIn, holdUnreviewableDiff, drainGateInputs, REVIEWABLE_DIFF_BYTES } from '../merge-ai-prs.mjs';
 import { resolveProducerReviewLabel } from '../pr-land.mjs';
-import { scoreEscalation, diffHunksFrom, shouldReparkForTestTampering } from '../lib/review-escalation.mjs';
+import { scoreEscalation, diffHunksFrom, shouldReparkForTestTampering, decideReviewGate } from '../lib/review-escalation.mjs';
 import { prestagePorts } from './fixtures/merge-ai-prs-fake-ports.mjs';
 import { runInProcess, childProcessMock } from './fixtures/merge-ai-prs-cli-harness.mjs';
 import { createPrestageWorld } from './fixtures/merge-ai-prs-prestage-world.mjs';
@@ -85,6 +85,59 @@ describe('a net diff larger than 1 MiB', () => {
       expect(signals.netDiffText.text.trimEnd().endsWith('+the last line')).toBe(true);
     });
   }, 30_000);
+
+  // One whole drain pass on an accepted PR whose diff the drain reads and the review does not.
+  const passOver = async (check, { clearance = '' } = {}) => {
+    vi.doMock('node:child_process', () => childProcessMock);
+    const added = Array.from({ length: 50_000 }, () => '+a line of the large change\n').join('');
+    let served = 0;
+    const ports = { ...prestagePorts, git(args, env) {
+      const result = prestagePorts.git(args, env);
+      if (!args.includes('diff') || !String(result.stdout).startsWith('diff --git ')) return result;
+      served++;
+      return { ...result, stdout: `diff --git a/README.md b/README.md\nindex 1111111..2222222 100644\n--- a/README.md\n+++ b/README.md\n@@ -0,0 +1,50000 @@\n${added}` };
+    } };
+    const world = createPrestageWorld((argv, options) => runInProcess(argv, { ...options, ports }));
+    try {
+      await world(async ({ pr, run }) => {
+        pr.statusCheckRollup[0] = { name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', head_sha: pr.headRefOid };
+        pr.comments[0].body += clearance;
+        const { report, calls, stderr } = await run();
+        expect(served, 'the pass must read the large diff').toBeGreaterThan(0);
+        check({ pr, report, stderr, landed: calls.filter((a) => (a[0] === 'pr' && a[1] === 'merge') || a.some((x) => x.includes('enqueuePullRequest'))) });
+      }, { slug: 'web-everything/web-everything' });
+    } finally {
+      vi.doUnmock('node:child_process');
+      vi.resetModules();
+    }
+  };
+
+  it('does not land on an accept alone', async () => {
+    await passOver(({ pr, report, stderr, landed }) => {
+      expect(landed, stderr).toEqual([]);
+      expect(report.parked, stderr).toEqual([expect.objectContaining({ num: pr.number, humanRequired: true })]);
+      expect(stderr).toContain('net diff larger than the review reads');
+    });
+  }, 120_000);
+
+  it('lands once a person has cleared this head', async () => {
+    await passOver(({ report, stderr, landed }) => {
+      expect(report.parked, stderr).toEqual([]);
+      expect(landed.length, stderr).toBeGreaterThan(0);
+    }, { clearance: '\n<!-- cleared-human: operator -->' });
+  }, 120_000);
+
+  it('is held from the first byte above what the review reads', () => {
+    const gate = (bytes, more = {}) => {
+      const score = holdUnreviewableDiff(scoreEscalation({ changedFiles: ['docs/README.md'], diffLines: 1, diffHunks: '' }), { scored: true, text: 'é'.repeat(bytes / 2) });
+      return decideReviewGate({ ...drainGateInputs({ score, labels: ['review:accepted'] }), acceptedSha: BASE_SHA, headSha: BASE_SHA, ...more });
+    };
+    expect(gate(REVIEWABLE_DIFF_BYTES).action).toBe('merge');
+    expect(gate(REVIEWABLE_DIFF_BYTES + 2)).toMatchObject({ action: 'park', applyLabel: 'review:human', humanRequired: true });
+    expect(gate(REVIEWABLE_DIFF_BYTES + 2, { humanClearedSha: 'b'.repeat(40) }).action).toBe('park');
+    expect(gate(REVIEWABLE_DIFF_BYTES + 2, { humanClearedSha: BASE_SHA }).action).toBe('merge');
+    expect(REVIEWABLE_DIFF_BYTES).toBeLessThan(1024 * 1024);
+  });
 
   it('stays unread, never cut short, when it is larger than the drain reads', () => {
     inRepo(({ cwd, head }) => {
@@ -1356,9 +1409,9 @@ function drainScore(sig) {
   const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'merge-ai-prs.mjs'), 'utf8');
   const start = source.indexOf('      const score = scoreEscalation({ changedFiles, diffLines, humanBasisFiles, cumulativeDiffLines, dismissedFindings: v.');
   const end = source.indexOf('      // #2766', start);
-  return new Function('sig', 'scoreEscalation',
+  return new Function('sig', 'scoreEscalation', 'holdUnreviewableDiff',
     'const { changedFiles, diffLines, humanBasisFiles, cumulativeDiffLines, diffHunks, basisNarrowed, netDiffText } = sig; const v = {};\n'
-    + source.slice(start, end) + '\nreturn score;')(sig, scoreEscalation);
+    + source.slice(start, end) + '\nreturn score;')(sig, scoreEscalation, holdUnreviewableDiff);
 }
 
 describe('R1105 pinned test-gaming evidence producer', () => {

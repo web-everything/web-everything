@@ -4121,6 +4121,19 @@ export function parseNumstat(numstat) {
 export const NET_DIFF_MAX_BUFFER = 64 * 1024 * 1024;
 /** Runs git in one clone for the drain's net-diff reads. Node's own limit of 1 MiB made every larger PR unreadable. */
 export const netDiffExecIn = (cwd, maxBuffer = NET_DIFF_MAX_BUFFER) => (cmd, args, opts) => execFileSync(cmd, args, { cwd, maxBuffer, ...opts });
+/**
+ * The largest net diff that the review reads, a little below its 1 MiB. Above it the reviewers were shown no diff and
+ * no red team ran, so an accept says nothing about the content.
+ */
+export const REVIEWABLE_DIFF_BYTES = 1_000_000;
+/** Marks the score of a PR whose net diff the review can't have read: it merges only with a person's clearance of this head. */
+export function holdUnreviewableDiff(score, netDiffText) {
+  if (netDiffText?.scored !== true || Buffer.byteLength(netDiffText.text) <= REVIEWABLE_DIFF_BYTES) return score;
+  score.unreviewableDiff = score.escalate = score.humanRequired = true;
+  score.careLevel = 'high';
+  score.reasons.push('net diff larger than the review reads; a person clears this head after a review of the full diff');
+  return score;
+}
 
 // Keep injected exec's (command, argv, options) contract; isolate all net-diff Git reads.
 function netDiffGit(exec, args, opts = {}) {
@@ -4960,6 +4973,7 @@ export function drainGateInputs({ score, labels, deviation = null, netScored = f
     humanScoreFresh: netScored === true, humanPinned: humanPinned !== false,
     engineTier: engineTierForCandidate(score), deviation,
     permissionChange: permissionChangeForCandidate(score),
+    unreviewableDiff: score.unreviewableDiff === true,
   };
 }
 
@@ -6861,6 +6875,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         score.careLevel = 'high';
         score.reasons.push(`net diff unverified (${netDiffText.reason || 'unscored'}); restore diff access and rerun the drain, or obtain human review of the full diff`);
       }
+      holdUnreviewableDiff(score, netDiffText);
       // #2766/#2767 — this PR's OWN changed-file set, stamped onto the verdict (best-effort — whatever this
       // pass already scored, never a new `gh` call) so a LATER sibling verdict in this SAME batch can ask
       // "did this PR's own commits touch the file my test-gaming finding cites?" without re-fetching — the
