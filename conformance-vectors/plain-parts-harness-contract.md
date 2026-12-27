@@ -272,8 +272,8 @@ of the native `button` or `a`. "The native element" is that element.
 |---|---|
 | `set` | set these `attributes` on the last part built, after it is drawn, as a page does (on the tag, or through what the factory returns), then wait until it has drawn again. With `properties`, set these properties of the tag instead. No step of the reader takes place |
 
-`activate` acts as a reader's input does, also on a disabled button, and stops a link from leaving the page. In
-`children`, an entry with the element `svg` is an SVG element given by the page.
+`activate` acts as a reader's input does, also on a disabled button, and stops a link from leaving the page.
+Where the part draws nothing, `click` sends a native `click` to the tag itself. In `children`, an entry with the element `svg` is an SVG element given by the page.
 
 | Key | The driver returns |
 |---|---|
@@ -292,8 +292,8 @@ of the native `button` or `a`. "The native element" is that element.
 
 ### Faulty samples for the button
 
-Each sample MUST fail its case, on the keys of its line, and no other case. The names of the cases are those under
-`button/`.
+A sample that fails several cases has a line for each. It MUST fail every key of a line in the case of that line, and MUST
+pass every case for which it has no line. The names of the cases are those under `button/`.
 
 | Faulty sample | Case | Keys |
 |---|---|---|
@@ -308,23 +308,32 @@ Each sample MUST fail its case, on the keys of its line, and no other case. The 
 | draws a button named by spaces | `empty/no-words-draws-nothing` | `drawn` `anyRole` |
 | never draws a button that began with no words | `empty/words-that-come-later-are-drawn` | `drawn` `role` `name` |
 | keeps the last words when they go | `empty/words-that-go-take-the-button` | `drawn` `anyRole` |
+| keeps the last words when they go | `empty/nothing-to-press-when-the-name-goes` | `drawn` `told` |
 | reads the icon as markup | `icon/markup-is-shown-as-text` | `text` `noElement` |
 | puts a text icon in the name | `icon/markup-is-shown-as-text` | `nameLacks` |
 | leaves a drawing open to assistive technology | `icon/drawing-is-hidden` | `drawingHidden` |
 | shows the label beside an icon that stands alone | `icon/variant-shows-the-icon-alone` | `noText` |
 | renames a switch when it is pressed | `switch/press-turns-it-over` | `name` |
 | tells the page of a switch before turning it over | `switch/press-turns-it-over` | `stateWhenTold` |
+| tells the page of a switch before turning it over | `switch/second-press-turns-it-off` | `stateWhenTold` |
 | reads false where it is no switch | `switch/plain-button-reads-null` | `pressedProperty` |
+| reads false where it is no switch | `switch/null-ends-the-switch` | `pressedProperty` |
+| reads false where it is no switch | `switch/open-makes-no-switch` | `pressedProperty` |
 | stays a switch when the page sets null | `switch/null-ends-the-switch` | `pressedState` `pressedProperty` |
 | takes no pressed that is set as a property | `switch/property-makes-a-switch` | `pressedState` `pressedProperty` |
+| takes no pressed that is set as a property | `switch/false-as-a-property-keeps-the-switch` | `pressedState` `pressedProperty` |
 | adds aria-pressed to a control that shows and hides | `controls/press-shows-and-hides` | `pressedState` |
+| adds aria-pressed to a control that shows and hides | `controls/pressed-is-not-used` | `pressedState` |
 | sends an event that can be cancelled when it shows or hides | `controls/press-shows-and-hides` | `told` |
+| sends an event that can be cancelled when it shows or hides | `controls/second-press-closes` | `told` |
+| sends an event that can be cancelled when it shows or hides | `controls/pressed-is-not-used` | `told` |
 | hides the element it names | `controls/press-shows-and-hides` | `pageUntouched` |
 | names no element with aria-controls | `controls/press-shows-and-hides` | `controlsId` |
 | tells the page when it sets pressed | `state/pressed-set-by-the-page` | `told` |
 | tells the page when it sets open | `state/open-set-by-the-page` | `told` |
 | stays closed when the page sets open | `state/open-set-by-the-page` | `expandedState` |
 | allows a javascript address | `address/javascript-is-refused` | `anyRole` `partWords` |
+| allows a javascript address | `address/set-later-is-checked-too` | `anyRole` `partWords` |
 | finds javascript only where it is written plainly | `address/disguised-javascript-is-refused` | `anyRole` `partWords` |
 | allows a data address | `address/data-is-refused` | `anyRole` `partWords` |
 | refuses a mailto address | `address/mailto-is-allowed` | `role` `linkTo` |
@@ -333,3 +342,19 @@ Each sample MUST fail its case, on the keys of its line, and no other case. The 
 | counts Space on a link | `press/link-takes-enter-only` | `clicks` |
 | keeps name, value and form on the tag | `native/attributes-reach-the-element` | `nativeAttributes` |
 | tells the page of a press on a disabled button | `native/disabled-tells-nothing` | `told` |
+| lets a link with open show and hide | `kind/link-shows-and-hides-nothing` | `expandedState` `told` |
+| tells the page of a press while it draws nothing | `empty/nothing-to-press-without-a-name` | `told` |
+| tells the page of a press while it draws nothing | `empty/nothing-to-press-when-the-name-goes` | `told` |
+| turns a switch on but never off | `switch/second-press-turns-it-off` | `pressedState` `told` `stateWhenTold` |
+| ends the switch when the page sets false | `switch/false-as-a-property-keeps-the-switch` | `pressedState` `pressedProperty` |
+| makes a switch of a button that gets open | `switch/open-makes-no-switch` | `pressedState` `pressedProperty` `told` |
+| opens but never closes | `controls/second-press-closes` | `expandedState` `told` `stateWhenTold` |
+| takes pressed before controls | `controls/pressed-is-not-used` | `pressedState` `expandedState` `told` |
+| takes no open that is set as a property | `state/open-as-a-property` | `expandedState` |
+| takes no open that is set as a property | `state/open-false-as-a-property` | `expandedState` |
+| takes false for open as true when it is set as a property | `state/open-false-as-a-property` | `expandedState` |
+| refuses only javascript and data | `address/vbscript-is-refused` | `anyRole` `partWords` |
+| refuses only javascript and data | `address/unknown-scheme-is-refused` | `anyRole` `partWords` |
+| checks only the first address | `address/set-later-is-checked-too` | `anyRole` `partWords` |
+| refuses a tel address | `address/tel-is-allowed` | `role` `linkTo` |
+| refuses a relative address | `address/relative-is-allowed` | `role` `linkTo` |
