@@ -3191,7 +3191,7 @@ export function decideReviewGate(input = {}) {
 function decideReviewGateCore({
   escalate, humanRequired = false, labels = [], acceptedSha = null, headSha = null,
   acceptedDiff = null, headDiff = null, acceptedContribution = null, headContribution = null,
-  operatorClearance = null, headReadFailed = false, engineTier = false, deviation = null, humanClearedSha = null, permissionChange = false,
+  operatorClearance = null, headReadFailed = false, engineTier = false, deviation = null, humanClearedSha = null, permissionChange = false, unreviewableDiff = false,
   humanClearanceLapsed = false, humanClearanceLapseReason = null,
 } = {}) {
   // A reviewer verdict (whoever applied it — for a human-gated PR only a human can) always wins, and is checked
@@ -3323,6 +3323,15 @@ function decideReviewGateCore({
       return {
         action: 'park',
         reason: 'permission-change — review:accepted without a recorded human clearance does not merge; re-parking review:human',
+        applyLabel: REVIEW_LABELS.human,
+        humanRequired: true,
+      };
+    }
+    // Same hold for a net diff larger than the review reads: the accept was given without the diff, and no red team ran.
+    if (unreviewableDiff && !deviationCleared) {
+      return {
+        action: 'park',
+        reason: 'net diff larger than the review reads — review:accepted without a recorded human clearance of this head does not merge; re-parking review:human',
         applyLabel: REVIEW_LABELS.human,
         humanRequired: true,
       };
