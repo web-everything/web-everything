@@ -955,6 +955,44 @@ test('a navigation that is overtaken changes nothing, on the first load too', as
   await shows(page, 'b');
 });
 
+for (const [how, moves] of [['cancels a navigation', false], ['moves the view and cancels a navigation', true]] as const) {
+  test(`a later listener ${how}: the page that was loading is loaded again, and shown`, async ({ page }) => {
+    const cancel = () => page.evaluate((move) => {
+      (window as any).navigation.addEventListener('navigate', (event: Event) => {
+        if (move) document.body.append(document.querySelector('route-view')!);
+        event.preventDefault();
+      }, { once: true });
+    }, moves);
+    // On the first load.
+    await open(page, '/app/asked', { first: () => { (window as any).prepare = (t: any) => { t.answer = () => t.wait(); }; } });
+    await waiting(page, 1);
+    await cancel();
+    expect(await go(page, '/app/b')).not.toBe('done');
+    await waiting(page, 2);
+    await answer(page, 1, true);
+    await shows(page, 'asked');
+    expect(await path(page)).toBe('/app/asked');
+
+    // On a visit whose address the browser shows already.
+    await go(page, '/app/a');
+    await start(page, '/app/asked');
+    await waiting(page, 3);
+    await cancel();
+    expect(await go(page, '/app/b')).not.toBe('done');
+    await waiting(page, 4);
+    await answer(page, 3, true);
+    await shows(page, 'asked');
+    expect(await path(page)).toBe('/app/asked');
+
+    // With nothing under way the page stays, and nobody is asked again.
+    await cancel();
+    expect(await go(page, '/app/b')).not.toBe('done');
+    await settled(page);
+    await shows(page, 'asked');
+    expect((await read(page, 'asked')).length).toBe(4);
+  });
+}
+
 test.describe('the place on the page', () => {
   test('a new page starts at the top or at the part named, before route-change', async ({ page }) => {
     await open(page);

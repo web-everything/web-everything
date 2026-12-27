@@ -73,21 +73,13 @@ export class RouteViewElement extends HTMLElement {
       if (navigation.currentEntry === this.#shown?.entry) this.#shown.state = navigation.currentEntry.getState();
     }, { signal });
     // Moved between a navigation and its handler, as at currententrychange: the handler draws the page, once.
-    const coming = this.#coming;
-    if (coming && !coming.signal.aborted) {
-      this.#latest = coming;
-      coming.signal.addEventListener('abort', () => queueMicrotask(() => {
-        // Cancellation skips the handler. Resume only this connection, if no newer visit or handler took over.
-        if (signal.aborted || this.#latest !== coming || this.#coming !== coming) return;
-        this.#coming = null;
-        this.#loadCurrent(signal);
-      }), { once: true, signal });
-      return;
-    }
-    this.#loadCurrent(signal);
+    if (this.#coming && !this.#coming.signal.aborted) { this.#latest = this.#coming; return; }
+    this.#load();
   }
 
-  #loadCurrent(signal) {
+  /** Draws the page of the present address. */
+  #load() {
+    const { signal } = this.#off;
     // A first load gives no navigate event. It runs the same steps, once the page's own scripts have run.
     const first = new AbortController();
     const event = { destination: entryOf(location) ?? { url: location.href }, navigationType: 'push', signal: AbortSignal.any([signal, first.signal]), first };
@@ -227,6 +219,13 @@ export class RouteViewElement extends HTMLElement {
         if (type === 'reload') this.#throwAway();
         await this.#visit(event, to, visit, { stays, place, goes: true }).finally(() => { if (this.#latest === event) this.#stay(); });
       },
+    });
+    // A later listener may cancel it, and no handler runs. The visit that it has ended still owes the page of the present
+    // address, so that one is loaded, unless something newer comes in the same step.
+    event.signal.addEventListener('abort', () => {
+      if (this.#coming !== event) return;
+      this.#coming = null;
+      queueMicrotask(() => { if (this.#latest === event && this.isConnected && (this.#where || !this.#drawn)) this.#load(); });
     });
   }
 
