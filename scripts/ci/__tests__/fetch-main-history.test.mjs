@@ -85,7 +85,7 @@ describe('CI main history fetch transport recovery', () => {
         for (const [index, step] of job.steps.entries()) {
           if (step.name !== 'Fetch main history (blobless)' && step.name !== 'Is this a card-only PR?') continue;
           expect(step.run).toContain('sh scripts/ci/fetch-main-history.sh');
-          expect(step['timeout-minutes']).toBe(4);
+          expect(step['timeout-minutes']).toBe(9);
           expect(step['continue-on-error']).toBeUndefined();
           expect(job.steps.slice(0, index).some((s) => s.name === 'Install')).toBe(false);
           if (step.name === 'Is this a card-only PR?') {

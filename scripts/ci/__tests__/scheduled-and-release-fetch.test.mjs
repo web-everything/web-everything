@@ -124,7 +124,7 @@ describe.each([['publish-contracts.yml', [OWN_HISTORY]], ['release-please.yml', 
     const [checkout, history, ...after] = job(file, 'pack').steps;
     expect(checkout).toEqual({ uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'timeout-minutes': 3, with: { 'fetch-depth': 50 } });
     expect(history).toEqual({
-      name: 'Fetch main history (blobless)', 'timeout-minutes': 4, run: 'sh scripts/ci/fetch-main-history.sh',
+      name: 'Fetch main history (blobless)', 'timeout-minutes': 9, run: 'sh scripts/ci/fetch-main-history.sh',
     });
     const own = after.slice(0, extra.length);
     expect(own.map((s) => [s.name, s['timeout-minutes']])).toEqual(extra.map((name) => [name, 4]));

@@ -26,7 +26,7 @@ jobs:
   # install lines: with the seven allowed build scripts, and the line of the jobs that run none. No secret.
   pnpm-rehearsal:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -41,7 +41,7 @@ jobs:
           persist-credentials: false
       - name: Fetch main history (blobless)
         if: ${{ matrix.flags == '' }}
-        timeout-minutes: 4
+        timeout-minutes: 9
         run: sh scripts/ci/fetch-main-history.sh
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         timeout-minutes: 1

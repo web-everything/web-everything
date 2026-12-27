@@ -120,7 +120,7 @@ describe('spec-tests job', () => {
     const install = jobs['test-shard'].steps.findIndex(s => s.name === 'Install');
     const setup = jobs['test-shard'].steps.slice(start, install + 1).map(({ if: _condition, ...step }) => step);
     expect(job.steps.slice(0, setup.length)).toEqual(setup);
-    expect(job.steps[1]).toMatchObject({ name: 'Fetch main history (blobless)', 'timeout-minutes': 4 });
+    expect(job.steps[1]).toMatchObject({ name: 'Fetch main history (blobless)', 'timeout-minutes': 9 });
     expect(jobs.test.needs).toContain('spec-tests');
   });
 

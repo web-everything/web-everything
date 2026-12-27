@@ -66,8 +66,8 @@ describe('ci-self.yml', () => {
     expect(steps[0].with['fetch-depth']).toBe(standards.with['fetch-depth']);
     // Checkout, main's history, Node, pnpm, install: every step that uses the network. The two checks have the rest.
     const own = steps.map((s) => s['timeout-minutes']);
-    expect(own).toEqual([3, 4, 1, 2, 2, undefined, undefined]);
-    expect(limit).toBe(15);
+    expect(own).toEqual([3, 9, 1, 2, 2, undefined, undefined]);
+    expect(limit).toBe(20);
     expect(limit - own.slice(0, 5).reduce((a, b) => a + b)).toBeGreaterThanOrEqual(3);
   });
 

@@ -1,7 +1,10 @@
 #!/bin/sh
 # CI calls this before dependency installation. Keep the blobless history/refspec
-# intact and avoid HTTP/2 framing failures. Callers bound this step to 4 minutes.
+# intact and avoid HTTP/2 framing failures. Callers bound this step to 9 minutes:
+# room for two attempts that each use their whole limit.
 set -eu
+# Start of the step's time, for the retry loop. Empty where `date` is unavailable.
+started=$(date +%s 2>/dev/null) || started=''
 # Optional local mirror: verify outside the shallow checkout, then own only new files.
 verify_contents() {
   git init --bare -q "$verify_tmp" || return 1
@@ -108,13 +111,15 @@ fi
 # git's low-speed limits end a transfer under 1000 bytes/s for 60s. A server
 # preparing the pack sends only keep-alives (about 1 byte/s), so the 60s must
 # outlast that preparation. They do not cover a silent TLS handshake: `timeout`
-# (absent on some macOS) caps the whole attempt at the existing 240s step budget.
-# Keep that full budget for healthy fetches, including observed 195s/199s runs;
+# (absent on some macOS) caps the whole attempt at 240s.
+# Keep that full limit for healthy fetches, including observed 195s/199s runs;
 # low-speed transfers can still fail sooner and retry within the step.
+# A retry starts from nothing: git cannot resume an interrupted fetch.
+attempt_cap=${MAIN_FETCH_TIMEOUT_SECONDS:-240}
 fetch_main() {
   set -- git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin '+refs/heads/main:refs/remotes/origin/main'
   if command -v timeout >/dev/null 2>&1; then
-    set -- timeout -k 10 "${MAIN_FETCH_TIMEOUT_SECONDS:-240}" "$@"
+    set -- timeout -k 10 "$attempt_cap" "$@"
   fi
   GIT_HTTP_LOW_SPEED_LIMIT="${GIT_HTTP_LOW_SPEED_LIMIT:-1000}" \
     GIT_HTTP_LOW_SPEED_TIME="${GIT_HTTP_LOW_SPEED_TIME:-60}" "$@"
@@ -131,6 +136,13 @@ for attempt in 1 2 3; do
     exit "$status"
   fi
   delay=$((attempt * 5))
+  # Start another attempt only if it can still use its whole limit (plus the 10s
+  # kill grace) before the step ends; 520s leaves 20s of the 9 minutes spare.
+  if [ -n "$started" ] &&
+    [ $(($(date +%s) - started + delay + attempt_cap + 10)) -gt "${MAIN_FETCH_BUDGET_SECONDS:-520}" ]; then
+    echo "ci: main history fetch failed; no time left for another attempt; refusing unavailable history" >&2
+    exit "$status"
+  fi
   echo "ci: main history fetch attempt $attempt failed; retrying in ${delay}s" >&2
   sleep "$delay"
 done
