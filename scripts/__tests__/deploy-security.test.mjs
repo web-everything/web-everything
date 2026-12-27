@@ -242,14 +242,17 @@ const OTHER_COMMENTS = {
 
 /**
  * Reads one file's text once and gives, for a value, the 1-based lines that name `uses`, `image` or `container` and
- * hold it as a whole word, comments left out. If none does, the first line that holds it at all, or `?`.
+ * hold it as a whole word, comments left out. A value with blanks, quotes or brackets is no word: then those that hold it
+ * at all. If none does, the first line that holds it, or `?`.
  */
 function lineIndex(text) {
   const lines = text.split('\n');
   const named = new Map();
+  const naming = [];
   lines.forEach((line, n) => {
     const code = line.replace(/(^|\s)#.*$/, '');
     if (!/(?:uses|image|container)["']?\s*:/i.test(code)) return;
+    naming.push([code, n + 1]);
     for (const word of new Set(code.split(/[\s"',{}[\]]+/))) {
       if (!named.has(word)) named.set(word, []);
       named.get(word).push(n + 1);
@@ -258,6 +261,8 @@ function lineIndex(text) {
   return value => {
     if (!value) return ['?'];
     if (named.has(value)) return named.get(value);
+    const holding = /[\s"',{}[\]]/.test(value) ? naming.filter(([code]) => code.includes(value)).map(([, n]) => n) : [];
+    if (holding.length) return holding;
     const first = lines.findIndex(line => line.includes(value));
     return [first >= 0 ? first + 1 : '?'];
   };
@@ -1088,6 +1093,12 @@ describe('workflows and local actions: outside actions are pinned', () => {
     const text = `${read(CI)}  extra:\n    runs-on: x\n    steps:\n      - run: |\n          uses: ${CHECKOUT} # v4.4.0\n`;
     const found = unlistedPins([CI], () => text, () => false).filter(said => said.includes('plain line'));
     expect(found).toEqual(linesWith(text, `uses: ${CHECKOUT}`).map(line => `${CI}:${line}: not one plain line for each use`));
+  });
+
+  it.each(['acme/act@v1 or so', "acme/act@'v1'", 'acme/act@[v1]'])('says every place of a value that is no single word: %s', (value) => {
+    const text = `# uses: ${value}\nuses: ${value}\nrun: ${value}\nuses: ${value}\n`;
+    expect(lineIndex(text)(value)).toEqual([2, 4]);
+    expect(lineIndex(`run: ${value}\n`)(value)).toEqual([1]);
   });
 
   it('reads a file once and says each place once, however many steps are alike', () => {
