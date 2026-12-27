@@ -1,7 +1,8 @@
 import { expect, test as base, type Page } from '@playwright/test';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
-import * as sample from './fixtures/router-adapter.mjs';
+import { pathToFileURL } from 'node:url';
+import type * as sample from './fixtures/router-adapter.mjs';
 import { ADAPTER, CHOSEN, loadAdapter, errors, open, prepare, served } from './fixtures/router-tab';
 
 // The rules of the Router page, tried on the example that the page shows
@@ -190,7 +191,7 @@ if (globalThis.document) document.documentElement.dataset.adapter = mark;
     const [none, marked] = [readWith(), readWith(file)];
     const [defaultAdapter, markedAdapter] = await Promise.all([none.loadAdapter(), marked.loadAdapter()]);
     expect([none.CHOSEN, (defaultAdapter as any).mark]).toEqual([undefined, undefined]);
-    expect(defaultAdapter.modules).toBe(sample.modules);
+    expect(defaultAdapter).toBe(await import(pathToFileURL(resolve(ADAPTER.slice(1))).href));
     expect([marked.CHOSEN, (markedAdapter as any).mark]).toEqual([file, 'marked']);
     expect(markedAdapter.modules).toEqual(adapter.modules);
     for (const [tab, mark] of [[none, undefined], [marked, 'marked']] as const) {

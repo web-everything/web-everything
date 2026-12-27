@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import * as sample from './router-adapter.mjs';
+import type * as sample from './router-adapter.mjs';
 
 // Opens the page of router-example.spec.ts with the chosen adapter: router-adapter.mjs, or the file that ROUTER_ADAPTER
 // names. The choice is made once, when this file is read.
@@ -10,7 +10,9 @@ export const CHOSEN = process.env.ROUTER_ADAPTER ? resolve(process.env.ROUTER_AD
 let loading: Promise<typeof sample> | undefined;
 /** Await the whole ES module graph, including top-level await in relative dependencies. */
 export function loadAdapter(): Promise<typeof sample> {
-  return loading ??= CHOSEN ? import(pathToFileURL(CHOSEN).href) : Promise.resolve(sample);
+  // Keep the sample in the same native ESM graph as selected adapters that re-export it. A static import here is
+  // transformed to CommonJS by Playwright and can seed its transform cache with CommonJS code for an ESM dependency.
+  return loading ??= import(pathToFileURL(CHOSEN ?? resolve(ADAPTER.slice(1))).href);
 }
 
 const FIXTURE = 'tests/interaction/fixtures/router-example.html';
