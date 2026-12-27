@@ -58,7 +58,7 @@ function dropFocus(parts) {
 }
 
 export function changeInPlace(account, language = app.current.language) {
-  if (!document.body.hasChildNodes()) { app.current = { account, language }; app.cache = new Map(); anew(); return; } // a new document is on its way already
+  if (!document.body?.hasChildNodes()) { app.current = { account, language }; app.cache = new Map(); anew(); return; } // a new document is on its way already
   const other = account !== app.current.account; // at a change of language alone, the old content stays until the new is drawn
   const parts = () => [...app.outside, ...routers]; // asked each time: a blur or the draft may have changed them
   // 1. The page's own work, for the account whose content is drawn, then the old content goes from the screen.
