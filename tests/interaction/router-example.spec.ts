@@ -1,6 +1,6 @@
 import { expect, test as base, type Page } from '@playwright/test';
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as sample from './fixtures/router-adapter.mjs';
 import { ADAPTER, CHOSEN, loadAdapter, errors, open, prepare, served } from './fixtures/router-tab';
@@ -80,16 +80,22 @@ const path = (page: Page) => page.evaluate(() => location.pathname + location.se
 /** The state of the page that is shown, as route-change gives it. */
 const state = (page: Page) => page.evaluate(() => (window as any).t.states.at(-1));
 const waiting = (page: Page, count: number) => poll(() => page.evaluate(() => (window as any).t.open.length)).toBe(count);
+/** How many loaders have started. */
+const opened = (page: Page) => page.evaluate(() => (window as any).t.open.length as number);
 /**
  * Waits until `count` loaders are running, all others being stopped by their signal or answered, and gives their places
- * in t.open. A router may leave out the loader of a visit that is overtaken before it starts: only `most` is a limit.
+ * in t.open. They are the ones that started last, all after the step: `before` is how many had started before it. A
+ * router may leave out the loader of a visit that is overtaken before it starts: only `most` is a limit.
  */
-const running = async (page: Page, count: number, most: number) => {
+const running = async (page: Page, count: number, most: number, before: number) => {
   await settled(page);
   const now = () => page.evaluate(() => (window as any).t.open.flatMap((one: any, index: number) => (one.ended || one.signal.aborted ? [] : [index])) as number[]);
   await poll(async () => (await now()).length).toBe(count);
-  expect(await page.evaluate(() => (window as any).t.open.length)).toBeLessThanOrEqual(most);
-  return now();
+  expect(await opened(page)).toBeLessThanOrEqual(most);
+  const [at, all] = [await now(), await opened(page)];
+  expect(at, 'the loaders that started last are the ones that run').toEqual(Array.from({ length: count }, (_, index) => all - count + index));
+  expect(at[0], 'they started after the step').toBeGreaterThanOrEqual(before);
+  return at;
 };
 /** Answers every loader that is still open, but for one: also those that were stopped. */
 const answerOthers = (page: Page, but: number, value: unknown) => page.evaluate(([index, what]) => { (window as any).t.open.forEach((one: any, at: number) => { if (at !== index && !one.ended) one.resolve(what); }); }, [but, value] as const);
@@ -174,7 +180,7 @@ for (const waitingIn of ['neither', 'adapter', 'dependency'] as const) {
     const file = testInfo.outputPath('marked adapter #%.mjs');
     writeFileSync(testInfo.outputPath('mark.mjs'), `${waitingIn === 'dependency' ? 'await Promise.resolve();' : ''}\nexport const mark = 'marked';\n`);
     writeFileSync(file, `import { mark } from './mark.mjs';
-export * from ${JSON.stringify(`./${relative(dirname(file), CHOSEN ?? resolve(ADAPTER.slice(1)))}`)};
+export * from ${JSON.stringify(`./${relative(dirname(file), CHOSEN ?? resolve(ADAPTER.slice(1))).split(sep).map(encodeURIComponent).join('/')}`)};
 export { mark };
 ${waitingIn === 'adapter' ? 'await Promise.resolve();' : ''}
 if (globalThis.document) document.documentElement.dataset.adapter = mark;
@@ -203,6 +209,14 @@ if (globalThis.document) document.documentElement.dataset.adapter = mark;
     }
   });
 }
+
+test('this run uses the adapter that ROUTER_ADAPTER names, in the spec and in the page', async ({ page }) => {
+  const named = process.env.ROUTER_ADAPTER ? resolve(process.env.ROUTER_ADAPTER) : undefined;
+  expect(adapter).toBe(await import(pathToFileURL(named ?? resolve(ADAPTER.slice(1))).href));
+  await open(page);
+  const used = await page.evaluate(() => JSON.parse(document.querySelector('script[type="importmap"]')!.textContent!).imports['router-adapter'] as string);
+  expect(decodeURIComponent(used)).toBe(named ? `/router-adapter-files${named}` : ADAPTER);
+});
 
 test('a form sent with POST and a download go their normal way', async ({ page }) => {
   await open(page);
@@ -793,6 +807,23 @@ test.describe('the dialog of a leave guard belongs to its router', () => {
     expect(await path(page)).toBe('/app/leave');
   });
 
+  test('a yes goes with its own destination: a step that a listener forwards elsewhere is asked about', async ({ page }) => {
+    await open(page, '/app/leave');
+    await dialog(page);
+    await go(page, '/app/a');
+    await page.evaluate(() => {
+      const { navigation } = window as any;
+      navigation.addEventListener('navigate', (event: any) => { // the agreed step is cancelled, and its info goes on
+        event.preventDefault();
+        navigation.navigate('/app/b', { info: event.info }).finished.catch(() => {});
+      }, { once: true });
+    });
+    await answer(page, 0, true);
+    await waiting(page, 2);
+    await settled(page);
+    expect(await path(page)).toBe('/app/leave');
+  });
+
   test("a page's own Map as info does not keep a yes", async ({ page }) => {
     await open(page, '/app/leave');
     await shows(page, 'leave');
@@ -923,6 +954,44 @@ test('a navigation that is overtaken changes nothing, on the first load too', as
   await settled(page);
   await shows(page, 'b');
 });
+
+for (const [how, moves] of [['cancels a navigation', false], ['moves the view and cancels a navigation', true]] as const) {
+  test(`a later listener ${how}: the page that was loading is loaded again, and shown`, async ({ page }) => {
+    const cancel = () => page.evaluate((move) => {
+      (window as any).navigation.addEventListener('navigate', (event: Event) => {
+        if (move) document.body.append(document.querySelector('route-view')!);
+        event.preventDefault();
+      }, { once: true });
+    }, moves);
+    // On the first load.
+    await open(page, '/app/asked', { first: () => { (window as any).prepare = (t: any) => { t.answer = () => t.wait(); }; } });
+    await waiting(page, 1);
+    await cancel();
+    expect(await go(page, '/app/b')).not.toBe('done');
+    await waiting(page, 2);
+    await answer(page, 1, true);
+    await shows(page, 'asked');
+    expect(await path(page)).toBe('/app/asked');
+
+    // On a visit whose address the browser shows already.
+    await go(page, '/app/a');
+    await start(page, '/app/asked');
+    await waiting(page, 3);
+    await cancel();
+    expect(await go(page, '/app/b')).not.toBe('done');
+    await waiting(page, 4);
+    await answer(page, 3, true);
+    await shows(page, 'asked');
+    expect(await path(page)).toBe('/app/asked');
+
+    // With nothing under way the page stays, and nobody is asked again.
+    await cancel();
+    expect(await go(page, '/app/b')).not.toBe('done');
+    await settled(page);
+    await shows(page, 'asked');
+    expect((await read(page, 'asked')).length).toBe(4);
+  });
+}
 
 test.describe('the place on the page', () => {
   test('a new page starts at the top or at the part named, before route-change', async ({ page }) => {
@@ -1276,6 +1345,14 @@ test.describe('two route views', () => {
 test.describe('fetched ahead', () => {
   test('links and visits reuse completed results only within the freshness window; zero disables reuse', async ({ page }) => {
     await open(page);
+    await page.evaluate((fresh) => { // the clock stands, so that none of the window passes, however short it is
+      if (!fresh) return;
+      const [date, since] = [Date.now(), performance.now()];
+      Date.now = () => date;
+      performance.now = () => since;
+      const later = window.setTimeout.bind(window);
+      (window as any).setTimeout = (act: () => void, time?: number) => (time === fresh ? 0 : later(act, time));
+    }, freshFor);
     await set(page, 'load', '() => `load ${t.loads.length}`');
     await ahead(page, '/app/loaded?x=1');
     if (freshFor === 0) await settled(page);
@@ -1304,6 +1381,10 @@ test.describe('fetched ahead', () => {
       await settled(page);
       expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe('own');
       expect((await read(page, 'loads')).length).toBe(2);
+      await ahead(page, '/app/loaded?2'); // a fetch that fails is silent here too
+      await waiting(page, 3);
+      await page.evaluate(() => (window as any).t.open[2].reject(new Error('no')));
+      await settled(page);
       expect((await read(page, 'events')).filter(([type]: string[]) => type === 'route-error')).toEqual([]);
       return;
     }
@@ -1787,21 +1868,55 @@ test.describe('a change of account', () => {
 
   test('a page fetched ahead loads anew also when the script runs in the head, before there is a body', async ({ page }) => {
     await open(page);
-    const body = await page.evaluate(async (file) => {
-      const text = await (await fetch(file)).text();
-      return text.replace(/^export /gm, '');
-    }, adapter.modules.accountChange);
     served.get(page)!.body = `<!doctype html><script>if (!sessionStorage.shown) {
       sessionStorage.shown = 'yes';
       const [entry] = performance.getEntriesByType('navigation');
       Object.defineProperty(entry, 'deliveryType', { value: 'navigational-prefetch' });
       performance.getEntriesByType = () => [entry];
-    } else { window.anew = true; }</script><script>${body}</script><h1>head</h1>`;
+    } else { window.anew = true; }</script><script type="module">
+      // The module and all it imports run as a script in the head finds the page: without a body.
+      if (!window.anew) document.body.remove();
+      await import(${JSON.stringify(adapter.modules.accountChange)});
+    </script><h1>head</h1>`;
     served.get(page)!.count = 0;
     await page.goto('/app/b', { waitUntil: 'commit' });
     await page.waitForFunction(() => (window as any).anew && document.readyState === 'complete');
     expect([await page.locator('h1').isVisible(), served.get(page)!.count]).toEqual([true, 2]);
     await page.evaluate(() => { delete sessionStorage.shown; });
+  });
+
+  test('a change that comes before there is a body still hides the page and replaces it', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    served.get(page)!.held = true;
+    const [asked, left] = await Promise.all([
+      page.waitForRequest((request) => request.isNavigationRequest()),
+      page.evaluate(() => { // as a script in the head finds the document
+        const { account } = (window as any).t;
+        account.page.account = 'ann';
+        document.body.remove();
+        account.accountChanged('ben');
+        return [account.page.account, document.documentElement.style.display];
+      }),
+    ]);
+    expect([new URL(asked.url()).pathname, ...left]).toEqual(['/', 'ben', 'none']);
+  });
+
+  test('a page that is loading anew saves nothing and makes no change of its own', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    served.get(page)!.held = true; // the new document is a long time coming
+    expect(await page.evaluate(async () => {
+      const { account } = (window as any).t;
+      const drafts: string[] = [];
+      account.page.account = 'ann';
+      account.page.saveDraft = () => { drafts.push('saved'); };
+      dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      document.body.append('what the parser still adds');
+      const { session } = account.page;
+      await account.askAndWrite(async () => { throw new account.NobodySignedIn(session); }, () => {}).catch(() => {});
+      return [account.page.account, ...drafts];
+    })).toEqual(['ann']);
   });
 
   for (const [step, most] of [['its reload', 1], ['the step to /login', 2]] as const) {
@@ -2362,13 +2477,15 @@ test.describe('a change of account in place', () => {
     await set(page, 'load', 't.wait');
     await change(page, 'cat');
     await waiting(page, 2);
+    let before = await opened(page);
     await change(page, 'ben'); // nothing of cat was drawn; each router starts its visit again, and then the reload comes
-    const [first] = await running(page, 2, 6);
+    const [first] = await running(page, 2, 6, before);
     expect(await read(page, 'drafts')).toEqual([['ann', 'data', 'data']]);
     await answer(page, first, 'of ben');
     await poll(async () => (await screen(page)).filter((shown: string) => shown === 'loaded: of ben').length).toBe(1);
+    before = await opened(page);
     await change(page, 'dan'); // one router has drawn, the other one still holds what is ann's
-    await running(page, 2, 9);
+    await running(page, 2, 9, before);
     expect(await read(page, 'drafts')).toEqual([['ann', 'data', 'data'], ['ben', 'of ben']]);
     expect(await screen(page)).toEqual(['hidden', 'hidden']);
   });
@@ -2502,6 +2619,11 @@ test.describe('a change of account in place', () => {
     })).toBe(0);
   });
 
+  test('1. the list of what a change has hidden keeps no part alive', async ({ page }) => {
+    await inPlace(page);
+    expect(await page.evaluate(() => (window as any).place.app.hidden instanceof WeakMap)).toBe(true);
+  });
+
   test('5. a whole new document is loaded when another handler fails after the routers have drawn', async ({ page }) => {
     await inPlace(page);
     await page.evaluate(() => {
@@ -2523,8 +2645,9 @@ test.describe('a change of account in place', () => {
     await set(page, 'load', 't.wait');
     await change(page, 'ben');
     await waiting(page, 2);
+    const before = await opened(page);
     await change(page, 'cat');
-    const last = await running(page, 2, 6);
+    const last = await running(page, 2, 6, before);
     expect(await hidden(page)).toEqual(['', '', '']);
     for (const index of last) await answer(page, index, 'of cat');
     await poll(() => hidden(page)).toEqual(['', 'until-found', null]);
@@ -2537,12 +2660,14 @@ test.describe('a change of account in place', () => {
     await start(page, '/app/loaded?1');
     await waiting(page, 2);
     await page.evaluate(() => { document.addEventListener('route-change', () => { (window as any).place.changeInPlace('ben'); }, { capture: true, once: true }); });
+    let before = await opened(page);
     await answer(page, 0, 'of ann');
-    await running(page, 2, 5); // the visit of the other router starts again, and then the reload comes
+    await running(page, 2, 5, before); // the visit of the other router starts again, and then the reload comes
     await settled(page);
     expect(await screen(page)).toEqual(['hidden', 'hidden']);
+    before = await opened(page);
     await change(page, 'cat');
-    const last = await running(page, 2, 9);
+    const last = await running(page, 2, 9, before);
     expect((await read(page, 'drafts')).map(([account]: string[]) => account)).toEqual(['ann']);
     for (const index of last) await answer(page, index, 'of cat');
     await poll(() => screen(page)).toEqual(['loaded: of cat', 'loaded: of cat']);
@@ -2663,6 +2788,43 @@ test.describe('a change of account in place', () => {
     } finally {
       await page.unroute(none);
     }
+  });
+
+  test('5. a router that draws by itself does not give a step that brought no document more time', async ({ page }) => {
+    await page.route(none, (route) => route.fulfill({ status: 204 }));
+    try {
+      await inPlace(page);
+      await set(page, 'load', 't.wait');
+      await limits(page);
+      await change(page, 'ben');
+      await waiting(page, 2);
+      await withoutDocument(page, 1);
+      await poll(async () => (await timing(page)).length).toBe(1);
+      const first = await timing(page);
+      await page.evaluate(() => { const [view] = (window as any).t.routers; view.parentNode.append(view); }); // moved, it loads by itself
+      await waiting(page, 3);
+      await answer(page, 2, 'of ben');
+      await poll(() => screen(page)).toEqual(['loaded: of ben', 'hidden']);
+      await settled(page);
+      expect(await timing(page)).toEqual(first);
+    } finally {
+      await page.unroute(none);
+    }
+  });
+
+  test('5. a whole new document is loaded when another handler is aborted after the routers have drawn', async ({ page }) => {
+    await inPlace(page);
+    await page.evaluate(() => {
+      const { t, navigation } = window as any;
+      t.states.length = 0;
+      navigation.addEventListener('navigate', (event: any) => event.intercept({ handler: () => t.wait() }), { once: true });
+    });
+    await change(page, 'ben');
+    await poll(async () => (await read(page, 'states')).length).toBe(2); // both have drawn
+    await settled(page);
+    await page.evaluate(() => { (window as any).t.open[0].reject(new DOMException('given up', 'AbortError')); });
+    await page.waitForFunction(() => !('old' in window) && 't' in window);
+    await shows(page, 'home');
   });
 
   test('after a change of language alone the page waits for nothing, also when the step is stopped', async ({ page }) => {
@@ -2966,6 +3128,27 @@ test.describe('a view that is taken out of the document', () => {
     expect(await place(page)).toBe(900);
   });
 
+  test('a failed Back after the view was moved leaves the old page in its place', async ({ page }) => {
+    await open(page, '/app/asked');
+    await shows(page, 'asked');
+    await go(page, '/app/b');
+    await page.evaluate(() => {
+      const tall = document.createElement('div');
+      tall.style.height = '9000px';
+      document.body.append(tall);
+    });
+    await scroll(page, 400);
+    await set(page, 'answer', 't.wait');
+    await startStep(page, -1);
+    await waiting(page, 1);
+    await page.evaluate(() => { document.body.append(document.querySelector('route-view')!); });
+    await waiting(page, 2);
+    await scroll(page, 1200);
+    await page.evaluate(() => { (window as any).t.open[1].reject(new Error('no')); });
+    await poll(() => place(page)).toBe(400);
+    await shows(page, 'b');
+  });
+
   test('leaves the place to the browser on a first load without a part', async ({ page }) => {
     await open(page, '/app/full', { first: () => { (window as any).prepare = (t: any) => { t.load = t.wait; document.body.style.minHeight = '6000px'; }; } });
     await waiting(page, 1);
@@ -3151,6 +3334,19 @@ test.describe('a component may navigate, or take the view out, while its page is
   }
 
 
+  for (const [how, end] of [
+    ['is refused', '() => { t.open[0].resolve(false); }'],
+    ['fails', '() => { t.open[0].reject(new Error("no")); }'],
+    ['is stopped', '() => { window.stop(); }'],
+  ]) test(`a page overtaken as it is drawn, by a step that ${how}: route-change has come for it`, async ({ page }) => {
+    await acts(page, 'comes', '() => { t.answer = t.wait; navigation.navigate("/app/asked").finished.catch(() => {}); }');
+    await waiting(page, 1);
+    await page.evaluate((code) => { (0, eval)(`(${code})`)(); }, end);
+    await settled(page);
+    await shows(page, 'x');
+    await poll(async () => (await read(page, 'changes')).some(([, to]: string[]) => to === '/app/x')).toBe(true);
+  });
+
   test('one that moves the view each time: it stops at the limit, and no page is current', async ({ page }) => {
     await acts(page, 'comes', '() => { document.body.append(t.view); }', 5 * inARow); // far above the limit it ends by itself
     await poll(() => errors.get(page)!.length).toBe(1);
@@ -3331,19 +3527,79 @@ test.describe('a component may navigate, or take the view out, while its page is
     await shows(page, 'b');
   });
 
+  for (const drawn of [false, true]) for (const cancelFirst of [false, true]) test(`a cancelled navigation resumes a pending load when a later listener moves the view: drawn=${drawn}, cancelFirst=${cancelFirst}`, async ({ page }) => {
+    if (drawn) {
+      await open(page);
+      await shows(page, 'a');
+      await set(page, 'load', 't.wait');
+      await start(page, '/app/loaded');
+    } else {
+      await open(page, '/app/loaded', { first: () => { (window as any).prepare = (t: any) => { t.load = t.wait; }; } });
+    }
+    await waiting(page, 1);
+    await page.evaluate((first) => {
+      (window as any).navigation.addEventListener('navigate', (event: Event) => {
+        if (first) event.preventDefault();
+        document.body.append(document.querySelector('route-view')!);
+        event.preventDefault();
+      }, { once: true });
+    }, cancelFirst);
+    await go(page, '/app/b');
+    const [now] = await running(page, 1, 2, 1);
+    expect(await path(page)).toBe('/app/loaded');
+    await answerOthers(page, now, 'obsolete');
+    await answer(page, now, 'resumed');
+    await shows(page, 'loaded');
+    await settled(page);
+    expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe('resumed');
+    expect(await path(page)).toBe('/app/loaded');
+    await go(page, '/app/b');
+    await shows(page, 'b');
+  });
+
+  for (const next of ['remove', 'navigate'] as const) test(`a cancelled navigation's reconnect recovery yields to a later ${next}`, async ({ page }) => {
+    await open(page, '/app/loaded', { first: () => { (window as any).prepare = (t: any) => { t.load = t.wait; }; } });
+    await waiting(page, 1);
+    await page.evaluate((how) => {
+      (window as any).navigation.addEventListener('navigate', (event: Event) => {
+        const view = document.querySelector('route-view')!;
+        document.body.append(view);
+        event.preventDefault();
+        queueMicrotask(() => {
+          if (how === 'remove') view.remove();
+          else {
+            const { committed, finished } = (window as any).navigation.navigate('/app/b');
+            committed.catch(() => {});
+            finished.catch(() => {});
+          }
+        });
+      }, { once: true });
+    }, next);
+    await go(page, '/app/a');
+    if (next === 'navigate') await shows(page, 'b');
+    await settled(page);
+    expect(await page.evaluate(() => (window as any).t.open.map(({ signal }: any) => signal.aborted))).toEqual([true]);
+    await answerOthers(page, -1, 'obsolete');
+    await settled(page);
+    if (next === 'navigate') expect([await views(page), await path(page)]).toEqual([['b'], '/app/b']);
+    else expect(await page.evaluate(() => document.querySelector('route-view'))).toBe(null);
+  });
+
   test('a listener to currententrychange moves the view: the loader of the first visit is stopped, and only the last one draws', async ({ page }) => {
     await open(page);
     await shows(page, 'a');
     await set(page, 'load', 't.wait');
     await set(page, 'events', '[]');
     await page.evaluate(() => { (window as any).navigation.addEventListener('currententrychange', () => { document.body.append(document.querySelector('route-view')!); }, { once: true }); });
+    let before = await opened(page);
     await start(page, '/app/loaded');
-    const [now] = await running(page, 1, 2);
+    const [now] = await running(page, 1, 2, before);
     await answerOthers(page, now, 'first');
     await settled(page);
     expect([await views(page), await read(page, 'events')]).toEqual([['a'], []]);
+    before = await opened(page);
     await clear(page); // the last one can still be started again
-    const [last] = await running(page, 1, 3);
+    const [last] = await running(page, 1, 3, before);
     expect(last).toBeGreaterThan(now);
     await answerOthers(page, last, 'before');
     await answer(page, last, 'last');
@@ -3354,6 +3610,17 @@ test.describe('a component may navigate, or take the view out, while its page is
     await go(page, '/app/b');
     await shows(page, 'b');
     expect(await page.evaluate(() => document.querySelectorAll('route-view h1').length)).toBe(1);
+  });
+
+  test('moving at currententrychange draws a page without guard and loader once', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    await set(page, 'events', '[]');
+    await page.evaluate(() => { (window as any).navigation.addEventListener('currententrychange', () => { document.body.append(document.querySelector('route-view')!); }, { once: true }); });
+    await start(page, '/app/b');
+    await shows(page, 'b');
+    await settled(page);
+    expect((await read(page, 'events')).map(([type]: string[]) => type)).toEqual(['route-change']);
   });
 
   test('a leave guard that navigates by itself: that step counts, not its answer', async ({ page }) => {

@@ -30,7 +30,8 @@ is the tab named `a`, `panel:a` is its panel, `control:a` is the button or text 
 - `add`: the page adds that tab and its panel after the last one; then wait until it is drawn.
 - `remove`: the page removes that tab and its panel; then wait until it is drawn.
 - Where `render` has `width`, the group stands in a box that wide, in CSS pixels, on a page that is higher
-  than the window can show at once. Add no other styles of your own.
+  than the window can show at once. Add no other styles of your own. With `below`, the group stands just below what the
+  window shows, and the page is at its top when the group is connected.
 - `scroll-list`: scroll the list of tabs, and nothing else, to its `start`, its `middle` or its `end`, in reading
   direction.
 - `scroll-page`: scroll the page down until the whole list is just above the window.
@@ -72,7 +73,7 @@ Prove the driver first: for each key, one sample that breaks that key MUST fail.
 | `moreEach` | after each `scroll-list` step, in order, the sides on which a sighted reader sees that more tabs follow: `start`, `end`, both (in that order) or none |
 | `chosenInView` | whether the whole chosen tab can be seen inside the list after the last step, without any further scrolling of the list |
 | `focusedInView` | whether the whole tab that has the focus can be seen inside the list after the last step, without any further scrolling of the list |
-| `pageMoved` | whether the page stands at another scroll place, down or sideways, than it did right before the last step |
+| `pageMoved` | whether the page stands at another scroll place, down or sideways, than it did right before the last step; where that step is `render`, right before the group was connected |
 
 `listScrolls`, `tabRows`, `moreEach`, `chosenInView`, `focusedInView`, `pageMoved` and `sideScroll` need a real browser.
 
@@ -92,6 +93,7 @@ The case names are short for `tabs/group/<name>`.
 | does not warn about a tab without a panel | `first-tab-without-a-panel` | `warned` |
 | shows a panel that has no tab | `panel-without-a-tab` | `shown` `warned` |
 | ignores default | `default-starts` | `selected` `shown` |
+| ignores default | `tab-that-starts-comes-into-view` | `selected` |
 | chooses nothing for an unknown default | `default-unknown-name` | `selected` `shown` |
 | lets default name a tab that cannot be chosen | `default-names-a-disabled-tab` | `selected` `shown` |
 | leaves the list without its role | `roles-and-names` | `listRole` |
@@ -143,6 +145,8 @@ The case names are short for `tabs/group/<name>`.
 | shows no mark where more tabs follow | `narrow-list-shows-where-more-follows` | `moreEach` |
 | marks more tabs on the far side only | `narrow-list-shows-where-more-follows` | `moreEach` |
 | leaves a tab chosen by the page out of view | `tab-chosen-by-the-page-comes-into-view` | `chosenInView` |
+| leaves the tab that starts out of view | `tab-that-starts-comes-into-view` | `chosenInView` |
+| scrolls the page to show the tab that starts | `tab-that-starts-comes-into-view` | `pageMoved` |
 | scrolls the page to show the tab chosen by the page | `tab-chosen-by-the-page-comes-into-view` | `pageMoved` |
 | leaves the tab with the focus out of view | `tab-with-the-focus-comes-into-view` | `focusedInView` |
 
@@ -169,7 +173,7 @@ report those cases as not run.
 | TB-10 | `set-by-the-page` `disabled-tab-by-press-and-by-the-page` | |
 | TB-11 | `group-in-a-panel` | a press on a tab of the inner group |
 | TB-12 | `tab-added-later` `chosen-tab-removed` | whether a removal sends an event; the last tab removed |
-| TB-13 | `narrow-list-scrolls-inside-itself` `narrow-list-shows-where-more-follows` `tab-chosen-by-the-page-comes-into-view` `tab-with-the-focus-comes-into-view` | a page that reads right to left; the tab that starts, chosen but not by a step; whether the page itself scrolls to a tab that the reader reaches by key, as browsers do; a box that changes its width later |
+| TB-13 | `narrow-list-scrolls-inside-itself` `narrow-list-shows-where-more-follows` `tab-chosen-by-the-page-comes-into-view` `tab-with-the-focus-comes-into-view` `tab-that-starts-comes-into-view` | a page that reads right to left; whether the page itself scrolls to a tab that the reader reaches by key, as browsers do; a box that changes its width later |
 
 Also not graded: `sync`, `view:lazy`, `hidden-mode` and view transitions, which have no rule yet; the size of a tab
 (PP-4) and its colours (PP-5).

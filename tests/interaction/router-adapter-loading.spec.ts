@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
-import { dirname, relative, resolve } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { ADAPTER, loadAdapter } from './fixtures/router-tab';
 
@@ -14,7 +14,7 @@ for (const waitingIn of ['neither', 'adapter', 'dependency'] as const) {
     const file = testInfo.outputPath('marked adapter #%.mjs');
     writeFileSync(testInfo.outputPath('mark.mjs'), `${waitingIn === 'dependency' ? 'await Promise.resolve();' : ''}\nexport const mark = 'marked';\n`);
     writeFileSync(file, `import { mark } from './mark.mjs';
-export * from ${JSON.stringify(`./${relative(dirname(file), sample)}`)};
+export * from ${JSON.stringify(`./${relative(dirname(file), sample).split(sep).map(encodeURIComponent).join('/')}`)};
 export { mark };
 ${waitingIn === 'adapter' ? 'await Promise.resolve();' : ''}
 `);

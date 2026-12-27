@@ -69,7 +69,7 @@ const redraw = (
  */
 const el = (
   id: string,
-  kind: 'link' | 'button' | 'badge' | 'field' | 'drawing',
+  kind: 'link' | 'holder' | 'button' | 'badge' | 'field' | 'drawing' | 'image' | 'closed',
   more: { words?: string; name?: string; href?: string; decoration?: boolean },
   ...places: [string, number][]
 ) => ({ id, kind, ...more, places: places.map(([column, record]) => ({ column, record })) });
@@ -89,6 +89,12 @@ const noteFields = (first: number, second: number) => [
   el('f2', 'field', { name: 'Note on Ben' }, ['note', second]),
 ];
 const noted = (who: string[]) => [column('who', 'Who', who), column('note', 'Note', [null, null])];
+/** One element that holds a link and one that cannot be looked into. */
+const linkedElements = [
+  el('h', 'holder', { words: 'Price rounding', href: '/reviews/7' }, ['review', 0]),
+  el('c', 'closed', { words: 'Inside', name: 'Late' }, ['review', 1]),
+];
+const refusedLater = [names(['Ada', 'Ben']), column('review', 'Review', [null, null])];
 const typeInTheSecond = [{ do: 'focus', record: 1, column: 'note' }, { do: 'type', element: 'f2', text: 'half a sentence' }];
 
 export const recordTableSuite: ConformanceVectorSuite = {
@@ -345,12 +351,23 @@ export const recordTableSuite: ConformanceVectorSuite = {
       elementsIn: [[1, 'review', 'm']], linkTargets: [], textRead: ['Price rounding', 'Late'], refusedSaid: [true, true],
       warned: true,
     }),
+    withElements('a-refusal-that-comes-later-takes-the-elements-out', refusedLater, linkedElements, {
+      elementsIn: [], linkTargets: [], textRead: ['Price rounding', 'Late'], refusedSaid: [true, true], warned: true,
+    }, [{ do: 'set', properties: {}, columns: { review: { links: [false, refused] } }, elements: linkedElements }]),
+    withElements('an-element-that-goes-leaves-the-focus-on-the-part', noted(['Ada', 'Ben']), noteFields(0, 1), {
+      elementsIn: [[0, 'note', 'f1']], focusOn: 'part',
+    }, [...typeInTheSecond, {
+      do: 'set', properties: { keys: ['a', 'b'] }, columns: {}, elements: noteFields(0, 1).slice(0, 1),
+    }], { keys: ['a', 'b'] }),
     withElements('an-element-with-nothing-to-say-is-missing', [names(['Ada']), column('trend', 'Trend', [null])], [
       el('d', 'drawing', {}, ['trend', 0]),
     ], { elementsIn: [[0, 'trend', 'd']], whyNot: ['none'], warned: true }),
     withElements('a-decoration-needs-no-words', [names(['Ada']), column('mark', 'Mark', [null])], [
       el('d', 'drawing', { decoration: true }, ['mark', 0]),
     ], { elementsIn: [[0, 'mark', 'd']], whyNot: [], warned: false }),
+    withElements('an-image-with-an-empty-alt-is-decoration', [names(['Ada']), column('mark', 'Mark', [null])], [
+      el('i', 'image', {}, ['mark', 0]),
+    ], { elementsIn: [[0, 'mark', 'i']], whyNot: [], warned: false }),
     withElements('a-given-reason-stands-beside-a-decoration', [
       names(['Ada']), column('mark', 'Mark', [null], { absences: [unknown] }),
     ], [el('d', 'drawing', { decoration: true }, ['mark', 0])], {

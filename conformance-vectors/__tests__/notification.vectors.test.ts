@@ -40,6 +40,20 @@ describe('notification on the model', () => {
     expect(broken(v, runVector(v))).toEqual([]);
   });
 
+  it('an id that is made up is never one that the page gave', () => {
+    const got = runVector({
+      ...cases.find((v) => short(v.id) === 'ids')!,
+      steps: [
+        { do: 'render', attributes: { 'stack-limit': '5' } },
+        { do: 'show', message: 'One', id: 'made-2' },
+        ...['Two', 'Three', 'Four'].map((message) => ({ do: 'show', message })),
+      ],
+      expect: {},
+      observeVia: ['shown'],
+    } as unknown as (typeof cases)[number]);
+    expect(got.shown).toEqual(['One', 'Two', 'Three', 'Four']);
+  });
+
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
   });

@@ -102,7 +102,7 @@ export function readPrep({ item, repo, cwd = REPO_ROOT } = {}) {
   }
   const path = resolveCardPath({ item, cwd });
   const raw = readFileSync(path, 'utf8');
-  const parsed = requireCjs('gray-matter')(raw);
+  const parsed = requireCjs('../lib/front-matter.cjs')(raw);
   const frontmatter = parsed?.data && typeof parsed.data === 'object' ? parsed.data : {};
   const body = typeof parsed?.content === 'string' ? parsed.content : '';
   const scope = Array.isArray(frontmatter.scope) ? frontmatter.scope : [];

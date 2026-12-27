@@ -34,7 +34,7 @@ export const app = {
   passing: false, // the page's leave guard lets the step of a change pass
   drawn: 'ann', // whose content is drawn. null: the account has changed, and nothing new is drawn yet
   before: new WeakSet(), // at the last change of account: the pages that the routers held
-  hidden: new Map(), // what a change has hidden and nothing has shown again, with the value of `hidden` that it had
+  hidden: new WeakMap(), // what a change has hidden and nothing has shown again, with the value of `hidden` that it had; it keeps no part alive that the page drops
   limit: 10_000, // milliseconds that another document may take to come, once it has overtaken a change
   saveDraft(account, routers) {}, // for that account, and only what is in these routers or in the page's own parts for it
 };
@@ -94,26 +94,29 @@ function waitForRouters() {
   watch.abort(); // the newer change waits for all of them
   const { signal } = watch = new AbortController();
   const waiting = new Set(routers);
-  let [step, timer] = [true, 0]; // step: one is under way, the reload or a newer one
+  // step: one is under way, the reload or a newer one. stopped: it has ended with AbortError, and no newer one has started.
+  let [step, stopped, task, deadline] = [true, false, 0, 0];
   const look = () => {
     if (navigation.transition) return; // the step goes on in this document; its end is told
-    if (!step && [...waiting].some((router) => router.isConnected)) anew(); // it has ended, and brought nothing
+    if (!step && (stopped || [...waiting].some((router) => router.isConnected))) anew(); // it has ended, and brought nothing
     else if (!step) watch.abort(); // it has ended, and all have drawn
     // Another document is on its way. If none comes, as at a download, nothing tells the page. One that is only slow is
-    // overtaken here: the person then gets the start page, or the sign-in page.
-    else timer = setTimeout(() => { step = false; look(); }, app.limit);
+    // overtaken here: the person then gets the start page, or the sign-in page. A router that draws gives no more time.
+    else deadline ||= setTimeout(() => { deadline = 0; step = false; look(); }, app.limit);
   };
-  const soon = () => { clearTimeout(timer); timer = setTimeout(look); };
-  signal.addEventListener('abort', () => clearTimeout(timer));
+  const soon = () => { clearTimeout(task); task = setTimeout(look); };
+  const forget = () => { clearTimeout(deadline); deadline = 0; }; // the time was for the step before
+  signal.addEventListener('abort', () => { clearTimeout(task); forget(); });
   for (const router of waiting) {
     router.addEventListener('route-change', ({ target }) => { if (target === router && !isOld(router) && waiting.delete(router)) soon(); }, { signal });
     router.addEventListener('route-error', anew, { signal });
   }
   // A step that overtakes another one comes after the end of that one.
-  navigation.addEventListener('navigate', (event) => { if (event.downloadRequest == null && !event.signal.aborted) { step = true; soon(); } }, { signal });
+  navigation.addEventListener('navigate', (event) => { if (event.downloadRequest == null && !event.signal.aborted) { [step, stopped] = [true, false]; forget(); soon(); } }, { signal });
   for (const end of ['navigateerror', 'navigatesuccess']) navigation.addEventListener(end, ({ error }) => {
-    if (error && error.name !== 'AbortError') anew(); // it has failed; one that was stopped or overtaken has not
-    else { step = false; soon(); }
+    if (error && error.name !== 'AbortError') anew(); // it has failed
+    // Stopped or overtaken. Which of the two shows within this task: a newer step tells of itself after this.
+    else { [step, stopped] = [false, !!error]; forget(); soon(); }
   }, { signal });
   soon();
 }

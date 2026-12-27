@@ -61,6 +61,11 @@
   "status": "draft",
   "type": "Component",
   "summary": "The persistent app-shell surface that hosts long-running work after it goes async — the receiving end of a Loader's escalation:async handoff. Renders one entry per registered task with per-task progress (the Loader's own state machine, hosted off-view), per-task retry delegating to Reliability, and arms the navigation-away / before-unload guard while any task is in flight. Distinct from the Feedback Intent (transient toasts) and the Loader Intent (in-view pending state that dies with its view).",
+  "implementedBy": "@frontierui/blocks/background-task-surface/index.ts",
+  "exports": [
+    "BackgroundTasksElement",
+    "registerBackgroundTasks"
+  ],
   "implementsIntent": "background-task",
   "composesIntents": [
     "loader",

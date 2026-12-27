@@ -4,6 +4,11 @@
   "status": "draft",
   "type": "Component",
   "summary": "One or two pictures of one thing, each with a visible word such as Before and After, and one text that says what changed. A press opens one large, with a switch between the two. The page reads in full without script.",
+  "implementedBy": "@frontierui/blocks/picture-pair/index.ts",
+  "exports": [
+    "PicturePairElement",
+    "registerPicturePair"
+  ],
   "tagName": "we-picture-pair",
   "relatedProject": "webblocks",
   "dependsOn": [],

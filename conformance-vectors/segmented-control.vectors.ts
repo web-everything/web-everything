@@ -17,7 +17,7 @@ const map: Option = { value: 'map', words: 'Map' };
 const off = (option: Option): Option => ({ ...option, disabled: true });
 
 const row = (
-  attributes: Attributes = {}, options: Option[] = [list, grid, map], page: { dir?: 'rtl'; width?: 'narrow' } = {},
+  attributes: Attributes = {}, options: Option[] = [list, grid, map], page: { dir?: 'rtl'; width?: 'narrow' | 'wide' } = {},
 ): ConformanceStep => ({
   do: 'render', part: 'segmented-control', attributes: { label: 'View', name: 'view', ...attributes }, options, ...page,
 });
@@ -129,6 +129,8 @@ export const segmentedControlSuite: ConformanceVectorSuite = {
       readings: [{ chosen: ['map'] }], chosen: ['grid'], events: ['input', 'change'],
     }),
     one('none-chosen-nothing-sent', [row()], { sent: {} }),
+    one('wide-every-option-is-seen-at-once', [row({ value: 'list' }, [list, grid, map], { width: 'wide' })],
+      { seenAtOnce: ['list', 'grid', 'map'] }),
     one('narrow-every-option-can-be-reached', [row({ value: 'list' }, [
       { value: 'list', words: 'List of all entries' }, { value: 'grid', words: 'Grid of small cards' },
       { value: 'map', words: 'Map of every place' }, { value: 'chart', words: 'Chart of the totals' },

@@ -19,16 +19,26 @@ const norm = (s: string) => s.replace(/>\s+</g, '><').replace(/\s+/g, ' ').trim(
  * Whether `lift` takes four times as long for four times as much, and not sixteen times. A clock alone would also measure what else
  * the machine does, so the best of up to five tries counts. Under 50 ms nothing is slow: at these
  * lengths a reader that looks at everything again and again takes longer.
+ * One step alone can cost more on a slow machine, for example when a longer text no longer fits where the short one did. So a
+ * step over the limit counts only when the next one, from this length to four times as much, is over it too. A reader that
+ * looks at everything again takes sixteen times as long at both.
  */
-const expectSteady = (source: (length: number) => string, length: number) => {
-  const time = (text: string) => { const start = performance.now(); lift(text); return performance.now() - start; };
-  const [short, long] = [source(length / 4), source(length)];
-  let [least, most] = [Infinity, Infinity];
-  for (let round = 0; round < 5 && most >= 50 && !(most < 8 * least); round++) {
-    least = Math.min(least, time(short));
-    most = Math.min(most, time(long));
-  }
-  if (most >= 50) expect(most / least, `${most} ms, and ${least} ms for a quarter of it`).toBeLessThan(8);
+const expectSteady = (source: (length: number) => string, length: number, read: (text: string) => unknown = lift) => {
+  const time = (text: string) => { const start = performance.now(); read(text); return performance.now() - start; };
+  const step = (from: number, tries: number) => {
+    const [short, long] = [source(from), source(from * 4)];
+    let [least, most] = [Infinity, Infinity];
+    for (let round = 0; round < tries && most >= 50 && !(most < 8 * least); round++) {
+      least = Math.min(least, time(short));
+      most = Math.min(most, time(long));
+    }
+    return { least, most, over: most >= 50 && !(most < 8 * least) };
+  };
+  const first = step(length / 4, 5);
+  if (!first.over) return;
+  const next = step(length, 3);
+  const said = [first, next].map(({ least, most }) => `${most} ms, and ${least} ms for a quarter of it`).join('; then ');
+  expect(next.over, said).toBe(false);
 };
 
 describe('lower — vdom JSX → declarative-static', () => {
@@ -837,6 +847,15 @@ describe('the lifted JSX shows what the templates say', () => {
     ['escaped quotes after one that never closes', (n) => `<template type="for-each" items="rows as row"><b>{{ "${'\\"'.repeat(n)} }}</b></template>`, 60_000],
     ['a condition with many brackets', (n) => `<template is="if" condition="${'('.repeat(n)}ok${')'.repeat(n)}">x</template>`, 16_000],
   ])('reads %s in steady time', (_name, source, length) => expectSteady(source, length));
+
+  it('finds a reader that takes sixteen times as long for four times as much', () => {
+    // It waits by the clock, 60 ms for 400 elements, so that it is as slow on every machine.
+    const again = (text: string) => {
+      const until = performance.now() + 60 * (text.split('<p></p>').length / 400) ** 2;
+      while (performance.now() < until);
+    };
+    expect(() => expectSteady((n) => '<p></p>'.repeat(n), 400, again)).toThrow(/for a quarter of it; then /);
+  }, 60_000);
 });
 
 describe('round trip: lower, then lift, gives JSX with the same value', () => {

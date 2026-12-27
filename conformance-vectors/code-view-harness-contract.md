@@ -74,7 +74,9 @@ The reporting model in [`__tests__/code-view.fixture.ts`](./__tests__/code-view.
 [`__tests__/code-view.vectors.test.ts`](./__tests__/code-view.vectors.test.ts): **reports a case as incomplete,
 never passed, and names each missing observation** (also undefined and inherited observations), and **reports
 readable failures alongside every unreadable key**. In this model a driver omits keys that it cannot read;
-the report names all of them in `incomplete` and sets `passed` to false even if the driver supplies `passed: true`. These tests
+the report names all of them in `incomplete` and sets `passed` to false even if the driver supplies `passed: true`.
+[`__tests__/incomplete-results.test.ts`](./__tests__/incomplete-results.test.ts) asks the same for every suite whose
+harness contract says that such a case is never reported as passed. These tests
 prove the reporting model; each implementation still has to prove its own driver.
 
 ## Faulty samples

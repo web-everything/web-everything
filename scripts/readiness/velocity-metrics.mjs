@@ -273,7 +273,7 @@ function gatherItems(errors) {
   const require = createRequire(import.meta.url);
   let matter;
   try {
-    matter = require('gray-matter');
+    matter = require('../lib/front-matter.cjs');
   } catch {
     errors.push('gray-matter unavailable — cannot read backlog');
     return [];

@@ -8,10 +8,13 @@ export function askBeforeLeaving(ask, view) {
   let drawn = 0; // pages this view has drawn
   let refused = 0; // times the person has said no here
   view.addEventListener('route-change', ({ target }) => { if (target === view) drawn += 1; }); // not a nested view's
+  // What a yes was to: the address, and whether it is loaded, replaced or gone to. A step back is asked again as a push.
+  const step = ({ url, navigationType }) => `${navigationType === 'traverse' ? 'push' : navigationType} ${url.href}`;
   return function guard(to) {
     // The step that follows a yes carries, as its info, the guards that have agreed to it, so that nobody is asked twice.
-    const agreed = to.info instanceof Agreed ? to.info : new Agreed(); // each with its two counts at the yes: if one has grown, it asks again
-    if (agreed.get(guard) === drawn + refused) return true;
+    const agreed = to.info instanceof Agreed ? to.info : new Agreed(); // each with its two counts and the step of its yes
+    const given = agreed.get(guard); // it asks again once a count has grown, or for another step
+    if (given?.count === drawn + refused && given.step === step(to)) return true;
     const asked = drawn; // a yes counts only if no page has been drawn since
     const entry = navigation.currentEntry; // a reload and a replace act on the current entry: a yes to one counts for this one only
     ask().then((yes) => {
@@ -19,7 +22,7 @@ export function askBeforeLeaving(ask, view) {
       if (yes && !view.isConnected) console.error('[router] this leave guard belongs to a router that is no longer in the document');
       if (!yes || drawn !== asked || !view.isConnected) return;
       if (/^(reload|replace)$/.test(to.navigationType) && navigation.currentEntry !== entry) return;
-      const info = agreed.set(guard, drawn + refused);
+      const info = agreed.set(guard, { count: drawn + refused, step: step(to) });
       if (to.navigationType === 'reload') navigation.reload({ state: to.state, info });
       else navigation.navigate(to.url.href, { state: to.state, info, history: to.navigationType === 'replace' ? 'replace' : 'auto' });
     });

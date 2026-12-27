@@ -35,7 +35,7 @@ const row = (
 const el = (
   id: string,
   slot: 'title' | 'note' | 'state' | 'end',
-  kind: 'link' | 'button' | 'badge' | 'field' | 'drawing' | 'closed',
+  kind: 'link' | 'holder' | 'button' | 'badge' | 'field' | 'drawing' | 'image' | 'closed',
   more: { words?: string; name?: string; href?: string; decoration?: boolean } = {},
 ) => ({ id, slot, kind, ...more });
 
@@ -45,7 +45,7 @@ const withElements = (
   attributes: Record<string, string>,
   elements: ReturnType<typeof el>[],
   expect: Record<string, unknown>,
-  after: { do: string; element: string; words?: string }[] = [],
+  after: { do: string; element?: string; words?: string; attributes?: Record<string, string>; properties?: Record<string, unknown> }[] = [],
   properties: Record<string, unknown> = {},
 ) => {
   const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
@@ -194,9 +194,15 @@ export const recordListSuite: ConformanceVectorSuite = {
     withElements('a-decoration-needs-no-words', { title }, [el('s', 'state', 'drawing', { decoration: true })], {
       saysMissing: false, warned: false, elementsShown: ['s'],
     }),
+    withElements('an-image-with-an-empty-alt-is-decoration', { title }, [el('s', 'state', 'image')], {
+      saysMissing: false, warned: false, elementsShown: ['s'],
+    }),
     withElements('a-mark-of-decoration-taken-away', { title }, [el('s', 'state', 'drawing', { decoration: true })], {
       saysMissing: true, warned: true,
     }, [{ do: 'unmark', element: 's' }]),
+    withElements('a-mark-on-one-of-two-silent-elements-is-not-enough', { title }, [
+      el('d', 'state', 'drawing', { decoration: true }), el('s', 'state', 'drawing'),
+    ], { saysMissing: true, warned: true, elementsShown: ['d', 's'] }),
     withElements('a-title-is-no-decoration', {}, [el('t', 'title', 'drawing', { decoration: true })], {
       saysMissing: true, warned: true,
     }),
@@ -210,6 +216,20 @@ export const recordListSuite: ConformanceVectorSuite = {
     withElements('a-refused-link-does-not-come-back-in-an-element', { title: texts.title, 'link-refused': '' }, [
       el('t', 'title', 'link', { words: title, href: '/own/7' }),
     ], { elementsShown: [], text: [title], followed: null, saysRefused: true, warned: true }),
+    withElements('a-refusal-that-comes-later-takes-the-element-out', { title: texts.title }, [
+      el('t', 'title', 'link', { words: title, href: '/own/7' }),
+    ], { elementsShown: [], text: [title], followed: null, saysRefused: true, warned: true },
+    [{ do: 'set', attributes: { 'link-refused': '' }, properties: {} }]),
+    withElements('an-element-that-holds-a-link-is-kept-out-too', { title: texts.title }, [
+      el('t', 'title', 'holder', { words: title, href: '/own/7' }),
+    ], { elementsShown: [], text: [title], followed: null, saysRefused: true, warned: true }, [], { link: false }),
+    withElements('a-closed-element-beside-a-refused-link-is-kept-out', { title: texts.title }, [
+      el('t', 'title', 'closed', { words: 'Inside', name: title }),
+    ], { elementsShown: [], text: [title], saysRefused: true, warned: true }, [],
+    { link: { kind: 'address', state: 'refused', reason: 'policy' } }),
+    withElements('null-beside-an-element-is-no-refusal', { title: texts.title }, [
+      el('t', 'title', 'link', { words: title, href: '/own/7' }),
+    ], { elementsShown: ['t'], followed: '/own/7', saysRefused: false, warned: false }, [], { link: null }),
     withElements('a-hidden-title-shows-no-element', {}, [titleBadge], {
       elementsShown: [], noText: [title], notTold: [title], saysHidden: true, warned: true,
     }, [], { absence: { reason: 'hidden' } }),

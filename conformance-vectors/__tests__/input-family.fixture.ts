@@ -48,7 +48,13 @@ type Step = {
 const types = ['text', 'search', 'email', 'url', 'tel', 'password'];
 const passedOn = ['maxlength', 'autocomplete', 'inputmode', 'data-row'];
 const numeric = /^-?(\d+(\.\d+)?|\.\d+)$/;
-const decimals = (n: number) => String(n).split('.')[1]?.length ?? 0;
+/** How many decimals a number has, also one that is written with an exponent, such as 1e-7. */
+const decimals = (n: number) => {
+  const [digits, power = '0'] = String(n).split('e');
+  return Math.max(0, (digits.split('.')[1]?.length ?? 0) - Number(power));
+};
+/** A number as a reader would type it, without an exponent. */
+const written = (n: number) => (String(n).includes('e-') ? n.toFixed(decimals(n)) : String(n));
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
@@ -167,7 +173,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
     if (!is('adds decimals without rounding')) next = Number(next.toFixed(Math.max(decimals(step), decimals(start))));
     if (!is('steps past the ends') && ((max !== undefined && next > max) || (min !== undefined && next < min))) return;
-    content = String(next);
+    content = written(next);
     caret = content.length;
     if (!(pressed && !has('max') && is('sends no events from the buttons'))) {
       send('input');

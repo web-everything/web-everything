@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runFixCli, renderPrContext, SANDBOX_PREAMBLE, parseFixRunArgv } from '../fix-run.mjs';
 import { fixDetachedProvider } from '../dispatch-providers/fix.mjs';
+import { localTestsSection } from '../../conveyor/fix-context-pack.mjs';
 import { createFixBorrowGate, recordBorrowOutcome, recentBorrowFailures } from '../../lib/fix-slot-borrow.mjs';
 import { countLiveFixSessions, createDispatchThrottle, isBorrowedRunnerDead } from '../../lib/dispatch-throttle.mjs';
 import {
@@ -32,6 +33,15 @@ describe('(4) the launch bug: the agent is given the reviewer finding', () => {
     expect(t).toContain('NEW ask');
     expect(t).not.toContain('OLD ask');
     expect(SANDBOX_PREAMBLE).toMatch(/PR CONTEXT/);
+  });
+  it('tells the agent to run its tests again after the fix, because no verify gate follows this launcher', () => {
+    const rule = localTestsSection('proof-only', 'fix');
+    expect(rule).toContain('Do NOT re-run it after the fix');
+    // The launcher's words stand before the brief and say that they win over it.
+    expect(SANDBOX_PREAMBLE).toContain('it wins over the brief below');
+    expect(SANDBOX_PREAMBLE).toMatch(/NO verify gate runs after you/);
+    expect(SANDBOX_PREAMBLE).toMatch(/again AFTER the fix \(`npm run test:unit -- <files>`\)/);
+    expect(SANDBOX_PREAMBLE).toMatch(/Never report an unrun test as passed/);
   });
   it('a PR with no finding is a failure, not a silent no-change', () => {
     expect(() => renderPrContext({ title: 'T', body: 'B', comments: [{ body: 'hi' }] })).toThrow(/no-finding/);

@@ -8,18 +8,19 @@
   "composesIntents": [
     "selection"
   ],
+  "implementedBy": "@frontierui/blocks/checkbox/index.ts",
   "exports": [
-    "CheckboxElement",
-    "CheckboxGroupElement"
+    "WeCheckbox",
+    "WeCheckboxGroup"
   ],
   "tagName": [
     {
       "tag": "we-checkbox",
-      "class": "CheckboxElement"
+      "class": "WeCheckbox"
     },
     {
       "tag": "we-checkbox-group",
-      "class": "CheckboxGroupElement"
+      "class": "WeCheckboxGroup"
     }
   ],
   "attributes": [

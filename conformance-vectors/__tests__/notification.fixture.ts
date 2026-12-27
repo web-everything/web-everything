@@ -157,7 +157,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
     if (!step.severity && is('gives no severity when none is given')) severity = undefined;
     const given = step.id;
-    const id = given ?? `made-${++made}`;
+    if (given === undefined) do made += 1; while (ids.includes(`made-${made}`));
+    const id = given ?? `made-${made}`;
     ids.push(id);
     returned.push(given ?? (!step.id && is('returns nothing when no id is given') ? '' : 'new'));
     const duration = timeFor(severity, step.duration, step.action);

@@ -276,6 +276,24 @@ describe('detail panel cases on the model', () => {
     expect(broken(closing, left)).toEqual(['readsBegun']);
   });
 
+  it('reports a list with an empty place as wrong, and does not break on it', () => {
+    const v = lifecycle('read-ahead-after-a-jump');
+    const holed: unknown[] = ['1', '13', '24', '12'].map((id) => ({ id, shown: id, running: false }));
+    holed.length = 6;
+    expect(broken(v, { readsBegun: holed })).toEqual(['readsBegun']);
+    const beside = lifecycle('abort-back-and-forth');
+    const readsBegun = ['9', '5', '6'].map((id) => ({ id, shown: id, running: false }));
+    expect(judged(beside, { abortedReads: new Array(1), liveReads: ['6'], readsBegun }, { readsAllRows: true }).wrong).toEqual(['abortedReads']);
+  });
+
+  it('names what differs in a case that is not graded', () => {
+    const v = lifecycle('abort-back-and-forth');
+    const readsBegun = ['9', '5', '6'].map((id) => ({ id, shown: id, running: false }));
+    const judge = (abortedReads: string[]) => judged(v, { abortedReads, liveReads: ['6'], readsBegun }, { readsAllRows: true });
+    expect(judge([])).toEqual({ id: v.id, passed: false, wrong: [], notGraded: true, unlike: ['abortedReads'] });
+    expect(judge(['5'])).toEqual({ id: v.id, passed: false, wrong: [], notGraded: true });
+  });
+
   it('takes the rows named as shown only in the order of the steps', () => {
     const v = lifecycle('read-ahead-after-a-jump');
     const read = (id: string, shown: string | null) => ({ id, shown, running: false });
