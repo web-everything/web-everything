@@ -1208,9 +1208,39 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Checkbox",
-          "description": "Native-first over `<input type=\"checkbox\">`: a single boolean control, a checkbox group (multi-select), and the `indeterminate` (mixed) tri-state. Realizes the `input` boolean control and composes `selection` (model: multiple) for groups; the indeterminate state maps to `aria-checked=\"mixed\"` on a group parent. Zero JS for the single/standalone case (the native element IS the block); a thin behavior only coordinates a group's mixed-state parent. Sliced from #468 (form-control inventory).",
+          "name": "CheckboxElement",
+          "description": "Native-first over `<input type=\"checkbox\">`: a single boolean control, a checkbox group (multi-select), and the `indeterminate` (mixed) tri-state. Realizes the `input` boolean control and composes `selection` (model: multiple) for groups; the box above a group says all, none or some, with `aria-checked=\"mixed\"` for some. Zero JS for the single/standalone case (the native element IS the block); a thin behavior only coordinates a group. Sliced from #468 (form-control inventory).",
+          "customElement": true,
+          "tagName": "we-checkbox",
           "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the box or of the group, seen with it."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the box and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
             {
               "name": "checked",
               "type": {
@@ -1225,7 +1255,7 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "The mixed tri-state — maps to `aria-checked=\"mixed\"` on a group parent.",
+              "description": "Partly on: told as mixed and seen as its own sign. The reader's press ends it; never sent as a value.",
               "default": "false"
             },
             {
@@ -1249,7 +1279,7 @@
               "type": {
                 "text": "string"
               },
-              "description": "Form field name the value is submitted under."
+              "description": "Form field name the value is submitted under; on a group, the values of the options that are on."
             },
             {
               "name": "value",
@@ -1268,7 +1298,7 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Gets or sets the checked state.",
+              "description": "Gets or sets the checked state. Setting it sends no event.",
               "reflects": true,
               "attribute": "checked"
             },
@@ -1279,7 +1309,45 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Gets or sets the mixed tri-state (display-only; not submitted)."
+              "description": "Gets or sets the mixed tri-state (display-only; not submitted). Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed the box."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The reader's change is done. On a box it is the platform's event. On a group it is a CustomEvent, one for each change; `detail.values` holds the values that are on."
             }
           ],
           "x-webeverything": {
@@ -1296,14 +1364,60 @@
             "blockType": "Component",
             "status": "draft"
           }
+        },
+        {
+          "kind": "class",
+          "name": "CheckboxGroupElement",
+          "customElement": true,
+          "tagName": "we-checkbox-group",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the box or of the group, seen with it."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "Form field name the value is submitted under; on a group, the values of the options that are on."
+            },
+            {
+              "name": "select-all",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words of one box above, which says all, none or some and sets every box that is not disabled. Without the attribute there is none."
+            }
+          ],
+          "events": [
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The reader's change is done. On a box it is the platform's event. On a group it is a CustomEvent, one for each change; `detail.values` holds the values that are on."
+            }
+          ]
         }
       ],
       "exports": [
         {
           "kind": "js",
-          "name": "Checkbox",
+          "name": "CheckboxElement",
           "declaration": {
-            "name": "Checkbox",
+            "name": "CheckboxElement",
+            "module": "@frontierui/blocks/checkbox/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "CheckboxGroupElement",
+          "declaration": {
+            "name": "CheckboxGroupElement",
             "module": "@frontierui/blocks/checkbox/index.ts"
           }
         }
@@ -7740,8 +7854,74 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "SegmentedControl",
-          "description": "A single-select choice rendered as a row of adjacent buttons — the iOS/macOS segmented control, or 'pill' toggle group. It is the Selection Intent's single model in a horizontal, always-visible variant (compare radio group / select / switch): every option is visible at once and exactly one is pressed. It composes the Selection Intent (model=single, live immediacy — selecting commits immediately), Focus Delegation (roving tabindex, horizontal orientation with arrow-key movement), and the Typography / Density intents for sizing. Its options are authored as compound children (<segment> elements inside the control) that map to the value model — an instance of the cross-cutting compound-child paradigm (see #176's spin-off) shared with Tabs and the native <select>/<option>.",
+          "name": "SegmentedControlElement",
+          "description": "A single-select choice rendered as a row of adjacent buttons — the iOS/macOS segmented control, or 'pill' toggle group. It is the Selection Intent's single model in a horizontal, always-visible variant (compare radio group / select / switch): every option is visible at once (only a row too narrow for them wraps or scrolls), and exactly one is chosen, except before the first choice or after the chosen one was removed or cleared by the page, when none is. It composes the Selection Intent (model=single, live immediacy — selecting commits immediately), Focus Delegation (roving tabindex, horizontal orientation with arrow-key movement), and the Typography / Density intents for sizing. Its options are authored as compound children (<we-segment> elements inside <we-segmented-control>) that map to the value model — an instance of the cross-cutting compound-child paradigm (see #176's spin-off) shared with Tabs and the native <select>/<option>.",
+          "customElement": true,
+          "tagName": "we-segmented-control",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the group of choices."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the chosen value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "On the control: names the chosen option; without it, or with one that no option has, none is chosen at the start. On an option: its own value."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On the control: nothing can be chosen and nothing is sent. On an option: it is passed over and never chosen."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The chosen value, or nothing. Setting it sends no event; an unknown value changes nothing."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The reader chose another option."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The reader chose another option, or the chosen one was removed."
+            }
+          ],
           "x-webeverything": {
             "implementsIntent": "selection",
             "composesIntents": [
@@ -7752,21 +7932,51 @@
             ],
             "webStandards": {
               "ariaApgKeyboard": {
-                "usage": "A single-select row of adjacent buttons exposed as a `role=\"radiogroup\"` of `role=\"radio\"` segments — arrow keys move selection, one segment is `aria-checked`.",
+                "usage": "A single-select row of adjacent buttons exposed as a `role=\"radiogroup\"` of `role=\"radio\"` segments — arrow keys move selection, at most one segment is `aria-checked`.",
                 "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/radio/"
               }
             },
             "blockType": "Component",
             "status": "draft"
           }
+        },
+        {
+          "kind": "class",
+          "name": "SegmentElement",
+          "customElement": true,
+          "tagName": "we-segment",
+          "attributes": [
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "On the control: names the chosen option; without it, or with one that no option has, none is chosen at the start. On an option: its own value."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On the control: nothing can be chosen and nothing is sent. On an option: it is passed over and never chosen."
+            }
+          ]
         }
       ],
       "exports": [
         {
           "kind": "js",
-          "name": "SegmentedControl",
+          "name": "SegmentedControlElement",
           "declaration": {
-            "name": "SegmentedControl",
+            "name": "SegmentedControlElement",
+            "module": "@frontierui/blocks/segmented-control/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "SegmentElement",
+          "declaration": {
+            "name": "SegmentElement",
             "module": "@frontierui/blocks/segmented-control/index.ts"
           }
         }

@@ -85,6 +85,7 @@ implementation with such a fault may fail more cases. The case names are short f
 | cannot close by the id it returned | `ids` | `shown` |
 | reads the message as markup | `markup-is-text` | `shown` `noElement` |
 | takes an unknown severity as error | `unknown-severity` | `events` `said` |
+| does not know the word danger | `danger-is-error` | `events` |
 | takes an unknown duration as indefinite | `unknown-duration` | `shown` |
 | adds a second one for the id of one that is shown | `same-id-while-shown` | `shown` |
 | keeps the old time at the same id | `same-id-while-shown` | `shownEach` |
@@ -103,6 +104,8 @@ implementation with such a fault may fail more cases. The case names are short f
 | replaces without an event | `replaced-at-one` | `events` |
 | sends no event for one that moves up | `stack-and-waiting` | `events` |
 | rounds a limit that is no whole number down | `limit-not-a-whole-number` | `shown` `events` |
+| takes a limit of zero as no limit | `limit-of-zero` | `shown` `events` |
+| drops the sign of a limit below zero | `limit-below-zero` | `shown` `events` |
 | gives an error the short time without a duration | `times-without-a-duration` | `shownEach` |
 | lets a success stay without a duration | `times-without-a-duration` | `shown` |
 | takes the time from the kind although short or long is given | `times-as-given` | `shownEach` |
@@ -146,10 +149,10 @@ keys and what is seen need a real browser; elsewhere report those cases as not r
 | Rule | Cases | Not graded |
 |---|---|---|
 | NT-1 | `empty-region` `label-changed-later` `showing-takes-no-focus` `region-moved` | which word names a region without a `label`; above the page before a move |
-| NT-2 | `ids` `markup-is-text` `unknown-severity` `unknown-duration` `same-id-while-shown` `same-id-while-waiting` `first-one-after-loading` | an update that changes the severity or the action |
+| NT-2 | `ids` `markup-is-text` `unknown-severity` `danger-is-error` `unknown-duration` `same-id-while-shown` `same-id-while-waiting` `first-one-after-loading` | that the developer is warned about an unknown word; an update that changes the severity or the action |
 | NT-3 | `said-politely-or-at-once` `first-one-after-loading` `same-id-while-shown` `clear-with-some-waiting` | what a real screen reader speaks: a person listens |
 | NT-4 | `kind-without-colour` | whether the word or shape is understood: a person looks |
-| NT-5 | `replaced-at-one` `stack-and-waiting` `limit-not-a-whole-number` `same-id-while-waiting` | `stack-limit` of 0 or below, or changed later; which event comes first at a replacement |
+| NT-5 | `replaced-at-one` `stack-and-waiting` `limit-not-a-whole-number` `limit-of-zero` `limit-below-zero` `same-id-while-waiting` | that the developer is warned about such a limit; `stack-limit` changed later; which event comes first at a replacement |
 | NT-6 | `times-without-a-duration` `times-as-given` `with-an-action-it-stays` `unknown-duration` | the lengths; when the time of one that waited begins |
 | NT-7 | `time-stands-still-under-the-pointer` `time-stands-still-with-the-focus` `time-stands-still-on-a-hidden-page` `focused-one-closed-and-time-runs` | two of these at once |
 | NT-8 | `close-button` `escape-in-and-outside-the-region` | `Escape` with the focus in the region but in no notification (the newest closes) |

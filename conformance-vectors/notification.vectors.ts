@@ -63,6 +63,9 @@ export const notificationSuite: ConformanceVectorSuite = {
     region('unknown-severity', [render(), show('Odd', { id: 'a', severity: 'fatal' }), wait('short')], {
       events: ['shown a info', 'dismissed a timeout'], said: ['politely: Odd'],
     }),
+    region('danger-is-error', [render(), stays('a', 'Failed', { severity: 'danger' })], {
+      events: ['shown a error'],
+    }),
     region('unknown-duration', [
       render(), show('Low space', { severity: 'warning', duration: 'forever' }), wait('short'), look, wait('long'),
     ], { shownEach: [['Low space']], shown: [] }),
@@ -100,6 +103,12 @@ export const notificationSuite: ConformanceVectorSuite = {
       events: ['shown a info', 'shown b info', 'dismissed a programmatic', 'shown c info'],
     }),
     region('limit-not-a-whole-number', [render({ 'stack-limit': '2.5' }), stays('a', 'One'), stays('b', 'Two')], {
+      shown: ['Two'], events: ['shown a info', 'dismissed a replaced', 'shown b info'],
+    }),
+    region('limit-of-zero', [render({ 'stack-limit': '0' }), stays('a', 'One'), stays('b', 'Two')], {
+      shown: ['Two'], events: ['shown a info', 'dismissed a replaced', 'shown b info'],
+    }),
+    region('limit-below-zero', [render({ 'stack-limit': '-2' }), stays('a', 'One'), stays('b', 'Two')], {
       shown: ['Two'], events: ['shown a info', 'dismissed a replaced', 'shown b info'],
     }),
     region('times-without-a-duration', [stack(4), ...four(), wait('short'), look, wait('long')], {

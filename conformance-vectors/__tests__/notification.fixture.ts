@@ -9,6 +9,7 @@ export const samples = [
   'draws a box while it is empty', 'catches a press while it is empty', 'is no landmark', 'has no name without a label',
   'keeps the first label', 'takes the focus when it shows one with an action', 'returns nothing when no id is given',
   'cannot close by the id it returned', 'reads the message as markup', 'takes an unknown severity as error',
+  'does not know the word danger', 'takes a limit of zero as no limit', 'drops the sign of a limit below zero',
   'takes an unknown duration as indefinite', 'adds a second one for the id of one that is shown',
   'keeps the old time at the same id', 'announces again although the message is the same',
   'sends an event for an update', 'adds a second one for the id of one that waits',
@@ -75,6 +76,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   if (limitText && !Number.isInteger(asNumber) && is('rounds a limit that is no whole number down')) {
     limit = Math.floor(asNumber);
   }
+
+  if (asNumber === 0 && limitText && is('takes a limit of zero as no limit')) limit = Infinity;
+  if (asNumber < 0 && is('drops the sign of a limit below zero')) limit = -asNumber;
 
   let shown: Note[] = [];
   let waiting: Note[] = [];
@@ -146,8 +150,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
 
   const add = (step: Step) => {
-    let severity: string | undefined = SEVERITIES.includes(step.severity ?? '') ? step.severity : 'info';
-    if (step.severity && !SEVERITIES.includes(step.severity) && is('takes an unknown severity as error')) {
+    const word = step.severity === 'danger' && !is('does not know the word danger') ? 'error' : step.severity;
+    let severity: string | undefined = SEVERITIES.includes(word ?? '') ? word : 'info';
+    if (word && !SEVERITIES.includes(word) && is('takes an unknown severity as error')) {
       severity = 'error';
     }
     if (!step.severity && is('gives no severity when none is given')) severity = undefined;

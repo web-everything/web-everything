@@ -3,7 +3,7 @@
   "name": "Segmented Control",
   "status": "draft",
   "type": "Component",
-  "summary": "A single-select choice rendered as a row of adjacent buttons — the iOS/macOS segmented control, or 'pill' toggle group. It is the Selection Intent's single model in a horizontal, always-visible variant (compare radio group / select / switch): every option is visible at once and exactly one is pressed. It composes the Selection Intent (model=single, live immediacy — selecting commits immediately), Focus Delegation (roving tabindex, horizontal orientation with arrow-key movement), and the Typography / Density intents for sizing. Its options are authored as compound children (<segment> elements inside the control) that map to the value model — an instance of the cross-cutting compound-child paradigm (see #176's spin-off) shared with Tabs and the native <select>/<option>.",
+  "summary": "A single-select choice rendered as a row of adjacent buttons — the iOS/macOS segmented control, or 'pill' toggle group. It is the Selection Intent's single model in a horizontal, always-visible variant (compare radio group / select / switch): every option is visible at once (only a row too narrow for them wraps or scrolls), and exactly one is chosen, except before the first choice or after the chosen one was removed or cleared by the page, when none is. It composes the Selection Intent (model=single, live immediacy — selecting commits immediately), Focus Delegation (roving tabindex, horizontal orientation with arrow-key movement), and the Typography / Density intents for sizing. Its options are authored as compound children (<we-segment> elements inside <we-segmented-control>) that map to the value model — an instance of the cross-cutting compound-child paradigm (see #176's spin-off) shared with Tabs and the native <select>/<option>.",
   "implementsIntent": "selection",
   "composesIntents": [
     "selection",
@@ -11,15 +11,101 @@
     "typography",
     "density"
   ],
+  "exports": [
+    "SegmentedControlElement",
+    "SegmentElement"
+  ],
+  "tagName": [
+    {
+      "tag": "we-segmented-control",
+      "class": "SegmentedControlElement"
+    },
+    {
+      "tag": "we-segment",
+      "class": "SegmentElement"
+    }
+  ],
+  "attributes": [
+    {
+      "name": "label",
+      "on": [
+        "we-segmented-control"
+      ],
+      "type": "string",
+      "description": "The name of the group of choices."
+    },
+    {
+      "name": "label-hidden",
+      "on": [
+        "we-segmented-control"
+      ],
+      "type": "boolean",
+      "description": "The label is only told to assistive technology."
+    },
+    {
+      "name": "name",
+      "on": [
+        "we-segmented-control"
+      ],
+      "type": "string",
+      "description": "The name a form sends the chosen value under."
+    },
+    {
+      "name": "value",
+      "on": [
+        "we-segmented-control",
+        "we-segment"
+      ],
+      "type": "string",
+      "description": "On the control: names the chosen option; without it, or with one that no option has, none is chosen at the start. On an option: its own value."
+    },
+    {
+      "name": "disabled",
+      "on": [
+        "we-segmented-control",
+        "we-segment"
+      ],
+      "type": "boolean",
+      "description": "On the control: nothing can be chosen and nothing is sent. On an option: it is passed over and never chosen."
+    }
+  ],
+  "properties": [
+    {
+      "name": "value",
+      "on": [
+        "we-segmented-control"
+      ],
+      "type": "string | null",
+      "description": "The chosen value, or nothing. Setting it sends no event; an unknown value changes nothing."
+    }
+  ],
+  "events": [
+    {
+      "name": "input",
+      "on": [
+        "we-segmented-control"
+      ],
+      "class": "Event",
+      "description": "The reader chose another option."
+    },
+    {
+      "name": "change",
+      "on": [
+        "we-segmented-control"
+      ],
+      "class": "Event",
+      "description": "The reader chose another option, or the chosen one was removed."
+    }
+  ],
   "designDecisions": [
-    "It is Selection single, always-visible and horizontal — not a new selection model. A segmented control is the same single-select contract as a radio group or a <select>; what differs is presentation (all options visible at once, laid out as adjacent pressed buttons) and immediacy (live — choosing commits immediately, no separate confirm). So it sets selection=\"model=single\" with live immediacy rather than introducing any new dimension, which keeps it swappable with the other single-select members under one ambient selectionIntent.",
-    "Roving tabindex, horizontal — one tab stop, arrows move within. Per the WAI-ARIA radio/tablist pattern the control is a single tab stop: Tab enters at the pressed segment, Left/Right (roving) move and (because immediacy is live) select as they move, Home/End jump to ends. This is delegated wholesale to the Focus Delegation Intent (strategy=roving;orientation=horizontal) rather than re-implemented, so keyboard behavior stays identical to every other roving widget.",
-    "Options are authored as compound children, not an options prop. The author writes <segment> children inside the control and the block maps each to a value-model entry; this is the same shape as <tab> inside Tabs and <option> inside <select>. The segmented control is the smallest clean instance of that recurring pattern, so it adopts it directly. Whether that 'compound child → option' pattern should be promoted to its own protocol/semantics contract (vs. remaining documentation of Selection's grouping) is a genuine cross-cutting fork, deliberately NOT settled inside this block — it is carried as a separate decision item. Recommended default there: document it as a shared paradigm (a protocol/semantics term cross-referenced by Selection + Tabs), not a new UX intent, since it is an authoring-and-lowering convention with no UX dimensions of its own.",
-    "Distinct from a multi-select button group and from Tabs. Each option pressed-or-not but exactly one pressed (aria-pressed / a rad/tablist-style roles) separates it from a toolbar of independent toggle buttons (multi-select, no roving-select). And although it shares the compound-child shape with Tabs, Tabs control which panel is shown (disclosure of associated regions) whereas a segmented control sets a value; keeping them separate blocks stops the value-vs-panel concerns from merging."
+    "It is Selection single, always-visible and horizontal — not a new selection model. A segmented control is the same single-select contract as a radio group or a <select>; what differs is presentation (all options visible at once, laid out as adjacent buttons) and immediacy (live — choosing commits immediately, no separate confirm). So it sets selection=\"model=single\" with live immediacy rather than introducing any new dimension, which keeps it swappable with the other single-select members under one ambient selectionIntent.",
+    "Roving tabindex, horizontal — one tab stop, arrows move within. Per the WAI-ARIA radio/tablist pattern the control is a single tab stop: Tab enters at the chosen segment (with none chosen, at the first that can be chosen), Left/Right (roving) move and (because immediacy is live) select as they move, the ends go round, and Home/End jump to ends. This is delegated wholesale to the Focus Delegation Intent (strategy=roving;orientation=horizontal) rather than re-implemented, so keyboard behavior stays identical to every other roving widget.",
+    "Options are authored as compound children, not an options prop. The author writes <we-segment> children inside the control and the block maps each to a value-model entry; this is the same shape as <tab> inside Tabs and <option> inside <select>. The segmented control is the smallest clean instance of that recurring pattern, so it adopts it directly. Whether that 'compound child → option' pattern should be promoted to its own protocol/semantics contract (vs. remaining documentation of Selection's grouping) is a genuine cross-cutting fork, deliberately NOT settled inside this block — it is carried as a separate decision item. Recommended default there: document it as a shared paradigm (a protocol/semantics term cross-referenced by Selection + Tabs), not a new UX intent, since it is an authoring-and-lowering convention with no UX dimensions of its own.",
+    "Distinct from a multi-select button group and from Tabs. Exactly one option is chosen once a choice is made, and the reader cannot undo it to none; it is told as a group of choices (radio group roles), which separates it from a toolbar of independent toggle buttons (multi-select, no roving-select). And although it shares the compound-child shape with Tabs, Tabs control which panel is shown (disclosure of associated regions) whereas a segmented control sets a value; keeping them separate blocks stops the value-vs-panel concerns from merging."
   ],
   "webStandards": {
     "ariaApgKeyboard": {
-      "usage": "A single-select row of adjacent buttons exposed as a `role=\"radiogroup\"` of `role=\"radio\"` segments — arrow keys move selection, one segment is `aria-checked`.",
+      "usage": "A single-select row of adjacent buttons exposed as a `role=\"radiogroup\"` of `role=\"radio\"` segments — arrow keys move selection, at most one segment is `aria-checked`.",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/radio/"
     }
   },
