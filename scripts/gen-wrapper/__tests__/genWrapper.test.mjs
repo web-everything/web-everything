@@ -103,7 +103,7 @@ describe('generateWrapper — Vue', () => {
     expect(src).toContain('["value", props.value],');
     expect(src).toContain('$element[name] = value;');
     expect(src).toContain('onVnodeBeforeMount: $setProperties,');
-    expect(src).toContain('onVnodeBeforeUpdate: $setProperties,');
+    expect(src).toContain('onVnodeUpdated: $setProperties,');
   });
 
   it('declares and re-emits events', () => {
@@ -132,7 +132,7 @@ describe('Vue property updates without DOM coercion', () => {
       Object.keys(props).forEach((key) => delete props[key]);
       Object.assign(props, next);
       const bindings = render();
-      if (mounted) bindings.onVnodeBeforeUpdate?.({ el: element });
+      if (mounted) bindings.onVnodeUpdated?.({ el: element });
       for (const key of new Set([...Object.keys(previous), ...Object.keys(bindings)])) {
         if (!key.startsWith('.') || Object.is(previous[key], bindings[key])) continue;
         const name = key.slice(1);
@@ -229,13 +229,13 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     render().onVnodeBeforeMount({ el: element });
     expect(element).toEqual({ enabled: true, size: 9 });
     props.enabled = undefined;
-    render().onVnodeBeforeUpdate({ el: element });
+    render().onVnodeUpdated({ el: element });
     expect(element).toEqual({ enabled: false, size: 9 });
     // Another element of the same component keeps its own first values.
     const other = { enabled: true, size: 5 };
     render().onVnodeBeforeMount({ el: other });
     props.size = undefined;
-    render().onVnodeBeforeUpdate({ el: other });
+    render().onVnodeUpdated({ el: other });
     expect(other).toEqual({ enabled: true, size: 5 });
   });
 
@@ -252,11 +252,11 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     expect(text).toBe('5');
     delete props.valueAsNumber;
     props.value = '7';
-    render().onVnodeBeforeUpdate({ el: element });
+    render().onVnodeUpdated({ el: element });
     expect(text).toBe('7');
     // The first values were read before anything was set: the empty text, not '5'.
     delete props.value;
-    render().onVnodeBeforeUpdate({ el: element });
+    render().onVnodeUpdated({ el: element });
     expect(text).toBe('');
   });
 
@@ -282,7 +282,7 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     render().onVnodeBeforeMount({ el: element });
     expect(text).toBe('7');
     delete props.valueAsNumber;
-    const update = () => render().onVnodeBeforeUpdate({ el: element });
+    const update = () => render().onVnodeUpdated({ el: element });
     if (fails) expect(update).toThrow('restore failed after write');
     else expect(update).not.toThrow();
     expect(text).toBe('7');
@@ -294,6 +294,23 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     expect(text).toBe('8');
   });
 
+  it('an update writes a property after the attributes it depends on', () => {
+    let limit = 5;
+    let stored;
+    const element = { get value() { return stored; }, set value(next) { stored = next === undefined ? next : Math.min(next, limit); } };
+    const props = { value: 3 };
+    const render = vueOf([field('value', 'number')]).setup(props, { slots: {}, emit: () => {} });
+    render().onVnodeBeforeMount({ el: element });
+    expect(stored).toBe(3);
+    props.value = 8;
+    // As Vue does it: the hook before the update, the attributes, the hook after it.
+    const next = render();
+    next.onVnodeBeforeUpdate?.({ el: element });
+    limit = 10;
+    next.onVnodeUpdated({ el: element });
+    expect(stored).toBe(8);
+  });
+
   it('a property that cannot be read yet is still set, and cleared when it is left out', () => {
     let size;
     const element = { get size() { if (size === undefined) throw new Error('not initialized'); return size; }, set size(next) { size = next; } };
@@ -302,7 +319,7 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     render().onVnodeBeforeMount({ el: element });
     expect(size).toBe(2);
     delete props.size;
-    render().onVnodeBeforeUpdate({ el: element });
+    render().onVnodeUpdated({ el: element });
     expect(size).toBe(undefined);
   });
 
@@ -316,11 +333,11 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     delete props.size;
     props.label = 'two';
     closed = true;
-    expect(() => render().onVnodeBeforeUpdate({ el: element })).toThrow('closed');
+    expect(() => render().onVnodeUpdated({ el: element })).toThrow('closed');
     // What is given is written all the same.
     expect(element.label).toBe('two');
     closed = false;
-    render().onVnodeBeforeUpdate({ el: element });
+    render().onVnodeUpdated({ el: element });
     expect(size).toBe(3);
   });
 
@@ -329,7 +346,7 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
   });
 
   it('refuses an event that would take the place of the hook before an update', () => {
-    expect(() => vueOf([field('enabled', 'boolean')], [{ name: 'vnode-before-update' }])).toThrow('two names that become one, "onVnodeBeforeUpdate"');
+    expect(() => vueOf([field('enabled', 'boolean')], [{ name: 'vnode-updated' }])).toThrow('two names that become one, "onVnodeUpdated"');
   });
 });
 

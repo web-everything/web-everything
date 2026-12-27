@@ -594,7 +594,7 @@ function vueWrapper(decl) {
   assertNames(decl, names);
   // An event may not take the name of the two hooks that set the properties: Vue would run only one of them.
   assertNames(decl, [
-    ...['onVnodeBeforeMount', 'onVnodeBeforeUpdate'].map((hook) => [`Vue's own ${hook}`, hook]),
+    ...['onVnodeBeforeMount', 'onVnodeUpdated'].map((hook) => [`Vue's own ${hook}`, hook]),
     ...evs.map((e) => [e.name, eventHandlerName(e.name)]),
   ]);
 
@@ -613,7 +613,7 @@ function vueWrapper(decl) {
     ...attrs.map((a) => `        ${JSON.stringify(`^${a.name}`)}: ${vueAttribute(a)},`),
     ...(props.length ? [
       `        onVnodeBeforeMount: $setProperties,`,
-      `        onVnodeBeforeUpdate: $setProperties,`,
+      `        onVnodeUpdated: $setProperties,`,
     ] : []),
     ...evs.map((e) => `        '${eventHandlerName(e.name)}': (event: Event) => emit(${JSON.stringify(e.name)}, event),`),
   ].join('\n');
@@ -640,7 +640,7 @@ ${props.length ? `    let $last: unknown;
 ${props.length ? `      const $given = new Map<string, unknown>([
 ${props.map((p) => `        [${JSON.stringify(p.name)}, props.${propName(p.name)}],`).join('\n')}
       ]);
-      // Mount runs before insertion; updates run before the element is patched.
+      // Both run when the element has its new attributes: a property may depend on one. Mount runs before insertion.
       const $setProperties = ($node: { el: unknown }) => {
         if (!$node.el) return;
         const $element = $node.el as Record<string, unknown>;
