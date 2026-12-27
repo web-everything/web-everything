@@ -281,11 +281,16 @@ const withFieldType = (decl, a, fields, settable) => {
   const text = field?.type?.text && typeIn(field.type.text);
   return text && isPlain(text) ? { ...a, type: { text } } : { ...a, type: undefined, loose: true };
 };
+/** If a type names a text besides `true`, `false` and nothing, as `'mixed'`, which no boolean can stand for. */
+const hasOtherWord = (text) => [...text.matchAll(/'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"|`[^`]*`/g)].some(([, one, two]) => !['true', 'false', ''].includes(one ?? two));
+/** If a type is of this kind and no other, except for null and undefined. */
+const isOnly = ({ readable, lists, objects, functions, others }, kind) => readable && !lists && !objects && !functions &&
+  others.includes(kind) && others.every((one) => one === kind || one === 'nothing');
 const attributesOf = (decl) => {
   const fields = new Map((decl.members || []).filter((m) => m.kind === 'field' && m.static !== true).map((m) => [m.name, m]));
   const settable = new Set(propertyMembers(decl).map((m) => m.name));
   const seen = new Map();
-  return (decl.attributes || []).flatMap(({ loose: _, ...given }) => { // `loose` is ours, not the manifest's
+  return (decl.attributes || []).flatMap(({ loose: _, byProperty: __, ...given }) => { // these two are ours, not the manifest's
     if (!isAttributeName(given.name)) throw new Error(`genWrapper: <${decl.tagName}> has an attribute name that not every browser can set: ${JSON.stringify(given.name)}`);
     const same = seen.get(folded(given.name));
     if (same !== undefined) throw new Error(`genWrapper: <${decl.tagName}> has two attributes that are one in HTML: ${JSON.stringify(same)} and ${JSON.stringify(given.name)}`);
@@ -295,6 +300,8 @@ const attributesOf = (decl) => {
     const a = withFieldType(decl, given, fields, settable);
     const type = readType(a.type);
     if (!type.lists && !type.objects && !type.functions) {
+      // Text in the attribute and a boolean in the property, as `pressed="false"`: the wrapper takes the boolean and sets the property.
+      if (settable.has(fieldOf(a)) && isOnly(type, 'text') && !hasOtherWord(a.type.text) && isOnly(readType(fields.get(fieldOf(a)).type), 'boolean')) return [{ ...a, byProperty: true }];
       if (type.others.length && type.others.every((kind) => kind.startsWith('name'))) {
         throw new Error(`genWrapper: attribute "${a.name}" of <${decl.tagName}> has the type "${a.type.text}", a name that can't be looked up here; write out what it stands for`);
       }
@@ -316,7 +323,21 @@ const assertNames = (decl, names) => {
     seen.set(made, name);
   }
 };
-const propNames = (attrs, props) => [...attrs.map((a) => [a.name, attrFieldName(a)]), ...props.map((p) => [p.name, propName(p.name)])];
+/** The names that must differ. An attribute that is left to its property counts under both: the field's name, which a second attribute for it would have, and the prop's, which is written. */
+const propNames = (attrs, props) => [
+  ...attrs.flatMap((a) => [...new Set([attrFieldName(a), ...(a.byProperty ? [propName(fieldOf(a))] : [])])].map((made) => [a.name, made])),
+  ...props.map((p) => [p.name, propName(p.name)]),
+];
+/** What a wrapper writes: attributes, and properties that no attribute stands for. Its names are those of all that is given, also of the attributes that are `left` to their property. */
+const givenOf = (decl) => {
+  const all = attributesOf(decl);
+  const without = (attributes) => {
+    const covered = new Set(attributes.map((a) => fieldOf(a)));
+    return propertyMembers(decl).filter((m) => !covered.has(m.name));
+  };
+  const attrs = all.filter((a) => !a.byProperty);
+  return { attrs, props: without(attrs), names: propNames(all, without(all)), left: all.filter((a) => a.byProperty) };
+};
 /** Words that JavaScript keeps, and names that the React wrapper calls: a prop of such a name is read under `$` and the name. */
 const TAKEN = new Set(('arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if ' +
   'implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield ' +
@@ -413,13 +434,12 @@ const reactValue = (a) => {
 function reactWrapper(decl) {
   const tag = decl.tagName;
   const comp = pascal(decl.name);
-  const attrs = attributesOf(decl);
-  // Properties not already covered by a reflected attribute (avoid emitting both).
-  const attrFields = new Set(attrs.map(fieldOf));
-  const props = propertyMembers(decl).filter((m) => !attrFields.has(m.name));
+  const { attrs, props, names, left } = givenOf(decl);
+  // Their types are checked although they are not written.
+  for (const a of left) tsType(decl, 'attribute', a);
   const evs = eventsOf(decl);
   const handlers = evs.map((e) => [e.name, eventHandlerName(e.name)]);
-  assertNames(decl, [['children', 'children'], ...propNames(attrs, props), ...handlers]);
+  assertNames(decl, [['children', 'children'], ...names, ...handlers]);
 
   const propTypeLines = [
     ...attrs.map((a) => `  /** attribute */ ${attrFieldName(a)}?: ${a.loose ? 'string | number | boolean | null' : tsType(decl, 'attribute', a)};`),
@@ -569,16 +589,14 @@ const vueAttribute = (a) => {
 function vueWrapper(decl) {
   const tag = decl.tagName;
   const comp = pascal(decl.name);
-  const attrs = attributesOf(decl);
-  const attrFields = new Set(attrs.map(fieldOf));
-  const props = propertyMembers(decl).filter((m) => !attrFields.has(m.name));
+  const { attrs, props, names } = givenOf(decl);
   const evs = eventsOf(decl);
-  assertNames(decl, propNames(attrs, props));
+  assertNames(decl, names);
   assertNames(decl, evs.map((e) => [e.name, eventHandlerName(e.name)]));
 
   const propDefs = [
     ...attrs.map((a) => vueProp(attrFieldName(a), a.loose ? 'null' : vuePropCtor(a.type), isWord(a.name))),
-    ...props.map((p) => vueProp(propName(p.name), vuePropCtor(p.type))),
+    ...props.map((p) => vueProp(propName(p.name), vuePropCtor(p.type), vuePropCtor(p.type) === 'Boolean')),
   ].join('\n');
 
   const emits = evs.map((e) => JSON.stringify(e.name)).join(', ');
@@ -588,7 +606,8 @@ function vueWrapper(decl) {
   // events via `onXxx` listeners that re-emit through Vue's emit.
   const renderBindings = [
     ...attrs.map((a) => `        ${JSON.stringify(`^${a.name}`)}: ${vueAttribute(a)},`),
-    ...props.map((p) => `        ${JSON.stringify(`.${p.name}`)}: props.${propName(p.name)},`),
+    // What isn't given isn't bound, so that the element keeps what it begins with.
+    ...props.map((p) => `        ...(props.${propName(p.name)} === undefined ? {} : { ${JSON.stringify(`.${p.name}`)}: props.${propName(p.name)} }),`),
     ...evs.map((e) => `        '${eventHandlerName(e.name)}': (event: Event) => emit(${JSON.stringify(e.name)}, event),`),
   ].join('\n');
 

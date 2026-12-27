@@ -1,11 +1,11 @@
-<h3 id="overview">Overview</h3>
-<p>
-    Chrome button family covering the three button shapes site chrome hand-rolls: <strong>icon</strong>
-    buttons (icon-only, with a required <code>aria-label</code>), <strong>icon links</strong> (the same
-    rendered as an <code>&lt;a&gt;</code> when given an <code>href</code> — e.g. the GitHub control), and
-    <strong>toggle</strong> buttons (the mobile-nav hamburger: an <code>aria-pressed</code> control that
-    mirrors <code>aria-expanded</code> when it drives an <code>aria-controls</code> target).
-</p>
+<h2>Button</h2>
+<h3 id="button-promise">What a reader always gets</h3>
+<ul>
+  <li>A thing to press with a name in words, that works with mouse, touch and keyboard.</li>
+  <li>One of three kinds: an action, a switch that is on or off, or a control that shows and hides something. A link leads somewhere and is a link.</li>
+</ul>
+<h3 id="button-web">On the web</h3>
+<p>The button is the native <code>button</code> or <code>a</code> element with a few promises on top. <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) apply. <a href="/blocks/badge/#pp-1">PP-1</a> does not: a button may change after it is drawn.</p>
 <p>
     Built for the must-build chrome set (<a href="/backlog/870-build-the-must-build-fui-chrome-blocks-app-shell-sectioned-d/">#870</a>)
     so the WE-docs chrome dogfood (<a href="/backlog/865-migrate-we-docs-site-chrome-to-fui-components-header-nav-foo/">#865</a>)
@@ -13,24 +13,43 @@
 </p>
 
 <h3 id="usage">Usage</h3>
+<p>A drawing is an element: in the tag's own content, or handed to the factory. <code>icon</code> as a text is a mark such as a sign.</p>
+{% highlight "html" %}
+<we-button>Save</we-button>
+<we-button aria-label="Toggle navigation" controls="site-nav"><svg><!-- the drawing --></svg></we-button>
+{% endhighlight %}
 {% highlight "typescript" %}
 import { createButton } from '@frontierui/blocks/button';
 
-const action = createButton({ label: 'Save' });
-const github = createButton({ variant: 'icon', label: 'GitHub', icon: githubSvg, href: 'https://github.com' });
-const navToggle = createButton({
-  variant: 'toggle',
-  label: 'Toggle navigation',
-  icon: hamburgerSvg,
-  controls: 'site-nav',
-  onClick: ({ pressed }) => nav.toggleAttribute('open', pressed),
+const save = createButton({ label: 'Save' });
+const github = createButton({ variant: 'icon', label: 'GitHub', icon: githubDrawing, href: 'https://github.com' });
+const mute = createButton({ label: 'Mute', pressed: false });
+const filters = createButton({ label: 'Filters', controls: 'filter-panel' });
+filters.addEventListener('button-change', (event) => {
+  panel.hidden = !event.detail.open;
 });
 {% endhighlight %}
+
+<h3 id="button-rules">Rules</h3>
+<ul>
+  <li id="bt-1"><strong>BT-1 Kind.</strong> With no address it is a native <code>button</code>; its <code>type</code> is <code>button</code> unless the page gives another, so it never sends a form by surprise. With an address it is a native link (<code>a</code>). A link is never a switch and never shows or hides: with an address, <code>pressed</code>, <code>controls</code> and <code>open</code> do nothing. The tag is <code>we-button</code>.</li>
+  <li id="bt-2"><strong>BT-2 Name.</strong> The visible words are <code>label</code>, else the text of the tag's content. They are the accessible name. <code>aria-label</code> MAY give a longer name; where words are visible, it starts with them (as <a href="/blocks/record-list/#rl-11">RL-11</a>), and one that doesn't is not used. With <code>variant="icon"</code> the icon stands alone: <code>label</code> is not shown, and the name is <code>aria-label</code>, else <code>label</code>.</li>
+  <li id="bt-3"><strong>BT-3 No name.</strong> With no words and no <code>aria-label</code> (or only spaces) it draws nothing and nothing can be pressed. When they come later, it draws then: a framework may set them after the element is in the page. When they go, it is gone again.</li>
+  <li id="bt-4"><strong>BT-4 Icon.</strong> <code>icon</code> is a text such as a sign, and is written as text, never read as markup (as <a href="/blocks/badge/#bg-3">BG-3</a>). A drawing is an element: in the tag's own content, or handed to the factory as an element. Either is hidden from assistive technology. An icon or a drawing with no words beside it needs <code>aria-label</code> (<a href="#bt-3">BT-3</a>).</li>
+  <li id="bt-5"><strong>BT-5 Switch.</strong> <code>pressed</code> makes it a switch: <code>aria-pressed</code> says on or off (on the tag, <code>pressed="false"</code> is off). As a property, <code>pressed</code> reads <code>null</code> while the button is no switch, and setting <code>null</code> ends the switch. A press turns it over, then tells the page once. Its name stays the same in both states.</li>
+  <li id="bt-6"><strong>BT-6 Shows and hides.</strong> <code>controls</code> names the element it shows and hides: <code>aria-expanded</code> says open or closed, <code>aria-controls</code> names the element, and there is no <code>aria-pressed</code>. A press turns it over, then tells the page once. The page shows and hides; the button does not touch the other element.</li>
+  <li id="bt-7"><strong>BT-7 How the page is told.</strong> The tag sends <code>button-change</code>, which bubbles and can't be cancelled, with <code>detail.on</code> (<a href="#bt-5">BT-5</a>) or <code>detail.open</code> (<a href="#bt-6">BT-6</a>), after the state has changed. A plain button sends only the native <code>click</code>. The page can set the state itself (<code>pressed</code>, or <code>open</code> for <a href="#bt-6">BT-6</a>); that sends nothing.</li>
+  <li id="bt-8"><strong>BT-8 Refused address.</strong> Allowed are <code>http</code>, <code>https</code>, <code>mailto</code>, <code>tel</code> and addresses relative to the page, judged as the browser reads the address, not as it is spelled. This is wider than <a href="/blocks/record-table/#rv-6">RV-6</a> because the page writes it, not a record. An address from a record goes through <a href="/blocks/record-table/#rv-6">RV-6</a> first. Any other gives no link and nothing to press: the words stay as text, and the part says that the link is not allowed (<a href="/blocks/record-table/#rv-8">RV-8</a>).</li>
+  <li id="bt-9"><strong>BT-9 One press, one call.</strong> A click, one short press of <kbd>Enter</kbd> and one of <kbd>Space</kbd> each count once; on a link, <kbd>Enter</kbd> only. What the platform does while a key is held down is its own.</li>
+  <li id="bt-10"><strong>BT-10 Native attributes</strong> the page writes go to the native element (<code>disabled</code>, <code>name</code>, <code>form</code> and so on). A disabled button never tells the page anything.</li>
+</ul>
 
 <h3 id="exports">Exports</h3>
 <ul>
     <li><code>createButton(config)</code> — builds a button/anchor element</li>
     <li><code>mountButton(root, config)</code> — mounts one button into a shadow root, returns a teardown fn</li>
-    <li><code>setButtonPressed(el, pressed)</code> — imperatively set a toggle button's state</li>
-    <li><code>mountInDocument(root)</code> — the mode-C contract entry point (showcases the variants)</li>
+    <li><code>setButtonPressed(el, pressed)</code> — imperatively set a switch's state</li>
+    <li><code>ButtonHostElement</code> — the element behind <code>we-button</code></li>
+    <li><code>registerButton()</code> — defines <code>we-button</code></li>
+    <li><code>mountInDocument(root)</code> — the mode-C contract entry point (showcases the kinds)</li>
 </ul>

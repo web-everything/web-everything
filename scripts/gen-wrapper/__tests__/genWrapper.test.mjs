@@ -95,12 +95,12 @@ describe('generateWrapper — Vue', () => {
 
   it('declares typed props for attributes and properties', () => {
     expect(src).toContain('label: { type: String, required: false }');
-    expect(src).toContain('open: { type: Boolean, required: false }');
+    expect(src).toContain('open: { type: Boolean, required: false, default: undefined }');
   });
 
   it('binds properties via the .prop syntax', () => {
-    expect(src).toContain('".open": props.open');
-    expect(src).toContain('".value": props.value');
+    expect(src).toContain('...(props.open === undefined ? {} : { ".open": props.open }),');
+    expect(src).toContain('...(props.value === undefined ? {} : { ".value": props.value }),');
   });
 
   it('declares and re-emits events', () => {
@@ -643,6 +643,52 @@ describe('attributes and properties of different names', () => {
     expect(given(declaration, 'vue', 'café', { label: 'supplied value' }).value).toBe('supplied value');
   });
 
+  describe('text in the attribute and a boolean in the property of the same name', () => {
+    const both = (attribute, property, more = {}) => ({
+      ...view, attributes: [{ name: 'pressed', type: { text: attribute } }], members: [{ kind: 'field', name: 'pressed', type: { text: property }, ...more }],
+    });
+
+    it.each([['string', 'boolean'], ['string | null', 'boolean | undefined'], ["'true' | 'false'", 'true | false']])('takes the boolean and sets the property: %s, %s', (attribute, property) => {
+      const react = generateWrapper(both(attribute, property), 'react');
+      expect(react).toContain(`/** property */ pressed?: ${property};`);
+      expect(react).toContain('["pressed", pressed],');
+      expect(react).not.toMatch(/\/\*\* attribute \*\/|"pRESSED"/);
+      const vue = generateWrapper(both(attribute, property), 'vue');
+      expect(vue).toContain('pressed: { type: Boolean, required: false, default: undefined },');
+      expect(vue).not.toContain('"^pressed"');
+    });
+
+    it.each([
+      ['a boolean attribute', 'boolean', 'boolean'], ['text in both', 'string', 'string'], ['a property that also takes text', 'string', 'string | boolean'],
+      ['an attribute that also takes a number', 'string | number', 'boolean'], ['an attribute with a third word', "'true' | 'false' | 'mixed'", 'boolean'], ['a read-only property', 'string', 'boolean', { readonly: true }],
+    ])('writes the attribute for %s', (_name, ...types) => {
+      expect(generateWrapper(both(...types), 'react')).toContain('"pRESSED": pressed');
+      expect(generateWrapper(both(...types), 'vue')).toContain('"^pressed": props.pressed');
+    });
+
+    it('still refuses a type for React that is not one TypeScript type', () => {
+      expect(() => generateWrapper(both('string!', 'boolean'), 'react')).toThrow('the attribute "pressed" of <view-sample> has a type that is not one TypeScript type');
+      expect(generateWrapper(both('string!', 'boolean'), 'vue')).toContain('pressed: { type: Boolean');
+    });
+
+    it.each(TARGETS)('still refuses two attributes for the same property (%s)', (target) => {
+      const one = both('string', 'boolean');
+      const two = { ...one, attributes: [...one.attributes, { name: 'on', fieldName: 'pressed', type: { text: 'string' } }] };
+      expect(() => generateWrapper(two, target)).toThrow('two names that become one, "pressed": "pressed" and "on"');
+    });
+
+    it.each(TARGETS)('refuses a property whose prop has the name of another attribute (%s)', (target) => {
+      const declaration = {
+        ...view, attributes: [{ name: 'foo_bar', fieldName: 'foo_bar', type: { text: 'string' } }, { name: 'foo-bar', type: { text: 'string' } }],
+        members: [{ kind: 'field', name: 'foo_bar', type: { text: 'boolean' } }],
+      };
+      expect(() => generateWrapper(declaration, target)).toThrow('two names that become one, "fooBar": "foo_bar" and "foo-bar"');
+      expect(() => generateWrapper({ ...declaration, attributes: declaration.attributes.slice(0, 1) }, target)).not.toThrow();
+      const sameField = [declaration.attributes[0], { name: 'other', fieldName: 'foo_bar', type: { text: 'boolean' } }];
+      for (const attributes of [sameField, [...sameField].reverse()]) expect(() => generateWrapper({ ...declaration, attributes }, target)).toThrow('two names that become one, "foo_bar"');
+    });
+  });
+
   it.each(TARGETS)('leaves out read-only properties (%s)', (target) => {
     expect(generateWrapper(view, target)).not.toContain('shownRoute');
   });
@@ -650,7 +696,7 @@ describe('attributes and properties of different names', () => {
   const entries = (text, settable, target) => generateWrapper({
     ...view, attributes: [{ name: 'entries', type: { text } }], members: settable ? [{ kind: 'field', name: 'entries', type: { text } }] : [],
   }, target);
-  const PROPERTY = /\["entries", entries\],|"\.entries": props\.entries,/;
+  const PROPERTY = /\["entries", entries\],|"\.entries": props\.entries }/;
   const ATTRIBUTE = /"eNTRIES": entries|"\^entries": props\.entries/;
 
   // Vue is told of them; a file of TypeScript can't hold them.
@@ -1001,7 +1047,7 @@ describe('attributes and properties of different names', () => {
     expect(generateWrapper(same, 'vue')).toContain(`"^${name}": props.${prop},`);
     const onlyProperty = { ...view, attributes: [], members };
     expect(generateWrapper(onlyProperty, 'react')).toContain(`["${name}", ${prop}],`);
-    expect(generateWrapper(onlyProperty, 'vue')).toContain(`".${name}": props.${prop},`);
+    expect(generateWrapper(onlyProperty, 'vue')).toContain(`{ ".${name}": props.${prop} }`);
     const inherited = { ...view, attributes: [], members: [{ ...members[0], name: 'toString' }] };
     expect(generateWrapper(inherited, 'react')).toContain('["toString", toString],');
     const both = { ...view, attributes: [{ name }, { name: `element-${name}` }], members: [] };
