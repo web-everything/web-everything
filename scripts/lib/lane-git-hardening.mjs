@@ -344,7 +344,7 @@ export function hardenLaneGitArgs(args) {
 /** Lane-local config keys that name a command, proxy, remote rewrite or credential source and are NOT pinned inert
  *  (a pin to a fixed value would break legitimate auth). A lane whose local/worktree scope defines one is refused
  *  BEFORE the agent runs and again before the push — a baseline an earlier agent poisoned is not trusted. Pure. */
-export const RISKY_LANE_CONFIG_RE = /^(credential\..*|core\.(askpass|gitproxy|editor)|merge\..+\.(driver|recursive)|gpg\..*|trailer\..+\.(cmd|command)|http\..*|https\..*|url\..+\.(insteadof|pushinsteadof)|protocol\..*|remote\..+\.(pushurl|proxy|receivepack|uploadpack|vcs)|include\.path|includeif\..+|filter\..+|alias\..+|hook\..+)$/is;
+export const RISKY_LANE_CONFIG_RE = /^(credential\..*|core\.(askpass|gitproxy|editor)|merge\..+\.(driver|recursive)|gpg\..*|trailer\..+\.(cmd|command)|gc\.recentobjectshook|http\..*|https\..*|url\..+\.(insteadof|pushinsteadof)|protocol\..*|remote\..+\.(pushurl|proxy|receivepack|uploadpack|vcs)|include\.path|includeif\..+|filter\..+|alias\..+|hook\..+)$/is;
 export const SAFE_REMOTE_URL_RE = /^(https:\/\/|ssh:\/\/|git@[\w.-]+:)/i;
 export function riskyLaneConfig(listOutput) {
   const parts = String(listOutput ?? '').split('\0');
@@ -367,9 +367,12 @@ export function riskyLaneConfig(listOutput) {
 }
 
 
-/** Does the listing still name a filter or hook program in the lane's own settings? Pure. */
+/** Settings a fetch acts on: a program it names, or another address it sends the fetch to. */
+const FETCH_STEERING_KEY_RE = /^((filter|hook)\..+|core\.gitproxy|gc\.recentobjectshook|url\..+\.(insteadof|pushinsteadof))$/is;
+
+/** Does the listing still name a filter, a hook or a setting that steers a fetch in the lane's own settings? Pure. */
 export function namesLanePrograms(listOutput) {
-  return laneFilterDrivers(listOutput).length > 0 || riskyLaneConfig(listOutput).some((key) => /^(filter|hook)\./i.test(key));
+  return laneFilterDrivers(listOutput).length > 0 || riskyLaneConfig(listOutput).some((key) => FETCH_STEERING_KEY_RE.test(key));
 }
 
 /**

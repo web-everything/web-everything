@@ -35,6 +35,7 @@ it.each(['absent .git', 'missing HEAD'])('refresh heals %s before configuring gc
     laneDir: (_repo, n) => `/pool/lane-${n}`, gitQuiet: config, fetchOriginHealing: fetch,
     scrubClaimedLaneConfig: scrub, refuseLane, diagnoseLane: () => ({ ok: !broken, problems: [damage] }),
     liveLease: () => null, ttlMsFromFlags: () => 0, laneHoldRefuses: () => false,
+    leaseAllowsRefresh: () => true,
     laneDirtyOrAhead: () => ({ dirty: true, uncommitted: 1, ahead: 0 }), log: () => {},
   });
   for (const n of [1, 2]) expect(refresh({ branch: 'main' }, n).skipped).toBe(true);
