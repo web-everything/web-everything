@@ -3,10 +3,10 @@
  * This scenario needs neither network access nor writes to Git metadata.
  */
 import { readFileSync } from 'node:fs';
-import { resolve, join } from 'node:path';
+import { resolve, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
-import { scrubRiskyLaneConfig } from '../../../lib/lane-git-hardening.mjs';
+import { scrubRiskyLaneConfig, namesLanePrograms, hidingLaneSettings } from '../../../lib/lane-git-hardening.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '../../../../..');
 export default {
@@ -33,6 +33,14 @@ export default {
       let broken = true; const configured = [];
       const scrubbed = [], configFailures = [];
       const laneDir = (_repo, n) => `/fixture/lane-${n}`;
+      // The real refusal and the real second look at the settings; a root from before them has neither.
+      const has = (name) => source.includes(`function ${name}(`) || source.includes(`const ${name} = `);
+      const text = (name) => source.match(new RegExp(`const ${name} = '([^']*)'`))?.[1];
+      const failedRead = (dir) => broken && dir.endsWith('lane-1');
+      const laneConfigListing = has('laneConfigListing')
+        ? runInNewContext(`(${source.match(/const laneConfigListing = ([^\n]*);/)[1]})`, { releaseEvidenceGit: (_args, dir) => (failedRead(dir) ? null : '') })
+        : undefined;
+      const refuseLane = has('refuseLane') ? fn('refuseLane', { basename }) : undefined;
       // Exercise the real scrub wrapper and its failure-tolerant helper; fake only Git I/O.
       // A failed config read must leave the corrupt lane reachable by fetch recovery.
       const scrubClaimedLaneConfig = fn('scrubClaimedLaneConfig', {
@@ -47,21 +55,26 @@ export default {
           } });
         },
         log: () => {}, journalLaneEvent: () => {},
+        laneConfigListing, namesLanePrograms, hidingLaneSettings, PROGRAM_SETTING: text('PROGRAM_SETTING'), HIDING_SETTING: text('HIDING_SETTING'),
       });
+      const recloneLane = () => { broken = false; };
       const fetchOriginHealing = fn('fetchOriginHealing', {
         // Resolve lazily: historical replay roots predate alternates repair and never call this helper.
         ensureAlternatesFor: (repo, n) => fn('ensureAlternatesFor', { laneDir })(repo, n),
         laneDir, fetchOriginPruneWithRetry: (dir) => { if (broken && dir.endsWith('lane-1')) throw Error(damage); },
         healSharedStoreFor: () => false, diagnoseLane: () => ({ ok: !broken, problems: [damage] }),
         looksLikeCorruption: () => false, msgOf: (e) => e.message, log: () => {}, healLaneRefs: () => {},
-        recloneLane: () => { broken = false; },
+        recloneLane,
       });
       const refresh = fn('refreshLane', {
-        laneDir, scrubClaimedLaneConfig, fetchOriginHealing, gitQuiet: (_args, dir) => {
+        laneDir, scrubClaimedLaneConfig, fetchOriginHealing, refuseLane, log: () => {},
+        diagnoseLane: () => ({ ok: !broken, problems: [damage] }), gitQuiet: (_args, dir) => {
           if (broken && dir.endsWith('lane-1')) throw Error(damage);
           configured.push(dir);
         },
-        liveLease: () => null, ttlMsFromFlags: () => 0, laneHoldRefuses: () => true,
+        // No lease; the hold stand-in lets a damaged lane be cloned again and stops a sound one before the reset.
+        liveLease: () => null, readLease: () => null, isLeaseStale: () => false, ttlMsFromFlags: () => 0, recloneLane,
+        laneHoldRefuses: (dir) => !(broken && dir.endsWith('lane-1')),
       });
       try { for (const n of [1, 2]) refresh({}, n); }
       catch (e) { violations.push({ invariant: 'recovery-reachable', detail: `${damage}: ${e.message}` }); }

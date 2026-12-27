@@ -1,0 +1,137 @@
+/**
+ * @file lane-pool-refresh-heal.test.mjs — what `refresh` does with a lane whose settings cannot be read, or are
+ * refused. Real git and the real command in made-up repositories.
+ */
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync, appendFileSync, existsSync, mkdirSync, chmodSync, readdirSync, readFileSync } from 'node:fs';
+import { resolve, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { VERIFY_FILENAME } from '../lib/lane-verify.mjs';
+
+const POOL_SCRIPT = resolve(process.cwd(), 'scripts/lane-pool.mjs');
+const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+
+let base; let originDir; let referenceDir; let env; let lane; let marker; let program;
+const poolArgs = () => [`--origin=${originDir}`, `--reference=${referenceDir}`, '--name=healpool', '--branch=main', '--no-install'];
+const run = (args) => {
+  const r = spawnSync('node', [POOL_SCRIPT, ...args, ...poolArgs()], { encoding: 'utf8', cwd: referenceDir, env, timeout: 30_000, killSignal: 'SIGKILL' });
+  return { code: r.status ?? 1, text: `${r.stdout || ''}${r.stderr || ''}` };
+};
+const aside = () => join(base, 'pool', 'healpool', '.quarantine');
+
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), 'lane-pool-refresh-heal-'));
+  originDir = join(base, 'origin.git');
+  referenceDir = join(base, 'reference');
+  git(['init', '--quiet', '--bare', '--initial-branch=main', originDir]);
+  git(['clone', '--quiet', originDir, referenceDir]);
+  writeFileSync(join(referenceDir, 'file.txt'), 'v1\n');
+  git(['add', 'file.txt'], referenceDir);
+  git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'v1'], referenceDir);
+  git(['push', '--quiet', 'origin', 'main'], referenceDir);
+  mkdirSync(join(base, 'bin'));
+  writeFileSync(join(base, 'bin', 'claude'), '#!/bin/sh\necho "[]"\n', { mode: 0o755 });
+  writeFileSync(join(base, 'bin', 'lsof'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  env = { ...process.env, LANE_POOL_ROOT: join(base, 'pool'), HOME: base, PATH: `${join(base, 'bin')}:${process.env.PATH}` };
+  expect(run(['provision', '--count=2']).code).toBe(0);
+  lane = join(base, 'pool', 'healpool', 'lane-2');
+  marker = join(base, 'ran');
+  program = join(base, 'program.sh');
+  writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\ncat\n`); chmodSync(program, 0o755);
+  writeFileSync(join(lane, 'kept.txt'), 'only here\n');
+});
+afterEach(() => { rmSync(base, { recursive: true, force: true }); });
+
+/** Every kind of program the lane could name for itself, and a settings file git cannot read to the end. */
+const unreadable = () => {
+  const hooks = join(lane, '.git', 'hooks');
+  mkdirSync(hooks, { recursive: true });
+  for (const name of ['post-checkout', 'reference-transaction', 'post-index-change', 'pre-auto-gc']) {
+    writeFileSync(join(hooks, name), `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+  }
+  writeFileSync(join(lane, '.git', 'info', 'attributes'), 'file.txt filter=made\n');
+  appendFileSync(join(lane, '.git', 'config'), `[core]\n\tfsmonitor = ${program}\n\tsshCommand = ${program}\n\thooksPath = ${hooks}\n\tgitProxy = ${program}\n`
+    + `[filter "made"]\n\tclean = ${program}\n\tsmudge = ${program}\n[broken\n`);
+};
+
+describe('refresh and a lane whose settings cannot be read', () => {
+  it('moves a damaged lane aside whole and clones it again, running nothing the lane names', () => {
+    unreadable();
+    run(['refresh', '--lane=2']);
+    expect(existsSync(marker)).toBe(false);
+    const [moved] = readdirSync(aside());
+    expect(readFileSync(join(aside(), moved, 'kept.txt'), 'utf8')).toBe('only here\n');
+    expect(existsSync(join(lane, 'kept.txt'))).toBe(false);
+    expect(git(['rev-parse', 'HEAD'], lane)).toBe(git(['rev-parse', 'main'], originDir));
+  });
+
+  it('leaves a damaged lane with a live lease where it is', () => {
+    expect(run(['acquire', '--lane=2', '--session=s', '--force']).code).toBe(0);
+    writeFileSync(join(lane, 'kept.txt'), 'only here\n');
+    unreadable();
+    const r = run(['refresh', '--lane=2', '--force']);
+    expect(r.text).toContain('a filter or hook setting could not be removed');
+    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(aside())).toBe(false);
+    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+  });
+
+  it('asks git only to read in the folder before it is moved', () => {
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const asked = join(base, 'asked');
+    // Only the settings listing fails, and only in the folder that holds the marker file; git reads everything else.
+    writeFileSync(join(base, 'bin', 'git'), `#!/bin/sh\nif [ -e .damaged ]; then printf '%s\\n' "$*" >> '${asked}'; case "$*" in *"config --show-scope --list"*) exit 1;; esac; fi\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    writeFileSync(join(lane, '.damaged'), '');
+    writeFileSync(join(lane, '.git', 'refs', 'heads', 'gone'), `${'f'.repeat(40)}\n`);
+    run(['refresh', '--lane=2']);
+    const lines = readFileSync(asked, 'utf8').trim().split('\n');
+    expect(lines.length).toBeGreaterThan(1);
+    expect(lines.filter((line) => !/(^| )(config|rev-parse|ls-files|rev-list|for-each-ref|cat-file)( |$)/.test(line))).toEqual([]);
+    const [moved] = readdirSync(aside());
+    expect(readFileSync(join(aside(), moved, 'kept.txt'), 'utf8')).toBe('only here\n');
+    expect(existsSync(join(lane, '.damaged'))).toBe(false);
+  });
+
+  it.each([['an empty one', ''], ['one cut short', '{"session":']])(
+    'leaves a damaged lane whose lease file cannot be read: %s', (_name, text) => {
+      writeFileSync(join(lane, '.git', '.lane-lease'), text);
+      unreadable();
+      const r = run(['refresh', '--lane=2', '--force']);
+      expect(r.text).toContain('a filter or hook setting could not be removed');
+      expect(existsSync(aside())).toBe(false);
+      expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+    });
+
+  it('leaves a damaged lane the hold rule protects', () => {
+    writeFileSync(join(lane, '.git', VERIFY_FILENAME), JSON.stringify({ status: 'running', sha: git(['rev-parse', 'HEAD'], lane), startedAt: new Date().toISOString() }));
+    unreadable();
+    const r = run(['refresh', '--lane=2', '--force']);
+    expect(r.text).toContain('reset REFUSED');
+    expect(existsSync(aside())).toBe(false);
+    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+  });
+
+  it('leaves a sound lane where it is', () => {
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(base, 'bin', 'git'), `#!/bin/sh\ncase "$*" in *"config --show-scope --list"*) exit 1;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    const r = run(['refresh', '--lane=2', '--force']);
+    expect(r.text).toContain('a filter or hook setting could not be removed');
+    expect(existsSync(aside())).toBe(false);
+    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+  });
+});
+
+describe('refresh and a lane whose settings are read and refused', () => {
+  it('leaves it where it is, damaged or not', () => {
+    git(['config', 'filter.made.smudge', program], lane);
+    // Git writes no setting while this file is there, so the cleaning cannot take the filter out.
+    writeFileSync(join(lane, '.git', 'config.lock'), '');
+    writeFileSync(join(lane, '.git', 'refs', 'heads', 'main'), `${'f'.repeat(40)}\n`);
+    const r = run(['refresh', '--lane=2', '--force']);
+    expect(r.text).toContain('a filter or hook setting could not be removed');
+    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(aside())).toBe(false);
+    expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
+  });
+});

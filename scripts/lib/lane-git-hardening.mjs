@@ -367,6 +367,30 @@ export function riskyLaneConfig(listOutput) {
 }
 
 
+/** Does the listing still name a filter or hook program in the lane's own settings? Pure. */
+export function namesLanePrograms(listOutput) {
+  return laneFilterDrivers(listOutput).length > 0 || riskyLaneConfig(listOutput).some((key) => /^(filter|hook)\./i.test(key));
+}
+
+/**
+ * The lane's own settings (local or worktree scope) under which git can report less than the lane holds: another work
+ * tree, its own exclude file, ignored submodule changes, or file modes not compared. The pool writes none of them. Pure.
+ */
+export function hidingLaneSettings(listOutput) {
+  const parts = String(listOutput ?? '').split('\0');
+  const found = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (parts[i] !== 'local' && parts[i] !== 'worktree') continue;
+    const cut = parts[i + 1].indexOf('\n');
+    const key = cut < 0 ? parts[i + 1] : parts[i + 1].slice(0, cut);
+    const value = cut < 0 ? 'true' : parts[i + 1].slice(cut + 1);
+    if (/^(core\.worktree|core\.excludesfile)$/i.test(key)
+      || (/^(diff\.ignoresubmodules|submodule\..+\.ignore)$/is.test(key) && !/^none$/i.test(value))
+      || (/^core\.filemode$/i.test(key) && /^(false|no|off|0|)$/i.test(value))) found.push(key);
+  }
+  return found;
+}
+
 /**
  * Repair only lane-owned unsafe config before hand-out. Only exact `origin` is always retained; the
  * launch guard still refuses anything the scrub could not remove. Runner signature: (args, opts).

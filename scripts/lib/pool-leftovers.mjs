@@ -14,7 +14,8 @@
  *   - any other directory: scratch, removed.
  *   - dispatch scratch dirs (`<workspace>/.operations/dispatch/<uuid>`) older than the same age and not the cwd
  *     of a live `claude agents` session: removed (backstop to `session-reaper.mjs`'s finished-session reap).
- *   - `git worktree prune` in every lane (metadata only; never removes a worktree that still exists).
+ *   - `git worktree prune` in every lane (metadata only; never removes a worktree that still exists), skipped where
+ *     a record of a gone folder is not proven empty.
  *
  * PURE: {@link classifyPoolLeftover}. IO: {@link sweepPoolLeftovers}.
  */
@@ -22,7 +23,7 @@ import { execFileSync } from 'node:child_process';
 import { readGit } from './proc-read.mjs';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import { resolveSalvageRoot, salvageLane, salvageStamp, appendSalvageIndex, readLiveCwds, pidsWithCwdIn } from './lane-salvage.mjs';
+import { resolveSalvageRoot, salvageLane, salvageStamp, appendSalvageIndex, readLiveCwds, pidsWithCwdIn, goneWorktreesHolding } from './lane-salvage.mjs';
 
 export const LEFTOVER_MAX_AGE_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -131,6 +132,13 @@ export function sweepPoolLeftovers({
     const before = tryGit(dir, ['worktree', 'list', '--porcelain']);
     if (before === null) continue;
     if (!/prunable/.test(before)) continue;
+    // Pruning drops the whole record, so a lane with one that is not proven empty keeps all of them.
+    let holding;
+    try { holding = goneWorktreesHolding(dir, { branchRef }); } catch { holding = ['unreadable']; }
+    if (holding.length) {
+      actions.push({ name, action: 'keep', reason: `worktree records not pruned: not proven empty (${holding.join(', ')})` });
+      continue;
+    }
     if (!dryRun) tryGit(dir, ['worktree', 'prune']);
     prunedLanes++;
   }

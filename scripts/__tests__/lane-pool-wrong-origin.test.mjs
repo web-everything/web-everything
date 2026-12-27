@@ -373,7 +373,7 @@ describe('eligibility probe diagnostics', () => {
   it('names the failing git command and error in both the scan log and final refusal; growth stays blocked', () => {
     const lane = seedLane(); git(['update-ref', '-d', 'refs/remotes/origin/main'], lane);
     const r = acquire(); expect(r.code).toBe(1);
-    const diagnostic = 'git rev-list --count origin/main..HEAD:';
+    const diagnostic = 'git rev-list --count refs/remotes/origin/main..HEAD:';
     expect(r.err.split('\n').filter(line => line.includes(diagnostic))).toHaveLength(2);
     expect(r.err).toContain('failed: lane-1 ('); expect(r.calls).not.toMatch(/\b(clone|fetch|push)\b/);
     expect(existsSync(join(pool, 'alpha', 'lane-2'))).toBe(false);
@@ -392,7 +392,7 @@ describe('eligibility probe diagnostics', () => {
     seedLane(); const r = acquire({ FIXTURE_ERROR: 'bad\u001b\u0007' + 'x'.repeat(250) + '\nSECOND-LINE' });
     expect(r.code).toBe(1);
     const line = r.err.split('\n').find(line => line.includes('lane-1: eligibility probe failed'));
-    expect(line).toContain('git rev-list --count origin/main..HEAD: ' + 'bad  ' + 'x'.repeat(195) + ')');
+    expect(line).toContain('git rev-list --count refs/remotes/origin/main..HEAD: ' + 'bad  ' + 'x'.repeat(195) + ')');
     expect(r.err).not.toContain('SECOND-LINE'); expect(r.err).not.toMatch(/[\u001b\u0007]/);
   });
 });

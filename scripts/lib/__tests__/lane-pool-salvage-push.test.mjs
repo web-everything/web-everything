@@ -895,7 +895,7 @@ describe('real salvage preservation and transport', () => {
     const { io, runGit } = realHarness({ cherry: `- ${head}\n+ ${older}` });
     expect(io.unmatchedShas(laneDir, [head, older])).toEqual([older]);
     expect(runGit.mock.calls.filter(([, args]) => args.includes('cherry')).map(([, args]) => args))
-      .toEqual([['cherry', 'origin/main', 'HEAD']]);
+      .toEqual([['cherry', 'refs/remotes/origin/main', 'HEAD']]);
     expect(containsCalls(runGit).map(([, args]) => args))
       .toEqual([['for-each-ref', '--exclude=refs/remotes/origin/ops/*', '--contains', older, '--format=%(refname)\t%(symref)', 'refs/remotes/origin']]);
     expect(runGit.mock.calls.filter(([, args]) => args.includes(SYMREF_LISTING))).toHaveLength(1);
@@ -926,7 +926,7 @@ describe('real salvage preservation and transport', () => {
     expect(await salvagePushLane({ lane: 7, laneDir, io })).toMatchObject({
       status: 'failed', reason: expect.stringContaining('supply --origin or a primary --reference'),
     });
-    expect(runGit.mock.calls.map(([, args]) => args)).toEqual([['rev-list', 'origin/main..HEAD']]);
+    expect(runGit.mock.calls.map(([, args]) => args)).toEqual([['rev-list', 'refs/remotes/origin/main..HEAD']]);
   });
 
   it('rejects every transport operation before reading config when the canonical origin is unresolved', () => {

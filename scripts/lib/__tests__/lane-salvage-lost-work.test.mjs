@@ -51,8 +51,8 @@ const onCount = (match, answer) => {
   fault.exec = (real, file, args, opts) => (
     file === 'git' && args.includes('rev-list') && args.includes('--count') && match(args) ? answer() : real(file, args, opts));
 };
-const aheadOfMain = (args) => args.some((a) => a.startsWith('origin/main..'));
-const notOnRemotes = (args) => args.includes('--remotes=origin');
+const aheadOfMain = (args) => args.some((a) => a.startsWith('refs/remotes/origin/main..'));
+const notOnRemotes = (args) => args.includes('--not') && args.includes('refs/remotes/origin/main');
 const timedOut = () => { throw Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }); };
 const failed = () => { throw Object.assign(new Error('injected fault: git rev-list'), { status: 128 }); };
 
@@ -86,6 +86,74 @@ const strayClone = () => {
   return { dir, sha };
 };
 const sweep = () => sweepPoolLeftovers({ poolDir: pool, pool: 'p', salvageRoot, nowMs: Date.now() + 8 * DAY_MS });
+
+describe('annotated tags survive deletion byte for byte', () => {
+  const tagBytes = (dir, name, message) => Buffer.concat([
+    Buffer.from(`object ${git(dir, 'rev-parse', 'HEAD')}\ntype commit\ntag ${name}\ntagger t <t@t> 1700000000 +0000\n\n`),
+    message,
+  ]);
+  const addTag = (dir, name, raw) => {
+    const sha = execFileSync('git', ['hash-object', '-w', '-t', 'tag', '--stdin'], { cwd: dir, input: raw, encoding: 'utf8' }).trim();
+    git(dir, 'update-ref', `refs/tags/${name}`, sha);
+    return sha;
+  };
+
+  it.each(['origin/main', 'a local commit'])('the sweep preserves raw tag objects on %s', (on) => {
+    const dir = join(pool, 'stray');
+    clone(dir);
+    if (on !== 'origin/main') {
+      writeFileSync(join(dir, 'a.txt'), 'local\n');
+      git(dir, 'commit', '-qam', 'local');
+    }
+    const tags = [
+      ['a-latin1', Buffer.from([0x63, 0x61, 0x66, 0xe9, 0x0a])],
+      ['b-binary', Buffer.from([0xff, 0x00, 0xc3, 0x28, 0x0d, 0x0a, 0x0a])],
+      ['c-unicode', Buffer.from('café\r\n雪\u2028no final newline')],
+    ].map(([name, message]) => {
+      const raw = tagBytes(dir, name, message);
+      return { name, raw, sha: addTag(dir, name, raw) };
+    });
+    fault.exec = (real, file, args, opts) => file === 'lsof' ? '' : real(file, args, opts);
+    expect(sweep().actions[0]).toMatchObject({ done: true });
+    expect(existsSync(dir)).toBe(false);
+    const [record] = rows();
+    if (on === 'origin/main') expect(record.bundle).toBeNull();
+    const saved = readFileSync(record.tagText);
+    let offset = 0;
+    for (const { name, raw, sha } of tags) {
+      const header = Buffer.from(`refs/tags/${name} ${sha}\n`);
+      expect(saved.subarray(offset, offset + header.length)).toEqual(header);
+      offset += header.length;
+      const restored = saved.subarray(offset, offset + raw.length);
+      expect(restored).toEqual(raw);
+      // Git must assign the recovered bytes the original object ID after the source clone is gone.
+      expect(addTag(lane, name, restored)).toBe(sha);
+      offset += raw.length;
+      expect(saved.subarray(offset, offset + 2)).toEqual(Buffer.from('\n\n'));
+      offset += 2;
+    }
+    expect(offset).toBe(saved.length);
+  });
+
+  it.each([['fails', failed], ['times out', timedOut], ['exceeds the buffer', () => {
+    throw Object.assign(new Error('spawnSync git ENOBUFS'), { code: 'ENOBUFS' });
+  }]])('the sweep keeps the clone when reading a tag %s', (_name, answer) => {
+    const dir = join(pool, 'stray');
+    clone(dir);
+    const sha = addTag(dir, 'note', tagBytes(dir, 'note', Buffer.from([0xe9])));
+    fault.exec = (real, file, args, opts) => {
+      if (file === 'lsof') return '';
+      if (file === 'git' && args[0] === 'cat-file' && (args[1] === '--batch' || args[1] === 'tag')) return answer();
+      return real(file, args, opts);
+    };
+    const [action] = sweep().actions;
+    expect(action.error).toBeTruthy();
+    expect(action.done).toBeUndefined();
+    expect(existsSync(dir)).toBe(true);
+    expect(git(dir, 'rev-parse', 'refs/tags/note')).toBe(sha);
+    expect(rows()).toEqual([]);
+  });
+});
 
 describe('a count that cannot be read keeps the lane or clone', () => {
   it('keeps a stray clone when origin/main cannot be resolved', () => {
@@ -145,7 +213,7 @@ describe('a count that cannot be read keeps the lane or clone', () => {
     const head = git(lane, 'rev-parse', 'HEAD');
     const registration = git(lane, 'worktree', 'list', '--porcelain');
     const injected = vi.fn(answer);
-    onCount((args) => args.includes(`origin/main..${sha}`), injected);
+    onCount((args) => args.includes(`refs/remotes/origin/main..${sha}`), injected);
     expect(save).toThrow();
     expect(injected).toHaveBeenCalledTimes(1);
     expect(git(lane, 'rev-parse', 'HEAD')).toBe(head);

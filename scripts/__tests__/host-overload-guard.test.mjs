@@ -30,9 +30,10 @@ it.each(['absent .git', 'missing HEAD'])('refresh heals %s before configuring gc
     recloneLane: () => { broken = false; },
   });
   const scrub = vi.fn(); const fetch = vi.fn(heal);
+  const refuseLane = poolFunction('refuseLane', { basename });
   const refresh = poolFunction('refreshLane', {
     laneDir: (_repo, n) => `/pool/lane-${n}`, gitQuiet: config, fetchOriginHealing: fetch,
-    scrubClaimedLaneConfig: scrub,
+    scrubClaimedLaneConfig: scrub, refuseLane, diagnoseLane: () => ({ ok: !broken, problems: [damage] }),
     liveLease: () => null, ttlMsFromFlags: () => 0, laneHoldRefuses: () => false,
     laneDirtyOrAhead: () => ({ dirty: true, uncommitted: 1, ahead: 0 }), log: () => {},
   });
@@ -40,8 +41,8 @@ it.each(['absent .git', 'missing HEAD'])('refresh heals %s before configuring gc
   expect(broken).toBe(false);
   expect(ensureAlternatesFor.mock.calls.map(([, n]) => n)).toEqual([1, 2]);
   expect(scrub.mock.calls).toEqual([
-    ['/pool/lane-1', 'before refresh fetch'],
-    ['/pool/lane-2', 'before refresh fetch'],
+    ['/pool/lane-1', 'before refresh fetch', { refuse: refuseLane, hidden: true }],
+    ['/pool/lane-2', 'before refresh fetch', { refuse: refuseLane, hidden: true }],
   ]);
   for (const i of [0, 1]) expect(scrub.mock.invocationCallOrder[i]).toBeLessThan(fetch.mock.invocationCallOrder[i]);
   expect(config.mock.calls).toEqual([
@@ -53,14 +54,16 @@ it.each(['absent .git', 'missing HEAD'])('refresh heals %s before configuring gc
 it.each([false, true])('sibling clone disables automatic gc (existing=%s)', (existing) => {
   const gitQuiet = vi.fn(); const tryGit = vi.fn(() => 'origin/main');
   const scrub = vi.fn();
+  const refuseLane = poolFunction('refuseLane', { basename });
   poolFunction('ensureOneSibling', {
+    refuseLane,
     join, primarySiblingPath: () => '/primary/fui', lstatSync: () => { if (!existing) throw Error('absent'); return { isSymbolicLink: () => false }; },
     existsSync: () => true, tryGit, gitQuiet, cloneReferenceArgs: () => [], log: () => {},
     NETWORK_GIT_TIMEOUT_MS: 1, laneDirtyOrAhead: () => ({ dirty: true, ahead: 0 }),
     scrubClaimedLaneConfig: scrub,
   })({ poolDir: '/pool' }, 'fui');
   expect([...gitQuiet.mock.calls, ...tryGit.mock.calls]).toContainEqual([['config', '--local', 'gc.auto', '0'], '/pool/fui']);
-  expect(scrub).toHaveBeenCalledWith('/pool/fui', 'before sibling fetch');
+  expect(scrub).toHaveBeenCalledWith('/pool/fui', 'before sibling fetch', { refuse: refuseLane, hidden: true });
   const fetchIndex = tryGit.mock.calls.findIndex(([args]) => args[0] === 'fetch');
   expect(fetchIndex).toBeGreaterThanOrEqual(0);
   expect(scrub.mock.invocationCallOrder[0]).toBeLessThan(tryGit.mock.invocationCallOrder[fetchIndex]);
