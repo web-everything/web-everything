@@ -30,7 +30,8 @@ something after it (`after`). Away from them stand a second control (`beside`) a
 - `tab`: the reader moves to the button with `Tab` from `before`.
 - `press`: press with a pointer on `on`: the `button`, `beside`, or the item with that `id`. `held` is a modifier held
   down with it; on a link, `Control` stands for whatever the platform uses to open a link in a new tab.
-- `key`: press that key where the focus is; `' '` is the space bar. `held` is a modifier held down with it.
+- `key`: press that key where the focus is; `' '` is the space bar. `held` is a modifier held down with it; with
+  `Enter` on a link, `Control` stands for the same as in `press`.
 - `hold`: press that key where the focus is and keep it down until the platform has repeated it, then let go.
 - `replace`: in one go, the page puts the entries `items` in place of all entries; then wait until it is drawn.
 - `set`: the page sets the property `property` of the control to `to`.
@@ -433,6 +434,40 @@ The case names are short for `menu/button/<name>`.
 | does not open when the first item comes | `menu-with-open-property-and-no-item` | `shown` `items` |
 | gives the button no part name | `the-part-names-for-styling` | `parts` |
 | gives the list no part name | `the-part-names-for-styling` | `parts` |
+| does not tell whether the menu is open | `a-press-on-a-natively-disabled-button` | `expanded` |
+| does not open on a press | `a-press-on-a-natively-disabled-button` | `readings` `shown` `expanded` `events` |
+| does not open on ArrowUp | `a-disabled-link-and-the-space-bar` | `readings` `focused` |
+| does not open on ArrowUp | `a-disabled-link-pressed-with-control` | `readings` `shown` `focused` `events` |
+| does not open on ArrowUp | `a-disabled-link-and-enter-with-control` | `readings` `shown` `focused` `events` |
+| goes to the first item on ArrowUp | `a-disabled-link-and-the-space-bar` | `readings` `clicks` `shown` `focused` `events` |
+| goes to the first item on ArrowUp | `a-disabled-link-pressed-with-control` | `readings` |
+| goes to the first item on ArrowUp | `a-disabled-link-and-enter-with-control` | `readings` `focused` |
+| does not move the focus when the reader opens it | `a-disabled-link-and-the-space-bar` | `readings` `focused` |
+| does not move the focus when the reader opens it | `a-disabled-link-pressed-with-control` | `readings` |
+| does not move the focus when the reader opens it | `a-disabled-link-and-enter-with-control` | `readings` `focused` |
+| lets a disabled item be chosen | `a-disabled-link-and-the-space-bar` | `followed` `clicks` `shown` `focused` `events` |
+| lets a disabled item be chosen | `a-disabled-link-pressed-with-control` | `followed` `clicks` `shown` `focused` `events` |
+| lets a disabled item be chosen | `a-disabled-link-and-enter-with-control` | `followed` `clicks` |
+| passes over an item with aria-disabled | `a-disabled-link-and-the-space-bar` | `readings` `clicks` `shown` `focused` `events` |
+| passes over an item with aria-disabled | `a-disabled-link-pressed-with-control` | `readings` |
+| passes over an item with aria-disabled | `a-disabled-link-and-enter-with-control` | `readings` `focused` |
+| sends no toggle event | `a-disabled-link-and-the-space-bar` | `events` |
+| sends no toggle event | `a-disabled-link-pressed-with-control` | `events` |
+| sends no toggle event | `a-disabled-link-and-enter-with-control` | `events` |
+| sends no toggle event | `a-press-on-a-natively-disabled-button` | `events` |
+| sends toggle before it has opened or closed | `a-disabled-link-and-the-space-bar` | `events` |
+| sends toggle before it has opened or closed | `a-disabled-link-pressed-with-control` | `events` |
+| sends toggle before it has opened or closed | `a-disabled-link-and-enter-with-control` | `events` |
+| sends toggle before it has opened or closed | `a-press-on-a-natively-disabled-button` | `events` |
+| sends toggle twice | `a-disabled-link-and-the-space-bar` | `events` |
+| sends toggle twice | `a-disabled-link-pressed-with-control` | `events` |
+| sends toggle twice | `a-disabled-link-and-enter-with-control` | `events` |
+| sends toggle twice | `a-press-on-a-natively-disabled-button` | `events` |
+| lets a disabled link be chosen with the space bar | `a-disabled-link-and-the-space-bar` | `followed` `clicks` `shown` `focused` `events` |
+| lets a disabled link be opened by a press with Control | `a-disabled-link-pressed-with-control` | `followed` `clicks` `shown` `focused` `events` |
+| lets a disabled link be opened by Enter with Control | `a-disabled-link-and-enter-with-control` | `followed` `clicks` |
+| sends a click to a natively disabled button | `a-press-on-a-natively-disabled-button` | `clicks` |
+| closes on a press on a natively disabled button | `a-press-on-a-natively-disabled-button` | `shown` `expanded` `events` |
 
 ## Running them against an implementation
 
@@ -451,8 +486,8 @@ browser; elsewhere report those cases as not run.
 | MN-4 | `the-arrows-go-round` `home-and-end` `a-letter` `a-letter-that-two-items-begin-with` `keys-with-a-modifier-stay-the-browsers` | several letters typed quickly; letters with accents; `Shift` |
 | MN-5 | `a-press-chooses` `enter-chooses` `space-chooses` `the-focus-that-the-page-moved-after-a-press` `the-focus-that-the-page-moved-after-a-key` `a-link-is-followed` `space-on-a-link` `a-link-in-a-new-tab` | what a press with `Control` on a link does to the list and the focus; the middle button of a pointer; a dialog that the item opens later |
 | MN-6 | `escape-closes-the-menu-only` `tab-closes-and-goes-on` `a-press-beside-closes` `a-press-on-the-button-closes` `closed-by-property-while-the-focus-is-in-the-list` `closed-by-attribute-while-the-focus-is-in-the-list` | `Shift` with `Tab`; a second `Escape` |
-| MN-7 | `an-aria-disabled-item-is-reached-and-does-nothing` `an-aria-disabled-link-is-not-followed` `a-natively-disabled-button-is-passed-over` | a listener around the menu that hears the click before the control; letters and `Home` and `End` with disabled items |
+| MN-7 | `an-aria-disabled-item-is-reached-and-does-nothing` `an-aria-disabled-link-is-not-followed` `a-natively-disabled-button-is-passed-over` `a-disabled-link-and-the-space-bar` `a-disabled-link-pressed-with-control` `a-disabled-link-and-enter-with-control` `a-press-on-a-natively-disabled-button` | a listener around the menu that hears the click before the control; letters and `Home` and `End` with disabled items; that it is the platform itself that tells a natively disabled button as disabled; where the focus is after a press on one |
 | MN-8 | `near-the-edge-of-the-window` `inside-something-that-cuts-off` `narrow-with-large-text` | which side the list turns to; the window resized or scrolled while open |
 | MN-9 | `the-focused-item-removed` `the-focused-last-item-removed` `an-item-added-while-open` `an-item-changed-while-open` `no-item-left` `all-items-replaced` `menu-with-open-attribute-and-no-item` `menu-with-open-property-and-no-item` | what the button says while there are no items; `toggle` while a menu with `open` has no item; fewer new items than the place; several items removed at once; an item turned off while it has the focus |
-| MN-10 | `the-part-names-for-styling` `the-size-of-a-control` | that nothing is hidden by the page (PP-3); colours and dark pages (PP-5) |
+| MN-10 | `the-part-names-for-styling` `the-size-of-a-control` | that nothing is hidden by the page (PP-3), and colours and dark pages (PP-5): both are asked of the page that styles the part, and need the page's theme |
 | the `toggle` event | `one-toggle-for-each-opening-and-closing` | that the event is of the platform's own kind; two changes before the first event is sent |

@@ -23,6 +23,10 @@ export const samples = [
   'stays in sight when the tooltip is removed', 'keeps the description when the tooltip is removed',
   'blocks the long press', 'gives the panel no part name',
   'does not close on Escape with the focus elsewhere', 'keeps to a side that has no room',
+  'opens again once the pointer has left, although the focus stays',
+  'opens again once the focus has left, although the pointer stays',
+  'leaves its description on a control that is removed',
+  'takes the description of the page from a control that is removed',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -84,7 +88,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /** After the pointer or the focus moved. */
   const settle = () => {
     for (const t of [...dismissed]) {
-      if (!reached(t) && !is('does not open again after Escape')) dismissed.delete(t);
+      const pointerLeft = pointer.tip !== t && pointer.control !== t.for;
+      if ((!reached(t) && !is('does not open again after Escape'))
+        || (pointerLeft && is('opens again once the pointer has left, although the focus stays'))
+        || (focused !== t.for && is('opens again once the focus has left, although the pointer stays'))) {
+        dismissed.delete(t);
+      }
     }
     open = open.filter((t) => reached(t) || is('stays open when pointer and focus have left'));
   };
@@ -98,7 +107,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const t = tipOf(c.id);
     return [c.id, t && is('uses the words as the name') ? t.words : c.name];
   }));
-  const described = () => Object.fromEntries(controls.map((c) => {
+  /** What is told as the description of each control that the page has taken out. */
+  const removed: [string, string[]][] = [];
+  const described = () => Object.fromEntries([...controls.map(describedNow), ...removed]);
+  const describedNow = (c: Control): [string, string[]] => {
     const list: string[] = [];
     const t = tips.find((one) => one.for === c.id && controlOf(one)
       && (!one.gone || is('keeps the description when the tooltip is removed')));
@@ -107,7 +119,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (c.description && !(told && is('drops the description of the page'))) list.push(c.description);
     if (told) list.push(is('keeps telling the old words') ? t!.first : t!.words);
     return [c.id, list.sort()];
-  }));
+  };
 
   const seen = () => tips.filter((t) => open.includes(t)).map((t) => (is('keeps the old words in sight') ? t.first : t.words));
   const single = () => tips.find((t) => open.includes(t));
@@ -168,9 +180,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       pointer = {};
       if (focused !== null && is('closes although the control has the focus')) open = [];
       settle();
-    } else if (s.do === 'tab') {
+    } else if (s.do === 'tab' || s.do === 'back-tab') {
       const stops = stopsInOrder();
-      focused = stops[Math.min(stops.indexOf(focused ?? '') + 1, stops.length - 1)];
+      const at = stops.indexOf(focused ?? '') + (s.do === 'tab' ? 1 : -1);
+      focused = stops[Math.max(0, Math.min(at, stops.length - 1))];
       if (is('closes although the pointer is there')) open = open.filter((t) => t.for === focused);
       settle();
       if (!is('does not open for the keyboard') && !is('waits before opening for the keyboard')) show(tipOf(focused));
@@ -207,6 +220,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       controls = [...controls, s.control!];
     } else if (s.do === 'remove') {
       const t = tipOf(s.id!);
+      const gone = controls.find((c) => c.id === s.id);
+      if (gone) {
+        // The part takes back what it put on the control, and leaves what the page gave.
+        let left = describedNow(gone)[1];
+        if (t && !is('leaves its description on a control that is removed')) {
+          left = left.filter((words) => words !== t.words && words !== t.first);
+        }
+        if (is('takes the description of the page from a control that is removed')) left = [];
+        removed.push([gone.id, left]);
+      }
       controls = controls.filter((c) => c.id !== s.id);
       if (focused === s.id) focused = null;
       if (pointer.control === s.id) pointer = {};

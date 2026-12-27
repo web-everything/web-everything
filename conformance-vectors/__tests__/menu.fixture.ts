@@ -44,6 +44,9 @@ export const samples = [
   'takes the focus to the button when the page closes it from elsewhere',
   'goes to the first item when all items are replaced', 'does not take up items that replace all of them',
   'does not open when the first item comes', 'gives the button no part name', 'gives the list no part name',
+  'lets a disabled link be chosen with the space bar', 'lets a disabled link be opened by a press with Control',
+  'lets a disabled link be opened by Enter with Control', 'sends a click to a natively disabled button',
+  'closes on a press on a natively disabled button',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -66,7 +69,6 @@ type Step = {
   held?: string;
   to?: boolean;
   item?: Item;
-  items?: Item[];
   id?: string;
   words?: string;
   of?: string[];
@@ -159,8 +161,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const choose = (id: string, how: 'press' | 'Enter' | ' ', held?: string) => {
     const item = items().find((e) => e.id === id);
     if (!item || item.off === 'native') return;
-    if (item.off === 'aria' && !is('lets a disabled item be chosen')) return;
     const link = item.as === 'link';
+    const slips = link && ((how === ' ' && is('lets a disabled link be chosen with the space bar'))
+      || (how === 'press' && !!held && is('lets a disabled link be opened by a press with Control')));
+    if (item.off === 'aria' && !is('lets a disabled item be chosen') && !slips) return;
     const clicked = !(how === 'press' && is('does not click a pressed item'))
       && !(how === 'Enter' && is('does not click on Enter'))
       && !(how === ' ' && is('does not click on Space'))
@@ -248,6 +252,21 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     else move(name);
   };
 
+  /**
+   * What the browser does with a key that the part leaves to it: `Enter` with `Control` or `Meta` on a link clicks it
+   * and opens it in a new tab. A part cancels that on a disabled link.
+   */
+  const browserKey = (name: string, held: string) => {
+    if (name !== 'Enter' || held === 'Alt' || !inList()) return;
+    const item = items().find((e) => e.id === focused);
+    if (!item || item.as !== 'link') return;
+    if (item.off === 'aria' && !is('lets a disabled item be chosen')
+      && !is('lets a disabled link be opened by Enter with Control')) return;
+    clicks.push(item.id);
+    atClick.push({ shown: shown(), focused });
+    followed.push(`${item.id} in a new tab`);
+  };
+
   const shown = () => open && (items().length > 0 || is('shows an empty list'));
   const listed = () => (shown() ? items() : []);
   const many = () => listed().map((e) => e.id);
@@ -317,6 +336,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const taken = !s.held || is('takes keys with a modifier');
       if (s.held) keysLeft.push(!taken);
       if (taken) keyDown(s.key!);
+      else browserKey(s.key!, s.held!);
     } else if (s.do === 'hold') {
       keyDown(s.key!);
       // The platform repeats the key, now on whatever has the focus.
@@ -338,6 +358,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
           if (is('takes the focus back on a press beside it')) focused = 'button';
         }
       } else if (shown() && entries.some((e) => e.id === s.on)) {
+        if (entries.some((e) => e.id === s.on && e.off === 'native')) {
+          // The platform sends no click to a button that it has turned off; only a faulty part does something.
+          if (is('sends a click to a natively disabled button')) clicks.push(s.on!);
+          if (is('closes on a press on a natively disabled button')) setOpen(false);
+          continue;
+        }
         focused = s.on!;
         choose(s.on!, 'press', s.held);
       }

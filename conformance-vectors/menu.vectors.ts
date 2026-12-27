@@ -241,6 +241,27 @@ export const menuSuite: ConformanceVectorSuite = {
     one('an-aria-disabled-link-is-not-followed', [
       menu({}, [edit, off(help)]), tab, key('ArrowUp'), read('focused'), key('Enter'), press('help'),
     ], { readings: [{ focused: 'help' }], followed: [], clicks: [], shown: true }),
+    one('a-disabled-link-and-the-space-bar', [
+      menu({}, [edit, off(help)]), tab, key('ArrowUp'), read('shown', 'focused'), key(' '),
+    ], {
+      readings: [{ shown: true, focused: 'help' }], followed: [], clicks: [], shown: true, focused: 'help',
+      events: ['open'],
+    }),
+    one('a-disabled-link-pressed-with-control', [
+      menu({}, [edit, off(help)]), tab, key('ArrowUp'), read('shown', 'focused'), press('help', 'Control'),
+    ], {
+      readings: [{ shown: true, focused: 'help' }], followed: [], clicks: [], shown: true, focused: 'help',
+      events: ['open'],
+    }),
+    one('a-disabled-link-and-enter-with-control', [
+      menu({}, [edit, off(help)]), tab, key('ArrowUp'), read('shown', 'focused'), key('Enter', 'Control'),
+    ], {
+      readings: [{ shown: true, focused: 'help' }], followed: [], clicks: [], shown: true, focused: 'help',
+      events: ['open'],
+    }),
+    one('a-press-on-a-natively-disabled-button', [
+      menu({}, [edit, off(copy, 'native'), del]), press('button'), read('shown'), press('copy'),
+    ], { readings: [{ shown: true }], clicks: [], shown: true, expanded: true, events: ['open'] }),
     one('a-natively-disabled-button-is-passed-over', [
       menu({}, [off(edit, 'native'), copy, off(duplicate, 'native'), del]), tab, key('ArrowDown'), read('focused'),
       key('ArrowDown'), read('focused'), key('ArrowDown'), read('focused'), key('ArrowUp'), read('focused'),

@@ -66,6 +66,7 @@ const opened = ['dialog-opened'];
 const closedByReader = ['dialog-opened', 'dialog-cancel', 'dialog-closed'];
 const closedByPage = ['dialog-opened', 'dialog-closed'];
 const asked = ['dialog-opened', 'dialog-cancel'];
+const askedTwice = ['dialog-opened', 'dialog-cancel', 'dialog-cancel'];
 
 export const dialogSuite: ConformanceVectorSuite = {
   standard: 'dialog',
@@ -210,5 +211,22 @@ export const dialogSuite: ConformanceVectorSuite = {
     ], { readings: [{ shown: ['first'] }], shown: [], moved: false }),
     one('the-part-names-for-styling', [render(), focus, open], { shown: ['first'], parts: names }),
     one('the-events-do-not-bubble', [render(), focus, open, escape], { events: closedByReader, bubbled: [] }),
+
+    one('escape-stopped-twice', [
+      render(), focus, open, type('note', 'Milk'), stop, escape, read('shown', 'events'), escape,
+    ], {
+      readings: [{ shown: ['first'], events: asked }], shown: ['first'], openProperty: true, events: askedTwice,
+      cancelReasons: ['escape', 'escape'], typed: 'Milk', focused: 'note',
+    }),
+    one('a-press-beside-stopped-twice', [
+      render(), focus, open, type('note', 'Milk'), stop, beside, read('shown', 'events'), beside,
+    ], {
+      readings: [{ shown: ['first'], events: asked }], shown: ['first'], openProperty: true, events: askedTwice,
+      cancelReasons: ['outside', 'outside'], typed: 'Milk', focused: 'note',
+    }),
+    one('the-back-gesture-closes', [render(), focus, open, read('shown'), back], {
+      readings: [{ shown: ['first'] }], shown: [], openProperty: false, events: closedByReader,
+      cancelReasons: ['escape'], reasons: ['escape'], focused: 'opener', focusAtClosed: ['opener'],
+    }),
   ],
 };

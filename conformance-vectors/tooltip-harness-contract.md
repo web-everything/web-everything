@@ -30,6 +30,7 @@ The **pointer** is a mouse or what works like one; it **rests** when it stays st
   between them, within the time the part is set to give for that way. With none seen, nothing happens.
 - `away`: the pointer moves to an empty place.
 - `tab`: press `Tab` once. From the start, it reaches the first control.
+- `back-tab`: press `Tab` once with `Shift` held. From `after`, it reaches the last control.
 - `press`: press the control `on` with the pointer; `on: tooltip` presses the tooltip that is seen.
 - `long-press`: hold a finger on the control `on` until the platform takes it as a long press, then lift it.
 - `key`: press that key where the focus is.
@@ -50,7 +51,7 @@ taken from `expect`. Prove the driver first: for each key, one sample that break
 | Key | The driver returns |
 |---|---|
 | `names` | for each control that is on the page, its id and its accessible name |
-| `described` | for each control that is on the page, its id and the list of the texts told as its description, sorted alphabetically; empty: none |
+| `described` | for each control that is on the page, and for each control that a `remove` step took out (the driver keeps hold of it), its id and the list of the texts told as its description, sorted alphabetically; empty: none |
 | `seen` | the words of each tooltip that is seen, in the order of the tooltips |
 | `focused` | the id of the control that has the focus, or `after`; `tooltip`: the focus is on a tooltip or in it; `null`: nowhere |
 | `warned` | whether the developer was given a warning about a tooltip |
@@ -189,6 +190,31 @@ The case names are short for `tooltip/hint/<name>`.
 | does not close on Escape with the focus elsewhere | `closed-until-the-reader-comes-back` | `readings` |
 | does not close on Escape with the focus elsewhere | `escape-with-the-focus-elsewhere` | `seen` `aroundOpen` |
 | keeps to a side that has no room | `start-with-room-on-neither-side` | `aboveOrBelow` `whole` |
+| does not tell the words as a description | `the-description-leaves-with-the-control` | `readings` |
+| drops the description of the page | `the-description-leaves-with-the-control` | `readings` `described` |
+| uses the words as the name | `the-description-leaves-with-the-control` | `readings` |
+| does not open when the pointer rests | `closed-while-the-focus-stays` | `seen` |
+| does not open when the pointer rests | `closed-while-the-pointer-stays` | `readings` |
+| does not open for the keyboard | `closed-while-the-focus-stays` | `readings` |
+| does not open for the keyboard | `closed-while-the-pointer-stays` | `seen` |
+| does not open for the keyboard | `the-description-leaves-with-the-control` | `readings` |
+| waits before opening for the keyboard | `closed-while-the-focus-stays` | `readings` |
+| waits before opening for the keyboard | `closed-while-the-pointer-stays` | `seen` |
+| waits before opening for the keyboard | `the-description-leaves-with-the-control` | `readings` |
+| does not close on Escape | `closed-while-the-focus-stays` | `readings` |
+| does not close on Escape | `closed-while-the-pointer-stays` | `readings` |
+| moves the focus on Escape | `closed-while-the-focus-stays` | `readings` `focused` |
+| opens again although the reader stayed | `closed-while-the-focus-stays` | `readings` |
+| opens again although the reader stayed | `closed-while-the-pointer-stays` | `readings` |
+| does not open again after Escape | `closed-while-the-focus-stays` | `seen` |
+| does not open again after Escape | `closed-while-the-pointer-stays` | `seen` |
+| makes the tooltip a stop for Tab | `closed-while-the-focus-stays` | `focused` |
+| stays open when the control is removed | `the-description-leaves-with-the-control` | `seen` |
+| does not close on Escape with the focus elsewhere | `closed-while-the-pointer-stays` | `readings` |
+| opens again once the pointer has left, although the focus stays | `closed-while-the-focus-stays` | `readings` |
+| opens again once the focus has left, although the pointer stays | `closed-while-the-pointer-stays` | `readings` |
+| leaves its description on a control that is removed | `the-description-leaves-with-the-control` | `described` |
+| takes the description of the page from a control that is removed | `the-description-leaves-with-the-control` | `described` |
 
 ## Running them against an implementation
 
@@ -204,11 +230,11 @@ browser; elsewhere report those cases as not run.
 | TT-1 | `told-also-while-not-seen` `beside-a-description-of-the-page` `no-for-warns` `an-unknown-for-warns` `a-control-that-comes-later` | what the warning says; the order of the descriptions; a warning about a control that comes later; a control inside a shadow tree of another tag, which `for` cannot name; a change of `for` |
 | TT-2 | `the-pointer-rests` `the-keyboard-opens-at-once` `focus-from-a-press-does-not-open` `one-tooltip-at-a-time` | how long the short moment is, beyond that it is more than none |
 | TT-3 | `the-pointer-moves-over-to-the-tooltip` `stays-while-the-control-has-the-focus` `stays-while-the-pointer-is-there` | how much time the way to the tooltip is given; both times are values of the organisation or the theme |
-| TT-4 | `closes-when-both-have-left` `a-press-on-the-control-closes` `escape-closes-only-the-tooltip` `closed-until-the-reader-comes-back` `escape-with-the-focus-elsewhere` | how soon it closes after both have left; a press beside both |
+| TT-4 | `closes-when-both-have-left` `a-press-on-the-control-closes` `escape-closes-only-the-tooltip` `closed-until-the-reader-comes-back` `escape-with-the-focus-elsewhere` `closed-while-the-focus-stays` `closed-while-the-pointer-stays` | how soon it closes after both have left; a press beside both |
 | TT-5 | `the-tooltip-takes-no-focus` `something-to-press-warns` | other content that is not words, such as a picture |
 | TT-6 | `the-side-asked-for` `start-in-a-right-to-left-page` `start-with-room-on-neither-side` `at-the-edge-it-turns` `a-box-that-cuts-off` `large-text-wraps` `the-keyboard-opens-at-once` | the side `end`; the distance to the control; other edges; a scroll while it is open |
 | TT-7 | `a-long-press-is-the-browsers` | that nothing the reader must know is only in a tooltip: it is the page's own duty, and no case can see it; whether a tooltip is seen at all on touch |
-| TT-8 | `changed-words-are-told-and-seen` `the-control-removed` `the-tooltip-removed` | the description of a control that has left the page; a control or tooltip that comes back |
-| TT-9 | `the-part-name-for-styling` | that a page hides no word (PP-3) and takes its colours from named values (PP-5) is not a thing these steps can see; the size rule (PP-4) is for what is pressed, and nothing in a tooltip is |
+| TT-8 | `changed-words-are-told-and-seen` `the-control-removed` `the-tooltip-removed` `the-description-leaves-with-the-control` | a control or tooltip that comes back |
+| TT-9 | `the-part-name-for-styling` | that a page hides no word (PP-3) and takes its colours from named values (PP-5): both are asked of the page that styles the part, and need the page's theme, so these steps can't see them; the size rule (PP-4) is for what is pressed, and nothing in a tooltip is |
 
 Also not graded: dark pages, colours, sizes and movement.

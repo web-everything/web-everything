@@ -33,7 +33,7 @@ const lines = section('## Faulty samples')
 describe('menu behind a button on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(menuSuite)).not.toThrow();
-    expect(cases).toHaveLength(57);
+    expect(cases).toHaveLength(61);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

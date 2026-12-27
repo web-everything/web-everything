@@ -35,6 +35,7 @@ const add = (control: Control): ConformanceStep => ({ do: 'add', control });
 const remove = (id: string): ConformanceStep => ({ do: 'remove', id });
 const removeTooltip = (of: string): ConformanceStep => ({ do: 'remove-tooltip', of });
 const read = (...of: string[]): ConformanceStep => ({ do: 'read', of });
+const backTab: ConformanceStep = { do: 'back-tab' };
 
 const one = (id: string, steps: ConformanceStep[], expect: Record<string, unknown>) => {
   const deep = Object.keys(expect).filter((k) => typeof expect[k] === 'object' && expect[k] !== null);
@@ -147,5 +148,28 @@ export const tooltipSuite: ConformanceVectorSuite = {
       longPressLeft: [true], described: { save: ['Saves the draft'] },
     }),
     one('the-part-name-for-styling', [render(), tab], { seen: ['Saves the draft'], parts: ['panel'] }),
+
+    one('closed-while-the-focus-stays', [
+      render(), tab, read('seen'), escape, read('seen'), hover('save'), rest, away, hover('save'), rest,
+      read('seen', 'focused'), away, tab, hover('save'), rest,
+    ], {
+      readings: [{ seen: ['Saves the draft'] }, { seen: [] }, { seen: [], focused: 'save' }],
+      seen: ['Saves the draft'], focused: 'after',
+    }),
+    one('closed-while-the-pointer-stays', [
+      render(), hover('save'), rest, read('seen'), escape, read('seen'), tab, read('seen', 'focused'), tab, backTab,
+      read('seen', 'focused'), away, tab, backTab,
+    ], {
+      readings: [
+        { seen: ['Saves the draft'] }, { seen: [] }, { seen: [], focused: 'save' }, { seen: [], focused: 'save' },
+      ],
+      seen: ['Saves the draft'], focused: 'save',
+    }),
+    one('the-description-leaves-with-the-control', [
+      render([saves], [{ ...save, description: 'Only you see drafts' }]), tab, read('seen', 'described'), remove('save'),
+    ], {
+      readings: [{ seen: ['Saves the draft'], described: { save: ['Only you see drafts', 'Saves the draft'] } }],
+      seen: [], described: { save: ['Only you see drafts'] },
+    }),
   ],
 };

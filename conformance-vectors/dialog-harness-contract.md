@@ -359,6 +359,45 @@ The case names are short for `dialog/modal/<name>`.
 | sends dialog-closed when it is taken out | `put-back-it-is-open-again` | `readings` |
 | is closed when it is put back | `put-back-it-is-open-again` | `shown` `openProperty` `pointerReaches` |
 | lets the events bubble | `the-events-do-not-bubble` | `bubbled` |
+| does not open by the property | `escape-stopped-twice` | `readings` `shown` `openProperty` `events` `cancelReasons` `typed` `focused` |
+| does not open by the property | `a-press-beside-stopped-twice` | `readings` `shown` `openProperty` `events` `cancelReasons` `typed` `focused` |
+| does not open by the property | `the-back-gesture-closes` | `readings` `events` `cancelReasons` `reasons` `focusAtClosed` |
+| says it is closed while it is shown | `escape-stopped-twice` | `openProperty` |
+| says it is closed while it is shown | `a-press-beside-stopped-twice` | `openProperty` |
+| sends no dialog-opened | `escape-stopped-twice` | `readings` `events` |
+| sends no dialog-opened | `a-press-beside-stopped-twice` | `readings` `events` |
+| sends no dialog-opened | `the-back-gesture-closes` | `events` |
+| sends dialog-opened twice | `escape-stopped-twice` | `readings` `events` |
+| sends dialog-opened twice | `a-press-beside-stopped-twice` | `readings` `events` |
+| sends dialog-opened twice | `the-back-gesture-closes` | `events` |
+| does not close on Escape | `escape-stopped-twice` | `readings` `events` `cancelReasons` |
+| does not close on a press beside | `a-press-beside-stopped-twice` | `readings` `events` `cancelReasons` |
+| sends no dialog-cancel | `escape-stopped-twice` | `readings` `shown` `openProperty` `events` `cancelReasons` `focused` |
+| sends no dialog-cancel | `a-press-beside-stopped-twice` | `readings` `shown` `openProperty` `events` `cancelReasons` `focused` |
+| sends no dialog-cancel | `the-back-gesture-closes` | `events` `cancelReasons` |
+| closes although the page stopped it | `escape-stopped-twice` | `readings` `shown` `openProperty` `events` `cancelReasons` `focused` |
+| closes although the page stopped it | `a-press-beside-stopped-twice` | `readings` `shown` `openProperty` `events` `cancelReasons` `focused` |
+| loses the content when stopped | `escape-stopped-twice` | `typed` |
+| loses the content when stopped | `a-press-beside-stopped-twice` | `typed` |
+| moves the focus when stopped | `escape-stopped-twice` | `focused` |
+| moves the focus when stopped | `a-press-beside-stopped-twice` | `focused` |
+| does not ask on the back gesture | `the-back-gesture-closes` | `events` `cancelReasons` |
+| says it is open after it closed | `the-back-gesture-closes` | `openProperty` |
+| does not say why it closed | `the-back-gesture-closes` | `reasons` |
+| calls Escape a press beside | `escape-stopped-twice` | `cancelReasons` |
+| calls a press beside the Close control | `a-press-beside-stopped-twice` | `cancelReasons` |
+| leaves the focus nowhere after closing | `the-back-gesture-closes` | `focused` `focusAtClosed` |
+| sends dialog-closed before the focus is back | `the-back-gesture-closes` | `focusAtClosed` |
+| sends dialog-closed twice | `the-back-gesture-closes` | `events` `reasons` `focusAtClosed` |
+| gives dialog-cancel no reason | `escape-stopped-twice` | `cancelReasons` |
+| gives dialog-cancel no reason | `a-press-beside-stopped-twice` | `cancelReasons` |
+| gives dialog-cancel no reason | `the-back-gesture-closes` | `cancelReasons` |
+| calls the back gesture the Close control | `the-back-gesture-closes` | `cancelReasons` `reasons` |
+| closes at the second Escape without asking | `escape-stopped-twice` | `shown` `openProperty` `events` `cancelReasons` `focused` |
+| closes at the second press beside without asking | `a-press-beside-stopped-twice` | `shown` `openProperty` `events` `cancelReasons` `focused` |
+| does not close on the back gesture | `the-back-gesture-closes` | `shown` `openProperty` `events` `reasons` `focused` `focusAtClosed` |
+| calls a closing by the back gesture a press beside | `the-back-gesture-closes` | `reasons` |
+| leaves the focus nowhere after the back gesture | `the-back-gesture-closes` | `focused` `focusAtClosed` |
 
 ## Running them against an implementation
 
@@ -375,11 +414,11 @@ is seen need a real browser or device; elsewhere report those cases as not run.
 | DG-2 | `open-from-the-start` `opened-by-property` `opened-by-attribute` `the-page-behind-is-out-of-reach` `the-page-behind-does-not-scroll` | whether a dialog that has `open` from the start sends `dialog-opened`; the keyboard reaching the page behind other than by `Tab` |
 | DG-3 | `the-focus-goes-to-the-title` `the-focus-goes-to-autofocus` `without-a-title-the-focus-goes-to-close` `tab-stays-in-the-dialog` | `Shift` with `Tab`; the browser's own controls |
 | DG-4 | `the-close-control-closes` `escape-closes` `a-press-beside-closes` `a-press-begun-inside-does-not-close` | a press that began outside and ended inside; where Close stands |
-| DG-5 | `escape-stopped` `a-press-beside-stopped` `the-close-control-stopped` `the-back-gesture-is-asked-first` `closed-by-property-asks-nothing` `closed-by-attribute-asks-nothing` | a second back gesture, after which the browser may close without asking |
-| DG-6 | `back-to-the-control-pressed-last` `gone-and-a-dialog-below` `the-earlier-element-is-gone` `gone-and-no-main-content` `the-close-control-closes` `closed-by-property-asks-nothing` | an earlier element that is still there and cannot take the focus |
+| DG-5 | `escape-stopped` `a-press-beside-stopped` `the-close-control-stopped` `the-back-gesture-is-asked-first` `closed-by-property-asks-nothing` `closed-by-attribute-asks-nothing` `escape-stopped-twice` `a-press-beside-stopped-twice` | a second back gesture, after which the browser may close without asking |
+| DG-6 | `back-to-the-control-pressed-last` `gone-and-a-dialog-below` `the-earlier-element-is-gone` `gone-and-no-main-content` `the-close-control-closes` `closed-by-property-asks-nothing` `the-back-gesture-closes` | an earlier element that is still there and cannot take the focus |
 | DG-7 | `a-dialog-form-closes-with-the-value` `a-form-sends-no-cancel` `a-form-that-the-page-stops` `the-value-is-empty-at-each-opening` `another-form-works-as-anywhere` | a form that closes it with `Enter` in a field |
 | DG-8 | `escape-closes-the-one-on-top` `a-press-beside-closes-the-one-on-top` `the-page-closes-the-lower-one` | how the lower one looks; closing the lower one first; more than two |
 | DG-9 | `long-content-scrolls-inside` `narrow-with-large-text` | how it wraps; a window very low in height; actions that are many |
 | DG-10 | `content-and-label-change-while-open` `removed-while-open` `put-back-it-is-open-again` | what is removed from the content while it has the focus; focus after the dialog is taken out or put back; whether `dialog-opened` is sent when it is put back |
 | Names | `the-events-do-not-bubble` | |
-| DG-11 | `narrow-with-large-text` `no-movement-when-the-reader-asks-for-less` `the-part-names-for-styling` | that a page hides no word (PP-3); colours and dark pages (PP-5) |
+| DG-11 | `narrow-with-large-text` `no-movement-when-the-reader-asks-for-less` `the-part-names-for-styling` | that a page hides no word (PP-3), and colours and dark pages (PP-5): both are asked of the page that styles the part, and need the page's theme |

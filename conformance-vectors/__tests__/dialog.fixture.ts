@@ -35,6 +35,9 @@ export const samples = [
   'closes although the page stopped the form', 'keeps the value of the last closing',
   'leaves the one inside open when the page closes the lower one', 'closes the lower one before the one inside it',
   'sends dialog-closed when it is taken out', 'is closed when it is put back', 'lets the events bubble',
+  'closes at the second Escape without asking', 'closes at the second press beside without asking',
+  'does not close on the back gesture', 'calls a closing by the back gesture a press beside',
+  'leaves the focus nowhere after the back gesture',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -59,6 +62,8 @@ type Step = {
   item?: Item;
   id?: string;
 };
+/** How the reader tried to close. */
+type Way = 'key' | 'beside' | 'back';
 type Dialog = {
   id: string; label?: string; first?: string; open: boolean; content: Item[]; actions: Item[]; from: string | null;
   inside?: string;
@@ -79,6 +84,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let focused: string | null = null;
   let stopping = false;
   let stoppingForms = false;
+  /** The ways of the reader that the page has stopped. */
+  const refused: Way[] = [];
   let taken: Dialog | undefined;
   const removed = new Set<string>();
   const closedOrder: string[] = [];
@@ -125,11 +132,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return is('goes to the start although there is main content') ? 'start' : 'main';
   };
 
-  const close = (d: Dialog, reason: string, byReader: boolean) => {
+  const close = (d: Dialog, reason: string, byReader: boolean, way?: Way) => {
     if (!stack.includes(d)) return;
     stack = stack.filter((one) => one !== d);
     d.open = false;
     let to = back(d);
+    if (way === 'back' && is('calls a closing by the back gesture a press beside')) reason = 'outside';
+    if (way === 'back' && is('leaves the focus nowhere after the back gesture')) to = null;
     if (is('leaves the focus nowhere after closing')) to = null;
     if (!byReader && is('gives the focus back only when the reader closes')) to = null;
     const early = is('sends dialog-closed before the focus is back');
@@ -150,18 +159,22 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
 
   /** One of the reader's ways to close: the page is asked first. */
-  const ask = (reason: string) => {
+  const ask = (reason: string, way?: Way) => {
     const d = top();
     if (!d) return;
-    if (!is('sends no dialog-cancel')) {
+    const unasked = (way === 'key' && refused.includes(way) && is('closes at the second Escape without asking'))
+      || (way === 'beside' && refused.includes(way) && is('closes at the second press beside without asking'));
+    if (!unasked && !is('sends no dialog-cancel')) {
       cancel(reason);
       if (stopping && !is('closes although the page stopped it')) {
+        if (way) refused.push(way);
         if (is('loses the content when stopped')) for (const k of Object.keys(typed)) delete typed[k];
         if (is('moves the focus when stopped')) focused = 'title';
         return;
       }
     }
-    close(d, reason, true);
+    if (way === 'back' && is('does not close on the back gesture')) return;
+    close(d, reason, true, way);
   };
 
   const byPage = (d: Dialog) => {
@@ -308,7 +321,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const reason = is('calls a press beside the Close control') ? 'explicit' : 'outside';
       const below = is('closes every dialog on a press beside') ? stack.slice(0, -1) : [];
       const was = stack.length;
-      ask(reason);
+      ask(reason, 'beside');
       if (stack.length < was) for (const one of below.reverse()) close(one, reason, true);
     } else if (s.do === 'drag') {
       if (is('closes on a press that began inside')) ask('outside');
@@ -317,11 +330,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const reason = is('calls Escape a press beside') ? 'outside' : 'escape';
       const below = is('closes every dialog on Escape') ? stack.slice(0, -1) : [];
       const was = stack.length;
-      ask(reason);
+      ask(reason, 'key');
       if (stack.length < was) for (const one of below.reverse()) close(one, reason, true);
     } else if (s.do === 'back') {
-      if (d && is('does not ask on the back gesture')) close(d, 'escape', true);
-      else ask(is('calls the back gesture the Close control') ? 'explicit' : 'escape');
+      if (d && is('does not ask on the back gesture')) close(d, 'escape', true, 'back');
+      else ask(is('calls the back gesture the Close control') ? 'explicit' : 'escape', 'back');
     } else if (s.do === 'stop') {
       if (s.event === 'submit') stoppingForms = true;
       else stopping = true;
