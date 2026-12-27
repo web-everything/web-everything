@@ -1,0 +1,45 @@
+{
+  "id": "record-story",
+  "name": "Record Story",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A record list whose entries have a time: what happened to one thing, in the order the page gives, under day headings, with long stretches without an entry said in words. The entries are the rows of a Record List.",
+  "tagName": "we-record-story",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "composesWith": ["record-list", "record-table"],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "The name of the story. Required." },
+    { "name": "order", "type": "string", "description": "oldest-first (also when not given) or newest-first: the order in which the page gives the entries." },
+    { "name": "days", "type": "string", "description": "off: no day headings." },
+    { "name": "heading-level", "type": "number", "description": "Level of the day headings, 2 to 6, default 3." },
+    { "name": "gap-over", "type": "number", "description": "Seconds. A longer stretch without an entry is said." },
+    { "name": "before", "type": "number", "description": "How many entries are left out at the older end." },
+    { "name": "after", "type": "number", "description": "How many entries are left out at the newer end." },
+    { "name": "zone", "type": "string", "description": "Time zone of written times and days." },
+    { "name": "empty", "type": "string", "description": "What to say when there is no entry." }
+  ],
+  "slots": [
+    { "name": "", "description": "The rows (we-record-row), one for each entry." }
+  ],
+  "webStandards": {
+    "namesAndDescriptions": {
+      "status": "W3C WAI-ARIA APG",
+      "pattern": "A list takes a name where it helps; list items are not named",
+      "usage": "The story is an ordered list named by label, or one list for each day, named by its heading, in a group named by label",
+      "reference": "https://www.w3.org/WAI/ARIA/apg/practices/names-and-descriptions/"
+    },
+    "timeElement": {
+      "status": "HTML Living Standard",
+      "pattern": "The time element with datetime",
+      "usage": "Each time that is written is there for machines too",
+      "reference": "https://html.spec.whatwg.org/multipage/text-level-semantics.html#the-time-element"
+    },
+    "wcag22": {
+      "status": "W3C Recommendation",
+      "pattern": "1.3.1 Info and Relationships, 1.4.1 Use of Color, 1.4.10 Reflow",
+      "usage": "Native ordered lists and headings, state said in a word, no sideways scrolling in a narrow window",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    }
+  }
+}

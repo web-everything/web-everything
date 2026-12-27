@@ -1,0 +1,37 @@
+{
+  "id": "view-switcher",
+  "name": "View Switcher",
+  "status": "draft",
+  "type": "Component",
+  "summary": "The page's own links to the views of one thing, in one row, or behind one button when the row does not fit. The links stay links: the current one is the page's to mark, and following one is the browser's.",
+  "implementsIntent": "navigation",
+  "tagName": "we-view-switcher",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "The name of the navigation landmark, and what the button says when no view is current." }
+  ],
+  "properties": [
+    { "name": "open", "type": "boolean", "reflects": false, "description": "Reads and sets whether the list is open; in a row, or with no view, it stays false." },
+    { "name": "focus", "kind": "method", "description": "Moves the focus to the button, or in a row to the current view's link, or the first." }
+  ],
+  "slots": [
+    { "name": "", "description": "The views: the page's own links, each with an address, the current one marked with aria-current=\"page\"." }
+  ],
+  "cssParts": [
+    { "name": "row", "description": "The row of links." },
+    { "name": "button", "description": "The button that opens the list when the row does not fit." },
+    { "name": "list", "description": "The list that opens." }
+  ],
+  "events": [
+    { "name": "open-change", "class": "CustomEvent", "description": "The list was opened or closed, not by the page; `detail.open` is the new state and `detail.reason` is `button`, `escape`, `outside`, `focus`, `link` or `room`. It can't be stopped." }
+  ],
+  "webStandards": {
+    "ariaCurrent": {
+      "status": "W3C Recommendation",
+      "pattern": "aria-current=\"page\" on a link in a navigation landmark",
+      "usage": "The page marks the current view; the part reads the mark and does not change it",
+      "reference": "https://www.w3.org/TR/wai-aria-1.2/#aria-current"
+    }
+  }
+}
