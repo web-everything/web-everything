@@ -82,7 +82,7 @@ jobs:
         with:
           fetch-depth: 50 # backlog scope guards need origin/main history
       - name: Fetch main history (blobless)
-        timeout-minutes: 4
+        timeout-minutes: 9
         run: sh scripts/ci/fetch-main-history.sh
       # A release branch or its tag can have more than 50 commits of its own since it left main.
       - name: Fetch this commit's own history (blobless)

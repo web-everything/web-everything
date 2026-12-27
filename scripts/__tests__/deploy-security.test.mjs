@@ -2047,7 +2047,7 @@ describe('publishing: only a release, and one way at a time', () => {
   const CHECKOUT = {
     uses: 'actions/checkout@11d5960a326750d5838078e36cf38b85af677262', 'timeout-minutes': 3, with: { 'fetch-depth': 50 },
   };
-  const HISTORY = { name: 'Fetch main history (blobless)', 'timeout-minutes': 4, run: 'sh scripts/ci/fetch-main-history.sh' };
+  const HISTORY = { name: 'Fetch main history (blobless)', 'timeout-minutes': 9, run: 'sh scripts/ci/fetch-main-history.sh' };
   const OWN_HISTORY = {
     name: "Fetch this commit's own history (blobless)", 'timeout-minutes': 4,
     run: 'git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin "$GITHUB_SHA"',

@@ -64,6 +64,12 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: [test],
   })),
   {
+    test: 'scripts/ci/__tests__/fetch-main-history-limits.test.mjs', scope: 'full',
+    why: 'every workflow that calls the history fetch needs a step limit a second attempt fits in, including a new workflow',
+    matches: (f) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(f) || f === 'scripts/ci/fetch-main-history.sh',
+    inputs: ['scripts/ci/__tests__/fetch-main-history-limits.test.mjs'],
+  },
+  {
     test: 'scripts/__tests__/deploy-security.test.mjs', scope: 'full',
     why: 'every outside action in every workflow and local action is named by id; local uses are followed across files, so a changed-file list would not show the whole path',
     matches: (f) => /^\.github\/(?:workflows|actions)\//.test(f) || /(?:^|\/)action\.ya?ml$/.test(f),
