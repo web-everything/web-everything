@@ -180,28 +180,65 @@ function runFacts(record, env) {
   };
 }
 
-export function appendCodexUsage(record, { env = process.env, append = appendFileSync, mkdir = mkdirSync } = {}) {
+function usageRow(record, env) {
+  const before = record.quotaBefore?.used_percent ?? null;
+  const after = record.quotaAfter?.used_percent ?? null;
+  const sameWindow = record.quotaBefore?.resets_at === record.quotaAfter?.resets_at;
+  return {
+    at: record.at ?? new Date().toISOString(), model: record.model ?? null, effort: record.effort ?? null,
+    taskKind: record.taskKind ?? 'unknown', caller: record.caller ?? 'unknown', ...runFacts(record, env),
+    ...(record.card ? { card: record.card } : {}),
+    // Names from the agent-activity standard (FLOW-ACT-048). Ids only: a value of another shape is dropped, never copied.
+    helperSessionId: codexThreadId(record.stdout), step: runMember(env, 'step') ?? 'none', startedBy: runStarter(env),
+    tokens: record.tokens ?? codexRunTokens(record.stdout),
+    quota: { before_used_percent: before, after_used_percent: after,
+      before_resets_at: record.quotaBefore?.resets_at ?? null, after_resets_at: record.quotaAfter?.resets_at ?? null,
+      delta: Number.isFinite(before) && Number.isFinite(after) && sameWindow && after >= before ? after - before : null },
+    durationMs: record.durationMs ?? null,
+    outcome: { changedFiles: record.changedFiles ?? null, exit: record.exit ?? null, timedOut: Boolean(record.timedOut) },
+  };
+}
+
+function appendRow(path, row, { append = appendFileSync, mkdir = mkdirSync }) {
+  mkdir(dirname(path), { recursive: true });
+  append(path, `${JSON.stringify(row)}\n`, { encoding: 'utf8', mode: 0o600 });
+  return row;
+}
+
+export function appendCodexUsage(record, { env = process.env, ...io } = {}) {
+  try { return appendRow(codexUsageLedgerPath(env), usageRow(record, env), io); } catch { return null; }
+}
+
+/** agy rows live beside the Codex ledger, not in it: its report and other counts take every ledger row for Codex. */
+export function agyUsageLedgerPath(env = process.env) {
+  return env.WE_AGY_USAGE_LEDGER || join(dirname(codexUsageLedgerPath(env)), 'agy-usage.jsonl');
+}
+
+/** agy's own counts in the ledger's names. The ledger's `input` holds the cached part; agy's `input_tokens` does not.
+ *  What agy did not report stays unknown (null); a result without any input is no report. */
+function agyRunFigures(stdout = '') {
+  let usage, conversation;
+  for (const line of String(stdout).split('\n')) {
+    let e;
+    try { e = JSON.parse(line); } catch { continue; }
+    const id = e?.conversation_id ?? e?.result?.conversation_id;
+    if (typeof id === 'string' && SESSION_ID.test(id)) conversation = id;
+    if (e?.event === 'result') usage = e.result?.usage ?? usage;
+  }
+  const count = name => (Number.isFinite(usage?.[name]) && usage[name] >= 0 ? usage[name] : null);
+  const fresh = count('input_tokens'), cached = count('cache_read_tokens');
+  const reported = fresh + cached > 0;
+  return {
+    helperSessionId: conversation ?? null,
+    tokens: { input: reported && fresh !== null && cached !== null ? fresh + cached : null, cached: reported ? cached : null,
+      output: reported ? count('output_tokens') : null, reasoning: reported ? count('thinking_tokens') : null },
+  };
+}
+
+/** One row for one agy launch, shaped like a Codex row. Never throws. */
+export function appendAgyUsage(record, { env = process.env, ...io } = {}) {
   try {
-    const path = codexUsageLedgerPath(env);
-    const before = record.quotaBefore?.used_percent ?? null;
-    const after = record.quotaAfter?.used_percent ?? null;
-    const sameWindow = record.quotaBefore?.resets_at === record.quotaAfter?.resets_at;
-    const row = {
-      at: record.at ?? new Date().toISOString(), model: record.model ?? null, effort: record.effort ?? null,
-      taskKind: record.taskKind ?? 'unknown', caller: record.caller ?? 'unknown', ...runFacts(record, env),
-      ...(record.card ? { card: record.card } : {}),
-      // Names from the agent-activity standard (FLOW-ACT-048). Ids only: a value of another shape is dropped, never copied.
-      helperSessionId: codexThreadId(record.stdout), step: runMember(env, 'step') ?? 'none', startedBy: runStarter(env),
-      tokens: record.tokens ?? codexRunTokens(record.stdout),
-      quota: { before_used_percent: before, after_used_percent: after,
-        before_resets_at: record.quotaBefore?.resets_at ?? null, after_resets_at: record.quotaAfter?.resets_at ?? null,
-        delta: Number.isFinite(before) && Number.isFinite(after) && sameWindow && after >= before ? after - before : null },
-      durationMs: record.durationMs ?? null,
-      outcome: { changedFiles: record.changedFiles ?? null, exit: record.exit ?? null, timedOut: Boolean(record.timedOut) },
-    };
-    mkdir(dirname(path), { recursive: true });
-    append(path, `${JSON.stringify(row)}\n`, { encoding: 'utf8', mode: 0o600 });
-    return row;
+    return appendRow(agyUsageLedgerPath(env), { provider: 'agy', ...usageRow({ ...record, tokens: {} }, env), ...agyRunFigures(record.stdout) }, io);
   } catch { return null; }
 }
 

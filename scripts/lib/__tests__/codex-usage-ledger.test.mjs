@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendCodexUsage, readCodexBurnRate, codexUsageLedgerPath, codexRunTokens, readCodexQuota, withCodexUsage } from '../codex-usage-ledger.mjs';
+import { appendCodexUsage, readCodexBurnRate, codexUsageLedgerPath, codexRunTokens, readCodexQuota, withCodexUsage, appendAgyUsage, agyUsageLedgerPath } from '../codex-usage-ledger.mjs';
 import { aggregateCodexUsage, readCodexUsageReport, parseSince, formatCodexUsageReport } from '../../codex-usage-report.mjs';
 import * as procRead from '../proc-read.mjs';
 import * as fs from 'node:fs';
@@ -205,6 +205,44 @@ describe('Codex usage ledger', () => {
       const written = row(`change=1,repo=https://x:${randomBytes(9).toString('hex')}@github.com/owner/repo.git`);
       expect(written.repo).toBe('owner/repo');
     });
+  });
+  describe('agy runs', () => {
+    const conversation = '89abcdef-0123-4567-89ab-cdef01234567';
+    const out = usage => [{ event: 'init', conversation_id: conversation }, { event: 'result', result: { usage } }].map(e => JSON.stringify(e)).join('\n');
+    const row = (record, env = {}) => appendAgyUsage(record, { env: { WE_CODEX_USAGE_LEDGER: 'unused', ...env }, mkdir: () => {}, append: () => {} });
+    const unknown = { input: null, cached: null, output: null, reasoning: null };
+    it('writes a row in the ledger\'s shape with the tokens agy reports', () => {
+      const written = row({ model: 'gemini-x', taskKind: 'review', caller: 'gemini-direct-task.mjs', exit: 0, durationMs: 5,
+        stdout: out({ input_tokens: 100, cache_read_tokens: 40, output_tokens: 7, thinking_tokens: 3 }) },
+      { BAGGAGE: 'change=12,repo=owner/repo,step=S' });
+      expect(written).toMatchObject({ provider: 'agy', model: 'gemini-x', pr: 12, repo: 'owner/repo', step: 'S', helperSessionId: conversation,
+        tokens: { input: 140, cached: 40, output: 7, reasoning: 3 }, quota: { after_used_percent: null }, outcome: { exit: 0 } });
+    });
+    it.each([['no usage', undefined], ['only zeros', { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0 }], ['text', { input_tokens: '5' }]])(
+      'says the tokens are unknown, never 0, for %s', (_name, usage) => {
+        expect(row({ stdout: out(usage) }).tokens).toEqual(unknown);
+      });
+    it('leaves a count unknown that agy does not report', () => {
+      expect(row({ stdout: out({ input_tokens: 9, output_tokens: 2 }) }).tokens).toEqual({ input: null, cached: null, output: 2, reasoning: null });
+    });
+    it('never throws', () => {
+      expect(appendAgyUsage({ model: 1n }, { env: { WE_CODEX_USAGE_LEDGER: 'unused' }, mkdir: () => {}, append: () => {} })).toBeNull();
+      expect(appendAgyUsage({}, { env: { WE_CODEX_USAGE_LEDGER: 'unused' }, mkdir: () => { throw Error('full'); } })).toBeNull();
+    });
+    it('goes to a file of its own: the Codex ledger, its report and its burn rate never see an agy row', () => fixture(root => {
+      const env = { WE_CODEX_USAGE_LEDGER: join(root, 'codex-usage.jsonl') };
+      const now = Date.now(), window = { resetsAt: now + 3600000, lengthHours: 168, usedPercent: 50 };
+      const codex = (hoursAgo, used) => appendCodexUsage({ at: new Date(now - hoursAgo * 3600000).toISOString(), quotaAfter: { used_percent: used, resets_at: window.resetsAt } }, { env });
+      codex(2, 10); codex(1, 20);
+      const before = readFileSync(env.WE_CODEX_USAGE_LEDGER, 'utf8'), rate = readCodexBurnRate({ env, now, window });
+      expect(rate).toBe(10);
+      expect(appendAgyUsage({ stdout: out({ input_tokens: 1, output_tokens: 1, cache_read_tokens: 0 }) }, { env })).not.toBeNull();
+      expect(agyUsageLedgerPath(env)).toBe(join(root, 'agy-usage.jsonl'));
+      expect(readFileSync(agyUsageLedgerPath(env), 'utf8').trim().split('\n')).toHaveLength(1);
+      expect(readFileSync(env.WE_CODEX_USAGE_LEDGER, 'utf8')).toBe(before);
+      expect(readCodexBurnRate({ env, now, window })).toBe(rate);
+      expect(readCodexUsageReport({ env }).runs).toBe(2);
+    }));
   });
   it('preserves unknown values and excludes resets from deltas', () => {
     let text;

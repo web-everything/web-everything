@@ -84,6 +84,7 @@
 
 import { pickAgyEvidence, agyRunEvidence, readAgyHold, saveAgyHold } from './lib/antigravity-run-evidence.mjs';
 import { hasAntigravityEffortSuffix } from './lib/antigravity-model-effort.mjs';
+import { appendAgyUsage } from './lib/codex-usage-ledger.mjs';
 import { spawn as nodeSpawn, execFileSync } from 'node:child_process';
 import { mkdtempSync, existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -422,6 +423,8 @@ export async function runAgyDirectExec({
   // Callers exercising quota behavior can inject both store operations explicitly.
   readHold = spawnFn === nodeSpawn ? readAgyHold : () => null,
   saveHold = spawnFn === nodeSpawn ? saveAgyHold : () => {},
+  // One usage row per launch; an injected process writes none unless the caller injects the writer too.
+  recordUsage = spawnFn === nodeSpawn ? appendAgyUsage : () => {},
 } = {}) {
   let argv = [];
   let stdinLine;
@@ -445,6 +448,7 @@ export async function runAgyDirectExec({
     let settled = false;
     let timer;
     let child;
+    const startedAt = Date.now();
     const removeSignalListeners = () => {
       process.removeListener('SIGINT', onSigint);
       process.removeListener('SIGTERM', onSigterm);
@@ -470,6 +474,10 @@ export async function runAgyDirectExec({
         code = 1;
         err += `agy: ${evidence.fallbackDecision}; quota reset ${evidence.quotaResetsAt ?? 'unknown'}`;
       }
+      try {
+        recordUsage({ model, effort, taskKind: review ? 'review' : 'worker', caller: 'gemini-direct-task.mjs', stdout: out,
+          durationMs: Date.now() - startedAt, exit: code, timedOut });
+      } catch { /* a usage record never fails a run */ }
       resolvePromise({ stdout: out, stderr: err, code, timedOut, argv, ...evidence });
     };
     const recordError = (e) => { err += `${e.message}\n`; };
