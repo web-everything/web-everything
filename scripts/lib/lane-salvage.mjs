@@ -57,7 +57,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve, sep, dirname, relative, basename } from 'node:path';
 import { LEASE_FILENAME } from './lane-lease.mjs';
-import { laneGitHardeningEnv, hardenLaneGitArgs, laneEnvWithoutOwnFilters, laneFilterDrivers,riskyLaneConfig, scrubGitLocationEnv } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, hardenLaneGitArgs, laneEnvWithoutOwnFilters, laneFilterDrivers,riskyLaneConfig, scrubGitLocationEnv, hidingLaneSettings } from './lane-git-hardening.mjs';
 import { journalLaneEvent, readLaneJournalTail, laneOfDir, LANE_JOURNAL_MAX_BYTES } from './lane-history.mjs';
 
 /** Env override for where salvage lands; default `~/.claude/lane-salvage` (the operator's manual location). */
@@ -234,6 +234,8 @@ function refuseUnsavable(dir) {
   if (riskyLaneConfig(listing).some((key) => /^hook\./i.test(key))) throw kept(dir, 'the git settings name a hook program in the clone');
   const top = execFileSync('git', ['rev-parse', '--show-toplevel'], { ...read, maxBuffer: READ_MAX }).replace(/\n$/, '');
   if (realpathSync(top) !== realpathSync(dir)) throw kept(dir, 'the work tree is another folder than the clone');
+  // A save reads what status lists, and the clone may be deleted afterwards.
+  if (hidingLaneSettings(listing).length) throw kept(dir, 'the git settings can hide work in the clone');
   refuseGitlinks(dir, execFileSync('git', ['ls-files', '--stage', '-z'], { ...read, maxBuffer: READ_MAX }));
 }
 
