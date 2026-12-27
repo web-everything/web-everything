@@ -1,9 +1,23 @@
-<h2>Segmented Control — single-select as a row of pressed buttons</h2>
-<p>The <strong>segmented control</strong> is a single-select choice rendered as a row of adjacent buttons — the iOS/macOS segmented control, or a "pill" toggle group. It is the <a href="/intents/selection/">Selection Intent</a>'s <code>single</code> model in a <strong>horizontal, always-visible</strong> variant: every option is on screen at once and exactly one is pressed. It <strong>composes existing intents</strong> rather than inventing a model — value from <a href="/intents/selection/">Selection</a>, keyboard from <a href="/intents/focus-delegation/">Focus Delegation</a>, sizing from <a href="/intents/typography/">Typography</a> / <a href="/intents/density/">Density</a>.</p>
+<h2>Segmented Control — single-select as a row of buttons</h2>
+<p>The <strong>segmented control</strong> is a single-select choice rendered as a row of adjacent buttons — the iOS/macOS segmented control, or a "pill" toggle group. It is the <a href="/intents/selection/">Selection Intent</a>'s <code>single</code> model in a <strong>horizontal, always-visible</strong> variant: every option is visible at once (only a row too narrow for them wraps or scrolls), and exactly one is chosen, except before the first choice or after the chosen one was removed or cleared by the page, when none is. It <strong>composes existing intents</strong> rather than inventing a model — value from <a href="/intents/selection/">Selection</a>, keyboard from <a href="/intents/focus-delegation/">Focus Delegation</a>, sizing from <a href="/intents/typography/">Typography</a> / <a href="/intents/density/">Density</a>.</p>
 
 <blockquote>
   <p><strong>Same contract as a radio group; different presentation.</strong> A segmented control, a radio group, a <code>&lt;select&gt;</code>, and a switch are all Selection <code>single</code>. What sets this one apart is that all options are visible as adjacent buttons and choosing <em>commits immediately</em> (<code>live</code> immediacy).</p>
 </blockquote>
+
+<h3 id="sg-rules">Rules</h3>
+<p>The control is <code>we-segmented-control</code>, its options are <code>we-segment</code> children, each with a <code>value</code> and, where it applies, <code>disabled</code>. Where they fit, <a href="/blocks/input-family/#in-1">IN-1</a> to <a href="/blocks/input-family/#in-8">IN-8</a> of the input rules hold: <a href="/blocks/input-family/#in-1">native</a>, <a href="/blocks/input-family/#in-2">name</a>, <a href="/blocks/input-family/#in-3">help</a>, <a href="/blocks/input-family/#in-4">error</a>, <a href="/blocks/input-family/#in-5">required</a>, <a href="/blocks/input-family/#in-6">value</a>, <a href="/blocks/input-family/#in-7">changed later</a> and <a href="/blocks/input-family/#in-8">off</a>. Only what differs stands here.</p>
+<ul>
+  <li id="sg-1"><strong>SG-1 One of a few.</strong> The control is told as a group of choices with a name, of which one is chosen; the choice is seen by more than a colour. Without a name the developer is warned.</li>
+  <li id="sg-2"><strong>SG-2 Start.</strong> <code>value</code> names the chosen one. Without it, or with an unknown one, none is chosen and the first that can be chosen takes the focus.</li>
+  <li id="sg-3"><strong>SG-3 Keyboard.</strong> The control is one stop. The arrows choose the next or the one before and go round at the ends, in the reading direction; up goes back and down goes on, in either direction. <kbd>Space</kbd> chooses the option that has the focus, sends nothing on the chosen one and never scrolls the page. <kbd>Home</kbd> and <kbd>End</kbd> go to the ends. Keys with <kbd>Ctrl</kbd>, <kbd>Alt</kbd> or <kbd>Meta</kbd> stay the browser's.</li>
+  <li id="sg-4"><strong>SG-4 Works at once.</strong> Choosing sends <code>input</code> and <code>change</code> once; pressing the chosen one sends nothing. Set by the page sends nothing. When the page takes <code>value</code> away, none is chosen. A value that no option has changes nothing for now: it is chosen when an option with it comes, without an event, unless the reader or the page has chosen before.</li>
+  <li id="sg-5"><strong>SG-5 Disabled.</strong> An option that is disabled is passed over and never chosen; the whole control can be disabled.</li>
+  <li id="sg-6"><strong>SG-6 In a form.</strong> The chosen value is sent under <code>name</code>; with none chosen, nothing is sent. A reset of the form goes back to the <code>value</code> attribute.</li>
+  <li id="sg-7"><strong>SG-7 Narrow.</strong> Where the row doesn't fit it wraps or scrolls inside itself; no option is cut off without a way to reach it.</li>
+  <li id="sg-8"><strong>SG-8 Come and go.</strong> Options can be added and removed. When the page draws them anew in one go, with the same values, the choice stays and no event is sent. When the chosen one is removed, none is chosen, and the page gets <code>change</code>.</li>
+</ul>
+<p><strong>Left out for now:</strong> choosing several in a row of buttons, options that are pictures only, and the switch.</p>
 
 <h3>Where it sits among the single-select members</h3>
 <we-data-table>
@@ -27,10 +41,10 @@
     <tr><th>Concern</th><th>Disposition</th><th>Notes</th></tr>
   </thead>
   <tbody>
-    <tr><td>The value model (one pressed)</td><td><code>compose</code> — <a href="/intents/selection/">Selection</a> (<code>model=single</code>, <code>live</code>)</td><td>Choosing commits immediately; no separate confirm.</td></tr>
-    <tr><td>Keyboard (one tab stop, arrows move + select)</td><td><code>compose</code> — <a href="/intents/focus-delegation/">Focus Delegation</a> (<code>roving</code>, <code>horizontal</code>)</td><td>Tab enters at the pressed segment; Left/Right roving select as they move; Home/End jump to ends.</td></tr>
+    <tr><td>The value model (at most one chosen)</td><td><code>compose</code> — <a href="/intents/selection/">Selection</a> (<code>model=single</code>, <code>live</code>)</td><td>Choosing commits immediately; no separate confirm.</td></tr>
+    <tr><td>Keyboard (one tab stop, arrows move + select)</td><td><code>compose</code> — <a href="/intents/focus-delegation/">Focus Delegation</a> (<code>roving</code>, <code>horizontal</code>)</td><td>Tab enters at the chosen segment, or with none chosen at the first that can be chosen; the arrows choose as they move and go round at the ends; Home/End jump to ends.</td></tr>
     <tr><td>Sizing / spacing</td><td><code>compose</code> — <a href="/intents/typography/">Typography</a> / <a href="/intents/density/">Density</a></td><td>Compact / comfortable sizing; the control doesn't redefine scale.</td></tr>
-    <tr><td>Options as authored children</td><td><code>compose</code> — compound-child paradigm (see below)</td><td><code>&lt;segment&gt;</code> children map to value-model entries — the same shape as <code>&lt;tab&gt;</code> and <code>&lt;option&gt;</code>.</td></tr>
+    <tr><td>Options as authored children</td><td><code>compose</code> — compound-child paradigm (see below)</td><td><code>&lt;we-segment&gt;</code> children map to value-model entries — the same shape as <code>&lt;tab&gt;</code> and <code>&lt;option&gt;</code>.</td></tr>
   </tbody>
 </table>
 </we-data-table>
@@ -38,23 +52,21 @@
 <h3>Altitude 1 — HTML, compound children</h3>
 <p>The author writes the options as children; the block maps each to the value model and the Focus Delegation Intent wires the roving keyboard:</p>
 {% highlight "html" %}
-<segmented-control name="view" aria-label="View"
-    selection="model=single;immediacy=live"
-    focus-delegation="strategy=roving;orientation=horizontal">
-  <segment value="list" selected>List</segment>
-  <segment value="grid">Grid</segment>
-  <segment value="map">Map</segment>
-</segmented-control>
+<we-segmented-control label="View" name="view" value="list">
+  <we-segment value="list">List</we-segment>
+  <we-segment value="grid">Grid</we-segment>
+  <we-segment value="map">Map</we-segment>
+</we-segmented-control>
 {% endhighlight %}
 
 <h3>The compound-child paradigm <span style="font-size:0.8em;color:var(--color-text-muted)">(cross-cutting — shared semantics term)</span></h3>
-<p>The <code>&lt;segment&gt;</code>-inside-<code>&lt;segmented-control&gt;</code> shape — <em>sub-elements that act as options for a parent</em> — is not unique to this block. The native <code>&lt;option&gt;</code> inside <code>&lt;select&gt;</code> is the same shape; <a href="/blocks/tabs/">Tabs</a> is a related-but-distinct variant that binds via <code>tab-trigger</code>/<code>tab-panel</code> attributes rather than positional children. The segmented control is the smallest clean instance, so it adopts the pattern directly. A parent declares its options as <strong>authored children</strong>, those children map to the value model, and under the JSX adapter the same authoring lowers to an <code>options</code> array rather than rendered child components.</p>
+<p>The <code>&lt;we-segment&gt;</code>-inside-<code>&lt;we-segmented-control&gt;</code> shape — <em>sub-elements that act as options for a parent</em> — is not unique to this block. The native <code>&lt;option&gt;</code> inside <code>&lt;select&gt;</code> is the same shape; <a href="/blocks/tabs/">Tabs</a> is a related-but-distinct variant that binds via <code>tab-trigger</code>/<code>tab-panel</code> attributes rather than positional children. The segmented control is the smallest clean instance, so it adopts the pattern directly. A parent declares its options as <strong>authored children</strong>, those children map to the value model, and under the JSX adapter the same authoring lowers to an <code>options</code> array rather than rendered child components.</p>
 <blockquote>
   <p><strong>Settled (<a href="/backlog/258-compound-child-paradigm-promote-to-protocol-or-document-unde/">#258</a>):</strong> "compound child → option" is documented as a shared <strong>semantics paradigm</strong> — the <em>Compound Child</em> glossary term that Selection and option-bearing blocks cross-reference — not a new UX intent (it has no dimensions of its own) and not (yet) its own protocol. It is a sibling of Selection's <code>grouping</code> dimension, not subordinate to it. Promotion to a protocol was deferred for want of proven multi-vendor interop demand; the children&nbsp;→&nbsp;<code>options</code> lowering contract — the one real conformance surface — is tracked as its own item where a future protocol would crystallize.</p>
 </blockquote>
 
 <h3>Boundaries</h3>
 <ul>
-  <li><strong>Not a multi-select button group.</strong> A toolbar of independent toggle buttons lets any number be pressed (multi-select, no roving-select). The segmented control keeps exactly one pressed.</li>
+  <li><strong>Not a multi-select button group.</strong> A toolbar of independent toggle buttons lets any number be pressed (multi-select, no roving-select). The segmented control has at most one chosen, and pressing the chosen one does not clear it.</li>
   <li><strong>Not Tabs.</strong> It shares the compound-child shape with Tabs, but Tabs disclose associated <em>panels</em> while a segmented control sets a <em>value</em>. Separate blocks keep value-vs-panel concerns from merging.</li>
 </ul>

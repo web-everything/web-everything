@@ -1,6 +1,7 @@
 <h2>Checkbox</h2>
-<p>Native-first over <code>&lt;input type="checkbox"&gt;</code>: a single boolean control, a checkbox
-<strong>group</strong> (multi-select), and the <strong>indeterminate</strong> (mixed) tri-state. It
+<p>Native-first over <code>&lt;input type="checkbox"&gt;</code>: a single boolean control
+(<code>we-checkbox</code>), a checkbox <strong>group</strong> for choosing several
+(<code>we-checkbox-group</code>), and the <strong>indeterminate</strong> (partly on) third state. It
 realizes the <a href="/intents/input/">input</a> boolean control and composes
 <a href="/intents/selection/">selection</a> (<code>model: multiple</code>) for groups. Sliced from the
 <a href="/backlog/468-form-control-block-inventory-datepicker-timepicker-input-fam/">form-control
@@ -8,13 +9,33 @@ inventory (#468)</a>.</p>
 
 <h3>What it provides</h3>
 <ul>
-  <li><strong>Single</strong>: the bare <code>&lt;input type="checkbox"&gt;</code> + <code>&lt;label&gt;</code>
-    — a boolean form value, zero JS.</li>
-  <li><strong>Group</strong>: a set of checkboxes coordinated by a parent that reflects all / none /
-    some as checked / unchecked / <code>indeterminate</code>, with an optional select-all toggle.</li>
-  <li><strong>Indeterminate</strong>: the platform mixed state — <code>el.indeterminate = true</code>
-    renders the mixed glyph; the group parent exposes <code>aria-checked="mixed"</code>.</li>
+  <li><strong>Single</strong>: <code>we-checkbox</code>, the platform's own checkbox with its label: a boolean
+    form value.</li>
+  <li><strong>Group</strong>: <code>we-checkbox-group</code>, whose options are its direct children, each with a
+    <code>value</code> and, where it applies, <code>checked</code> and <code>disabled</code>. It takes a
+    <code>label</code> and a <code>name</code>. With <code>select-all</code>, one box above reflects all / none /
+    some as checked / unchecked / <code>indeterminate</code>.</li>
+  <li><strong>Indeterminate</strong>: the platform mixed state. <code>el.indeterminate = true</code> shows the
+    mixed sign; the box above a group is told with <code>aria-checked="mixed"</code>.</li>
 </ul>
+
+<h3 id="cb-rules">Rules</h3>
+<p>Where they fit, <a href="/blocks/input-family/#in-1">IN-1</a> to <a href="/blocks/input-family/#in-8">IN-8</a> of
+the input rules hold: <a href="/blocks/input-family/#in-1">a native input</a>,
+<a href="/blocks/input-family/#in-2">name</a>, <a href="/blocks/input-family/#in-3">help</a>,
+<a href="/blocks/input-family/#in-4">error</a>, <a href="/blocks/input-family/#in-5">required</a>,
+<a href="/blocks/input-family/#in-6">value</a>, <a href="/blocks/input-family/#in-7">changed later</a> and
+<a href="/blocks/input-family/#in-8">off</a>. Only what differs stands here.</p>
+<ul>
+  <li id="cb-1"><strong>CB-1 Native.</strong> The control is the platform's own checkbox. In a form it is sent under its <code>name</code> with its <code>value</code> (<code>on</code> without one) when it is on, and nothing is sent when it is off.</li>
+  <li id="cb-2"><strong>CB-2 Name.</strong> The label is seen beside it, and a press on the label counts.</li>
+  <li id="cb-3"><strong>CB-3 State.</strong> The page reads and sets <code>checked</code>; setting it sends no event. <kbd>Space</kbd> or a press changes it and sends <code>input</code> and <code>change</code>. <kbd>Enter</kbd> stays the form's.</li>
+  <li id="cb-4"><strong>CB-4 Partly on.</strong> <code>indeterminate</code> is told as mixed and seen as its own sign. The reader's press ends it. It is never sent as a value.</li>
+  <li id="cb-5"><strong>CB-5 Changed later.</strong> Any attribute can change in place; the focus and the state stay.</li>
+  <li id="cb-6"><strong>CB-6 A group.</strong> Its label names it. With <code>select-all</code>, which holds its words, one box above says all, none or some, and sets every box that isn't disabled. The page gets one <code>change</code> from the group with the values that are on.</li>
+</ul>
+<p>A choice that works at once, without sending, is a
+<a href="/backlog/473-toggle-switch-block-boolean-on-off/">switch</a>: it has its own page.</p>
 
 <h3>Web Standards Alignment</h3>
 <we-data-table>
@@ -23,26 +44,26 @@ inventory (#468)</a>.</p>
   <tr>
     <td><a href="https://html.spec.whatwg.org/multipage/input.html#checkbox-state-(type=checkbox)">HTML <code>input type=checkbox</code></a></td>
     <td>WHATWG HTML</td>
-    <td>The control IS the native element — checked/unchecked is the submitted value, the
+    <td>The control IS the native element: checked/unchecked is the submitted value, the
       <code>indeterminate</code> IDL attribute is the display-only third state the platform exposes but
       never sets itself.</td>
   </tr>
   <tr>
     <td><a href="https://www.w3.org/WAI/ARIA/apg/patterns/checkbox/">WAI-ARIA APG Checkbox</a> (tri-state)</td>
     <td>W3C WAI-ARIA APG</td>
-    <td>A mixed group parent carries <code>aria-checked="mixed"</code>; <kbd>Space</kbd> toggles; the
+    <td>A mixed box above a group carries <code>aria-checked="mixed"</code>; <kbd>Space</kbd> toggles; the
       label is associated via <code>&lt;label&gt;</code> wrapping or <code>for</code>.</td>
   </tr>
 </table>
 </we-data-table>
 
 <h3>Native-first</h3>
-<p>The standalone case needs <strong>no JavaScript</strong> — the native element is the block. A thin
-behavior is warranted only to coordinate a group's mixed-state parent (set/clear
-<code>indeterminate</code>, drive a select-all). Distinct from the
+<p>Where a page needs only a box and its label, the standalone case is the native element with a
+<code>&lt;label&gt;</code>: <strong>no JavaScript</strong>, no wrapper element. The native element is the block. A thin behaviour coordinates a group's box above (set and clear
+<code>indeterminate</code>, drive select-all) and its one <code>change</code>. Distinct from the
 <a href="/backlog/473-toggle-switch-block-boolean-on-off/">toggle / switch</a>: a checkbox is a deferred
-form value (committed on submit), a switch is an immediate on/off action — same substrate, different
+form value (committed on submit), a switch is an immediate on/off action. Same substrate, different
 semantics, kept as separate blocks.</p>
 
 <p class="text-sm text-gray-600"><em>Status: draft standard. The reference runtime (group/mixed
-coordinator) is a deferred Frontier UI build; the standalone checkbox needs none.</em></p>
+coordinator) is a deferred Frontier UI build.</em></p>
