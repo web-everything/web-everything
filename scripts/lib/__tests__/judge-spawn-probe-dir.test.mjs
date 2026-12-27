@@ -20,6 +20,7 @@ import source from '../judge-spawn.mjs?raw';
 import { scanScope } from '../repo-scan-tests.mjs';
 import { CONSTELLATION_REPOS, PENDING_REPOS } from '../constellation-repos.mjs';
 import { keepAliveScript } from '../test-keepalive.mjs';
+import { deriveVerdict } from '../jury-core.mjs';
 
 // Import actual module text in a fixture tree. Its dependency ports cannot consult host settings,
 // resolve a real CLI, or read a real checkout; only the injected lane and probe root exist here.
@@ -639,9 +640,42 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
 
   it('a reviewer with a shell is told its time limit, when to answer, and to name what it did not read', async () => {
     await judge.judgeSpawn({ ...request, timeoutMs: undefined });
-    for (const text of ['stopped 40 minutes after you start', 'answer by minute 30', '`date -u`', 'unread, report that as a finding', 'do not accept']) {
+    for (const text of ['stopped 40 minutes after you start', 'answer by minute 30',
+      'Run `date -u` first, and again before each longer step',
+      'Read the riskiest changes first and all of the diff before you\nplant errors',
+      'start no test run that may not end by then', 'unread, report that as a finding', 'do not accept',
+      'disposition: "blocker"']) {
       expect(prompt(fake.calls[0])).toContain(text);
     }
+  });
+
+  it('a retried reviewer gets the time rule and a fresh clock on both attempts', async () => {
+    const run = fakeSpawn(['empty', 'ok']);
+    const result = await judge.judgeSpawn({ ...request, timeoutMs: undefined, retries: 1, spawnFn: run.spawnFn });
+    expect(result.attempts).toBe(2);
+    expect(run.calls).toHaveLength(2);
+    for (const call of run.calls) {
+      expect(prompt(call)).toContain('YOUR TIME');
+      expect(prompt(call)).toContain('stopped 40 minutes after you start');
+      expect(prompt(call)).toContain('Run `date -u` first');
+      expect(prompt(call)).toContain('answer by minute 30');
+      expect(prompt(call)).toContain('disposition: "blocker"');
+    }
+    expect(run.calls[1].argv[run.calls[1].argv.indexOf('--session-id') + 1]).toBe(judge.retrySessionId(SID, 2));
+  });
+
+  it.each(['degraded', 'broken', undefined])('an unread-part finding prescribed by the time rule blocks acceptance at impact %s', async (impactIfUnfixed) => {
+    await judge.judgeSpawn({ ...request, timeoutMs: undefined });
+    const finding = {
+      summary: 'Review incomplete: scripts/lib/judge-spawn.mjs was unread when the answer deadline arrived.',
+      file: 'scripts/lib/judge-spawn.mjs',
+      introduced: false, worseThanBase: false, parallelizable: true, impactIfUnfixed,
+    };
+    // Honest direction answers alone carve out an unread file. Use the disposition the actual
+    // emitted instruction prescribes, so deleting or weakening it makes this verdict fail open.
+    expect(deriveVerdict({ findings: [finding] })).toBe('accept');
+    const disposition = prompt(fake.calls[0]).match(/disposition: "([^"]+)"/)?.[1];
+    expect(deriveVerdict({ findings: [{ ...finding, disposition }] })).toBe('changes');
   });
 
   it('the time rule follows the limit of the call', async () => {

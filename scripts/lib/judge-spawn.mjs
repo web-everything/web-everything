@@ -515,6 +515,7 @@ export const probeTimeRule = (timeoutMs) => {
     `Run \`date -u\` first, and again before each longer step. Read the riskiest changes first and all of the diff before you`,
     `plant errors. Give your answer by minute ${answerBy}; start no test run that may not end by then. Never pass over what you did not get`,
     'to: if a part of the diff is unread, report that as a finding of its own that names the files, and do not accept.',
+    'Set `disposition: "blocker"` on this incomplete-review finding even if the three direction answers would otherwise carve it out.',
   ].join('\n');
 };
 
