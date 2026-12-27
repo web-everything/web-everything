@@ -81,6 +81,16 @@ other cases too.
 | gives a newer text of a tag a new place | `text/longest-waiting-first` | `said` |
 | keeps only the latest error | `error/each-tag-is-said` | `said` |
 | says the newest error first | `error/each-tag-is-said` | `said` |
+| keeps only the latest error with no tag | `error/with-no-tag-each-is-said` | `said` |
+| says errors that came together at once | `error/waiting-errors-a-window-apart` | `early` |
+| says errors that came together a pause apart | `error/waiting-errors-a-window-apart` | `late` |
+| says an error that was taken back | `error/taken-back` | `said` |
+| gives a newer position a new place | `move/older-keeps-its-place` | `said` |
+| clears the region at the take-back of a written message | `commit/written-is-not-taken-back` | `said` |
+| says a written message again at its take-back | `commit/written-is-not-taken-back` | `said` |
+| says a count or loading text that was taken back | `text/taken-back` | `said` |
+| never pauses less than 1 second | `commit/shorter-pause` | `late` |
+| never pauses more than 1 second | `commit/longer-pause` | `early` |
 
 ## Running them
 

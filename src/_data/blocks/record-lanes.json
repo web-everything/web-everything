@@ -24,21 +24,21 @@
     { "name": "hidden-count", "type": "number", "description": "Records hidden from this reader." }
   ],
   "properties": [
-    { "name": "lanes", "type": "array", "description": "The lane of each record." },
-    { "name": "starts", "type": "array", "description": "The start of each record." },
-    { "name": "ends", "type": "array", "description": "The end of each record, when it has one." },
-    { "name": "opens", "type": "array", "description": "true when a record is still running." },
-    { "name": "clips", "type": "array", "description": "none, start, end or both: the window edges a span crosses." },
-    { "name": "labels", "type": "array", "description": "The name of each record." },
-    { "name": "absences", "type": "array", "description": "Why the label of a record is missing." },
-    { "name": "keys", "type": "array", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." },
-    { "name": "texts", "type": "array", "description": "A second text per record." },
-    { "name": "tones", "type": "array", "description": "neutral, info, success, warning or error." },
-    { "name": "links", "type": "array", "description": "The link of each record, as on a table column." },
-    { "name": "laneKeys", "type": "array", "description": "The lanes, in order, also those with no record." },
-    { "name": "laneLabels", "type": "array", "description": "The name of each lane in laneKeys." },
-    { "name": "laneNotes", "type": "array", "description": "A note for each lane in laneKeys." },
-    { "name": "laneLinks", "type": "array", "description": "A link for each lane in laneKeys." }
+    { "name": "lanes", "type": "readonly (string | null)[]", "description": "The lane of each record." },
+    { "name": "starts", "type": "readonly string[]", "description": "The start of each record." },
+    { "name": "ends", "type": "readonly (string | null)[]", "description": "The end of each record, when it has one." },
+    { "name": "opens", "type": "readonly (boolean | null)[]", "description": "true when a record is still running." },
+    { "name": "clips", "type": "readonly ('none' | 'start' | 'end' | 'both' | null)[]", "description": "none, start, end or both: the window edges a span crosses." },
+    { "name": "labels", "type": "readonly (string | null)[]", "description": "The name of each record." },
+    { "name": "absences", "type": "readonly unknown[]", "description": "Why the label of a record is missing." },
+    { "name": "keys", "type": "readonly unknown[]", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." },
+    { "name": "texts", "type": "readonly (string | null)[]", "description": "A second text per record." },
+    { "name": "tones", "type": "readonly (string | null)[]", "description": "neutral, info, success, warning or error." },
+    { "name": "links", "type": "readonly unknown[]", "description": "The link of each record, as on a table column." },
+    { "name": "laneKeys", "type": "readonly string[]", "description": "The lanes, in order, also those with no record." },
+    { "name": "laneLabels", "type": "readonly (string | null)[]", "description": "The name of each lane in laneKeys." },
+    { "name": "laneNotes", "type": "readonly (string | null)[]", "description": "A note for each lane in laneKeys." },
+    { "name": "laneLinks", "type": "readonly unknown[]", "description": "A link for each lane in laneKeys." }
   ],
   "webStandards": {
     "nonTextContent": {

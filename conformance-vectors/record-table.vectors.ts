@@ -1,0 +1,269 @@
+/**
+ * Behavioral conformance vectors for Record Table, from the record value rules (RV), the styling names (RS) and the
+ * table rules (RT) of its page. Steps and keys: `record-table-harness-contract.md`.
+ */
+import type { ConformanceVectorSuite } from './schema.js';
+
+const contract = '@webeverything/record-table';
+
+type Properties = Record<string, unknown>;
+type Column = { attributes: Record<string, string>; properties: Properties };
+
+const column = (key: string, label: string, values: unknown[], properties: Properties = {}, attributes: Record<string, string> = {}): Column =>
+  ({ attributes: { key, label, ...attributes }, properties: { values, ...properties } });
+
+/** The first column of most cases: the record's name. */
+const names = (values: unknown[], properties: Properties = {}) => column('name', 'Name', values, properties);
+
+const render = (columns: Column[], extra: { width?: number; readerZone?: string; attributes?: Record<string, string>; properties?: Properties } = {}) => ({
+  do: 'render',
+  width: extra.width ?? 800,
+  ...(extra.readerZone ? { readerZone: extra.readerZone } : {}),
+  attributes: { caption: 'Reviews', ...extra.attributes },
+  properties: extra.properties ?? {},
+  columns,
+});
+
+const vector = (id: string, steps: Array<Record<string, unknown>>, expect: Record<string, unknown>) => {
+  const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
+  return {
+    id: `record-table/${id}`,
+    contract,
+    steps: steps as ConformanceVectorSuite['vectors'][number]['steps'],
+    expect: { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
+    observeVia: Object.keys(expect),
+  };
+};
+
+const table = (id: string, columns: Column[], expect: Record<string, unknown>, extra: Parameters<typeof render>[1] = {}) =>
+  vector(id, [render(columns, extra)], expect);
+
+const hidden = { reason: 'hidden' };
+const unknown = { reason: 'unknown' };
+const refused = { kind: 'address', state: 'refused', reason: 'policy' };
+
+/** Columns wide enough, together, to be wider than the space. */
+const wide = (first: Column) => [first, ...Array.from({ length: 9 }, (_, i) =>
+  column(`more${i}`, `Measure number ${i + 1}`, (first.properties.values as unknown[])
+    .map((_value, record) => `reading_${i + 1}_of_record_${record + 1}_in_full`)))];
+
+const redraw = (
+  id: string,
+  keys: unknown[] | undefined,
+  records: string[],
+  links: string[],
+  place: number,
+  next: { keys?: unknown[]; records: string[]; links: string[] },
+  expect: Record<string, unknown>,
+) => vector(`redraw/${id}`, [
+  render(wide(names(records, { links })), { width: 600, properties: keys ? { keys } : {} }),
+  { do: 'focus', record: place, column: 'name' },
+  { do: 'scroll' },
+  { do: 'set', properties: next.keys ? { keys: next.keys } : {}, columns: { name: { values: next.records, links: next.links } } },
+], expect);
+
+export const recordTableSuite: ConformanceVectorSuite = {
+  standard: 'record-table',
+  contract,
+  vectors: [
+    // Hidden values give nothing away.
+    table('hidden/a-value-beside-a-hidden-entry-is-nowhere', [
+      names(['Ada', 'Ben']),
+      column('pay', 'Pay', [73519, 42], { absences: [hidden, null], links: ['/pay/zed-5521', null] }, { format: 'number' }),
+    ], { nowhere: ['73519', '73,519', 'zed-5521'], linkTargets: [] }),
+    table('hidden/hidden-is-not-called-unreadable', [
+      column('due', 'Due', ['ledger-q7', { code: 'vault-q8' }], {
+        absences: [{ hidden: true }, [unknown, hidden]],
+      }, { format: 'date-time' }),
+    ], { whyNot: ['hidden', 'hidden'], reasonsSaid: ['hidden', 'hidden'], nowhere: ['ledger-q7', 'vault-q8'] }),
+    table('hidden/a-hidden-figure-shows-no-partial-count', [
+      column('rate', 'Rate', [null], { absences: [hidden], coverage: [{ used: 37, of: 58, missing: 21 }] }, { format: 'number' }),
+    ], { covered: [null], nowhere: ['37', '58', '21'] }),
+
+    // Nothing dropped or invented.
+    table('values/every-record-in-the-order-given', [names(['Gamma', 'Alpha', 'Gamma', 'Beta'])], {
+      rows: [['Gamma'], ['Alpha'], ['Gamma'], ['Beta']],
+    }),
+    table('values/a-shorter-list-gives-missing-places', [
+      names(['Ada', 'Ben', 'Cy']), column('hours', 'Hours', [4], {}, { format: 'number' }),
+    ], { rows: [['Ada', '4'], ['Ben', null], ['Cy', null]], whyNot: ['none', 'none'] }),
+    table('values/each-of-the-three-reasons-is-said', [
+      column('owner', 'Owner', [null, null, null], { absences: [hidden, unknown, { reason: 'retired' }] }),
+    ], { reasonsSaid: ['hidden', 'unknown', 'none'], whyNot: ['hidden', 'unknown', 'none'] }),
+    table('values/an-empty-text-is-missing', [names(['Ada']), column('owner', 'Owner', [''])], {
+      rows: [['Ada', null]], whyNot: ['none'],
+    }),
+    table('values/zero-false-and-the-text-0-are-values', [
+      column('count', 'Count', [0, '0', false], {}, { format: 'number' }),
+    ], { rows: [['0'], ['0'], ['No']], whyNot: [] }),
+    table('values/unreadable-is-said-and-not-called-missing', [
+      column('title', 'Title', [{ count: 3 }]),
+      column('took', 'Took', [-5], {}, { format: 'number', duration: 'largest' }),
+      column('due', 'Due', ['2026-02-30'], {}, { format: 'date-time' }),
+    ], {
+      rows: [[null, null, null]], whyNot: ['unreadable', 'unreadable', 'unreadable'],
+      reasonsSaid: ['unreadable', 'unreadable', 'unreadable'], noText: ['[object'],
+    }),
+    table('values/a-partial-figure-says-how-many-of-how-many', [
+      column('rate', 'Rate', [4.5, null], {
+        absences: [null, unknown], coverage: [{ used: 9, of: 12, missing: 3 }, { used: 2, of: 7, missing: 5 }],
+      }, { format: 'number' }),
+    ], { covered: [[9, 12], [2, 7]] }),
+    table('values/no-partial-count-when-nothing-is-missing', [
+      column('rate', 'Rate', [4.5], { coverage: [{ used: 12, of: 12, missing: 0 }] }, { format: 'number' }),
+    ], { covered: [null], noText: ['12 of 12'] }),
+    table('values/a-column-of-hidden-values-stays', [
+      names(['Ada', 'Ben']), column('rate', 'Rate', [null, null], { absences: [hidden, hidden] }),
+    ], { columnHeaders: ['Name', 'Rate'] }),
+
+    // Links.
+    table('links/only-a-plain-web-address-is-linked', [
+      names(['Disguised', 'Mail', 'Script', 'With a user'], {
+        links: ['JaVa\tScRiPt:void(0)', 'mailto:review@example.invalid', 'javascript:void(0)', 'https://someone@other.example/reviews/7'],
+      }),
+    ], { linkTargets: [], rows: [['Disguised'], ['Mail'], ['Script'], ['With a user']] }),
+    table('links/a-refused-link-keeps-its-text-and-says-so', [
+      names(['By false', 'By the object', 'Unknown object'], {
+        links: [false, refused, { state: 'resolved', href: '/reviews/7' }],
+      }),
+    ], { rows: [['By false'], ['By the object'], ['Unknown object']], refusedSaid: [true, true, true], linkTargets: [] }),
+    table('links/another-origin-is-shown', [
+      names(['Address object', 'Text address'], {
+        links: [{
+          kind: 'address', state: 'resolved', href: 'https://app.example/reviews/8', origin: 'https://app.example',
+        }, '//other.example/reviews/7'],
+      }),
+    ], {
+      linkTargets: ['https://app.example/reviews/8', 'https://other.example/reviews/7'],
+      originsShown: ['https://app.example', 'https://other.example'],
+    }),
+    table('links/text-that-names-another-address-is-said', [
+      names(['bank.example'], {
+        links: [{
+          kind: 'address', state: 'resolved', href: 'https://other.example/pay', origin: 'https://other.example',
+          flag: 'text-names-another-address',
+        }],
+      }),
+    ], { warnsAddress: true }),
+    table('links/nothing-to-link-says-nothing', [
+      names([null, 'Absent', 'Empty address'], {
+        links: ['/reviews/7', { kind: 'address', state: 'absent' }, ''], notes: ['Waiting', null, null],
+      }),
+    ], { linkTargets: [], refusedSaid: [false, false, false], originsShown: [null, null, null], text: ['Waiting'] }),
+    table('links/the-followed-page-gets-no-handle', [names(['Price rounding'], { links: ['/reviews/7'] })], {
+      noHandle: true, originOnly: true, askedFor: false,
+    }),
+
+    // Text is text.
+    table('text/host-text-is-never-markup', [
+      column('name', '<b>Name</b>', ['<img src=x>'], { notes: ['<i>new</i>'] }),
+    ], { noElement: ['u', 'b', 'img', 'i'], text: ['<u>Open</u>', '<b>Name</b>', '<img src=x>', '<i>new</i>'] }, {
+      attributes: { caption: '<u>Open</u>' },
+    }),
+    table('text/a-boolean-is-said-as-yes-or-no', [column('ready', 'Ready', [true, false])], { rows: [['Yes'], ['No']] }),
+
+    // Structure.
+    table('structure/a-table-with-column-and-row-headers', [
+      names(['Ada review', 'Price rounding']), column('owner', 'Owner', ['Ada', 'Ben']), column('state', 'State', ['New', 'Old']),
+    ], {
+      tables: 1, columnHeaders: ['Name', 'Owner', 'State'], rowHeaders: ['Ada review', 'Price rounding'], tabStops: [],
+      tableName: 'Reviews', captionShown: true,
+    }),
+    table('structure/a-hidden-caption-still-names-the-table', [names(['Ada review'])], {
+      tableName: 'Reviews', captionShown: false,
+    }, { attributes: { 'caption-hidden': '' } }),
+    table('structure/empty-keeps-the-headers', [names([]), column('owner', 'Owner', [])], {
+      columnHeaders: ['Name', 'Owner'], emptyAcross: 'No reviews yet', places: [],
+    }, { attributes: { empty: 'No reviews yet' } }),
+    table('structure/empty-with-no-column', [], { text: ['Reviews', 'No reviews yet'] }, {
+      attributes: { empty: 'No reviews yet' },
+    }),
+    table('structure/a-wide-table-scrolls-in-a-reachable-region', wide(names(['Ada review'])), {
+      scrollsInside: true, regionReached: true,
+    }, { width: 600 }),
+
+    // Tones.
+    table('tones/a-tone-is-said-and-seen', [
+      column('open', 'Open', [12, 40], { tones: ['error', 'success'] }, { format: 'number' }),
+    ], { toneSaid: ['error', 'success'], toneSeen: true }),
+    table('tones/an-unknown-word-or-a-missing-value-has-no-tone', [
+      column('open', 'Open', [12, null], { tones: ['urgent', 'error'] }, { format: 'number' }),
+    ], { cellTones: [[null], [null]], noText: ['urgent'] }),
+
+    // Durations, dates and the zone.
+    table('figures/a-duration-is-cut-never-rounded-up', [
+      column('largest', 'Largest', [259199.9], {}, { format: 'number', duration: 'largest' }),
+      column('two', 'Two', [93599.9], {}, { format: 'number', duration: 'two' }),
+      column('clock', 'Clock', [90061.9], {}, { format: 'number', duration: 'clock' }),
+    ], { rows: [['2d', '1d 1h', '25:01:01']] }),
+    table('figures/a-date-alone-stays-that-day', [column('due', 'Due', ['2026-03-02'], {}, { format: 'date-time' })], {
+      times: ['2026-03-02'],
+    }, { readerZone: 'America/Los_Angeles', attributes: { zone: 'America/Los_Angeles' } }),
+    table('figures/a-time-is-written-in-the-zone-of-the-part', [
+      column('due', 'Due', ['2026-03-02T10:00:00-05:00'], {}, { format: 'date-time' }),
+    ], { times: ['2026-03-02 15:00'] }, { readerZone: 'America/New_York', attributes: { zone: 'UTC' } }),
+    table('figures/an-unknown-zone-name-is-said', [
+      column('due', 'Due', ['2026-03-02T10:00:00-05:00'], {}, { format: 'date-time' }),
+    ], { times: ['2026-03-03 00:00'], saysUnknownZone: true, saysReaderZone: true }, {
+      readerZone: 'Asia/Tokyo', attributes: { zone: 'Nowhere/Unnamed' },
+    }),
+
+    // Trend lines.
+    table('trend/a-gap-stays-a-gap', [
+      column('open', 'Open', [6], { trends: [[3, 4, null, 2, 'x', 5, 6]] }, { format: 'number' }),
+    ], { strokes: [[0, 1], [3], [5, 6]], gapSaid: true }),
+    table('trend/the-line-is-decoration-beside-its-text', [
+      column('open', 'Open', ['12 open'], { trends: [[1, 2, 3]] }, { 'trend-text-hidden': '' }),
+    ], { images: 0, textRead: ['12 open'], noText: ['12 open'] }),
+    table('trend/hidden-trend-text-never-hides-a-missing-value', [
+      column('open', 'Open', [null], { absences: [unknown], trends: [[1, 2]] }, { 'trend-text-hidden': '' }),
+    ], { reasonsSaid: ['unknown'], strokes: [] }),
+
+    // Narrow space.
+    table('narrow/values-stay-reachable-and-said-where', [
+      names(['Ada review']), column('owner', 'Owner', ['night shift'], {}, { 'wide-only': '' }),
+    ], { reached: ['night shift'], whereSaid: true }, { width: 320 }),
+
+    // Names for styling and finding a record.
+    table('names/each-record-carries-its-place', [names(['Alpha', 'Beta', 'Gamma'])], {
+      places: [0, 1, 2], recordsHold: true,
+    }),
+    table('names/what-is-drawn-carries-its-name', [
+      names(['Ada review'], {
+        links: [{ kind: 'address', state: 'resolved', href: 'https://other.example/1', origin: 'https://other.example' }],
+      }),
+      column('rate', 'Rate', [null], { absences: [unknown], coverage: [{ used: 9, of: 12, missing: 3 }] }, { format: 'number' }),
+    ], {
+      piecesHeld: ['caption', 'table', 'header', 'records', 'row', 'cell', 'absence', 'coverage', 'link-note'],
+      foreignPieces: [],
+    }),
+    table('names/columns-and-missing-values-are-marked', [
+      column('who', 'Who', ['Ada']), column('rate', 'Rate', [null], { absences: [unknown] }),
+    ], { columnsMarked: [['who', 'rate'], ['who', 'rate']], missingOn: [['unknown', 'unknown']] }),
+
+    // Redraw.
+    redraw('keys-keep-focus-and-scroll-place', ['a', 'b', 'c'],
+      ['Build', 'Build', 'Deploy'], ['/builds', '/builds', '/deploys'], 1,
+      { keys: ['c', 'a', 'b'], records: ['Deploy', 'Build', 'Build'], links: ['/deploys', '/builds', '/builds'] },
+      { focusOn: [2, 'name'], scrollKept: true }),
+    redraw('a-record-that-is-gone-leaves-the-focus-on-the-part', ['a', 'b'],
+      ['Build', 'Deploy'], ['/builds', '/deploys'], 1,
+      { keys: ['a', 'c'], records: ['Build', 'Release'], links: ['/builds', '/releases'] },
+      { focusOn: 'part', focusName: 'Reviews' }),
+    redraw('two-alike-without-keys-leave-the-focus-on-the-part', undefined,
+      ['Build', 'Build'], ['/builds', '/builds'], 1,
+      { records: ['Build', 'Build'], links: ['/builds', '/builds'] },
+      { focusOn: 'part' }),
+    redraw('without-keys-link-and-name-find-the-record', undefined,
+      ['Alpha', 'Beta'], ['/alpha', '/beta'], 1,
+      { records: ['Beta', 'Alpha'], links: ['/beta', '/alpha'] },
+      { focusOn: [0, 'name'] }),
+    vector('redraw/changes-in-one-turn-are-one-redraw', [
+      render([names(['Ada']), column('owner', 'Owner', ['Ben'])]),
+      { do: 'set', properties: {}, columns: { name: { values: ['Cy'] }, owner: { values: ['Dee'] } } },
+    ], { redraws: 1, rows: [['Cy', 'Dee']] }),
+    table('redraw/a-key-is-never-shown', [names(['Ada', 'Ben'])], { nowhere: ['key-zq81', 'key-zq82'] }, {
+      properties: { keys: ['key-zq81', 'key-zq82'] },
+    }),
+  ],
+};

@@ -393,7 +393,8 @@
               "type": {
                 "text": "{ value: string; label: string } | null"
               },
-              "description": "Gets the rich, programmatic representation of the committed option; not form-submittable."
+              "description": "Gets the rich, programmatic representation of the committed option; not form-submittable. Read-only.",
+              "readonly": true
             }
           ],
           "x-webeverything": {
@@ -643,6 +644,86 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/badge/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "BadgeElement",
+          "description": "A short state word with a tone. Not a control. The words carry the meaning; the tone repeats it. Its page also holds the rules that the plain parts share.",
+          "customElement": true,
+          "tagName": "we-badge",
+          "attributes": [
+            {
+              "name": "tone",
+              "type": {
+                "text": "string"
+              },
+              "description": "neutral (default), info, success, warning or error."
+            },
+            {
+              "name": "icon",
+              "type": {
+                "text": "string"
+              },
+              "description": "A short mark before the label, written as text."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The label, as text."
+            }
+          ],
+          "x-webeverything": {
+            "implementsIntent": "status-indicator",
+            "webStandards": {
+              "useOfColor": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.4.1 Use of Color",
+                "usage": "The label says what the tone says",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              },
+              "namingProhibited": {
+                "status": "W3C Recommendation",
+                "pattern": "WAI-ARIA 1.2: the generic role cannot be named",
+                "usage": "A badge has no role and no name of its own",
+                "reference": "https://www.w3.org/TR/wai-aria-1.2/#generic"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "BadgeElement",
+          "declaration": {
+            "name": "BadgeElement",
+            "module": "@frontierui/blocks/badge/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "createBadge",
+          "declaration": {
+            "name": "createBadge",
+            "module": "@frontierui/blocks/badge/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerBadge",
+          "declaration": {
+            "name": "registerBadge",
+            "module": "@frontierui/blocks/badge/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/breadcrumb/index.ts",
       "declarations": [
         {
@@ -844,6 +925,114 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/card/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "CardElement",
+          "description": "A box that groups content: a card for a self-contained item (an article) and a section card for one part of a page (a region when it has a name).",
+          "customElement": true,
+          "tagName": "we-card",
+          "attributes": [
+            {
+              "name": "title",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-card. The text of the heading."
+            },
+            {
+              "name": "heading-level",
+              "type": {
+                "text": "number"
+              },
+              "description": "On we-card. 2 to 6, default 3."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The body."
+            }
+          ],
+          "x-webeverything": {
+            "implementsIntent": "surface",
+            "webStandards": {
+              "article": {
+                "status": "W3C Recommendation",
+                "pattern": "WAI-ARIA 1.2 article and region roles",
+                "usage": "A card is an article; a named section card is a region",
+                "reference": "https://www.w3.org/TR/wai-aria-1.2/#region"
+              },
+              "sectionMapping": {
+                "status": "W3C Working Draft",
+                "pattern": "HTML Accessibility API Mappings: section is a region only when it has a name",
+                "usage": "An unnamed section card is not a region",
+                "reference": "https://www.w3.org/TR/html-aam-1.0/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        },
+        {
+          "kind": "class",
+          "name": "SectionCardElement",
+          "customElement": true,
+          "tagName": "we-section-card",
+          "slots": [
+            {
+              "name": "",
+              "description": "The body."
+            }
+          ]
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "CardElement",
+          "declaration": {
+            "name": "CardElement",
+            "module": "@frontierui/blocks/card/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "SectionCardElement",
+          "declaration": {
+            "name": "SectionCardElement",
+            "module": "@frontierui/blocks/card/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "createCard",
+          "declaration": {
+            "name": "createCard",
+            "module": "@frontierui/blocks/card/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerCard",
+          "declaration": {
+            "name": "registerCard",
+            "module": "@frontierui/blocks/card/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerSectionCard",
+          "declaration": {
+            "name": "registerSectionCard",
+            "module": "@frontierui/blocks/card/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/carousel/index.ts",
       "declarations": [
         {
@@ -993,6 +1182,55 @@
           "kind": "class",
           "name": "CodeViewElement",
           "description": "Renders syntax-highlighted component source with a copy affordance — the source-code-view feature from the workbench inventory (#625), ratified by #626 as a forced block mint. The copy affordance composes the data-transfer copy intent (the copy-out half). Native-first: highlighting paints token ranges via the CSS Custom Highlight API over a tokenizer rather than wrapping every token in a <span>, with library highlighters (Prism/Shiki/highlight.js) as opt-in adapters. A live-editable sandbox embed is explicitly out of scope (that is the assembler/playground concern). Extended for code presentation (#1196) with line-focus (a stepped emphasis range that dims unfocused lines) and magic-move (a token-level View Transition that morphs code spans between steps when the source changes) — the deck/walkthrough step-through over code, layered on the same Highlight API ranges.",
+          "attributes": [
+            {
+              "name": "language",
+              "type": {
+                "text": "string"
+              },
+              "description": "The language of the source; without it, the `language-…` class on the content's `code` element. A language the part does not know shows plain source."
+            },
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the region that scrolls when the source is wider than its space; without it, the part's own word."
+            },
+            {
+              "name": "no-copy",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "No copy button."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "code",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The source. It wins over the content; once it is set, content that changes later is not followed."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The source as text (default slot), best in `<pre><code>`, which is readable without the script."
+            }
+          ],
+          "events": [
+            {
+              "name": "code-copy",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Sent after the reader's attempt to copy, with `ok` and `text`; bubbles."
+            }
+          ],
           "x-webeverything": {
             "composesIntents": [
               "data-transfer"
@@ -1870,11 +2108,13 @@
           ],
           "events": [
             {
+              "name": "dialog-opened",
               "type": {
                 "text": "CustomEvent"
               }
             },
             {
+              "name": "dialog-closed",
               "type": {
                 "text": "CustomEvent"
               }
@@ -1920,6 +2160,99 @@
           "declaration": {
             "name": "Dialog",
             "module": "@frontierui/blocks/dialog/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/disclosure/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "DisclosureElement",
+          "description": "A section that the reader opens and closes, with an optional count beside its name, on the native details element.",
+          "customElement": true,
+          "tagName": "we-disclosure",
+          "attributes": [
+            {
+              "name": "summary",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the section."
+            },
+            {
+              "name": "count",
+              "type": {
+                "text": "number"
+              },
+              "description": "How many things the section holds."
+            },
+            {
+              "name": "shown",
+              "type": {
+                "text": "number"
+              },
+              "description": "How many of them it shows, when a limit cut some."
+            },
+            {
+              "name": "open",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The section starts open."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "Sections with the same name open one at a time."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The content."
+            }
+          ],
+          "x-webeverything": {
+            "implementsIntent": "disclosure",
+            "webStandards": {
+              "detailsElement": {
+                "status": "WHATWG HTML",
+                "pattern": "The details and summary elements",
+                "usage": "The part is a native details element with a summary",
+                "reference": "https://html.spec.whatwg.org/multipage/interactive-elements.html#the-details-element"
+              },
+              "apgDisclosure": {
+                "status": "W3C WAI-ARIA APG",
+                "pattern": "Disclosure",
+                "usage": "Enter and Space open and close; the control says its state",
+                "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "DisclosureElement",
+          "declaration": {
+            "name": "DisclosureElement",
+            "module": "@frontierui/blocks/disclosure/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerDisclosure",
+          "declaration": {
+            "name": "registerDisclosure",
+            "module": "@frontierui/blocks/disclosure/index.ts"
           }
         }
       ]
@@ -2407,7 +2740,8 @@
               "type": {
                 "text": "Option[]"
               },
-              "description": "The resolved option set, re-exposed on the component-local `@options` injector context for descendants."
+              "description": "Gets the resolved option set, re-exposed on the component-local `@options` injector context for descendants. The page gives the options with the `options` attribute. Read-only.",
+              "readonly": true
             }
           ],
           "events": [
@@ -2981,6 +3315,122 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/detail-panel/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "DetailPanelElement",
+          "customElement": true,
+          "tagName": "we-detail-panel",
+          "attributes": [
+            {
+              "name": "for",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-detail-panel. The id of the list, in the same tree."
+            },
+            {
+              "name": "prefix",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-detail-panel. Stands before a record's id in the fragment of its address, so a row links to #item-7.",
+              "default": "item-"
+            },
+            {
+              "name": "data-form",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-detail-panel. The part writes it on itself: pane, drawer, sheet or closed."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "load",
+              "privacy": "public",
+              "type": {
+                "text": "(id: string, signal: AbortSignal) => unknown"
+              },
+              "description": "On we-detail-panel. Given by the page: (id, signal) reads one record and answers at once or later (a promise). signal is an AbortSignal, aborted when the answer is no longer wanted."
+            },
+            {
+              "kind": "field",
+              "name": "openId",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "On we-detail-panel. Says which record is shown; null for none. Read-only.",
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "form",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-detail-panel. Says what form is shown. Read-only.",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "open",
+              "privacy": "public",
+              "description": "On we-detail-panel. Method open(id): shows the record with that id."
+            },
+            {
+              "kind": "method",
+              "name": "close",
+              "privacy": "public",
+              "description": "On we-detail-panel. Method close(): closes the panel (DP-5)."
+            },
+            {
+              "kind": "method",
+              "name": "reload",
+              "privacy": "public",
+              "description": "On we-detail-panel. Method reload(): reads the record again; does nothing while text is unsaved (DP-7)."
+            },
+            {
+              "kind": "method",
+              "name": "saved",
+              "privacy": "public",
+              "description": "On we-detail-panel. Method saved(): the page says that the text is saved (DP-7)."
+            },
+            {
+              "kind": "method",
+              "name": "markRow",
+              "privacy": "public",
+              "description": "On we-detail-panel. Method markRow(): called after the page has drawn its list again."
+            }
+          ],
+          "events": [
+            {
+              "name": "detail-panel-change",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Sent by we-detail-panel when another record is shown, or none. It bubbles; its detail is { id }, with null for none."
+            }
+          ]
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "DetailPanelElement",
+          "declaration": {
+            "name": "DetailPanelElement",
+            "module": "@frontierui/blocks/detail-panel/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/menu/index.ts",
       "declarations": [
         {
@@ -3016,6 +3466,122 @@
           "declaration": {
             "name": "Menu",
             "module": "@frontierui/blocks/menu/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/meter/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "MeterElement",
+          "description": "A named bar for a reading inside a range that starts at 0, on the native meter element. A missing or unreadable value is said in words and never drawn as zero.",
+          "customElement": true,
+          "tagName": "we-meter",
+          "attributes": [
+            {
+              "name": "value",
+              "type": {
+                "text": "number"
+              },
+              "description": "The reading. Required."
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "number"
+              },
+              "description": "The end of the range. Default 1."
+            },
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name, visible unless label-hidden is set. Required."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Hides the name from sight only. Use it only where words in sight beside the part name the same thing."
+            },
+            {
+              "name": "valuetext",
+              "type": {
+                "text": "string"
+              },
+              "description": "The reading in words, for assistive technology."
+            },
+            {
+              "name": "limit",
+              "type": {
+                "text": "number"
+              },
+              "description": "A limit in the unit of the value, marked by one line on the bar."
+            },
+            {
+              "name": "limit-text",
+              "type": {
+                "text": "string"
+              },
+              "description": "The sentence that names what happens at the limit, written by the part."
+            },
+            {
+              "name": "said-beside",
+              "type": {
+                "text": "string"
+              },
+              "description": "The id of the element whose words beside the part give the reading, its unit and the rule. While those words are there, the bar is hidden from assistive technology."
+            }
+          ],
+          "x-webeverything": {
+            "implementsIntent": "meter",
+            "webStandards": {
+              "meterElement": {
+                "status": "WHATWG HTML",
+                "pattern": "The meter element",
+                "usage": "The bar is a native meter element",
+                "reference": "https://html.spec.whatwg.org/multipage/form-elements.html#the-meter-element"
+              },
+              "meterRole": {
+                "status": "W3C Recommendation",
+                "pattern": "WAI-ARIA 1.2 meter",
+                "usage": "Name, value, range and value text",
+                "reference": "https://www.w3.org/TR/wai-aria-1.2/#meter"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "MeterElement",
+          "declaration": {
+            "name": "MeterElement",
+            "module": "@frontierui/blocks/meter/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "createMeter",
+          "declaration": {
+            "name": "createMeter",
+            "module": "@frontierui/blocks/meter/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerMeter",
+          "declaration": {
+            "name": "registerMeter",
+            "module": "@frontierui/blocks/meter/index.ts"
           }
         }
       ]
@@ -3628,6 +4194,56 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/picture-pair/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "PicturePair",
+          "description": "One or two pictures of one thing, each with a visible word such as Before and After, and one text that says what changed. A press opens one large, with a switch between the two. The page reads in full without script.",
+          "customElement": true,
+          "tagName": "we-picture-pair",
+          "x-webeverything": {
+            "composesIntents": [
+              "modal"
+            ],
+            "webStandards": {
+              "figure": {
+                "status": "WHATWG HTML",
+                "pattern": "The figure and figcaption elements",
+                "usage": "Each picture is a figure with its word as the caption",
+                "reference": "https://html.spec.whatwg.org/multipage/grouping-content.html#the-figure-element"
+              },
+              "dialog": {
+                "status": "WHATWG HTML",
+                "pattern": "The dialog element",
+                "usage": "The large view is a modal dialog, as the Dialog block says",
+                "reference": "https://html.spec.whatwg.org/multipage/interactive-elements.html#the-dialog-element"
+              },
+              "wcag": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.1.1, 1.4.4, 1.4.10, 2.5.1, 2.5.3 and 2.5.7",
+                "usage": "Text for each picture, reflow, enlarging without a gesture or drag, and control names that hold the visible word",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "PicturePair",
+          "declaration": {
+            "name": "PicturePair",
+            "module": "@frontierui/blocks/picture-pair/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/prefetch-behavior/index.ts",
       "declarations": [
         {
@@ -3784,6 +4400,101 @@
           "declaration": {
             "name": "PrefetchEagerness",
             "module": "@frontierui/blocks/prefetch-behavior/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/progress/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "ProgressElement",
+          "description": "A named bar for how far a task has come, on the native progress element. It never shows an unreadable value as zero or as work under way.",
+          "customElement": true,
+          "tagName": "we-progress",
+          "attributes": [
+            {
+              "name": "value",
+              "type": {
+                "text": "number"
+              },
+              "description": "How far the task has come. Without it the bar has no value."
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "number"
+              },
+              "description": "The end of the task. Default 1."
+            },
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name, visible unless label-hidden is set. Required unless the part is hidden from assistive technology."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Hides the name from sight only. Use it only where words in sight beside the part name the same thing."
+            },
+            {
+              "name": "valuetext",
+              "type": {
+                "text": "string"
+              },
+              "description": "The reading in words, for assistive technology."
+            }
+          ],
+          "x-webeverything": {
+            "implementsIntent": "progress",
+            "webStandards": {
+              "progressElement": {
+                "status": "WHATWG HTML",
+                "pattern": "The progress element",
+                "usage": "The bar is a native progress element",
+                "reference": "https://html.spec.whatwg.org/multipage/form-elements.html#the-progress-element"
+              },
+              "progressbar": {
+                "status": "W3C Recommendation",
+                "pattern": "WAI-ARIA 1.2 progressbar",
+                "usage": "Name, value and value text",
+                "reference": "https://www.w3.org/TR/wai-aria-1.2/#progressbar"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "ProgressElement",
+          "declaration": {
+            "name": "ProgressElement",
+            "module": "@frontierui/blocks/progress/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "createProgress",
+          "declaration": {
+            "name": "createProgress",
+            "module": "@frontierui/blocks/progress/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerProgress",
+          "declaration": {
+            "name": "registerProgress",
+            "module": "@frontierui/blocks/progress/index.ts"
           }
         }
       ]
@@ -3962,6 +4673,1473 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-chart/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordChartElement",
+          "description": "A read-only chart of one series of records: bars, columns, a line or parts of a whole. Bars and columns can split each record into named parts. Every figure it draws can also be read as text, and a gap in the data stays a gap. The shared record value rules are on the Record Table page.",
+          "customElement": true,
+          "tagName": "we-record-chart",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the chart. Required."
+            },
+            {
+              "name": "form",
+              "type": {
+                "text": "string"
+              },
+              "description": "bars (default), columns, line or parts."
+            },
+            {
+              "name": "unit",
+              "type": {
+                "text": "string"
+              },
+              "description": "The unit written after numbers."
+            },
+            {
+              "name": "duration",
+              "type": {
+                "text": "string"
+              },
+              "description": "Values are seconds, written as largest, two or clock."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "What to say when there is no record. Without it the part uses its own words."
+            },
+            {
+              "name": "mark",
+              "type": {
+                "text": "number"
+              },
+              "description": "A target line on columns and line."
+            },
+            {
+              "name": "mark-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the target."
+            },
+            {
+              "name": "caption-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Hides the name from sight only."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "labels",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "One name per record, in the order shown."
+            },
+            {
+              "kind": "field",
+              "name": "values",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | null | readonly (number | null)[])[]"
+              },
+              "description": "One number per record, at the same places. With partLabels, a list of one number per part, or null."
+            },
+            {
+              "kind": "field",
+              "name": "partLabels",
+              "privacy": "public",
+              "type": {
+                "text": "readonly string[]"
+              },
+              "description": "Bars and columns: the names of the parts that each record is split into, in order."
+            },
+            {
+              "kind": "field",
+              "name": "partTones",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "One tone per part."
+            },
+            {
+              "kind": "field",
+              "name": "tones",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "neutral, info, success, warning or error."
+            },
+            {
+              "kind": "field",
+              "name": "texts",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The host's own wording of a value. It states the same number."
+            },
+            {
+              "kind": "field",
+              "name": "notes",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "A short note per record."
+            },
+            {
+              "kind": "field",
+              "name": "coverage",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The used, of and missing counts of a figure."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a value is missing."
+            },
+            {
+              "kind": "field",
+              "name": "labelAbsences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a label is missing."
+            },
+            {
+              "kind": "field",
+              "name": "keys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "nonTextContent": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.1.1 Non-text Content and 1.4.1 Use of Color",
+                "usage": "The drawing is hidden from assistive technology and the same figures are given as a list or a table",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              },
+              "apgTable": {
+                "status": "W3C WAI-ARIA APG",
+                "pattern": "A static table for the values",
+                "usage": "Columns and line give a table of label and value behind a native show and hide control",
+                "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/table/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordChartElement",
+          "declaration": {
+            "name": "RecordChartElement",
+            "module": "@frontierui/blocks/record-chart/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordChart",
+          "declaration": {
+            "name": "registerRecordChart",
+            "module": "@frontierui/blocks/record-chart/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-heat/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordHeatElement",
+          "description": "A read-only heat grid: rows, columns and a number in each cell, with a fill that follows the number. Every figure is written in its cell, and records that have no place in the grid are counted. The shared record value rules are on the Record Table page.",
+          "customElement": true,
+          "tagName": "we-record-heat",
+          "attributes": [
+            {
+              "name": "caption",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the grid. Required."
+            },
+            {
+              "name": "row-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the rows are."
+            },
+            {
+              "name": "column-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the columns are."
+            },
+            {
+              "name": "unit",
+              "type": {
+                "text": "string"
+              },
+              "description": "The unit of the values."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "What to say when there is no cell. Without it the part uses its own words."
+            },
+            {
+              "name": "caption-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Hides the name from sight only; the unit stays visible."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "rows",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The row name of each record."
+            },
+            {
+              "kind": "field",
+              "name": "columns",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The column name of each record, at the same places."
+            },
+            {
+              "kind": "field",
+              "name": "values",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | null)[]"
+              },
+              "description": "The number of each record, zero or more."
+            },
+            {
+              "kind": "field",
+              "name": "texts",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The host's own wording of a value. It states the same number."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a value is missing."
+            },
+            {
+              "kind": "field",
+              "name": "keys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "apgTable": {
+                "status": "W3C WAI-ARIA APG",
+                "pattern": "A static table with column and row headers",
+                "usage": "The grid is a native table in a named region that the keyboard can scroll",
+                "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/table/"
+              },
+              "wcag22": {
+                "status": "W3C Recommendation",
+                "pattern": "1.4.1 Use of Color, 1.4.3 Contrast (Minimum), 2.1.1 Keyboard",
+                "usage": "The number is in the cell; the fill only repeats it and keeps the text readable",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordHeatElement",
+          "declaration": {
+            "name": "RecordHeatElement",
+            "module": "@frontierui/blocks/record-heat/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordHeat",
+          "declaration": {
+            "name": "registerRecordHeat",
+            "module": "@frontierui/blocks/record-heat/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-lanes/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordLanesElement",
+          "description": "Read-only lanes of records over a stated time window: spans, running spans and points. Every mark can also be read as a row, and records that are not drawn are counted. The shared record value rules are on the Record Table page.",
+          "customElement": true,
+          "tagName": "we-record-lanes",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the lanes. Required."
+            },
+            {
+              "name": "from",
+              "type": {
+                "text": "string"
+              },
+              "description": "Start of the window, a date and time with an offset."
+            },
+            {
+              "name": "to",
+              "type": {
+                "text": "string"
+              },
+              "description": "End of the window."
+            },
+            {
+              "name": "zone",
+              "type": {
+                "text": "string"
+              },
+              "description": "The time zone in which times are written."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "What to say when there is no lane. Without it the part uses its own words."
+            },
+            {
+              "name": "caption-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Hides the name from sight only."
+            },
+            {
+              "name": "outside",
+              "type": {
+                "text": "number"
+              },
+              "description": "Records the host left out as outside the window."
+            },
+            {
+              "name": "unreadable",
+              "type": {
+                "text": "number"
+              },
+              "description": "Records the host could not read."
+            },
+            {
+              "name": "hidden-count",
+              "type": {
+                "text": "number"
+              },
+              "description": "Records hidden from this reader."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "lanes",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The lane of each record."
+            },
+            {
+              "kind": "field",
+              "name": "starts",
+              "privacy": "public",
+              "type": {
+                "text": "readonly string[]"
+              },
+              "description": "The start of each record."
+            },
+            {
+              "kind": "field",
+              "name": "ends",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The end of each record, when it has one."
+            },
+            {
+              "kind": "field",
+              "name": "opens",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (boolean | null)[]"
+              },
+              "description": "true when a record is still running."
+            },
+            {
+              "kind": "field",
+              "name": "clips",
+              "privacy": "public",
+              "type": {
+                "text": "readonly ('none' | 'start' | 'end' | 'both' | null)[]"
+              },
+              "description": "none, start, end or both: the window edges a span crosses."
+            },
+            {
+              "kind": "field",
+              "name": "labels",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The name of each record."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why the label of a record is missing."
+            },
+            {
+              "kind": "field",
+              "name": "keys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            },
+            {
+              "kind": "field",
+              "name": "texts",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "A second text per record."
+            },
+            {
+              "kind": "field",
+              "name": "tones",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "neutral, info, success, warning or error."
+            },
+            {
+              "kind": "field",
+              "name": "links",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The link of each record, as on a table column."
+            },
+            {
+              "kind": "field",
+              "name": "laneKeys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly string[]"
+              },
+              "description": "The lanes, in order, also those with no record."
+            },
+            {
+              "kind": "field",
+              "name": "laneLabels",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The name of each lane in laneKeys."
+            },
+            {
+              "kind": "field",
+              "name": "laneNotes",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "A note for each lane in laneKeys."
+            },
+            {
+              "kind": "field",
+              "name": "laneLinks",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "A link for each lane in laneKeys."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "nonTextContent": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.1.1 Non-text Content and 1.4.1 Use of Color",
+                "usage": "The drawn marks are hidden from assistive technology and every mark is given as a table row",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              },
+              "apgTable": {
+                "status": "W3C WAI-ARIA APG",
+                "pattern": "A static table for the rows",
+                "usage": "A table of lane, label, start and end behind a native show and hide control",
+                "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/table/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordLanesElement",
+          "declaration": {
+            "name": "RecordLanesElement",
+            "module": "@frontierui/blocks/record-lanes/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordLanes",
+          "declaration": {
+            "name": "registerRecordLanes",
+            "module": "@frontierui/blocks/record-lanes/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-list/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordListElement",
+          "description": "Read-only lists of records that the host has already chosen and ordered: rows, named groups with counts, count tiles, a short list of texts and a control that asks for the records a limit cut. The shared record value rules are on the Record Table page.",
+          "customElement": true,
+          "tagName": "we-record-list",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, tiles and items: the name of the list. On tile: the visible name of the count."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, group, tiles and items: what to say when there is nothing."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "Rows in a list or group; tiles in a tile set."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "namesAndDescriptions": {
+                "status": "W3C WAI-ARIA APG",
+                "pattern": "Lists and groups take a name where it helps; list items are not named",
+                "usage": "A list is named by label, a group by its heading; rows and tiles are read from their text",
+                "reference": "https://www.w3.org/WAI/ARIA/apg/practices/names-and-descriptions/"
+              },
+              "wcag22": {
+                "status": "W3C Recommendation",
+                "pattern": "1.3.1 Info and Relationships, 1.4.1 Use of Color, 2.1.1 Keyboard",
+                "usage": "Native lists, headings and a button for show more",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        },
+        {
+          "kind": "class",
+          "name": "RecordRowElement",
+          "customElement": true,
+          "tagName": "we-record-row",
+          "attributes": [
+            {
+              "name": "title",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-row. The text that names the record."
+            },
+            {
+              "name": "note",
+              "type": {
+                "text": "string"
+              },
+              "description": "On row and tile. A second line."
+            },
+            {
+              "name": "state",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-row. The state word."
+            },
+            {
+              "name": "tone",
+              "type": {
+                "text": "string"
+              },
+              "description": "On row and tile: neutral, info, success, warning or error."
+            },
+            {
+              "name": "end",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-row. Trailing text."
+            },
+            {
+              "name": "href",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-row. A plain address for the title."
+            },
+            {
+              "name": "link-refused",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On we-record-row. The host refused the link."
+            },
+            {
+              "name": "action",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-row. The word of an action at the end, such as Review."
+            },
+            {
+              "name": "action-href",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-row. A plain address for the action."
+            },
+            {
+              "name": "action-refused",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On we-record-row. The host refused the action's link."
+            },
+            {
+              "name": "action-of",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-row. What the action acts on, for its name. Without it, the title."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "link",
+              "privacy": "public",
+              "type": {
+                "text": "object | string | false | null"
+              },
+              "description": "On we-record-row. A view link object, an address, null or false."
+            },
+            {
+              "kind": "field",
+              "name": "actionLink",
+              "privacy": "public",
+              "type": {
+                "text": "object | string | false | null"
+              },
+              "description": "On we-record-row. The same for the action."
+            },
+            {
+              "kind": "field",
+              "name": "notes",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | number | boolean | null)[]"
+              },
+              "description": "On we-record-row. More note lines."
+            },
+            {
+              "kind": "field",
+              "name": "absence",
+              "privacy": "public",
+              "type": {
+                "text": "object"
+              },
+              "description": "On row, tile and group. Why the title, value or heading is missing."
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "RecordGroupElement",
+          "customElement": true,
+          "tagName": "we-record-group",
+          "attributes": [
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, group, tiles and items: what to say when there is nothing."
+            },
+            {
+              "name": "heading",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-group. The name of the group."
+            },
+            {
+              "name": "heading-level",
+              "type": {
+                "text": "number"
+              },
+              "description": "On we-record-group. 2 to 6, default 3."
+            },
+            {
+              "name": "count",
+              "type": {
+                "text": "number"
+              },
+              "description": "On group: records in the group. On more: records the limit cut."
+            },
+            {
+              "name": "shown",
+              "type": {
+                "text": "number"
+              },
+              "description": "On we-record-group. Records shown when a limit cut the group."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "absence",
+              "privacy": "public",
+              "type": {
+                "text": "object"
+              },
+              "description": "On row, tile and group. Why the title, value or heading is missing."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "Rows in a list or group; tiles in a tile set."
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "RecordTilesElement",
+          "customElement": true,
+          "tagName": "we-record-tiles",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, tiles and items: the name of the list. On tile: the visible name of the count."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, group, tiles and items: what to say when there is nothing."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "Rows in a list or group; tiles in a tile set."
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "RecordTileElement",
+          "customElement": true,
+          "tagName": "we-record-tile",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, tiles and items: the name of the list. On tile: the visible name of the count."
+            },
+            {
+              "name": "note",
+              "type": {
+                "text": "string"
+              },
+              "description": "On row and tile. A second line."
+            },
+            {
+              "name": "tone",
+              "type": {
+                "text": "string"
+              },
+              "description": "On row and tile: neutral, info, success, warning or error."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-tile. The count, as written by the host."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "absence",
+              "privacy": "public",
+              "type": {
+                "text": "object"
+              },
+              "description": "On row, tile and group. Why the title, value or heading is missing."
+            },
+            {
+              "kind": "field",
+              "name": "coverage",
+              "privacy": "public",
+              "type": {
+                "text": "object"
+              },
+              "description": "On we-record-tile. The used, of and missing counts of a figure."
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "RecordMoreElement",
+          "customElement": true,
+          "tagName": "we-record-more",
+          "attributes": [
+            {
+              "name": "count",
+              "type": {
+                "text": "number"
+              },
+              "description": "On group: records in the group. On more: records the limit cut."
+            },
+            {
+              "name": "of",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-more. Which list or group the control belongs to."
+            }
+          ],
+          "events": [
+            {
+              "name": "record-more",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "A reader asked for the records a limit cut. Sent by we-record-more; it bubbles, crosses shadow roots and has no detail."
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "RecordItemsElement",
+          "customElement": true,
+          "tagName": "we-record-items",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, tiles and items: the name of the list. On tile: the visible name of the count."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "On list, group, tiles and items: what to say when there is nothing."
+            },
+            {
+              "name": "more",
+              "type": {
+                "text": "number"
+              },
+              "description": "On we-record-items. How many texts are not listed."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "items",
+              "privacy": "public",
+              "type": {
+                "text": "readonly string[]"
+              },
+              "description": "On we-record-items. The texts."
+            }
+          ]
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordListElement",
+          "declaration": {
+            "name": "RecordListElement",
+            "module": "@frontierui/blocks/record-list/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "RecordRowElement",
+          "declaration": {
+            "name": "RecordRowElement",
+            "module": "@frontierui/blocks/record-list/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "RecordGroupElement",
+          "declaration": {
+            "name": "RecordGroupElement",
+            "module": "@frontierui/blocks/record-list/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "RecordTilesElement",
+          "declaration": {
+            "name": "RecordTilesElement",
+            "module": "@frontierui/blocks/record-list/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "RecordTileElement",
+          "declaration": {
+            "name": "RecordTileElement",
+            "module": "@frontierui/blocks/record-list/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "RecordMoreElement",
+          "declaration": {
+            "name": "RecordMoreElement",
+            "module": "@frontierui/blocks/record-list/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "RecordItemsElement",
+          "declaration": {
+            "name": "RecordItemsElement",
+            "module": "@frontierui/blocks/record-list/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordList",
+          "declaration": {
+            "name": "registerRecordList",
+            "module": "@frontierui/blocks/record-list/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-series/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordSeriesElement",
+          "description": "Read-only readings of one thing over time. The page promises the small form: a small line without axes beside words, with a name that says the latest value and its time. A reading with no value is a break and never a zero; so is a time without readings longer than silence.",
+          "customElement": true,
+          "tagName": "we-record-series",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of what is measured. Required. Not shown in the small form."
+            },
+            {
+              "name": "form",
+              "type": {
+                "text": "string"
+              },
+              "description": "small, for the small line."
+            },
+            {
+              "name": "from",
+              "type": {
+                "text": "string"
+              },
+              "description": "Start of the period."
+            },
+            {
+              "name": "to",
+              "type": {
+                "text": "string"
+              },
+              "description": "End of the period."
+            },
+            {
+              "name": "unit",
+              "type": {
+                "text": "string"
+              },
+              "description": "The unit written after numbers."
+            },
+            {
+              "name": "limit",
+              "type": {
+                "text": "number"
+              },
+              "description": "A limit, drawn or said."
+            },
+            {
+              "name": "zone",
+              "type": {
+                "text": "string"
+              },
+              "description": "Time zone of written times."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "What to say when there is nothing to draw."
+            },
+            {
+              "name": "stepped",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "A value holds until the next reading."
+            },
+            {
+              "name": "until",
+              "type": {
+                "text": "string"
+              },
+              "description": "With stepped, the time up to which the last value holds."
+            },
+            {
+              "name": "silence",
+              "type": {
+                "text": "number"
+              },
+              "description": "Seconds. Readings further apart are not joined. With stepped, a value is held no longer than this after its reading."
+            },
+            {
+              "name": "from-lowest",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The scale starts at the lowest value, not at zero."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "times",
+              "privacy": "public",
+              "type": {
+                "text": "readonly string[]"
+              },
+              "description": "One date and time per reading."
+            },
+            {
+              "kind": "field",
+              "name": "values",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | '' | null)[]"
+              },
+              "description": "One number per reading, or null or an empty text for a missing one, at the same places."
+            },
+            {
+              "kind": "field",
+              "name": "texts",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The host's own wording of a value. It states the same number."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a value is missing, at the same places."
+            },
+            {
+              "kind": "field",
+              "name": "series",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "A name per reading. The small form draws one series only."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "nonTextContent": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.1.1 Non-text Content and 1.4.1 Use of Color",
+                "usage": "The small line is one image with a name; a limit is told apart from the readings by more than colour",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordSeriesElement",
+          "declaration": {
+            "name": "RecordSeriesElement",
+            "module": "@frontierui/blocks/record-series/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordSeries",
+          "declaration": {
+            "name": "registerRecordSeries",
+            "module": "@frontierui/blocks/record-series/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-table/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordTableElement",
+          "description": "A read-only table of records that the host has already filtered and ordered. The host hands it one list of values per column; the table shows every record, in that order, and says what is missing, partial, refused or unreadable. A table that sorts or filters is Data Table. Its page also holds the rules all record parts share (Record values).",
+          "customElement": true,
+          "tagName": "we-record-table",
+          "attributes": [
+            {
+              "name": "caption",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-table. The name of the table. Required."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-table. What to say when there is no record. Without it the part uses its own words."
+            },
+            {
+              "name": "caption-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On we-record-table. Hides the name from sight only."
+            },
+            {
+              "name": "empty-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On we-record-table. Hides the empty text from sight only, for a page that says it beside the table."
+            },
+            {
+              "name": "zone",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-table. The time zone in which times are written, an IANA name."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "keys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "On we-record-table. Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The we-record-column elements, one per column, in column order."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "apgTable": {
+                "status": "W3C WAI-ARIA APG",
+                "pattern": "A static table: table, row, column header, row header and cell; no keyboard interaction of its own",
+                "usage": "A native table named by its caption; column headers and a row header in the first column",
+                "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/table/"
+              },
+              "wcag22": {
+                "status": "W3C Recommendation",
+                "pattern": "1.3.1 Info and Relationships, 1.4.1 Use of Color, 1.4.10 Reflow, 2.1.1 Keyboard, 3.1.2 Language of Parts",
+                "usage": "The record value rules and the table rules below",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        },
+        {
+          "kind": "class",
+          "name": "RecordColumnElement",
+          "customElement": true,
+          "tagName": "we-record-column",
+          "attributes": [
+            {
+              "name": "key",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-column. The column's name for styling."
+            },
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-column. The column header."
+            },
+            {
+              "name": "format",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-column. text (default), number, date-time or status."
+            },
+            {
+              "name": "duration",
+              "type": {
+                "text": "string"
+              },
+              "description": "On we-record-column. Numbers are whole or part seconds, written as largest (default when the attribute is empty), two or clock."
+            },
+            {
+              "name": "wide-only",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On we-record-column. The column may move out of the narrow layout."
+            },
+            {
+              "name": "trend-text-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On we-record-column. Hides the text beside a trend line from sight only."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "values",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "On we-record-column. One value per record, in the order shown."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "On we-record-column. Why a value is missing, at the same places as values."
+            },
+            {
+              "kind": "field",
+              "name": "tones",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "On we-record-column. neutral, info, success, warning or error, at the same places."
+            },
+            {
+              "kind": "field",
+              "name": "links",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "On we-record-column. A view link object, an address, null (no link) or false (refused), at the same places."
+            },
+            {
+              "kind": "field",
+              "name": "notes",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | number | null)[]"
+              },
+              "description": "On we-record-column. A second line of text, at the same places."
+            },
+            {
+              "kind": "field",
+              "name": "trends",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (readonly number[] | null)[]"
+              },
+              "description": "On we-record-column. A list of readings, or null, at the same places."
+            },
+            {
+              "kind": "field",
+              "name": "coverage",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "On we-record-column. The used, of and missing counts of a figure, at the same places."
+            }
+          ]
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordTableElement",
+          "declaration": {
+            "name": "RecordTableElement",
+            "module": "@frontierui/blocks/record-table/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "RecordColumnElement",
+          "declaration": {
+            "name": "RecordColumnElement",
+            "module": "@frontierui/blocks/record-table/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordTable",
+          "declaration": {
+            "name": "registerRecordTable",
+            "module": "@frontierui/blocks/record-table/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/renderers/reorderable-list/index.ts",
       "declarations": [
         {
@@ -4024,7 +6202,7 @@
               },
               {
                 "name": "withLiveAnnounce",
-                "description": "Announce each move and the final commit via a polite live region (replaces deprecated aria-grabbed)",
+                "description": "Announce each move and the final commit via a polite live region (replaces deprecated aria-grabbed); moves in quick succession may be heard as the latest position only",
                 "intentDimension": "reorder.announce.live-region"
               },
               {
@@ -4158,10 +6336,18 @@
               "description": "Fired when an optimistic update is rolled back due to error"
             },
             {
-              "name": "rationale",
+              "name": "resource-action-running",
               "type": {
-                "text": "CustomEvent"
-              }
+                "text": "ResourceActionRunningEvent"
+              },
+              "description": "Fired on the document when a mutation has started and was not cancelled. Carries only an id that pairs it with resource-action-settled."
+            },
+            {
+              "name": "resource-action-settled",
+              "type": {
+                "text": "ResourceActionSettledEvent"
+              },
+              "description": "Fired on the document when a mutation is over, however it ended. Carries only the id of its resource-action-running."
             }
           ],
           "x-webeverything": {
@@ -4272,6 +6458,22 @@
             "name": "ResourceActionRevertEvent",
             "module": "@frontierui/blocks/resource-action/index.ts"
           }
+        },
+        {
+          "kind": "js",
+          "name": "ResourceActionRunningEvent",
+          "declaration": {
+            "name": "ResourceActionRunningEvent",
+            "module": "@frontierui/blocks/resource-action/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "ResourceActionSettledEvent",
+          "declaration": {
+            "name": "ResourceActionSettledEvent",
+            "module": "@frontierui/blocks/resource-action/index.ts"
+          }
         }
       ]
     },
@@ -4311,12 +6513,6 @@
                 "text": "ResourceStateChangeEvent"
               },
               "description": "Fired on any state machine transition (idle, pending, loading, success, empty, error, stale)"
-            },
-            {
-              "name": "rationale",
-              "type": {
-                "text": "CustomEvent"
-              }
             }
           ],
           "x-webeverything": {
@@ -4600,7 +6796,7 @@
         {
           "kind": "class",
           "name": "RichTextEditorElement",
-          "description": "The rich-text editing Block of the Web Editing standard (#618). Resolves the swappable CustomEditorEngineRegistry (editor-engine protocol, #629) — native-first contenteditable+InputEvent by default, with ProseMirror/Lexical/Slate/Quill registered as alternative engine impls behind the same interface. Implements the rich-text intent and composes the text-formatting intent (#630) for the formatting surface; composes the sanitizer plug (CustomSanitizerRegistry, #631) on paste so external HTML is normalized before it enters the document model. Decorations (active-format ranges, spellcheck/find marks) paint via the CSS Custom Highlight API by default — no <span> soup in the editable region.",
+          "description": "The rich-text editing Block of the Web Editing standard (#618). Resolves the swappable CustomEditorEngineRegistry (editor-engine protocol, #629) — native-first contenteditable+InputEvent by default, with ProseMirror/Lexical/Slate/Quill registered as alternative engine impls behind the same interface. Implements the rich-text intent and composes the text-formatting intent (#630) for the formatting surface; composes the sanitizer plug (CustomSanitizerRegistry, #631) on every way in (a stored value, a paste, a drop, a command), so external HTML is normalized before it enters the document model. Decorations (active-format ranges, spellcheck/find marks) paint via the CSS Custom Highlight API by default — no <span> soup in the editable region.",
           "x-webeverything": {
             "implementsIntent": "rich-text",
             "composesIntents": [
@@ -4667,7 +6863,8 @@
                 "text": "string"
               },
               "description": "On <we-route-view>: scroll restoration mode ('auto' | 'manual' | 'none').",
-              "default": "auto"
+              "default": "auto",
+              "fieldName": "scrollMode"
             },
             {
               "name": "base",
@@ -4692,92 +6889,24 @@
               "fieldName": "keepAlive"
             },
             {
-              "name": "name",
+              "name": "entry",
               "type": {
                 "text": "string"
               },
-              "description": "On <we-route-outlet>: the named outlet identifier (empty string for the primary outlet)."
-            },
-            {
-              "name": "route",
-              "type": {
-                "text": "string"
-              },
-              "description": "On a child <template>: URLPattern path to match (e.g. /users/:id)."
-            },
-            {
-              "name": "route:guard",
-              "type": {
-                "text": "string"
-              },
-              "description": "On a child <template>: canActivate guard name, resolved from the @routeGuard context."
-            },
-            {
-              "name": "route:guard-leave",
-              "type": {
-                "text": "string"
-              },
-              "description": "On a child <template>: canDeactivate guard name, resolved from the @routeGuard context. Renamed from the double-colon route:guard:leave per #1991 (family-only colon: the route family carries the colon, the member name is a bare hyphen); the old spelling stays accepted as a back-compat alias."
-            },
-            {
-              "name": "route:loader",
-              "type": {
-                "text": "string"
-              },
-              "description": "On a child <template>: loader function name, resolved from the @routeLoader context."
-            },
-            {
-              "name": "route:error",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "On a child <template>: marks the template as the error boundary for its route."
-            },
-            {
-              "name": "route:outlet",
-              "type": {
-                "text": "string"
-              },
-              "description": "On a child <template>: target named outlet (omit for the primary outlet)."
-            },
-            {
-              "name": "route:title",
-              "type": {
-                "text": "string"
-              },
-              "description": "On a child <template>: the document title for this route (the Document Title intent's `route` source). May reference route params (e.g. \"User :id\"). Registered as a `base`-layer contribution in CustomTitleRegistry and resolved on route-change; the site template, notification count, and transient overrides compose on top."
-            },
-            {
-              "name": "lazy",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "On a child <template>: lazy-load the route content on first navigation."
-            },
-            {
-              "name": "route:link",
-              "type": {
-                "text": "string"
-              },
-              "description": "On <a> (RouteLinkBehavior): target path to navigate to; intercepts clicks to use the Navigation API and manages the .active class."
-            },
-            {
-              "name": "route:prefetch",
-              "type": {
-                "text": "string"
-              },
-              "description": "On <a> (RoutePrefetchBehavior): prefetch eagerness ('none' | 'hover' | 'visible' | 'eager'); paired with route:link."
+              "description": "On <we-route-view>: path in the route space (under base) to show when the address at load matches no route, for example when the app is served from /demos/x/index.html. An address that does match wins, also when only a catch-all route matches it. A trailing index.html is removed before matching; when the rest matches a route, the address is replaced by it, whether or not entry is set. Without entry, an address that matches no route is left as it is. With entry, such an address is replaced, also one outside base (so only one router on a page may have an entry), by the entry path under base, with its query and fragment kept and no new history entry; an entry that names no route still replaces the address, and nothing is shown. Read once, when the element first connects; a later change has no effect."
             }
           ],
           "members": [
             {
               "kind": "field",
-              "name": "scroll",
+              "name": "scrollMode",
               "privacy": "public",
               "type": {
-                "text": "string"
+                "text": "string | null"
               },
-              "description": "Gets or sets the scroll-restoration mode on <we-route-view> ('auto' | 'manual' | 'none')."
+              "description": "Gets the value of the scroll attribute on <we-route-view> ('auto' | 'manual' | 'none'), or null when it has none, which counts as auto. Read-only.",
+              "readonly": true,
+              "attribute": "scroll"
             },
             {
               "kind": "field",
@@ -4786,7 +6915,9 @@
               "type": {
                 "text": "string"
               },
-              "description": "Gets or sets the base path prepended to all route patterns on <we-route-view>."
+              "description": "Gets the value of the base attribute on <we-route-view>, the base path prepended to all route patterns, or an empty text. Read-only.",
+              "readonly": true,
+              "attribute": "base"
             },
             {
               "kind": "field",
@@ -4795,7 +6926,9 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Gets or sets whether the View Transitions API is used for route changes on <we-route-view>."
+              "description": "Gets whether <we-route-view> has the transition attribute, so that route changes use the View Transitions API. Read-only.",
+              "readonly": true,
+              "attribute": "transition"
             },
             {
               "kind": "field",
@@ -4804,7 +6937,9 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Gets or sets whether deactivated route content is cached instead of destroyed on <we-route-view>."
+              "description": "Gets whether <we-route-view> has the keep-alive attribute, so that deactivated route content is cached instead of destroyed. Read-only.",
+              "readonly": true,
+              "attribute": "keep-alive"
             },
             {
               "kind": "field",
@@ -4813,7 +6948,17 @@
               "type": {
                 "text": "ReadonlyArray<RouteDefinition>"
               },
-              "description": "Gets the read-only list of route definitions parsed from <we-route-view>'s child <template> elements."
+              "description": "Gets the list of routes as RouteDefinition entries, in the order they are tried: the page's own routes (<we-route-view>'s child <template> elements) first, then those given in code, unless the project's configuration says otherwise. Setting it gives the property's own routes, as runtime route objects (RuntimeRouteObject)."
+            },
+            {
+              "kind": "field",
+              "name": "entry",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "Gets the value of the entry attribute on <we-route-view>, or an empty text. Read-only.",
+              "readonly": true
             },
             {
               "kind": "field",
@@ -4822,25 +6967,8 @@
               "type": {
                 "text": "MatchedRoute | null"
               },
-              "description": "Gets the currently matched and active route on <we-route-view> (null before the first navigation)."
-            },
-            {
-              "kind": "field",
-              "name": "activeContent",
-              "privacy": "public",
-              "type": {
-                "text": "Element | null"
-              },
-              "description": "Gets the currently stamped route content element on <we-route-outlet> (null when empty)."
-            },
-            {
-              "kind": "field",
-              "name": "isActive",
-              "privacy": "public",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "Gets whether this link’s route is currently active (RouteLinkBehavior on the host <a>)."
+              "description": "Gets the currently matched and active route on <we-route-view> (null before the first navigation). Read-only.",
+              "readonly": true
             }
           ],
           "x-webeverything": {
@@ -4885,7 +7013,28 @@
           "kind": "class",
           "name": "RouteOutletElement",
           "customElement": true,
-          "tagName": "we-route-outlet"
+          "tagName": "we-route-outlet",
+          "attributes": [
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "On <we-route-outlet>: the named outlet identifier (empty string for the primary outlet)."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "activeContent",
+              "privacy": "public",
+              "type": {
+                "text": "Element | null"
+              },
+              "description": "Gets the currently stamped route content element on <we-route-outlet> (null when empty). Read-only.",
+              "readonly": true
+            }
+          ]
         }
       ],
       "exports": [
@@ -4950,6 +7099,14 @@
           "name": "RouteGuardFn",
           "declaration": {
             "name": "RouteGuardFn",
+            "module": "@frontierui/blocks/router/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "RouteLeaveGuardFn",
+          "declaration": {
+            "name": "RouteLeaveGuardFn",
             "module": "@frontierui/blocks/router/index.ts"
           }
         },
@@ -5626,6 +7783,36 @@
                 "text": "string"
               },
               "description": "Shared group name making the panels mutually exclusive — the native exclusive-group (`name`) semantics the ARIA Tabs pattern is built on."
+            },
+            {
+              "name": "default",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the tab that starts; without it, or when it names no tab that can be chosen, the first one that can."
+            },
+            {
+              "name": "activation",
+              "type": {
+                "text": "'automatic' | 'manual'"
+              },
+              "description": "Whether an arrow key chooses at once, or only moves the focus until Enter or Space. An unknown word is `automatic`.",
+              "default": "automatic"
+            },
+            {
+              "name": "orientation",
+              "type": {
+                "text": "'horizontal' | 'vertical'"
+              },
+              "description": "Which arrow keys move along the list, and what the list says of its direction.",
+              "default": "horizontal"
+            },
+            {
+              "name": "sync",
+              "type": {
+                "text": "'hash' | 'session' | 'local'"
+              },
+              "description": "Keeps the chosen tab in the address hash or in storage."
             }
           ],
           "members": [
@@ -5636,19 +7823,28 @@
               "type": {
                 "text": "string"
               },
-              "description": "The id of the currently selected tab; setting it switches the shown panel via the composed View behavior.",
+              "description": "The name of the chosen tab. Setting it to the name of a tab that can be chosen shows that panel and sends no event; any other name changes nothing.",
               "reflects": true,
               "attribute": "active"
             }
           ],
           "slots": [
             {
-              "name": "tab",
-              "description": "Each tab trigger (uses the `commandfor`/`command` invoker pattern)."
+              "name": "triggers",
+              "description": "Each tab trigger."
             },
             {
-              "name": "panel",
+              "name": "panels",
               "description": "Each tab panel, shown one at a time and wired to its tab via ARIA."
+            }
+          ],
+          "events": [
+            {
+              "name": "tab-change",
+              "type": {
+                "text": "TabChangeEvent"
+              },
+              "description": "Sent before the reader's choice changes the shown panel, with `from`, `to` and `trigger`; bubbles and can be cancelled."
             }
           ],
           "x-webeverything": {
@@ -5656,7 +7852,7 @@
             "traits": [
               {
                 "name": "withCloseableTabs",
-                "description": "Adds close buttons to tabs for dismissible panels",
+                "description": "Adds close buttons to tabs for dismissible panels; closing sends a cancelable `tab-close` event",
                 "intentDimension": null
               },
               {
@@ -5999,7 +8195,8 @@
               "type": {
                 "text": "string[]"
               },
-              "description": "Gets the list of attribute names to exclude from transfer to the replacement element (defaults to an empty array)."
+              "description": "Gets the list of attribute names to exclude from transfer to the replacement element (defaults to an empty array). Read-only.",
+              "readonly": true
             }
           ],
           "slots": [

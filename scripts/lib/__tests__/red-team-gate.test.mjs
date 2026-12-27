@@ -333,6 +333,39 @@ describe('readRedTeamDisposition: only a human operator releases a break held at
       expect(heldBy(clear({ author: { login: 'chalbert[bot]' } }))).toBe(1);
     });
     it('posted by a human operator releases it', () => expect(heldBy(clear(human))).toBe(0));
+    // The plain `clear(human)` above has no field and releases; a field that names nothing in the thread must not.
+    const naming = seen => ({ ...human, body: `${clearBody} <!-- cleared-seen: ${seen} -->` });
+    it('that saw nothing (`cleared-seen: none`) releases nothing', () => expect(heldBy(naming('none'))).toBe(1));
+    it('that names a comment not in the thread releases nothing', () => expect(heldBy(naming('IC_gone'))).toBe(1));
+    const saying = (...fields) => ({ ...human, body: [clearBody, ...fields].join('\n') });
+    it('reads the field wherever it stands, with no cleared-human marker beside it', () => {
+      const prose = clearBody.replace(buildClearedHumanMarker('operator'), '');
+      expect(heldBy({ ...human, body: `${prose}\n<!-- cleared-seen: none -->` })).toBe(1);
+    });
+    it('counts for nothing with a damaged field', () => expect(heldBy(saying('<!-- cleared-seen: IC cap -->'))).toBe(1));
+    const heldNamed = (...after) => readRedTeamDisposition({ comments: [result, { ...capped, id: 'IC_cap' }, ...after], pr: PR, head,
+      env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' } }).held.length;
+    it('counts for nothing with the field spelled another way', () => {
+      expect(heldNamed(saying('<!-- Cleared_Seen: IC_cap -->'))).toBe(1);
+    });
+    it('counts for nothing with the field written twice', () => {
+      expect(heldNamed(naming('IC_cap'))).toBe(0);
+      expect(heldNamed(saying('<!-- cleared-seen: IC_cap -->', '<!-- cleared-seen: IC_cap -->'))).toBe(1);
+    });
+    it('counts for nothing with two fields that disagree', () => {
+      expect(heldNamed(saying('<!-- cleared-seen: IC_cap -->', '<!-- cleared-seen: none -->'))).toBe(1);
+    });
+    it('never matches a comment that has no id', () => {
+      // The result has both ids, so only the cap, which has neither, could read as `undefined`.
+      expect(readRedTeamDisposition({ comments: [{ ...result, id: 'IC_result', node_id: 'IC_result' }, capped, naming('undefined')], pr: PR, head,
+        env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' } }).held.length).toBe(1);
+    });
+    it('does not release a result posted again after the comment it names', () => {
+      const bound = { ...automation, id: 'IC_cap', body: `${redTeamGateMarker(PR, head, 'round-cap', redTeamResultId(parseRedTeamComment(result.body)))}\n- 1 confirmed break(s) NOT sent back: cap.` };
+      const held = (...comments) => readRedTeamDisposition({ comments, pr: PR, head, env: { WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE: 'false' } }).held.length;
+      expect(held(result, bound, naming('IC_cap'))).toBe(0);
+      expect(held(result, bound, result, naming('IC_cap'))).toBe(1);
+    });
   });
 });
 

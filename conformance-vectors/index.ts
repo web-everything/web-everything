@@ -20,6 +20,7 @@ export { webpolicySuite } from './webpolicy.vectors.js';
 export { webprocessSuite } from './webprocess.vectors.js';
 export { webcomplianceSuite } from './webcompliance.vectors.js';
 export { intlSuite } from './intl.vectors.js';
+export { codeViewSuite } from './code-view.vectors.js';
 export { analyticsSuite } from './analytics.vectors.js';
 export { reliabilitySuite } from './reliability.vectors.js';
 export { webthemeSuite } from './webtheme.vectors.js';
@@ -32,12 +33,16 @@ export { disclosureSuite } from './disclosure.vectors.js';
 export { detailPanelSuite } from './detail-panel.vectors.js';
 export { queryRefreshSuite } from './query-refresh.vectors.js';
 export { judgePicturePair } from './picture-pair.vectors.js';
+export { recordHeatSuite } from './record-heat.vectors.js';
+export { recordLanesSuite } from './record-lanes.vectors.js';
 export { recordSeriesSuite } from './record-series.vectors.js';
 export { recordChartSuite } from './record-chart.vectors.js';
 export { recordListSuite } from './record-list.vectors.js';
+export { recordTableSuite } from './record-table.vectors.js';
 export { picturePairSuite } from './picture-pair.vectors.js';
 export { liveRegionStatusSuite } from './live-region-status.vectors.js';
 export { oneValueSuite } from './one-value.vectors.js';
+export { tabsSuite } from './tabs.vectors.js';
 // The Doc Spec suite (#1163) is a pure (manifest, cases) → DocsSite golden-vector suite, a different shape
 // from the interaction-script ConformanceVectorSuite — exported on its own, not in `conformanceSuites`.
 export { webdocsDocSpecSuite, assertDocSpecSuite, DocSpecSchemaError } from './webdocs.vectors.js';
@@ -67,6 +72,7 @@ import { webpolicySuite } from './webpolicy.vectors.js';
 import { webprocessSuite } from './webprocess.vectors.js';
 import { webcomplianceSuite } from './webcompliance.vectors.js';
 import { intlSuite } from './intl.vectors.js';
+import { codeViewSuite } from './code-view.vectors.js';
 import { analyticsSuite } from './analytics.vectors.js';
 import { reliabilitySuite } from './reliability.vectors.js';
 import { webthemeSuite } from './webtheme.vectors.js';
@@ -78,12 +84,16 @@ import { meterSuite } from './meter.vectors.js';
 import { disclosureSuite } from './disclosure.vectors.js';
 import { detailPanelSuite } from './detail-panel.vectors.js';
 import { queryRefreshSuite } from './query-refresh.vectors.js';
+import { recordHeatSuite } from './record-heat.vectors.js';
+import { recordLanesSuite } from './record-lanes.vectors.js';
 import { recordSeriesSuite } from './record-series.vectors.js';
 import { recordChartSuite } from './record-chart.vectors.js';
 import { recordListSuite } from './record-list.vectors.js';
+import { recordTableSuite } from './record-table.vectors.js';
 import { picturePairSuite } from './picture-pair.vectors.js';
 import { liveRegionStatusSuite } from './live-region-status.vectors.js';
 import { oneValueSuite } from './one-value.vectors.js';
+import { tabsSuite } from './tabs.vectors.js';
 
 /** The registry of shipped per-standard suites — what the #899 driver enumerates. */
 export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
@@ -98,6 +108,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   webprocessSuite,
   webcomplianceSuite,
   intlSuite,
+  codeViewSuite,
   analyticsSuite,
   reliabilitySuite,
   webthemeSuite,
@@ -109,10 +120,14 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   disclosureSuite,
   detailPanelSuite,
   queryRefreshSuite,
+  recordHeatSuite,
+  recordLanesSuite,
   recordSeriesSuite,
   recordChartSuite,
   recordListSuite,
+  recordTableSuite,
   picturePairSuite,
   liveRegionStatusSuite,
   oneValueSuite,
+  tabsSuite,
 ];

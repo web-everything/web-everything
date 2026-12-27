@@ -41,6 +41,16 @@ export const samples = [
   'gives a newer text of a tag a new place',
   'keeps only the latest error',
   'says the newest error first',
+  'keeps only the latest error with no tag',
+  'says errors that came together at once',
+  'says errors that came together a pause apart',
+  'says an error that was taken back',
+  'gives a newer position a new place',
+  'clears the region at the take-back of a written message',
+  'says a written message again at its take-back',
+  'says a count or loading text that was taken back',
+  'never pauses less than 1 second',
+  'never pauses more than 1 second',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -72,11 +82,14 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
   /** For each count or loading text, since when its tag has waited. */
   const since = new Map<Message, number>();
   let arrivals = 0;
+  /** For each tag, the last text written into the region. */
+  const written = new Map<string, string>();
   const kept = (m: Message) => m.kind === 'commit' || (m.kind === 'move' && fault !== 'drops a move that loses');
 
   /** Messages with no tag: the moves count as one tag, and the loading and count texts as one. */
   const tagOf = (m: Message): string | undefined => {
     if (m.tag !== undefined) return m.tag;
+    if (m.kind === 'error' && fault === 'keeps only the latest error with no tag') return ' error';
     if (m.kind === 'move' && fault !== 'keeps every move with no tag') return ' move';
     return isText(m) ? ' text' : undefined;
   };
@@ -111,10 +124,18 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
     if (!m.message) {
       // With no tag there is nothing to take back.
       if (m.tag === undefined && fault !== 'takes back a waiting message at an empty one with no tag') return;
-      if (same < 0) return;
+      if (same < 0) {
+        const text = written.get(m.tag!);
+        if (text === undefined) return;
+        if (fault === 'clears the region at the take-back of a written message') said.push({ atMs: m.atMs, message: '' });
+        if (fault === 'says a written message again at its take-back') said.push({ atMs: m.atMs, message: text });
+        return;
+      }
       const gone = waiting[same];
       if (gone.kind === 'move' && fault === 'keeps a move that was taken back') return;
       if (gone.kind === 'commit' && fault === 'says a commit that was taken back') return;
+      if (gone.kind === 'error' && fault === 'says an error that was taken back') return;
+      if (isText(gone) && fault === 'says a count or loading text that was taken back') return;
       waiting.splice(same, 1);
       if (gone.kind !== 'move' || fault === 'lets a count pass again when a move ends') clearMark();
       else ended = { atMs: m.atMs, index: same };
@@ -126,6 +147,7 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
       if (fault === 'keeps the first position of a move') return;
       if (pauseEnd !== null && fault === 'starts the pause again for a later position') pauseEnd = m.atMs + pauseMs;
       if (pauseEnd === null && fault === 'lets a further commit, move or error move the window') windowStart = m.atMs;
+      if (fault === 'gives a newer position a new place') { waiting.splice(same, 1); waiting.push(m); return; }
       waiting[same] = m;
       return;
     }
@@ -173,6 +195,7 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
     const lost = waiting.filter((m) => late.has(m)).sort((a, b) => since.get(a)! - since.get(b)!);
     if (isText(next) && lost.length && fault !== 'says a new text before one that has waited') next = lost[0];
     said.push({ atMs: now, message: next.message });
+    if (next.tag !== undefined) written.set(next.tag, next.message);
     const textsStay = fault !== 'drops a count or loading message that is passed';
     const errorsStay = fault !== 'keeps only the latest error';
     waiting = waiting.filter((m) => m !== next && (kept(m) || (isText(m) && textsStay) || (m.kind === 'error' && errorsStay)));
@@ -188,6 +211,10 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
     if (!waiting.some(kept)) passedOnce = false;
 
     earliest = fault === 'says the commit with no time after an error' ? now : now + SETTLE_MS;
+    if (next.kind === 'error' && waiting.some((m) => m.kind === 'error' && m.atMs === next.atMs)) {
+      if (fault === 'says errors that came together at once') earliest = now;
+      if (fault === 'says errors that came together a pause apart') earliest = now + pauseMs;
+    }
     if (!waiting.length) { pauseEnd = null; return; }
     const errorInPause = next.kind === 'error' && pauseEnd !== null;
     const keeps = errorInPause && (fault === 'lets no error start the pause again'
@@ -195,6 +222,8 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
     if (!keeps) {
       restarted = errorInPause || (next.kind === 'error' && fault === 'counts the error that begins a pause as its first');
       let pause = pauseMs;
+      if (fault === 'never pauses less than 1 second') pause = Math.max(pauseMs, 1000);
+      if (fault === 'never pauses more than 1 second') pause = Math.min(pauseMs, 1000);
       if (fault === 'says a waiting commit with no pause') pause = SETTLE_MS;
       if (fault === 'says a move without the pause' && waiting.every((m) => m.kind === 'move')) pause = SETTLE_MS;
       pauseEnd = now + pause;

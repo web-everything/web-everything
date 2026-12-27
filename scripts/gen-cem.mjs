@@ -28,7 +28,7 @@
  * CEM location, discoverable via package.json "customElements").
  */
 import { writeFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
 import { resolvedComponentGroups, componentTokenGroups } from './lib/component-tokens.mjs';
 import { loadBlocks } from './lib/blocks-loader.cjs';
@@ -38,21 +38,16 @@ const DATA = join(ROOT, 'src/_data');
 const OUT = join(ROOT, 'custom-elements.json');
 const SCHEMA_VERSION = '2.1.0';
 
-// Assembled from the per-block specs (src/_data/blocks/<id>.json), #882 — was a single blocks.json.
-const blocks = loadBlocks();
-
-/** The webtheme component-token tier, resolved once and shared across every block module (#802). */
-const tokenGroups = await resolvedComponentGroups();
-
 /**
  * Map a block's `events` to CEM event descriptors. blocks.json carries events in two
- * shapes: an ARRAY of `{ name, class, detail, ... }` and an OBJECT keyed by event name
- * `{ name: { class?, detail, ... } }`. Normalize both to the same CEM event list.
+ * shapes: an ARRAY of `{ name, class, detail, ... }` (or of plain names) and an OBJECT keyed by event name
+ * `{ name: { class?, detail, ... } }`, where a plain text (`rationale`) is a remark and no event.
+ * Normalize both to the same CEM event list.
  */
 const eventEntries = (events) => {
   if (!events) return [];
-  if (Array.isArray(events)) return events.map((e) => [e.name, e]);
-  return Object.entries(events);
+  if (Array.isArray(events)) return events.map((e) => (typeof e === 'string' ? [e, {}] : [e.name, e]));
+  return Object.entries(events).filter(([, e]) => e && typeof e === 'object');
 };
 const cemEvents = (events) =>
   eventEntries(events).map(([name, e]) => ({
@@ -90,9 +85,14 @@ const cemAttributes = (b) =>
     ...(a.fieldName ? { fieldName: a.fieldName } : {}),
   }));
 
-/** Authored public properties → CEM field members (privacy: public). */
+/** Authored public properties → CEM members (privacy: public): fields, and methods where the entry says `kind: 'method'`. */
 const cemMembers = (b) =>
-  asEntries(b.properties).map((p) => ({
+  asEntries(b.properties).map((p) => (p.kind === 'method' ? {
+    kind: 'method',
+    name: p.name,
+    privacy: 'public',
+    ...(p.description ? { description: p.description } : {}),
+  } : {
     kind: 'field',
     name: p.name,
     privacy: 'public',
@@ -100,6 +100,7 @@ const cemMembers = (b) =>
     ...(p.description ? { description: p.description } : {}),
     ...(p.default !== undefined ? { default: String(p.default) } : {}),
     ...(p.reflects ? { reflects: true } : {}),
+    ...(p.readonly ? { readonly: true } : {}),
     ...(p.attribute ? { attribute: p.attribute } : {}),
   }));
 
@@ -126,7 +127,7 @@ const cemAuthoredCssProperties = (b) =>
  * `default` is the alias-aware CSS value the component actually uses (`var(--radius-md)`, matching the
  * #403 compile), with the resolved literal carried in the description for external consumers.
  */
-const cemTokenCssProperties = (b) =>
+const cemTokenCssProperties = (b, tokenGroups) =>
   componentTokenGroups(b.componentTokens).flatMap((g) => (tokenGroups[g] || []).map((row) => ({
     name: row.name,
     ...(row.type && TYPE_SYNTAX[row.type] ? { syntax: TYPE_SYNTAX[row.type] } : {}),
@@ -141,10 +142,10 @@ const cemTokenCssProperties = (b) =>
  * `cssProperties`; the build emits the union, a clobber on either is a defect). Authored wins on a
  * name collision (the deliberately-committed contract is authoritative over the derived default).
  */
-const cemCssProperties = (b) => {
+const cemCssProperties = (b, tokenGroups) => {
   const authored = cemAuthoredCssProperties(b);
   const names = new Set(authored.map((r) => r.name));
-  return [...authored, ...cemTokenCssProperties(b).filter((r) => !names.has(r.name))];
+  return [...authored, ...cemTokenCssProperties(b, tokenGroups).filter((r) => !names.has(r.name))];
 };
 
 const cemCssParts = (b) =>
@@ -167,6 +168,7 @@ const TAG_PREFIX = 'we-';
  * - `tagName: [...]`  → N tags (multi-element blocks); each entry is a string (className paired by
  *   order from the block's element `exports`) or `{ tag, class }`.
  * - none             → not a custom element (a plain `class` declaration; no tag fabricated).
+ * An entry whose class comes from another module than the block's names it as `implementedBy`.
  */
 const elementTags = (b, declName) => {
   const tn = b.tagName;
@@ -174,11 +176,28 @@ const elementTags = (b, declName) => {
     return tn.map((e, i) =>
       typeof e === 'string'
         ? { tag: e, className: (b.exports && b.exports[i]) || declName }
-        : { tag: e.tag, className: e.class || (b.exports && b.exports[i]) || declName });
+        : { tag: e.tag, className: e.class || (b.exports && b.exports[i]) || declName, module: e.implementedBy });
   }
   if (typeof tn === 'string') return [{ tag: tn, className: declName }];
   if (b.element === true) return [{ tag: `${TAG_PREFIX}${b.id}`, className: declName }];
   return [];
+};
+
+/**
+ * The public surface of one element of a block. In a block with several elements an entry names those that have it in
+ * `on`, by tag; an entry without `on` belongs to the first. A name in `on` that is no tag of the block (`template`, `a`)
+ * says that the entry is on no element of the block, so the manifest leaves it out; the block's page shows it.
+ */
+const cemSurface = (b, tag, isFirst) => {
+  const has = (entry) => (entry?.on ? entry.on.includes(tag) : isFirst);
+  const pick = (list) => (Array.isArray(list) ? list.filter(has) : list && Object.fromEntries(Object.entries(list).filter(([, entry]) => has(entry))));
+  const own = tag ? { attributes: pick(b.attributes), properties: pick(b.properties), slots: pick(b.slots), events: pick(b.events) } : b;
+  return {
+    ...(cemAttributes(own).length ? { attributes: cemAttributes(own) } : {}),
+    ...(cemMembers(own).length ? { members: cemMembers(own) } : {}),
+    ...(cemSlots(own).length ? { slots: cemSlots(own) } : {}),
+    ...(cemEvents(own.events).length ? { events: cemEvents(own.events) } : {}),
+  };
 };
 
 /** WE-specific block-protocol fields, namespaced so the core CEM stays spec-valid. */
@@ -196,25 +215,31 @@ const weExtension = (b) => {
   return Object.keys(x).length ? { 'x-webeverything': x } : {};
 };
 
-/** One CEM module per block, keyed by its `implementedBy` impl path. */
-const cemModule = (b) => {
+/**
+ * The CEM modules of one block: one keyed by its `implementedBy` impl path, and one more for each other
+ * module that an element of the block names. A block whose main export is no element (a coordinator that
+ * also has an element, like master-detail) keeps the declaration of that export; its element stands beside it.
+ * `tokenGroups` is the webtheme component-token tier (`resolvedComponentGroups()`), for a block that names
+ * `componentTokens` (#802).
+ */
+export const cemModules = (b, tokenGroups) => {
+  if (!tokenGroups && componentTokenGroups(b.componentTokens).length) throw new Error(`${b.id} names component tokens: give cemModules() their groups`);
   const path = b.implementedBy || `@frontierui/blocks/${b.id}/index.ts`;
   const declName = (b.exports && b.exports[0]) || b.name.replace(/\s+/g, '');
   const tags = elementTags(b, declName);
   const primary = tags[0];
+  const mainIsElement = !primary || !b.exports?.length || tags.some((t) => t.className === declName);
+  const about = { ...(b.summary ? { description: b.summary } : {}) };
 
   const declaration = {
     kind: 'class',
     name: primary ? primary.className : declName,
-    ...(b.summary ? { description: b.summary } : {}),
+    ...(mainIsElement ? about : {}),
     ...(primary ? { customElement: true, tagName: primary.tag } : {}),
-    ...(cemAttributes(b).length ? { attributes: cemAttributes(b) } : {}),
-    ...(cemMembers(b).length ? { members: cemMembers(b) } : {}),
-    ...(cemSlots(b).length ? { slots: cemSlots(b) } : {}),
-    ...(cemEvents(b.events).length ? { events: cemEvents(b.events) } : {}),
-    ...(cemCssProperties(b).length ? { cssProperties: cemCssProperties(b) } : {}),
+    ...cemSurface(b, primary?.tag, true),
+    ...(cemCssProperties(b, tokenGroups).length ? { cssProperties: cemCssProperties(b, tokenGroups) } : {}),
     ...(cemCssParts(b).length ? { cssParts: cemCssParts(b) } : {}),
-    ...weExtension(b),
+    ...(mainIsElement ? weExtension(b) : {}),
   };
 
   const exportsDecl = [
@@ -225,30 +250,45 @@ const cemModule = (b) => {
   ];
 
   // Multi-element blocks emit one extra custom-element declaration per additional tag
-  // (router → route-view on the primary, route-outlet here). The projected member surface
-  // stays on the primary declaration; the extras carry the tag + class identity.
+  // (router → route-view on the primary, route-outlet here), each with the surface that names it in `on`.
   const extraDecls = tags.slice(1).map(({ tag, className }) => ({
     kind: 'class',
     name: className,
     customElement: true,
     tagName: tag,
+    ...cemSurface(b, tag, false),
   }));
 
-  return {
-    kind: 'javascript-module',
-    path,
-    declarations: [declaration, ...extraDecls],
-    exports: exportsDecl,
+  const own = mainIsElement ? [] : [{ kind: 'class', name: declName, ...about, ...weExtension(b) }];
+  const elsewhere = new Map(); // module path → the elements that come from it
+  for (const [i, decl] of [declaration, ...extraDecls].entries()) {
+    const module = tags[i]?.module;
+    if (!module || module === path) own.push(decl);
+    else elsewhere.set(module, [...(elsewhere.get(module) || []), decl]);
+  }
+
+  return [
+    { kind: 'javascript-module', path, declarations: own, exports: exportsDecl },
+    ...[...elsewhere].map(([module, declarations]) => ({
+      kind: 'javascript-module',
+      path: module,
+      declarations,
+      exports: declarations.map(({ name }) => ({ kind: 'js', name, declaration: { name, module } })),
+    })),
+  ];
+};
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const tokenGroups = await resolvedComponentGroups();
+  const manifest = {
+    schemaVersion: SCHEMA_VERSION,
+    readme: 'Generated from src/_data/blocks/*.json by scripts/gen-cem.mjs (WE block protocols → CEM). Do not edit by hand.',
+    // Assembled from the per-block specs (src/_data/blocks/<id>.json), #882 — was a single blocks.json.
+    modules: [...loadBlocks()]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .flatMap((b) => cemModules(b, tokenGroups)),
   };
-};
 
-const manifest = {
-  schemaVersion: SCHEMA_VERSION,
-  readme: 'Generated from src/_data/blocks/*.json by scripts/gen-cem.mjs (WE block protocols → CEM). Do not edit by hand.',
-  modules: [...blocks]
-    .sort((a, b) => a.id.localeCompare(b.id))
-    .map(cemModule),
-};
-
-writeFileSync(OUT, JSON.stringify(manifest, null, 2) + '\n');
-console.log(`✓ gen:cem — wrote custom-elements.json (${manifest.modules.length} block module(s), schema ${SCHEMA_VERSION})`);
+  writeFileSync(OUT, JSON.stringify(manifest, null, 2) + '\n');
+  console.log(`✓ gen:cem — wrote custom-elements.json (${manifest.modules.length} module(s), schema ${SCHEMA_VERSION})`);
+}

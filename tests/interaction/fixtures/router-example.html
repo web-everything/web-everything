@@ -26,23 +26,31 @@
   </route-view>
 
   <script type="module">
-    import { RouteViewElement, guards, loaders } from '/src/_includes/block-descriptions/router-example/route-view.mjs';
-    import { askBeforeLeaving } from '/src/_includes/block-descriptions/router-example/ask-before-leaving.mjs';
-    import * as account from '/src/_includes/block-descriptions/router-example/account-change.mjs';
+    // The spec maps these names to the adapter and to the module files that the adapter gives.
+    import * as adapter from 'router-adapter';
+    import * as routeView from 'route-view';
+    import { askBeforeLeaving } from 'ask-before-leaving';
+    import * as account from 'account-change';
+
+    const register = (kind, name, value) => adapter.register(routeView, kind, name, value);
 
     // What a spec sets and reads. ask() waits until the spec answers.
     const t = window.t = {
-      account, asked: [], loads: [], events: [], states: [], open: [],
+      register, account, asked: [], loads: [], events: [], states: [], open: [],
       answer: () => true, // what the guard "asked" answers
       leave: () => true, // what the guard "leave" answers
       load: () => 'data', // what the loader gives
-      wait: () => new Promise((resolve, reject) => { t.open.push({ resolve, reject }); }),
+      wait: (given) => new Promise((resolve, reject) => { // a loader gives its `signal` along
+        const end = (how) => (value) => { one.ended = true; how(value); };
+        const one = { signal: given?.signal, ended: false, resolve: end(resolve), reject: end(reject) };
+        t.open.push(one);
+      }),
       askBeforeLeaving,
       views: () => [...document.querySelectorAll('route-view')].map((view) => view.querySelector('h1')?.textContent ?? ''),
     };
-    guards.asked = (to, from) => { t.asked.push([to.path + to.url.search, from?.path ?? null]); return t.answer(to, from); };
-    guards.leave = (to, from) => t.leave(to, from);
-    loaders.load = async (given) => { t.loads.push(given.query.toString()); return t.load(given); };
+    register('guard', 'asked', (to, from) => { t.asked.push([to.path + to.url.search, from?.path ?? null]); return t.answer(to, from); });
+    register('guard', 'leave', (to, from) => t.leave(to, from));
+    register('loader', 'load', async (given) => { t.loads.push(given.query.toString()); return t.load(given); });
     for (const type of ['route-change', 'route-error']) {
       document.addEventListener(type, () => t.events.push([type, t.views()[0], Math.round(scrollY)]));
     }
@@ -50,7 +58,7 @@
     // A second view, when the spec asks for it.
     if (window.two) document.body.append(document.getElementById('main').cloneNode(true));
     window.prepare?.(t);
-    customElements.define('route-view', RouteViewElement);
+    customElements.define('route-view', adapter.elementClass(routeView));
   </script>
 </body>
 </html>

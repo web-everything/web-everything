@@ -58,7 +58,8 @@
     {
       "name": "options",
       "type": "Option[]",
-      "description": "The resolved option set, re-exposed on the component-local `@options` injector context for descendants."
+      "readonly": true,
+      "description": "Gets the resolved option set, re-exposed on the component-local `@options` injector context for descendants. The page gives the options with the `options` attribute. Read-only."
     }
   ],
   "events": [

@@ -1,6 +1,7 @@
 # Record List, note lines and the action of a row: how to grade an implementation
 
-Suite: `record-list.vectors.ts`, rules RL-10 to RL-13 of the Record List page. It does not grade the other rules of the
+Suite: `record-list.vectors.ts`, rules RL-10 to RL-13 of the Record List page, and RV-16 of the Record Table page for what is
+set on a row after it is drawn. It does not grade the other rules of the
 page. A case asks only for what a reader or a page can observe, and for the `data-piece` names that the pages give. It
 never asks for class names or a markup shape.
 
@@ -11,6 +12,8 @@ never asks for class names or a markup shape.
   the page is served over `https`; an address that starts with one `/` is on the page's own origin. `width` is the width of the list in CSS pixels. Add no styles of your own.
   A value written NaN or Infinity in a case is that JavaScript number, also when the cases are passed on as JSON, which
   cannot hold it.
+- `set`: on the same row, still in the page, set these `attributes` and `properties` in one turn of the script. After a
+  refusal or a hidden entry read the row in that same turn, without waiting; after anything else wait until it is drawn.
 
 ## What a driver returns
 
@@ -39,6 +42,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `actionClear` | whether every point inside the action's visible shape leads to the action; the corners that a rounded shape leaves out do not count |
 | `actionBigEnough` | whether the action's press area is at least 24 by 24 CSS pixels |
 | `saysRefused` | whether the row shows words beyond the title and the action word |
+| `saysHidden` | whether the row shows words where its title would stand |
 | `actionShown` | whether the action is visible |
 | `sideScroll` | whether the row or the page needs sideways scrolling |
 
@@ -84,10 +88,15 @@ a button that leads nowhere.
 | draws a button that leads nowhere | `no-address-no-action` `no-word-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` | `tabStops` |
 | shows the word without an address | `no-address-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` | `noText` |
 | uses action-href when a link object gives no address | `a-link-object-without-an-address-is-no-action` | `tabStops` `noText` |
-| leaves a refused address clickable | `refused-action-says-so` `refused-by-false-says-so` `script-address-is-no-link` `script-link-object-is-no-link` `mail-address-is-no-link` `data-address-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `refused-action-says-so` `refused-by-false-says-so` `refused-by-attribute-says-so` `refusal-set-later` `script-address-is-no-link` `script-link-object-is-no-link` `mail-address-is-no-link` `data-address-is-no-link` | `pressAction` |
 | blocks script addresses only | `mail-address-is-no-link` `data-address-is-no-link` | `tabStops` |
 | links a refused address | `refused-action-says-so` | `tabStops` |
-| drops a refused action without a word | `refused-action-says-so` `refused-by-false-says-so` | `text` `saysRefused` |
+| drops a refused action without a word | `refused-action-says-so` `refused-by-false-says-so` `refused-by-attribute-says-so` `refused-by-attribute-with-no-address` `refusal-set-later` | `text` `saysRefused` |
+| does not know the attribute that refuses | `refused-by-attribute-says-so` | `tabStops` `saysRefused` `pressAction` |
+| shows no refusal where there is no address | `refused-by-attribute-with-no-address` | `text` `saysRefused` |
+| draws a button for a refused action | `refused-by-attribute-with-no-address` | `tabStops` `pressAction` |
+| keeps its first drawing when something is set later | `refusal-set-later` `address-set-later` `hidden-title-set-later` | `tabStops` `saysRefused` `pressAction` `noText` `saysHidden` |
+| leaves the place of a hidden title blank | `hidden-title-set-later` | `saysHidden` |
 | takes false for no link given | `refused-by-false-says-so` | `tabStops` `saysRefused` |
 | keeps one line on a narrow screen | `narrow-screen-keeps-the-action` | `sideScroll` |
 | hides the action on a narrow screen | `narrow-screen-keeps-the-action` | `actionShown` `tabStops` |
@@ -101,7 +110,9 @@ graded: the size of the title's link (RL-13), the name of the action on a row wi
 `text-names-another-address`, the origin beside a link object of kind `address` on the page's own site, an address with
 a user name or a password, what the followed page is told about this one, and that a search leaves the action out.
 
-No case yet: where the focus goes when a row is replaced (RV-16). The page replaces the rows and has to move the focus,
+No case yet: a tile or a group on which something is set later, and where the focus goes then (RV-16).
+
+No case either: where the focus goes when a row is replaced (RV-16). The page replaces the rows and has to move the focus,
 so a driver that replaced a row here would be grading its own code.
 
 ## Running them against an implementation

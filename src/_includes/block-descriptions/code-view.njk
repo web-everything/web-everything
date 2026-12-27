@@ -9,6 +9,22 @@
     <a href="/blocks/story-canvas/">story-canvas</a> and props-table blocks.
 </p>
 
+<h3 id="code-view-rules">Rules</h3>
+<ul>
+  <li id="cv-1"><strong>CV-1 The source as given.</strong> Every character of the source MUST be shown, in order, as text, and never read as markup. Lines and indents are kept. Selecting all of it and copying gives the source.</li>
+  <li id="cv-2"><strong>CV-2 Input.</strong> The source is the <code>code</code> property, else the text of the tag's content. The property wins, also when it was set before the part was defined. While <code>code</code> was never set, content that changes later is followed; once it is set, it is not. For the content only, the empty lines before the first and after the last line with words, and the indent that all lines with words share, are left out, because they come from the page's own layout. Loading a file is the page's work.</li>
+  <li id="cv-3"><strong>CV-3 Read before it is upgraded.</strong> Source given as <code>&lt;pre&gt;&lt;code&gt;</code> in the content is readable without the script. The language is <code>language</code>, else the <code>language-…</code> class on the content's <code>code</code> element.</li>
+  <li id="cv-4"><strong>CV-4 Highlighting is an extra.</strong> Colours never carry a meaning that the text lacks. A language that the part does not know, or a browser without highlighting, shows the plain source and nothing else changes. Where no language is given, the part MAY colour what many languages share. The parts of the source never become elements that assistive technology or a selection notices.</li>
+  <li id="cv-5"><strong>CV-5 Several on one page.</strong> Each is highlighted by itself: adding, changing or removing one changes nothing in another.</li>
+  <li id="cv-6"><strong>CV-6 Copy.</strong> There is a button with words that copies the source exactly (<a href="#cv-1">CV-1</a>), not what is selected, and without line numbers. With <code>no-copy</code> there is none.</li>
+  <li id="cv-7"><strong>CV-7 Copied or not.</strong> After a press the part MUST say in words whether it worked, for sight and for assistive technology, and the focus stays on the button. It says "copied" only when the source is on the clipboard; where the browser has no clipboard or refuses, it says that it failed.</li>
+  <li id="cv-8"><strong>CV-8 The event.</strong> <code>code-copy</code> bubbles and says after the attempt whether it worked (<code>detail.ok</code>), with the text (<code>detail.text</code>).</li>
+  <li id="cv-9"><strong>CV-9 Scrolling.</strong> Source wider than its space scrolls inside a region that the keyboard can reach and that has a name (<code>label</code>, else the part's own word); the page doesn't scroll sideways. Source that fits is no stop for the keyboard.</li>
+  <li id="cv-10"><strong>CV-10 Change.</strong> Setting <code>code</code> or <code>language</code> later shows the new source or colours in place, and keeps the focus on the button if it was there.</li>
+  <li id="cv-11"><strong>CV-11 Empty.</strong> With no source the part says that there is nothing to show, and has no copy button.</li>
+</ul>
+<p><a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) apply, to the highlight colours too: 4.5 to 1 on their ground, light and dark.</p>
+
 <h3>Native-first highlighting</h3>
 <p>
     The default highlighter paints token ranges with the
@@ -26,16 +42,19 @@
 </p>
 
 <h3>Usage</h3>
-<we-code-view><pre><code class="language-html">&lt;code-view language="html" copyable&gt;
+<we-code-view><pre><code class="language-html">&lt;code-view language="html" label="Country list"&gt;
   &lt;drop-list options="@countries"&gt;&lt;/drop-list&gt;
 &lt;/code-view&gt;</code></pre></we-code-view>
 
 <h3>Contract</h3>
 <ul>
-    <li><strong>Input:</strong> the source as text content (or a <code>src</code>/<code>code</code> property), plus a
-        <code>language</code> hint for the tokenizer.</li>
-    <li><strong>Copy:</strong> a <code>copyable</code> affordance that writes the verbatim source via the data-transfer
-        copy-out half.</li>
+    <li><strong>Input:</strong> the <code>code</code> property, else the text of the content
+        (<a href="#cv-2">CV-2</a>), plus a <code>language</code> hint for the tokenizer
+        (<a href="#cv-3">CV-3</a>). <code>label</code> names the region that scrolls
+        (<a href="#cv-9">CV-9</a>).</li>
+    <li><strong>Copy:</strong> a button that writes the verbatim source via the data-transfer copy-out half, unless
+        <code>no-copy</code> is set (<a href="#cv-6">CV-6</a>); then the <code>code-copy</code> event
+        (<a href="#cv-8">CV-8</a>).</li>
     <li><strong>Out of scope:</strong> a live-editable sandbox embed — that is the assembler / playground concern
         (<a href="/backlog/646-devtools-composition-assembler-build-your-own-component-for-/">#646</a>).</li>
     <li><strong>Exports:</strong> <code>CodeViewElement</code>, <code>registerCodeView</code>.</li>
