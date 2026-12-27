@@ -103,6 +103,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
       'scripts/lib/push-gate-lint.mjs'],
   },
   {
+    test: 'scripts/conveyor/soak/__tests__/fixpresent-lines.test.mjs',
+    scope: 'full',
+    why: 'every break reads source lines or markers anywhere under scripts/ and skills-src/ to recognise its repair; a changed-file list cannot say which break reads which file',
+    matches: (f) => f === '.gitignore' || inTree(f, ['scripts', 'skills-src']),
+    inputs: ['scripts/conveyor/soak/__tests__/fixpresent-lines.test.mjs'],
+  },
+  {
     test: 'scripts/lib/__tests__/drain-queue-safety-same-head-retry.test.mjs',
     scope: 'files',
     why: 'pins card-only shard evidence to the CI producer using workflow text in a temporary fixture',

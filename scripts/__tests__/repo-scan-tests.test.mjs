@@ -97,6 +97,7 @@ describe('selectScanTests', () => {
     // The way-in list, ownership, sole-writer, review-policy, and sandbox-list guards derive whole-tree facts.
     expect(full.map((e) => [e.test, e.scope])).toEqual([
       ['scripts/lib/__tests__/could-let-somebody-in.test.mjs', 'full'],
+      ['scripts/conveyor/soak/__tests__/fixpresent-lines.test.mjs', 'full'],
       ['scripts/__tests__/agent-launch-structure.test.mjs', 'full'],
       ['scripts/lib/__tests__/constellation-ownership.test.mjs', 'full'],
       ['scripts/conveyor/__tests__/pr-label-mirror.test.mjs', 'full'],
@@ -658,7 +659,9 @@ describe('guard: every repo-scanning test is marked or deferred with a reason', 
   });
 
   it('the heuristic is not vacuous: it detects the known scanners', () => {
-    for (const e of REPO_SCAN_TESTS.filter((x) => x.test !== 'scripts/lib/__tests__/review-policy.conformance.test.mjs')) {
+    // fixpresent-lines reads the tree through every break's own check, so it has no directory walk of its own to detect.
+    for (const e of REPO_SCAN_TESTS.filter((x) => !['scripts/lib/__tests__/review-policy.conformance.test.mjs',
+      'scripts/conveyor/soak/__tests__/fixpresent-lines.test.mjs'].includes(x.test))) {
       expect(SCANNER_SHAPES.some((re) => re.test(readFileSync(join(root, e.test), 'utf8'))) || e.test.includes('multi-repo'), e.test).toBe(true);
     }
   });
