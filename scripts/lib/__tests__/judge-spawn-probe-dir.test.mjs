@@ -637,6 +637,26 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
     expect(fake.calls[0].opts.env.TMPDIR).toBe(fake.calls[0].opts.env.TMP);
   });
 
+  it('a reviewer with a shell is told its time limit, when to answer, and to name what it did not read', async () => {
+    await judge.judgeSpawn({ ...request, timeoutMs: undefined });
+    for (const text of ['stopped 40 minutes after you start', 'answer by minute 30', '`date -u`', 'unread, report that as a finding', 'do not accept']) {
+      expect(prompt(fake.calls[0])).toContain(text);
+    }
+  });
+
+  it('the time rule follows the limit of the call', async () => {
+    await judge.judgeSpawn({ ...request, timeoutMs: 20 * 60_000 });
+    expect(prompt(fake.calls[0])).toContain('stopped 20 minutes after you start');
+    expect(prompt(fake.calls[0])).toContain('answer by minute 15');
+  });
+
+  it('a reviewer without a shell, which has no clock, and one without a limit are told nothing about time', async () => {
+    await judge.judgeSpawn({ ...request, allowedTools: ['Read'], timeoutMs: undefined });
+    await judge.judgeSpawn({ ...request, timeoutMs: 0 });
+    expect(fake.calls).toHaveLength(2);
+    for (const call of fake.calls) expect(prompt(call)).not.toContain('YOUR TIME');
+  });
+
   it('the one-tree rule names every part', async () => {
     await judge.judgeSpawn(request);
     const instructions = prompt(fake.calls[0]);
