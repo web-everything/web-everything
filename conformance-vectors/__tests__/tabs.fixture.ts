@@ -30,6 +30,7 @@ export const samples = [
   'shows no mark where more tabs follow', 'marks more tabs on the far side only',
   'leaves a tab chosen by the page out of view', 'scrolls the page to show the tab chosen by the page',
   'leaves the tab with the focus out of view',
+  'leaves the tab that starts out of view', 'scrolls the page to show the tab that starts',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -58,6 +59,8 @@ type Step = {
   panel?: string;
   text?: string;
   width?: number;
+  /** The group starts below what the window shows. */
+  below?: boolean;
   to?: 'start' | 'middle' | 'end';
 };
 
@@ -235,6 +238,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const wide = first.width !== undefined;
   const byPage = steps.some((step) => step.do === 'set');
   const byKey = steps.some((step) => step.do === 'key');
+  // The tab that starts is out of view when the list is wide and that tab does not stand at its start.
+  const startsOut = wide && outer.chosen === start(outer) && outer.chosen !== outer.tabs[0].name;
+  const last = steps[steps.length - 1];
+  const pageMoved = last.do === 'render'
+    ? first.below === true && is('scrolls the page to show the tab that starts')
+    : byPage && is('scrolls the page to show the tab chosen by the page');
   const moreEach = steps.filter((step) => step.do === 'scroll-list').map((step) => {
     if (is('shows no mark where more tabs follow')) return [];
     const sides = step.to === 'start' ? ['end'] : step.to === 'end' ? ['start'] : ['start', 'end'];
@@ -246,9 +255,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     listScrolls: wide && !is('wraps a narrow list onto more rows'),
     tabRows: wide && is('wraps a narrow list onto more rows') ? 3 : 1,
     moreEach,
-    chosenInView: !(byPage && is('leaves a tab chosen by the page out of view')),
+    chosenInView: !(byPage && is('leaves a tab chosen by the page out of view'))
+      && !(startsOut && is('leaves the tab that starts out of view')),
     focusedInView: !(byKey && is('leaves the tab with the focus out of view')),
-    pageMoved: byPage && is('scrolls the page to show the tab chosen by the page'),
+    pageMoved,
     selected: selected(),
     shown: shown(),
     events,

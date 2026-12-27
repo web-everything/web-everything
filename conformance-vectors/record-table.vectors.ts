@@ -69,7 +69,7 @@ const redraw = (
  */
 const el = (
   id: string,
-  kind: 'link' | 'holder' | 'button' | 'badge' | 'field' | 'drawing' | 'closed',
+  kind: 'link' | 'holder' | 'button' | 'badge' | 'field' | 'drawing' | 'image' | 'closed',
   more: { words?: string; name?: string; href?: string; decoration?: boolean },
   ...places: [string, number][]
 ) => ({ id, kind, ...more, places: places.map(([column, record]) => ({ column, record })) });
@@ -365,6 +365,9 @@ export const recordTableSuite: ConformanceVectorSuite = {
     withElements('a-decoration-needs-no-words', [names(['Ada']), column('mark', 'Mark', [null])], [
       el('d', 'drawing', { decoration: true }, ['mark', 0]),
     ], { elementsIn: [[0, 'mark', 'd']], whyNot: [], warned: false }),
+    withElements('an-image-with-an-empty-alt-is-decoration', [names(['Ada']), column('mark', 'Mark', [null])], [
+      el('i', 'image', {}, ['mark', 0]),
+    ], { elementsIn: [[0, 'mark', 'i']], whyNot: [], warned: false }),
     withElements('a-given-reason-stands-beside-a-decoration', [
       names(['Ada']), column('mark', 'Mark', [null], { absences: [unknown] }),
     ], [el('d', 'drawing', { decoration: true }, ['mark', 0])], {

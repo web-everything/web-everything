@@ -36,7 +36,8 @@ the effect and the limit (MT-7). Also, for a meter's limit:
 - `change`: remove that element (`remove`), set its `text` or `attributes`, or set the attributes of its wrapper
   (`within`); then wait until the parts have drawn again.
 - For a disclosure, a child MAY have `slot` (on the web the attribute `slot`), `id` (only how a case and a driver name
-  it) and `name` (a picture with no text in it, with this name for assistive technology).
+  it), `name` (a picture with no text in it, with this name for assistive technology) and `decoration` (the page marks it
+  as decoration, on the web with `aria-hidden="true"` on that element).
 - `set`: the page sets `attributes` (`null` takes one away) or `properties` on the tag of the last part built, or of the
   part `at`, counted from 0 in the order of building; with `piece`, on that piece of the part instead of on the tag.
 - `reword`: the page sets the text of its element `element` to `words`. `take-out`: it takes that element out of the
@@ -90,6 +91,7 @@ value is not readable, the driver returns them too.
 | `anyRole` | the first role in the part, given or implicit, other than `generic`, `none` and `presentation`; `null`: none |
 | `name` | the accessible name of the element with the role (of the control for a disclosure) |
 | `named` | whether that name is not empty |
+| `controlWords` | whether the control of a disclosure shows words that can be seen |
 | `valueNow`, `valueMax` | the value and the maximum reported to assistive technology; `null`: none |
 | `noNativeValue` | whether the native bar has no `value` attribute |
 | `valueText` | the text that assistive technology gets for the value |
@@ -163,8 +165,10 @@ Each sample MUST fail the keys of its line, in every case of its line. The cases
 | shows only the first element | `summary/two-in-their-order` | `textInOrder` `nameInOrder` |
 | copies only the words of the element | `summary/a-heading-stays-one` | `heading` |
 | hides a drawing from assistive technology | `summary/a-drawing-with-a-name` | `nameHas` |
-| leaves the control without a name | `summary/nothing-to-say` | `named` |
-| says nothing to the developer | `summary/nothing-to-say` `summary/a-button-in-it-warns` | `warned` |
+| leaves the control without a name | `name/no-summary-still-named` `summary/nothing-to-say` `summary/a-decoration-alone-says-nothing` | `named` `controlWords` |
+| names an empty summary for assistive technology only | `name/no-summary-still-named` `summary/nothing-to-say` `summary/a-decoration-alone-says-nothing` | `controlWords` |
+| needs no words beside a decoration in the summary | `summary/a-decoration-alone-says-nothing` | `controlWords` `warned` |
+| says nothing to the developer | `summary/nothing-to-say` `summary/a-decoration-alone-says-nothing` `summary/a-button-in-it-warns` | `warned` |
 | takes the element in the summary for content | `summary/is-no-content` | `pieces` `pieceWords` |
 | names the control once and never again | `later/words-of-the-element` `later/element-taken-out` `later/name-and-count-while-open` | `nameInOrder` `nameLacks` |
 | leaves the summary empty when the element is gone | `later/element-taken-out` | `textInOrder` `nameInOrder` |
