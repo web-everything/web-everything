@@ -62,6 +62,7 @@ export class RouteViewElement extends HTMLElement {
   #run = null; // the signal of the current run: the last one that was started
   #stop = null; // ends the visit of that run, as long as it runs
   #where = null; // the last visit and where it leads to, until its page is drawn and told, or cleared
+  #coming = null; // a navigation that is intercepted, and whose handler has not run yet
 
   connectedCallback() {
     const { signal } = this.#off = new AbortController();
@@ -71,6 +72,14 @@ export class RouteViewElement extends HTMLElement {
       if (this.#latest.part) this.#hold(this.#latest.part);
       if (navigation.currentEntry === this.#shown?.entry) this.#shown.state = navigation.currentEntry.getState();
     }, { signal });
+    // Moved between a navigation and its handler, as at currententrychange: the handler draws the page, once.
+    if (this.#coming && !this.#coming.signal.aborted) { this.#latest = this.#coming; return; }
+    this.#load();
+  }
+
+  /** Draws the page of the present address. */
+  #load() {
+    const { signal } = this.#off;
     // A first load gives no navigate event. It runs the same steps, once the page's own scripts have run.
     const first = new AbortController();
     const event = { destination: entryOf(location) ?? { url: location.href }, navigationType: 'push', signal: AbortSignal.any([signal, first.signal]), first };
@@ -85,7 +94,7 @@ export class RouteViewElement extends HTMLElement {
       const where = again && (this.#restart || this.#where.drawing) ? this.#where : { stays: this.#drawn };
       if (again) visit.count += 1;
       if (!to) this.#clear();
-      else if (visit.count <= limit) this.#visit(event, to, visit, where).catch(reportError);
+      else if (visit.count <= limit) this.#visit(event, to, visit, where).finally(() => { if (this.#latest === event) this.#stay(); }).catch(reportError);
       else {
         report('refused, started again too often:', to.target.path);
         if (this.#where.drawn && this.#nodes.length) this.#where = null; // the page drawn last stays, and is not drawn again
@@ -200,14 +209,23 @@ export class RouteViewElement extends HTMLElement {
     const key = (type === 'reload' ? entryOf(url)?.key : event.destination.key) || url.href;
     const place = visit.back ? visit.back.place : !stays && (type === 'reload' || type === 'traverse') ? places.get(key) : null;
 
+    this.#coming = event;
     event.intercept({
       scroll: 'manual', // the router moves the page itself, once it is drawn
       focusReset: stays || (url.hash && type !== 'traverse') ? 'manual' : 'after-transition', // at a '#' see #toStart
       handler: async () => {
+        if (this.#coming === event) this.#coming = null;
         if (type === 'traverse') this.#moved = true;
         if (type === 'reload') this.#throwAway();
         await this.#visit(event, to, visit, { stays, place, goes: true }).finally(() => { if (this.#latest === event) this.#stay(); });
       },
+    });
+    // A later listener may cancel it, and no handler runs. The visit that it has ended still owes the page of the present
+    // address, so that one is loaded, unless something newer comes in the same step.
+    event.signal.addEventListener('abort', () => {
+      if (this.#coming !== event) return;
+      this.#coming = null;
+      queueMicrotask(() => { if (this.#latest === event && this.isConnected && (this.#where || !this.#drawn)) this.#load(); });
     });
   }
 

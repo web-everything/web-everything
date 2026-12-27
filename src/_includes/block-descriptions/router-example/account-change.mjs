@@ -20,6 +20,7 @@ const tabs = new BroadcastChannel('account-change');
 tabs.onmessage = ({ data }) => change(...data);
 
 let next = ''; // where a change of account leads
+let leaving = false; // this document is being replaced: it saves nothing more, and starts no change of its own
 function change(account, language) {
   language ??= page.language; // not given: it stays
   renew();
@@ -39,10 +40,14 @@ const old = new WeakSet(); // the sessions before this one
 function renew() { old.add(page.session); page.session = {}; } // what was asked before is old from here on
 
 // The page's own work first, once: while its content is there and page.account is the account that wrote it.
-// Then nothing stays on the screen, and no router takes the next step.
+// Then nothing stays on the screen, and no router takes the next step. A script in the head may find no body yet, and
+// the parser goes on after this: so the page is hidden too, until the new one is there.
 function empty() {
-  if (!document.body.hasChildNodes()) return;
-  try { page.saveDraft(); } catch (error) { reportError(error); }
+  if (!leaving && document.body?.hasChildNodes()) {
+    try { page.saveDraft(); } catch (error) { reportError(error); }
+  }
+  leaving = true;
+  hide();
   clear();
 }
 // The title last: a component may set it once more when it is taken out.
@@ -52,7 +57,7 @@ function clear() { document.body?.replaceChildren(); document.title = ''; } // a
 // when it is brought back: the server names the account in the new document. It saves nothing then: what it holds may be
 // older than what is stored.
 const hide = () => { document.documentElement.style.display = 'none'; };
-const loadAnew = () => { renew(); clear(); location.reload(); };
+const loadAnew = () => { leaving = true; renew(); clear(); location.reload(); };
 addEventListener('pagehide', () => { renew(); hide(); });
 addEventListener('pageshow', (event) => { if (event.persisted) loadAnew(); });
 // A page that the browser has prepared ahead was never left, and the account may have changed since. So it is hidden
@@ -65,7 +70,7 @@ else {
   if (activationStart > 0 || (ahead && type !== 'reload')) { hide(); loadAnew(); }
   // Even the reload gave a page fetched ahead: no second one. It leads to the page that has nothing of an account, and
   // that one is shown as it comes.
-  else if (ahead && location.pathname !== '/login') { hide(); renew(); clear(); location.replace('/login'); }
+  else if (ahead && location.pathname !== '/login') { leaving = true; hide(); renew(); clear(); location.replace('/login'); }
 }
 
 // For whatever asks for data and writes the answer to the page or a store. An old answer, or an old error, is dropped.
@@ -93,5 +98,5 @@ export async function askAndWrite(ask, write) {
 export class NobodySignedIn extends Error {
   constructor(session) { super('Nobody is signed in'); this.session = session; }
 }
-function check(error) { if (error instanceof NobodySignedIn && !old.has(error.session) && page.account) change(''); }
+function check(error) { if (!leaving && error instanceof NobodySignedIn && !old.has(error.session) && page.account) change(''); }
 document.addEventListener('route-error', ({ detail: { error } }) => check(error));
