@@ -39,6 +39,7 @@
     { "name": "link-refused", "on": ["we-record-row"], "type": "boolean", "description": "On we-record-row. The host refused the link." },
     { "name": "action", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. The word of an action at the end, such as Review." },
     { "name": "action-href", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. A plain address for the action." },
+    { "name": "action-refused", "on": ["we-record-row"], "type": "boolean", "description": "On we-record-row. The host refused the action's link." },
     { "name": "action-of", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. What the action acts on, for its name. Without it, the title." },
     { "name": "heading", "on": ["we-record-group"], "type": "string", "description": "On we-record-group. The name of the group." },
     { "name": "heading-level", "on": ["we-record-group"], "type": "number", "description": "On we-record-group. 2 to 6, default 3." },
@@ -51,7 +52,7 @@
   "properties": [
     { "name": "link", "on": ["we-record-row"], "type": "object | string | false | null", "description": "On we-record-row. A view link object, an address, null or false." },
     { "name": "actionLink", "on": ["we-record-row"], "type": "object | string | false | null", "description": "On we-record-row. The same for the action." },
-    { "name": "notes", "on": ["we-record-row"], "type": "readonly (string | null)[]", "description": "On we-record-row. More note lines." },
+    { "name": "notes", "on": ["we-record-row"], "type": "readonly (string | number | boolean | null)[]", "description": "On we-record-row. More note lines." },
     { "name": "absence", "on": ["we-record-row", "we-record-tile", "we-record-group"], "type": "object", "description": "On row, tile and group. Why the title, value or heading is missing." },
     { "name": "coverage", "on": ["we-record-tile"], "type": "object", "description": "On we-record-tile. The used, of and missing counts of a figure." },
     { "name": "items", "on": ["we-record-items"], "type": "readonly string[]", "description": "On we-record-items. The texts." }

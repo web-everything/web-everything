@@ -1,6 +1,6 @@
 /**
- * Behavioral conformance vectors for the note lines and the action of a Record List row (RL-10 to RL-13). Steps and
- * keys: `record-list-harness-contract.md`.
+ * Behavioral conformance vectors for the note lines and the action of a Record List row (RL-10 to RL-13), and for what
+ * is set on a row after it is drawn (RV-16). Steps and keys: `record-list-harness-contract.md`.
  */
 import type { ConformanceVectorSuite } from './schema.js';
 
@@ -15,12 +15,16 @@ const row = (
   properties: Record<string, unknown>,
   expect: Record<string, unknown>,
   width = 800,
+  later?: { attributes?: Record<string, string>; properties?: Record<string, unknown> },
 ) => {
   const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
   return {
     id: `record-list/row/${id}`,
     contract,
-    steps: [{ do: 'render', width, attributes: { title, ...attributes }, properties }],
+    steps: [
+      { do: 'render', width, attributes: { title, ...attributes }, properties },
+      ...(later ? [{ do: 'set', attributes: later.attributes ?? {}, properties: later.properties ?? {} }] : []),
+    ],
     expect: { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
     observeVia: Object.keys(expect),
   };
@@ -75,6 +79,21 @@ export const recordListSuite: ConformanceVectorSuite = {
     row('refused-by-false-says-so', review, { actionLink: false }, {
       tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
     }),
+    row('refused-by-attribute-says-so', { ...review, 'action-refused': '' }, {}, {
+      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
+    }),
+    row('refused-by-attribute-with-no-address', { action: 'Review', 'action-refused': '' }, {}, {
+      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
+    }),
+    row('refusal-set-later', review, {}, {
+      tabStops: [], text: ['Review'], saysRefused: true, pressAction: null,
+    }, 800, { properties: { actionLink: false } }),
+    row('address-set-later', { action: 'Review' }, {}, {
+      tabStops: [own], pressAction: '/reviews/7',
+    }, 800, { attributes: { 'action-href': '/reviews/7' } }),
+    row('hidden-title-set-later', {}, {}, {
+      noText: [title], saysHidden: true,
+    }, 800, { properties: { absence: { reason: 'hidden' } } }),
     row('action-link-wins-over-action-href',review, {
       actionLink: { kind: 'record', state: 'resolved', href: '/reviews/9', standard: 'review', id: '9' },
     }, { tabStops: [own], pressAction: '/reviews/9' }),

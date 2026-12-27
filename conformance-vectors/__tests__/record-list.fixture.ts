@@ -30,6 +30,9 @@ export const samples = [
   'makes no link from a link object', 'links a script address', 'leads away without showing where',
   'refuses another site', 'takes false for no link given', 'uses action-href when a link object gives no address',
   'leaves a refused address clickable', 'blocks script addresses only',
+  'does not know the attribute that refuses', 'shows no refusal where there is no address',
+  'draws a button for a refused action', 'keeps its first drawing when something is set later',
+  'leaves the place of a hidden title blank',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -43,18 +46,30 @@ const SCHEME_FAULT_ADDRESSES = new Set([
 ]);
 
 export function runVector(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
-  const step = vector.steps[0] as unknown as {
+  interface Step {
     width: number;
     attributes: Record<string, string>;
-    properties: { notes?: unknown[]; actionLink?: false | { state: string; href?: string } };
-  };
-  const a = step.attributes;
+    properties: { notes?: unknown[]; actionLink?: false | { state: string; href?: string }; absence?: { reason?: string } };
+  }
   const is = (sample: Sample) => fault === sample;
+  const [first, ...later] = vector.steps as unknown as Step[];
+  // What is set later is added to what was given first.
+  const step = (is('keeps its first drawing when something is set later') ? [] : later).reduce((all, one) => ({
+    ...all,
+    attributes: { ...all.attributes, ...one.attributes },
+    properties: { ...all.properties, ...one.properties },
+  }), first);
+  const a = step.attributes;
   // `false` is the short form of a refused link.
   const given = step.properties.actionLink;
-  const actionLink = given === false
-    ? (is('takes false for no link given') ? undefined : { state: 'refused', href: undefined })
+  const refusedBy = given === undefined && 'action-refused' in a && !is('does not know the attribute that refuses')
+    && !(is('shows no refusal where there is no address') && a['action-href'] === undefined);
+  const actionLink = given === false || refusedBy
+    ? (given === false && is('takes false for no link given') ? undefined : { state: 'refused', href: undefined })
     : given;
+  const titleHidden = step.properties.absence?.reason === 'hidden';
+  const hiddenWord = titleHidden && !is('leaves the place of a hidden title blank') ? 'Hidden' : '';
+  const titleShown = titleHidden ? hiddenWord : a.title;
   const p = { notes: step.properties.notes, actionLink };
   const narrow = step.width <= 320;
 
@@ -95,7 +110,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
       || (is('blocks script addresses only') && SCHEME_FAULT_ADDRESSES.has(address)))
     && !(p.actionLink?.state === 'resolved' && is('makes no link from a link object'))
     && !(away && is('refuses another site'));
-  const dead = !linked && is('draws a button that leads nowhere') && (word !== '' || address !== undefined);
+  const dead = !linked && ((is('draws a button that leads nowhere') && (word !== '' || address !== undefined))
+    || (refused && is('draws a button for a refused action')));
   const hidden = narrow && is('hides the action on a narrow screen');
   const stop = is('names the action by its word alone') ? word : `${word}: ${a['action-of'] ?? a.title}`;
   const shown = is('shows the long name instead of the word') ? stop : word;
@@ -105,7 +121,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   let tabStops = [...(a.href ? [a.title] : []), ...((linked && !hidden) || dead ? [stop] : [])];
   if (is("reaches the action before the title's link")) tabStops = [...tabStops].reverse();
 
-  const parts = [a.title, ...lines, a.state ?? '', a.end ?? '', wordShown && !hidden ? shown : ''];
+  const parts = [titleShown, ...lines, a.state ?? '', a.end ?? '', wordShown && !hidden ? shown : ''];
   if (is('puts the action before the title')) parts.unshift(parts.pop() as string);
   if (is('puts the action before the state word')) parts.splice(1, 0, parts.pop() as string);
   const refusedNote = refused && !fallsBack && !droppedRefusal ? 'link not allowed' : '';
@@ -151,13 +167,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     rowPressIsLink: !is('follows the title from a script on the row'),
     // Without a link a press follows nothing.
     pressAction: covered || inside || heard ? a.href : is('sends the action to the record') ? (a.href ?? null)
-      : linked || is('leaves a refused address clickable') ? address ?? null : null,
+      : linked || is('leaves a refused address clickable') || (refused && is('draws a button for a refused action')) ? address ?? null : null,
     pressRowSafe: presses.filter((press) => !press.inActionBox).every((press) => !press.followsAction),
     nested: inside,
     actionClear: points.filter((point) => point.inShape).every((point) => point.toAction),
     // A right part's press area is the least one; the faulty one's is as tall as its line of text.
     actionBigEnough: limits.pressAreaBigEnough(24, is('makes a small press area') ? 16 : 24),
     saysRefused: refusedNote !== '',
+    saysHidden: hiddenWord !== '',
     actionShown: wordShown && !hidden,
     sideScroll: narrow && is('keeps one line on a narrow screen'),
   };
