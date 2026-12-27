@@ -56,7 +56,7 @@ export const WAY_IN_PATHS = Object.freeze({
       // they take live data out of the browser when the sign-in ends
       'src/plateau/data/stored-keys*', 'src/plateau/data/live.ts', 'src/plateau/data/site-stream.ts', 'src/main.ts', 'src/plateau/source.ts', 'src/plateau/shell.ts',
       // the admin gate of the paid Build-now action; the view documents that hide redacted fields
-      'src/backlog-view/backlog-view.ts', 'src/plateau/view-docs/'],
+      'src/backlog-view/backlog-view.ts', 'src/backlog-view/queue-view.ts', 'src/plateau/view-docs/'],
     'reachable from outside': ['live-hosted.js', 'wip-relay.js', 'tools/local/', 'src/mock-server/', 'dev/', 'tools/dev-panel/', 'packages/dev-browser/', 'packages/extensions/',
       // The production Vite config loads these before later steps receive secrets on the same runner.
       'src/build-runner/', 'src/explorer-runs/', 'src/backlog-view/', 'tests/fixtures/board-seeds.ts', 'packages/saas/src/web-docs/',

@@ -16,6 +16,12 @@ const ask = (repo, ...paths) => couldLetSomebodyIn({ repo, paths, complete: true
 const sample = glob => `${glob.replace(/\*\*/g, 'a/b').replace(/\*/g, 'c')}${glob.endsWith('/') ? 'file.mjs' : ''}`;
 
 describe('could a fault here let somebody in', () => {
+  it('the Plateau queue view retains the pass as an access gate independently of deploy coverage', () => {
+    expect(ask('plateauapp/plateau-app', 'src/backlog-view/queue-view.ts')).toEqual({
+      answer: true, reason: 'sign-in and access: src/backlog-view/queue-view.ts',
+    });
+  });
+
   // Reported Plateau production Vite inputs, plus a representative explorer-runs path
   // to pin that existing directory row. Keep these independent of WAY_IN_PATHS.
   it.each([
@@ -274,6 +280,27 @@ describe('may the red team be skipped', () => {
       classBasis: 'ran it', file: 'blocks/a.ts', line: 3, preventionCaptured: false }] }))).toBe(true);
     expect(redTeamPathsNoWayIn({ repo: WE, read: read() })).toBe(true);
   });
+
+  // Every boolean proof must be explicitly present with its required value. Generate
+  // the absent and malformed cases from one field list so neither policy caller drifts.
+  const requiredEvidence = [
+    ['degraded', false], ['hasReferralRecord', false], ['diffScored', true], ['netBasis.scored', true],
+  ];
+  it.each(requiredEvidence.flatMap(([field, expected]) => [
+    ['absent', undefined], ['undefined', undefined], ['opposite boolean', !expected],
+    ['null', null], ['string', String(expected)], ['number', Number(expected)], ['array', []], ['object', {}],
+  ].map(([shape, value]) => [field, shape, value])))(
+    'never with required evidence %s %s', (field, shape, value) => {
+      const evidence = read();
+      const [parent, child] = field.split('.');
+      const target = child ? evidence[parent] : evidence;
+      const key = child ?? parent;
+      if (shape === 'absent') delete target[key];
+      else target[key] = value;
+      expect(skip(evidence)).toBe(false);
+      expect(redTeamPathsNoWayIn({ repo: WE, read: evidence })).toBe(false);
+    },
+  );
 
   it.each([
     ['a rename out of a listed path', { netRenameSources: ['scripts/guard-bash.mjs'] }],
