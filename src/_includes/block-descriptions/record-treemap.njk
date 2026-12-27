@@ -1,0 +1,36 @@
+<h2>Record Treemap</h2>
+<h3 id="record-treemap-promise">What a reader always gets</h3>
+<ul>
+  <li>Areas that stand to each other as the amounts do, and the same level as rows of text, reached by keyboard (<a href="#rm-2">RM-2</a>, <a href="#rm-8">RM-8</a>).</li>
+  <li>What is not known, not told or could not be placed is said, and never drawn as zero (<a href="#rm-3">RM-3</a>, <a href="#rm-5">RM-5</a>).</li>
+  <li>A way into every box that holds something, and a way back (<a href="#rm-6">RM-6</a>).</li>
+</ul>
+<h3 id="record-treemap-web">On the web</h3>
+<p>The rest of this page is written for the web; <a href="/blocks/badge/#pp-6">PP-6</a> says which of it holds on every platform. <a href="/blocks/badge/#pp-3">PP-3</a> (never hidden), <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) apply.</p>
+<p>A read-only tree map: amounts in a tree, where each thing belongs to another, drawn as boxes whose area stands for the amount. One level is shown at a time, and a box opens to show what is in it. The part loads nothing.</p>
+<p>The host gives lists that match by position: <code>keys</code> (the name of each record for the host, never shown), <code>parents</code> (the key of what it belongs to, or nothing for the top level), <code>labels</code>, <code>values</code> (the amount that the record has itself) and, optional, <code>notes</code>, <code>links</code>, <code>absences</code>, <code>coverage</code> and <code>unassigned</code> (true for the record that holds what belongs to nothing at its level). The attributes are <code>label</code>, <code>unit</code>, <code>level</code> (the key of the box that one is in; none is the whole), <code>max-boxes</code>, <code>own-label</code> (the words for &ldquo;itself&rdquo;), <code>root-label</code> (the name of the whole in the trail), <code>caption-hidden</code> and <code>empty</code>. The part sends <code>level-change</code>.</p>
+<p>A made-up example:</p>
+<pre><code>&lt;we-record-treemap label="Where the hours went" unit="h" root-label="All work" own-label="setup"&gt;&lt;/we-record-treemap&gt;
+
+map.keys    = ['s', 'b', 'i', 'r'];
+map.parents = [null, null, 's', 's'];
+map.labels  = ['Search', 'Billing', 'Index', 'Rank'];
+map.values  = [2, 6, 5, 3];</code></pre>
+<p>The whole shows Search with 10&nbsp;h and Billing with 6&nbsp;h. Opened, Search shows Index, Rank and its own 2&nbsp;h as <em>setup</em>.</p>
+
+<h3 id="record-treemap-rules">Rules</h3>
+<p>The <a href="/blocks/record-table/#record-values">Record values</a> rules apply.</p>
+<ul>
+  <li id="rm-1"><strong>RM-1 Amounts.</strong> <code>values</code> is what a box has itself. What a box shows is its own amount and all below it. A box that has both shows its own amount as a box &ldquo;itself&rdquo; once it is open, so that the boxes inside add up to it. A null without a reason on a box that has boxes below it is no gap: it has nothing itself.</li>
+  <li id="rm-2"><strong>RM-2 Area.</strong> Within one level the areas stand to each other as the amounts do. What is too small to be seen or pressed goes into one box &ldquo;other&rdquo;, with how many and how much; <code>max-boxes</code> does the same by count. Order: largest first, then &ldquo;other&rdquo;, then the unassigned. &ldquo;Other&rdquo; has no key: opening it sends no event and leaves <code>level</code> as it is.</li>
+  <li id="rm-3"><strong>RM-3 Not known, not told.</strong> A box without an amount, or with one that is negative or unreadable, has no area; it is listed in words beside the map; with more than five, the words may name five and say how many follow, since the rows have them all (<a href="/blocks/record-table/#rv-1">RV-1</a>, <a href="/blocks/record-table/#rv-3">RV-3</a>). <code>coverage</code>: a sum with something missing below it says &ldquo;at least&rdquo;. A hidden amount makes every sum above it say that something is hidden, without a number, and shows the sum of the rest.</li>
+  <li id="rm-4"><strong>RM-4 Unassigned.</strong> What belongs to nothing is one box with its own words. It is never spread over the others. It may stand at every level (<em>no step</em> inside a feature), looks neutral and comes last.</li>
+  <li id="rm-5"><strong>RM-5 A tree that is wrong.</strong> A box whose parent isn&rsquo;t there, or that is its own ancestor, is not dropped: it stands in the top level&rsquo;s list of what could not be placed, with its amount, and the developer is warned. Of two boxes with one key the first counts, and the second is listed there too.</li>
+  <li id="rm-6"><strong>RM-6 Opening.</strong> A box with something in it opens by a press, by <code>Enter</code> and by a blank. The part then shows that level, says where one is as a trail of names, each of which leads back, and sends <code>level-change</code> with <code>from</code> and <code>to</code>, the keys of the level left and of the level shown (null is the whole), once, after the change. The page may set <code>level</code> itself; then no event is sent. An unknown key shows the whole, with a warning.</li>
+  <li id="rm-7"><strong>RM-7 Focus.</strong> After opening, the focus is on the first box that opens, or, where none does, on the drawing, which has the level&rsquo;s name. Going back, it is on the box one came from. After a step in the table the focus stays in the table. If the open box goes away, the part shows the nearest one above that is still there.</li>
+  <li id="rm-8"><strong>RM-8 The same as a table.</strong> The map is a picture for the eye. The level shown is also there as rows, reached by keyboard: name, amount with unit, share of the level, note, link, and the way to open it. A box below 24 by 24 CSS pixels is opened from its row (<a href="/blocks/badge/#pp-4">PP-4</a>).</li>
+  <li id="rm-9"><strong>RM-9 Words and colour.</strong> A name that doesn&rsquo;t fit is cut in the box, never in its row. Colour only tells neighbours apart and means nothing (<a href="/blocks/record-table/#rv-5">RV-5</a>). Edges between boxes are seen without it.</li>
+  <li id="rm-10"><strong>RM-10 Changes and room.</strong> New amounts are drawn without moving the focus or the level. In a narrow window the boxes go below each other or the rows come first; nothing is cut off. With less movement asked for, nothing slides or grows.</li>
+  <li id="rm-11"><strong>RM-11 Empty and shared.</strong> With nothing to show the part says <code>empty</code>; a level whose sum is 0 says so and draws no boxes. <a href="/blocks/record-table/#rv-10">RV-10</a> to <a href="/blocks/record-table/#rv-18">RV-18</a>, <a href="/blocks/record-table/#rs-1">RS-1</a> to <a href="/blocks/record-table/#rs-4">RS-4</a> and <a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a> hold.</li>
+</ul>
+<p>Names for styling (<a href="/blocks/record-table/#rs-1">RS-1</a>): a box is a <code>mark</code>, and a name of the trail or the way to open a row is an <code>action</code>. Both are names of pieces (<code>data-piece</code>), not methods of the element. The list of what could not be placed is <code>left-out</code>.</p>

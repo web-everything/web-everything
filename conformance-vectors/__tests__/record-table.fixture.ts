@@ -16,7 +16,7 @@ export const samples = [
   'writes the partial count when nothing is missing',
   'leaves out a column whose values are all hidden', 'blocks script addresses only', 'compares the scheme letter for letter',
   'looks at the scheme and not at the user name', 'drops the text with the address it will not link',
-  'takes false for no link given', 'drops a refused link without a word', 'follows a link object that has no kind',
+  'takes false for no link given', 'drops a refused link without a word', 'says nothing of an address it will not link', 'follows a link object that has no kind',
   'leads away without showing where', 'leaves out the origin of an address object on its own site', 'refuses another site',
   'says nothing of text that names another address', 'calls an absent link not allowed', 'links a value with no text',
   'drops the note of a value with no text', 'shows an origin where there is no link', 'gives the followed page a handle',
@@ -27,15 +27,15 @@ export const samples = [
   'drops the headers when there is no record', 'says its own words over the empty text of the host', 'keeps an empty row as a record',
   'draws nothing when there is no column', 'lets the page scroll sideways', 'scrolls a region the keyboard cannot reach',
   'shows a tone by colour alone', 'gives a tone to the eye only', 'passes an unknown tone word on',
-  'puts a tone on a missing value', 'rounds a duration up', 'moves a date alone into the zone west of Greenwich',
+  'puts a tone on a missing value', 'rounds a duration up', 'leaves out the zero part of a duration', 'moves a date alone into the zone west of Greenwich',
   'writes times in the reader zone although a zone is named', 'uses UTC for a zone name it does not know',
-  'says nothing of a zone name it does not know', 'does not say whose zone the times are in', 'draws a missing reading as zero',
+  'says nothing of a zone name it does not know', 'does not say whose zone the times are in', 'draws a missing reading as zero', 'draws across a gap and names the right readings',
   'says nothing of a reading it cannot draw', 'offers the trend line as an image', 'takes the hidden trend text from everybody',
   'shows trend text that was to be hidden', 'hides the words of a missing value with the trend text',
   'draws a trend line for a missing value', 'drops a column that is for wide screens', 'does not say where the values are',
   'counts the records from one', 'puts a heading row among the records', 'gives the partial count no name',
   'uses a name of its own without x-', 'marks the columns on their headers only', 'marks the missing reason on the words only',
-  'finds records by name and link although keys are given', 'goes back to the start of the scroll',
+  'finds records by name and link although keys are given', 'goes back to the start of the scroll', 'lets the record with the focus move away',
   'gives the focus to the record now at that place when its key is gone', 'gives the part that takes the focus no name',
   'takes the first of two records that are alike', 'loses the focus whenever there are no keys',
   'draws after each change', 'writes the key on the row',
@@ -274,14 +274,17 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
     let rest = is('rounds a duration up') ? Math.ceil(given) : Math.floor(given);
     if (form === 'clock') {
       const two = (n: number) => String(n).padStart(2, '0');
-      return `${two(Math.floor(rest / 3600))}:${two(Math.floor(rest / 60) % 60)}:${two(rest % 60)}`;
+      return `${Math.floor(rest / 3600)}:${two(Math.floor(rest / 60) % 60)}:${two(rest % 60)}`;
     }
-    const units: string[] = [];
-    for (const [unit, size] of [['d', 86400], ['h', 3600], ['m', 60], ['s', 1]] as const) {
-      if (rest >= size) units.push(`${Math.floor(rest / size)}${unit}`);
+    const units = [['d', 86400], ['h', 3600], ['m', 60], ['s', 1]] as const;
+    const first = units.findIndex(([, size]) => rest >= size);
+    const written: string[] = [];
+    for (const [unit, size] of units.slice(first < 0 ? 3 : first).slice(0, form === 'two' ? 2 : 1)) {
+      const many = Math.floor(rest / size);
       rest %= size;
+      if (many || !written.length || !is('leaves out the zero part of a duration')) written.push(`${many}${unit}`);
     }
-    return units.slice(0, form === 'two' ? 2 : 1).join(' ') || '0s';
+    return written.join(' ');
   };
 
   /** The words of a value that is there, or `null` when its column cannot read it. */
@@ -398,7 +401,7 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
           if ((away || object?.kind === 'address') && !(away && !object && is('leads away without showing where'))
             && !(sameSiteObject && is('leaves out the origin of an address object on its own site'))) origin = url.origin;
           warns = object?.flag === 'text-names-another-address' && !is('says nothing of text that names another address');
-        }
+        } else refusedNote = !is('drops a refused link without a word') && !is('says nothing of an address it will not link');
       }
     }
     if (value === null && link && is('shows an origin where there is no link')) origin = PAGE.origin;
@@ -545,7 +548,9 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
     times: dates,
     saysUnknownZone: !zoneKnown && !is('says nothing of a zone name it does not know'),
     saysReaderZone: !zoneKnown && !is('does not say whose zone the times are in'),
-    strokes,
+    // The driver finds something drawn between two strokes, whatever their numbers say.
+    strokes: is('draws across a gap and names the right readings')
+      ? strokes.map((stroke, i) => (i < strokes.length - 1 ? 'not as drawn' : stroke)) : strokes,
     gapSaid: gapGiven && !is('says nothing of a reading it cannot draw'),
     images: trend && is('offers the trend line as an image') ? 1 : 0,
     reached: list('reached').filter((part) => cells.some((c) => c.words === part)),
@@ -564,6 +569,7 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
     missingOn: cells.flatMap((c) => (c.missing ? [[c.missing, is('marks the missing reason on the words only') ? null : c.missing]] : [])),
     focusOn,
     focusName: focusOn === 'part' && is('gives the part that takes the focus no name') ? '' : caption,
+    rowStays: !is('lets the record with the focus move away'),
     scrollKept: !is('goes back to the start of the scroll'),
     redraws: is('draws after each change') ? Object.keys(changes).length : 1,
   };

@@ -36,12 +36,12 @@ const render = (records: Mark[], extra: Extra = {}) => ({
   properties: lists(records, extra.properties),
 });
 
-const vector = (id: string, steps: Array<Record<string, unknown>>, expect: Record<string, unknown>) => {
+const vector = (id: string, steps: ConformanceVectorSuite['vectors'][number]['steps'], expect: Record<string, unknown>) => {
   const deep = Object.keys(expect).filter((key) => typeof expect[key] === 'object' && expect[key] !== null);
   return {
     id: `record-lanes/${id}`,
     contract,
-    steps: steps as ConformanceVectorSuite['vectors'][number]['steps'],
+    steps,
     expect: { ...expect, matchers: Object.fromEntries(deep.map((key) => [key, 'deep-equal' as const])) },
     observeVia: Object.keys(expect),
   };

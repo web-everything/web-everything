@@ -1,0 +1,41 @@
+{
+  "id": "record-strip",
+  "name": "Record Strip",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A read-only strip of small cells: several things of one record in their order, either all as wide as each other or each as wide as its share. The strip is one picture with one name that says what the cells say. The shared record value rules are on the Record Table page.",
+  "tagName": "we-record-strip",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "What the strip shows; the name starts with it." },
+    { "name": "shape", "type": "string", "description": "equal (the default) or share." },
+    { "name": "summary", "type": "string", "description": "Words that stand in the name in place of the list of cells." },
+    { "name": "whole", "type": "string", "description": "For shares: the size that the full width stands for, when larger than the sum." },
+    { "name": "max-cells", "type": "string", "description": "For equal cells: how many of the last cells are shown. 14 when not given." },
+    { "name": "empty", "type": "string", "description": "What to say when there is no cell. Without it the part uses its own words." }
+  ],
+  "properties": [
+    { "name": "labels", "type": "readonly (string | null)[]", "description": "Which cell it is: a day, a step." },
+    { "name": "texts", "type": "readonly (string | null)[]", "description": "The state of each cell in words." },
+    { "name": "tones", "type": "readonly (string | null)[]", "description": "The tone word of each cell." },
+    { "name": "values", "type": "readonly (number | null)[]", "description": "For equal cells: the number that sets the shade, zero or more." },
+    { "name": "sizes", "type": "readonly (number | null)[]", "description": "For shares: the size of each cell, zero or more." },
+    { "name": "absences", "type": "readonly unknown[]", "description": "Why a value is missing." },
+    { "name": "keys", "type": "readonly unknown[]", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." }
+  ],
+  "webStandards": {
+    "ariaImg": {
+      "status": "W3C Recommendation",
+      "pattern": "The img role with a name",
+      "usage": "The strip is one image for assistive technology; its name says what the cells say",
+      "reference": "https://www.w3.org/TR/wai-aria-1.2/#img"
+    },
+    "wcag22": {
+      "status": "W3C Recommendation",
+      "pattern": "1.1.1 Non-text Content, 1.4.1 Use of Color",
+      "usage": "The name stands for the picture; a tone is never colour alone",
+      "reference": "https://www.w3.org/TR/WCAG22/"
+    }
+  }
+}

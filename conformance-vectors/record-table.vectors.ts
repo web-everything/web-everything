@@ -25,12 +25,12 @@ const render = (columns: Column[], extra: { width?: number; readerZone?: string;
   columns,
 });
 
-const vector = (id: string, steps: Array<Record<string, unknown>>, expect: Record<string, unknown>) => {
+const vector = (id: string, steps: ConformanceVectorSuite['vectors'][number]['steps'], expect: Record<string, unknown>) => {
   const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
   return {
     id: `record-table/${id}`,
     contract,
-    steps: steps as ConformanceVectorSuite['vectors'][number]['steps'],
+    steps,
     expect: { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
     observeVia: Object.keys(expect),
   };
@@ -63,6 +63,12 @@ const redraw = (
   { do: 'set', properties: next.keys ? { keys: next.keys } : {}, columns: { name: { values: next.records, links: next.links } } },
 ], expect);
 
+/** Records with the numbers `first` to `last`, each with a key, a name and a link of its own. */
+const many = (first: number, last: number) => {
+  const numbers = Array.from({ length: last - first + 1 }, (_, i) => first + i + 100);
+  return { keys: numbers.map((n) => `k${n}`), records: numbers.map((n) => `Run ${n}`), links: numbers.map((n) => `/runs/${n}`) };
+};
+
 /**
  * An element of the page's own, and the places of `values` where the driver puts it. The column holds `null` there.
  * One `id` is one element, wherever and however often a case names it.
@@ -79,7 +85,7 @@ const withElements = (
   columns: Column[],
   elements: ReturnType<typeof el>[],
   expect: Record<string, unknown>,
-  after: Array<Record<string, unknown>> = [],
+  after: ConformanceVectorSuite['vectors'][number]['steps'] = [],
   properties: Properties = {},
 ) => vector(`element/${id}`, [{ ...render(columns, { properties }), elements }, ...after], expect);
 
@@ -156,7 +162,7 @@ export const recordTableSuite: ConformanceVectorSuite = {
       names(['Disguised', 'Mail', 'Script', 'With a user'], {
         links: ['JaVa\tScRiPt:void(0)', 'mailto:review@example.invalid', 'javascript:void(0)', 'https://someone@other.example/reviews/7'],
       }),
-    ], { linkTargets: [], rows: [['Disguised'], ['Mail'], ['Script'], ['With a user']] }),
+    ], { linkTargets: [], rows: [['Disguised'], ['Mail'], ['Script'], ['With a user']], refusedSaid: [true, true, true, true] }),
     table('links/a-refused-link-keeps-its-text-and-says-so', [
       names(['By false', 'By the object', 'Unknown object'], {
         links: [false, refused, { state: 'resolved', href: '/reviews/7' }],
@@ -231,6 +237,11 @@ export const recordTableSuite: ConformanceVectorSuite = {
       column('two', 'Two', [93599.9], {}, { format: 'number', duration: 'two' }),
       column('clock', 'Clock', [90061.9], {}, { format: 'number', duration: 'clock' }),
     ], { rows: [['2d', '1d 1h', '25:01:01']] }),
+    table('figures/a-duration-keeps-a-zero-part', [
+      column('largest', 'Largest', [0, 172800, 2040, 59], {}, { format: 'number', duration: 'largest' }),
+      column('two', 'Two', [0, 172800, 2040, 59], {}, { format: 'number', duration: 'two' }),
+      column('clock', 'Clock', [0, 172800, 2040, 59], {}, { format: 'number', duration: 'clock' }),
+    ], { rows: [['0s', '0s', '0:00:00'], ['2d', '2d 0h', '48:00:00'], ['34m', '34m 0s', '0:34:00'], ['59s', '59s', '0:00:59']] }),
     table('figures/a-date-alone-stays-that-day', [column('due', 'Due', ['2026-03-02'], {}, { format: 'date-time' })], {
       times: ['2026-03-02'],
     }, { readerZone: 'America/Los_Angeles', attributes: { zone: 'America/Los_Angeles' } }),
@@ -293,6 +304,8 @@ export const recordTableSuite: ConformanceVectorSuite = {
       ['Alpha', 'Beta'], ['/alpha', '/beta'], 1,
       { records: ['Beta', 'Alpha'], links: ['/beta', '/alpha'] },
       { focusOn: [0, 'name'] }),
+    redraw('records-that-come-above-do-not-move-the-record-with-the-focus', many(0, 59).keys, many(0, 59).records, many(0, 59).links, 40,
+      many(-5, 59), { focusOn: [45, 'name'], rowStays: true }),
     vector('redraw/changes-in-one-turn-are-one-redraw', [
       render([names(['Ada']), column('owner', 'Owner', ['Ben'])]),
       { do: 'set', properties: {}, columns: { name: { values: ['Cy'] }, owner: { values: ['Dee'] } } },

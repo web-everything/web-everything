@@ -38,6 +38,10 @@
   },
   "name": "Tooltip",
   "status": "draft",
+  "implementedBy": "@frontierui/blocks/tooltip/index.ts",
+  "exports": [
+    "TooltipElement"
+  ],
   "type": "Component",
   "summary": "A small, transient, non-interactive surface that describes its trigger on hover or keyboard focus and is wired as the trigger's accessible description (aria-describedby, never aria-label). Native-first: it extends the built-in title attribute and the Popover API's popover=\"hint\" where supported, falling back to an ARIA-described custom bubble only when richer content or collision-aware positioning is needed. It composes the Anchor Intent (placement + flip/shift at the viewport edge), the Surface Intent (floating elevation/material of the bubble), and the Typography Intent (the truncation-recovery case that reads a clipped label). Deliberately distinct from a toggletip (click-revealed, live-region-announced) and from a non-modal popover with interactive content.",
   "composesIntents": [

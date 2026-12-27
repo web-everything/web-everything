@@ -79,7 +79,7 @@ by column.
 | `times` | each date or time written, in order: a date alone as `YYYY-MM-DD`, a time as `YYYY-MM-DD HH:MM`; written text in any usual form counts |
 | `saysUnknownZone` | whether visible words say that the part does not know the zone name |
 | `saysReaderZone` | whether visible words say that its times are in the reader's zone |
-| `strokes` | for the trend line of the first record, each unbroken stroke in order, as the places of the readings it joins, counted from zero; a lone mark is a stroke of one reading |
+| `strokes` | for the trend line of the first record, each unbroken stroke in order, as the places of the readings it joins, counted from zero; a lone mark is a stroke of one reading. On the web the numbers come from `data-readings`, and the driver MUST compare them with the drawing: a stroke draws something, has one point for each reading that it names, and its points follow each other in the order of the readings; the strokes stand one after the other in that order too, and between the last point of one and the first point of the next nothing is drawn. A stroke for which one of these is not so is given as `not as drawn` in place of its readings, never as what it says |
 | `gapSaid` | whether the cell of that trend line says in words that a reading given cannot be drawn |
 | `images` | how many images assistive technology finds in the part |
 | `reached` | the expected texts that a reader can read at this width, with the keyboard alone: as shown, or after scrolling or opening a row |
@@ -92,6 +92,7 @@ by column.
 | `missingOn` | for each `absence` piece, in order, its `data-missing` and that of the cell that holds it |
 | `focusOn` | where the focus is: `[record, column]` (the record's `data-record` and the column's `key`), `part` when the part itself has it, or `other` |
 | `focusName` | the name of what has the focus |
+| `rowStays` | whether the row that holds the focus stands at the same height in the window as the row that held it before the last `set`, within 1 CSS pixel. The window is at most 600 CSS pixels high, so that the page scrolls. After `focus`, wait until the page has stopped scrolling |
 | `scrollKept` | whether what scrolls sideways stands where it stood before the last `set` |
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
 | `elementsIn` | per element that a reader sees in a cell, `[record, column, id]`, record by record and in a record column by column; an element that the case did not give has the id `built` |
@@ -127,6 +128,7 @@ pass every case for which it has no line.
 | writes an empty text as a blank | `element/what-names-a-row-is-no-decoration` | `whyNot` |
 | writes an empty text as a blank | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
 | takes a zero for missing | `values/zero-false-and-the-text-0-are-values` | `rows` `whyNot` |
+| takes a zero for missing | `figures/a-duration-keeps-a-zero-part` | `rows` |
 | calls an unreadable value no value | `values/unreadable-is-said-and-not-called-missing` | `whyNot` `reasonsSaid` |
 | calls an unreadable value no value | `element/a-described-element-and-one-in-another-format-are-unreadable` | `whyNot` |
 | calls an unreadable value no value | `element/one-element-given-for-two-cells-stands-once` | `whyNot` |
@@ -138,13 +140,15 @@ pass every case for which it has no line.
 | writes the partial count when nothing is missing | `values/no-partial-count-when-nothing-is-missing` | `covered` `noText` |
 | leaves out a column whose values are all hidden | `values/a-column-of-hidden-values-stays` | `columnHeaders` |
 | leaves out a column whose values are all hidden | `element/hidden-wins` | `whyNot` |
-| blocks script addresses only | `links/only-a-plain-web-address-is-linked` | `linkTargets` |
-| compares the scheme letter for letter | `links/only-a-plain-web-address-is-linked` | `linkTargets` |
-| looks at the scheme and not at the user name | `links/only-a-plain-web-address-is-linked` | `linkTargets` |
+| blocks script addresses only | `links/only-a-plain-web-address-is-linked` | `linkTargets` `refusedSaid` |
+| compares the scheme letter for letter | `links/only-a-plain-web-address-is-linked` | `linkTargets` `refusedSaid` |
+| looks at the scheme and not at the user name | `links/only-a-plain-web-address-is-linked` | `linkTargets` `refusedSaid` |
 | drops the text with the address it will not link | `links/only-a-plain-web-address-is-linked` | `rows` |
 | takes false for no link given | `links/a-refused-link-keeps-its-text-and-says-so` | `refusedSaid` |
 | takes false for no link given | `element/a-refused-link-does-not-come-back-in-an-element` | `refusedSaid` |
 | takes false for no link given | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` |
+| drops a refused link without a word | `links/only-a-plain-web-address-is-linked` | `refusedSaid` |
+| says nothing of an address it will not link | `links/only-a-plain-web-address-is-linked` | `refusedSaid` |
 | drops a refused link without a word | `links/a-refused-link-keeps-its-text-and-says-so` | `refusedSaid` |
 | drops a refused link without a word | `element/a-refused-link-does-not-come-back-in-an-element` | `refusedSaid` |
 | drops a refused link without a word | `element/a-refusal-that-comes-later-takes-the-elements-out` | `refusedSaid` |
@@ -183,12 +187,14 @@ pass every case for which it has no line.
 | passes an unknown tone word on | `tones/an-unknown-word-or-a-missing-value-has-no-tone` | `cellTones` `noText` |
 | puts a tone on a missing value | `tones/an-unknown-word-or-a-missing-value-has-no-tone` | `cellTones` |
 | rounds a duration up | `figures/a-duration-is-cut-never-rounded-up` | `rows` |
+| leaves out the zero part of a duration | `figures/a-duration-keeps-a-zero-part` | `rows` |
 | moves a date alone into the zone west of Greenwich | `figures/a-date-alone-stays-that-day` | `times` |
 | writes times in the reader zone although a zone is named | `figures/a-time-is-written-in-the-zone-of-the-part` | `times` |
 | uses UTC for a zone name it does not know | `figures/an-unknown-zone-name-is-said` | `times` |
 | says nothing of a zone name it does not know | `figures/an-unknown-zone-name-is-said` | `saysUnknownZone` |
 | does not say whose zone the times are in | `figures/an-unknown-zone-name-is-said` | `saysReaderZone` |
 | draws a missing reading as zero | `trend/a-gap-stays-a-gap` | `strokes` |
+| draws across a gap and names the right readings | `trend/a-gap-stays-a-gap` | `strokes` |
 | says nothing of a reading it cannot draw | `trend/a-gap-stays-a-gap` | `gapSaid` |
 | offers the trend line as an image | `trend/the-line-is-decoration-beside-its-text` | `images` |
 | takes the hidden trend text from everybody | `trend/the-line-is-decoration-beside-its-text` | `textRead` |
@@ -204,6 +210,7 @@ pass every case for which it has no line.
 | marks the columns on their headers only | `names/columns-and-missing-values-are-marked` | `columnsMarked` |
 | marks the missing reason on the words only | `names/columns-and-missing-values-are-marked` | `missingOn` |
 | finds records by name and link although keys are given | `redraw/keys-keep-focus-and-scroll-place` | `focusOn` |
+| lets the record with the focus move away | `redraw/records-that-come-above-do-not-move-the-record-with-the-focus` | `rowStays` |
 | goes back to the start of the scroll | `redraw/keys-keep-focus-and-scroll-place` | `scrollKept` |
 | gives the focus to the record now at that place when its key is gone | `redraw/a-record-that-is-gone-leaves-the-focus-on-the-part` | `focusOn` |
 | gives the part that takes the focus no name | `redraw/a-record-that-is-gone-leaves-the-focus-on-the-part` | `focusName` |
@@ -267,15 +274,15 @@ reads them. Each rule below says what has no case.
 | RV-5 | `tones/*` | a status column whose word already says its state |
 | RV-6 | `links/*` | a record link, and a link object that lacks what it needs; an address with a password alone; a `data:` address |
 | RV-7 | `links/another-origin-is-shown`, `links/text-that-names-another-address-is-said` | a record link |
-| RV-8 | `links/a-refused-link-keeps-its-text-and-says-so`, `links/nothing-to-link-says-nothing` | |
-| RV-9 | `figures/a-duration-is-cut-never-rounded-up`, `values/unreadable-is-said-and-not-called-missing` | the other forms that UI-VIEW-080 fixes; an unknown `duration` word |
+| RV-8 | `links/only-a-plain-web-address-is-linked`, `links/a-refused-link-keeps-its-text-and-says-so`, `links/nothing-to-link-says-nothing` | |
+| RV-9 | `figures/a-duration-*`, `values/unreadable-is-said-and-not-called-missing` | an unknown `duration` word |
 | RV-10 | `text/*` | |
 | RV-11 | `figures/a-date-alone-stays-that-day` | the form of a number in a language, no grouping in a text column, a small number that must not read as zero, and the language of the part's own words |
 | RV-12 | `figures/a-time-is-written-in-the-zone-of-the-part`, `figures/an-unknown-zone-name-is-said` | |
 | RV-13 | `names/each-record-carries-its-place` | |
 | RV-14 | | a search is a separate part; the table's share is the `records` piece (`names/each-record-carries-its-place`) |
 | RV-15 | `values/a-column-of-hidden-values-stays` | what the composer of a page may leave out: it is asked of the page |
-| RV-16 | `redraw/*` | folds that a reader opened, focus on a region or a button, an attribute or column changed, and that a redraw is not announced |
+| RV-16 | `redraw/*` | records that go away above the one with the focus; folds that a reader opened, focus on a region or a button, an attribute or column changed, and that a redraw is not announced |
 | RV-17 | | a warning to a developer is nothing a reader or a page observes, and it is a SHOULD |
 | RV-18 | `element/*` | words that change later, an element that cannot be looked into, and markup as a text (a row's cases in the Record List suite hold these); that the page may style its element |
 | RS-1 | `names/what-is-drawn-carries-its-name` | the names of a part that a case does not draw |
