@@ -653,8 +653,10 @@ ${props.map((p) => `        [${JSON.stringify(p.name)}, props.${propName(p.name)
         }
         // What is left out again goes back first, so that it can't replace what is given.
         const $failed: unknown[] = [];
+        let $restoring = false;
         for (const [name, value] of $given) {
           if (value !== undefined || !$previous.has(name)) continue;
+          $restoring = true; // Even a setter that throws can change another property.
           try {
             $element[name] = $first.get(name);
             $previous.delete(name); // after the write: one that fails is tried again
@@ -662,7 +664,8 @@ ${props.map((p) => `        [${JSON.stringify(p.name)}, props.${propName(p.name)
         }
         for (const [name, value] of $given) {
           if (value === undefined) continue;
-          if (!$previous.has(name) || !Object.is($previous.get(name), value)) {
+          // Restoring another property can change this one even when its prop is unchanged.
+          if ($restoring || !$previous.has(name) || !Object.is($previous.get(name), value)) {
             $element[name] = value;
             $previous.set(name, value);
           }

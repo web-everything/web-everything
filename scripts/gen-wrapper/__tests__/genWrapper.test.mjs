@@ -260,6 +260,40 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     expect(text).toBe('');
   });
 
+  it.each([
+    [['value', 'valueAsNumber'], false],
+    [['valueAsNumber', 'value'], false],
+    [['value', 'valueAsNumber'], true],
+    [['valueAsNumber', 'value'], true],
+  ])('reapplies an unchanged supplied property after restoration: %j, restoration throws: %s', (names, fails) => {
+    let text = '';
+    let rejectRestore = fails;
+    const element = {
+      get value() { return text; }, set value(next) { text = next; },
+      get valueAsNumber() { return text === '' ? NaN : Number(text); },
+      set valueAsNumber(next) {
+        text = Number.isNaN(next) ? '' : String(next);
+        if (Number.isNaN(next) && rejectRestore) throw new Error('restore failed after write');
+      },
+    };
+    const props = { value: '7', valueAsNumber: 7 };
+    const render = vueOf(names.map((name) => field(name, name === 'value' ? 'string' : 'number')))
+      .setup(props, { slots: {}, emit: () => {} });
+    render().onVnodeBeforeMount({ el: element });
+    expect(text).toBe('7');
+    delete props.valueAsNumber;
+    const update = () => render().onVnodeBeforeUpdate({ el: element });
+    if (fails) expect(update).toThrow('restore failed after write');
+    else expect(update).not.toThrow();
+    expect(text).toBe('7');
+    rejectRestore = false;
+    update(); // A failed restoration is retried, then the supplied value must still win.
+    expect(text).toBe('7');
+    element.value = '8';
+    update(); // Once restoration is complete, unrelated renders preserve element-owned changes.
+    expect(text).toBe('8');
+  });
+
   it('a property that cannot be read yet is still set, and cleared when it is left out', () => {
     let size;
     const element = { get size() { if (size === undefined) throw new Error('not initialized'); return size; }, set size(next) { size = next; } };
