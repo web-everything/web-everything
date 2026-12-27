@@ -1490,10 +1490,10 @@ function saveLane({ dir, lane, pool, branchRef, salvageRoot = resolveSalvageRoot
     localRefs.push(local);
     bundled.push(local);
   }
-  // A bundle leaves out an annotated tag whose commit it does not carry, so each tag's text is kept as a file.
+  // A bundle leaves out an annotated tag whose commit it does not carry. Keep its raw object bytes:
+  // tag messages need not be UTF-8, and decoding/re-encoding would change the object ID.
   const tags = refs.filter((r) => r.type === 'tag').map(({ ref, sha }) => (
-    // `--batch` puts one header line before the text.
-    { ref, sha, text: execFileSync('git', ['cat-file', '--batch'], { ...readIn(dir, { input: `${sha}\n` }), maxBuffer: READ_MAX }).replace(/^.*\n/, '') }));
+    { ref, sha, raw: execFileSync('git', ['cat-file', 'tag', sha], { ...readIn(dir, { encoding: null }), maxBuffer: READ_MAX }) }));
   refuseUnaccounted(dir, { snapshots, bundled, refs, onOrigin });
   refuseUncarriedHistory(dir, [...bundled.map((b) => b.sha)],
     snapshots.flatMap((s) => s.nestedRepos.map((path) => ({ path, folder: join(s.dir, path) }))), onOrigin);
@@ -1616,7 +1616,8 @@ function writeSave({ dir, lane, pool, branchRef, salvageRoot, now, reason, branc
   if (snapshots.some((s) => s.stagedSha)) record.stagedContent = true;
   if (tags.length) {
     record.tagText = `${prefix}.tags.txt`;
-    writeFileSync(record.tagText, tags.map((t) => `${t.ref} ${t.sha}\n${t.text}\n`).join(''), { mode: 0o600 });
+    // Keep the existing framing: ref/sha line, object bytes, batch's former newline, separator newline.
+    writeFileSync(record.tagText, Buffer.concat(tags.flatMap((t) => [Buffer.from(`${t.ref} ${t.sha}\n`), t.raw, Buffer.from('\n\n')])), { mode: 0o600 });
   }
   record.patchSha256 = patches.map(fileSha256);
   record.bundleSha256 = bundle ? fileSha256(bundle) : null;
