@@ -123,7 +123,9 @@ describe('could a fault here let somebody in', () => {
     [WE, 'reports/2026-06-03-declarative-component-element.md'], [WE, 'schemas/worker-result.v1.json'],
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['src/jwt.ts', 'src/cookie.ts', 'src/cookies.ts', 'src/cors.ts', 'src/csp.ts', 'src/acl.ts', 'src/roles.ts',
       'src/passkey.ts', 'src/webauthn.ts', 'src/privateKey.ts', 'src/private-key.ts', 'src/_headers', 'public/_redirects', '.mcp.json', 'GEMINI.md'].map(path => [repo, path])),
-    [WE, 'playwright.config.ts'], [WE, 'playwright.layout.config.ts'], [WE, 'tests/visual/home.spec.ts'],
+    [WE, 'playwright.config.ts'], [WE, 'playwright.layout.config.ts'], [WE, 'tests/visual/home.spec.ts'], [WE, 'tests/interaction/serve.mjs'],
+    [WE, 'blocks/x/__tests__/tests/visual.spec.ts'], [WE, 'tests/content/tests/visual-pages.spec.ts'],
+    ['plateauapp/plateau-app', 'src/plateau/older.ts'],
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['.gitignore', 'tools/.gitignore', 'src/auth.ts', 'src/auth/check.ts', 'src/session.ts', 'src/token.ts',
       'src/api-token.mjs', 'src/middleware.ts', 'src/authGuard.ts', 'src/useAuth.ts', 'src/accessToken.ts', 'src/APIToken.ts', 'src/sessionStore.ts',
       'src/signIn.ts', 'src/apiKey.ts', 'src/apiToken.ts', 'src/sessions.ts', 'src/sessions/store.ts', 'src/sessionStores.ts',
@@ -184,6 +186,16 @@ describe('could a fault here let somebody in', () => {
       .filter(path => /^(vitest\.|scripts\/)/.test(path));
     expect(loaded).toEqual(expect.arrayContaining(['vitest.shared', 'vitest.setup.ts', 'vitest.globalSetup.mjs', 'scripts/test-cache/trace-setup.mjs']));
     for (const path of loaded) expect(ask(WE, /\.(ts|mjs)$/.test(path) ? path : `${path}.ts`), path).toMatchObject({ answer: true });
+  });
+
+  // update-visual-baselines.yml runs these beside a token that may write to the repository.
+  it('every file a server of the root browser-test config runs answers yes', () => {
+    const config = readFileSync(new URL('../../../playwright.config.ts', import.meta.url), 'utf8');
+    const commands = [...config.matchAll(/^\s*command:\s*(['"`])(.*)\1,\s*$/gm)].map(m => m[2]);
+    expect(commands).toHaveLength(config.match(/\bcommand:/g).length);
+    const files = commands.flatMap(command => command.split(/\s+/).filter(word => /^[\w./-]+\.[cm]?[jt]s$/.test(word)));
+    expect(files).toContain('tests/interaction/serve.mjs');
+    for (const path of files) expect(ask(WE, path), path).toMatchObject({ answer: true });
   });
 
   const root = fileURLToPath(new URL('../../../', import.meta.url));

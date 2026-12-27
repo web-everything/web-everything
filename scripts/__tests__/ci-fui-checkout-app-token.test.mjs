@@ -40,6 +40,12 @@ describe('FUI sibling checkout uses FUI_READ_TOKEN only', () => {
     });
   }
 
+  it('update-visual-baselines.yml: no checkout keeps its token, because the job serves its files to a browser', () => {
+    const checkouts = steps(sources['update-visual-baselines.yml']).filter((s) => /uses:\s*actions\/checkout@/.test(s));
+    expect(checkouts).toHaveLength(2);
+    for (const s of checkouts) expect(s).toMatch(/^\s+persist-credentials:\s*false\s*$/m);
+  });
+
   it('covers all 9 checkouts after removing FUI from the test gate, including the independent standards and spec-tests jobs', () => {
     expect(total).toBe(9);
   });

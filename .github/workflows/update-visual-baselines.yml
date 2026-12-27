@@ -61,8 +61,10 @@ jobs:
         with:
           ref: ${{ github.event.inputs.branch || 'main' }}
           path: web-everything
-          # Need write permission for the branch push in the "Open baseline-refresh PR" step.
+          # Only for reading here. The "Open baseline-refresh PR" step gets the token as its own input, so it isn't
+          # left in the checkout, where the servers and tests below could reach it.
           token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: false
 
       - name: Checkout FUI (sibling)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

@@ -48,8 +48,9 @@ export const WAY_IN_PATHS = Object.freeze({
       'webtraits/intentProfileResolver.ts', '**tsconfig*.json', '**.nvmrc'],
     'keys and secrets': ['PUBLIC-CONTENT.md'],
     // The scripts review, merge, publish and hold the keys. NOT_A_WAY_IN names the few that do none of it.
-    // A workflow with a write token runs the last two (update-visual-baselines.yml).
-    'who may approve or merge': ['scripts/', 'schemas/', 'skills-src/', '**playwright*.config.*', 'tests/visual/'],
+    // A workflow with a write token runs the last three (update-visual-baselines.yml). It picks its tests by the text
+    // tests/visual anywhere in the path.
+    'who may approve or merge': ['scripts/', 'schemas/', 'skills-src/', '**playwright*.config.*', '**tests/visual**', 'tests/interaction/serve.mjs'],
     // The guard list, and what decides who gets a red team: the setting, its reader and the rule.
     'guards on these': [...GUARD_FLOOR,
       // what escapes a value itself, or writes text as markup
@@ -61,6 +62,8 @@ export const WAY_IN_PATHS = Object.freeze({
     'sign-in and access': ['tools/org-database/', 'src/plateau/standards/', 'src/return-to*', 'src/wip/', 'mocks/api/me*', 'mocks/api/me/',
       // they take live data out of the browser when the sign-in ends
       'src/plateau/data/stored-keys*', 'src/plateau/data/live.ts', 'src/plateau/data/site-stream.ts', 'src/main.ts', 'src/plateau/source.ts', 'src/plateau/shell.ts',
+      // it writes the stored sign-in state that the pages read
+      'src/plateau/older.ts',
       // the admin gate of the paid Build-now action; the view documents that hide redacted fields
       'src/backlog-view/backlog-view.ts', 'src/backlog-view/queue-view.ts', 'src/plateau/view-docs/'],
     'reachable from outside': ['live-hosted.js', 'wip-relay.js', 'tools/local/', 'src/mock-server/', 'dev/', 'tools/dev-panel/', 'packages/dev-browser/', 'packages/extensions/',

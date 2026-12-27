@@ -30,7 +30,9 @@ const server = createServer(async (req, res) => {
     // Resolve under ROOT and refuse anything that escapes it (path traversal).
     const rel = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '');
     const filePath = join(ROOT, rel);
-    if (!filePath.startsWith(ROOT.endsWith(sep) ? ROOT : ROOT + sep)) {
+    // Nothing whose name starts with a dot is a page or a script of a test. Asked after decoding.
+    const hidden = rel.split(/[/\\]/).some((part) => part.startsWith('.'));
+    if (hidden || !filePath.startsWith(ROOT.endsWith(sep) ? ROOT : ROOT + sep)) {
       res.writeHead(403).end('Forbidden');
       return;
     }
