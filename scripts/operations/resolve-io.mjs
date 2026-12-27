@@ -68,7 +68,7 @@ const backlogDir = (root) => join(root, 'backlog');
  */
 export function readScopeList(content) {
   try {
-    const scope = createRequire(import.meta.url)('gray-matter')(content)?.data?.scope;
+    const scope = createRequire(import.meta.url)('../lib/front-matter.cjs')(content)?.data?.scope;
     return Array.isArray(scope) ? scope.filter((x) => typeof x === 'string' && x.trim()) : null;
   } catch { return null; }
 }

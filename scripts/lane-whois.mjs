@@ -523,7 +523,7 @@ export function whoisForLane({
   const unpreservedCommits = commits.filter((c) => !commitPreserved.get(c.sha));
   const preserved = unpreservedFiles.length === 0 && unpreservedCommits.length === 0;
 
-  const { verdict, reason } = classifyLaneVerdict({
+  let { verdict, reason } = classifyLaneVerdict({
     holderAlive,
     uncommittedCount: dirtyPaths.length,
     aheadCount: commits.length,
@@ -531,6 +531,11 @@ export function whoisForLane({
     prStates: allPrStates,
     preserved,
   });
+  // A save cannot carry unmerged entries, so such a lane is kept until a person looks at it.
+  if (!holderAlive && tryGit(dir, ['ls-files', '-u'])) {
+    verdict = 'finished-needs-review';
+    reason = 'unresolved merge entries: the lane is kept until someone resolves or drops the merge';
+  }
 
   return {
     lane: laneNum,

@@ -17,11 +17,15 @@
     { "name": "summary", "type": "string", "description": "The name of the section." },
     { "name": "count", "type": "number", "description": "How many things the section holds." },
     { "name": "shown", "type": "number", "description": "How many of them it shows, when a limit cut some." },
-    { "name": "open", "type": "boolean", "description": "The section starts open." },
+    { "name": "open", "type": "boolean", "description": "The section is open. It starts so, and follows the reader." },
     { "name": "name", "type": "string", "description": "Sections with the same name open one at a time." }
   ],
+  "properties": [
+    { "name": "open", "type": "boolean", "attribute": "open", "reflects": true, "description": "Whether the section is open now. Setting it opens or closes the section." }
+  ],
   "slots": [
-    { "name": "", "description": "The content." }
+    { "name": "", "description": "The content." },
+    { "name": "summary", "description": "The page's own element in the summary, instead of the summary text (DC-8). Nothing in it can be pressed." }
   ],
   "webStandards": {
     "detailsElement": {

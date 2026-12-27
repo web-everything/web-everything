@@ -32,7 +32,7 @@
   ],
   "properties": [
     { "name": "keys", "on": ["we-record-table"], "type": "readonly unknown[]", "description": "On we-record-table. Optional. The host's key of each record, to find it again after a redraw. Never shown." },
-    { "name": "values", "on": ["we-record-column"], "type": "readonly unknown[]", "description": "On we-record-column. One value per record, in the order shown." },
+    { "name": "values", "on": ["we-record-column"], "type": "readonly (string | number | boolean | Element | null)[]", "description": "On we-record-column. One value per record, in the order shown. A column with no format, or with text, also takes an element of the page (RT-11)." },
     { "name": "absences", "on": ["we-record-column"], "type": "readonly unknown[]", "description": "On we-record-column. Why a value is missing, at the same places as values." },
     { "name": "tones", "on": ["we-record-column"], "type": "readonly (string | null)[]", "description": "On we-record-column. neutral, info, success, warning or error, at the same places." },
     { "name": "links", "on": ["we-record-column"], "type": "readonly unknown[]", "description": "On we-record-column. A view link object, an address, null (no link) or false (refused), at the same places." },

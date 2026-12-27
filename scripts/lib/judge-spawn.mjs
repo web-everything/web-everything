@@ -504,6 +504,24 @@ export const JUDGE_TIMEOUT_MS = 20 * 60 * 1000;
 export const JUDGE_TOOL_TIMEOUT_MS = 40 * 60 * 1000;
 
 /**
+ * What a juror with a shell is told about its time limit. Without it the juror plans as if it had all day: PR #8112's
+ * security juror was killed four times at 40 minutes and its work was lost each time. It answers after three quarters.
+ */
+export const probeTimeRule = (timeoutMs) => {
+  const minutes = Math.floor(timeoutMs / 60_000);
+  const answerBy = Math.floor(minutes * 0.75);
+  return [
+    `YOUR TIME. You are stopped ${minutes} minutes after you start, and without an answer by then the whole review is lost.`,
+    `Run \`date -u\` first, and again before each longer step. Read the riskiest changes first and all of the diff before you`,
+    `plant errors. Give your answer by minute ${answerBy}; start no test run that may not end by then. Never pass over what you did not get`,
+    'to: if a part of the diff is unread, report that as a finding of its own, and do not accept.',
+    'Leave `file` empty (`file: ""`) and name every unread file in `summary` so the citation gate retains this finding.',
+    'Set `disposition: "blocker"` and `impactIfUnfixed: "broken"` on this incomplete-review finding, whatever the three direction answers say: an',
+    'unread part is never a small point that may wait on a card.',
+  ].join('\n');
+};
+
+/**
  * How long to wait for `close` after the kill before returning what the streams already delivered. SIGKILL is
  * uncatchable, so `close` normally fires within milliseconds; this is the belt, not the braces.
  */
@@ -1346,7 +1364,8 @@ export async function judgeSpawn({
   let toldCopies = 0;
   for (let attempt = 1; attempt <= total; attempt += 1) {
     const thisSid = attempt === 1 ? sid : retrySessionId(sid, attempt);
-    const argv = buildJudgeArgv({ mandate: spawnMandate, shape, model, effort, budget, sessionId: thisSid, allowedTools });
+    const timed = allowedTools?.includes('Bash') && timeoutMs >= 60_000 ? spawnMandate + '\n\n' + probeTimeRule(timeoutMs) : spawnMandate;
+    const argv = buildJudgeArgv({ mandate: timed, shape, model, effort, budget, sessionId: thisSid, allowedTools });
 
     // Belt-and-braces: the trap can never reach a real process, even if `buildJudgeArgv` is later edited.
     assertNoForbiddenArgv(argv);

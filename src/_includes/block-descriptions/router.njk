@@ -763,7 +763,7 @@ interface NavigationResult {
   <li><strong><code>location.replace()</code>, not <code>location.assign()</code>:</strong> The new document takes the place of this page in the history, so Back does not lead to this page. Earlier pages stay in the history; if the browser brings one back whole, the account is checked as below.</li>
 </ul>
 <h4 id="account-change-in-place">Changing in Place</h4>
-<p>A page that does not load a new document, for example because a call is going on in it, MUST do this in order, before the next visit:</p>
+<p>A page that does not load a new document, for example because a call is going on in it, MUST do this in order, before the next visit (an address that a guard sends the person to belongs to the same visit):</p>
 <ol>
   <li>Do the page's own work, such as saving a draft. The page remembers whose content is drawn, and in which routers. The draft is saved for that account, from its content only, and not from what is still hidden from an earlier account. After a change of account nothing more is saved until a router has drawn new content. A draft that cannot be saved does not hold this up. Then hide or remove the content of the old account, outside the routers and in the document's title too. The routers stay in the document, hidden (<a href="#hidden-parts">hidden parts</a>). Until a router has drawn new content, nothing else in the page shows it, such as a tab that the person opens.</li>
   <li>Change the resource cache (<a href="/intents/query/">Query Intent</a>), if there is one, to a new, empty provider or to keys that hold the account, and the language too where the data depends on it.</li>
@@ -1237,7 +1237,7 @@ docInjector.set('customContexts:resourceAction', {
 </table>
 </we-data-table>
 
-<p><code>route-change</code> comes after the page is drawn, so it cannot be cancelled. A router MAY leave it out for a page that is overtaken while it is being drawn, for example because a component in it navigates at once, also while the next page still waits for its guard or its loader. If that next step is refused and the person is back on the page, <code>route-change</code> MUST come for it then, if it hasn't come before. Every <code>route-load-start</code> MUST be followed by exactly one <code>route-load-end</code>, however the loader ends: with data, with an error, or stopped by a newer visit or a restart; the pair also comes for a result that was fetched ahead. <code>route-error</code> still says that it failed.</p>
+<p><code>route-change</code> comes after the page is drawn, so it cannot be cancelled. A router MAY leave it out for a page that is overtaken while it is being drawn, for example because a component in it navigates at once, also while the next page still waits for its guard or its loader. If the person stays on the page or comes back to it, because that next step is refused, fails or is stopped, <code>route-change</code> MUST come for it then, if it hasn't come before. Every <code>route-load-start</code> MUST be followed by exactly one <code>route-load-end</code>, however the loader ends: with data, with an error, or stopped by a newer visit or a restart; the pair also comes for a result that was fetched ahead. <code>route-error</code> still says that it failed.</p>
 
 <p>The events of a router MUST reach the document from a router in a shadow root too (<code>composed</code>).</p>
 

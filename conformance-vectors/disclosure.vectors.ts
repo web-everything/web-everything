@@ -1,12 +1,24 @@
 /**
  * Behavioral conformance vectors for the Disclosure block. Steps and keys: `plain-parts-harness-contract.md`.
  */
-import type { ConformanceVectorSuite } from './schema.js';
+import type { ConformanceStep, ConformanceVectorSuite } from './schema.js';
 
 const contract = '@webeverything/disclosure';
 const body = [{ element: 'p', text: 'Inside' }];
 const render = (attributes: Record<string, string>, children: ReadonlyArray<Record<string, string>> = body) =>
   ({ do: 'render', attributes, children });
+
+/** An element of the page's own for the summary. The driver gives it to the tag in the slot `summary`. */
+const el = (id: string, more: Record<string, string>) => ({ id, slot: 'summary', element: 'span', ...more });
+const set = (what: Record<string, unknown>) => ({ do: 'set', ...what });
+const vector = (id: string, steps: ConformanceStep[], expect: Record<string, unknown>) => {
+  const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]) || key === 'heading');
+  return {
+    id: `disclosure/${id}`, contract, steps,
+    expect: { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
+    observeVia: Object.keys(expect),
+  };
+};
 
 export const disclosureSuite: ConformanceVectorSuite = {
   standard: 'disclosure',
@@ -109,5 +121,75 @@ export const disclosureSuite: ConformanceVectorSuite = {
       expect: { nameHas: ['<img src=x>'], noElement: ['img'], matchers: { nameHas: 'deep-equal', noElement: 'deep-equal' } },
       observeVia: ['nameHas', 'noElement'],
     },
+
+    // The page's own element in the summary (DC-8).
+    vector('summary/element-instead-of-the-text', [
+      render({ summary: 'Old name', count: '12' }, [...body, el('e', { text: 'Waiting' })]),
+    ], {
+      textInOrder: ['Waiting', '12'], noText: ['Old name'], nameInOrder: ['Waiting', '12'], nameLacks: ['Old name'],
+      elementsKept: ['e'], warned: false,
+    }),
+    vector('summary/two-in-their-order', [
+      render({ count: '12' }, [el('a', { text: 'Reviews' }), ...body, el('b', { text: 'Late' })]),
+    ], { textInOrder: ['Reviews', 'Late', '12'], nameInOrder: ['Reviews', 'Late', '12'] }),
+    vector('summary/a-heading-stays-one', [render({}, [el('e', { element: 'h3', text: 'Reviews' }), ...body])], {
+      heading: { level: 3, text: 'Reviews' },
+    }),
+    vector('summary/a-drawing-with-a-name', [render({}, [el('e', { name: 'Late' }), ...body])], {
+      nameHas: ['Late'], warned: false,
+    }),
+    vector('summary/nothing-to-say', [render({}, [el('e', { text: '' }), ...body])], { named: true, warned: true }),
+    vector('summary/a-button-in-it-warns', [
+      render({}, [el('e', { element: 'button', text: 'Copy' }), ...body]),
+    ], { warned: true }),
+    vector('summary/is-no-content', [render({ open: '' }, [el('e', { text: 'Reviews' })])], {
+      pieces: ['empty'], pieceWords: ['empty'],
+    }),
+
+    // What the page changes later (DC-6, DC-9).
+    vector('later/words-of-the-element', [
+      render({ count: '12' }, [el('e', { text: 'Waiting' }), ...body]), { do: 'reword', element: 'e', words: 'Done' },
+    ], { textInOrder: ['Done', '12'], nameInOrder: ['Done', '12'], nameLacks: ['Waiting'] }),
+    vector('later/element-taken-out', [
+      render({ summary: 'Jobs', count: '12' }, [el('e', { text: 'Waiting' }), ...body]), { do: 'take-out', element: 'e' },
+    ], { textInOrder: ['Jobs', '12'], nameInOrder: ['Jobs', '12'], nameLacks: ['Waiting'] }),
+    vector('later/element-given', [
+      render({ summary: 'Jobs', count: '12' }), { do: 'give', element: el('e', { text: 'Waiting' }) },
+    ], { textInOrder: ['Waiting', '12'], noText: ['Jobs'], nameLacks: ['Jobs'], elementsKept: ['e'] }),
+    vector('later/name-and-count-while-open', [
+      render({ summary: 'Jobs', count: '12', shown: '3' }), { do: 'activate', with: 'Enter' },
+      set({ attributes: { summary: 'Tasks', count: '45', shown: null } }),
+    ], {
+      nameInOrder: ['Tasks', '45'], nameLacks: ['Jobs', '12', '3'], expanded: true, focused: 'control', contentText: 'Inside',
+    }),
+    vector('later/count-turns-unreadable', [
+      render({ summary: 'Jobs', count: '12' }), set({ attributes: { count: 'many' } }),
+    ], { missing: 'unreadable', missingWords: ['many'] }),
+    vector('later/open-attribute-set', [render({ summary: 'Jobs' }), set({ attributes: { open: '' } })], {
+      expanded: true, openSaid: [true, true],
+    }),
+    vector('later/open-attribute-taken-away', [
+      render({ summary: 'Jobs', open: '' }), set({ attributes: { open: null } }),
+    ], { expanded: false, openSaid: [false, false] }),
+    vector('later/open-property-set', [render({ summary: 'Jobs' }), set({ properties: { open: true } })], {
+      expanded: true, openSaid: [true, true],
+    }),
+    vector('later/open-set-on-the-piece', [
+      render({ summary: 'Jobs' }), set({ piece: 'disclosure', properties: { open: true } }),
+    ], { expanded: true, openSaid: [true, true] }),
+    vector('later/open-follows-the-reader', [
+      render({ summary: 'Jobs', open: '' }), { do: 'activate', with: 'click' },
+    ], { expanded: false, openSaid: [false, false] }),
+    vector('later/opened-again-after-the-reader', [
+      render({ summary: 'Jobs', open: '' }), { do: 'activate', with: 'click' }, set({ properties: { open: true } }),
+    ], { expanded: true, openSaid: [true, true] }),
+    vector('later/open-follows-the-group', [
+      render({ summary: 'Open jobs', name: 'jobs' }), render({ summary: 'Done jobs', name: 'jobs', open: '' }),
+      set({ at: 0, properties: { open: true } }),
+    ], { expandedEach: [true, false], openSaid: [false, false] }),
+    vector('later/joins-a-group', [
+      render({ summary: 'Open jobs', name: 'jobs', open: '' }), render({ summary: 'Done jobs' }),
+      set({ attributes: { name: 'jobs' } }), { do: 'activate', with: 'click' },
+    ], { expandedEach: [false, true] }),
   ],
 };

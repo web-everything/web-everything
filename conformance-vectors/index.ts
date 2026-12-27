@@ -11,9 +11,11 @@
 export * from './schema.js';
 export { validatorResolutionSuite } from './validator-resolution.vectors.js';
 export { sessionReplayEnvelopeSuite } from './session-replay-envelope.vectors.js';
+export { notificationSuite } from './notification.vectors.js';
 export { slideTransitionReducedMotionSuite } from './slide-transition-reduced-motion.vectors.js';
 export { presentationA11ySuite } from './presentation-a11y.vectors.js';
 export { navListA11ySuite } from './nav-list-a11y.vectors.js';
+export { inputFamilySuite } from './input-family.vectors.js';
 export { textNodeSuite } from './text-node.vectors.js';
 export { treegridArbitrationSuite } from './treegrid-arbitration.vectors.js';
 export { webpolicySuite } from './webpolicy.vectors.js';
@@ -26,10 +28,13 @@ export { reliabilitySuite } from './reliability.vectors.js';
 export { webthemeSuite } from './webtheme.vectors.js';
 export { timeTrackSuite } from './time-track.vectors.js';
 export { badgeSuite } from './badge.vectors.js';
+export { buttonSuite } from './button.vectors.js';
 export { cardSuite } from './card.vectors.js';
 export { progressSuite } from './progress.vectors.js';
 export { meterSuite } from './meter.vectors.js';
 export { disclosureSuite } from './disclosure.vectors.js';
+export { checkboxSuite } from './checkbox.vectors.js';
+export { segmentedControlSuite } from './segmented-control.vectors.js';
 export { detailPanelSuite } from './detail-panel.vectors.js';
 export { queryRefreshSuite } from './query-refresh.vectors.js';
 export { judgePicturePair } from './picture-pair.vectors.js';
@@ -63,9 +68,11 @@ export type { SsrWireVector, SsrRefusalVector, SsrWireVectorSuite } from './webd
 import type { ConformanceVectorSuite } from './schema.js';
 import { validatorResolutionSuite } from './validator-resolution.vectors.js';
 import { sessionReplayEnvelopeSuite } from './session-replay-envelope.vectors.js';
+import { notificationSuite } from './notification.vectors.js';
 import { slideTransitionReducedMotionSuite } from './slide-transition-reduced-motion.vectors.js';
 import { presentationA11ySuite } from './presentation-a11y.vectors.js';
 import { navListA11ySuite } from './nav-list-a11y.vectors.js';
+import { inputFamilySuite } from './input-family.vectors.js';
 import { textNodeSuite } from './text-node.vectors.js';
 import { treegridArbitrationSuite } from './treegrid-arbitration.vectors.js';
 import { webpolicySuite } from './webpolicy.vectors.js';
@@ -78,10 +85,13 @@ import { reliabilitySuite } from './reliability.vectors.js';
 import { webthemeSuite } from './webtheme.vectors.js';
 import { timeTrackSuite } from './time-track.vectors.js';
 import { badgeSuite } from './badge.vectors.js';
+import { buttonSuite } from './button.vectors.js';
 import { cardSuite } from './card.vectors.js';
 import { progressSuite } from './progress.vectors.js';
 import { meterSuite } from './meter.vectors.js';
 import { disclosureSuite } from './disclosure.vectors.js';
+import { checkboxSuite } from './checkbox.vectors.js';
+import { segmentedControlSuite } from './segmented-control.vectors.js';
 import { detailPanelSuite } from './detail-panel.vectors.js';
 import { queryRefreshSuite } from './query-refresh.vectors.js';
 import { recordHeatSuite } from './record-heat.vectors.js';
@@ -99,9 +109,11 @@ import { tabsSuite } from './tabs.vectors.js';
 export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   validatorResolutionSuite,
   sessionReplayEnvelopeSuite,
+  notificationSuite,
   slideTransitionReducedMotionSuite,
   presentationA11ySuite,
   navListA11ySuite,
+  inputFamilySuite,
   textNodeSuite,
   treegridArbitrationSuite,
   webpolicySuite,
@@ -114,10 +126,13 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   webthemeSuite,
   timeTrackSuite,
   badgeSuite,
+  buttonSuite,
   cardSuite,
   progressSuite,
   meterSuite,
   disclosureSuite,
+  checkboxSuite,
+  segmentedControlSuite,
   detailPanelSuite,
   queryRefreshSuite,
   recordHeatSuite,

@@ -20,6 +20,8 @@ import source from '../judge-spawn.mjs?raw';
 import { scanScope } from '../repo-scan-tests.mjs';
 import { CONSTELLATION_REPOS, PENDING_REPOS } from '../constellation-repos.mjs';
 import { keepAliveScript } from '../test-keepalive.mjs';
+import { deriveVerdict, scopeFindingsToCitedFiles } from '../jury-core.mjs';
+import { roundBudgetDecision } from '../review-loop-policy.mjs';
 
 // Import actual module text in a fixture tree. Its dependency ports cannot consult host settings,
 // resolve a real CLI, or read a real checkout; only the injected lane and probe root exist here.
@@ -635,6 +637,93 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
     expect(instructions).toBe(request.mandate + '\n\n' + oldRule + '\n\n' + judge.PROBE_ONE_TREE_RULE);
     expect(instructions.split(judge.PROBE_ONE_TREE_RULE)).toHaveLength(2);
     expect(fake.calls[0].opts.env.TMPDIR).toBe(fake.calls[0].opts.env.TMP);
+  });
+
+  it('a reviewer with a shell is told its time limit, when to answer, and to name what it did not read', async () => {
+    await judge.judgeSpawn({ ...request, timeoutMs: undefined });
+    const expectedRule = [
+      'YOUR TIME. You are stopped 40 minutes after you start, and without an answer by then the whole review is lost.',
+      'Run `date -u` first, and again before each longer step. Read the riskiest changes first and all of the diff before you',
+      'plant errors. Give your answer by minute 30; start no test run that may not end by then. Never pass over what you did not get',
+      'to: if a part of the diff is unread, report that as a finding of its own, and do not accept.',
+      'Leave `file` empty (`file: ""`) and name every unread file in `summary` so the citation gate retains this finding.',
+      'Set `disposition: "blocker"` and `impactIfUnfixed: "broken"` on this incomplete-review finding, whatever the three direction answers say: an',
+      'unread part is never a small point that may wait on a card.',
+    ].join('\n');
+    expect(judge.probeTimeRule(judge.JUDGE_TOOL_TIMEOUT_MS)).toBe(expectedRule);
+    expect(prompt(fake.calls[0])).toBe(request.mandate + '\n\n' + judge.PROBE_DIR_RULE + '\n\n' + expectedRule);
+  });
+
+  it('a retried reviewer gets the time rule and a fresh clock on both attempts', async () => {
+    const run = fakeSpawn(['empty', 'ok']);
+    const result = await judge.judgeSpawn({ ...request, timeoutMs: undefined, retries: 1, spawnFn: run.spawnFn });
+    expect(result.attempts).toBe(2);
+    expect(run.calls).toHaveLength(2);
+    for (const call of run.calls) {
+      expect(prompt(call)).toContain('YOUR TIME');
+      expect(prompt(call)).toContain('stopped 40 minutes after you start');
+      expect(prompt(call)).toContain('Run `date -u` first');
+      expect(prompt(call)).toContain('answer by minute 30');
+      expect(prompt(call)).toContain('disposition: "blocker"');
+    }
+    expect(run.calls[1].argv[run.calls[1].argv.indexOf('--session-id') + 1]).toBe(judge.retrySessionId(SID, 2));
+  });
+
+  it.each(['degraded', 'broken', undefined])('an unread-part finding prescribed by the time rule blocks acceptance at impact %s', async (impactIfUnfixed) => {
+    await judge.judgeSpawn({ ...request, timeoutMs: undefined });
+    const unreadFiles = ['scripts/a.mjs', 'scripts/b.mjs'];
+    // Without an explicit file value, the old instruction to name the files permits this
+    // comma-separated citation, which the production citation gate withholds in full.
+    const instructions = prompt(fake.calls[0]);
+    const file = instructions.match(/file: "([^"]*)"/)?.[1] ?? unreadFiles.join(', ');
+    const finding = {
+      summary: `Review incomplete: ${unreadFiles.join(', ')} were unread when the answer deadline arrived.`,
+      file,
+      introduced: false, worseThanBase: false, parallelizable: true, impactIfUnfixed,
+    };
+    // Honest direction answers alone carve out an unread file. Use the disposition the actual
+    // emitted instruction prescribes, so deleting or weakening it makes this verdict fail open.
+    expect(deriveVerdict({ findings: [finding] })).toBe('accept');
+    const disposition = instructions.match(/disposition: "([^"]+)"/)?.[1];
+    const scoped = scopeFindingsToCitedFiles([{ ...finding, disposition }], { scope: unreadFiles });
+    expect(deriveVerdict({ findings: scoped.admitted })).toBe('changes');
+    expect(scoped.enforced).toBe(true);
+    expect(scoped.unverifiable).toEqual([]);
+    expect(scoped.admitted).toHaveLength(1);
+    expect(scoped.admitted[0].file ?? '').toBe(''); // an empty file is left out of the answer
+    for (const unread of unreadFiles) expect(scoped.admitted[0].summary).toContain(unread);
+  });
+
+  it('an unread part still blocks after the round budget, where a small point becomes a card', async () => {
+    await judge.judgeSpawn({ ...request, timeoutMs: undefined });
+    const instructions = prompt(fake.calls[0]);
+    const told = (name) => instructions.match(new RegExp(`${name}: "([^"]+)"`))?.[1];
+    const finding = { summary: 'Review incomplete: scripts/a.mjs was unread.', category: 'security/coverage', verdict: 'PLAUSIBLE',
+      introduced: false, worseThanBase: false, parallelizable: true, disposition: told('disposition') };
+    const round4 = (impactIfUnfixed) => roundBudgetDecision({ round: 4, budget: 3,
+      verdict: { verdict: 'changes', admittedFindings: [{ ...finding, impactIfUnfixed }] } });
+    expect(round4('degraded')).toMatchObject({ apply: true, reason: 'over-budget' });
+    expect(told('impactIfUnfixed')).toBe('broken');
+    expect(round4(told('impactIfUnfixed'))).toMatchObject({ apply: false, reason: 'blocking-impact' });
+  });
+
+  it('a reviewer with a shell gets the time rule also when its probe directory could not be made', async () => {
+    await judge.judgeSpawn({ ...request, timeoutMs: undefined, probeRoot: join(root, 'missing') });
+    expect(dirs(root)).toEqual([]);
+    expect(prompt(fake.calls[0])).toBe(request.mandate + '\n\n' + judge.probeTimeRule(judge.JUDGE_TOOL_TIMEOUT_MS));
+  });
+
+  it('the time rule follows the limit of the call', async () => {
+    await judge.judgeSpawn({ ...request, timeoutMs: 20 * 60_000 });
+    expect(prompt(fake.calls[0])).toContain('stopped 20 minutes after you start');
+    expect(prompt(fake.calls[0])).toContain('answer by minute 15');
+  });
+
+  it('a reviewer without a shell, which has no clock, and one without a limit are told nothing about time', async () => {
+    await judge.judgeSpawn({ ...request, allowedTools: ['Read'], timeoutMs: undefined });
+    await judge.judgeSpawn({ ...request, timeoutMs: 0 });
+    expect(fake.calls).toHaveLength(2);
+    for (const call of fake.calls) expect(prompt(call)).not.toContain('YOUR TIME');
   });
 
   it('the one-tree rule names every part', async () => {

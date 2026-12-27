@@ -1,7 +1,7 @@
 # Record List, note lines and the action of a row: how to grade an implementation
 
-Suite: `record-list.vectors.ts`, rules RL-10 to RL-13 of the Record List page, and RV-16 of the Record Table page for what is
-set on a row after it is drawn. It does not grade the other rules of the
+Suite: `record-list.vectors.ts`, rules RL-10 to RL-14 of the Record List page, and of the Record Table page RV-16 for what
+is set on a row after it is drawn and RV-18 for the page's own elements. It does not grade the other rules of the
 page. A case asks only for what a reader or a page can observe, and for the `data-piece` names that the pages give. It
 never asks for class names or a markup shape.
 
@@ -14,6 +14,25 @@ never asks for class names or a markup shape.
   cannot hold it.
 - `set`: on the same row, still in the page, set these `attributes` and `properties` in one turn of the script. After a
   refusal or a hidden entry read the row in that same turn, without waiting; after anything else wait until it is drawn.
+- Where `render` has `elements`, build each one as below and give it to the row in the place that its `slot` names
+  (on the web a child of the row with that `slot`), in the order of the list, before the row is connected. Its `id` is
+  only how a case and a driver name it. A press on a link of the page is followed as on any page.
+- `reword`: the page sets the `words` of the element `element` to these, and waits until the row is drawn.
+- `unmark`: the page takes the mark of decoration off the element `element`, and waits until the row is drawn.
+- `take-out`: the page takes the element `element` out of the row again, and waits until it is drawn.
+
+An element's `kind` says what the driver builds:
+
+| `kind` | The driver builds |
+|---|---|
+| `link` | a link of the page to the address `href`, that shows `words` |
+| `button` | a button that shows `words` |
+| `badge` | a plain element that shows `words`, takes no focus and no press, and has `name`, where given, as its name for assistive technology |
+| `field` | a text field for one line, whose label for assistive technology is `name` |
+| `drawing` | a picture with no text in it, with `name`, where given, as its name for assistive technology |
+| `closed` | an element that shows `words` but lets no code outside it read them (on the web, inside a shadow root of its own), with `name`, where given, as its name for assistive technology |
+
+With `decoration`, the page marks the element as decoration (on the web `aria-hidden="true"` on that element).
 
 ## What a driver returns
 
@@ -45,9 +64,17 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `saysHidden` | whether the row shows words where its title would stand |
 | `actionShown` | whether the action is visible |
 | `sideScroll` | whether the row or the page needs sideways scrolling |
+| `elementsShown` | the `id` of each element of the case that a reader sees in the row, in the order shown |
+| `elementsKept` | of those, the `id` of each that is the very element the page gave, not a copy or a rebuilt one, unchanged by the row, and still a direct child of it |
+| `toldInOrder` | the expected texts that assistive technology gets from the row in this order (stop at the first that it does not) |
+| `notTold` | the expected texts that assistive technology does not get from the row |
+| `followed` | the one address followed when the middle of the page's own link is pressed; `null` when the press follows nothing |
+| `elementsClear` | whether every point inside each of the page's links and buttons leads to that element |
+| `warned` | whether the developer was given a warning about this row |
+| `saysMissing` | whether visible words say, in the place of an element of the page, that a value is missing there |
 
-**Web only:** `lines`, `lineCount`, `unreadableLines`, `noElement`, `actionWords`, `actionPieces`, `nested`. A driver on another platform takes them out
-and reports them.
+**Web only:** `lines`, `lineCount`, `unreadableLines`, `noElement`, `actionWords`, `actionPieces`, `nested`, `elementsKept`. A case with a key that a driver on another
+platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
 
@@ -64,42 +91,75 @@ a button that leads nowhere.
 | writes an object as it comes | `unreadable-note-line-is-said` | `noText` `unreadableLines` |
 | writes a number that is not finite as it comes | `a-number-that-is-not-finite-is-said` | `unreadableLines` |
 | reads a note line as markup | `note-line-written-as-text` | `lines` `noElement` |
-| names the action by its word alone | `action-named-after-the-record` `action-with-its-own-subject` `title-link-and-action` | `tabStops` |
+| names the action by its word alone | `action-named-after-the-record` `action-with-its-own-subject` `title-link-and-action` `the-keyboard-reaches-the-pages-controls` `the-action-takes-the-elements-words-once` `an-element-named-for-assistive-technology-is-not-missing` `a-closed-element-with-a-name-is-not-missing` `words-that-change-are-followed` `an-element-taken-out-gives-the-text-back` | `tabStops` |
 | shows the long name instead of the word | `action-named-after-the-record` `action-with-its-own-subject` | `actionWords` |
-| puts the action before the title | `action-named-after-the-record` `title-link-and-action` `narrow-screen-keeps-the-action` | `textInOrder` |
-| reaches the action before the title's link | `title-link-and-action` `narrow-screen-keeps-the-action` | `tabStops` |
+| puts the action before the title | `action-named-after-the-record` `title-link-and-action` `narrow-screen-keeps-the-action` `words-that-change-are-followed` | `textInOrder` |
+| reaches the action before the title's link | `title-link-and-action` `narrow-screen-keeps-the-action` `the-keyboard-reaches-the-pages-controls` | `tabStops` |
 | puts the action inside the title's link | `title-link-and-action` | `nested` `pressAction` |
 | makes the whole row press the action | `action-named-after-the-record` `title-link-and-action` `narrow-screen-keeps-the-action` | `pressRowSafe` |
 | lets the row's press area cover the action | `title-link-and-action` `narrow-screen-keeps-the-action` | `actionClear` `pressAction` |
 | calls a yes or no unreadable | `yes-no-and-zero-note-lines` | `lines` |
 | drops a zero or a no | `yes-no-and-zero-note-lines` | `lines` |
 | puts the action before the state word | `title-link-and-action` | `textInOrder` |
-| falls back to the other address when one is refused | `refused-action-says-so` | `tabStops` `saysRefused` |
-| takes action-href over actionLink | `action-link-wins-over-action-href` | `pressAction` |
+| falls back to the other address when one is refused | `refused-action-says-so` `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` |
+| takes action-href over actionLink | `action-link-wins-over-action-href` `the-link-object-comes-first-beside-an-element` | `pressAction` |
 | makes no link from a link object | `action-link-wins-over-action-href` | `tabStops` |
-| links a script address | `script-address-is-no-link` `script-link-object-is-no-link` | `tabStops` |
+| links a script address | `script-address-is-no-link` `script-link-object-is-no-link` `a-script-address-beside-an-element-is-no-link` | `tabStops` |
 | leads away without showing where | `another-site-shows-its-origin` | `text` |
 | refuses another site | `another-site-shows-its-origin` | `tabStops` `text` |
 | names the action piece as a link too | `action-named-after-the-record` | `actionPieces` |
 | hears the press on the action in a script on the row | `title-link-and-action` | `pressAction` |
 | follows the title from a script on the row | `title-link-and-action` | `rowPressIsLink` |
-| sends the action to the record | `action-named-after-the-record` | `pressAction` |
+| sends the action to the record | `action-named-after-the-record` `the-link-object-comes-first-beside-an-element` | `pressAction` |
 | makes a small press area | `action-named-after-the-record` `narrow-screen-keeps-the-action` | `actionBigEnough` |
-| draws a button that leads nowhere | `no-address-no-action` `no-word-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` | `tabStops` |
+| draws a button that leads nowhere | `no-address-no-action` `no-word-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` `a-script-address-beside-an-element-is-no-link` `a-refused-action-beside-an-element-says-so` | `tabStops` |
 | shows the word without an address | `no-address-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` | `noText` |
 | uses action-href when a link object gives no address | `a-link-object-without-an-address-is-no-action` | `tabStops` `noText` |
-| leaves a refused address clickable | `refused-action-says-so` `refused-by-false-says-so` `refused-by-attribute-says-so` `refusal-set-later` `script-address-is-no-link` `script-link-object-is-no-link` `mail-address-is-no-link` `data-address-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `refused-action-says-so` `refused-by-false-says-so` `refused-by-attribute-says-so` `refusal-set-later` `script-address-is-no-link` `script-link-object-is-no-link` `mail-address-is-no-link` `data-address-is-no-link` `a-script-address-beside-an-element-is-no-link` `a-refused-action-beside-an-element-says-so` | `pressAction` |
 | blocks script addresses only | `mail-address-is-no-link` `data-address-is-no-link` | `tabStops` |
-| links a refused address | `refused-action-says-so` | `tabStops` |
-| drops a refused action without a word | `refused-action-says-so` `refused-by-false-says-so` `refused-by-attribute-says-so` `refused-by-attribute-with-no-address` `refusal-set-later` | `text` `saysRefused` |
-| does not know the attribute that refuses | `refused-by-attribute-says-so` | `tabStops` `saysRefused` `pressAction` |
+| links a refused address | `refused-action-says-so` `a-refused-action-beside-an-element-says-so` | `tabStops` |
+| drops a refused action without a word | `refused-action-says-so` `refused-by-false-says-so` `refused-by-attribute-says-so` `refused-by-attribute-with-no-address` `refusal-set-later` `a-refused-action-beside-an-element-says-so` | `text` `saysRefused` |
+| does not know the attribute that refuses | `refused-by-attribute-says-so` `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` `pressAction` |
 | shows no refusal where there is no address | `refused-by-attribute-with-no-address` | `text` `saysRefused` |
-| draws a button for a refused action | `refused-by-attribute-with-no-address` | `tabStops` `pressAction` |
+| draws a button for a refused action | `refused-by-attribute-with-no-address` `a-refused-action-beside-an-element-says-so` | `tabStops` `pressAction` |
 | keeps its first drawing when something is set later | `refusal-set-later` `address-set-later` `hidden-title-set-later` | `tabStops` `saysRefused` `pressAction` `noText` `saysHidden` |
 | leaves the place of a hidden title blank | `hidden-title-set-later` | `saysHidden` |
 | takes false for no link given | `refused-by-false-says-so` | `tabStops` `saysRefused` |
 | keeps one line on a narrow screen | `narrow-screen-keeps-the-action` | `sideScroll` |
 | hides the action on a narrow screen | `narrow-screen-keeps-the-action` | `actionShown` `tabStops` |
+| copies a badge into its place | `elements-in-the-four-places` | `elementsKept` |
+| shows the text beside the element | `elements-in-the-four-places` | `noText` |
+| places the elements as the page added them | `elements-in-the-four-places` | `elementsShown` `textInOrder` `toldInOrder` |
+| shows only the first element of a place | `two-elements-for-one-place` | `elementsShown` `textInOrder` |
+| reads a text of the page as markup | `a-text-of-markup-stays-text` | `text` `noElement` |
+| puts its link around the element | `a-link-beside-a-title-element-is-not-used` | `followed` `nested` |
+| drops the link beside an element without a warning | `a-link-beside-a-title-element-is-not-used` | `warned` |
+| reaches the elements after the action | `the-keyboard-reaches-the-pages-controls` | `tabStops` |
+| lets the row's press area cover an element | `the-keyboard-reaches-the-pages-controls` | `elementsClear` |
+| says the words and the name of an element | `the-action-takes-the-elements-words-once` | `tabStops` |
+| leaves an element with nothing to say as it is | `an-element-with-nothing-to-say-is-missing` `a-closed-element-without-a-name-is-missing` `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` `a-title-is-no-decoration` | `saysMissing` `warned` |
+| says only of a title that it is missing | `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
+| calls a decoration missing | `a-decoration-needs-no-words` | `saysMissing` `warned` |
+| takes out a decoration | `a-decoration-needs-no-words` | `elementsShown` |
+| keeps quiet when the mark of decoration goes | `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
+| takes a title for decoration | `a-title-is-no-decoration` | `saysMissing` `warned` |
+| calls an element without visible words missing | `an-element-named-for-assistive-technology-is-not-missing` | `saysMissing` `warned` |
+| calls an element it cannot read missing | `a-closed-element-with-a-name-is-not-missing` | `saysMissing` |
+| shows an element beside a hidden entry | `a-hidden-title-shows-no-element` | `elementsShown` `noText` `notTold` |
+| hides such an element from sight only | `a-hidden-title-shows-no-element` | `notTold` |
+| does not warn about an element beside a hidden entry | `a-hidden-title-shows-no-element` | `warned` |
+| keeps the words it first read | `words-that-change-are-followed` | `tabStops` `textInOrder` |
+| leaves the place empty when the element is taken out | `an-element-taken-out-gives-the-text-back` | `text` |
+| names the action without an element's name for assistive technology | `an-element-named-for-assistive-technology-is-not-missing` | `tabStops` |
+| takes out an element it cannot read | `a-closed-element-with-a-name-is-not-missing` `a-closed-element-without-a-name-is-missing` | `elementsShown` |
+| says nothing of a nameless element it cannot read | `a-closed-element-without-a-name-is-missing` | `saysMissing` `warned` |
+| shows an element with a link where the link is refused | `a-refused-link-does-not-come-back-in-an-element` | `elementsShown` `followed` |
+| drops the words of an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` | `text` |
+| does not say that the link beside an element is refused | `a-refused-link-does-not-come-back-in-an-element` | `saysRefused` |
+| does not warn about an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` | `warned` |
+| warns about an element it cannot read although it has a name | `a-closed-element-with-a-name-is-not-missing` | `warned` |
+| says nothing at the place of a hidden element | `a-hidden-title-shows-no-element` | `saysHidden` |
+| does not see that an element was taken out | `an-element-taken-out-gives-the-text-back` | `elementsShown` `noText` `tabStops` |
 
 The case names are short for `record-list/row/<name>`.
 
@@ -114,6 +174,10 @@ No case yet: a tile or a group on which something is set later, and where the fo
 
 No case either: where the focus goes when a row is replaced (RV-16). The page replaces the rows and has to move the focus,
 so a driver that replaced a row here would be grading its own code.
+
+Of the page's own elements in a row, no case yet: a `field`, an element given again or moved in a redraw, one element
+given for two places of a row, and an element of a tag that is not defined yet. That the page answers for its own
+addresses, names, sizes and colours is asked of the page. Each faulty sample of an element fails the cases of its line and no other.
 
 ## Running them against an implementation
 

@@ -73,8 +73,8 @@ order shown. A list "per lane" has one entry per lane that the part lists, in or
 | `foldKept` | whether rows that the reader opened are still open after the last `set`; `true` where they are never folded |
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
 
-**Web only:** `noElement`, `rowPlaces`, `markPlaces`, `tonesMarked`, `piecesHeld`, `foreignPieces`, `missingOn`. A
-driver on another platform takes them out and reports them.
+**Web only:** `noElement`, `rowPlaces`, `markPlaces`, `tonesMarked`, `piecesHeld`, `foreignPieces`, `missingOn`. A case with a key that a driver on another
+platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
 

@@ -1,41 +1,123 @@
 {
   "id": "checkbox",
+  "name": "Checkbox",
+  "status": "draft",
+  "type": "Component",
+  "summary": "Native-first over `<input type=\"checkbox\">`: a single boolean control, a checkbox group (multi-select), and the `indeterminate` (mixed) tri-state. Realizes the `input` boolean control and composes `selection` (model: multiple) for groups; the box above a group says all, none or some, with `aria-checked=\"mixed\"` for some. Zero JS for the single/standalone case (the native element IS the block); a thin behavior only coordinates a group. Sliced from #468 (form-control inventory).",
+  "implementsIntent": "input",
+  "composesIntents": [
+    "selection"
+  ],
+  "exports": [
+    "CheckboxElement",
+    "CheckboxGroupElement"
+  ],
+  "tagName": [
+    {
+      "tag": "we-checkbox",
+      "class": "CheckboxElement"
+    },
+    {
+      "tag": "we-checkbox-group",
+      "class": "CheckboxGroupElement"
+    }
+  ],
   "attributes": [
+    {
+      "name": "label",
+      "on": [
+        "we-checkbox",
+        "we-checkbox-group"
+      ],
+      "type": "string",
+      "description": "The name of the box or of the group, seen with it."
+    },
+    {
+      "name": "label-hidden",
+      "on": [
+        "we-checkbox"
+      ],
+      "type": "boolean",
+      "description": "The label is only told to assistive technology."
+    },
+    {
+      "name": "help",
+      "on": [
+        "we-checkbox"
+      ],
+      "type": "string",
+      "description": "Words seen under the box and told as its description."
+    },
+    {
+      "name": "error",
+      "on": [
+        "we-checkbox"
+      ],
+      "type": "string",
+      "description": "What is wrong, in the page's words."
+    },
     {
       "name": "checked",
       "type": "boolean",
       "default": false,
       "fieldName": "checked",
-      "description": "The boolean checked state of the native `<input type=\"checkbox\">`."
+      "description": "The boolean checked state of the native `<input type=\"checkbox\">`.",
+      "on": [
+        "we-checkbox"
+      ]
     },
     {
       "name": "indeterminate",
       "type": "boolean",
       "default": false,
-      "description": "The mixed tri-state — maps to `aria-checked=\"mixed\"` on a group parent."
+      "description": "Partly on: told as mixed and seen as its own sign. The reader's press ends it; never sent as a value.",
+      "on": [
+        "we-checkbox"
+      ]
     },
     {
       "name": "disabled",
       "type": "boolean",
       "default": false,
-      "description": "Disables the control; excluded from form submission and the tab order."
+      "description": "Disables the control; excluded from form submission and the tab order.",
+      "on": [
+        "we-checkbox"
+      ]
     },
     {
       "name": "required",
       "type": "boolean",
       "default": false,
-      "description": "Marks the control required for native constraint validation (`:user-invalid`)."
+      "description": "Marks the control required for native constraint validation (`:user-invalid`).",
+      "on": [
+        "we-checkbox"
+      ]
     },
     {
       "name": "name",
       "type": "string",
-      "description": "Form field name the value is submitted under."
+      "description": "Form field name the value is submitted under; on a group, the values of the options that are on.",
+      "on": [
+        "we-checkbox",
+        "we-checkbox-group"
+      ]
     },
     {
       "name": "value",
       "type": "string",
       "default": "on",
-      "description": "Value submitted when checked."
+      "description": "Value submitted when checked.",
+      "on": [
+        "we-checkbox"
+      ]
+    },
+    {
+      "name": "select-all",
+      "on": [
+        "we-checkbox-group"
+      ],
+      "type": "string",
+      "description": "The words of one box above, which says all, none or some and sets every box that is not disabled. Without the attribute there is none."
     }
   ],
   "properties": [
@@ -44,25 +126,67 @@
       "type": "boolean",
       "reflects": true,
       "attribute": "checked",
-      "description": "Gets or sets the checked state."
+      "description": "Gets or sets the checked state. Setting it sends no event.",
+      "on": [
+        "we-checkbox"
+      ]
     },
     {
       "name": "indeterminate",
       "type": "boolean",
-      "description": "Gets or sets the mixed tri-state (display-only; not submitted)."
+      "description": "Gets or sets the mixed tri-state (display-only; not submitted). Setting it sends no event.",
+      "on": [
+        "we-checkbox"
+      ]
+    },
+    {
+      "name": "validity",
+      "on": [
+        "we-checkbox"
+      ],
+      "type": "ValidityState",
+      "readonly": true,
+      "description": "The input's own validity (read-only)."
+    },
+    {
+      "name": "checkValidity",
+      "on": [
+        "we-checkbox"
+      ],
+      "kind": "method",
+      "description": "The input's own check."
+    },
+    {
+      "name": "reportValidity",
+      "on": [
+        "we-checkbox"
+      ],
+      "kind": "method",
+      "description": "The input's own check, reported to the reader."
     }
   ],
-  "name": "Checkbox",
-  "status": "draft",
-  "type": "Component",
-  "summary": "Native-first over `<input type=\"checkbox\">`: a single boolean control, a checkbox group (multi-select), and the `indeterminate` (mixed) tri-state. Realizes the `input` boolean control and composes `selection` (model: multiple) for groups; the indeterminate state maps to `aria-checked=\"mixed\"` on a group parent. Zero JS for the single/standalone case (the native element IS the block); a thin behavior only coordinates a group's mixed-state parent. Sliced from #468 (form-control inventory).",
-  "implementsIntent": "input",
-  "composesIntents": [
-    "selection"
+  "events": [
+    {
+      "name": "input",
+      "on": [
+        "we-checkbox"
+      ],
+      "class": "Event",
+      "description": "The platform's event: the reader changed the box."
+    },
+    {
+      "name": "change",
+      "on": [
+        "we-checkbox",
+        "we-checkbox-group"
+      ],
+      "class": "Event",
+      "description": "The reader's change is done. On a box it is the platform's event. On a group it is a CustomEvent, one for each change; `detail.values` holds the values that are on."
+    }
   ],
   "designDecisions": [
-    "Native-first: the standalone checkbox is the bare `<input type=\"checkbox\">` with a `<label>` — no JS, no wrapper element. The block adds value only for the GROUP case (a set of checkboxes with a select-all/mixed parent) and the programmatic `indeterminate` property the platform exposes but never sets itself.",
-    "Indeterminate is the platform tri-state, not a coined one: `el.indeterminate = true` renders the mixed glyph and the group parent exposes `aria-checked=\"mixed\"` (WAI-ARIA tri-state checkbox). It is a display/ARIA state, never a submitted value — a checkbox still submits checked/unchecked.",
+    "Native-first: the standalone checkbox is the bare `<input type=\"checkbox\">` with a `<label>` — no JS, no wrapper element. `we-checkbox` is for a page that also wants the label, help and error words around that same native input; form sending, `Space`, the label press and the checks still come from the platform. The block adds the GROUP case (a set of checkboxes with a select-all/mixed box above) and the programmatic `indeterminate` property the platform exposes but never sets itself.",
+    "Indeterminate is the platform tri-state, not a coined one: `el.indeterminate = true` renders the mixed glyph and the box above a group is told as `aria-checked=\"mixed\"` (WAI-ARIA tri-state checkbox). It is a display/ARIA state, never a submitted value.",
     "Distinct from toggle/switch (#473): a checkbox is a deferred form value (committed on submit, reversible before), a switch is an immediate on/off action. Same `<input type=checkbox>` substrate, different semantics and role — kept as separate blocks, not one with a mode flag."
   ],
   "webStandards": {

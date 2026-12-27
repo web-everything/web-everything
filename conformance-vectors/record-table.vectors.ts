@@ -1,6 +1,7 @@
 /**
  * Behavioral conformance vectors for Record Table, from the record value rules (RV), the styling names (RS) and the
- * table rules (RT) of its page. Steps and keys: `record-table-harness-contract.md`.
+ * table rules (RT) of its page, the page's own element in a cell among them (RV-18, RT-11).
+ * Steps and keys: `record-table-harness-contract.md`.
  */
 import type { ConformanceVectorSuite } from './schema.js';
 
@@ -61,6 +62,34 @@ const redraw = (
   { do: 'scroll' },
   { do: 'set', properties: next.keys ? { keys: next.keys } : {}, columns: { name: { values: next.records, links: next.links } } },
 ], expect);
+
+/**
+ * An element of the page's own, and the places of `values` where the driver puts it. The column holds `null` there.
+ * One `id` is one element, wherever and however often a case names it.
+ */
+const el = (
+  id: string,
+  kind: 'link' | 'button' | 'badge' | 'field' | 'drawing',
+  more: { words?: string; name?: string; href?: string; decoration?: boolean },
+  ...places: [string, number][]
+) => ({ id, kind, ...more, places: places.map(([column, record]) => ({ column, record })) });
+
+const withElements = (
+  id: string,
+  columns: Column[],
+  elements: ReturnType<typeof el>[],
+  expect: Record<string, unknown>,
+  after: Array<Record<string, unknown>> = [],
+  properties: Properties = {},
+) => vector(`element/${id}`, [{ ...render(columns, { properties }), elements }, ...after], expect);
+
+/** Two records, each with a field for a note in its row. */
+const noteFields = (first: number, second: number) => [
+  el('f1', 'field', { name: 'Note on Ada' }, ['note', first]),
+  el('f2', 'field', { name: 'Note on Ben' }, ['note', second]),
+];
+const noted = (who: string[]) => [column('who', 'Who', who), column('note', 'Note', [null, null])];
+const typeInTheSecond = [{ do: 'focus', record: 1, column: 'note' }, { do: 'type', element: 'f2', text: 'half a sentence' }];
 
 export const recordTableSuite: ConformanceVectorSuite = {
   standard: 'record-table',
@@ -265,5 +294,70 @@ export const recordTableSuite: ConformanceVectorSuite = {
     table('redraw/a-key-is-never-shown', [names(['Ada', 'Ben'])], { nowhere: ['key-zq81', 'key-zq82'] }, {
       properties: { keys: ['key-zq81', 'key-zq82'] },
     }),
+
+    // The page's own elements.
+    withElements('a-drawing-with-a-name-is-read', [
+      names(['Ada']), column('trend', 'Trend', [null], { notes: ['Since Monday'], tones: ['warning'] }),
+    ], [el('d', 'drawing', { name: 'Rising' }, ['trend', 0])], {
+      elementsIn: [[0, 'trend', 'd']], textRead: ['Rising', 'Since Monday'], whyNot: [], cellTones: [[null, 'warning']],
+    }),
+    withElements('a-button-works', [names(['Ada']), column('act', 'Act', [null])], [
+      el('b', 'button', { words: 'Copy' }, ['act', 0]),
+    ], { elementsIn: [[0, 'act', 'b']], tabStops: ['Copy'], pressed: ['b'] }, [{ do: 'press', element: 'b' }]),
+    withElements('a-described-element-and-one-in-another-format-are-unreadable', [
+      names(['Ada']),
+      column('plain', 'Plain', [{ element: 'button', words: 'Copy' }]),
+      column('count', 'Count', [null], {}, { format: 'number' }),
+    ], [el('n', 'badge', { words: '12' }, ['count', 0])], {
+      elementsIn: [], tabStops: [], whyNot: ['unreadable', 'unreadable'],
+    }),
+    withElements('hidden-wins', [
+      names(['Ada']), column('pay', 'Pay', [null], { absences: [hidden] }),
+    ], [el('p', 'badge', { words: 'vault-q9' }, ['pay', 0])], {
+      elementsIn: [], nowhere: ['vault-q9'], whyNot: ['hidden'], warned: true,
+    }),
+    withElements('the-first-columns-element-names-the-row', [
+      column('name', 'Name', [null], { links: ['/other/7'] }), column('owner', 'Owner', ['night shift']),
+    ], [el('l', 'link', { words: 'Price rounding', href: '/reviews/7' }, ['name', 0])], {
+      rowHeaders: ['Price rounding'], linkTargets: ['https://app.example/reviews/7'], warned: true,
+    }),
+    withElements('a-redraw-keeps-the-focus-and-what-was-typed', noted(['Ada', 'Ben']), noteFields(0, 1), {
+      elementsKept: ['f1', 'f2'], textRead: ['Benedict'], focusOn: [1, 'note'], typed: 'half a sentence',
+    }, [...typeInTheSecond, {
+      do: 'set', properties: { keys: ['a', 'b'] }, columns: { who: { values: ['Ada', 'Benedict'] } }, elements: noteFields(0, 1),
+    }], { keys: ['a', 'b'] }),
+    withElements('records-in-another-order-move-the-element', noted(['Ada', 'Ben']), noteFields(0, 1), {
+      elementsIn: [[0, 'note', 'f2'], [1, 'note', 'f1']], focusOn: [0, 'note'], typed: 'half a sentence',
+    }, [...typeInTheSecond, {
+      do: 'set', properties: { keys: ['b', 'a'] }, columns: { who: { values: ['Ben', 'Ada'] } }, elements: noteFields(1, 0),
+    }], { keys: ['a', 'b'] }),
+    withElements('one-element-given-for-two-cells-stands-once', [
+      names(['Ada', 'Ben']), column('flag', 'Flag', [null, null]),
+    ], [el('x', 'badge', { words: 'Late' }, ['flag', 0], ['flag', 1])], {
+      elementsIn: [[0, 'flag', 'x']], whyNot: ['unreadable'],
+    }),
+    withElements('a-refused-link-does-not-come-back-in-an-element', [
+      names(['Ada', 'Ben']), column('review', 'Review', [null, null], { links: [false, false] }),
+    ], [
+      el('l', 'link', { words: 'Price rounding', href: '/reviews/7' }, ['review', 0]),
+      el('m', 'badge', { words: 'Late' }, ['review', 1]),
+    ], {
+      elementsIn: [[1, 'review', 'm']], linkTargets: [], textRead: ['Price rounding', 'Late'], refusedSaid: [true, true],
+      warned: true,
+    }),
+    withElements('an-element-with-nothing-to-say-is-missing', [names(['Ada']), column('trend', 'Trend', [null])], [
+      el('d', 'drawing', {}, ['trend', 0]),
+    ], { elementsIn: [[0, 'trend', 'd']], whyNot: ['none'], warned: true }),
+    withElements('a-decoration-needs-no-words', [names(['Ada']), column('mark', 'Mark', [null])], [
+      el('d', 'drawing', { decoration: true }, ['mark', 0]),
+    ], { elementsIn: [[0, 'mark', 'd']], whyNot: [], warned: false }),
+    withElements('a-given-reason-stands-beside-a-decoration', [
+      names(['Ada']), column('mark', 'Mark', [null], { absences: [unknown] }),
+    ], [el('d', 'drawing', { decoration: true }, ['mark', 0])], {
+      elementsIn: [[0, 'mark', 'd']], whyNot: ['unknown'], warned: false,
+    }),
+    withElements('what-names-a-row-is-no-decoration', [column('name', 'Name', [null]), column('owner', 'Owner', ['night shift'])], [
+      el('d', 'drawing', { decoration: true }, ['name', 0]),
+    ], { whyNot: ['none'], warned: true }),
   ],
 };

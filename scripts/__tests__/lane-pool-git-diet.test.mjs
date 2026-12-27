@@ -149,12 +149,12 @@ function countReclaimProbes({ dirty = 3, commits = 20, tips = 30, liveBase = tru
   );
   const paths = Array.from({ length: dirty }, (_, i) => `file-${i}`);
   const proof = new Function('gitStatusSummary', 'aheadCommits', 'aheadCommitsPreserved', 'liveRemoteShas',
-    'tryGit', 'readFileSync', 'join', 'filePreservedInMain', 'process', 'contentNotOnDisk', `${reclaimSource}; return laneReclaimPreservationProof;`)(
+    'tryGit', 'readFileSync', 'join', 'filePreservedInMain', 'process', 'contentNotOnDisk', 'operationStopped', `${reclaimSource}; return laneReclaimPreservationProof;`)(
     () => ({ trackedModifiedPaths: paths.slice(0, 1), untrackedPaths: paths.slice(1) }),
     () => Array.from({ length: commits }, (_, i) => ({ sha: `commit-${i}` })), () => new Map(),
     () => new Set([...(liveBase ? ['base'] : []), ...Array.from({ length: tips }, (_, i) => `tip-${i}`)]),
     args => { if (args[0] === 'rev-parse') return 'base'; contains.push(args); return null; },
-    () => { if (unreadable) throw Error('unreadable'); return 'local content'; }, join, fileProof, { env }, () => [],
+    () => { if (unreadable) throw Error('unreadable'); return 'local content'; }, join, fileProof, { env }, () => [], () => null,
   );
   const result = proof('/lane', 'trunk', { originUrl: '/canonical' });
   return { result, contains, shows, fallback: shows.filter(ref => !ref.startsWith('base:')) };
@@ -192,7 +192,7 @@ it.each(['commit', 'dirty file', 'failed remote read', 'stale base patch'])(
   'reclaim live proof rejects %s backed only by stale tracking refs', (variant) => {
   const dirty = variant === 'dirty file';
   const proof = new Function('gitStatusSummary', 'aheadCommits', 'aheadCommitsPreserved',
-    'lanePreservedFileChecker', 'liveRemoteShas', 'tryGit', 'readFileSync', 'join', 'filePreservedInMain', 'contentNotOnDisk',
+    'lanePreservedFileChecker', 'liveRemoteShas', 'tryGit', 'readFileSync', 'join', 'filePreservedInMain', 'contentNotOnDisk', 'operationStopped',
     `${reclaimSource}; return laneReclaimPreservationProof;`)(
     () => ({ trackedModifiedPaths: dirty ? ['file.txt'] : [], untrackedPaths: [] }),
     () => dirty ? [] : [{ sha: 'unique', subject: 'unique work' }],
@@ -201,7 +201,7 @@ it.each(['commit', 'dirty file', 'failed remote read', 'stale base patch'])(
     () => new Set(variant === 'failed remote read' ? [] : ['trunk']),
     (args) => args[0] === 'rev-parse' ? (variant === 'stale base patch' ? 'stale-base' : 'trunk') : 'unique',
     () => 'unique content', join,
-    (_dir, _path, ref, _content, refs = []) => [ref, ...refs].includes('unique'), () => [],
+    (_dir, _path, ref, _content, refs = []) => [ref, ...refs].includes('unique'), () => [], () => null,
   );
   const result = proof('/unused', 'trunk');
   expect(result.preserved).toBe(false);
@@ -529,7 +529,7 @@ process.exit(result.status ?? 1);
   };
   check({ hostile, laneOwn });
 
-  laneOwn((a) => a[0] === 'reset' && a[1] === '--hard' && a[2] === 'origin/trunk');
+  laneOwn((a) => a[0] === 'reset' && a[1] === '--hard' && a[2] === 'refs/remotes/origin/trunk');
   laneOwn((a) => a[0] === 'clean' && a[1] === '-fd');
   expect(calls().filter((c) => c.leaked.length)).toEqual([]);
   expect(calls().filter((c) => c.paranoia === '0')).toEqual([]);

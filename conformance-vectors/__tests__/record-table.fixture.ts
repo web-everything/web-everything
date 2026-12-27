@@ -39,8 +39,169 @@ export const samples = [
   'gives the focus to the record now at that place when its key is gone', 'gives the part that takes the focus no name',
   'takes the first of two records that are alike', 'loses the focus whenever there are no keys',
   'draws after each change', 'writes the key on the row',
+  // The page's own elements (RV-18, RT-11).
+  'takes an element without visible words for no value', 'drops the note beside an element',
+  'puts a copy of a button into the cell', 'keeps a button out of the keyboard order',
+  'builds an element from an object that describes one', 'puts an element into a column of any format',
+  'shows an element beside a hidden entry', 'says nothing to the developer about a hidden element',
+  'leaves a row headed by an element without a name', 'uses the link given for an element',
+  'does not warn about a link given for an element', 'takes an element out of its place in a redraw',
+  'builds a given element anew in a redraw', 'leaves the elements at their old places',
+  'loses the focus of an element that moves', 'clears what was typed when an element moves',
+  'moves one element to the second cell that was given it',
+  'leaves the other cells as they were while the elements keep their places',
+  'shows an element with a link where the link is refused', 'leaves an element with nothing to say as it is',
+  'calls a decoration missing', 'takes the element that names a row for decoration', 'drops a given reason beside a decoration',
 ] as const;
 export type Sample = (typeof samples)[number];
+
+type PageElement = {
+  id: string; kind: string; words?: string; name?: string; href?: string; decoration?: boolean; places: { column: string; record: number }[];
+};
+
+/** What the part can read of an element: its words, else its name. Into a closed one it cannot look. */
+const readable = (one: PageElement) => (one.kind === 'closed' ? '' : one.words) || one.name || '';
+
+/** What a right table, or one with a named fault, shows of the page's own elements. */
+function runElements(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+  const steps = vector.steps as unknown as Array<{
+    do: string; record?: number; column?: string; element?: string; text?: string; elements?: PageElement[];
+    columns: unknown; properties: { keys?: unknown[] };
+  }>;
+  const is = (sample: Sample) => fault === sample;
+  const first = steps[0];
+  const set = steps.find((one) => one.do === 'set');
+  const focus = steps.find((one) => one.do === 'focus');
+  const typing = steps.find((one) => one.do === 'type');
+  const given = first.elements!;
+  const samePlaces = set !== undefined && JSON.stringify(set.elements!.map((one) => one.places)) === JSON.stringify(given.map((one) => one.places));
+  // The rest is the ordinary table: it gets the words of an element as the value of its cell, so that every rule for a
+  // value, what stands beside it and its link holds there too, and every fault shows there.
+  const stale = samePlaces && is('leaves the other cells as they were while the elements keep their places');
+  const changes = (stale ? {} : set?.columns ?? {}) as Record<string, Partial<ColumnInput['properties']>>;
+  const columns = (first.columns as ColumnInput[]).map((c) => ({
+    attributes: c.attributes, properties: { ...c.properties, ...changes[c.attributes.key] },
+  }));
+  const after = set && !is('leaves the elements at their old places') ? set.elements! : given;
+  const plainOf = (list: ColumnInput[]) => runPlain({
+    ...vector,
+    steps: [{ ...first, columns: list }, ...(set ? [{ ...set, columns: {} }] : [])],
+  } as unknown as ConformanceVector, fault);
+
+  type Place = { element: PageElement; key: string; record: number; stands: boolean; nothing: boolean; reasonGiven: boolean; link: unknown; refused: boolean };
+  const places: Place[] = after.flatMap((element) => element.places.map((at, i) => {
+    const column = columns.find((c) => c.attributes.key === at.column)!;
+    const inText = (column.attributes.format ?? 'text') === 'text' || is('puts an element into a column of any format');
+    const only = (i > 0) === (element.places.length > 1 && is('moves one element to the second cell that was given it'));
+    // The first column names the record, so what stands there is never decoration.
+    const decorates = element.decoration === true && !is('calls a decoration missing')
+      && (at.column !== columns[0].attributes.key || is('takes the element that names a row for decoration'));
+    return {
+      element, key: at.column, record: at.record, stands: inText && only, nothing: !readable(element) && !decorates,
+      reasonGiven: Boolean(column.properties.absences?.[at.record]) && !is('drops a given reason beside a decoration'),
+      link: column.properties.links?.[at.record], refused: false,
+    };
+  }));
+  const saysOf = ({ element: one, nothing, reasonGiven }: Place) => {
+    if (!one.words && is('takes an element without visible words for no value')) return '';
+    // A blank is a value that shows nothing; an empty text is a missing one.
+    const blank = (!nothing && !reasonGiven) || is('leaves an element with nothing to say as it is');
+    return readable(one) || (blank ? ' ' : '');
+  };
+  /** The columns with what each element says as the value; an element that cannot stand there is an unreadable value. */
+  const filled = (says: (place: Place) => unknown, links: (place: Place) => unknown) => columns.map((c) => {
+    const here = places.filter((one) => one.key === c.attributes.key);
+    if (!here.length) return c;
+    const properties = { ...c.properties, values: [...c.properties.values], links: [...(c.properties.links ?? [])], notes: [...(c.properties.notes ?? [])] };
+    for (const one of here) {
+      properties.values[one.record] = one.stands ? says(one) : {};
+      properties.links[one.record] = links(one);
+      if (is('drops the note beside an element')) properties.notes[one.record] = null;
+    }
+    return { ...c, properties };
+  });
+  const cellOf = (table: ReturnType<typeof runPlain>, one: Place) => table.records.find((r) => r.place === one.record)
+    ?.cells.find((c) => c.key === one.key);
+
+  // Where the host refused the link, an element that holds one, or that cannot be looked into, does not stand there.
+  // The link is judged as beside a text, whatever the element says.
+  const asGiven = plainOf(filled(() => 'a text', (one) => one.link));
+  for (const one of places) one.refused = cellOf(asGiven, one)?.refused ?? false;
+  const keptOut = (one: Place) => one.refused && (one.element.kind === 'link' || one.element.kind === 'closed')
+    && !is('shows an element with a link where the link is refused');
+  // A link that is given for an element is not used; a refusal is still said.
+  const table = plainOf(filled(
+    (one) => (keptOut(one) && !readable(one.element) ? {} : saysOf(one)), (one) => (one.refused ? one.link : undefined),
+  ));
+  const hiddenAt = (one: Place) => cellOf(table, one)?.hidden ?? false;
+
+  const built = columns.flatMap((c) => c.properties.values.flatMap((value, record) => (
+    value !== null && typeof value === 'object' && is('builds an element from an object that describes one')
+      ? [{ element: { id: 'built', kind: (value as { element: string }).element, words: (value as { words: string }).words, places: [] } as PageElement, key: c.attributes.key, record }]
+      : [])));
+  const order = (one: { key: string; record: number }) => one.record * columns.length + columns.findIndex((c) => c.attributes.key === one.key);
+  const stands = [
+    ...places.filter((one) => cellOf(table, one) && (hiddenAt(one) ? is('shows an element beside a hidden entry') : one.stands && !keptOut(one))),
+    ...built,
+  ].sort((a, b) => order(a) - order(b));
+
+  // Where each element stood before the last lists, and where it stands now.
+  const placeOf = (list: PageElement[], id: string) => JSON.stringify(list.find((one) => one.id === id)?.places);
+  let focusOn: unknown = null;
+  let typed = typing?.text ?? '';
+  const rebuilt: string[] = [];
+  if (focus) {
+    const held = given.find((one) => one.places.some((p) => p.column === focus.column && p.record === focus.record))!;
+    const now = after.find((one) => one.id === held.id)!.places[0];
+    focusOn = [now.record, now.column];
+    const moved = placeOf(given, held.id) !== placeOf(after, held.id);
+    if (set && !moved && is('takes an element out of its place in a redraw')) focusOn = 'part';
+    if (set && !moved && is('builds a given element anew in a redraw')) {
+      typed = '';
+      rebuilt.push(...after.map((one) => one.id));
+    }
+    if (moved && is('loses the focus of an element that moves')) focusOn = 'part';
+    if (moved && is('clears what was typed when an element moves')) typed = '';
+  }
+
+  const warned = places.some((one) => {
+    if (hiddenAt(one)) return !is('says nothing to the developer about a hidden element');
+    const absent = (one.link as LinkObject | null | undefined)?.state === 'absent';
+    if (one.link && !absent && !one.refused && !is('does not warn about a link given for an element')) return true;
+    return keptOut(one) || (one.stands && one.nothing && !is('leaves an element with nothing to say as it is'));
+  });
+
+  const { observed } = table;
+  const expected = vector.expect as Record<string, unknown>;
+  const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
+  // Whatever an element shows, is called or leads to is in the page.
+  const fromElements = stands.flatMap(({ element: one }) => [one.words, one.name, one.href]).filter(Boolean).join(' ');
+  const controls = stands.map((one) => one.element).filter((one) => ['button', 'link', 'field'].includes(one.kind)
+    && !(one.id === 'b' && is('keeps a button out of the keyboard order')));
+  const targets = stands.flatMap((one) => {
+    const link = is('uses the link given for an element') ? (one as Place).link as string : one.element.href;
+    return link ? [new URL(link, PAGE).href] : [];
+  });
+
+  return {
+    ...observed,
+    elementsIn: stands.map((one) => [one.record, one.key, one.element.id]),
+    elementsKept: stands.map((one) => one.element.id).filter((id) => !rebuilt.includes(id)),
+    textRead: list('textRead').filter((part) => `${table.read} ${fromElements}`.includes(part)),
+    nowhere: list('nowhere').filter((part) => !`${table.everything} ${fromElements}`.includes(part)),
+    whyNot: table.records.flatMap((r) => r.cells.flatMap((c) => (
+      c.missing && !built.some((one) => one.key === c.key && one.record === r.place) ? [c.missing] : []))),
+    tabStops: [...observed.tabStops as unknown[], ...controls.map((one) => one.words || one.name)],
+    pressed: steps.filter((one) => one.do === 'press').map((one) => one.element!)
+      .filter(() => !is('puts a copy of a button into the cell')),
+    rowHeaders: (observed.rowHeaders as string[]).map((name, i) => (
+      is('leaves a row headed by an element without a name') && stands.some((one) => one.record === i && one.key === columns[0].attributes.key) ? '' : name)),
+    linkTargets: [...observed.linkTargets as string[], ...targets],
+    warned,
+    focusOn,
+    typed,
+  };
+}
 
 type Entry = { reason?: string; hidden?: boolean } | null | undefined;
 type LinkObject = { kind?: string; state?: string; href?: string; origin?: string; standard?: string; id?: string; reason?: string; flag?: string };
@@ -61,6 +222,11 @@ const PAGE = new URL('https://app.example/list');
 const TONES = ['neutral', 'info', 'success', 'warning', 'error'];
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+  return 'elements' in (vector.steps[0] ?? {}) ? runElements(vector, fault) : runPlain(vector, fault).observed;
+}
+
+/** A table without elements of the page: its records, cell by cell, and what a driver would observe. */
+function runPlain(vector: ConformanceVector, fault?: Sample) {
   const steps = vector.steps as unknown as Step[];
   const step = steps[0];
   const set = steps.find((one) => one.do === 'set');
@@ -183,6 +349,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
     let target: string | null = null;
     let refusedNote = false;
+    let refused = false;
     let origin: string | null = null;
     let warns = false;
     const link = p.links?.[i];
@@ -205,6 +372,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
           if (whole) address = object.href;
         } else refusedLink = true;
       }
+      refused = refusedLink;
       refusedNote = refusedLink && !is('drops a refused link without a word');
       if (address !== undefined) {
         const url = new URL(address, PAGE);
@@ -229,7 +397,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       && typeof link === 'string' && link !== '') words = '';
     const unreadableShown = hidden && !empty && read(value, column.attributes) === null && is('shows what it cannot read beside a hidden entry')
       ? (typeof value === 'object' ? JSON.stringify(value) : String(value ?? '')) : '';
-    return { words, missing, hidden, coverage, tone, target, refusedNote, origin, warns, note, value, unreadableShown, link };
+    return { key: column.attributes.key, refused, words, missing, hidden, coverage, tone, target, refusedNote, origin, warns, note, value, unreadableShown, link };
   };
 
   let records = Array.from({ length: count }, (_, i) => ({ place: i, cells: shownColumns.map((c) => cell(c, i)) }));
@@ -332,7 +500,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const origins = records.map((r) => r.cells.find((c) => c.origin)?.origin ?? null);
   const dates = records.flatMap((r) => r.cells.flatMap((c, at) => (shownColumns[at].attributes.format === 'date-time' && c.words ? [c.words] : [])));
 
-  return {
+  const observed: Record<string, unknown> = {
     rows: records.map((r) => r.cells.map((c) => (c.missing ? null : c.words))),
     whyNot: cells.flatMap((c) => (c.missing ? [c.missing] : [])),
     reasonsSaid: cells.flatMap((c, i) => (c.missing && !(trendHidden(shownColumns[i % shownColumns.length]) && is('hides the words of a missing value with the trend text')) ? [c.missing] : [])),
@@ -388,4 +556,5 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     scrollKept: !is('goes back to the start of the scroll'),
     redraws: is('draws after each change') ? Object.keys(changes).length : 1,
   };
+  return { records, observed, everything, read: [seenText, ...onlyRead].join(' ') };
 }

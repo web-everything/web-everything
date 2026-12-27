@@ -100,7 +100,7 @@ describe('acquire reset-time re-verify fails closed when the status probe fails 
     expect(acquire.code).not.toBe(0);
     expect(existsSync(resetAttempted)).toBe(false);
     expect(acquire.err).toMatch(/no longer provably safe to reset/);
-    expect(acquire.err).toContain('probe failed: git rev-list --count origin/trunk..HEAD: simulated rev-list probe error');
+    expect(acquire.err).toContain('probe failed: git rev-list --count refs/remotes/origin/trunk..HEAD: simulated rev-list probe error');
     expect(acquire.err).toMatch(/0 uncommitted, null ahead/); // a failed count remains unknown and is refused
     expect(readFileSync(join(lane, 'file.txt'), 'utf8')).toBe('v1\n');
   });

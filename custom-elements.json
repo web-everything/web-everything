@@ -867,25 +867,144 @@
         {
           "kind": "class",
           "name": "createButton",
-          "description": "Chrome button family: icon-only buttons, icon links (rendered as <a> when given an href, e.g. the GitHub control), and aria-pressed/aria-expanded toggle buttons (the mobile-nav hamburger). Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C).",
+          "description": "A native button or link with a name in words. It is an action, a switch that is on or off, or a control that shows and hides an element; with an address it is a link. Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C).",
           "x-webeverything": {
             "webStandards": {
               "ariaPressed": {
                 "status": "WAI-ARIA",
                 "pattern": "aria-pressed turns a button into a toggle button with announced on/off state",
-                "adoption": "The toggle variant maintains aria-pressed and mirrors aria-expanded when it controls a target",
+                "adoption": "A switch carries aria-pressed, and its name stays the same in both states",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Roles/button_role"
+              },
+              "ariaExpanded": {
+                "status": "WAI-ARIA",
+                "pattern": "aria-expanded and aria-controls on the button that shows and hides an element",
+                "adoption": "A button with controls carries aria-expanded and aria-controls, and no aria-pressed",
+                "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/"
               },
               "accessibleName": {
                 "status": "WAI-ARIA",
                 "pattern": "Icon-only controls need an accessible name via aria-label",
-                "adoption": "Icon buttons/links set aria-label from the configured label",
+                "adoption": "The visible words name the button; where only an icon shows, aria-label or else label names it",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-label"
               }
             },
             "blockType": "Module",
             "status": "active"
           }
+        },
+        {
+          "kind": "class",
+          "name": "ButtonHostElement",
+          "customElement": true,
+          "tagName": "we-button",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The visible words. Without it, the text of the content. With variant \"icon\" it is the name and not shown."
+            },
+            {
+              "name": "aria-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "A longer name that starts with the visible words, or the name where only an icon shows."
+            },
+            {
+              "name": "icon",
+              "type": {
+                "text": "string"
+              },
+              "description": "A mark such as a sign, written as text."
+            },
+            {
+              "name": "variant",
+              "type": {
+                "text": "string"
+              },
+              "description": "\"icon\" shows the icon alone; the label is then its name."
+            },
+            {
+              "name": "href",
+              "type": {
+                "text": "string"
+              },
+              "description": "An address. With it the button is a link."
+            },
+            {
+              "name": "type",
+              "type": {
+                "text": "string"
+              },
+              "description": "The type of the native button: button (default) or another the page gives."
+            },
+            {
+              "name": "pressed",
+              "type": {
+                "text": "string"
+              },
+              "description": "Makes it a switch: \"false\" is off, anything else is on."
+            },
+            {
+              "name": "controls",
+              "type": {
+                "text": "string"
+              },
+              "description": "The id of the element it shows and hides."
+            },
+            {
+              "name": "open",
+              "type": {
+                "text": "string"
+              },
+              "description": "With controls: whether that element is open. \"false\" or not given is closed."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Goes to the native element, as other native attributes do."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "pressed",
+              "privacy": "public",
+              "type": {
+                "text": "boolean | null"
+              },
+              "description": "The state of a switch; null: it is no switch. Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "open",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The state of a control that shows and hides. Setting it sends no event."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The words, as text, and a drawing if there is one."
+            }
+          ],
+          "events": [
+            {
+              "name": "button-change",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "A press turned a switch over, or opened or closed what the button controls. Bubbles, can't be cancelled, sent after the state has changed."
+            }
+          ]
         }
       ],
       "exports": [
@@ -918,6 +1037,22 @@
           "name": "mountInDocument",
           "declaration": {
             "name": "mountInDocument",
+            "module": "@frontierui/blocks/button/"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "ButtonHostElement",
+          "declaration": {
+            "name": "ButtonHostElement",
+            "module": "@frontierui/blocks/button/"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerButton",
+          "declaration": {
+            "name": "registerButton",
             "module": "@frontierui/blocks/button/"
           }
         }
@@ -1073,9 +1208,39 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Checkbox",
-          "description": "Native-first over `<input type=\"checkbox\">`: a single boolean control, a checkbox group (multi-select), and the `indeterminate` (mixed) tri-state. Realizes the `input` boolean control and composes `selection` (model: multiple) for groups; the indeterminate state maps to `aria-checked=\"mixed\"` on a group parent. Zero JS for the single/standalone case (the native element IS the block); a thin behavior only coordinates a group's mixed-state parent. Sliced from #468 (form-control inventory).",
+          "name": "CheckboxElement",
+          "description": "Native-first over `<input type=\"checkbox\">`: a single boolean control, a checkbox group (multi-select), and the `indeterminate` (mixed) tri-state. Realizes the `input` boolean control and composes `selection` (model: multiple) for groups; the box above a group says all, none or some, with `aria-checked=\"mixed\"` for some. Zero JS for the single/standalone case (the native element IS the block); a thin behavior only coordinates a group. Sliced from #468 (form-control inventory).",
+          "customElement": true,
+          "tagName": "we-checkbox",
           "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the box or of the group, seen with it."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the box and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
             {
               "name": "checked",
               "type": {
@@ -1090,7 +1255,7 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "The mixed tri-state — maps to `aria-checked=\"mixed\"` on a group parent.",
+              "description": "Partly on: told as mixed and seen as its own sign. The reader's press ends it; never sent as a value.",
               "default": "false"
             },
             {
@@ -1114,7 +1279,7 @@
               "type": {
                 "text": "string"
               },
-              "description": "Form field name the value is submitted under."
+              "description": "Form field name the value is submitted under; on a group, the values of the options that are on."
             },
             {
               "name": "value",
@@ -1133,7 +1298,7 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Gets or sets the checked state.",
+              "description": "Gets or sets the checked state. Setting it sends no event.",
               "reflects": true,
               "attribute": "checked"
             },
@@ -1144,7 +1309,45 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Gets or sets the mixed tri-state (display-only; not submitted)."
+              "description": "Gets or sets the mixed tri-state (display-only; not submitted). Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed the box."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The reader's change is done. On a box it is the platform's event. On a group it is a CustomEvent, one for each change; `detail.values` holds the values that are on."
             }
           ],
           "x-webeverything": {
@@ -1161,14 +1364,60 @@
             "blockType": "Component",
             "status": "draft"
           }
+        },
+        {
+          "kind": "class",
+          "name": "CheckboxGroupElement",
+          "customElement": true,
+          "tagName": "we-checkbox-group",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the box or of the group, seen with it."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "Form field name the value is submitted under; on a group, the values of the options that are on."
+            },
+            {
+              "name": "select-all",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words of one box above, which says all, none or some and sets every box that is not disabled. Without the attribute there is none."
+            }
+          ],
+          "events": [
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The reader's change is done. On a box it is the platform's event. On a group it is a CustomEvent, one for each change; `detail.values` holds the values that are on."
+            }
+          ]
         }
       ],
       "exports": [
         {
           "kind": "js",
-          "name": "Checkbox",
+          "name": "CheckboxElement",
           "declaration": {
-            "name": "Checkbox",
+            "name": "CheckboxElement",
+            "module": "@frontierui/blocks/checkbox/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "CheckboxGroupElement",
+          "declaration": {
+            "name": "CheckboxGroupElement",
             "module": "@frontierui/blocks/checkbox/index.ts"
           }
         }
@@ -2201,7 +2450,7 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "The section starts open."
+              "description": "The section is open. It starts so, and follows the reader."
             },
             {
               "name": "name",
@@ -2211,10 +2460,27 @@
               "description": "Sections with the same name open one at a time."
             }
           ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "open",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Whether the section is open now. Setting it opens or closes the section.",
+              "reflects": true,
+              "attribute": "open"
+            }
+          ],
           "slots": [
             {
               "name": "",
               "description": "The content."
+            },
+            {
+              "name": "summary",
+              "description": "The page's own element in the summary, instead of the summary text (DC-8). Nothing in it can be pressed."
             }
           ],
           "x-webeverything": {
@@ -3127,27 +3393,314 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "InputFamily",
-          "description": "Native-first over the text-ish `<input>` family (text / number / currency / phone / masked): the formatting, masking, and typing affordances the bare element can't express, while keeping the native input as the substrate. Realizes the `input` intent. The platform `type` (`text`/`number`/`tel`/`email`/`url`) carries semantics, keyboard, and validation for free; the block adds a display-format layer (Intl) and an optional input mask over a raw value, never replacing the element. Zero JS for a plain typed input; the format/mask behavior is opt-in. Sliced from #468 (form-control inventory).",
+          "name": "TextFieldElement",
+          "description": "Native-first over the text-ish `<input>` family: a text field and a number field, each the platform's own input with a label, help, an error and, for numbers, less and more buttons and a unit around it. Realizes the `input` intent. The platform input carries semantics, keyboard, form sending and validation for free; the part never replaces it and adds no validation engine. Currency, phone and masked fields are planned: an opt-in display-format layer (Intl) and input mask over a raw value. Sliced from #468 (form-control inventory).",
+          "customElement": true,
+          "tagName": "we-text-field",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen above or beside it."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "The value the field starts with."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The field must be filled in."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "readonly",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's read-only: sent, can be read and copied."
+            },
+            {
+              "name": "type",
+              "type": {
+                "text": "'text' | 'search' | 'email' | 'url' | 'tel' | 'password'"
+              },
+              "description": "The platform input type. An unknown word is `text`.",
+              "default": "text"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the field holds. Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed what the field holds."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader's change is done."
+            }
+          ],
           "x-webeverything": {
             "implementsIntent": "input",
             "webStandards": {
               "constraintValidation": {
-                "usage": "Native-first over the text-ish `<input>` family (text / number / currency / phone / masked): preserves native constraint validation, `inputmode`, and the validity UI the bare element already provides.",
+                "usage": "Native-first over the text-ish `<input>` family: preserves native constraint validation, `inputmode`, and the validity UI the bare element already provides.",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/HTML/Constraint_validation"
               }
             },
             "blockType": "Component",
             "status": "draft"
           }
+        },
+        {
+          "kind": "class",
+          "name": "NumberInputElement",
+          "customElement": true,
+          "tagName": "we-number-input",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen above or beside it."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "The value the field starts with."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The field must be filled in."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "readonly",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's read-only: sent, can be read and copied."
+            },
+            {
+              "name": "min",
+              "type": {
+                "text": "number"
+              },
+              "description": "The smallest number allowed; also where the steps start."
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "number"
+              },
+              "description": "The largest number allowed."
+            },
+            {
+              "name": "step",
+              "type": {
+                "text": "number"
+              },
+              "description": "The distance between two allowed numbers."
+            },
+            {
+              "name": "unit",
+              "type": {
+                "text": "string"
+              },
+              "description": "Seen beside the number and told with it; not part of the value."
+            },
+            {
+              "name": "no-steps",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Leaves out the less and more buttons."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "number | null"
+              },
+              "description": "The number, or nothing when the field is empty or holds no number. Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed what the field holds."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader's change is done."
+            }
+          ]
         }
       ],
       "exports": [
         {
           "kind": "js",
-          "name": "InputFamily",
+          "name": "TextFieldElement",
           "declaration": {
-            "name": "InputFamily",
+            "name": "TextFieldElement",
+            "module": "@frontierui/blocks/input-family/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "NumberInputElement",
+          "declaration": {
+            "name": "NumberInputElement",
             "module": "@frontierui/blocks/input-family/index.ts"
           }
         }
@@ -3705,7 +4258,44 @@
         {
           "kind": "class",
           "name": "NotificationRegionElement",
-          "description": "The runnable surface that realizes the Feedback Intent — a transient, non-blocking message that appears, is accessibly announced, persists for a bounded time (or until dismissed), and is removed. It owns the general notification contract: a top-layer region host plus an injectable controller that app code calls imperatively to enqueue messages, with queueing/stacking, severity-mapped announcement, auto-timeout (paused on hover/focus, forced indefinite when an action is present), and manual dismissal. Presentation styles (toast, snackbar, banner-position, …) are the implementation's choice, not part of the contract — the block defines behaviour, the implementation picks the look. Native-first: the region mounts to the top layer via the Popover API where supported, falling back to a Web Portals mount. Composes the Message Intent (shared severity/tone vocabulary), the Live-Region Status Intent (announcement transport), the Surface Intent (card elevation/material), and the Motion Intent (enter/exit). Deliberately distinct from the OS-level Web Notifications API (system notifications, permission-gated — Web Permissions #009), from background-task-surface (#135, a persistent long-running-task surface), and from inline Message banners (structural, in-flow).",
+          "description": "The runnable surface that realizes the Feedback Intent — a transient, non-blocking message that appears, is accessibly announced, persists for a bounded time (or until dismissed), and is removed. It owns the general notification contract: a top-layer region host plus an injectable controller that app code calls imperatively to enqueue messages, with queueing/stacking, severity-mapped announcement, auto-timeout (paused on hover, on focus and while the page is hidden; forced indefinite when an action is present), and manual dismissal. Presentation styles (toast, snackbar, banner-position, …) are the implementation's choice, not part of the contract — the block defines behaviour, the implementation picks the look. Native-first: the region mounts to the top layer via the Popover API where supported, falling back to a Web Portals mount. Composes the Message Intent (shared severity/tone vocabulary), the Live-Region Status Intent (announcement transport), the Surface Intent (card elevation/material), and the Motion Intent (enter/exit). Deliberately distinct from the OS-level Web Notifications API (system notifications, permission-gated — Web Permissions #009), from background-task-surface (#135, a persistent long-running-task surface), and from inline Message banners (structural, in-flow).",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the region; without it, the part's own word."
+            },
+            {
+              "name": "stack-limit",
+              "type": {
+                "text": "number"
+              },
+              "description": "How many stand together. At 1 a new one replaces the one shown; above 1 the rest wait in order. A value that is no whole number above 0 counts as not given.",
+              "default": "1"
+            }
+          ],
+          "members": [
+            {
+              "kind": "method",
+              "name": "show",
+              "privacy": "public",
+              "description": "Takes `message`, `severity`, `duration`, `action` and `id`, shows or enqueues the notification, and returns its id. The same id again updates that notification."
+            },
+            {
+              "kind": "method",
+              "name": "dismiss",
+              "privacy": "public",
+              "description": "Closes the notification of this id, shown or waiting; an unknown id does nothing."
+            },
+            {
+              "kind": "method",
+              "name": "clear",
+              "privacy": "public",
+              "description": "Closes all, shown and waiting."
+            }
+          ],
           "events": [
             {
               "name": "notification-shown",
@@ -5451,6 +6041,24 @@
               },
               "description": "On row, tile and group. Why the title, value or heading is missing."
             }
+          ],
+          "slots": [
+            {
+              "name": "title",
+              "description": "On we-record-row. The page's own element, instead of the title text (RL-14)."
+            },
+            {
+              "name": "note",
+              "description": "On we-record-row. The page's own element, instead of the note text (RL-14)."
+            },
+            {
+              "name": "state",
+              "description": "On we-record-row. The page's own element, instead of the state word (RL-14)."
+            },
+            {
+              "name": "end",
+              "description": "On we-record-row. The page's own element, instead of the end text (RL-14)."
+            }
           ]
         },
         {
@@ -6050,9 +6658,9 @@
               "name": "values",
               "privacy": "public",
               "type": {
-                "text": "readonly unknown[]"
+                "text": "readonly (string | number | boolean | Element | null)[]"
               },
-              "description": "On we-record-column. One value per record, in the order shown."
+              "description": "On we-record-column. One value per record, in the order shown. A column with no format, or with text, also takes an element of the page (RT-11)."
             },
             {
               "kind": "field",
@@ -7246,8 +7854,74 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "SegmentedControl",
-          "description": "A single-select choice rendered as a row of adjacent buttons — the iOS/macOS segmented control, or 'pill' toggle group. It is the Selection Intent's single model in a horizontal, always-visible variant (compare radio group / select / switch): every option is visible at once and exactly one is pressed. It composes the Selection Intent (model=single, live immediacy — selecting commits immediately), Focus Delegation (roving tabindex, horizontal orientation with arrow-key movement), and the Typography / Density intents for sizing. Its options are authored as compound children (<segment> elements inside the control) that map to the value model — an instance of the cross-cutting compound-child paradigm (see #176's spin-off) shared with Tabs and the native <select>/<option>.",
+          "name": "SegmentedControlElement",
+          "description": "A single-select choice rendered as a row of adjacent buttons — the iOS/macOS segmented control, or 'pill' toggle group. It is the Selection Intent's single model in a horizontal, always-visible variant (compare radio group / select / switch): every option is visible at once (only a row too narrow for them wraps or scrolls), and exactly one is chosen, except before the first choice or after the chosen one was removed or cleared by the page, when none is. It composes the Selection Intent (model=single, live immediacy — selecting commits immediately), Focus Delegation (roving tabindex, horizontal orientation with arrow-key movement), and the Typography / Density intents for sizing. Its options are authored as compound children (<we-segment> elements inside <we-segmented-control>) that map to the value model — an instance of the cross-cutting compound-child paradigm (see #176's spin-off) shared with Tabs and the native <select>/<option>.",
+          "customElement": true,
+          "tagName": "we-segmented-control",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the group of choices."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the chosen value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "On the control: names the chosen option; without it, or with one that no option has, none is chosen at the start. On an option: its own value."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On the control: nothing can be chosen and nothing is sent. On an option: it is passed over and never chosen."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The chosen value, or nothing. Setting it sends no event; an unknown value changes nothing."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The reader chose another option."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The reader chose another option, or the chosen one was removed."
+            }
+          ],
           "x-webeverything": {
             "implementsIntent": "selection",
             "composesIntents": [
@@ -7258,21 +7932,51 @@
             ],
             "webStandards": {
               "ariaApgKeyboard": {
-                "usage": "A single-select row of adjacent buttons exposed as a `role=\"radiogroup\"` of `role=\"radio\"` segments — arrow keys move selection, one segment is `aria-checked`.",
+                "usage": "A single-select row of adjacent buttons exposed as a `role=\"radiogroup\"` of `role=\"radio\"` segments — arrow keys move selection, at most one segment is `aria-checked`.",
                 "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/radio/"
               }
             },
             "blockType": "Component",
             "status": "draft"
           }
+        },
+        {
+          "kind": "class",
+          "name": "SegmentElement",
+          "customElement": true,
+          "tagName": "we-segment",
+          "attributes": [
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "On the control: names the chosen option; without it, or with one that no option has, none is chosen at the start. On an option: its own value."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On the control: nothing can be chosen and nothing is sent. On an option: it is passed over and never chosen."
+            }
+          ]
         }
       ],
       "exports": [
         {
           "kind": "js",
-          "name": "SegmentedControl",
+          "name": "SegmentedControlElement",
           "declaration": {
-            "name": "SegmentedControl",
+            "name": "SegmentedControlElement",
+            "module": "@frontierui/blocks/segmented-control/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "SegmentElement",
+          "declaration": {
+            "name": "SegmentElement",
             "module": "@frontierui/blocks/segmented-control/index.ts"
           }
         }

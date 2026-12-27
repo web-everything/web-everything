@@ -1,5 +1,5 @@
 /**
- * Behavioral conformance vectors for Tabs (TB-1 to TB-12). Steps and keys: `tabs-harness-contract.md`.
+ * Behavioral conformance vectors for Tabs (TB-1 to TB-13). Steps and keys: `tabs-harness-contract.md`.
  */
 import type { ConformanceStep, ConformanceVectorSuite } from './schema.js';
 
@@ -38,6 +38,14 @@ const group = (id: string, steps: ConformanceStep[], expect: Record<string, unkn
     observeVia: Object.keys(expect),
   };
 };
+
+/** Eight tabs with long names: much wider, together, than the 320 pixels that the narrow cases give them. */
+const many: Tab[] = [
+  'Overview', 'Open reviews', 'Recent changes', 'Release notes', 'Team members', 'Permissions', 'Integrations', 'Audit history',
+].map((words, i) => ({ name: `t${i + 1}`, words }));
+const narrow = (): ConformanceStep => render({ tabs: many, width: 320, attributes: { activation: 'manual' } });
+const scrollList = (to: 'start' | 'middle' | 'end'): ConformanceStep => ({ do: 'scroll-list', to });
+const scrollPagePast: ConformanceStep = { do: 'scroll-page' };
 
 export const tabsSuite: ConformanceVectorSuite = {
   standard: 'tabs',
@@ -135,5 +143,15 @@ export const tabsSuite: ConformanceVectorSuite = {
     group('chosen-tab-removed', [
       render(), activate('b'), { do: 'remove', tab: 'b' }, { do: 'remove', tab: 'c' },
     ], { selectedEach: [['c'], ['a']], shown: ['a'], focused: 'tab:a' }),
+    group('narrow-list-scrolls-inside-itself', [narrow()], { sideScroll: false, listScrolls: true, tabRows: 1 }),
+    group('narrow-list-shows-where-more-follows', [
+      narrow(), scrollList('start'), scrollList('middle'), scrollList('end'),
+    ], { moreEach: [['end'], ['start', 'end'], ['start']] }),
+    group('tab-chosen-by-the-page-comes-into-view', [narrow(), scrollPagePast, set('t8')], {
+      selected: ['t8'], chosenInView: true, pageMoved: false,
+    }),
+    group('tab-with-the-focus-comes-into-view', [
+      narrow(), focus('tab:t1'), key('End'),
+    ], { focused: 'tab:t8', focusedInView: true }),
   ],
 };

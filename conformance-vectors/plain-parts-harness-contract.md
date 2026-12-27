@@ -35,6 +35,13 @@ the effect and the limit (MT-7). Also, for a meter's limit:
   then wait until they have drawn again, as after `change`.
 - `change`: remove that element (`remove`), set its `text` or `attributes`, or set the attributes of its wrapper
   (`within`); then wait until the parts have drawn again.
+- For a disclosure, a child MAY have `slot` (on the web the attribute `slot`), `id` (only how a case and a driver name
+  it) and `name` (a picture with no text in it, with this name for assistive technology).
+- `set`: the page sets `attributes` (`null` takes one away) or `properties` on the tag of the last part built, or of the
+  part `at`, counted from 0 in the order of building; with `piece`, on that piece of the part instead of on the tag.
+- `reword`: the page sets the text of its element `element` to `words`. `take-out`: it takes that element out of the
+  document. `give`: it adds the element described in `element` to the tag as its last child.
+  After each of these steps wait until the part has drawn again.
 - `activate`: act on the control of the last part built. `with` is `click`, `Enter` or `Space`.
 
 ## What a driver returns
@@ -64,6 +71,7 @@ and all that is in it. For a key that was not asked for, or before a part is bui
 | `saidOnce` | assistive technology gets it exactly once from the part, counting text in reading order, names, value texts and descriptions. Where an element is named by the part's `label`, and that label stands as text inside it, the name and that text count once. This holds for the label only: the limit's sentence (MT-11) or the reading in a name and in text counts twice. A name on an element that takes none, such as a plain `div` or `span`, does not count |
 | `nextAfterMeter` | the first thing read after the meter, in reading order, contains it |
 | `notSaid` | assistive technology gets it nowhere from the part: not as text, and not in a name, value text or description |
+| `elementsKept` | the page's element with this `id` is seen in the part and is the very one that the driver built, not a copy or a rebuilt one, and unchanged by the part (the entry is the `id`) |
 | `piecesInOrder` | the part has that piece, and it comes in reading order after the entry before (stop at the first that does not) |
 
 Words that are hidden from sight only are not visible text. They can still be part of the accessible name.
@@ -92,6 +100,8 @@ value is not readable, the driver returns them too.
 | `noHeading` | whether the part has no heading |
 | `noTooltip` | whether neither the part's own tag nor any element in it has a `title` attribute |
 | `expanded` | whether the content is open |
+| `openSaid` | two values: whether the tag has the attribute `open`, and what its property `open` gives |
+| `warned` | whether the developer was given a warning about this part |
 | `focused` | `control` when the focus is on the control, else `null` |
 | `tone` | the `data-tone` of the outermost piece |
 | `missing` | the `data-missing` of the piece that carries one, or `null` |
@@ -120,7 +130,7 @@ for `limitAt`, `limitPast`, `limitContrast` and `sameFill`, which need drawn pix
 
 The keys below are read from the web's tags, attributes, roles and `data-` names. **Only the web can grade them:**
 `role`, `noRole`, `anyRole`, `noElement`, `noNativeValue`, `noTooltip`, `pieces`, `pieceWords`, `hiddenFromAt`,
-`tone`, `missing`, `missingWords`, `exposedToAt`, `noNativeZones`, `meters`, `metersHeard`, `limitSilent` and
+`tone`, `missing`, `missingWords`, `exposedToAt`, `openSaid`, `elementsKept`, `noNativeZones`, `meters`, `metersHeard`, `limitSilent` and
 `piecesInOrder`, `limitLines`.
 
 A driver on another platform grades the other keys from what its reader gets and maps `attributes` to the inputs
@@ -139,6 +149,42 @@ A result with keys not graded does not say that the part passes the vector. A ve
 On another platform these are at least `card/heading/no-tooltip`, `disclosure/count/unreadable` and
 `disclosure/empty/says-so`; a person checks what the last two ask. The rules on the block pages still hold for
 what is not graded.
+
+## Faulty samples for a disclosure's summary and later changes
+
+Each sample MUST fail the keys of its line, in every case of its line. The cases are those under `disclosure/`.
+
+| Faulty sample | Cases | Keys |
+|---|---|---|
+| shows the summary text beside the element | `summary/element-instead-of-the-text` `later/element-given` | `noText` `nameLacks` |
+| puts a copy of the element into the summary | `summary/element-instead-of-the-text` `later/element-given` | `elementsKept` |
+| warns about every element | `summary/element-instead-of-the-text` `summary/a-drawing-with-a-name` | `warned` |
+| puts the count before the element | `summary/element-instead-of-the-text` `summary/two-in-their-order` | `textInOrder` `nameInOrder` |
+| shows only the first element | `summary/two-in-their-order` | `textInOrder` `nameInOrder` |
+| copies only the words of the element | `summary/a-heading-stays-one` | `heading` |
+| hides a drawing from assistive technology | `summary/a-drawing-with-a-name` | `nameHas` |
+| leaves the control without a name | `summary/nothing-to-say` | `named` |
+| says nothing to the developer | `summary/nothing-to-say` `summary/a-button-in-it-warns` | `warned` |
+| takes the element in the summary for content | `summary/is-no-content` | `pieces` `pieceWords` |
+| names the control once and never again | `later/words-of-the-element` `later/element-taken-out` `later/name-and-count-while-open` | `nameInOrder` `nameLacks` |
+| leaves the summary empty when the element is gone | `later/element-taken-out` | `textInOrder` `nameInOrder` |
+| puts an element that comes later into the content | `later/element-given` | `textInOrder` `noText` `nameLacks` |
+| changes the control's accessible name and not its words | `later/words-of-the-element` | `textInOrder` |
+| empties the content at a change | `later/name-and-count-while-open` | `contentText` |
+| draws itself anew at a change | `later/name-and-count-while-open` | `expanded` `focused` |
+| keeps the old shown number | `later/name-and-count-while-open` | `nameLacks` |
+| does not look at a later count | `later/count-turns-unreadable` | `missing` `missingWords` |
+| reads the attribute open only at the start | `later/open-attribute-set` `later/open-attribute-taken-away` | `expanded` `openSaid` |
+| has no property open | `later/open-property-set` `later/opened-again-after-the-reader` | `expanded` `openSaid` |
+| does not see a change on the piece | `later/open-set-on-the-piece` | `openSaid` |
+| undoes a change of open that did not come through the tag | `later/open-set-on-the-piece` `later/open-follows-the-reader` | `expanded` |
+| opens the first of a group and leaves the other open | `later/open-follows-the-group` | `expandedEach` `openSaid` |
+| says how it started, not how it is | `later/open-follows-the-reader` `later/open-follows-the-group` | `openSaid` |
+| ignores a value that it believes it has already | `later/opened-again-after-the-reader` | `expanded` |
+| reads its group only at the start | `later/joins-a-group` | `expandedEach` |
+
+Not graded there: how many `toggle` events a change gives, a framework that adds or removes the element itself, content that
+is added to the tag later, and a section that the browser opens for its own search in the page.
 
 ## Faulty samples for a meter's limit
 
@@ -215,3 +261,100 @@ input, and `observe` returns the values above. A runner then drives each vector 
 it. A JavaScript implementation imports the suites from `@webeverything/conformance-vectors`. Any other language
 reads `plain-parts.vectors.json`, which holds the same five suites as plain data. The TypeScript files are the
 source: after a change there, run `pnpm run gen:plain-parts-vectors`. A test fails when the file is out of date.
+
+## Button
+
+Suite: `button.vectors.ts`; the rules are on the button's block page. It is not one of the five suites above, and
+`plain-parts.vectors.json` does not hold it. The steps and keys above hold, with these. `name` is the accessible name
+of the native `button` or `a`. "The native element" is that element.
+
+| Step | What the driver does |
+|---|---|
+| `set` | set these `attributes` on the last part built, after it is drawn, as a page does (on the tag, or through what the factory returns), then wait until it has drawn again. With `properties`, set these properties of the tag instead. No step of the reader takes place |
+
+`activate` acts as a reader's input does, also on a disabled button, and stops a link from leaving the page.
+Where the part draws nothing, `click` sends a native `click` to the tag itself. In `children`, an entry with the element `svg` is an SVG element given by the page.
+
+| Key | The driver returns |
+|---|---|
+| `nativeType` | the `type` in effect on the native `button`; `null`: there is none |
+| `linkTo` | the `href` attribute of the native link; `null`: there is no link |
+| `pressedState` | what assistive technology gets as pressed: `true` or `false`; `null`: the part is no switch |
+| `expandedState` | what assistive technology gets as expanded: `true` or `false`; `null`: nothing |
+| `pressedProperty` | the `pressed` property of the tag, read after the last step |
+| `controlsId` | the id that the native element names with `aria-controls`; `null`: none |
+| `told` | the `detail` of each `button-change` that reached a listener on the document, in order; `cancelable: true` is added to one that can be cancelled |
+| `stateWhenTold` | for each of those events, `pressedState` or `expandedState` as read inside the listener |
+| `clicks` | how many native `click` events reached a listener on the document |
+| `pageUntouched` | whether the element of the `page` step has the same attributes and text as before, and is shown as before |
+| `drawingHidden` | whether the part holds the drawing given by the page and it is hidden from assistive technology |
+| `nativeAttributes` | for each name in the expected object, that attribute of the native element; `null`: not there |
+
+### Faulty samples for the button
+
+A sample that fails several cases has a line for each. It MUST fail every key of a line in the case of that line, and MUST
+pass every case for which it has no line. The names of the cases are those under `button/`.
+
+| Faulty sample | Case | Keys |
+|---|---|---|
+| gives a plain button no type | `kind/plain-is-a-button` | `nativeType` |
+| writes button over the type the page gave | `kind/own-type-is-kept` | `nativeType` |
+| keeps only the origin of a web address | `kind/address-makes-a-link` | `linkTo` |
+| puts a button inside the link | `kind/address-makes-a-link` | `noRole` |
+| makes a link with pressed a switch | `kind/link-is-no-switch` | `pressedState` |
+| takes no name from the content | `name/from-the-content` | `name` `text` |
+| ignores aria-label where words show | `name/longer-aria-label-is-kept` | `name` |
+| takes any aria-label | `name/other-aria-label-is-not-used` | `name` |
+| draws a button named by spaces | `empty/no-words-draws-nothing` | `drawn` `anyRole` |
+| never draws a button that began with no words | `empty/words-that-come-later-are-drawn` | `drawn` `role` `name` |
+| keeps the last words when they go | `empty/words-that-go-take-the-button` | `drawn` `anyRole` |
+| keeps the last words when they go | `empty/nothing-to-press-when-the-name-goes` | `drawn` `told` |
+| reads the icon as markup | `icon/markup-is-shown-as-text` | `text` `noElement` |
+| puts a text icon in the name | `icon/markup-is-shown-as-text` | `nameLacks` |
+| leaves a drawing open to assistive technology | `icon/drawing-is-hidden` | `drawingHidden` |
+| shows the label beside an icon that stands alone | `icon/variant-shows-the-icon-alone` | `noText` |
+| renames a switch when it is pressed | `switch/press-turns-it-over` | `name` |
+| tells the page of a switch before turning it over | `switch/press-turns-it-over` | `stateWhenTold` |
+| tells the page of a switch before turning it over | `switch/second-press-turns-it-off` | `stateWhenTold` |
+| reads false where it is no switch | `switch/plain-button-reads-null` | `pressedProperty` |
+| reads false where it is no switch | `switch/null-ends-the-switch` | `pressedProperty` |
+| reads false where it is no switch | `switch/open-makes-no-switch` | `pressedProperty` |
+| stays a switch when the page sets null | `switch/null-ends-the-switch` | `pressedState` `pressedProperty` |
+| takes no pressed that is set as a property | `switch/property-makes-a-switch` | `pressedState` `pressedProperty` |
+| takes no pressed that is set as a property | `switch/false-as-a-property-keeps-the-switch` | `pressedState` `pressedProperty` |
+| adds aria-pressed to a control that shows and hides | `controls/press-shows-and-hides` | `pressedState` |
+| adds aria-pressed to a control that shows and hides | `controls/pressed-is-not-used` | `pressedState` |
+| sends an event that can be cancelled when it shows or hides | `controls/press-shows-and-hides` | `told` |
+| sends an event that can be cancelled when it shows or hides | `controls/second-press-closes` | `told` |
+| sends an event that can be cancelled when it shows or hides | `controls/pressed-is-not-used` | `told` |
+| hides the element it names | `controls/press-shows-and-hides` | `pageUntouched` |
+| names no element with aria-controls | `controls/press-shows-and-hides` | `controlsId` |
+| tells the page when it sets pressed | `state/pressed-set-by-the-page` | `told` |
+| tells the page when it sets open | `state/open-set-by-the-page` | `told` |
+| stays closed when the page sets open | `state/open-set-by-the-page` | `expandedState` |
+| allows a javascript address | `address/javascript-is-refused` | `anyRole` `partWords` |
+| allows a javascript address | `address/set-later-is-checked-too` | `anyRole` `partWords` |
+| finds javascript only where it is written plainly | `address/disguised-javascript-is-refused` | `anyRole` `partWords` |
+| allows a data address | `address/data-is-refused` | `anyRole` `partWords` |
+| refuses a mailto address | `address/mailto-is-allowed` | `role` `linkTo` |
+| counts Enter twice on a button | `press/enter-counts-once` | `clicks` |
+| does not turn a switch over with Space | `press/space-counts-once` | `pressedState` `told` |
+| counts Space on a link | `press/link-takes-enter-only` | `clicks` |
+| keeps name, value and form on the tag | `native/attributes-reach-the-element` | `nativeAttributes` |
+| tells the page of a press on a disabled button | `native/disabled-tells-nothing` | `told` |
+| lets a link with open show and hide | `kind/link-shows-and-hides-nothing` | `expandedState` `told` |
+| tells the page of a press while it draws nothing | `empty/nothing-to-press-without-a-name` | `told` |
+| tells the page of a press while it draws nothing | `empty/nothing-to-press-when-the-name-goes` | `told` |
+| turns a switch on but never off | `switch/second-press-turns-it-off` | `pressedState` `told` `stateWhenTold` |
+| ends the switch when the page sets false | `switch/false-as-a-property-keeps-the-switch` | `pressedState` `pressedProperty` |
+| makes a switch of a button that gets open | `switch/open-makes-no-switch` | `pressedState` `pressedProperty` `told` |
+| opens but never closes | `controls/second-press-closes` | `expandedState` `told` `stateWhenTold` |
+| takes pressed before controls | `controls/pressed-is-not-used` | `pressedState` `expandedState` `told` |
+| takes no open that is set as a property | `state/open-as-a-property` | `expandedState` |
+| takes no open that is set as a property | `state/open-false-as-a-property` | `expandedState` |
+| takes false for open as true when it is set as a property | `state/open-false-as-a-property` | `expandedState` |
+| refuses only javascript and data | `address/vbscript-is-refused` | `anyRole` `partWords` |
+| refuses only javascript and data | `address/unknown-scheme-is-refused` | `anyRole` `partWords` |
+| checks only the first address | `address/set-later-is-checked-too` | `anyRole` `partWords` |
+| refuses a tel address | `address/tel-is-allowed` | `role` `linkTo` |
+| refuses a relative address | `address/relative-is-allowed` | `role` `linkTo` |

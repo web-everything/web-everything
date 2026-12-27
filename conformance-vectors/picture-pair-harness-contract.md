@@ -80,7 +80,8 @@ large view lay over it and nothing was blocked by it, without closing it.
 | `filtered` | whether a filter, blend or see-through changes the pictures |
 | `moves` | whether anything changed its place or size over time, in any step |
 
-**Web only:** `pinch`, `modal`. A driver on another platform takes them out and reports them.
+**Web only:** `pinch`, `modal`. A case with a key that a driver on another
+platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 **Closed shadow trees.** For `unseen`, look into a closed shadow tree only through a root that you kept from the start (on
 the web: wrap `attachShadow` before the part's script runs). Without that root, report that you cannot see into the tree;
