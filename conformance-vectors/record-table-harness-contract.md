@@ -34,6 +34,8 @@ Where the cell of a `focus` step holds an element, put the focus on that element
 | `field` | a text field for one line, whose label for assistive technology is `name` |
 | `drawing` | a picture with no text in it, with `name`, where given, as its name for assistive technology |
 
+With `decoration`, the page marks the element as decoration (on the web `aria-hidden="true"` on that element).
+
 ## What a driver returns
 
 Each name in `observeVia` is a key of `expect`. The driver returns one value for it, read from the built part, never
@@ -119,6 +121,8 @@ pass every case for which it has no line.
 | takes a reason it does not know as not known | `values/each-of-the-three-reasons-is-said` | `reasonsSaid` `whyNot` |
 | writes an empty text as a blank | `values/an-empty-text-is-missing` | `rows` `whyNot` |
 | writes an empty text as a blank | `element/an-element-with-nothing-to-say-is-missing` | `whyNot` |
+| writes an empty text as a blank | `element/what-names-a-row-is-no-decoration` | `whyNot` |
+| writes an empty text as a blank | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
 | takes a zero for missing | `values/zero-false-and-the-text-0-are-values` | `rows` `whyNot` |
 | calls an unreadable value no value | `values/unreadable-is-said-and-not-called-missing` | `whyNot` `reasonsSaid` |
 | calls an unreadable value no value | `element/a-described-element-and-one-in-another-format-are-unreadable` | `whyNot` |
@@ -203,6 +207,7 @@ pass every case for which it has no line.
 | draws after each change | `redraw/changes-in-one-turn-are-one-redraw` | `redraws` |
 | writes the key on the row | `redraw/a-key-is-never-shown` | `nowhere` |
 | takes an element without visible words for no value | `element/a-drawing-with-a-name-is-read` | `whyNot` |
+| takes an element without visible words for no value | `element/a-decoration-needs-no-words` | `whyNot` |
 | drops the note beside an element | `element/a-drawing-with-a-name-is-read` | `textRead` |
 | puts a copy of a button into the cell | `element/a-button-works` | `pressed` |
 | keeps a button out of the keyboard order | `element/a-button-works` | `tabStops` |
@@ -222,6 +227,12 @@ pass every case for which it has no line.
 | leaves the other cells as they were while the elements keep their places | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `textRead` |
 | shows an element with a link where the link is refused | `element/a-refused-link-does-not-come-back-in-an-element` | `elementsIn` `linkTargets` |
 | leaves an element with nothing to say as it is | `element/an-element-with-nothing-to-say-is-missing` | `whyNot` `warned` |
+| leaves an element with nothing to say as it is | `element/what-names-a-row-is-no-decoration` | `whyNot` `warned` |
+| leaves an element with nothing to say as it is | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
+| calls a decoration missing | `element/a-decoration-needs-no-words` | `whyNot` `warned` |
+| calls a decoration missing | `element/a-given-reason-stands-beside-a-decoration` | `warned` |
+| takes the element that names a row for decoration | `element/what-names-a-row-is-no-decoration` | `whyNot` `warned` |
+| drops a given reason beside a decoration | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
 
 The case names are short for `record-table/<name>`.
 

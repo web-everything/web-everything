@@ -51,11 +51,12 @@ export const samples = [
   'moves one element to the second cell that was given it',
   'leaves the other cells as they were while the elements keep their places',
   'shows an element with a link where the link is refused', 'leaves an element with nothing to say as it is',
+  'calls a decoration missing', 'takes the element that names a row for decoration', 'drops a given reason beside a decoration',
 ] as const;
 export type Sample = (typeof samples)[number];
 
 type PageElement = {
-  id: string; kind: string; words?: string; name?: string; href?: string; places: { column: string; record: number }[];
+  id: string; kind: string; words?: string; name?: string; href?: string; decoration?: boolean; places: { column: string; record: number }[];
 };
 
 /** What the part can read of an element: its words, else its name. Into a closed one it cannot look. */
@@ -87,19 +88,25 @@ function runElements(vector: ConformanceVector, fault?: Sample): Record<string, 
     steps: [{ ...first, columns: list }, ...(set ? [{ ...set, columns: {} }] : [])],
   } as unknown as ConformanceVector, fault);
 
-  type Place = { element: PageElement; key: string; record: number; stands: boolean; nothing: boolean; link: unknown; refused: boolean };
+  type Place = { element: PageElement; key: string; record: number; stands: boolean; nothing: boolean; reasonGiven: boolean; link: unknown; refused: boolean };
   const places: Place[] = after.flatMap((element) => element.places.map((at, i) => {
     const column = columns.find((c) => c.attributes.key === at.column)!;
     const inText = (column.attributes.format ?? 'text') === 'text' || is('puts an element into a column of any format');
     const only = (i > 0) === (element.places.length > 1 && is('moves one element to the second cell that was given it'));
+    // The first column names the record, so what stands there is never decoration.
+    const decorates = element.decoration === true && !is('calls a decoration missing')
+      && (at.column !== columns[0].attributes.key || is('takes the element that names a row for decoration'));
     return {
-      element, key: at.column, record: at.record, stands: inText && only, nothing: !readable(element),
+      element, key: at.column, record: at.record, stands: inText && only, nothing: !readable(element) && !decorates,
+      reasonGiven: Boolean(column.properties.absences?.[at.record]) && !is('drops a given reason beside a decoration'),
       link: column.properties.links?.[at.record], refused: false,
     };
   }));
-  const saysOf = (one: PageElement) => {
+  const saysOf = ({ element: one, nothing, reasonGiven }: Place) => {
     if (!one.words && is('takes an element without visible words for no value')) return '';
-    return readable(one) || (is('leaves an element with nothing to say as it is') ? ' ' : '');
+    // A blank is a value that shows nothing; an empty text is a missing one.
+    const blank = (!nothing && !reasonGiven) || is('leaves an element with nothing to say as it is');
+    return readable(one) || (blank ? ' ' : '');
   };
   /** The columns with what each element says as the value; an element that cannot stand there is an unreadable value. */
   const filled = (says: (place: Place) => unknown, links: (place: Place) => unknown) => columns.map((c) => {
@@ -124,7 +131,7 @@ function runElements(vector: ConformanceVector, fault?: Sample): Record<string, 
     && !is('shows an element with a link where the link is refused');
   // A link that is given for an element is not used; a refusal is still said.
   const table = plainOf(filled(
-    (one) => (keptOut(one) && !readable(one.element) ? {} : saysOf(one.element)), (one) => (one.refused ? one.link : undefined),
+    (one) => (keptOut(one) && !readable(one.element) ? {} : saysOf(one)), (one) => (one.refused ? one.link : undefined),
   ));
   const hiddenAt = (one: Place) => cellOf(table, one)?.hidden ?? false;
 

@@ -18,6 +18,7 @@ never asks for class names or a markup shape.
   (on the web a child of the row with that `slot`), in the order of the list, before the row is connected. Its `id` is
   only how a case and a driver name it. A press on a link of the page is followed as on any page.
 - `reword`: the page sets the `words` of the element `element` to these, and waits until the row is drawn.
+- `unmark`: the page takes the mark of decoration off the element `element`, and waits until the row is drawn.
 - `take-out`: the page takes the element `element` out of the row again, and waits until it is drawn.
 
 An element's `kind` says what the driver builds:
@@ -30,6 +31,8 @@ An element's `kind` says what the driver builds:
 | `field` | a text field for one line, whose label for assistive technology is `name` |
 | `drawing` | a picture with no text in it, with `name`, where given, as its name for assistive technology |
 | `closed` | an element that shows `words` but lets no code outside it read them (on the web, inside a shadow root of its own), with `name`, where given, as its name for assistive technology |
+
+With `decoration`, the page marks the element as decoration (on the web `aria-hidden="true"` on that element).
 
 ## What a driver returns
 
@@ -68,7 +71,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `followed` | the one address followed when the middle of the page's own link is pressed; `null` when the press follows nothing |
 | `elementsClear` | whether every point inside each of the page's links and buttons leads to that element |
 | `warned` | whether the developer was given a warning about this row |
-| `saysMissing` | whether visible words say, where the title would stand, that it is missing |
+| `saysMissing` | whether visible words say, in the place of an element of the page, that a value is missing there |
 
 **Web only:** `lines`, `lineCount`, `unreadableLines`, `noElement`, `actionWords`, `actionPieces`, `nested`, `elementsKept`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
@@ -87,7 +90,7 @@ a button that leads nowhere.
 | drops the line it cannot read | `unreadable-note-line-is-said` `a-number-that-is-not-finite-is-said` | `lineCount` `unreadableLines` |
 | writes an object as it comes | `unreadable-note-line-is-said` | `noText` `unreadableLines` |
 | writes a number that is not finite as it comes | `a-number-that-is-not-finite-is-said` | `unreadableLines` |
-| reads a note line as markup | `note-line-written-as-text` `a-text-of-markup-stays-text` | `lines` `noElement` |
+| reads a note line as markup | `note-line-written-as-text` | `lines` `noElement` |
 | names the action by its word alone | `action-named-after-the-record` `action-with-its-own-subject` `title-link-and-action` `the-keyboard-reaches-the-pages-controls` `the-action-takes-the-elements-words-once` `an-element-named-for-assistive-technology-is-not-missing` `a-closed-element-with-a-name-is-not-missing` `words-that-change-are-followed` `an-element-taken-out-gives-the-text-back` | `tabStops` |
 | shows the long name instead of the word | `action-named-after-the-record` `action-with-its-own-subject` | `actionWords` |
 | puts the action before the title | `action-named-after-the-record` `title-link-and-action` `narrow-screen-keeps-the-action` `words-that-change-are-followed` | `textInOrder` |
@@ -134,7 +137,12 @@ a button that leads nowhere.
 | reaches the elements after the action | `the-keyboard-reaches-the-pages-controls` | `tabStops` |
 | lets the row's press area cover an element | `the-keyboard-reaches-the-pages-controls` | `elementsClear` |
 | says the words and the name of an element | `the-action-takes-the-elements-words-once` | `tabStops` |
-| leaves an element with nothing to say as it is | `an-element-with-nothing-to-say-is-missing` `a-closed-element-without-a-name-is-missing` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `an-element-with-nothing-to-say-is-missing` `a-closed-element-without-a-name-is-missing` `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` `a-title-is-no-decoration` | `saysMissing` `warned` |
+| says only of a title that it is missing | `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
+| calls a decoration missing | `a-decoration-needs-no-words` | `saysMissing` `warned` |
+| takes out a decoration | `a-decoration-needs-no-words` | `elementsShown` |
+| keeps quiet when the mark of decoration goes | `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
+| takes a title for decoration | `a-title-is-no-decoration` | `saysMissing` `warned` |
 | calls an element without visible words missing | `an-element-named-for-assistive-technology-is-not-missing` | `saysMissing` `warned` |
 | calls an element it cannot read missing | `a-closed-element-with-a-name-is-not-missing` | `saysMissing` |
 | shows an element beside a hidden entry | `a-hidden-title-shows-no-element` | `elementsShown` `noText` `notTold` |
