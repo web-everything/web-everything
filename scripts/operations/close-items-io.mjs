@@ -11,7 +11,7 @@ import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
 import { readQueueFile, writeQueueFile, removeFromQueue, resolveQueuePath } from '../conveyor/queue-store.mjs';
 import { CLOSE_ITEMS_EFFECT } from './close-items.mjs';
 import { REOPEN_ITEMS_EFFECT } from './reopen-items.mjs';
-const matter = createRequire(import.meta.url)('gray-matter');
+const matter = createRequire(import.meta.url)('../lib/front-matter.cjs');
 const GH_FILES_OPTS = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, timeout: 120_000, killSignal: 'SIGKILL' };
 /** Every changed path of one PR, renamed-from paths included. REST pages fully; `gh pr view` stops at 100 files. */
 function readPrFiles({ repo, number, exec }) {

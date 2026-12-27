@@ -23,12 +23,12 @@ const { readdirSync, readFileSync, existsSync } = require('node:fs');
 const { join } = require('node:path');
 const { isTerminalStatus } = require('../../scripts/lib/backlog-status.cjs');
 const { readRaisedBy, withRaisedBy } = require('../../scripts/lib/raised-by.cjs');
-const matter = require('gray-matter');
+const matter = require('../../scripts/lib/front-matter.cjs');
 const { createHash } = require('node:crypto');
 const { createBacklogIndex } = require('../../scripts/lib/backlog-index.cjs');
 // The cache key covers every file whose content changes what a card loads as: this loader, the shared scope
 // glob-overlap rule normalizeScope calls (editing that rule alone must invalidate the cached index), and gray-matter.
-const LOADER_VERSION_FILES = [__filename, require.resolve('../../scripts/lib/scope-glob-overlap.cjs')];
+const LOADER_VERSION_FILES = [__filename, require.resolve('../../scripts/lib/scope-glob-overlap.cjs'), require.resolve('../../scripts/lib/front-matter.cjs')];
 const computeLoaderVersion = (read = (path) => readFileSync(path)) => {
   const hash = createHash('sha1');
   for (const file of LOADER_VERSION_FILES) hash.update(read(file));

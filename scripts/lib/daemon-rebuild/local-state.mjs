@@ -51,7 +51,7 @@ export function pruneLandedBacklogSidecars({ git, root, paths, mainSha, alert, d
         // malformed documents, aliases/merges and body examples cannot authorize unlinking.
         // gray-matter is loaded lazily (only when a landing blob is actually validated) so merely importing this
         // module never needs node_modules — throwaway script-tree clones (e.g. backlog.mjs CLI tests) have none.
-        const data = createRequire(import.meta.url)('gray-matter')(fm[0]).data;
+        const data = createRequire(import.meta.url)('../front-matter.cjs')(fm[0]).data;
         const lines = fm[1].split(/\r?\n/).filter((line) => /^bornAs:/.test(line));
         if (lines.length !== 1 || !/^bornAs:[ \t]*(?:x[0-9a-z]{6}|'x[0-9a-z]{6}'|"x[0-9a-z]{6}")[ \t]*$/.test(lines[0])) continue;
         // Same scalar convention as backlog/frontmatter.mjs readField, after stricter validation.
