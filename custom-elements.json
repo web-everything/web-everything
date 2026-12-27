@@ -2201,7 +2201,7 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "The section starts open."
+              "description": "The section is open. It starts so, and follows the reader."
             },
             {
               "name": "name",
@@ -2211,10 +2211,27 @@
               "description": "Sections with the same name open one at a time."
             }
           ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "open",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Whether the section is open now. Setting it opens or closes the section.",
+              "reflects": true,
+              "attribute": "open"
+            }
+          ],
           "slots": [
             {
               "name": "",
               "description": "The content."
+            },
+            {
+              "name": "summary",
+              "description": "The page's own element in the summary, instead of the summary text (DC-8). Nothing in it can be pressed."
             }
           ],
           "x-webeverything": {
@@ -5451,6 +5468,24 @@
               },
               "description": "On row, tile and group. Why the title, value or heading is missing."
             }
+          ],
+          "slots": [
+            {
+              "name": "title",
+              "description": "On we-record-row. The page's own element, instead of the title text (RL-14)."
+            },
+            {
+              "name": "note",
+              "description": "On we-record-row. The page's own element, instead of the note text (RL-14)."
+            },
+            {
+              "name": "state",
+              "description": "On we-record-row. The page's own element, instead of the state word (RL-14)."
+            },
+            {
+              "name": "end",
+              "description": "On we-record-row. The page's own element, instead of the end text (RL-14)."
+            }
           ]
         },
         {
@@ -6050,9 +6085,9 @@
               "name": "values",
               "privacy": "public",
               "type": {
-                "text": "readonly unknown[]"
+                "text": "readonly (string | number | boolean | Element | null)[]"
               },
-              "description": "On we-record-column. One value per record, in the order shown."
+              "description": "On we-record-column. One value per record, in the order shown. A column with no format, or with text, also takes an element of the page (RT-11)."
             },
             {
               "kind": "field",

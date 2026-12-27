@@ -66,9 +66,16 @@ one sample that breaks that key MUST fail.
 `source`, `coloured`, `sameColours`, `colouredEach`, `scrolls`, `pageScrolls` and `buttonWords` need a real browser or
 a screen. The cases that expect colours need a language that the part knows (`html` and `js` here); a part or a platform
 that colours nothing reports them as not run. **Web only:** `noElement`, `eventBubbles`, `pageScrolls`. On another
-platform a driver maps `code`, the content and `code-copy` to the inputs and the event of its own part, takes out of
-`observeVia` and `expect` the keys that it cannot read, and reports them. A case with a `define` step or `define: false`
+platform a driver maps `code`, the content and `code-copy` to the inputs and the event of its own part, and a
+case with a key that it cannot read is reported as incomplete, with the name of each such key, and never as passed. A case with a `define` step or `define: false`
 is for a platform where a part is defined after its content is there.
+
+The reporting model in [`__tests__/code-view.fixture.ts`](./__tests__/code-view.fixture.ts) is exercised by
+[`__tests__/code-view.vectors.test.ts`](./__tests__/code-view.vectors.test.ts): **reports a case as incomplete,
+never passed, and names each missing observation** (also undefined and inherited observations), and **reports
+readable failures alongside every unreadable key**. In this model a driver omits keys that it cannot read;
+the report names all of them in `incomplete` and sets `passed` to false even if the driver supplies `passed: true`. These tests
+prove the reporting model; each implementation still has to prove its own driver.
 
 ## Faulty samples
 

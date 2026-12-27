@@ -1,6 +1,6 @@
 # Record Table: how to grade an implementation
 
-Suite: `record-table.vectors.ts`, rules RV-1 to RV-17, RS-1 to RS-4 and RT-1 to RT-10 of the Record Table page; the
+Suite: `record-table.vectors.ts`, rules RV-1 to RV-18, RS-1 to RS-4 and RT-1 to RT-11 of the Record Table page; the
 table at the end says which have a case. A case asks only for what a reader or a page can observe, and for the `data-`
 names that the pages give. It never asks for class names or a markup shape.
 
@@ -17,6 +17,22 @@ names that the pages give. It never asks for class names or a markup shape.
 - `scroll`: scroll what scrolls sideways in the table as far as it goes; where nothing does, do nothing.
 - `set`: set `properties` of the table and, for each column named by its `key` in `columns`, its lists, all in the same
   turn of the page's script, with the part in place. Then wait until it is drawn again.
+
+Where `render` has `elements`, build each one as below, and put the element itself into `values` of the column
+`column` at place `record`, for each of its `places`, before anything is connected. Its `id` is only how a case and a
+driver name it; in `set`, `elements` gives all places anew, and an `id` used before is the very element built before.
+Where the cell of a `focus` step holds an element, put the focus on that element, or on what takes it inside.
+
+- `press`: press the element `element` with a pointer.
+- `type`: the reader types `text` in the element `element`.
+
+| `kind` | The driver builds |
+|---|---|
+| `link` | a link of the page to the address `href`, that shows `words` |
+| `button` | a button that shows `words`; the page listens on that button for its press |
+| `badge` | a plain element that shows `words` and takes no focus and no press |
+| `field` | a text field for one line, whose label for assistive technology is `name` |
+| `drawing` | a picture with no text in it, with `name`, where given, as its name for assistive technology |
 
 ## What a driver returns
 
@@ -73,13 +89,20 @@ by column.
 | `focusName` | the name of what has the focus |
 | `scrollKept` | whether what scrolls sideways stands where it stood before the last `set` |
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
+| `elementsIn` | per element that a reader sees in a cell, `[record, column, id]`, record by record and in a record column by column; an element that the case did not give has the id `built` |
+| `elementsKept` | of those, the `id` of each that is the very element the driver built, not a copy or a rebuilt one, unchanged by the table |
+| `pressed` | the `id` of each element whose press the page heard, in order |
+| `typed` | the text in the field where the reader typed |
+| `warned` | whether the developer was given a warning about this table |
 
 **Web only:** `noElement`, `cellTones`, `places`, `recordsHold`, `piecesHeld`, `foreignPieces`, `columnsMarked`,
-`missingOn`, `noHandle`, `originOnly`. A driver on another platform takes them out and reports them.
+`missingOn`, `noHandle`, `originOnly`, `elementsKept`. A case with a key that a driver on another
+platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
 
-Each sample MUST fail the keys of its line in its case, and MUST NOT fail any other case.
+A sample that fails several cases has a line for each. It MUST fail every key of a line in the case of that line, and MUST
+pass every case for which it has no line.
 
 | Faulty sample | Case | Keys |
 |---|---|---|
@@ -95,19 +118,27 @@ Each sample MUST fail the keys of its line in its case, and MUST NOT fail any ot
 | stops at the shortest list | `values/a-shorter-list-gives-missing-places` | `rows` `whyNot` |
 | takes a reason it does not know as not known | `values/each-of-the-three-reasons-is-said` | `reasonsSaid` `whyNot` |
 | writes an empty text as a blank | `values/an-empty-text-is-missing` | `rows` `whyNot` |
+| writes an empty text as a blank | `element/an-element-with-nothing-to-say-is-missing` | `whyNot` |
 | takes a zero for missing | `values/zero-false-and-the-text-0-are-values` | `rows` `whyNot` |
 | calls an unreadable value no value | `values/unreadable-is-said-and-not-called-missing` | `whyNot` `reasonsSaid` |
+| calls an unreadable value no value | `element/a-described-element-and-one-in-another-format-are-unreadable` | `whyNot` |
+| calls an unreadable value no value | `element/one-element-given-for-two-cells-stands-once` | `whyNot` |
 | writes an object as it comes | `values/unreadable-is-said-and-not-called-missing` | `rows` `noText` `whyNot` |
+| writes an object as it comes | `element/a-described-element-and-one-in-another-format-are-unreadable` | `whyNot` |
+| writes an object as it comes | `element/one-element-given-for-two-cells-stands-once` | `whyNot` |
 | moves a date that does not exist to the next one | `values/unreadable-is-said-and-not-called-missing` | `rows` |
 | writes the partial count of the first record only | `values/a-partial-figure-says-how-many-of-how-many` | `covered` |
 | writes the partial count when nothing is missing | `values/no-partial-count-when-nothing-is-missing` | `covered` `noText` |
 | leaves out a column whose values are all hidden | `values/a-column-of-hidden-values-stays` | `columnHeaders` |
+| leaves out a column whose values are all hidden | `element/hidden-wins` | `whyNot` |
 | blocks script addresses only | `links/only-a-plain-web-address-is-linked` | `linkTargets` |
 | compares the scheme letter for letter | `links/only-a-plain-web-address-is-linked` | `linkTargets` |
 | looks at the scheme and not at the user name | `links/only-a-plain-web-address-is-linked` | `linkTargets` |
 | drops the text with the address it will not link | `links/only-a-plain-web-address-is-linked` | `rows` |
 | takes false for no link given | `links/a-refused-link-keeps-its-text-and-says-so` | `refusedSaid` |
+| takes false for no link given | `element/a-refused-link-does-not-come-back-in-an-element` | `refusedSaid` |
 | drops a refused link without a word | `links/a-refused-link-keeps-its-text-and-says-so` | `refusedSaid` |
+| drops a refused link without a word | `element/a-refused-link-does-not-come-back-in-an-element` | `refusedSaid` |
 | follows a link object that has no kind | `links/a-refused-link-keeps-its-text-and-says-so` | `linkTargets` `refusedSaid` |
 | leads away without showing where | `links/another-origin-is-shown` | `originsShown` |
 | leaves out the origin of an address object on its own site | `links/another-origin-is-shown` | `originsShown` |
@@ -124,8 +155,11 @@ Each sample MUST fail the keys of its line in its case, and MUST NOT fail any ot
 | writes a boolean in a text column as it comes | `text/a-boolean-is-said-as-yes-or-no` | `rows` |
 | draws the table without table roles | `structure/a-table-with-column-and-row-headers` | `tables` |
 | heads each row by its second cell | `structure/a-table-with-column-and-row-headers` | `rowHeaders` |
+| heads each row by its second cell | `element/the-first-columns-element-names-the-row` | `rowHeaders` |
 | names no more than two column headers | `structure/a-table-with-column-and-row-headers` | `columnHeaders` |
 | stops the keyboard on every cell | `structure/a-table-with-column-and-row-headers` | `tabStops` |
+| stops the keyboard on every cell | `element/a-button-works` | `tabStops` |
+| stops the keyboard on every cell | `element/a-described-element-and-one-in-another-format-are-unreadable` | `tabStops` |
 | keeps a visible caption out of the name | `structure/a-table-with-column-and-row-headers` | `tableName` |
 | takes the name away with the hidden caption | `structure/a-hidden-caption-still-names-the-table` | `tableName` |
 | shows a caption that was to be hidden | `structure/a-hidden-caption-still-names-the-table` | `captionShown` |
@@ -168,6 +202,26 @@ Each sample MUST fail the keys of its line in its case, and MUST NOT fail any ot
 | loses the focus whenever there are no keys | `redraw/without-keys-link-and-name-find-the-record` | `focusOn` |
 | draws after each change | `redraw/changes-in-one-turn-are-one-redraw` | `redraws` |
 | writes the key on the row | `redraw/a-key-is-never-shown` | `nowhere` |
+| takes an element without visible words for no value | `element/a-drawing-with-a-name-is-read` | `whyNot` |
+| drops the note beside an element | `element/a-drawing-with-a-name-is-read` | `textRead` |
+| puts a copy of a button into the cell | `element/a-button-works` | `pressed` |
+| keeps a button out of the keyboard order | `element/a-button-works` | `tabStops` |
+| builds an element from an object that describes one | `element/a-described-element-and-one-in-another-format-are-unreadable` | `elementsIn` `whyNot` |
+| puts an element into a column of any format | `element/a-described-element-and-one-in-another-format-are-unreadable` | `elementsIn` `whyNot` |
+| shows an element beside a hidden entry | `element/hidden-wins` | `elementsIn` |
+| says nothing to the developer about a hidden element | `element/hidden-wins` | `warned` |
+| leaves a row headed by an element without a name | `element/the-first-columns-element-names-the-row` | `rowHeaders` |
+| uses the link given for an element | `element/the-first-columns-element-names-the-row` | `linkTargets` |
+| does not warn about a link given for an element | `element/the-first-columns-element-names-the-row` | `warned` |
+| takes an element out of its place in a redraw | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `focusOn` |
+| builds a given element anew in a redraw | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `elementsKept` `typed` |
+| leaves the elements at their old places | `element/records-in-another-order-move-the-element` | `elementsIn` |
+| loses the focus of an element that moves | `element/records-in-another-order-move-the-element` | `focusOn` |
+| clears what was typed when an element moves | `element/records-in-another-order-move-the-element` | `typed` |
+| moves one element to the second cell that was given it | `element/one-element-given-for-two-cells-stands-once` | `elementsIn` |
+| leaves the other cells as they were while the elements keep their places | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `textRead` |
+| shows an element with a link where the link is refused | `element/a-refused-link-does-not-come-back-in-an-element` | `elementsIn` `linkTargets` |
+| leaves an element with nothing to say as it is | `element/an-element-with-nothing-to-say-is-missing` | `whyNot` `warned` |
 
 The case names are short for `record-table/<name>`.
 
@@ -197,6 +251,7 @@ reads them. Each rule below says what has no case.
 | RV-15 | `values/a-column-of-hidden-values-stays` | what the composer of a page may leave out: it is asked of the page |
 | RV-16 | `redraw/*` | folds that a reader opened, focus on a region or a button, an attribute or column changed, and that a redraw is not announced |
 | RV-17 | | a warning to a developer is nothing a reader or a page observes, and it is a SHOULD |
+| RV-18 | `element/*` | words that change later, an element that cannot be looked into, and markup as a text (a row's cases in the Record List suite hold these); that the page may style its element |
 | RS-1 | `names/what-is-drawn-carries-its-name` | the names of a part that a case does not draw |
 | RS-2 | `names/*`, `tones/an-unknown-word-or-a-missing-value-has-no-tone`, `hidden/*` | |
 | RS-3 | | asked of the page that styles the part |
@@ -211,6 +266,7 @@ reads them. Each rule below says what has no case.
 | RT-8 | `narrow/values-stay-reachable-and-said-where` | a row that opens, which a part MAY draw |
 | RT-9 | `trend/the-line-is-decoration-beside-its-text`, `trend/hidden-trend-text-never-hides-a-missing-value` | hidden trend text beside a link or a state word |
 | RT-10 | `trend/a-gap-stays-a-gap` | |
+| RT-11 | `element/*` | a partial count beside an element; a column with `format` `date-time` or `status`; a search that reads the element's words |
 
 ## Running them against an implementation
 

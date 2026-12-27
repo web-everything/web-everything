@@ -1,6 +1,7 @@
 /**
  * Behavioral conformance vectors for the note lines and the action of a Record List row (RL-10 to RL-13), and for what
- * is set on a row after it is drawn (RV-16). Steps and keys: `record-list-harness-contract.md`.
+ * is set on a row after it is drawn (RV-16), and for the page's own elements in a row (RL-14, RV-18).
+ * Steps and keys: `record-list-harness-contract.md`.
  */
 import type { ConformanceVectorSuite } from './schema.js';
 
@@ -29,6 +30,37 @@ const row = (
     observeVia: Object.keys(expect),
   };
 };
+
+/** An element of the page's own. The driver builds it by its kind and gives it to the row in the slot `slot`. */
+const el = (
+  id: string,
+  slot: 'title' | 'note' | 'state' | 'end',
+  kind: 'link' | 'button' | 'badge' | 'field' | 'drawing' | 'closed',
+  more: { words?: string; name?: string; href?: string } = {},
+) => ({ id, slot, kind, ...more });
+
+/** A row with the page's own elements, and what the page does to them after it is drawn. */
+const withElements = (
+  id: string,
+  attributes: Record<string, string>,
+  elements: ReturnType<typeof el>[],
+  expect: Record<string, unknown>,
+  after: { do: string; element: string; words?: string }[] = [],
+  properties: Record<string, unknown> = {},
+) => {
+  const lists = Object.keys(expect).filter((key) => Array.isArray(expect[key]));
+  return {
+    id: `record-list/row/${id}`,
+    contract,
+    steps: [{ do: 'render', width: 800, attributes, properties, elements }, ...after],
+    expect: { ...expect, matchers: Object.fromEntries(lists.map((key) => [key, 'deep-equal' as const])) },
+    observeVia: Object.keys(expect),
+  };
+};
+
+const places = ['Price rounding', 'Waiting 2 days', 'New', '3 days'];
+const texts = { title: 'Title text', note: 'Note text', state: 'State text', end: 'End text' };
+const titleBadge = el('t', 'title', 'badge', { words: title });
 
 const lines = ['In checkout', 'Waiting 2 days', 'Holds 3 steps'];
 const review = { action: 'Review', 'action-href': '/reviews/7' };
@@ -116,5 +148,66 @@ export const recordListSuite: ConformanceVectorSuite = {
       sideScroll: false, actionShown: true, actionBigEnough: true, tabStops: [long, `Review: ${long}`],
       pressRowSafe: true, actionClear: true, textInOrder: [long, 'Review'],
     }, 320),
+    // The page gives them last place first, so that only the row's own order puts them right.
+    withElements('elements-in-the-four-places', texts, [
+      el('e', 'end', 'badge', { words: places[3] }), el('s', 'state', 'badge', { words: places[2] }),
+      el('n', 'note', 'badge', { words: places[1] }), el('t', 'title', 'badge', { words: places[0] }),
+    ], {
+      elementsShown: ['t', 'n', 's', 'e'], elementsKept: ['t', 'n', 's', 'e'], textInOrder: places, toldInOrder: places,
+      noText: Object.values(texts),
+    }),
+    withElements('two-elements-for-one-place', { title }, [
+      el('e1', 'end', 'badge', { words: 'One week' }), el('e2', 'end', 'badge', { words: 'Two people' }),
+    ], { elementsShown: ['e1', 'e2'], textInOrder: ['One week', 'Two people'] }),
+    withElements('a-text-of-markup-stays-text', { title: '<a href="/x">Open</a>', end: '<b>3 days</b>' }, [], {
+      text: ['<a href="/x">Open</a>', '<b>3 days</b>'], noElement: ['b'],
+    }),
+    withElements('a-link-beside-a-title-element-is-not-used', { title: texts.title, href: '/items/7' }, [
+      el('t', 'title', 'link', { words: title, href: '/own/7' }),
+    ], { followed: '/own/7', nested: false, warned: true }),
+    withElements('the-keyboard-reaches-the-pages-controls', { ...both, title }, [
+      el('n', 'note', 'button', { words: 'Copy the name' }),
+      el('s', 'state', 'link', { words: 'Second try', href: '/tries/2' }),
+    ], { tabStops: [title, 'Copy the name', 'Second try', own], elementsClear: true }),
+    withElements('the-action-takes-the-elements-words-once', review, [
+      el('t', 'title', 'badge', { words: title, name: title }),
+    ], { tabStops: [own] }),
+    // The action keeps its own rules beside an element: which address may be followed does not depend on it.
+    withElements('a-script-address-beside-an-element-is-no-link', {
+      action: 'Review', 'action-href': 'JavaScript:void(0)',
+    }, [titleBadge], { tabStops: [], pressAction: null }),
+    withElements('a-refused-action-beside-an-element-says-so', { ...review, 'action-refused': '' }, [titleBadge], {
+      tabStops: [], saysRefused: true, pressAction: null,
+    }),
+    withElements('the-link-object-comes-first-beside-an-element', review, [titleBadge], { pressAction: '/reviews/8' }, [], {
+      actionLink: { kind: 'record', state: 'resolved', href: '/reviews/8', standard: 'review', id: '8' },
+    }),
+    withElements('an-element-with-nothing-to-say-is-missing', {}, [el('t', 'title', 'drawing')], {
+      saysMissing: true, warned: true,
+    }),
+    withElements('an-element-named-for-assistive-technology-is-not-missing', review, [
+      el('t', 'title', 'drawing', { name: title }),
+    ], { saysMissing: false, warned: false, tabStops: [own] }),
+    // Nobody outside a closed element can tell whether it says something, so the page names it.
+    withElements('a-closed-element-with-a-name-is-not-missing', review, [
+      el('t', 'title', 'closed', { words: title, name: title }),
+    ], { saysMissing: false, warned: false, elementsShown: ['t'], tabStops: [own] }),
+    withElements('a-closed-element-without-a-name-is-missing', {}, [el('t', 'title', 'closed', { words: title })], {
+      saysMissing: true, warned: true, elementsShown: ['t'],
+    }),
+    withElements('a-refused-link-does-not-come-back-in-an-element', { title: texts.title, 'link-refused': '' }, [
+      el('t', 'title', 'link', { words: title, href: '/own/7' }),
+    ], { elementsShown: [], text: [title], followed: null, saysRefused: true, warned: true }),
+    withElements('a-hidden-title-shows-no-element', {}, [titleBadge], {
+      elementsShown: [], noText: [title], notTold: [title], saysHidden: true, warned: true,
+    }, [], { absence: { reason: 'hidden' } }),
+    withElements('words-that-change-are-followed', review, [titleBadge], {
+      textInOrder: [`${title}, second try`, 'Review'], tabStops: [`${own}, second try`],
+    }, [{ do: 'reword', element: 't', words: `${title}, second try` }]),
+    withElements('an-element-taken-out-gives-the-text-back', { ...review, title }, [
+      el('t', 'title', 'badge', { words: 'From the page' }),
+    ], {
+      elementsShown: [], text: [title], noText: ['From the page'], tabStops: [own],
+    }, [{ do: 'take-out', element: 't' }]),
   ],
 };

@@ -4,15 +4,15 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { codeViewSuite } from '../code-view.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
-import { runVector, samples, type Sample } from './code-view.fixture.js';
+import { reportVector, runVector, samples, type Sample } from './code-view.fixture.js';
 
 const short = (id: string) => id.replace('code-view/block/', '');
 const cases = codeViewSuite.vectors;
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The keys of the case that do not come out as expected. */
 function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
-  return v.observeVia.filter((key) => !same(got[key], (v.expect as Record<string, unknown>)[key]));
+  const report = reportVector(v, got);
+  return [...report.wrong, ...report.incomplete];
 }
 
 const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../code-view-harness-contract.md');
@@ -38,6 +38,51 @@ describe('code view on the model', () => {
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
     expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  it.each(['missing', 'undefined', 'inherited'] as const)(
+    'reports a case as incomplete, never passed, and names each %s observation', (way) => {
+      for (const v of cases) {
+        const right = runVector(v);
+        for (const key of v.observeVia) {
+          const observed: Record<string, unknown> = { ...right, passed: true };
+          if (way === 'undefined') observed[key] = undefined;
+          else {
+            delete observed[key];
+            if (way === 'inherited') Object.setPrototypeOf(observed, { [key]: right[key] });
+          }
+          expect(reportVector(v, observed), `${v.id}: ${key}`).toEqual({
+            id: v.id, passed: false, incomplete: [key], wrong: [],
+          });
+        }
+        // A driver that skips the whole case must name every requested key too.
+        expect(reportVector(v, { passed: true })).toEqual({
+          id: v.id, passed: false, incomplete: [...v.observeVia], wrong: [],
+        });
+      }
+    },
+  );
+
+  it('reports readable failures alongside every unreadable key', () => {
+    const v = cases.find((one) => short(one.id) === 'wide-source-scrolls')!;
+    const observed: Record<string, unknown> = { ...runVector(v), scrolls: false };
+    delete observed.pageScrolls;
+    delete observed.sourceStop;
+    expect(reportVector(v, observed)).toEqual({
+      id: v.id, passed: false, incomplete: ['pageScrolls', 'sourceStop'], wrong: ['scrolls'],
+    });
+  });
+
+  it('passes complete observations including false, null and lists, and fails readable faults', () => {
+    for (const v of cases) {
+      expect(reportVector(v, runVector(v))).toEqual({
+        id: v.id, passed: true, incomplete: [], wrong: [],
+      });
+    }
+    const v = cases.find((one) => short(one.id) === 'source-as-text')!;
+    expect(reportVector(v, runVector(v, 'leaves out the indent of code'))).toEqual({
+      id: v.id, passed: false, incomplete: [], wrong: ['source'],
+    });
   });
 
   it.each([

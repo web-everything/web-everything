@@ -28,6 +28,7 @@
   <li id="tb-10"><strong>TB-10 Set from the page.</strong> The page can choose a tab by name; that sends no event. An unknown name, or the name of a tab that cannot be chosen, changes nothing.</li>
   <li id="tb-11"><strong>TB-11 Groups apart.</strong> A group inside a panel of another is its own: its keys, choice and events change nothing in the outer one.</li>
   <li id="tb-12"><strong>TB-12 Tabs that come and go.</strong> A tab added later can be chosen. When the chosen one is removed, the next one is chosen, else the one before; the focus, if it was there, goes to it.</li>
+  <li id="tb-13"><strong>TB-13 Narrow.</strong> A horizontal list that is wider than its space MUST stay in one row and scroll inside itself; the page MUST NOT scroll sideways. The reader MUST see on which side more tabs follow. The chosen tab, and the one with the focus, MUST be brought into view. For a tab that starts, or that the page chooses, only the list scrolls, never the page.</li>
 </ul>
 
 <h3>Architecture</h3>

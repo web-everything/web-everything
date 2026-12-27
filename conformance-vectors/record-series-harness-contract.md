@@ -51,7 +51,8 @@ and `limitDiffers` may be read from a picture of the part.
 | `limitDrawn` | whether a line for the limit is drawn |
 | `limitDiffers` | whether that line differs from the line of the readings in pattern or width, or by a shape or a word on it, not only in colour |
 
-**Web only:** `images`, `noRole`, `places`, `height`. A driver on another platform takes them out and reports them.
+**Web only:** `images`, `noRole`, `places`, `height`. A case with a key that a driver on another
+platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
 

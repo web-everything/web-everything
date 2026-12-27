@@ -1,6 +1,6 @@
 # Tabs: how to grade an implementation
 
-Suite: `tabs.vectors.ts`, rules TB-1 to TB-12 of the Tabs page. A case asks only for what a reader or a page can
+Suite: `tabs.vectors.ts`, rules TB-1 to TB-13 of the Tabs page. A case asks only for what a reader or a page can
 observe. It never asks for class names or a markup shape.
 
 ## Words
@@ -29,6 +29,11 @@ is the tab named `a`, `panel:a` is its panel, `control:a` is the button or text 
 - `type`: the reader types that text in the field of that panel.
 - `add`: the page adds that tab and its panel after the last one; then wait until it is drawn.
 - `remove`: the page removes that tab and its panel; then wait until it is drawn.
+- Where `render` has `width`, the group stands in a box that wide, in CSS pixels, on a page that is higher
+  than the window can show at once. Add no other styles of your own.
+- `scroll-list`: scroll the list of tabs, and nothing else, to its `start`, its `middle` or its `end`, in reading
+  direction.
+- `scroll-page`: scroll the page down until the whole list is just above the window.
 
 A step on a tab that the platform does not let be pressed or focused is still tried, and then does nothing.
 
@@ -61,15 +66,25 @@ Prove the driver first: for each key, one sample that breaks that key MUST fail.
 | `leftToPage` | for each `key` step in order, whether the group left the key's own action to the page |
 | `typed` | the text in the field where the reader typed |
 | `selectedEach` | what `selected` returns after each `remove` step, in order |
+| `sideScroll` | whether the page needs sideways scrolling |
+| `listScrolls` | whether the list of tabs can be scrolled sideways, by itself, to reach every tab |
+| `tabRows` | how many rows the tabs stand in |
+| `moreEach` | after each `scroll-list` step, in order, the sides on which a sighted reader sees that more tabs follow: `start`, `end`, both (in that order) or none |
+| `chosenInView` | whether the whole chosen tab can be seen inside the list after the last step, without any further scrolling of the list |
+| `focusedInView` | whether the whole tab that has the focus can be seen inside the list after the last step, without any further scrolling of the list |
+| `pageMoved` | whether the page stands at another scroll place, down or sideways, than it did right before the last step |
+
+`listScrolls`, `tabRows`, `moreEach`, `chosenInView`, `focusedInView`, `pageMoved` and `sideScroll` need a real browser.
 
 `marked`, `focusSeen` and `shown` need a real browser or a screen. **Web only:** `listRole`, `tabRoles`, `panelRoles`,
-`eventBubbles`. On another platform a driver maps `tab-change` to the event of its own part, takes out of
-`observeVia` and `expect` the keys that it cannot read, and reports them.
+`eventBubbles`. On another platform a driver maps `tab-change` to the event of its own part, and a
+case with a key that it cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
 
-Each sample MUST fail the keys of its line in the case of its line, and MUST pass every other case. The case names are
-short for `tabs/group/<name>`.
+A sample that fails several cases has a line for each. It MUST fail every key of a line in the case of that line, and MUST
+pass every case for which it has no line.
+The case names are short for `tabs/group/<name>`.
 
 | Faulty sample | Case | Keys |
 |---|---|---|
@@ -93,6 +108,7 @@ short for `tabs/group/<name>`.
 | leaves a text panel out of the Tab order | `panel-with-only-text` | `tabStops` |
 | stops at the ends | `arrows-go-round` | `events` |
 | does not take Home and End | `home-and-end` | `events` `selected` `focused` |
+| does not take Home and End | `tab-with-the-focus-comes-into-view` | `focused` |
 | moves on Up and Down in a horizontal list | `horizontal-list-leaves-up-and-down` | `leftToPage` |
 | moves on Left and Right in a vertical list | `vertical-list-leaves-left-and-right` | `events` `leftToPage` |
 | takes Right as the next tab in a page that reads right to left | `right-to-left` | `events` |
@@ -122,6 +138,13 @@ short for `tabs/group/<name>`.
 | does not know a tab added later | `tab-added-later` | `selected` `shown` `events` |
 | takes the first tab when the chosen one is removed | `chosen-tab-removed` | `selectedEach` |
 | loses the focus with the removed tab | `chosen-tab-removed` | `focused` |
+| lets the page scroll sideways with a narrow list | `narrow-list-scrolls-inside-itself` | `sideScroll` |
+| wraps a narrow list onto more rows | `narrow-list-scrolls-inside-itself` | `listScrolls` `tabRows` |
+| shows no mark where more tabs follow | `narrow-list-shows-where-more-follows` | `moreEach` |
+| marks more tabs on the far side only | `narrow-list-shows-where-more-follows` | `moreEach` |
+| leaves a tab chosen by the page out of view | `tab-chosen-by-the-page-comes-into-view` | `chosenInView` |
+| scrolls the page to show the tab chosen by the page | `tab-chosen-by-the-page-comes-into-view` | `pageMoved` |
+| leaves the tab with the focus out of view | `tab-with-the-focus-comes-into-view` | `focusedInView` |
 
 ## Running them against an implementation
 
@@ -146,6 +169,7 @@ report those cases as not run.
 | TB-10 | `set-by-the-page` `disabled-tab-by-press-and-by-the-page` | |
 | TB-11 | `group-in-a-panel` | a press on a tab of the inner group |
 | TB-12 | `tab-added-later` `chosen-tab-removed` | whether a removal sends an event; the last tab removed |
+| TB-13 | `narrow-list-scrolls-inside-itself` `narrow-list-shows-where-more-follows` `tab-chosen-by-the-page-comes-into-view` `tab-with-the-focus-comes-into-view` | a page that reads right to left; the tab that starts, chosen but not by a step; whether the page itself scrolls to a tab that the reader reaches by key, as browsers do; a box that changes its width later |
 
 Also not graded: `sync`, `view:lazy`, `hidden-mode` and view transitions, which have no rule yet; the size of a tab
 (PP-4) and its colours (PP-5).

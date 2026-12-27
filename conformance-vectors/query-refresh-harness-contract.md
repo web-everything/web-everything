@@ -115,8 +115,11 @@ it read, never a value from `expect`. Keys are read after the last step; `goneDa
 
 Which kind a message is, is settled before the run, not while looking at results. The page's author lists each status
 message the page can give, with its kind. Somebody else checks the list against the definitions above. The driver then
-only looks messages up, and the table is reported with the result. A case in which a message is heard that is not in the
-table is not graded until the message is added; it is not failed, and it is no pass. A part that varies, such as a count or an amount, is
+only looks messages up, and the table is reported with the result. `announced` and `announcedAtMostOnce` count messages
+and need no table: judge them even when a message is not in it. Such a message counts, so the
+author also lists the words that only say that a refresh is under way. Only `announcedResult` and `announcedFailure` wait for
+the table: when a message is heard that is not in it, a case with one of these keys is not graded until the message is
+added. A wrong other key still fails that case. A part that varies, such as a count or an amount, is
 listed once with its place marked.
 
 ## A page that only pauses, or only sets the frequency
@@ -211,7 +214,8 @@ that page; when they show differently, the sample must break it. `said/failure-k
 
 ## Not graded
 
-Not graded is never a pass.
+Not graded is never a pass. Report each case that is not graded by its id, with the reason. While one is open, a page
+MUST NOT claim that it conforms.
 
 The rules do not decide these, so no case asks for them:
 
@@ -261,5 +265,5 @@ These are decided by the rules and have no case yet, so a passing run says nothi
 ## On another platform
 
 `announced` counts the web's live regions, and `controlInSight`, `firstRowInView` and `focusOn` read the screen and
-the focus. A driver elsewhere counts what its screen reader is told, and leaves out a key it cannot read. A result
-with keys left out does not say that the page passes the vector.
+the focus. A driver elsewhere counts what its screen reader is told, and reports a case with a key that it
+cannot read as not graded, naming the key.
