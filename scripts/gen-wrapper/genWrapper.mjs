@@ -602,12 +602,15 @@ function vueWrapper(decl) {
   const emits = evs.map((e) => JSON.stringify(e.name)).join(', ');
 
   // Attributes are passed with `^`, Vue's sign for an attribute and not a property; a boolean one is there or not.
-  // Properties via `.prop` to set the DOM property;
+  // Assign properties in vnode hooks: Vue's .prop patcher coerces null
+  // to false, '' or 0 based on the current value, losing custom-element states.
   // events via `onXxx` listeners that re-emit through Vue's emit.
   const renderBindings = [
     ...attrs.map((a) => `        ${JSON.stringify(`^${a.name}`)}: ${vueAttribute(a)},`),
-    // What isn't given isn't bound, so that the element keeps what it begins with.
-    ...props.map((p) => `        ...(props.${propName(p.name)} === undefined ? {} : { ${JSON.stringify(`.${p.name}`)}: props.${propName(p.name)} }),`),
+    ...(props.length ? [
+      `        onVnodeBeforeMount: $setProperties,`,
+      `        onVnodeBeforeUpdate: $setProperties,`,
+    ] : []),
     ...evs.map((e) => `        '${eventHandlerName(e.name)}': (event: Event) => emit(${JSON.stringify(e.name)}, event),`),
   ].join('\n');
 
@@ -625,14 +628,33 @@ ${propDefs}
   },
   emits: [${emits}],
   setup(props, { slots, emit }) {
-    return () =>
-      h(
+${props.length ? `    let $last: unknown;
+    const $previous = new Map<string, unknown>();
+` : ''}    return () => {
+${props.length ? `      const $given = new Map<string, unknown>([
+${props.map((p) => `        [${JSON.stringify(p.name)}, props.${propName(p.name)}],`).join('\n')}
+      ]);
+      // Mount runs before insertion; updates run before the element is patched.
+      const $setProperties = ($node: { el: unknown }) => {
+        if (!$node.el) return;
+        const $element = $node.el as Record<string, unknown>;
+        if ($node.el !== $last) { $previous.clear(); $last = $node.el; }
+        for (const [name, value] of $given) {
+          if (value === undefined) { $previous.delete(name); continue; }
+          if (!$previous.has(name) || !Object.is($previous.get(name), value)) {
+            $element[name] = value;
+            $previous.set(name, value);
+          }
+        }
+      };
+` : ''}      return h(
         ${JSON.stringify(tag)},
         {
 ${renderBindings}
         },
         slots.default ? slots.default() : undefined,
       );
+    };
   },
 });
 `;
