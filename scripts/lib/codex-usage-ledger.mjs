@@ -154,13 +154,30 @@ function runStarter(env) {
   return null;
 }
 
-/** The plan step a caller put in the environment, as the `step` member of W3C Baggage. */
-function runStep(env) {
+/** One W3C Baggage member a parent put in the environment: an id only, a value of another shape is dropped. */
+function runMember(env, name, shape = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/) {
   for (const member of String(env.BAGGAGE ?? '').split(',')) {
-    const match = /^\s*step\s*=\s*([A-Za-z0-9][A-Za-z0-9._-]{0,79})\s*(?:;.*)?$/.exec(member);
-    if (match) return match[1];
+    const match = /^\s*([A-Za-z]+)\s*=\s*([^;\s]+)\s*(?:;.*)?$/.exec(member);
+    if (match?.[1] === name && shape.test(match[2])) return match[2];
   }
-  return 'none';
+  return null;
+}
+
+/** Pull request, repository and charge code: what the caller gave, else what was handed on. A handed pull request
+ *  and repository stay a pair: neither is put beside another one of the caller. */
+function runFacts(record, env) {
+  const given = usageRepoSlug(record.repo);
+  const handedRepo = usageRepoSlug(runMember(env, 'repo', /^[^,;\s]{1,200}$/));
+  const handedPr = Number(runMember(env, 'change', /^[1-9]\d{0,9}$/)) || null;
+  const samePr = record.pr == null || Number(record.pr) === handedPr;
+  const pair = handedRepo && samePr && (!given || given === handedRepo);
+  const pr = record.pr ?? (pair ? handedPr : null);
+  const chargeCode = record.chargeCode ?? runMember(env, 'chargeCode');
+  return {
+    repo: given ?? (pair ? handedRepo : null) ?? usageRepoSlug(record.cwdRepo),
+    ...(pr != null ? { pr } : {}),
+    ...(chargeCode ? { chargeCode } : {}),
+  };
 }
 
 export function appendCodexUsage(record, { env = process.env, append = appendFileSync, mkdir = mkdirSync } = {}) {
@@ -171,10 +188,10 @@ export function appendCodexUsage(record, { env = process.env, append = appendFil
     const sameWindow = record.quotaBefore?.resets_at === record.quotaAfter?.resets_at;
     const row = {
       at: record.at ?? new Date().toISOString(), model: record.model ?? null, effort: record.effort ?? null,
-      taskKind: record.taskKind ?? 'unknown', caller: record.caller ?? 'unknown', repo: usageRepoSlug(record.repo),
-      ...(record.pr != null ? { pr: record.pr } : {}), ...(record.card ? { card: record.card } : {}),
+      taskKind: record.taskKind ?? 'unknown', caller: record.caller ?? 'unknown', ...runFacts(record, env),
+      ...(record.card ? { card: record.card } : {}),
       // Names from the agent-activity standard (FLOW-ACT-048). Ids only: a value of another shape is dropped, never copied.
-      helperSessionId: codexThreadId(record.stdout), step: runStep(env), startedBy: runStarter(env),
+      helperSessionId: codexThreadId(record.stdout), step: runMember(env, 'step') ?? 'none', startedBy: runStarter(env),
       tokens: record.tokens ?? codexRunTokens(record.stdout),
       quota: { before_used_percent: before, after_used_percent: after,
         before_resets_at: record.quotaBefore?.resets_at ?? null, after_resets_at: record.quotaAfter?.resets_at ?? null,
@@ -272,7 +289,8 @@ export async function withCodexUsage(metadata, launch, { env = process.env, quot
   finally {
     const end = safe(now);
     const filesAfter = metadata.cwd ? safe(snapshot, metadata.cwd) : null;
-    safe(append, { ...metadata, repo: usageRepoSlug(metadata.repo ?? filesBefore?.repo), stdout: result?.stdout ?? error?.stdout,
+    // The working folder's repository counts only when the caller named none, and after a handed one.
+    safe(append, { ...metadata, repo: usageRepoSlug(metadata.repo), cwdRepo: metadata.repo == null ? filesBefore?.repo : null, stdout: result?.stdout ?? error?.stdout,
       quotaBefore: before, quotaAfter: safe(quota, env), durationMs: Number.isFinite(start) && Number.isFinite(end) ? end - start : null,
       changedFiles: metadata.changedFiles ?? (filesBefore && filesAfter ? filesBefore.hash !== filesAfter.hash : null),
       exit: error ? (Number.isInteger(error.status) ? error.status : Number.isInteger(error.code) ? error.code : null) : Number.isInteger(result?.code) ? result.code : null,

@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync, utimesSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { appendCodexUsage, readCodexBurnRate, codexUsageLedgerPath, codexRunTokens, readCodexQuota, withCodexUsage } from '../codex-usage-ledger.mjs';
 import { aggregateCodexUsage, readCodexUsageReport, parseSince, formatCodexUsageReport } from '../../codex-usage-report.mjs';
 import * as procRead from '../proc-read.mjs';
@@ -158,6 +159,51 @@ describe('Codex usage ledger', () => {
       await withCodexUsage({}, async () => ({ stdout, code: 0 }), { env: { WE_CODEX_USAGE_LEDGER: 'unused', XPC_SERVICE_NAME: 'com.we.launch' }, quota: () => null,
         append: (record, { env }) => appendCodexUsage(record, { env, mkdir: () => {}, append: (_p, t) => { text = t; } }) });
       expect(JSON.parse(text).startedBy).toEqual({ job: 'com.we.launch' });
+    });
+  });
+  describe('writes the pull request, repository and charge code a parent handed on', () => {
+    const row = (BAGGAGE, record = {}) => appendCodexUsage(record, { env: { WE_CODEX_USAGE_LEDGER: 'unused', BAGGAGE }, mkdir: () => {}, append: () => {} });
+    const handed = 'change=12,repo=owner/repo,chargeCode=CODE-1.2';
+    it('records them when the caller gave none', () => {
+      expect(row(`step=S, ${handed};note=x`)).toMatchObject({ pr: 12, repo: 'owner/repo', chargeCode: 'CODE-1.2', step: 'S' });
+    });
+    it('keeps what the caller gave', () => {
+      expect(row(handed, { pr: 99, repo: 'other/repo', chargeCode: 'MINE' })).toMatchObject({ pr: 99, repo: 'other/repo', chargeCode: 'MINE' });
+    });
+    it('writes none of the fields when the start names none', () => {
+      const written = row('step=S');
+      expect(written.repo).toBeNull();
+      expect(written).not.toHaveProperty('pr');
+      expect(written).not.toHaveProperty('chargeCode');
+    });
+    it.each([
+      ['another repository than the caller', 'change=12,repo=owner/repo', { repo: 'other/repo' }],
+      ['no repository', 'change=12', { repo: 'other/repo' }],
+      ['no repository at all', 'change=12', {}],
+    ])('never pairs a handed pull request with %s', (_name, baggage, record) => {
+      expect(row(baggage, record)).not.toHaveProperty('pr');
+    });
+    it('does not lend the handed repository to another pull request of the caller', () => {
+      expect(row('change=12,repo=owner/repo', { pr: 13 }).repo).toBeNull();
+      expect(row('change=12,repo=owner/repo', { pr: '12' }).repo).toBe('owner/repo');
+    });
+    it('prefers the handed repository to the one of the working folder, and falls back to that', () => {
+      expect(row('change=12,repo=owner/repo', { cwdRepo: 'folder/repo' }).repo).toBe('owner/repo');
+      expect(row('step=S', { cwdRepo: 'folder/repo' }).repo).toBe('folder/repo');
+    });
+    const made = randomBytes(9).toString('hex');
+    it.each([
+      ['a quoted secret with blanks', `my password="${made} ${made}"`],
+      ['a lowercase variable name', `token=$gh_${made}`],
+      ['a value over several lines', `${made}\n${made}`],
+      ['a value cut short', `"${made}`],
+    ])('never copies %s', (_name, bad) => {
+      const written = row(`change=${bad},repo=${bad},chargeCode=${bad}`);
+      expect(JSON.stringify(written)).not.toContain(made);
+    });
+    it('keeps the repository identity without credentials of an address', () => {
+      const written = row(`change=1,repo=https://x:${randomBytes(9).toString('hex')}@github.com/owner/repo.git`);
+      expect(written.repo).toBe('owner/repo');
     });
   });
   it('preserves unknown values and excludes resets from deltas', () => {
