@@ -14,8 +14,8 @@ const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8' }).
 
 let base; let originDir; let referenceDir; let env; let lane; let marker; let program;
 const poolArgs = () => [`--origin=${originDir}`, `--reference=${referenceDir}`, '--name=healpool', '--branch=main', '--no-install'];
-const run = (args) => {
-  const r = spawnSync('node', [POOL_SCRIPT, ...args, ...poolArgs()], { encoding: 'utf8', cwd: referenceDir, env, timeout: 30_000, killSignal: 'SIGKILL' });
+const run = (args, nodeArgs = []) => {
+  const r = spawnSync('node', [...nodeArgs, POOL_SCRIPT, ...args, ...poolArgs()], { encoding: 'utf8', cwd: referenceDir, env, timeout: 30_000, killSignal: 'SIGKILL' });
   return { code: r.status ?? 1, text: `${r.stdout || ''}${r.stderr || ''}` };
 };
 const aside = () => join(base, 'pool', 'healpool', '.quarantine');
@@ -125,8 +125,104 @@ describe('refresh and a lane whose settings cannot be read', () => {
 /** Puts a `git` in front of the real one that does `first` (shell text) and then passes the call on. */
 const gitDoing = (first) => {
   const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-  writeFileSync(join(base, 'bin', 'git'), `#!/bin/sh\n${first}\nexec "${real}" "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(base, 'bin', 'git'), `#!/bin/sh\ncase " $* " in *" clone "*) : > '${join(base, 'clone-started')}';; esac\n${first}\nexec "${real}" "$@"\n`, { mode: 0o755 });
 };
+
+/** Observe real I/O after cloning starts, including reads that fail because a marker is absent.
+ * At each boundary a separate process tries the real lease mutex. It must be excluded by the
+ * refresh's same lock generation through BOTH renames, including the gap where lane-2 is absent.
+ */
+const runWithSwapProbe = (expectedEvents) => {
+  const observations = join(base, 'swap-observations.jsonl');
+  const preload = join(base, 'swap-probe.mjs');
+  const lock = join(base, 'pool', 'healpool', '.lane-2.lease-mutation-lock');
+  const leaseFile = join(lane, '.git', '.lane-lease');
+  const contender = `
+    import { lockLaneLeaseMutation, releaseLaneLeaseMutation } from ${JSON.stringify(new URL('../lib/lane-lease-io.mjs', import.meta.url).href)};
+    try {
+      const lock = lockLaneLeaseMutation(${JSON.stringify(leaseFile)});
+      releaseLaneLeaseMutation(lock);
+      process.stdout.write('acquired');
+    } catch (error) {
+      if (error.code !== 'ELEASEMUTATIONLOCKED') throw error;
+      process.stdout.write('excluded');
+    }
+  `;
+  writeFileSync(preload, `
+    import fs from 'node:fs';
+    import { spawnSync } from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const { readFileSync: read, existsSync: exists, renameSync: rename, appendFileSync: append } = fs;
+    const lane = ${JSON.stringify(lane)};
+    let installed = false;
+    const active = () => !installed && exists(${JSON.stringify(join(base, 'clone-started'))});
+    const observe = (event) => {
+      let owner = null;
+      try { owner = JSON.parse(read(${JSON.stringify(join(lock, 'owner.json'))}, 'utf8')); } catch {}
+      const rival = spawnSync(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(contender)}], {
+        encoding: 'utf8', timeout: 5000, maxBuffer: 4096,
+      });
+      append(${JSON.stringify(observations)}, JSON.stringify({
+        event, token: owner?.token, owned: owner?.pid === process.pid,
+        rivalStatus: rival.status, rivalOutput: rival.stdout, rivalError: rival.stderr,
+      }) + '\\n');
+    };
+    fs.readFileSync = (file, ...args) => {
+      if (active() && String(file) === ${JSON.stringify(leaseFile)}) observe('lease-read');
+      if (active() && String(file) === ${JSON.stringify(join(lane, '.git', VERIFY_FILENAME))}) observe('hold-read');
+      return read(file, ...args);
+    };
+    fs.existsSync = (file) => {
+      if (active() && String(file) === ${JSON.stringify(join(lane, '.git', VERIFY_FILENAME))}) observe('hold-probe');
+      return exists(file);
+    };
+    fs.renameSync = (from, to) => {
+      if (active() && String(from) === lane) observe('quarantine');
+      if (active() && String(to) === lane) observe('install');
+      const result = rename(from, to);
+      if (String(to) === lane) installed = true;
+      return result;
+    };
+    syncBuiltinESMExports();
+  `);
+  const r = run(['refresh', '--lane=2', '--force'], ['--import', preload]);
+  const events = existsSync(observations) ? readFileSync(observations, 'utf8').trim().split('\n').map(JSON.parse) : [];
+  expect(r.code, r.text).toBe(0);
+  expect(events.map(({ event }) => event), r.text).toEqual(expectedEvents);
+  for (const event of events) {
+    expect(event.owned, JSON.stringify(event)).toBe(true);
+    expect(event.rivalStatus, event.rivalError).toBe(0);
+    expect(event.rivalOutput, JSON.stringify(event)).toBe('excluded');
+    expect(event.token).toEqual(expect.stringMatching(/^[0-9a-f]+$/));
+  }
+  expect(new Set(events.map(({ token }) => token)).size).toBe(1);
+  expect(existsSync(lock)).toBe(false);
+  const after = spawnSync(process.execPath, ['--input-type=module', '-e', contender], {
+    env, encoding: 'utf8', timeout: 5000, maxBuffer: 4096,
+  });
+  expect(after.status, after.stderr).toBe(0);
+  expect(after.stdout).toBe('acquired');
+  expect(existsSync(lock)).toBe(false);
+  return r;
+};
+
+describe('the final eligibility checks and swap share the lease mutation lock', () => {
+  it.each(['unreadable settings', 'failed fetch'])('excludes a lease writer through both renames after %s', (damage) => {
+    if (damage === 'unreadable settings') {
+      unreadable();
+      gitDoing('');
+    } else {
+      writeFileSync(join(lane, '.damaged'), '');
+      gitDoing(`if [ -e .damaged ]; then case " $* " in *" fetch "*) echo 'fatal: bad object HEAD' >&2; exit 128;; esac; fi`);
+    }
+    runWithSwapProbe(['lease-read', 'lease-read', 'hold-probe', 'quarantine', 'install']);
+    const [moved] = readdirSync(aside());
+    expect(readFileSync(join(aside(), moved, 'kept.txt'), 'utf8')).toBe('only here\n');
+    expect(existsSync(join(lane, 'kept.txt'))).toBe(false);
+    expect(git(['rev-parse', 'HEAD'], lane)).toBe(git(['rev-parse', 'main'], originDir));
+    expect(readdirSync(join(base, 'pool', 'healpool')).filter((name) => name.startsWith('.reclone-'))).toEqual([]);
+  });
+});
 
 describe('one more look before a lane is moved', () => {
   /** A live lease taken from lane 1 appears on lane 2 while the new clone is made. */
@@ -145,14 +241,14 @@ describe('one more look before a lane is moved', () => {
   it('leaves a lane whose settings cannot be read when a lease starts during the clone', () => {
     gitDoing(leaseStartsDuringClone());
     unreadable();
-    stays(run(['refresh', '--lane=2', '--force']));
+    stays(runWithSwapProbe(['lease-read']));
   });
 
   it('leaves a lane whose fetch fails when a lease starts during the clone', () => {
     const lease = leaseStartsDuringClone();
     writeFileSync(join(lane, '.damaged'), '');
     gitDoing(`${lease}\nif [ -e .damaged ]; then case " $* " in *" fetch "*) echo 'fatal: bad object HEAD' >&2; exit 128;; esac; fi`);
-    stays(run(['refresh', '--lane=2', '--force']));
+    stays(runWithSwapProbe(['lease-read']));
   });
 
   it('moves nothing when the first diagnosis fails and the second is sound', () => {
@@ -182,14 +278,14 @@ describe('both questions are asked again right before the swap', () => {
   it('leaves a lane whose settings cannot be read when a hold starts during the clone', () => {
     gitDoing(holdStartsDuringClone());
     unreadable();
-    stays(run(['refresh', '--lane=2', '--force']));
+    stays(runWithSwapProbe(['lease-read', 'lease-read', 'hold-probe', 'hold-read']));
   });
 
   it('leaves a lane whose fetch fails when a hold starts during the clone', () => {
     const hold = holdStartsDuringClone();
     writeFileSync(join(lane, '.damaged'), '');
     gitDoing(`${hold}\nif [ -e .damaged ]; then case " $* " in *" fetch "*) echo 'fatal: bad object HEAD' >&2; exit 128;; esac; fi`);
-    stays(run(['refresh', '--lane=2', '--force']));
+    stays(runWithSwapProbe(['lease-read', 'lease-read', 'hold-probe', 'hold-read']));
   });
 });
 
