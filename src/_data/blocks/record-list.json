@@ -64,7 +64,11 @@
     }
   },
   "slots": [
-    { "name": "", "on": ["we-record-list", "we-record-group", "we-record-tiles"], "description": "Rows in a list or group; tiles in a tile set." }
+    { "name": "", "on": ["we-record-list", "we-record-group", "we-record-tiles"], "description": "Rows in a list or group; tiles in a tile set." },
+    { "name": "title", "on": ["we-record-row"], "description": "On we-record-row. The page's own element, instead of the title text (RL-14)." },
+    { "name": "note", "on": ["we-record-row"], "description": "On we-record-row. The page's own element, instead of the note text (RL-14)." },
+    { "name": "state", "on": ["we-record-row"], "description": "On we-record-row. The page's own element, instead of the state word (RL-14)." },
+    { "name": "end", "on": ["we-record-row"], "description": "On we-record-row. The page's own element, instead of the end text (RL-14)." }
   ],
   "webStandards": {
     "namesAndDescriptions": {

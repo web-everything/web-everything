@@ -1,7 +1,7 @@
 <h2>Disclosure</h2>
 <h3 id="disclosure-promise">What a reader always gets</h3>
 <ul>
-  <li>A named section to open and close, which says whether it is open. Opening or closing it leaves the reader where they were.</li>
+  <li>A named section to open and close, which says whether it is open. The page may put an element of its own, such as a badge or a heading, in its name. Opening or closing it leaves the reader where they were.</li>
   <li>It starts as the page says; after that the reader decides, unless the page changes it. In a group, at most one is open.</li>
   <li>A count, when there is one, said with the name. When the page gives a smaller number that is shown, how many of how many. A count that cannot be read is said to be unreadable.</li>
   <li>A section with nothing in it says so.</li>
@@ -17,13 +17,23 @@
 
 <h3 id="disclosure-rules">Rules</h3>
 <ul>
-  <li id="dc-1"><strong>DC-1 Input.</strong> <code>summary</code> (the name), <code>count</code>, <code>shown</code>, <code>open</code>, <code>name</code> and the children, which are the content. Of the sections with the same <code>name</code> in the same tree (one document or one shadow root), opening one closes the others; the host sets <code>open</code> on at most one of them (<a href="https://html.spec.whatwg.org/multipage/interactive-elements.html#the-details-element">HTML</a>). The tag is <code>we-disclosure</code>.</li>
-  <li id="dc-2"><strong>DC-2 Name.</strong> The summary text and the count are one control, named by both. With no summary text the part MUST use its own words (<em>Details</em>).</li>
+  <li id="dc-1"><strong>DC-1 Input.</strong> <code>summary</code> (the name), <code>count</code>, <code>shown</code>, <code>open</code>, <code>name</code>, an element for the summary (<a href="#dc-8">DC-8</a>) and the other children, which are the content. Of the sections with the same <code>name</code> in the same tree (one document or one shadow root), opening one closes the others; the host sets <code>open</code> on at most one of them (<a href="https://html.spec.whatwg.org/multipage/interactive-elements.html#the-details-element">HTML</a>). The tag is <code>we-disclosure</code>.</li>
+  <li id="dc-2"><strong>DC-2 Name.</strong> The summary text, or the page's element in its place (<a href="#dc-8">DC-8</a>), and the count are one control, named by both. With neither text nor element the part MUST use its own words (<em>Details</em>).</li>
   <li id="dc-3"><strong>DC-3 Count.</strong> A count is a whole number, 0 or more; spaces around it do not matter, and an empty one, or only spaces, is no count. The same holds for <code>shown</code>. When <code>shown</code> is a smaller one, the part MUST say <em>{shown} of {count}</em>; a <code>shown</code> that is unreadable, or not smaller, is left out, and only the count is said; for an unreadable one the part SHOULD warn the developer. A count that it cannot read MUST be said to be unreadable. The part MAY also show what was given, marked as not readable (<a href="/blocks/record-table/#rv-3">RV-3</a>); it never stands as the count.</li>
   <li id="dc-4"><strong>DC-4 Empty.</strong> With no element and no text but spaces inside, the content MUST say that there is nothing to show. With text or an element there, it says nothing of its own.</li>
   <li id="dc-5"><strong>DC-5 Keyboard and focus.</strong> The control is reached by the keyboard and says whether it is open. Click, <kbd>Enter</kbd> and <kbd>Space</kbd> open and close it, the focus stays on it, and its focus mark is visible. The part never moves the focus. Closed content takes no focus. (<a href="https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/">APG Disclosure</a>)</li>
-  <li id="dc-6"><strong>DC-6 Open.</strong> <code>open</code> says how the section starts. After that the reader decides. A page MAY open or close it by setting <code>open</code> on the <code>disclosure</code> piece.</li>
-  <li id="dc-7"><strong>DC-7 Events.</strong> The part sends none of its own. The native <code>toggle</code> event fires on the <code>disclosure</code> piece and does not bubble.</li>
+  <li id="dc-6"><strong>DC-6 Open.</strong> <code>open</code> says how the section starts. After that the reader decides. A page MAY open or close it by setting <code>open</code> on the tag (attribute or property) or on the <code>disclosure</code> piece. All three MUST say whether the section is open now, also after the reader has pressed it or its group has closed it.</li>
+  <li id="dc-7"><strong>DC-7 Events.</strong> The part sends none of its own. The native <code>toggle</code> event fires on the <code>disclosure</code> piece and does not bubble; a page that listens on the tag does so in the capture phase.</li>
+  <li id="dc-8"><strong>DC-8 Element in the summary.</strong> A child of the tag with <code>slot="summary"</code> is the page's element (<a href="/blocks/record-table/#rv-18">RV-18</a>), for example a badge, a figure or a heading.
+    <ul>
+      <li>It MUST stand in the summary instead of the <code>summary</code> text. Several stand there in their order; the count follows them.</li>
+      <li>What it says, or else its name for assistive technology, is part of the control's name. If all of them together say nothing, the part's own words (<a href="#dc-2">DC-2</a>) MUST stand there too, and the part warns the developer.</li>
+      <li>The summary is itself the control, so the page MUST NOT put anything there that can be pressed or takes the focus. If it does, the part warns the developer.</li>
+      <li>It is no content: a section with nothing else still says that it is empty (<a href="#dc-4">DC-4</a>).</li>
+      <li>The part moves it into the native <code>summary</code>. A script of the page MAY change it there or remove it at any time. A framework that adds or removes the element itself looks for it in the tag and can fail; there the page keeps one steady element, such as <code>&lt;span slot="summary"&gt;</code>, and changes what is in it.</li>
+    </ul>
+  </li>
+  <li id="dc-9"><strong>DC-9 Changed later.</strong> The tag stays in the document, and what the reader sees and hears MUST follow when the page changes <code>summary</code>, <code>count</code>, <code>shown</code>, <code>open</code> or <code>name</code>, or gives, changes or removes an element for the summary. Without an element, the <code>summary</code> text stands there again. Such a change never moves the focus and leaves the content as it is; only <code>open</code> and <code>name</code> can open or close a section. This is the exception that <a href="/blocks/badge/#pp-1">PP-1</a> allows.</li>
 </ul>
 
 <h3 id="disclosure-styling">Styling</h3>

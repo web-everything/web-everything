@@ -663,7 +663,9 @@ html`
   <h4 style="margin-top: 1.5rem;">Conditional Portaling (Disabled State)</h4>
   <p>
     The <code>disabled</code> attribute renders content in-place instead of portaling. The directive watches it, so a script
-    of the page turns the portal off and on. Needs the portal directive registered, as in "The Portal Directive" above;
+    of the page turns the portal off and on. After a move, Frontier UI's directive puts keyboard focus back on the element
+    that had it. With another portal, check this; if focus is lost, the page puts it back.
+    Needs the portal directive registered, as in "The Portal Directive" above;
     without it the content is not shown:
   </p>
   {{ formatSelector("conditional-portal") }}

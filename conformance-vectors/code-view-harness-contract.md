@@ -66,8 +66,8 @@ one sample that breaks that key MUST fail.
 `source`, `coloured`, `sameColours`, `colouredEach`, `scrolls`, `pageScrolls` and `buttonWords` need a real browser or
 a screen. The cases that expect colours need a language that the part knows (`html` and `js` here); a part or a platform
 that colours nothing reports them as not run. **Web only:** `noElement`, `eventBubbles`, `pageScrolls`. On another
-platform a driver maps `code`, the content and `code-copy` to the inputs and the event of its own part, takes out of
-`observeVia` and `expect` the keys that it cannot read, and reports them. A case with a `define` step or `define: false`
+platform a driver maps `code`, the content and `code-copy` to the inputs and the event of its own part, and a
+case with a key that it cannot read is reported as incomplete, with the name of each such key, and never as passed. A case with a `define` step or `define: false`
 is for a platform where a part is defined after its content is there.
 
 ## Faulty samples

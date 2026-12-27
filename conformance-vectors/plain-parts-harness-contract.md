@@ -35,6 +35,13 @@ the effect and the limit (MT-7). Also, for a meter's limit:
   then wait until they have drawn again, as after `change`.
 - `change`: remove that element (`remove`), set its `text` or `attributes`, or set the attributes of its wrapper
   (`within`); then wait until the parts have drawn again.
+- For a disclosure, a child MAY have `slot` (on the web the attribute `slot`), `id` (only how a case and a driver name
+  it) and `name` (a picture with no text in it, with this name for assistive technology).
+- `set`: the page sets `attributes` (`null` takes one away) or `properties` on the tag of the last part built, or of the
+  part `at`, counted from 0 in the order of building; with `piece`, on that piece of the part instead of on the tag.
+- `reword`: the page sets the text of its element `element` to `words`. `take-out`: it takes that element out of the
+  document. `give`: it adds the element described in `element` to the tag as its last child.
+  After each of these steps wait until the part has drawn again.
 - `activate`: act on the control of the last part built. `with` is `click`, `Enter` or `Space`.
 
 ## What a driver returns
@@ -64,6 +71,7 @@ and all that is in it. For a key that was not asked for, or before a part is bui
 | `saidOnce` | assistive technology gets it exactly once from the part, counting text in reading order, names, value texts and descriptions. Where an element is named by the part's `label`, and that label stands as text inside it, the name and that text count once. This holds for the label only: the limit's sentence (MT-11) or the reading in a name and in text counts twice. A name on an element that takes none, such as a plain `div` or `span`, does not count |
 | `nextAfterMeter` | the first thing read after the meter, in reading order, contains it |
 | `notSaid` | assistive technology gets it nowhere from the part: not as text, and not in a name, value text or description |
+| `elementsKept` | the page's element with this `id` is seen in the part and is the very one that the driver built, not a copy or a rebuilt one, and unchanged by the part (the entry is the `id`) |
 | `piecesInOrder` | the part has that piece, and it comes in reading order after the entry before (stop at the first that does not) |
 
 Words that are hidden from sight only are not visible text. They can still be part of the accessible name.
@@ -92,6 +100,8 @@ value is not readable, the driver returns them too.
 | `noHeading` | whether the part has no heading |
 | `noTooltip` | whether neither the part's own tag nor any element in it has a `title` attribute |
 | `expanded` | whether the content is open |
+| `openSaid` | two values: whether the tag has the attribute `open`, and what its property `open` gives |
+| `warned` | whether the developer was given a warning about this part |
 | `focused` | `control` when the focus is on the control, else `null` |
 | `tone` | the `data-tone` of the outermost piece |
 | `missing` | the `data-missing` of the piece that carries one, or `null` |
@@ -120,7 +130,7 @@ for `limitAt`, `limitPast`, `limitContrast` and `sameFill`, which need drawn pix
 
 The keys below are read from the web's tags, attributes, roles and `data-` names. **Only the web can grade them:**
 `role`, `noRole`, `anyRole`, `noElement`, `noNativeValue`, `noTooltip`, `pieces`, `pieceWords`, `hiddenFromAt`,
-`tone`, `missing`, `missingWords`, `exposedToAt`, `noNativeZones`, `meters`, `metersHeard`, `limitSilent` and
+`tone`, `missing`, `missingWords`, `exposedToAt`, `openSaid`, `elementsKept`, `noNativeZones`, `meters`, `metersHeard`, `limitSilent` and
 `piecesInOrder`, `limitLines`.
 
 A driver on another platform grades the other keys from what its reader gets and maps `attributes` to the inputs
@@ -139,6 +149,42 @@ A result with keys not graded does not say that the part passes the vector. A ve
 On another platform these are at least `card/heading/no-tooltip`, `disclosure/count/unreadable` and
 `disclosure/empty/says-so`; a person checks what the last two ask. The rules on the block pages still hold for
 what is not graded.
+
+## Faulty samples for a disclosure's summary and later changes
+
+Each sample MUST fail the keys of its line, in every case of its line. The cases are those under `disclosure/`.
+
+| Faulty sample | Cases | Keys |
+|---|---|---|
+| shows the summary text beside the element | `summary/element-instead-of-the-text` `later/element-given` | `noText` `nameLacks` |
+| puts a copy of the element into the summary | `summary/element-instead-of-the-text` `later/element-given` | `elementsKept` |
+| warns about every element | `summary/element-instead-of-the-text` `summary/a-drawing-with-a-name` | `warned` |
+| puts the count before the element | `summary/element-instead-of-the-text` `summary/two-in-their-order` | `textInOrder` `nameInOrder` |
+| shows only the first element | `summary/two-in-their-order` | `textInOrder` `nameInOrder` |
+| copies only the words of the element | `summary/a-heading-stays-one` | `heading` |
+| hides a drawing from assistive technology | `summary/a-drawing-with-a-name` | `nameHas` |
+| leaves the control without a name | `summary/nothing-to-say` | `named` |
+| says nothing to the developer | `summary/nothing-to-say` `summary/a-button-in-it-warns` | `warned` |
+| takes the element in the summary for content | `summary/is-no-content` | `pieces` `pieceWords` |
+| names the control once and never again | `later/words-of-the-element` `later/element-taken-out` `later/name-and-count-while-open` | `nameInOrder` `nameLacks` |
+| leaves the summary empty when the element is gone | `later/element-taken-out` | `textInOrder` `nameInOrder` |
+| puts an element that comes later into the content | `later/element-given` | `textInOrder` `noText` `nameLacks` |
+| changes the control's accessible name and not its words | `later/words-of-the-element` | `textInOrder` |
+| empties the content at a change | `later/name-and-count-while-open` | `contentText` |
+| draws itself anew at a change | `later/name-and-count-while-open` | `expanded` `focused` |
+| keeps the old shown number | `later/name-and-count-while-open` | `nameLacks` |
+| does not look at a later count | `later/count-turns-unreadable` | `missing` `missingWords` |
+| reads the attribute open only at the start | `later/open-attribute-set` `later/open-attribute-taken-away` | `expanded` `openSaid` |
+| has no property open | `later/open-property-set` `later/opened-again-after-the-reader` | `expanded` `openSaid` |
+| does not see a change on the piece | `later/open-set-on-the-piece` | `openSaid` |
+| undoes a change of open that did not come through the tag | `later/open-set-on-the-piece` `later/open-follows-the-reader` | `expanded` |
+| opens the first of a group and leaves the other open | `later/open-follows-the-group` | `expandedEach` `openSaid` |
+| says how it started, not how it is | `later/open-follows-the-reader` `later/open-follows-the-group` | `openSaid` |
+| ignores a value that it believes it has already | `later/opened-again-after-the-reader` | `expanded` |
+| reads its group only at the start | `later/joins-a-group` | `expandedEach` |
+
+Not graded there: how many `toggle` events a change gives, a framework that adds or removes the element itself, content that
+is added to the tag later, and a section that the browser opens for its own search in the page.
 
 ## Faulty samples for a meter's limit
 

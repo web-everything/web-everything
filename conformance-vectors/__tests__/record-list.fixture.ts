@@ -33,8 +33,182 @@ export const samples = [
   'does not know the attribute that refuses', 'shows no refusal where there is no address',
   'draws a button for a refused action', 'keeps its first drawing when something is set later',
   'leaves the place of a hidden title blank',
+  // The page's own elements (RL-14, RV-18). Each of these fails one case and no other.
+  'copies a badge into its place', 'shows the text beside the element', 'places the elements as the page added them',
+  'shows only the first element of a place', 'reads a text of the page as markup', 'puts its link around the element',
+  'drops the link beside an element without a warning', 'reaches the elements after the action',
+  "lets the row's press area cover an element", 'says the words and the name of an element',
+  'leaves an element with nothing to say as it is', 'calls an element without visible words missing',
+  'calls an element it cannot read missing', 'shows an element beside a hidden entry',
+  'hides such an element from sight only', 'does not warn about an element beside a hidden entry',
+  'keeps the words it first read', 'leaves the place empty when the element is taken out',
+  "names the action without an element's name for assistive technology", 'takes out an element it cannot read',
+  'says nothing at the place of a hidden element', 'does not see that an element was taken out',
+  'shows an element with a link where the link is refused', 'says nothing of a nameless element it cannot read',
+  'warns about an element it cannot read although it has a name', 'drops the words of an element whose link is refused',
+  'does not say that the link beside an element is refused', 'does not warn about an element whose link is refused',
 ] as const;
 export type Sample = (typeof samples)[number];
+
+/** The samples of the cases with the page's own elements: those from this one on. */
+export const elementSamples = samples.slice(samples.indexOf('copies a badge into its place'));
+
+type Element = {
+  id: string; slot: 'title' | 'note' | 'state' | 'end'; kind: string; words?: string; name?: string; href?: string;
+};
+
+/** The text with everything that looks like a tag left out, as a part that reads it as markup would show it. */
+const withoutTags = (text: string) => text.split('<')
+  .map((part, i) => (i === 0 ? part : part.slice(part.indexOf('>') + 1))).join('');
+
+/** What a right row, or one with a named fault, shows of the page's own elements. */
+function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
+  const [first, ...later] = vector.steps as unknown as Array<{
+    do: string; element?: string; words?: string; attributes: Record<string, string>;
+    properties: { absence?: { reason?: string }; link?: false | { state?: string } }; elements: Element[];
+  }>;
+  const is = (sample: Sample) => fault === sample;
+  const a = first.attributes;
+  let given = first.elements.map((one) => ({ ...one }));
+  const firstRead = Object.fromEntries(first.elements.map((one) => [one.id, one.words]));
+  let takenOut = false;
+  for (const step of later) {
+    if (step.do === 'reword') given = given.map((one) => (one.id === step.element ? { ...one, words: step.words } : one));
+    if (step.do === 'take-out' && !is('does not see that an element was taken out')) {
+      given = given.filter((one) => one.id !== step.element);
+      takenOut = true;
+    }
+  }
+  const hidden = first.properties.absence?.reason === 'hidden';
+  const order = ['title', 'note', 'state', 'end'] as const;
+  let placed = is('places the elements as the page added them')
+    ? given : order.flatMap((slot) => given.filter((one) => one.slot === slot));
+  if (is('shows only the first element of a place')) {
+    placed = placed.filter((one, i) => placed.findIndex((other) => other.slot === one.slot) === i);
+  }
+  // Where the host refused the title's link, an element that holds one, or that cannot be looked into, is not shown.
+  const titleLink = first.properties.link;
+  const refused = titleLink === undefined ? 'link-refused' in a : titleLink === false || titleLink.state === 'refused';
+  const keptOut = (one: Element) => refused && one.slot === 'title' && (one.kind === 'link' || one.kind === 'closed')
+    && !is('shows an element with a link where the link is refused');
+  const beside = is('shows an element beside a hidden entry');
+  const shown = placed.filter((one) => !keptOut(one) && !(hidden && one.slot === 'title' && !beside)
+    && !(one.kind === 'closed' && is('takes out an element it cannot read')));
+  /** The order in which the row is seen and told. */
+  const reading = is('places the elements as the page added them') ? [...order].reverse() : order;
+  const visible = (one: Element) => (is('keeps the words it first read') ? firstRead[one.id] : one.words) ?? '';
+
+  const titles = given.filter((one) => one.slot === 'title');
+  const says = (one: Element) => {
+    const words = is('keeps the words it first read') ? firstRead[one.id] : one.words;
+    if (one.kind === 'closed') return one.name;
+    if (is('says the words and the name of an element') && words && one.name) return `${words} ${one.name}`;
+    return words || one.name;
+  };
+  /** Whether the part finds neither words nor a name; into a closed element it cannot look. */
+  const silent = (one: Element) => !one.name && (one.kind === 'closed'
+    ? !is('says nothing of a nameless element it cannot read') : !one.words);
+  const nothing = titles.length > 0 && !hidden && titles.every((one) => silent(one) && !keptOut(one));
+  const unseen = titles.length > 0 && titles.every((one) => !one.words);
+  const unread = titles.some((one) => one.kind === 'closed');
+  const missing = (nothing && !is('leaves an element with nothing to say as it is'))
+    || (unseen && is('calls an element without visible words missing'))
+    || (unread && !titles.some(keptOut) && is('calls an element it cannot read missing'));
+
+  // All the rest is the ordinary row, with every one of its faults: it gets what the title elements say as its title,
+  // and neither the title's link nor the note, both of which the elements stand for.
+  const named = is("names the action without an element's name for assistive technology") ? (one: Element) => one.words : says;
+  const { elements: _, ...alone } = first;
+  const attributes = { ...a };
+  if (titles.length) {
+    attributes.title = titles.map(named).filter(Boolean).join(' ');
+    delete attributes.href;
+  }
+  if (given.some((one) => one.slot === 'note') && !is('shows the text beside the element')) delete attributes.note;
+  const plain = runRow({ ...vector, steps: [{ ...alone, attributes }], expect: {} } as unknown as ConformanceVector, fault, kind);
+
+  const markup = is('reads a text of the page as markup');
+  const asRead = (text: string) => (markup ? withoutTags(text) : text);
+  const textAt = (slot: (typeof order)[number]) => asRead(a[slot] ?? '');
+  const place = (slot: (typeof order)[number], told: boolean) => {
+    if (slot === 'title' && hidden) {
+      const left = shown.filter((one) => one.slot === slot).map(says);
+      // An element that is only hidden from sight is still told.
+      const still = told && is('hides such an element from sight only') ? titles.map(says) : [];
+      const word = titles.length && is('says nothing at the place of a hidden element') ? [] : [plain.hiddenWord];
+      return [...word, ...left, ...still];
+    }
+    const elements = shown.filter((one) => one.slot === slot);
+    // The note lines are texts of the row, also after a note element.
+    if (slot === 'note') return [...elements.map((one) => (told ? says(one) : visible(one))), ...plain.lines.map(asRead)];
+    // Of an element that is kept out, what it says stands there as a text.
+    const kept = given.filter((one) => one.slot === slot && keptOut(one)).map((one) => says(one) || 'Not readable');
+    if (kept.length && is('drops the words of an element whose link is refused')) return [];
+    if (kept.length) return [...elements.map(says), ...kept];
+    if (!elements.length) return takenOut && slot === 'title' && is('leaves the place empty when the element is taken out') ? [] : [textAt(slot)];
+    const words = elements.map((one) => (told ? says(one) : visible(one)));
+    return is('shows the text beside the element') ? [textAt(slot), ...words] : words;
+  };
+  const saysLinkRefused = refused && !(titles.length && is('does not say that the link beside an element is refused'));
+  const inRow = (told: boolean) => {
+    const [title, ...others] = reading.map((slot) => place(slot, told));
+    const parts = [title, ...(missing && !told ? [['No value']] : []), ...others];
+    if (is('puts the action before the title')) parts.unshift([plain.actionWord]);
+    else if (is('puts the action before the state word')) parts.splice(1, 0, [plain.actionWord]);
+    else parts.push([plain.actionWord]);
+    return [...parts.flat(), saysLinkRefused ? 'link not allowed' : '', plain.refusedNote, plain.origin].filter(Boolean).join(' ');
+  };
+  const seen = inRow(false);
+  const told = inRow(true);
+
+  const around = is('puts its link around the element') && a.href !== undefined && titles.length > 0;
+  const controls = shown.filter((one) => ['link', 'button', 'field'].includes(one.kind)).map((one) => says(one) as string);
+  const [ownLink, actionStop] = [plain.titleStop, plain.actionStop];
+  let tabStops = [...ownLink, ...controls, ...actionStop];
+  if (is('reaches the elements after the action')) tabStops = [...ownLink, ...actionStop, ...controls];
+  if (is("reaches the action before the title's link")) tabStops = [...actionStop, ...ownLink, ...controls];
+
+  const linkBeside = a.href !== undefined && titles.length > 0;
+  const warned = (linkBeside && !is('drops the link beside an element without a warning'))
+    || (hidden && titles.length > 0 && !is('does not warn about an element beside a hidden entry'))
+    || (missing && titles.length > 0) || (titles.some(keptOut) && !is('does not warn about an element whose link is refused'))
+    || (unread && is('warns about an element it cannot read although it has a name'));
+
+  const expected = vector.expect as Record<string, unknown>;
+  const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
+  const inOrder = (text: string, key: string) => {
+    let from = 0;
+    const found: string[] = [];
+    for (const part of list(key)) {
+      const at = text.indexOf(part, from);
+      if (at < 0) break;
+      found.push(part);
+      from = at + part.length;
+    }
+    return found;
+  };
+  const link = shown.find((one) => one.kind === 'link');
+
+  return {
+    ...plain.observed,
+    elementsShown: shown.map((one) => one.id),
+    elementsKept: shown.filter((one) => !(is('copies a badge into its place') && one.kind === 'badge')).map((one) => one.id),
+    text: list('text').filter((part) => seen.includes(part)),
+    textInOrder: inOrder(seen, 'textInOrder'),
+    toldInOrder: inOrder(told, 'toldInOrder'),
+    noText: list('noText').filter((part) => !seen.includes(part)),
+    notTold: list('notTold').filter((part) => !told.includes(part)),
+    noElement: list('noElement').filter(() => !markup && !is('reads a note line as markup')),
+    tabStops,
+    saysRefused: saysLinkRefused || plain.observed.saysRefused,
+    followed: around ? a.href : link?.href ?? null,
+    nested: around || plain.observed.nested,
+    elementsClear: !is("lets the row's press area cover an element"),
+    warned,
+    saysMissing: missing,
+    saysHidden: hidden && place('title', false).length > 0,
+  };
+}
 
 /** A right part that is built another way. It must pass every case too. */
 export const rightKinds = ['a rounded action under a stretched title link', 'a compact row that ends in its action'] as const;
@@ -46,6 +220,11 @@ const SCHEME_FAULT_ADDRESSES = new Set([
 ]);
 
 export function runVector(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
+  return 'elements' in vector.steps[0] ? runElements(vector, fault, kind) : runRow(vector, fault, kind).observed;
+}
+
+/** A row without elements of the page: what a driver would observe, and the parts that it is made of. */
+function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   interface Step {
     width: number;
     attributes: Record<string, string>;
@@ -118,7 +297,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const droppedRefusal = refused && is('drops a refused action without a word');
   const wordShown = linked || (refused && !droppedRefusal) || (word !== '' && is('shows the word without an address'));
 
-  let tabStops = [...(a.href ? [a.title] : []), ...((linked && !hidden) || dead ? [stop] : [])];
+  const titleStop = a.href ? [a.title] : [];
+  const actionStop = (linked && !hidden) || dead ? [stop] : [];
+  let tabStops = [...titleStop, ...actionStop];
   if (is("reaches the action before the title's link")) tabStops = [...tabStops].reverse();
 
   const parts = [titleShown, ...lines, a.state ?? '', a.end ?? '', wordShown && !hidden ? shown : ''];
@@ -153,7 +334,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     // With no room around the row, its corners at the end lie on the action.
     ...(kind === 'a compact row that ends in its action' ? [{ inActionBox: true, followsAction: true }] : []),
   ];
-  return {
+  const observed: Record<string, unknown> = {
     lines,
     lineCount: lines.filter(Boolean).length,
     unreadableLines: lines.filter((line) => line === 'Not readable').length,
@@ -178,4 +359,5 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
     actionShown: wordShown && !hidden,
     sideScroll: narrow && is('keeps one line on a narrow screen'),
   };
+  return { observed, lines, hiddenWord, titleStop, actionStop, refusedNote, origin, actionWord: wordShown && !hidden ? shown : '' };
 }

@@ -65,7 +65,8 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 A case on `line` or `parts`, or with an empty `partLabels`, reads `rows` as each record's name and its one value, or
 `null` where that value is said to be missing or unreadable, and `keys` as for any chart.
 
-**Web only:** `keys`, `marks`, `markTones`, `noElement`. A driver on another platform takes them out and reports them.
+**Web only:** `keys`, `marks`, `markTones`, `noElement`. A case with a key that a driver on another
+platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
 

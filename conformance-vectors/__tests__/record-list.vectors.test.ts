@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { recordListSuite } from '../record-list.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
-import { limits, rightKinds, runVector, samples, type Sample } from './record-list.fixture.js';
+import { elementSamples, limits, rightKinds, runVector, samples, type Sample } from './record-list.fixture.js';
 
 const short = (id: string) => id.replace('record-list/row/', '');
 const cases = recordListSuite.vectors;
@@ -30,7 +30,13 @@ const lines = contract
 describe('note lines and the action of a record list row on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordListSuite)).not.toThrow();
-    expect(cases).toHaveLength(27);
+    expect(cases).toHaveLength(44);
+  });
+
+  it.each(elementSamples)("a fault in the page's elements fails the cases of its line and no other: %s", (words) => {
+    const line = lines.find((one) => one.words === words);
+    expect(line?.where.length).toBeGreaterThan(0);
+    expect(cases.filter((v) => broken(v, runVector(v, words)).length > 0).map((v) => short(v.id)).sort()).toEqual([...line!.where].sort());
   });
 
   it.each(rightKinds)('a right part built another way passes every case: %s', (kind) => {
@@ -85,6 +91,17 @@ describe('note lines and the action of a record list row on the model', () => {
       expect(got.actionShown).toBe(false);
       expect(got.pressAction).toBeNull();
     });
+  });
+
+  it.each([
+    'javascript:void(0)', 'java\tscript:void(0)', 'data:text/plain,review', ' VbScRiPt:review',
+    'mailto:review@example.invalid', 'custom:review',
+  ])('offers no action for a non-web scheme beside an element: %s', (address) => {
+    const v = cases.find((one) => short(one.id) === 'a-script-address-beside-an-element-is-no-link')!;
+    const first = v.steps[0] as unknown as { attributes: Record<string, string> };
+    const got = runVector({ ...v, steps: [{ ...v.steps[0], attributes: { ...first.attributes, 'action-href': address } }] });
+    expect(got.tabStops).toEqual([]);
+    expect(got.pressAction).toBeNull();
   });
 
   // The limit of the contract: just below it, at it and just above it, so a narrower and a wider one both fail here.

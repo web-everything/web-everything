@@ -51,8 +51,8 @@ in a row column by column, in the order shown.
 | `scrollKept` | whether what scrolls sideways stands where it stood before the last `set` |
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
 
-**Web only:** `noElement`, `places`, `piecesHeld`, `foreignPieces`, `missingOn`. A driver on another platform takes them
-out and reports them.
+**Web only:** `noElement`, `places`, `piecesHeld`, `foreignPieces`, `missingOn`. A case with a key that a driver on another
+platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
 

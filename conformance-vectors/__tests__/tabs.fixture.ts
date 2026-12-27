@@ -26,6 +26,10 @@ export const samples = [
   'sends an event when the page chooses', 'chooses nothing for an unknown name from the page',
   'lets the outer group take the keys of the inner one', 'does not know a tab added later',
   'takes the first tab when the chosen one is removed', 'loses the focus with the removed tab',
+  'lets the page scroll sideways with a narrow list', 'wraps a narrow list onto more rows',
+  'shows no mark where more tabs follow', 'marks more tabs on the far side only',
+  'leaves a tab chosen by the page out of view', 'scrolls the page to show the tab chosen by the page',
+  'leaves the tab with the focus out of view',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -53,6 +57,8 @@ type Step = {
   name?: string;
   panel?: string;
   text?: string;
+  width?: number;
+  to?: 'start' | 'middle' | 'end';
 };
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
@@ -225,7 +231,24 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const orphan = (first.extraPanels?.length ?? 0) > 0 && !is('shows a panel that has no tab');
   const unnamed = first.label === null && !is('does not warn about a list with no name');
 
+  // A list that is wider than its space (TB-13).
+  const wide = first.width !== undefined;
+  const byPage = steps.some((step) => step.do === 'set');
+  const byKey = steps.some((step) => step.do === 'key');
+  const moreEach = steps.filter((step) => step.do === 'scroll-list').map((step) => {
+    if (is('shows no mark where more tabs follow')) return [];
+    const sides = step.to === 'start' ? ['end'] : step.to === 'end' ? ['start'] : ['start', 'end'];
+    return is('marks more tabs on the far side only') ? sides.filter((side) => side === 'end') : sides;
+  });
+
   return {
+    sideScroll: wide && is('lets the page scroll sideways with a narrow list'),
+    listScrolls: wide && !is('wraps a narrow list onto more rows'),
+    tabRows: wide && is('wraps a narrow list onto more rows') ? 3 : 1,
+    moreEach,
+    chosenInView: !(byPage && is('leaves a tab chosen by the page out of view')),
+    focusedInView: !(byKey && is('leaves the tab with the focus out of view')),
+    pageMoved: byPage && is('scrolls the page to show the tab chosen by the page'),
     selected: selected(),
     shown: shown(),
     events,
