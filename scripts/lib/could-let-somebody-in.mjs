@@ -81,8 +81,8 @@ export const WAY_IN_PATHS = Object.freeze({
   'longshoreai/longshore': repository({
     'reachable from outside': ['packages/runner-**', 'packages/executor-**', 'packages/builder/', 'packages/starter/', 'packages/rehearse/', 'packages/workspaces/'],
     'keys and secrets': ['packages/forge-**', 'packages/model-**', 'packages/core/', 'packages/ports/', 'ports/', 'packages/trial/'],
-    'who may approve or merge': ['scripts/', 'packages/drain/', 'packages/deliver**', 'packages/review-**', 'packages/after-review/',
-      'packages/fix-command/', 'packages/ci-heal/', 'packages/flow**', 'packages/recover/', 'packages/run-loop/'],
+    // Every package, also a new one: they decide on a change, run it, keep secrets out of what is shown, or are loaded by one that does.
+    'who may approve or merge': ['scripts/', 'packages/', 'contracts/'],
     'guards on these': ['conformity.policy.json', 'packages/conformity/', 'packages/confine/', 'packages/security-**', 'packages/repo-test/'],
   }),
 });

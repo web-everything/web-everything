@@ -69,7 +69,7 @@ describe('could a fault here let somebody in', () => {
   it.each([
     [WE, 'blocks/button/button.ts'], [WE, 'src/_includes/card.njk'], [WE, 'src/_data/blocks/button.json'], [WE, 'scripts/gen-wrapper/cli.mjs'],
     ['plateauapp/plateau-app', 'src/plateau/views/board.ts'], ['plateauapp/plateau-app', 'src/styles/main.css'],
-    ['frontier-ui/frontierui', 'blocks/button/Button.ts'], ['longshoreai/longshore', 'packages/operator-feed/src/index.mjs'],
+    ['frontier-ui/frontierui', 'blocks/button/Button.ts'], ['longshoreai/longshore', 'docs/modules/operator-feed.md'],
   ])('a plain change answers no: %s %s', (repo, path) => {
     expect(ask(repo, path)).toMatchObject({ answer: false });
   });
@@ -89,6 +89,9 @@ describe('could a fault here let somebody in', () => {
     ['plateauapp/plateau-app', 'src/plateau/data/stored-keys.ts'], ['plateauapp/plateau-app', 'src/plateau/data/live.ts'],
     ['plateauapp/plateau-app', 'mocks/api/me/GET.json'], ['frontier-ui/frontierui', 'tools/component-render/render.mjs'],
     ['longshoreai/longshore', 'packages/repo-test/already-tested.mjs'],
+    ...['hold-reasons/src/index.mjs', 'work-place/src/shape.mjs', 'event-log-file/src/lock.mjs', 'sim/src/validation.mjs', 'run-routing/src/index.mjs',
+      'disk-keeper/src/index.mjs', 'review-policy/src/sensitive-shape.mjs', 'a-new-package/src/index.mjs', 'operator-feed/src/index.mjs', 'operator-feed/src/screen.mjs']
+      .map(path => ['longshoreai/longshore', `packages/${path}`]), ['longshoreai/longshore', 'contracts/hold.json'],
     ['longshoreai/longshore', 'packages/drain/src/index.mjs'], ['frontier-ui/frontierui', 'packages/vite-plugin/package.json'],
     [WE, 'vitest.setup.ts'], [WE, 'vitest.shared.ts'], [WE, 'vitest.globalSetup.mjs'],
     [WE, 'blocks/renderers/jsx/htmlToJsx.ts'], [WE, 'blocks/renderers/jsx/dialect.ts'], [WE, 'src/_data/site.cjs'], [WE, 'src/_data/new.mjs'],
