@@ -156,6 +156,49 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
 
   const BROKE = JSON.stringify({ version: 1, records: [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 1 }] });
   it.each([
+    ['trustedAcceptHead', { trustedAcceptHead: head }, null, true],
+    ['operatorClearedHead', { operatorClearedHead: head }, null, true],
+    ['carriedFrom', { carriedFrom: 'b'.repeat(40) }, null, true],
+    ['no proof flags', {}, null, false],
+    ['earlier break without proof flags', {}, BROKE, true],
+  ])('acceptance publications retain the pass for every proof flag: %s', async (_name, flags, history, owed) => {
+    const root = mkdtempSync(join(tmpdir(), 'no-way-in-publications-'));
+    try {
+      mkdirSync(join(root, '.conveyor'));
+      if (history !== null) writeFileSync(join(root, '.conveyor', 'run-scorecards.json'), history);
+      vi.stubEnv('CONVEYOR_STATE_ROOT', root);
+      vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '1');
+      vi.stubEnv('WE_REVIEW_RED_TEAM', '1');
+      vi.stubEnv('WE_REVIEW_EXTRA_SEATS', '1');
+      const declaration = reviewPrOperation({ readPr: () => { throw Error('unexpected read'); }, minNonClaudeSeats: 0 });
+      const payload = { ...review(), ...flags };
+      const read = { ...payload.findings.read, pr, labels: ['review:pending'], netDiffStat: [] };
+      const view = { ...payload, input: { repo, pr, actor: 'agent' }, findings: { read, confirm: 'accept' } };
+      // Exercise every publication effect with the supplied loop context. This is an effect-contract test;
+      // the ordinary engine projection does not carry the red-team-only job's post-review proof flags.
+      const publish = (name, state) => declaration.steps.find(s => s.name === name).step.effects(state)
+        .filter(e => typeof e.payload?.redTeamOwed === 'boolean');
+      const ordinary = publish('record', view);
+      const stacked = publish('record', { ...view, findings: { ...view.findings, read: { ...read, stackBase: {
+        pr: pr - 1, ref: 'lane/base', head: 'c'.repeat(40), contained: 'd'.repeat(40), fingerprint: 'e'.repeat(64),
+      } } } });
+      const advisory = publish('advise', { ...view,
+        verdict: { ...view.verdict, verdict: 'needs-human', humanRequired: true,
+          lensVerdicts: { correctness: 'accept', security: 'accept' } },
+        findings: { read: { ...read, humanRequired: true, labels: ['review:human'] } },
+      });
+      const publications = [...ordinary, ...stacked, ...advisory];
+      expect(publications.map(e => e.type)).toEqual([
+        REVIEW_EFFECTS.LABEL, REVIEW_EFFECTS.STACK_HOLD, REVIEW_EFFECTS.ADVISORY_NOTE, REVIEW_EFFECTS.ADVISORY_LABEL,
+      ]);
+      for (const publication of publications) {
+        expect(publication.payload.redTeamOwed, publication.type).toBe(owed);
+      }
+      expect(await produce(payload, { records: history === null ? [] : JSON.parse(history).records })).toEqual(owed ? REACHED : noWayIn);
+    } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it.each([
     ['no earlier pass', null, true],
     ['an earlier confirmed break', BROKE, false],
     ['an unreadable history', '{"version":1,"records":[{"seat":"red-team"', false],
