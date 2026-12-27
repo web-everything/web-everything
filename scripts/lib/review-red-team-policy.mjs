@@ -129,8 +129,11 @@ export function redTeamNoWayIn({ repo, read, loopPayload } = {}) {
   return redTeamPathsNoWayIn({ repo, read });
 }
 
-/** A finding its reviewer labelled COVERAGE: a missing test and nothing else. PURE. */
-export const missingTestOnly = f => /^\s*COVERAGE\b/i.test(String(f?.summary ?? ''));
+/**
+ * A finding its reviewer labelled `COVERAGE:`, exactly so: a missing test and nothing else. A word in a sentence is no
+ * label, and a finding rated unrecoverable is never only a missing test. PURE.
+ */
+export const missingTestOnly = f => String(f?.summary ?? '').startsWith('COVERAGE:') && f?.impactIfUnfixed !== 'unrecoverable';
 
 /**
  * Does this finding still hold a change with no way in? A security finding, one with no stated impact, and a broken or

@@ -7,6 +7,7 @@ import { createMemoryRunStore } from '../run-store.mjs';
 import { judgeOutcome } from '../cli-adapter.mjs';
 import { REVIEW_EFFECTS, reviewPrOperation, shapeReadFinding } from '../review-pr.mjs';
 import { runReviewLoopOnce } from '../review-loop-cli.mjs';
+import { validateEntry } from '../../conveyor/learnings-drop.mjs';
 import { applyRedTeamGate } from '../red-team-gate-apply.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
 import { buildRoundCardsFilingInput, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
@@ -65,6 +66,19 @@ describe('review: ordinary findings become follow-ups', () => {
     expect(v.followUps).toHaveLength(1);
   });
 
+  it("a later round: an advisory seat's missing-test finding moved to the card suggestions is still carded", () => {
+    const readPr = args => ({ ...reader()(args), latestFix: { priorHead: 'b'.repeat(40), head, files: {} } });
+    const declaration = reviewPrOperation({ readPr, codexAdvisory: true, minNonClaudeSeats: 0 });
+    const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: CLEAN, judgeSecurity: CLEAN, judgeAdvisory: { summary: 's', findings: [MISSING_TEST] } } });
+    expect(v.deferredAdvisory.map(f => f.summary)).toEqual([MISSING_TEST.summary]);
+    expect(v.findings).toEqual([]);
+    expect(v.verdict).toBe('accept');
+    expect(v.referrals).toEqual([]);
+    expect(v.followUps).toEqual([expect.objectContaining({ summary: MISSING_TEST.summary, file: PLAIN, line: 4 })]);
+  });
+
   it('beside a real break the missing-test referral is dropped and the break is still referred', () => {
     const v = reduce({ correctness: { summary: 's', findings: [MISSING_TEST, ...BROKEN.findings] } });
     expect(v.verdict).toBe('changes');
@@ -78,6 +92,8 @@ describe('review: ordinary findings become follow-ups', () => {
     ['a broken finding not confirmed', finding({ verdict: 'PLAUSIBLE', impactIfUnfixed: 'broken' }), 0],
     ['a finding with no stated impact', finding({ impactIfUnfixed: undefined }), 0],
     ['a missing test with no stated impact', finding({ summary: 'COVERAGE: no test', impactIfUnfixed: undefined }), 0],
+    ['a sentence that starts with the word coverage', finding({ summary: "Coverage cleanup deletes the user's folder", verdict: 'CONFIRMED', impactIfUnfixed: 'broken' }), 1],
+    ['a COVERAGE: label on unrecoverable damage', finding({ summary: 'COVERAGE: no test', verdict: 'CONFIRMED', impactIfUnfixed: 'unrecoverable' }), 1],
   ])('%s holds as today', (_name, held, referrals) => {
     const v = reduce({ correctness: { summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic', line: 9 }), held] } });
     expect(v.verdict).toBe('changes');
@@ -113,18 +129,19 @@ describe('review: ordinary findings become follow-ups', () => {
 });
 
 describe('review loop: the follow-up card never stands before the merge', () => {
-  async function loop(fileItem) {
+  async function loop(fileItem, { json = false } = {}) {
+    const appendLearning = vi.fn(() => ({ path: 'pool.jsonl' }));
     const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
     const registry = createRegistry();
     registry.register(declaration);
     const seen = [];
     let calls = 0;
-    const out = await runReviewLoopOnce({ declaration, registry, argv: ['--pr=1234', `--repo=${repo}`], store: createMemoryRunStore(),
+    const out = await runReviewLoopOnce({ declaration, registry, argv: ['--pr=1234', `--repo=${repo}`, ...(json ? ['--json'] : [])], store: createMemoryRunStore(), appendLearning,
       sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async payload => { seen.push({ type, payload }); return { ok: true }; }])),
       makeJudge: () => async () => judgeOutcome(calls++ === 0 ? BLOCKING : CLEAN, {}), mintRunId: () => 'r-follow-up', fileItem,
       findFiledRoundCards: () => null, findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
       advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null });
-    return { out, seen };
+    return { out, seen, appendLearning };
   }
 
   it('accepts, then files one card with the finding; the comment names the follow-ups', async () => {
@@ -144,10 +161,24 @@ describe('review loop: the follow-up card never stands before the merge', () => 
     expect(input.digest).toContain('Guard owed: a test for the branch');
   });
 
-  it.each([
+  const FAILED_FILINGS = [
     ['refused', async () => ({ code: 1, lines: ['password = "made up value"', 'token_x=madeupvalue\nsecond line', 'key sk-made'] })],
     ['thrown', async () => { throw new Error('password = "made up value" token_x=madeupvalue'); }],
-  ])('a %s filing does not hold the merge and prints no value', async (_name, fileItem) => {
+  ];
+
+  it.each(FAILED_FILINGS)('a %s filing is a field of the one --json document and goes to the learnings pool', async (_name, fileItem) => {
+    const { out, appendLearning } = await loop(fileItem, { json: true });
+    expect(out.code).toBe(0);
+    const text = out.lines.join('\n');
+    expect(JSON.parse(text).followUpFilingError).toMatch(/^filing-(refused|failed):/);
+    expect(appendLearning).toHaveBeenCalledTimes(1);
+    const [entry] = appendLearning.mock.calls[0];
+    expect(entry.suggestion).toContain('the guard is inverted');
+    expect(validateEntry(entry).errors).toEqual([]);
+    expect(`${text}${JSON.stringify(entry)}`).not.toMatch(/made up value|madeupvalue/);
+  });
+
+  it.each(FAILED_FILINGS)('a %s filing does not hold the merge and prints no value', async (_name, fileItem) => {
     const { out, seen } = await loop(fileItem);
     expect(out.run.findings.confirm).toBe('accept');
     expect(seen.some(s => s.type === REVIEW_EFFECTS.LABEL)).toBe(true);

@@ -496,6 +496,22 @@ export function buildPreventionQueueEntry({ repo, pr, runId, finding } = {}) {
 }
 
 /**
+ * The learnings-pool entry for follow-up findings whose card was not filed. PURE. One entry for all of them: it is a
+ * pointer to work, so a long list is cut at the cap; the PR comment and the run record hold every finding.
+ * @param {{repo: string, pr: number|string, runId: string, findings: object[]}} o
+ * @returns {{kind: string, summary: string, area: string, suggestion: string}}
+ */
+export function buildFollowUpQueueEntry({ repo, pr, runId, findings = [] } = {}) {
+  return {
+    kind: 'improvement',
+    summary: sanitizeCardField(`${repo}#${pr} was accepted with ${findings.length} follow-up finding(s) and their card was not filed.`, FIELD_CAPS.summary),
+    area: 'review-loop follow-up card not filed',
+    suggestion: sanitizeCardField(`File them as one backlog item (run ${runId}): ${findings.map(roundCardLine).join(' ')}`,
+      FIELD_CAPS.suggestion, { keepBackticks: true }),
+  };
+}
+
+/**
  * IS THIS OUTCOME THE "PREVENTION-OUTSTANDING AUTO-CLEARED TO ACCEPT" CASE? PURE — the one fact
  * `review-loop-cli.mjs` needs to decide whether to file one {@link buildPreventionQueueEntry} per outstanding
  * guard, mirroring {@link isQueuedAcceptStop}'s role for the OTHER file-then-notify branch. (The caller does

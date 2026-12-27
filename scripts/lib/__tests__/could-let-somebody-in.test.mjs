@@ -170,7 +170,7 @@ describe('could a fault here let somebody in', () => {
       'packages/conformity/src/index.mjs', 'packages/confine/src/index.mjs', 'packages/security-rules/src/index.mjs'].map(path => ['longshoreai/longshore', path]),
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['src/oidc.ts', 'src/saml.ts', 'src/rbac.ts', 'src/authn.ts', 'src/authz.ts', 'src/signin.ts', 'src/signout.ts',
       'src/signup.ts', 'src/sign-up.ts', 'src/apikey.ts', 'src/privatekey.ts', 'src/accesscontrol.ts',
-      '.codex/config.toml', '.agents/notes.md', '.cursor/rules/a.mdc'].map(path => [repo, path])),
+      '.codex/config.toml', '.agents/notes.md', '.cursor/rules/a.mdc', '.conveyor/anything.mjs'].map(path => [repo, path])),
     ...['workbench/manifestBridge.ts', 'workbench/mount.ts', 'blocks/draft-persistence/coedit.ts', 'plugs/webrealtime/provider.ts']
       .map(path => ['frontier-ui/frontierui', path]),
     // Plateau files that import a sign-in or access module.

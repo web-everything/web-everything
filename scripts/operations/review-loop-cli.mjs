@@ -72,7 +72,7 @@ import { appendEntry } from '../conveyor/learnings-drop.mjs';
 import {
   acceptResumeCommand, buildAcceptQueueEntry, buildPreventionFilingInput, buildPreventionQueueEntry, preventionHeadMarker,
   cardCoversGuard, isPreventionOutstandingClear, isPreventionOutstandingParked, isQueuedAcceptStop, reviewLoopAutoConfirm,
-  buildRoundCardsFilingInput, isRoundCardsParked, roundCardsAcceptReason, roundCardsDecision, roundCardsFindingsFingerprint,
+  buildFollowUpQueueEntry, buildRoundCardsFilingInput, isRoundCardsParked, roundCardsAcceptReason, roundCardsDecision, roundCardsFindingsFingerprint,
   roundCardsFindingsMarker, roundCardsHeadMarker, postAcceptAdvisoryDecision, ROUND_CARD_RULES,
 } from '../lib/review-loop-policy.mjs';
 import { resolveReviewRedTeamOnSkip } from '../lib/review-red-team-on-skip.mjs';
@@ -1101,6 +1101,7 @@ async function driveReviewRound({
   // Patch 2 of review.fastUntilRelease20261226 — an accept on a change with no way in keeps its findings as follow-ups:
   // one card, filed after the accept is recorded, so a refused filing never holds the merge (the PR comment has them).
   let followUpLines = [];
+  let followUpFilingError = null;
   if (outcome.stopped === 'complete' && outcome.run?.findings?.confirm === 'accept' && outcome.run.verdict?.followUps?.length) {
     const { pr, repo } = outcome.run.input;
     const read = outcome.run.findings.read ?? {};
@@ -1116,7 +1117,16 @@ async function driveReviewRound({
     } catch (e) {
       failed = describeErrorClass('filing-failed', e);
     }
-    followUpLines = [failed ? `follow-up card NOT filed (${failed}); the findings stay in the PR comment.`
+    if (failed) {
+      // Nobody reads the comments of merged changes: the unfiled findings also go to the learnings pool.
+      followUpFilingError = failed;
+      try {
+        appendLearning(buildFollowUpQueueEntry({ repo, pr, runId: outcome.run.id, findings: decision.cards }), { session });
+      } catch (e) {
+        followUpFilingError = `${failed}; ${describeErrorClass('pool-filing-failed', e)}`;
+      }
+    }
+    followUpLines = [failed ? `follow-up card NOT filed (${followUpFilingError}); the findings stay in the PR comment.`
       : `${decision.cards.length} finding(s) filed as a follow-up card.`];
   }
 
@@ -1440,7 +1450,11 @@ async function driveReviewRound({
   const loopLine = (!parsed.control.json && loop && typeof loop === 'object')
     ? [`review loop: ${loop.outcome} — ${loop.why}`]
     : [];
-  // `--json` output stays one document.
+  // `--json` output stays one document. A failed follow-up filing is a field of it; the exit code stays the accept's.
+  if (parsed.control.json && followUpFilingError) {
+    const payload = { ...outcomePayload({ run: outcome.run, stopped: outcome.stopped, ownedBy: declaration.ownedBy }), followUpFilingError };
+    return { code: rendered.code, lines: [JSON.stringify(payload, null, 2)], run: outcome.run, stopped: outcome.stopped };
+  }
   return { ...rendered, lines: [...rendered.lines, ...loopLine, ...(parsed.control.json ? [] : followUpLines)], run: outcome.run, stopped: outcome.stopped };
 }
 

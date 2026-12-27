@@ -28,7 +28,7 @@ const EVERYWHERE = {
     '**package.json', '**package-lock.json', '**npm-shrinkwrap.json', '**pnpm-lock.yaml', '**pnpm-workspace.yaml', '**.npmrc', '**.pnpmfile.cjs', 'patches/'],
   'who may approve or merge': ['.github/', '**release-please*'],
   // the second line is what every agent with push and merge rights is told; the rest are the usual names of a guard
-  'guards on these': ['.githooks/', '.husky/', '.claude/', '.codex/', '.agents/', '.cursor/', '.gitmodules', '**.gitattributes', '**could-let-somebody-in**',
+  'guards on these': ['.githooks/', '.husky/', '.claude/', '.codex/', '.agents/', '.cursor/', '.conveyor/', '.gitmodules', '**.gitattributes', '**could-let-somebody-in**',
     '**CLAUDE.md', '**AGENTS.md', '**GEMINI.md', '**.mcp.json', 'docs/agent/', 'agent-memory-src/',
     '**sanitiz**', '**sanitis**', '**escapemarkup**', '**escape-markup**', '**escapehtml**', '**escape-html**', '**htmlescape**', '**html-escape**',
     '**trusted-html**', '**trustedhtml**', '**trusted-type**', '**trustedtype**', '**permission**', '**authoriz**', '**authentic**',

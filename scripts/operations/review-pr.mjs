@@ -3183,6 +3183,14 @@ export function reviewPrOperation({
           && (panelVerdict !== VERDICTS.CHANGES || basis.length > 0 || referrals.length > 0)
           && !basis.some(holdsNoWayIn);
         const judged = followUp ? VERDICTS.ACCEPT : panelVerdict;
+        // A dropped referral's finding may have left `findings` (a later round's card suggestion); it is still carded.
+        const cardKey = (f) => JSON.stringify([f.file, f.line, f.summary]);
+        const carded = new Set(findings.map(cardKey));
+        const followUps = [...findings];
+        for (const { seat, original } of referrals.filter((r) => !referred.includes(r))) {
+          const [f] = buildPanelFindings({ [seats.find((s) => s.step === seat).lens]: [original] });
+          if (!carded.has(cardKey(f))) { carded.add(cardKey(f)); followUps.push(f); }
+        }
         const acceptHeld = retiredOnOneAnswer.length > 0
           && (judged === VERDICTS.ACCEPT || judged === VERDICTS.PREVENTION_OUTSTANDING);
         const verdict = acceptHeld && judged === VERDICTS.ACCEPT ? VERDICTS.NEEDS_HUMAN : judged;
@@ -3190,7 +3198,7 @@ export function reviewPrOperation({
         return {
           verdict,
           referrals: referred,
-          ...(followUp && findings.length ? { followUps: findings } : {}),
+          ...(followUp && followUps.length ? { followUps } : {}),
           // Every lone-answer retirement on this head, held or not; `acceptHeld` says it is the only reason for `needs-human`.
           ...(retiredOnOneAnswer.length ? { uncorroboratedRetirements: retiredOnOneAnswer } : {}),
           ...(acceptHeld ? { acceptHeld: true } : {}),
