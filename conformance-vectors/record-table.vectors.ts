@@ -70,7 +70,7 @@ const redraw = (
 const el = (
   id: string,
   kind: 'link' | 'button' | 'badge' | 'field' | 'drawing',
-  more: { words?: string; name?: string; href?: string },
+  more: { words?: string; name?: string; href?: string; decoration?: boolean },
   ...places: [string, number][]
 ) => ({ id, kind, ...more, places: places.map(([column, record]) => ({ column, record })) });
 
@@ -348,5 +348,16 @@ export const recordTableSuite: ConformanceVectorSuite = {
     withElements('an-element-with-nothing-to-say-is-missing', [names(['Ada']), column('trend', 'Trend', [null])], [
       el('d', 'drawing', {}, ['trend', 0]),
     ], { elementsIn: [[0, 'trend', 'd']], whyNot: ['none'], warned: true }),
+    withElements('a-decoration-needs-no-words', [names(['Ada']), column('mark', 'Mark', [null])], [
+      el('d', 'drawing', { decoration: true }, ['mark', 0]),
+    ], { elementsIn: [[0, 'mark', 'd']], whyNot: [], warned: false }),
+    withElements('a-given-reason-stands-beside-a-decoration', [
+      names(['Ada']), column('mark', 'Mark', [null], { absences: [unknown] }),
+    ], [el('d', 'drawing', { decoration: true }, ['mark', 0])], {
+      elementsIn: [[0, 'mark', 'd']], whyNot: ['unknown'], warned: false,
+    }),
+    withElements('what-names-a-row-is-no-decoration', [column('name', 'Name', [null]), column('owner', 'Owner', ['night shift'])], [
+      el('d', 'drawing', { decoration: true }, ['name', 0]),
+    ], { whyNot: ['none'], warned: true }),
   ],
 };

@@ -47,6 +47,8 @@ export const samples = [
   'shows an element with a link where the link is refused', 'says nothing of a nameless element it cannot read',
   'warns about an element it cannot read although it has a name', 'drops the words of an element whose link is refused',
   'does not say that the link beside an element is refused', 'does not warn about an element whose link is refused',
+  'calls a decoration missing', 'takes out a decoration', 'takes a title for decoration',
+  'keeps quiet when the mark of decoration goes', 'says only of a title that it is missing',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -55,6 +57,8 @@ export const elementSamples = samples.slice(samples.indexOf('copies a badge into
 
 type Element = {
   id: string; slot: 'title' | 'note' | 'state' | 'end'; kind: string; words?: string; name?: string; href?: string;
+  /** Marked by the page as decoration. */
+  decoration?: boolean;
 };
 
 /** The text with everything that looks like a tag left out, as a part that reads it as markup would show it. */
@@ -74,6 +78,9 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   let takenOut = false;
   for (const step of later) {
     if (step.do === 'reword') given = given.map((one) => (one.id === step.element ? { ...one, words: step.words } : one));
+    if (step.do === 'unmark' && !is('keeps quiet when the mark of decoration goes')) {
+      given = given.map((one) => (one.id === step.element ? { ...one, decoration: false } : one));
+    }
     if (step.do === 'take-out' && !is('does not see that an element was taken out')) {
       given = given.filter((one) => one.id !== step.element);
       takenOut = true;
@@ -93,7 +100,8 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
     && !is('shows an element with a link where the link is refused');
   const beside = is('shows an element beside a hidden entry');
   const shown = placed.filter((one) => !keptOut(one) && !(hidden && one.slot === 'title' && !beside)
-    && !(one.kind === 'closed' && is('takes out an element it cannot read')));
+    && !(one.kind === 'closed' && is('takes out an element it cannot read'))
+    && !(one.decoration && is('takes out a decoration')));
   /** The order in which the row is seen and told. */
   const reading = is('places the elements as the page added them') ? [...order].reverse() : order;
   const visible = (one: Element) => (is('keeps the words it first read') ? firstRead[one.id] : one.words) ?? '';
@@ -108,12 +116,21 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   /** Whether the part finds neither words nor a name; into a closed element it cannot look. */
   const silent = (one: Element) => !one.name && (one.kind === 'closed'
     ? !is('says nothing of a nameless element it cannot read') : !one.words);
-  const nothing = titles.length > 0 && !hidden && titles.every((one) => silent(one) && !keptOut(one));
+  /** Whether the elements of a place say nothing, and the page did not mark them as decoration. The title is never that. */
+  const saysNothing = (slot: (typeof order)[number]) => {
+    const here = given.filter((one) => one.slot === slot);
+    const decoration = (slot !== 'title' || is('takes a title for decoration')) && !is('calls a decoration missing')
+      && here.every((one) => one.decoration);
+    return here.length > 0 && !(slot === 'title' && hidden) && !decoration
+      && !(slot !== 'title' && is('says only of a title that it is missing'))
+      && here.every((one) => silent(one) && !keptOut(one));
+  };
   const unseen = titles.length > 0 && titles.every((one) => !one.words);
   const unread = titles.some((one) => one.kind === 'closed');
-  const missing = (nothing && !is('leaves an element with nothing to say as it is'))
-    || (unseen && is('calls an element without visible words missing'))
-    || (unread && !titles.some(keptOut) && is('calls an element it cannot read missing'));
+  const missingAt = (slot: (typeof order)[number]) => (saysNothing(slot) && !is('leaves an element with nothing to say as it is'))
+    || (slot === 'title' && unseen && is('calls an element without visible words missing'))
+    || (slot === 'title' && unread && !titles.some(keptOut) && is('calls an element it cannot read missing'));
+  const missing = order.some(missingAt);
 
   // All the rest is the ordinary row, with every one of its faults: it gets what the title elements say as its title,
   // and neither the title's link nor the note, both of which the elements stand for.
@@ -151,8 +168,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   };
   const saysLinkRefused = refused && !(titles.length && is('does not say that the link beside an element is refused'));
   const inRow = (told: boolean) => {
-    const [title, ...others] = reading.map((slot) => place(slot, told));
-    const parts = [title, ...(missing && !told ? [['No value']] : []), ...others];
+    const parts = reading.map((slot) => [...place(slot, told), ...(missingAt(slot) ? ['No value'] : [])]);
     if (is('puts the action before the title')) parts.unshift([plain.actionWord]);
     else if (is('puts the action before the state word')) parts.splice(1, 0, [plain.actionWord]);
     else parts.push([plain.actionWord]);
@@ -171,7 +187,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   const linkBeside = a.href !== undefined && titles.length > 0;
   const warned = (linkBeside && !is('drops the link beside an element without a warning'))
     || (hidden && titles.length > 0 && !is('does not warn about an element beside a hidden entry'))
-    || (missing && titles.length > 0) || (titles.some(keptOut) && !is('does not warn about an element whose link is refused'))
+    || missing || (titles.some(keptOut) && !is('does not warn about an element whose link is refused'))
     || (unread && is('warns about an element it cannot read although it has a name'));
 
   const expected = vector.expect as Record<string, unknown>;
@@ -198,7 +214,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
     toldInOrder: inOrder(told, 'toldInOrder'),
     noText: list('noText').filter((part) => !seen.includes(part)),
     notTold: list('notTold').filter((part) => !told.includes(part)),
-    noElement: list('noElement').filter(() => !markup && !is('reads a note line as markup')),
+    noElement: list('noElement').filter(() => !markup),
     tabStops,
     saysRefused: saysLinkRefused || plain.observed.saysRefused,
     followed: around ? a.href : link?.href ?? null,

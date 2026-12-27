@@ -36,7 +36,7 @@ const el = (
   id: string,
   slot: 'title' | 'note' | 'state' | 'end',
   kind: 'link' | 'button' | 'badge' | 'field' | 'drawing' | 'closed',
-  more: { words?: string; name?: string; href?: string } = {},
+  more: { words?: string; name?: string; href?: string; decoration?: boolean } = {},
 ) => ({ id, slot, kind, ...more });
 
 /** A row with the page's own elements, and what the page does to them after it is drawn. */
@@ -188,6 +188,18 @@ export const recordListSuite: ConformanceVectorSuite = {
     withElements('an-element-named-for-assistive-technology-is-not-missing', review, [
       el('t', 'title', 'drawing', { name: title }),
     ], { saysMissing: false, warned: false, tabStops: [own] }),
+    withElements('a-state-element-with-nothing-to-say-is-missing', { title }, [el('s', 'state', 'drawing')], {
+      saysMissing: true, warned: true,
+    }),
+    withElements('a-decoration-needs-no-words', { title }, [el('s', 'state', 'drawing', { decoration: true })], {
+      saysMissing: false, warned: false, elementsShown: ['s'],
+    }),
+    withElements('a-mark-of-decoration-taken-away', { title }, [el('s', 'state', 'drawing', { decoration: true })], {
+      saysMissing: true, warned: true,
+    }, [{ do: 'unmark', element: 's' }]),
+    withElements('a-title-is-no-decoration', {}, [el('t', 'title', 'drawing', { decoration: true })], {
+      saysMissing: true, warned: true,
+    }),
     // Nobody outside a closed element can tell whether it says something, so the page names it.
     withElements('a-closed-element-with-a-name-is-not-missing', review, [
       el('t', 'title', 'closed', { words: title, name: title }),
