@@ -239,6 +239,57 @@ describe('Vue properties that are left out, and Vue\'s own hooks', () => {
     expect(other).toEqual({ enabled: true, size: 5 });
   });
 
+  it('what is left out goes back before anything is given, so it cannot replace that', () => {
+    // Two names for one state, as in a number field: writing one changes the other.
+    let text = '';
+    const element = {
+      get value() { return text; }, set value(next) { text = next; },
+      get valueAsNumber() { return text === '' ? NaN : Number(text); }, set valueAsNumber(next) { text = Number.isNaN(next) ? '' : String(next); },
+    };
+    const props = { valueAsNumber: 5 };
+    const render = vueOf([field('value', 'string'), field('valueAsNumber', 'number')]).setup(props, { slots: {}, emit: () => {} });
+    render().onVnodeBeforeMount({ el: element });
+    expect(text).toBe('5');
+    delete props.valueAsNumber;
+    props.value = '7';
+    render().onVnodeBeforeUpdate({ el: element });
+    expect(text).toBe('7');
+    // The first values were read before anything was set: the empty text, not '5'.
+    delete props.value;
+    render().onVnodeBeforeUpdate({ el: element });
+    expect(text).toBe('');
+  });
+
+  it('a property that cannot be read yet is still set, and cleared when it is left out', () => {
+    let size;
+    const element = { get size() { if (size === undefined) throw new Error('not initialized'); return size; }, set size(next) { size = next; } };
+    const props = { size: 2 };
+    const render = vueOf([field('size', 'number')]).setup(props, { slots: {}, emit: () => {} });
+    render().onVnodeBeforeMount({ el: element });
+    expect(size).toBe(2);
+    delete props.size;
+    render().onVnodeBeforeUpdate({ el: element });
+    expect(size).toBe(undefined);
+  });
+
+  it('a way back that fails is not hidden, and is tried again at the next update', () => {
+    let size = 3;
+    let closed = false;
+    const element = { get size() { return size; }, set size(next) { if (closed) throw new Error('closed'); size = next; } };
+    const props = { size: 9, label: 'one' };
+    const render = vueOf([field('size', 'number'), field('label', 'string')]).setup(props, { slots: {}, emit: () => {} });
+    render().onVnodeBeforeMount({ el: element });
+    delete props.size;
+    props.label = 'two';
+    closed = true;
+    expect(() => render().onVnodeBeforeUpdate({ el: element })).toThrow('closed');
+    // What is given is written all the same.
+    expect(element.label).toBe('two');
+    closed = false;
+    render().onVnodeBeforeUpdate({ el: element });
+    expect(size).toBe(3);
+  });
+
   it('refuses an event that would take the place of the hook before the mount', () => {
     expect(() => vueOf([field('enabled', 'boolean')], [{ name: 'vnode-before-mount' }])).toThrow('two names that become one, "onVnodeBeforeMount"');
   });

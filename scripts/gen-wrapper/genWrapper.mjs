@@ -635,6 +635,7 @@ ${propDefs}
 ${props.length ? `    let $last: unknown;
     const $previous = new Map<string, unknown>();
     const $first = new Map<string, unknown>();
+    let $looked = false;
 ` : ''}    return () => {
 ${props.length ? `      const $given = new Map<string, unknown>([
 ${props.map((p) => `        [${JSON.stringify(p.name)}, props.${propName(p.name)}],`).join('\n')}
@@ -643,19 +644,30 @@ ${props.map((p) => `        [${JSON.stringify(p.name)}, props.${propName(p.name)
       const $setProperties = ($node: { el: unknown }) => {
         if (!$node.el) return;
         const $element = $node.el as Record<string, unknown>;
-        if ($node.el !== $last) { $previous.clear(); $first.clear(); $last = $node.el; }
+        if ($node.el !== $last) { $previous.clear(); $first.clear(); $looked = false; $last = $node.el; }
+        // What the element has before anything is set, all at once, because one property can change another. One that
+        // can't be read yet is still set; when it is left out again, it is cleared.
+        if (!$looked && [...$given.values()].some((value) => value !== undefined)) {
+          $looked = true;
+          for (const name of $given.keys()) try { $first.set(name, $element[name]); } catch { $first.set(name, undefined); }
+        }
+        // What is left out again goes back first, so that it can't replace what is given.
+        const $failed: unknown[] = [];
         for (const [name, value] of $given) {
-          if (value === undefined) {
-            // One that is left out again gets back what the element had before the wrapper set it.
-            if ($previous.delete(name)) $element[name] = $first.get(name);
-            continue;
-          }
-          if (!$first.has(name)) $first.set(name, $element[name]);
+          if (value !== undefined || !$previous.has(name)) continue;
+          try {
+            $element[name] = $first.get(name);
+            $previous.delete(name); // after the write: one that fails is tried again
+          } catch (error) { $failed.push(error); } // told below, when what is given has been written
+        }
+        for (const [name, value] of $given) {
+          if (value === undefined) continue;
           if (!$previous.has(name) || !Object.is($previous.get(name), value)) {
             $element[name] = value;
             $previous.set(name, value);
           }
         }
+        if ($failed.length) throw $failed[0];
       };
 ` : ''}      return h(
         ${JSON.stringify(tag)},
