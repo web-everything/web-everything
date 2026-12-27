@@ -52,6 +52,7 @@ export const samples = [
   'looks for a link only at the element itself', 'shows a closed element where the link is refused',
   'takes null for a refused link', 'does not take false for a refused link beside an element',
   'does not take a refused link object beside an element', 'takes one mark of decoration for the whole place',
+  'calls an image with an empty alt missing',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -70,6 +71,8 @@ const withoutTags = (text: string) => text.split('<')
 
 /** What a right row, or one with a named fault, shows of the page's own elements. */
 function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
+  /** The page marks an element as decoration, or gives an image with an empty text alternative. */
+  const marked = (one: Element) => one.decoration === true || (one.kind === 'image' && fault !== 'calls an image with an empty alt missing');
   const [drawn, ...later] = vector.steps as unknown as Array<{
     do: string; element?: string; words?: string; attributes: Record<string, string>;
     properties: { absence?: { reason?: string }; link?: false | null | { state?: string } }; elements: Element[];
@@ -115,7 +118,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   const beside = is('shows an element beside a hidden entry');
   const shown = placed.filter((one) => !keptOut(one) && !(hidden && one.slot === 'title' && !beside)
     && !(one.kind === 'closed' && is('takes out an element it cannot read'))
-    && !(one.decoration && is('takes out a decoration')));
+    && !(marked(one) && is('takes out a decoration')));
   /** The order in which the row is seen and told. */
   const reading = is('places the elements as the page added them') ? [...order].reverse() : order;
   const visible = (one: Element) => (is('keeps the words it first read') ? firstRead[one.id] : one.words) ?? '';
@@ -134,7 +137,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   const saysNothing = (slot: (typeof order)[number]) => {
     const here = given.filter((one) => one.slot === slot);
     const decoration = (slot !== 'title' || is('takes a title for decoration')) && !is('calls a decoration missing')
-      && (is('takes one mark of decoration for the whole place') ? here.some((one) => one.decoration) : here.every((one) => one.decoration));
+      && (is('takes one mark of decoration for the whole place') ? here.some(marked) : here.every(marked));
     return here.length > 0 && !(slot === 'title' && hidden) && !decoration
       && !(slot !== 'title' && is('says only of a title that it is missing'))
       && here.every((one) => silent(one) && !keptOut(one));

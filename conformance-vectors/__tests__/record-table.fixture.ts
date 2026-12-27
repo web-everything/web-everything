@@ -54,6 +54,7 @@ export const samples = [
   'calls a decoration missing', 'takes the element that names a row for decoration', 'drops a given reason beside a decoration',
   'looks for a link only at the element itself', 'shows a closed element where the link is refused',
   'does not see a link that is refused later', 'leaves the focus nowhere when the element that had it goes',
+  'calls an image with an empty alt missing',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -100,7 +101,8 @@ function runElements(vector: ConformanceVector, fault?: Sample): Record<string, 
     const inText = (column.attributes.format ?? 'text') === 'text' || is('puts an element into a column of any format');
     const only = (i > 0) === (element.places.length > 1 && is('moves one element to the second cell that was given it'));
     // The first column names the record, so what stands there is never decoration.
-    const decorates = element.decoration === true && !is('calls a decoration missing')
+    const marked = element.decoration === true || (element.kind === 'image' && !is('calls an image with an empty alt missing'));
+    const decorates = marked && !is('calls a decoration missing')
       && (at.column !== columns[0].attributes.key || is('takes the element that names a row for decoration'));
     return {
       element, key: at.column, record: at.record, stands: inText && only, nothing: !readable(element) && !decorates,

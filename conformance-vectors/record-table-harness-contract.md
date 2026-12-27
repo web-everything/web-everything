@@ -34,6 +34,7 @@ Where the cell of a `focus` step holds an element, put the focus on that element
 | `badge` | a plain element that shows `words` and takes no focus and no press |
 | `field` | a text field for one line, whose label for assistive technology is `name` |
 | `drawing` | a picture with no text in it, with `name`, where given, as its name for assistive technology |
+| `image` | an image with an empty text alternative (on the web `alt=""`), which the page thereby calls decoration |
 | `closed` | an element that shows `words` but lets no code outside it read them (on the web, inside a shadow root of its own), with `name`, where given, as its name for assistive technology |
 
 With `decoration`, the page marks the element as decoration (on the web `aria-hidden="true"` on that element).
@@ -212,6 +213,7 @@ pass every case for which it has no line.
 | writes the key on the row | `redraw/a-key-is-never-shown` | `nowhere` |
 | takes an element without visible words for no value | `element/a-drawing-with-a-name-is-read` | `whyNot` |
 | takes an element without visible words for no value | `element/a-decoration-needs-no-words` | `whyNot` |
+| takes an element without visible words for no value | `element/an-image-with-an-empty-alt-is-decoration` | `whyNot` |
 | drops the note beside an element | `element/a-drawing-with-a-name-is-read` | `textRead` |
 | puts a copy of a button into the cell | `element/a-button-works` | `pressed` |
 | keeps a button out of the keyboard order | `element/a-button-works` | `tabStops` |
@@ -238,6 +240,8 @@ pass every case for which it has no line.
 | leaves an element with nothing to say as it is | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
 | calls a decoration missing | `element/a-decoration-needs-no-words` | `whyNot` `warned` |
 | calls a decoration missing | `element/a-given-reason-stands-beside-a-decoration` | `warned` |
+| calls a decoration missing | `element/an-image-with-an-empty-alt-is-decoration` | `whyNot` `warned` |
+| calls an image with an empty alt missing | `element/an-image-with-an-empty-alt-is-decoration` | `whyNot` `warned` |
 | takes the element that names a row for decoration | `element/what-names-a-row-is-no-decoration` | `whyNot` `warned` |
 | drops a given reason beside a decoration | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
 | leaves the focus nowhere when the element that had it goes | `element/an-element-that-goes-leaves-the-focus-on-the-part` | `focusOn` |

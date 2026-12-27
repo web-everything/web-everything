@@ -31,6 +31,7 @@ An element's `kind` says what the driver builds:
 | `badge` | a plain element that shows `words`, takes no focus and no press, and has `name`, where given, as its name for assistive technology |
 | `field` | a text field for one line, whose label for assistive technology is `name` |
 | `drawing` | a picture with no text in it, with `name`, where given, as its name for assistive technology |
+| `image` | an image with an empty text alternative (on the web `alt=""`), which the page thereby calls decoration |
 | `closed` | an element that shows `words` but lets no code outside it read them (on the web, inside a shadow root of its own), with `name`, where given, as its name for assistive technology |
 
 With `decoration`, the page marks the element as decoration (on the web `aria-hidden="true"` on that element).
@@ -140,8 +141,9 @@ a button that leads nowhere.
 | says the words and the name of an element | `the-action-takes-the-elements-words-once` | `tabStops` |
 | leaves an element with nothing to say as it is | `an-element-with-nothing-to-say-is-missing` `a-closed-element-without-a-name-is-missing` `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` `a-title-is-no-decoration` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
 | says only of a title that it is missing | `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
-| calls a decoration missing | `a-decoration-needs-no-words` | `saysMissing` `warned` |
-| takes out a decoration | `a-decoration-needs-no-words` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `elementsShown` |
+| calls an image with an empty alt missing | `an-image-with-an-empty-alt-is-decoration` | `saysMissing` `warned` |
+| calls a decoration missing | `a-decoration-needs-no-words` `an-image-with-an-empty-alt-is-decoration` | `saysMissing` `warned` |
+| takes out a decoration | `a-decoration-needs-no-words` `a-mark-on-one-of-two-silent-elements-is-not-enough` `an-image-with-an-empty-alt-is-decoration` | `elementsShown` |
 | keeps quiet when the mark of decoration goes | `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
 | takes a title for decoration | `a-title-is-no-decoration` | `saysMissing` `warned` |
 | takes one mark of decoration for the whole place | `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |

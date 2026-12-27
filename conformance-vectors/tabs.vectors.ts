@@ -147,6 +147,9 @@ export const tabsSuite: ConformanceVectorSuite = {
     group('narrow-list-shows-where-more-follows', [
       narrow(), scrollList('start'), scrollList('middle'), scrollList('end'),
     ], { moreEach: [['end'], ['start', 'end'], ['start']] }),
+    group('tab-that-starts-comes-into-view', [
+      render({ tabs: many, width: 320, below: true, attributes: { activation: 'manual', default: 't8' } }),
+    ], { selected: ['t8'], chosenInView: true, pageMoved: false }),
     group('tab-chosen-by-the-page-comes-into-view', [narrow(), scrollPagePast, set('t8')], {
       selected: ['t8'], chosenInView: true, pageMoved: false,
     }),

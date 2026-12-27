@@ -35,7 +35,7 @@ const row = (
 const el = (
   id: string,
   slot: 'title' | 'note' | 'state' | 'end',
-  kind: 'link' | 'holder' | 'button' | 'badge' | 'field' | 'drawing' | 'closed',
+  kind: 'link' | 'holder' | 'button' | 'badge' | 'field' | 'drawing' | 'image' | 'closed',
   more: { words?: string; name?: string; href?: string; decoration?: boolean } = {},
 ) => ({ id, slot, kind, ...more });
 
@@ -192,6 +192,9 @@ export const recordListSuite: ConformanceVectorSuite = {
       saysMissing: true, warned: true,
     }),
     withElements('a-decoration-needs-no-words', { title }, [el('s', 'state', 'drawing', { decoration: true })], {
+      saysMissing: false, warned: false, elementsShown: ['s'],
+    }),
+    withElements('an-image-with-an-empty-alt-is-decoration', { title }, [el('s', 'state', 'image')], {
       saysMissing: false, warned: false, elementsShown: ['s'],
     }),
     withElements('a-mark-of-decoration-taken-away', { title }, [el('s', 'state', 'drawing', { decoration: true })], {

@@ -5,7 +5,7 @@ import type { ConformanceStep, ConformanceVectorSuite } from './schema.js';
 
 const contract = '@webeverything/disclosure';
 const body = [{ element: 'p', text: 'Inside' }];
-const render = (attributes: Record<string, string>, children: ReadonlyArray<Record<string, string>> = body) =>
+const render = (attributes: Record<string, string>, children: ReadonlyArray<Record<string, string | boolean>> = body) =>
   ({ do: 'render', attributes, children });
 
 /** An element of the page's own for the summary. The driver gives it to the tag in the slot `summary`. */
@@ -100,8 +100,8 @@ export const disclosureSuite: ConformanceVectorSuite = {
     {
       id: 'disclosure/name/no-summary-still-named', contract,
       steps: [render({})],
-      expect: { named: true },
-      observeVia: ['named'],
+      expect: { named: true, controlWords: true },
+      observeVia: ['named', 'controlWords'],
     },
     {
       id: 'disclosure/empty/says-so', contract,
@@ -138,7 +138,12 @@ export const disclosureSuite: ConformanceVectorSuite = {
     vector('summary/a-drawing-with-a-name', [render({}, [el('e', { name: 'Late' }), ...body])], {
       nameHas: ['Late'], warned: false,
     }),
-    vector('summary/nothing-to-say', [render({}, [el('e', { text: '' }), ...body])], { named: true, warned: true }),
+    vector('summary/nothing-to-say', [render({}, [el('e', { text: '' }), ...body])], {
+      named: true, controlWords: true, warned: true,
+    }),
+    vector('summary/a-decoration-alone-says-nothing', [
+      render({}, [{ ...el('e', { text: '' }), decoration: true }, ...body]),
+    ], { named: true, controlWords: true, warned: true }),
     vector('summary/a-button-in-it-warns', [
       render({}, [el('e', { element: 'button', text: 'Copy' }), ...body]),
     ], { warned: true }),
