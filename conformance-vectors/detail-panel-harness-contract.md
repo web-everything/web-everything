@@ -72,8 +72,17 @@ The driver's author declares these before the run, and reports them with the res
   the page was asked to make (`readsBegun`), and the judge counts. `abort-on-another-row`, `abort-every-older-read`,
   `abort-back-and-forth`, `abort-on-close`, `chosen-again-is-read-again` and the two walks with held reads ask it too.
   A pointer on a row chooses nothing: `read-ahead-under-the-pointer` puts it on a row without a click.
-  Limits of this: a part that reads farther only after some other way through the list is not seen; no case sorts or
-  filters the list, and none tries the focus on a row; and a read left running within five rows of the row shown is,
+  The focus on a row chooses nothing either: `read-ahead-under-the-focus` moves it to rows without a click.
+  `read-ahead-with-the-row-shown-filtered-out` takes the row shown out of the list, then puts the pointer on a row and
+  asks for the record shown again, and names what was asked for from the step `note-reads` on (`readsSince`).
+  `read-ahead-for-a-record-not-in-the-list` asks the same of `open(id)` with an id that has no row.
+  `read-ahead-in-a-list-loaded-by-pages` draws rows `1` to `10` first and the others afterwards,
+  `read-ahead-with-load-given-late` gives `load` after a row is chosen, and `read-ahead-on-a-record-address` opens
+  the page on the address of record `12`. Reading ahead is free to a part, so none of these cases asks for it: a part
+  that reads nothing ahead passes them.
+  Limits of this: a part that reads farther only after some other way through the list is not seen; no case sorts the
+  list, none shows a row of the list again after the row shown was taken out, none can tell a reading of all the rows
+  made later from the first one on a page opened on a record's address; and a read left running within five rows of the row shown is,
   by choice, not looked for in `readsBegun`, since the rule allows it. So, also by choice, a part that reads its
   neighbours ahead and is late to stop the read of a row two to five rows away is not caught. A list in `readsBegun`
   with a read of a record that has no row in the list, any id but `1` to `24`, fails it. The judge takes `shown`, `running` and the
@@ -114,7 +123,8 @@ The driver's author declares these before the run, and reports them with the res
   up, it reads `asked` and `asking`, keeps editing, and then reads the other keys. The cases
   `unsaved/restore-before-confirmation/back` and `back-after-a-link` have then not been run.
 
-**A driver written for an earlier form of this suite** adds what it lacks. One that returns no `readsBegun`
+**A driver written for an earlier form of this suite** adds what it lacks. One that knows no `firstRows`,
+`more-rows` or `note-reads` adds them, returns `readsSince`, and names the row of a record's address as `shown`. One that returns no `readsBegun`
 returns it, returns `readAnew`, and leaves the reads that have their answer out of `abortedReads` and `liveReads`.
 Every driver judges each case with `judgeDetailPanel` and compares nothing by its `JSON.stringify` text,
 also not in the checks of its faulty samples, so that a missing id is unlike `null`. It adds faulty samples for
@@ -137,7 +147,8 @@ a line.
 - `render`: open the other page, then the list, in a window of this `width`. With `record`, open the list on the
   address of that record. With `textSize`, the text is that many percent of its normal size. With `prefix`, the page
   gives the part that prefix and its rows and links use it; without, the page gives none, and its rows and links use
-  `#item-`, as the rule page's list of attributes has it. Wait until drawn. Wait in
+  `#item-`, as the rule page's list of attributes has it. With `firstRows`, the list loads page by page: its first
+  drawing holds the rows `1` to that number, and the others come with `more-rows`. Wait until drawn. Wait in
   the same way after every step.
 - `choose`: bring the row `row` into sight, note the list's place, and activate its link (`with`: `click`; `Enter`,
   with the focus on the link; `new-tab`, a click with the key held that asks the browser for a new tab; or `middle`, a
@@ -166,7 +177,12 @@ a line.
   at its top, at both sizes of the case; where the record's content is shorter, the driver gives it more lines. Scroll over the panel as a reader
   does until that line stands at the top of what scrolls, and note it. With nothing to scroll, the case has not been
   run.
-- `remove-row`, `remove-rows`: the page removes the row `row`, or every row, and draws its list again.
+- `remove-row`, `remove-rows`: the page removes the row `row`, or every row, and draws its list again. A list that a
+  filter has taken the row out of is shown the same way.
+- `more-rows`: the page adds the rows that its first drawing did not hold, up to `24`, at the end of the list, and
+  tells the part that the list is drawn again (on the web `markRow()`).
+- `note-reads`: the page does nothing. From this step on the driver notes the records it is asked to read
+  (`readsSince`).
 - `scroll-list`: scroll the list as a reader does to its end. The row of the record shown must then be out of sight;
   if it is not, the case has not been run. With `by: 'a-little'`, scroll it only so far that it has moved and the whole
   row of the record shown is still in sight; if that cannot be done, the case has not been run.
@@ -385,8 +401,9 @@ the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer:
 | `originShown` | the list: an entry holds when the panel's visible text contains that origin |
 | `dataForm` | the value of the attribute `data-form` on the panel, read from the page |
 | `formProperty`, `openId` | what the element's properties `form` and `openId` give when the page's script reads them |
-| `readsBegun` | every read that the page was asked to make, from the first drawing of the list, in the order begun, none left out: for each, `id` (the record), `shown` (the row chosen last, counted as chosen from the moment the driver begins to choose it; `null` before the first choice and after a closing) and `running` (when the keys are read, it has neither its answer nor an aborted signal). The driver judges nothing and cuts nothing: `judgeDetailPanel` counts. A list without a read of each chosen row fails |
+| `readsBegun` | every read that the page was asked to make, from the first drawing of the list, in the order begun, none left out: for each, `id` (the record), `shown` (the row chosen last, counted as chosen from the moment the driver begins to choose it; on a page opened on a record's address, that row from the start; `null` before the first choice and after a closing) and `running` (when the keys are read, it has neither its answer nor an aborted signal). The driver judges nothing and cuts nothing: `judgeDetailPanel` counts. A list without a read of each chosen row fails |
 | `nodeKept` | the page keeps a reference to the node it gave as content; whether that very node (not a copy, not its text) is inside the panel |
+| `readsSince` | the ids of the records that the page was asked to read from the step `note-reads` on, each once, in the order first asked |
 | `abortedReads`, `liveReads` | the page keeps the signal given with each read, and whether it has given that read its answer. A read that has its answer is under way no more and is left out: there is nothing left to stop. The list: an entry of `abortedReads` holds when that record was read and `aborted` is true on the signal of every read of it that is still under way; an entry of `liveReads` when a read of it is under way, `aborted` is false on the signal of the last such read and true on that of every earlier one |
 | `readAnew` | the list: an entry holds when the page was asked to read that record after the start of the last step that asks for it (the last `choose` of its row, or, for the record then shown, a later `call` with `reload`). For a `choose` it holds also when a read of the record that was under way at that start, its signal not aborted, still is under way and not aborted: the part shares that read, whichever step began it. After `reload` only a read begun after the call counts: one begun before it may bring what was there before. A read that had its answer before the step does not count |
 | `changes` | the driver listens for `detail-panel-change` on the window in the capture phase, from before the panel is on the page, so that it also hears an event that does not bubble, and one sent on the document or the window itself; the whole list of the ids in `detail.id` of the events heard there, in order, `null` for none. An event that does not bubble, or whose target is not the panel (from a shadow tree: whose path does not hold the panel), is returned as `not from the panel` in its place. A second listener on the document, not in the capture phase, checks apart that each other event comes up to it: one that does not is returned as `did not reach the document` in its place. Unlike the other lists, this one is all that was heard |
@@ -720,6 +737,30 @@ As above.
 | the part reads the first eight rows when the list is first drawn | `api/load-lifecycle/read-ahead-walking-down`, `api/load-lifecycle/read-ahead-walking-up`, `api/load-lifecycle/read-ahead-after-a-jump`, `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-every-older-read`, `api/load-lifecycle/abort-back-and-forth`, `api/load-lifecycle/abort-on-close`, `api/load-lifecycle/chosen-again-is-read-again` | `readsBegun` |
 | the part reads the row under the pointer | `api/load-lifecycle/read-ahead-under-the-pointer` | `readsBegun` |
 | the part reads a record after closing | `api/load-lifecycle/abort-on-close` | `readsBegun` |
+| the part reads the row that has the focus | `api/load-lifecycle/read-ahead-under-the-focus` | `readsBegun` |
+| the part reads eight rows ahead on each side | `api/load-lifecycle/read-ahead-under-the-focus` | `readsBegun` |
+| the part reads the first eight rows when the list is first drawn | `api/load-lifecycle/read-ahead-under-the-focus` | `readsBegun` |
+| with the row shown filtered out, the part reads on from the place where it stood | `api/load-lifecycle/read-ahead-with-the-row-shown-filtered-out` | `readsSince` |
+| the part reads the row under the pointer | `api/load-lifecycle/read-ahead-with-the-row-shown-filtered-out` | `readsSince` |
+| the default prefix is another than `item-` | `api/load-lifecycle/read-ahead-with-the-row-shown-filtered-out` | `readsSince` |
+| a row chosen shows another record than its own | `api/load-lifecycle/read-ahead-with-the-row-shown-filtered-out` | `readsSince` |
+| a record opened a second time is not read again | `api/load-lifecycle/read-ahead-with-the-row-shown-filtered-out` | `readsSince` |
+| `reload()` does nothing | `api/load-lifecycle/read-ahead-with-the-row-shown-filtered-out` | `readsSince` |
+| rows that come later are read as they come, as if they were in the first drawing | `api/load-lifecycle/read-ahead-in-a-list-loaded-by-pages` | `readsBegun` |
+| the part reads eight rows ahead on each side | `api/load-lifecycle/read-ahead-in-a-list-loaded-by-pages` | `readsBegun` |
+| the part reads the first eight rows when the list is first drawn | `api/load-lifecycle/read-ahead-in-a-list-loaded-by-pages` | `readsBegun` |
+| a late `load` is used to read every row of the list | `api/load-lifecycle/read-ahead-with-load-given-late` | `readsBegun` |
+| the part reads eight rows ahead on each side | `api/load-lifecycle/read-ahead-with-load-given-late` | `readsBegun` |
+| a `load` given late is not used | `api/load-lifecycle/read-ahead-with-load-given-late` | `readsBegun` |
+| the default prefix is another than `item-` | `api/load-lifecycle/read-ahead-with-load-given-late` | `readsBegun` |
+| a row chosen shows another record than its own | `api/load-lifecycle/read-ahead-with-load-given-late` | `readsBegun` |
+| for a record that is not in the list, the part reads the first rows ahead | `api/load-lifecycle/read-ahead-for-a-record-not-in-the-list` | `readsSince` |
+| `open()` does nothing | `api/load-lifecycle/read-ahead-for-a-record-not-in-the-list` | `readsSince` |
+| on a page opened on an address the part counts from the first row, not from that record | `api/load-lifecycle/read-ahead-on-a-record-address` | `readsBegun` |
+| on a page opened on an address the part reads all the rows, and then a far one once more | `api/load-lifecycle/read-ahead-on-a-record-address` | `readsBegun` |
+| on a page opened on an address the part reads the row before that record, and not the record | `api/load-lifecycle/read-ahead-on-a-record-address` | `readsBegun` |
+| the part reads eight rows ahead on each side | `api/load-lifecycle/read-ahead-on-a-record-address` | `readsBegun` |
+| the part reads the first eight rows when the list is first drawn | `api/load-lifecycle/read-ahead-on-a-record-address` | `readsBegun` |
 | a part that reads the next record ahead shows that read and returns before it stops the read of the row left | `api/load-lifecycle/abort-after-a-row-beside` | `abortedReads` |
 | a part that reads the next record ahead stops every read and then shows the one it has just stopped | `api/load-lifecycle/abort-after-a-row-beside` | `liveReads` |
 | a part that reads the next record ahead reads the chosen record again beside that read, and both run | `api/load-lifecycle/abort-after-a-row-beside` | `liveReads` |

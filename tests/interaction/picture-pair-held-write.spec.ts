@@ -12,8 +12,14 @@ async function start(page: Page) {
     <figure data-held-back><img src="${HELD}" alt=""><p>Held back</p></figure>
     <div id="large"><img src="b.png" alt="After"><p>After</p></div>
   </we-picture-pair>`);
+  // The page's own nodes are named one by one, as they stand now. Such a node is left out while it is inside the figure;
+  // whatever else gets into the figure is read.
   await page.addScriptTag({
-    content: `window.probe = (${installWriteProbe.toString()})((node, above) => above.some((element) => element.localName === 'figure'));`,
+    content: `window.pageOwn = new Set();
+      const nodes = document.createTreeWalker(document.querySelector('figure'));
+      while (nodes.nextNode()) window.pageOwn.add(nodes.currentNode);
+      window.probe = (${installWriteProbe.toString()})((node, above) => window.pageOwn.has(node)
+        && above.some((element) => element.localName === 'figure'));`,
   });
 }
 
@@ -409,8 +415,10 @@ test('seeded runs of writes, moves and removals: all that was in the page is fou
       figure.replaceChildren(own);
       elements.push(own, own.firstChild as HTMLElement);
       probe.mark();
-      // What is inside the figure at that moment is the page's own, here as in the probe's `isOwn` above.
-      const isOwn = (node: Node) => node !== figure && figure.contains(node);
+      // These two are named as the page's own too. They count as such inside the figure, here as in the probe's `isOwn`.
+      const pageOwn = (window as unknown as { pageOwn: Set<Node> }).pageOwn;
+      pageOwn.add(own).add(own.firstChild!);
+      const isOwn = (node: Node) => pageOwn.has(node) && node !== figure && figure.contains(node);
       const inside = (node: Node) => {
         const values: string[] = [];
         const read = (one: Node) => {

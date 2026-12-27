@@ -29,7 +29,7 @@ const lines = contract
 
 describe('detail panel cases on the model', () => {
   it('counts', () => {
-    expect(cases).toHaveLength(298);
+    expect(cases).toHaveLength(304);
     expect(new Set(detailPanelSuite.vectors.map((v) => v.id)).size).toBe(detailPanelSuite.vectors.length);
   });
 
@@ -286,6 +286,17 @@ describe('detail panel cases on the model', () => {
     expect(judged(beside, { abortedReads: new Array(1), liveReads: ['6'], readsBegun }, { readsAllRows: true }).wrong).toEqual(['abortedReads']);
   });
 
+  it('reads a list by its places, whatever its own iterator gives', () => {
+    const v = lifecycle('read-ahead-after-a-jump');
+    const own = (list: unknown[], shown: unknown[]) => Object.defineProperty(list, Symbol.iterator, { value: () => shown[Symbol.iterator]() });
+    const right = ['1', '13', '24', '12'].map((id) => ({ id, shown: id, running: false }));
+    const wrong = [...right, { id: 'not a row', shown: '12', running: false }];
+    expect(broken(v, { readsBegun: own(wrong, right) })).toEqual(['readsBegun']);
+    const beside = lifecycle('abort-back-and-forth');
+    const readsBegun = ['9', '5', '6'].map((id) => ({ id, shown: id, running: false }));
+    expect(judged(beside, { abortedReads: own(['not a row'], []), liveReads: ['6'], readsBegun }, { readsAllRows: true }).wrong).toEqual(['abortedReads']);
+  });
+
   it('names what differs in a case that is not graded', () => {
     const v = lifecycle('abort-back-and-forth');
     const readsBegun = ['9', '5', '6'].map((id) => ({ id, shown: id, running: false }));
@@ -293,6 +304,47 @@ describe('detail panel cases on the model', () => {
     expect(judge([])).toEqual({ id: v.id, passed: false, wrong: [], notGraded: true, unlike: ['abortedReads'] });
     expect(judge(['5'])).toEqual({ id: v.id, passed: false, wrong: [], notGraded: true });
   });
+
+  const reading = (ids: string[], shown: string | null) => ids.map((id) => ({ id, shown, running: false }));
+  const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => String(from + i));
+
+  it('takes all the rows of a list loaded by pages to be those of its first drawing', () => {
+    const v = lifecycle('read-ahead-in-a-list-loaded-by-pages');
+    const chosen = reading(['8'], '8');
+    expect(broken(v, { readsBegun: [...reading(ids(1, 10), null), ...chosen] })).toEqual([]);
+    for (const before of [ids(1, 9), ids(1, 24), ids(11, 24)]) {
+      expect(broken(v, { readsBegun: [...reading(before, null), ...chosen] })).toEqual(['readsBegun']);
+    }
+  });
+
+  it('takes a reading of all the rows that is named with the row of the address, and nothing between', () => {
+    const v = lifecycle('read-ahead-on-a-record-address');
+    expect(broken(v, { readsBegun: reading(ids(1, 24), '12') })).toEqual([]);
+    expect(broken(v, { readsBegun: reading(ids(7, 17), '12') })).toEqual([]);
+    expect(broken(v, { readsBegun: reading(ids(1, 20), '12') })).toEqual(['readsBegun']);
+    expect(broken(v, { readsBegun: reading(['11', '12'], null) })).toEqual(['readsBegun']);
+    // After all the rows the limit holds again, and the record of the address is always read.
+    const again = (id: string, running: boolean) => ({ readsBegun: [...reading(ids(1, 24), '12'), { id, shown: '12', running }] });
+    expect(broken(v, again('1', true))).toEqual(['readsBegun']);
+    expect(broken(v, again('1', false))).toEqual(['readsBegun']);
+    expect(broken(v, again('12', true))).toEqual([]);
+    expect(broken(v, { readsBegun: reading(['11'], '12') })).toEqual(['readsBegun']);
+  });
+
+  it('takes all the rows once before a row is shown, and no read after them', () => {
+    const v = lifecycle('read-ahead-after-a-jump');
+    const own = ['1', '13', '24', '12'].flatMap((id) => reading([id], id));
+    expect(broken(v, { readsBegun: [...reading(ids(1, 24), null), ...own] })).toEqual([]);
+    expect(broken(v, { readsBegun: [...reading([...ids(1, 24), '7'], null), ...own] })).toEqual(['readsBegun']);
+  });
+
+  it.each(['under-the-focus', 'with-the-row-shown-filtered-out', 'in-a-list-loaded-by-pages', 'with-load-given-late',
+    'for-a-record-not-in-the-list', 'on-a-record-address'])(
+    'a right part that reads its neighbours does read ahead on the way: read-ahead-%s', (name) => {
+      const v = lifecycle(`read-ahead-${name}`);
+      const got = runVector(v, undefined, { readsNeighbours: true }) as { readsBegun: Array<{ id: string; shown: string }> };
+      expect(got.readsBegun.some((read) => read.id !== read.shown && read.id !== 'plain')).toBe(true);
+    });
 
   it('takes the rows named as shown only in the order of the steps', () => {
     const v = lifecycle('read-ahead-after-a-jump');

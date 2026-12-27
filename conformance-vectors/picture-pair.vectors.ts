@@ -80,7 +80,7 @@ export function judgePicturePair(
   const keys = vector.observeVia.filter((key) => !(takenOut as readonly string[]).includes(key));
   const notSettled = keys.filter((key) => observed[key] === 'not settled');
   const wrong = keys.filter((key) => JSON.stringify(observed[key]) !== JSON.stringify(expected[key]));
-  return { id: vector.id, passed: wrong.length === 0, wrong, notSettled };
+  return { id: vector.id, passed: wrong.length === 0, wrong, notSettled, takenOut: [...takenOut] };
 }
 
 export const picturePairSuite: ConformanceVectorSuite = {
