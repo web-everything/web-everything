@@ -688,8 +688,14 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
     expect(scoped.enforced).toBe(true);
     expect(scoped.unverifiable).toEqual([]);
     expect(scoped.admitted).toHaveLength(1);
-    expect(scoped.admitted[0].file).toBe('');
+    expect(scoped.admitted[0].file ?? '').toBe(''); // an empty file is left out of the answer
     for (const unread of unreadFiles) expect(scoped.admitted[0].summary).toContain(unread);
+  });
+
+  it('a reviewer with a shell gets the time rule also when its probe directory could not be made', async () => {
+    await judge.judgeSpawn({ ...request, timeoutMs: undefined, probeRoot: join(root, 'missing') });
+    expect(dirs(root)).toEqual([]);
+    expect(prompt(fake.calls[0])).toBe(request.mandate + '\n\n' + judge.probeTimeRule(judge.JUDGE_TOOL_TIMEOUT_MS));
   });
 
   it('the time rule follows the limit of the call', async () => {

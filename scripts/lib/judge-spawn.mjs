@@ -1363,7 +1363,7 @@ export async function judgeSpawn({
   let toldCopies = 0;
   for (let attempt = 1; attempt <= total; attempt += 1) {
     const thisSid = attempt === 1 ? sid : retrySessionId(sid, attempt);
-    const timed = probeDir && timeoutMs >= 60_000 ? spawnMandate + '\n\n' + probeTimeRule(timeoutMs) : spawnMandate;
+    const timed = allowedTools?.includes('Bash') && timeoutMs >= 60_000 ? spawnMandate + '\n\n' + probeTimeRule(timeoutMs) : spawnMandate;
     const argv = buildJudgeArgv({ mandate: timed, shape, model, effort, budget, sessionId: thisSid, allowedTools });
 
     // Belt-and-braces: the trap can never reach a real process, even if `buildJudgeArgv` is later edited.
