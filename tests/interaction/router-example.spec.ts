@@ -3489,6 +3489,64 @@ test.describe('a component may navigate, or take the view out, while its page is
     await shows(page, 'b');
   });
 
+  for (const drawn of [false, true]) for (const cancelFirst of [false, true]) test(`a cancelled navigation resumes a pending load when a later listener moves the view: drawn=${drawn}, cancelFirst=${cancelFirst}`, async ({ page }) => {
+    if (drawn) {
+      await open(page);
+      await shows(page, 'a');
+      await set(page, 'load', 't.wait');
+      await start(page, '/app/loaded');
+    } else {
+      await open(page, '/app/loaded', { first: () => { (window as any).prepare = (t: any) => { t.load = t.wait; }; } });
+    }
+    await waiting(page, 1);
+    await page.evaluate((first) => {
+      (window as any).navigation.addEventListener('navigate', (event: Event) => {
+        if (first) event.preventDefault();
+        document.body.append(document.querySelector('route-view')!);
+        event.preventDefault();
+      }, { once: true });
+    }, cancelFirst);
+    await go(page, '/app/b');
+    const [now] = await running(page, 1, 2, 1);
+    expect(await path(page)).toBe('/app/loaded');
+    await answerOthers(page, now, 'obsolete');
+    await answer(page, now, 'resumed');
+    await shows(page, 'loaded');
+    await settled(page);
+    expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe('resumed');
+    expect(await path(page)).toBe('/app/loaded');
+    await go(page, '/app/b');
+    await shows(page, 'b');
+  });
+
+  for (const next of ['remove', 'navigate'] as const) test(`a cancelled navigation's reconnect recovery yields to a later ${next}`, async ({ page }) => {
+    await open(page, '/app/loaded', { first: () => { (window as any).prepare = (t: any) => { t.load = t.wait; }; } });
+    await waiting(page, 1);
+    await page.evaluate((how) => {
+      (window as any).navigation.addEventListener('navigate', (event: Event) => {
+        const view = document.querySelector('route-view')!;
+        document.body.append(view);
+        event.preventDefault();
+        queueMicrotask(() => {
+          if (how === 'remove') view.remove();
+          else {
+            const { committed, finished } = (window as any).navigation.navigate('/app/b');
+            committed.catch(() => {});
+            finished.catch(() => {});
+          }
+        });
+      }, { once: true });
+    }, next);
+    await go(page, '/app/a');
+    if (next === 'navigate') await shows(page, 'b');
+    await settled(page);
+    expect(await page.evaluate(() => (window as any).t.open.map(({ signal }: any) => signal.aborted))).toEqual([true]);
+    await answerOthers(page, -1, 'obsolete');
+    await settled(page);
+    if (next === 'navigate') expect([await views(page), await path(page)]).toEqual([['b'], '/app/b']);
+    else expect(await page.evaluate(() => document.querySelector('route-view'))).toBe(null);
+  });
+
   test('a listener to currententrychange moves the view: the loader of the first visit is stopped, and only the last one draws', async ({ page }) => {
     await open(page);
     await shows(page, 'a');
