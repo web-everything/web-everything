@@ -2346,9 +2346,18 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Dialog",
-          "description": "The abstract substrate every dialog-based surface conforms to — a top-layer surface that interrupts or overlays the page, owning the shared modal-surface machinery: focus containment, escape/outside/backdrop dismissal, scroll-lock, modal-vs-non-modal mode, and the native-first top-layer mount. Like droplist, it is not a shippable widget — it is the family substrate. Its concrete members are each their own block, distinct configurations of the Modal Intent's placement over this one substrate: a centered modal (placement=center), an edge Drawer (placement=start/end + slide, #360), and a bottom Sheet (placement=bottom). Native-first by construction: built on the native <dialog> element (showModal for the modal focus-trap, inert background, and ::backdrop; the platform top layer) and the Popover API for the non-modal case — never a position:fixed + z-index re-implementation. It realizes the Modal Intent and composes Focus Containment (the trap), Surface (elevation/material), and Motion (enter/exit).",
+          "name": "DialogElement",
+          "description": "The abstract substrate every dialog-based surface conforms to — a top-layer surface that interrupts or overlays the page, owning the shared modal-surface machinery: focus containment, escape/outside/backdrop dismissal, scroll-lock, modal-vs-non-modal mode, and the native-first top-layer mount. Like droplist, the base is not a shippable widget — it is the family substrate. Its concrete members are distinct configurations of the Modal Intent's placement over this one substrate: a centered modal (placement=center, the tag we-dialog of this block), and, as blocks of their own, an edge Drawer (placement=start/end + slide, #360), and a bottom Sheet (placement=bottom). Native-first by construction: built on the native <dialog> element (showModal for the modal focus-trap, inert background, and ::backdrop; the platform top layer) and the Popover API for the non-modal case — never a position:fixed + z-index re-implementation. It realizes the Modal Intent and composes Focus Containment (the trap), Surface (elevation/material), and Motion (enter/exit).",
+          "customElement": true,
+          "tagName": "we-dialog",
           "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The title of the dialog, seen at its top, and its name."
+            },
             {
               "name": "open",
               "type": {
@@ -2357,14 +2366,6 @@
               "description": "Whether the surface is shown; reflects the native `<dialog>` open state (top-layer mount).",
               "default": "false",
               "fieldName": "open"
-            },
-            {
-              "name": "modal",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "Modal (`showModal()` — focus trap + inert background + `::backdrop`) vs non-modal (Popover API) mounting.",
-              "default": "true"
             }
           ],
           "members": [
@@ -2375,7 +2376,7 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Gets or sets the shown state; opening moves focus into the surface, closing restores it to the trigger.",
+              "description": "Reads and sets whether the dialog is shown. Opening moves the focus into it; after closing, the focus returns to where it was.",
               "reflects": true,
               "attribute": "open"
             },
@@ -2386,13 +2387,17 @@
               "type": {
                 "text": "string"
               },
-              "description": "The value set when the dialog closes (native `<dialog>` returnValue), e.g. which button dismissed it."
+              "description": "The value of the button that closed the dialog through a form with `method=\"dialog\"`; empty again at each opening."
             }
           ],
           "slots": [
             {
               "name": "",
-              "description": "The dialog content (default slot)."
+              "description": "The content of the dialog (default slot)."
+            },
+            {
+              "name": "actions",
+              "description": "The buttons at the end."
             }
           ],
           "events": [
@@ -2400,23 +2405,44 @@
               "name": "dialog-opened",
               "type": {
                 "text": "CustomEvent"
-              }
+              },
+              "description": "The dialog has opened. Does not bubble."
             },
             {
               "name": "dialog-closed",
               "type": {
                 "text": "CustomEvent"
-              }
+              },
+              "description": "The dialog has closed; `detail.reason` is `escape`, `outside` or `explicit`. Does not bubble."
+            },
+            {
+              "name": "dialog-cancel",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Sent before the reader closes the dialog, with the same `detail.reason` as `dialog-closed`; the page can stop it. Does not bubble."
             }
           ],
           "cssParts": [
             {
-              "name": "backdrop",
-              "description": "The `::backdrop` behind a modal surface."
-            },
-            {
               "name": "panel",
               "description": "The surface container that holds the content."
+            },
+            {
+              "name": "title",
+              "description": "The title at the top."
+            },
+            {
+              "name": "close",
+              "description": "The control named Close."
+            },
+            {
+              "name": "content",
+              "description": "The place of the content."
+            },
+            {
+              "name": "actions",
+              "description": "The place of the buttons at the end."
             }
           ],
           "x-webeverything": {
@@ -4030,6 +4056,64 @@
           "kind": "class",
           "name": "Menu",
           "description": "Composition manifest for the action-invocation menu family — the ARIA menu / menubar / menuitem surface for invoking COMMANDS, not selecting values. One block with a shape: menubar | menu | context dimension (orientation derived); roving focus as a fixed mechanic (overriding the droplist family virtual default); every item composes the command intent for invocation; checkable items reuse Selection under a checkable trait; submenus compose Disclosure + Anchor (not the tree-select hierarchy intent); separator and group are owned directly. Distinct from the droplist family, which are listbox/combobox value selectors. Ratified in #173.",
+          "customElement": true,
+          "tagName": "we-menu",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the button and of the menu."
+            },
+            {
+              "name": "open",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The menu starts open; afterwards it follows the reader."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "open",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Whether the menu is open; the page can read and set it, and the attribute `open` follows it."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The items: the page's own buttons and links, with separators and named groups between them."
+            },
+            {
+              "name": "button",
+              "description": "What is seen on the button instead of the words of `label`, for example three dots."
+            }
+          ],
+          "events": [
+            {
+              "name": "toggle",
+              "type": {
+                "text": "ToggleEvent"
+              },
+              "description": "Sent after the menu has opened or closed."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "button",
+              "description": "The button that opens the menu."
+            },
+            {
+              "name": "list",
+              "description": "The list that opens."
+            }
+          ],
           "x-webeverything": {
             "implementsIntent": "command",
             "composesIntents": [
@@ -8891,29 +8975,37 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Tooltip",
+          "name": "TooltipElement",
           "description": "A small, transient, non-interactive surface that describes its trigger on hover or keyboard focus and is wired as the trigger's accessible description (aria-describedby, never aria-label). Native-first: it extends the built-in title attribute and the Popover API's popover=\"hint\" where supported, falling back to an ARIA-described custom bubble only when richer content or collision-aware positioning is needed. It composes the Anchor Intent (placement + flip/shift at the viewport edge), the Surface Intent (floating elevation/material of the bubble), and the Typography Intent (the truncation-recovery case that reads a clipped label). Deliberately distinct from a toggletip (click-revealed, live-region-announced) and from a non-modal popover with interactive content.",
+          "customElement": true,
+          "tagName": "we-tooltip",
           "attributes": [
             {
               "name": "for",
               "type": {
                 "text": "string"
               },
-              "description": "Id of the trigger this tooltip describes — wired as the trigger’s `aria-describedby` (never `aria-label`)."
+              "description": "Id of the control this tooltip describes, in the same tree. Its words are told as the description of that control, never as its name."
             },
             {
               "name": "placement",
               "type": {
                 "text": "string"
               },
-              "description": "Anchor placement relative to the trigger, with flip/shift at the viewport edge (composed Anchor Intent).",
+              "description": "The side of the control: `top`, `bottom`, `start` or `end`. It turns to the other side when there is no room.",
               "default": "top"
             }
           ],
           "slots": [
             {
               "name": "",
-              "description": "The tooltip content (default slot) — a `role=\"tooltip\"` surface revealed on hover/focus."
+              "description": "The words of the tooltip (default slot). Nothing in it can be pressed."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "panel",
+              "description": "The box that holds the words."
             }
           ],
           "x-webeverything": {

@@ -2,24 +2,42 @@
 <p>
   <strong>Dialog</strong> is the <em>abstract substrate</em> every dialog-based surface conforms to — a
   top-layer surface that interrupts or overlays the page. Like
-  <a href="/blocks/droplist/">droplist</a>, it is <strong>not a shippable widget</strong>; it is the family
+  <a href="/blocks/droplist/">droplist</a>, the base is <strong>not a shippable widget</strong>; it is the family
   substrate that owns the shared <em>modal-surface machinery</em> — focus containment, escape/outside/backdrop
   dismissal, scroll-lock, modal-vs-non-modal mode, and the native-first top-layer mount — so its concrete
-  members never re-implement any of it.
+  members never re-implement any of it. The member in the middle of the page is the tag <code>we-dialog</code> of this
+  block.
 </p>
 <p>
-  Its members are each their own block, distinct configurations of the
+  Its members are distinct configurations of the
   <a href="/intents/modal/">Modal Intent</a>'s <code>placement</code> dimension
-  (<code>center · top · bottom · start · end · fill</code>) over this one substrate:
+  (<code>center · top · bottom · start · end · fill</code>) over this one substrate. The drawer and the sheet are blocks of their own:
 </p>
 <we-data-table>
 <table class="data-table">
   <tr><th>Member</th><th>Configuration</th><th>Status</th></tr>
-  <tr><td>Centered modal</td><td><code>placement: center</code></td><td>future member</td></tr>
+  <tr><td><code>we-dialog</code> (centered modal)</td><td><code>placement: center</code></td><td>this block</td></tr>
   <tr><td><a href="/backlog/360-drawer-sheet-block/">Drawer</a></td><td><code>placement: start | end</code> + slide motion</td><td>#360 (blocked on this)</td></tr>
   <tr><td>Bottom sheet</td><td><code>placement: bottom</code></td><td>future member</td></tr>
 </table>
 </we-data-table>
+
+<h2 id="dg-rules">Rules — the dialog in the middle</h2>
+<p>These rules are for the dialog in the middle of the page that holds the reader until it is closed. The tag is <code>we-dialog</code>, with the attributes <code>label</code> and <code>open</code>; the page reads and sets the property <code>open</code>, and reads <code>returnValue</code>. The content goes in the slot without a name, the buttons at the end in the slot <code>actions</code>. The events are <code>dialog-opened</code>, <code>dialog-closed</code> with its <code>reason</code> (<code>escape</code>, <code>outside</code>, <code>explicit</code>), and <code>dialog-cancel</code> before the reader closes it, which the page can stop. The reason stands in <code>detail.reason</code>; none of the three events bubbles.</p>
+<ul>
+  <li id="dg-1"><strong>DG-1 Name.</strong> <code>label</code> is seen as the title and names the dialog. Without it the developer is warned.</li>
+  <li id="dg-2"><strong>DG-2 Opens.</strong> It opens when the page sets <code>open</code>, over everything else. The page behind can't be reached by pointer, keyboard or reader, and doesn't scroll. A dialog that has <code>open</code> from the start is shown as soon as it is there.</li>
+  <li id="dg-3"><strong>DG-3 Focus.</strong> The focus goes to the element with <code>autofocus</code>, else to the title, and without a <code>label</code> to Close. <kbd>Tab</kbd> stays in the dialog and the browser's own controls.</li>
+  <li id="dg-4"><strong>DG-4 Close.</strong> A control with the name Close is in sight. It, <kbd>Escape</kbd> and a press beside the dialog close it. A press that began inside and ended outside does not.</li>
+  <li id="dg-5"><strong>DG-5 Asked first.</strong> Before any of these three the part sends <code>dialog-cancel</code>; stopped, the dialog stays with its content and focus. Closing by the page sends none. The system's own back gesture is asked the first time; after that the browser may close the dialog without asking. <code>dialog-cancel</code> carries the same <code>reason</code> as <code>dialog-closed</code>.</li>
+  <li id="dg-6"><strong>DG-6 Back.</strong> After closing, the focus returns to where it was before, or to the control pressed last where the browser gives a pressed button no focus. Is that gone, it goes to the dialog below, if one is open, else to the page's main content, and without one to the start of the page; never to nowhere. <code>dialog-closed</code> comes once, after that. Its <code>reason</code> is <code>explicit</code> for Close, for the page and for a form, <code>outside</code> for a press beside, <code>escape</code> for the key and the back gesture.</li>
+  <li id="dg-7"><strong>DG-7 Forms.</strong> A form with <code>method="dialog"</code> closes it, and <code>returnValue</code> is the pressed button's value; it is empty again at each opening. No <code>dialog-cancel</code> is sent. A form that the page stops closes nothing. The page's other forms work as anywhere.</li>
+  <li id="dg-8"><strong>DG-8 One over another.</strong> <kbd>Escape</kbd> and a press beside close only the one on top. When the page closes a dialog, those opened over it from inside it close first.</li>
+  <li id="dg-9"><strong>DG-9 Room.</strong> It fits the window; long content scrolls inside, with title, Close and actions in reach. Narrow or with large text nothing is cut off.</li>
+  <li id="dg-10"><strong>DG-10 Come and go.</strong> Content and label can change while it is open, without moving the focus. Taken out of the page while open, it leaves the page behind usable and sends no <code>dialog-closed</code>; put back, it is open again.</li>
+  <li id="dg-11"><strong>DG-11 Shared.</strong> <a href="/blocks/badge/#pp-3">PP-3</a> (never hidden), <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) hold; a page styles from outside by the part names <code>panel</code>, <code>title</code>, <code>close</code>, <code>content</code> and <code>actions</code>; no movement when the reader asks for less.</li>
+</ul>
+<p><strong>Left out for now:</strong> a dialog beside which the page stays usable. The drawer and the sheet stay blocks of their own.</p>
 
 <h2>Web Standards Alignment</h2>
 <we-data-table>
@@ -45,6 +63,7 @@
 <h2>Contract</h2>
 {% highlight "typescript" %}
 // The substrate's open/close lifecycle. Concrete members extend this; they do not redefine it.
+// In the tag we-dialog, `open` is a property and `mode` is always 'modal' (see the rules).
 interface DialogSurface {
   open(): void;     // modal -> showModal(); non-modal -> show()/popover
   close(reason?: 'escape' | 'outside' | 'explicit'): void;
@@ -58,7 +77,8 @@ interface DialogSurface {
 <p>
   Dialog is the abstract family (the <a href="/blocks/droplist/">droplist</a> precedent applied to dialogs:
   <code>droplist : dropdown :: dialog : drawer</code>). The concrete members —
-  <a href="/backlog/360-drawer-sheet-block/">drawer</a> and the future centered-modal and bottom-sheet — are
-  each their own block extending this substrate, not configurations of one toggled widget. WE expresses the
+  <a href="/backlog/360-drawer-sheet-block/">drawer</a> and the future bottom-sheet are each their own block extending
+  this substrate, and the centered modal is the tag <code>we-dialog</code> of this one; none is a configuration of one
+  toggled widget. WE expresses the
   abstract→concrete link in prose (the member's summary), following the droplist→dropdown convention.
 </p>

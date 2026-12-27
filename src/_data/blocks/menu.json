@@ -14,6 +14,53 @@
     "disclosure",
     "action"
   ],
+  "tagName": "we-menu",
+  "attributes": [
+    {
+      "name": "label",
+      "type": "string",
+      "description": "The name of the button and of the menu."
+    },
+    {
+      "name": "open",
+      "type": "boolean",
+      "description": "The menu starts open; afterwards it follows the reader."
+    }
+  ],
+  "properties": [
+    {
+      "name": "open",
+      "type": "boolean",
+      "description": "Whether the menu is open; the page can read and set it, and the attribute `open` follows it."
+    }
+  ],
+  "slots": [
+    {
+      "name": "",
+      "description": "The items: the page's own buttons and links, with separators and named groups between them."
+    },
+    {
+      "name": "button",
+      "description": "What is seen on the button instead of the words of `label`, for example three dots."
+    }
+  ],
+  "cssParts": [
+    {
+      "name": "button",
+      "description": "The button that opens the menu."
+    },
+    {
+      "name": "list",
+      "description": "The list that opens."
+    }
+  ],
+  "events": [
+    {
+      "name": "toggle",
+      "class": "ToggleEvent",
+      "description": "Sent after the menu has opened or closed."
+    }
+  ],
   "designDecisions": [
     "Invocation, not value (the menu's thesis). A menu item INVOKES an action — a command — which is a different paradigm from committing a value, and the whole reason the menu warrants its own block separate from the droplist family (listbox/combobox value-selectors). Every item composes the command intent (#016/#299) for invocation; the Action intent stays orthogonal (visual prominence — primary/secondary/tertiary level, plus a danger tone), and an item composes both. Overloading Action or Selection for invocation is rejected: it dissolves the menu-vs-select distinction this block exists to draw (#173 Fork A).",
     "Roving focus, fixed — not a dimension. focus-delegation.strategy = roving with selectionFollowsFocus = independent, a FIXED menu mechanic overriding the droplist family's virtual default. APG permits roving OR aria-activedescendant for menus with no menu-specific preference; WE chooses roving by convention (what Radix/Headless/MUI/Fluent all ship). It is not exposed as a configurable axis because there is no legitimate desktop-menu end-state that uses virtual (the only virtual case — a giant virtualized menu — is out of scope), per dimension-vs-fixed-mechanic (#173 Fork B).",

@@ -5,6 +5,21 @@
   <p><strong>A tooltip describes; it does not name.</strong> It is wired with <code>aria-describedby</code> (supplementing the trigger's own accessible name), never <code>aria-label</code> (which would <em>replace</em> the name and lose it whenever the bubble is hidden). It is non-interactive — focus can never live inside it.</p>
 </blockquote>
 
+<h3 id="tt-rules">Rules</h3>
+<p>The tag is <code>we-tooltip</code>, with the attributes <code>for</code> (the id of the control it describes, in the same tree) and <code>placement</code> (<code>top</code> by default, <code>bottom</code>, <code>start</code>, <code>end</code>). The text is the element's content. There is no event.</p>
+<ul>
+  <li id="tt-1"><strong>TT-1 Describes.</strong> The words are told as the description of the control named by <code>for</code>, also while the tooltip isn't seen. The control's own name and its other descriptions stay. Without <code>for</code>, or when nothing has that id, the developer is warned; a control that comes later is found. <code>for</code> names the element that takes the focus itself: a tag that keeps its button in a shadow tree of its own can't be described from outside.</li>
+  <li id="tt-2"><strong>TT-2 Opens.</strong> It opens when the pointer rests on the control for a short moment, and at once when the focus comes to it by keyboard. Only one tooltip is seen at a time.</li>
+  <li id="tt-3"><strong>TT-3 Stays.</strong> It stays while the pointer is on the control or on the tooltip, with time to go from one to the other, and while the control has the focus. It never closes by a clock. How long the pointer rests before it opens, and how long the way over may take, are values of the organisation or the theme.</li>
+  <li id="tt-4"><strong>TT-4 Closes.</strong> It closes when pointer and focus have left, when the control is pressed, and on <kbd>Escape</kbd>, which moves no focus and closes nothing else, wherever the focus is. It opens again only after pointer and focus have left and come back.</li>
+  <li id="tt-5"><strong>TT-5 Words only.</strong> It never takes the focus. Something in it that can be pressed is warned about.</li>
+  <li id="tt-6"><strong>TT-6 Place.</strong> Over the page, not cut off by what the control stands in, inside the window; it turns to the other side when there is no room, and goes above or below when <code>start</code> and <code>end</code> have none; it does not cover the control. With large text it wraps.</li>
+  <li id="tt-7"><strong>TT-7 Touch.</strong> Without a pointer that can rest, nothing depends on it: what the reader must know stands on the page. The part does not block a long press.</li>
+  <li id="tt-8"><strong>TT-8 Come and go.</strong> Changed words are told and seen. When the control or the tooltip leaves the page, the tooltip closes and the description goes.</li>
+  <li id="tt-9"><strong>TT-9 Shared.</strong> <a href="/blocks/badge/#pp-3">PP-3</a> (never hidden), <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) hold. A page styles from outside by the part name <code>panel</code>.</li>
+</ul>
+<p><strong>Left out:</strong> the toggletip (opened by a press) and anything with content that can be pressed.</p>
+
 <h3>Native-first — the three-rung ladder</h3>
 <p>The browser already ships most of a tooltip. The default <strong>extends</strong> the platform rather than reimplementing it; a custom bubble is the last rung, reached only when content or positioning demands it. Each rung is a superset of the one below.</p>
 <we-data-table>
@@ -17,7 +32,7 @@
     <tr><td>Styled, top-layer, light-dismissed bubble</td><td><code>built-in</code> — Popover API <code>popover="hint"</code></td><td>1</td><td>Default substrate where <a href="https://developer.mozilla.org/docs/Web/API/Popover_API">Baseline</a>-supported: real top-layer element, auto-closes when another hint opens, styleable.</td></tr>
     <tr><td>Collision-aware placement (flip / shift / resize)</td><td><code>compose</code> — <a href="/intents/anchor/">Anchor Intent</a></td><td>1</td><td>The tooltip declares an <code>anchored=</code> placement; the Anchor Intent owns the engine. CSS Anchor Positioning is the native default; Floating UI is an opt-in adapter.</td></tr>
     <tr><td>Elevation / material of the bubble</td><td><code>compose</code> — <a href="/intents/surface/">Surface Intent</a></td><td>1</td><td>Floating surface at elevation 3–5; the tooltip does not redefine depth.</td></tr>
-    <tr><td>Rich (non-text) content</td><td><code>built-in</code> — custom ARIA bubble</td><td>2</td><td>Top rung: an authored <code>role="tooltip"</code> element referenced by <code>aria-describedby</code>. Content stays non-interactive.</td></tr>
+    <tr><td>Rich (non-text) content</td><td><code>built-in</code> — custom ARIA bubble</td><td>2</td><td>Top rung: an authored <code>role="tooltip"</code> element referenced by <code>aria-describedby</code>. Content stays non-interactive. In <code>we-tooltip</code> the content is words only (<a href="#tt-5">TT-5</a>).</td></tr>
     <tr><td>Read a truncated label in full</td><td><code>compose</code> — <a href="/intents/typography/">Typography Intent</a></td><td>2</td><td>The truncation-recovery case: a clipped label exposes its full text via the tooltip.</td></tr>
     <tr><td>Click-revealed, re-summonable hint</td><td><code>compose</code> — toggletip (separate concern)</td><td>3</td><td>A <em>toggletip</em>, not a tooltip — see below. Tracked separately.</td></tr>
     <tr><td>Interactive content (links, buttons)</td><td><code>compose</code> — non-modal popover</td><td>3</td><td>The moment content is focusable it is a popover, not a tooltip. Out of scope by definition.</td></tr>
@@ -34,12 +49,12 @@
   </thead>
   <tbody>
     <tr><td><strong>Hoverable</strong></td><td>The pointer can travel from the trigger onto the bubble without it vanishing — a short pointer-leave <em>grace period</em> bridges the gap between the two elements.</td></tr>
-    <tr><td><strong>Persistent</strong></td><td>It stays visible until hover/focus genuinely leaves the trigger-and-bubble pair, or the user presses Escape — never auto-times-out while still hovered/focused.</td></tr>
+    <tr><td><strong>Persistent</strong></td><td>It stays visible until hover/focus genuinely leaves the trigger-and-bubble pair, or the user presses Escape or the trigger — never auto-times-out while still hovered/focused.</td></tr>
     <tr><td><strong>Dismissible</strong></td><td><kbd>Escape</kbd> hides it <em>without moving focus</em>, so the user can dismiss an obscuring tooltip and keep their place.</td></tr>
   </tbody>
 </table>
 </we-data-table>
-<p style="font-size: 0.9rem; color: var(--color-text-muted);">Show delay ~500ms on hover (immediate on focus); a brief hide delay absorbs the grace period. There is no active-item model and no selection — a tooltip has exactly one descriptive payload.</p>
+<p style="font-size: 0.9rem; color: var(--color-text-muted);">On hover it opens after a short delay, on keyboard focus at once; a brief hide delay absorbs the grace period. Both times are values of the organisation or the theme. There is no active-item model and no selection — a tooltip has exactly one descriptive payload.</p>
 
 <h3>Altitude 1 — HTML, the native substrate</h3>
 <p>The cheapest correct tooltip is the platform's own. The trigger names itself; the bubble describes it via <code>aria-describedby</code> and rides the top layer through <code>popover="hint"</code>, positioned by the Anchor Intent:</p>

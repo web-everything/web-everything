@@ -23,6 +23,7 @@ export { webprocessSuite } from './webprocess.vectors.js';
 export { webcomplianceSuite } from './webcompliance.vectors.js';
 export { intlSuite } from './intl.vectors.js';
 export { codeViewSuite } from './code-view.vectors.js';
+export { dialogSuite } from './dialog.vectors.js';
 export { analyticsSuite } from './analytics.vectors.js';
 export { reliabilitySuite } from './reliability.vectors.js';
 export { webthemeSuite } from './webtheme.vectors.js';
@@ -33,8 +34,10 @@ export { cardSuite } from './card.vectors.js';
 export { progressSuite } from './progress.vectors.js';
 export { meterSuite } from './meter.vectors.js';
 export { disclosureSuite } from './disclosure.vectors.js';
+export { tooltipSuite } from './tooltip.vectors.js';
 export { checkboxSuite } from './checkbox.vectors.js';
 export { segmentedControlSuite } from './segmented-control.vectors.js';
+export { menuSuite } from './menu.vectors.js';
 export { detailPanelSuite } from './detail-panel.vectors.js';
 export { queryRefreshSuite } from './query-refresh.vectors.js';
 export { judgePicturePair } from './picture-pair.vectors.js';
@@ -80,6 +83,7 @@ import { webprocessSuite } from './webprocess.vectors.js';
 import { webcomplianceSuite } from './webcompliance.vectors.js';
 import { intlSuite } from './intl.vectors.js';
 import { codeViewSuite } from './code-view.vectors.js';
+import { dialogSuite } from './dialog.vectors.js';
 import { analyticsSuite } from './analytics.vectors.js';
 import { reliabilitySuite } from './reliability.vectors.js';
 import { webthemeSuite } from './webtheme.vectors.js';
@@ -90,8 +94,10 @@ import { cardSuite } from './card.vectors.js';
 import { progressSuite } from './progress.vectors.js';
 import { meterSuite } from './meter.vectors.js';
 import { disclosureSuite } from './disclosure.vectors.js';
+import { tooltipSuite } from './tooltip.vectors.js';
 import { checkboxSuite } from './checkbox.vectors.js';
 import { segmentedControlSuite } from './segmented-control.vectors.js';
+import { menuSuite } from './menu.vectors.js';
 import { detailPanelSuite } from './detail-panel.vectors.js';
 import { queryRefreshSuite } from './query-refresh.vectors.js';
 import { recordHeatSuite } from './record-heat.vectors.js';
@@ -121,6 +127,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   webcomplianceSuite,
   intlSuite,
   codeViewSuite,
+  dialogSuite,
   analyticsSuite,
   reliabilitySuite,
   webthemeSuite,
@@ -131,8 +138,10 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   progressSuite,
   meterSuite,
   disclosureSuite,
+  tooltipSuite,
   checkboxSuite,
   segmentedControlSuite,
+  menuSuite,
   detailPanelSuite,
   queryRefreshSuite,
   recordHeatSuite,
