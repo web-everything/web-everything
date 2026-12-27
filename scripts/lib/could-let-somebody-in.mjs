@@ -1,0 +1,159 @@
+/**
+ * Could a fault here let somebody in, and can you name how? Ways in: sign-in or access checks, what can be reached from
+ * outside, keys and secrets or what keeps them inside, who may approve or merge, a guard that protects one of these.
+ *
+ * Operator ruling 2026-12-26 (review.fastUntilRelease20261226): only a change where the answer is yes owes a red
+ * team. PURE, and it fails closed: an unknown repository, a missing, empty or cut-off file list and an unreadable
+ * path all answer yes.
+ *
+ * The one list of the paths behind those five ways in, per repository; other texts copy it from here.
+ * Matching is `matchesSome` (audit-path.mjs): letter case is ignored, `**` spans folders, a trailing `/` is a whole
+ * folder, a listed folder name also counts below another folder, and a path it cannot parse matches everything.
+ */
+import { matchesSome } from './audit-path.mjs';
+import { GUARD_FLOOR } from './protected-path-floor.mjs';
+
+export const WAYS_IN = Object.freeze(['sign-in and access', 'reachable from outside', 'keys and secrets', 'who may approve or merge', 'guards on these']);
+
+/** The same in every repository. */
+const EVERYWHERE = {
+  'sign-in and access': ['**sign-in**', '**sign-out**', '**signed-out**', '**login**', '**logout**', '**oauth**', '**session-role**'],
+  // the files a test config loads run like the config itself, guard tests included
+  'reachable from outside': ['**wrangler.*', 'worker.js', 'functions/', '**_headers', '**_redirects', '**vite*.config.*', '**vitest.setup.*', '**vitest.shared.*', '**vitest.globalSetup.*'],
+  // .gitignore is what keeps the .env files out of the repository
+  'keys and secrets': ['**.gitignore', '**.env*', '**.dev.vars*', '**secret**', '**credential**', '**password**', '**api-key**', '**private-key**', '**scrub**', '**redact**',
+    // installed packages run beside the keys
+    '**package.json', '**package-lock.json', '**npm-shrinkwrap.json', '**pnpm-lock.yaml', '**pnpm-workspace.yaml', '**.npmrc', '**.pnpmfile.cjs', 'patches/'],
+  'who may approve or merge': ['.github/', '**release-please*'],
+  // the second line is what every agent with push and merge rights is told; the rest are the usual names of a guard
+  'guards on these': ['.githooks/', '.husky/', '.claude/', '.gitmodules', '**.gitattributes', '**could-let-somebody-in**',
+    '**CLAUDE.md', '**AGENTS.md', '**GEMINI.md', '**.mcp.json', 'docs/agent/', 'agent-memory-src/',
+    '**sanitiz**', '**sanitis**', '**escapemarkup**', '**escape-markup**', '**escapehtml**', '**escape-html**', '**htmlescape**', '**html-escape**',
+    '**trusted-html**', '**trustedhtml**', '**trusted-type**', '**trustedtype**', '**permission**', '**authoriz**', '**authentic**',
+    '**allowlist**', '**allow-list**', '**denylist**', '**deny-list**', '**csrf**', '**xss**', '**content-security**', '**access-control**'],
+};
+const repository = own => Object.freeze(Object.fromEntries(WAYS_IN.map(way => [way, Object.freeze([...EVERYWHERE[way], ...(own[way] ?? [])])])));
+
+export const WAY_IN_PATHS = Object.freeze({
+  'web-everything/web-everything': repository({
+    'sign-in and access': ['guard/', 'identity/', 'permissions/'],
+    // Everything the deploy job's build loads or runs just before the step that holds its token.
+    // A page template can run any code while that build runs, and so can any file it includes, so they belong here for as long as the build and
+    // the step with the token share one job. Once deploy.yml has two jobs, that line can go.
+    'reachable from outside': ['src/**.njk', 'src/**.html', 'src/**.md', 'src/**.liquid', 'src/_includes/', 'src/_layouts/',
+      // The backlog loader reads the reports that cards point to.
+      'reports/',
+      '.eleventy.js', 'eleventy/', 'blocks/renderers/jsx/', 'src/_data/**.*js', 'src/**.11tydata.*', 'src/**.11ty.*',
+      // Plateau's deploy build loads this through Frontier UI's intent resolver.
+      'webtraits/intentProfileResolver.ts', '**tsconfig*.json', '**.nvmrc'],
+    'keys and secrets': ['PUBLIC-CONTENT.md'],
+    // The scripts review, merge, publish and hold the keys. NOT_A_WAY_IN names the few that do none of it.
+    // A workflow with a write token runs the last three (update-visual-baselines.yml). It picks its tests by the text
+    // tests/visual anywhere in the path.
+    'who may approve or merge': ['scripts/', 'schemas/', 'skills-src/', '**playwright*.config.*', '**tests/visual**', 'tests/interaction/serve.mjs'],
+    // The guard list, and what decides who gets a red team: the setting, its reader and the rule.
+    'guards on these': [...GUARD_FLOOR,
+      // what escapes a value itself, or writes text as markup
+      'blocks/renderers/', 'blocks/adapters/report/', 'blocks/router/', 'src/assets/js/',
+      'scripts/golden-corpus/hook-guard-bash/', 'config/', 'webeverything.config.json', 'scripts/settings/red-team.json', 'scripts/lib/red-team-gate.mjs',
+      'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/review-red-team-history.mjs','scripts/lib/settings-safe-direction.mjs'],
+  }),
+  'plateauapp/plateau-app': repository({
+    'sign-in and access': ['tools/org-database/', 'src/plateau/standards/', 'src/return-to*', 'src/wip/', 'mocks/api/me*', 'mocks/api/me/',
+      // they take live data out of the browser when the sign-in ends
+      'src/plateau/data/stored-keys*', 'src/plateau/data/live.ts', 'src/plateau/data/site-stream.ts', 'src/main.ts', 'src/plateau/source.ts', 'src/plateau/shell.ts',
+      // it writes the stored sign-in state that the pages read
+      'src/plateau/older.ts',
+      // the admin gate of the paid Build-now action; the view documents that hide redacted fields
+      'src/backlog-view/backlog-view.ts', 'src/backlog-view/queue-view.ts', 'src/plateau/view-docs/'],
+    'reachable from outside': ['live-hosted.js', 'wip-relay.js', 'tools/local/', 'src/mock-server/', 'dev/', 'tools/dev-panel/', 'packages/dev-browser/', 'packages/extensions/',
+      // The production Vite config loads these before later steps receive secrets on the same runner.
+      'src/build-runner/', 'src/explorer-runs/', 'src/backlog-view/', 'tests/fixtures/board-seeds.ts', 'packages/saas/src/web-docs/',
+      'src/telemetry/', 'src/graduation/'],
+    // what puts the text or the link of a record on the page, and what the local reader runs beside its key
+    'guards on these': ['src/plateau/types/', 'src/plateau/data/', 'src/plateau/feed/feed.ts', 'src/explorer-history/',
+      // views with an escaper of their own in front of innerHTML
+      'src/route-mounts.ts', 'src/platform-manager/', 'src/component-assembler/', 'src/development-guide/', 'packages/saas/src/',
+      'packages/core/src/conformance-engine/', 'packages/tooling/src/compatibility-map/'],
+    'keys and secrets': ['tools/live-adapters/', 'tools/wip-publisher/', 'src/diagnostics/', 'tools/explorer/authRecipe.ts', 'src/delivery/delivery-validate.ts'],
+    'who may approve or merge': ['tools/drain-daemon/', 'scripts/', 'packages/saas/src/profiles/'],
+  }),
+  'frontier-ui/frontierui': repository({
+    'sign-in and access': ['plugs/webidentity/', 'webpolicy/'],
+    'reachable from outside': ['embed/', 'tools/maas/', '.eleventy.js', 'tools/component-render/',
+      // Plateau's production Vite config imports this plugin and its catalog.
+      'tools/intent-resolver/',
+      // makes the script that tools/maas/ serves to other sites
+      'tools/gen-wrapper/',
+      // what the web-everything deploy job builds or bundles from here before the token step: both build:tools
+      // entries and the two webtheme folders its token scripts transpile
+      'blocks/badge/', 'blocks/card/', 'blocks/tag/', 'blocks/light-leaf/', 'blocks/renderers/component-render/', 'blocks/renderers/data-table/',
+      'blocks/renderers/serializeMarkup.ts', 'tools/data-table-build/', 'webtheme/', 'plugs/webtheme/', '**tsconfig*.json', '**.nvmrc'],
+    // reads the keys of the model providers
+    'keys and secrets': ['blocks/renderers/upgrader/analyzers/'],
+    'who may approve or merge': ['scripts/', 'web-everything.commit', 'packages/auto-update-orchestrator/'],
+    'guards on these': ['blocks/content-security/', 'blocks/guard/', 'plugs/webguards/', 'plugs/guardsUnplugged.ts',
+      // what a value from data may put into markup or a link
+      'plugs/core/attributeSafety.ts', 'plugs/webdirectives/ssr/', 'blocks/breadcrumb/Breadcrumb.ts',
+      'plugs/webexpressions/CustomTextNodeRegistry.ts', 'plugs/webvalidation/stripFrameworkMarkup.ts', 'packages/jsx-runtime/',
+      'blocks/rich-text-editor/', 'packages/rich-text-editor-slate/', 'blocks/router/', 'blocks/state-view/', 'blocks/app-shell/', 'blocks/button/',
+      'blocks/disclosure-nav/', 'blocks/sectioned-nav/', 'blocks/detail-panel/', 'blocks/record-lanes/', 'blocks/record-list/', 'blocks/record-table/',
+      'blocks/renderers/pagination/', 'blocks/renderers/audit-timeline/', 'blocks/renderers/decision-trace/', 'blocks/renderers/status-indicator/',
+      // they turn text into markup or escape it themselves
+      'plugs/webdirectives/', 'plugs/webexpressions/', 'packages/component-compiler/', 'compiler/', 'blocks/renderers/component/', 'blocks/renderers/upgrader/',
+      'blocks/resource-loader/', 'blocks/story-canvas/', 'blocks/master-detail/'],
+  }),
+  'longshoreai/longshore': repository({
+    'reachable from outside': ['packages/runner-**', 'packages/executor-**', 'packages/builder/', 'packages/starter/', 'packages/rehearse/', 'packages/workspaces/'],
+    'keys and secrets': ['packages/forge-**', 'packages/model-**', 'packages/core/', 'packages/ports/', 'ports/', 'packages/trial/'],
+    // Every package, also a new one: they decide on a change, run it, keep secrets out of what is shown, or are loaded by one that does.
+    'who may approve or merge': ['scripts/', 'packages/', 'contracts/'],
+    'guards on these': ['conformity.policy.json', 'packages/conformity/', 'packages/confine/', 'packages/security-**', 'packages/repo-test/'],
+  }),
+});
+
+/**
+ * Tools run by hand and test data inside `scripts/`: left out of 'who may approve or merge' only, so any other group still wins.
+ * A script that check-standards (it runs in the job that packs the npm package), an operation or a service loads never belongs here.
+ */
+export const NOT_A_WAY_IN = {
+  'web-everything/web-everything': ['scripts/gen-wrapper/', 'scripts/golden-corpus/', 'scripts/ci-minutes/', 'scripts/ingest-adapter/'],
+  'plateauapp/plateau-app': ['scripts/gen-'],
+};
+
+/**
+ * The plain names of an access check, in every repository: a file or folder name that holds one as a whole word
+ * (`auth.ts`, `session/`, `api-token.mjs`, `authGuard.ts`), including plurals. Only explicitly named design tokens
+ * and `tokens.css` are colour/size exceptions; a generic `tokens.ts` or `sessions/` retains the pass.
+ */
+export const ACCESS_WORDS = Object.freeze(['auth', 'session', 'token', 'middleware',
+  'jwt', 'cookie', 'cors', 'csp', 'acl', 'role', 'passkey', 'webauthn']);
+// A design token is a colour or a size, not a key.
+const ACCESS_WORD = new RegExp(`(^|[/._-])(${ACCESS_WORDS.map(word => word === 'token'
+  ? '(?<!design[_-])(?!tokens\\.css$)tokens?' : `${word}s?`).join('|')})([/._-]|$)`, 'i');
+// `accessToken.ts` reads as `access-token.ts`, `useSignIn.ts` as `use-sign-in.ts`.
+const splitWords = path => path.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/([A-Z])([A-Z][a-z])/g, '$1-$2');
+
+const yes = reason => ({ answer: true, reason });
+
+/**
+ * @param {{repo: string, paths: string[], complete: boolean}} change - `paths` holds every changed file AND the old
+ *   name of every renamed or copied one; `complete` is true only when the caller knows the list was not cut off.
+ * @returns {{answer: boolean, reason: string}}
+ */
+export function couldLetSomebodyIn({ repo, paths, complete } = {}) {
+  if (typeof repo !== 'string' || !Object.hasOwn(WAY_IN_PATHS, repo)) return yes('unknown repository');
+  if (complete !== true || !Array.isArray(paths) || !paths.length) return yes('file list missing or cut off');
+  const listed = WAY_IN_PATHS[repo], out = NOT_A_WAY_IN[repo] ?? [];
+  for (const path of paths) {
+    // With no pattern at all, only a path that cannot be parsed matches.
+    if (matchesSome(path, [])) return yes('unreadable path');
+    const way = WAYS_IN.find(w => matchesSome(path, listed[w]) && !(w === 'who may approve or merge' && out.some(start => path.startsWith(start))));
+    if (way) return yes(`${way}: ${path}`);
+    const split = splitWords(path);
+    if (ACCESS_WORD.test(split)) return yes(`sign-in and access: ${path}`);
+    const joined = split !== path && WAYS_IN.find(w => matchesSome(split, EVERYWHERE[w] ?? []));
+    if (joined) return yes(`${joined}: ${path}`);
+  }
+  return { answer: false, reason: 'no path is behind one of the five ways in' };
+}

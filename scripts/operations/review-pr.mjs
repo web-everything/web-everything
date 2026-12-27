@@ -1,5 +1,6 @@
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
-import { redTeamCardOnly, redTeamEnabled, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
+import { redTeamCardOnly, redTeamEnabled, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
+import { redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { resolveExternalJurorSettings } from '../lib/review-seat-settings.mjs';
 import { readRedTeamProbes } from '../lib/red-team-gate.mjs';
 import { isCardOnlyDiff } from '../ci-card-only.mjs';
@@ -1417,7 +1418,8 @@ export function shapeReadFinding(raw, { pr, repo, careLevel } = {}) {
     ...(findingIdentity.length ? { findingIdentity } : {}),
     ...(referralVerified.length ? { referralVerified } : {}),
     ...(referralOpenHeads.length ? { referralOpenHeads } : {}),
-    hasReferralRecord: JSON.stringify(raw.comments ?? []).includes('mandatory-referrals-v1'),
+    // Without a readable thread nobody knows whether a claim was referred: `undefined`, which keeps the red team.
+    hasReferralRecord: Array.isArray(raw.comments) ? JSON.stringify(raw.comments).includes('mandatory-referrals-v1') : undefined,
     openOperatorSendBacks: openOperatorSendBacks({ comments: raw.comments, headRefOid: pinnedSha(net.revSha) ?? pinnedSha(net.rev) }),
     priorRounds: Number(raw?.priorRounds) || 0,
     latestFix: raw?.latestFix && typeof raw.latestFix === 'object' ? raw.latestFix : undefined,
@@ -2392,10 +2394,16 @@ export function renderAdvisoryNote({ read, verdict } = {}) {
 }
 
 // Shared by every acceptance publication path, including comment-only effects.
-function acceptanceRedTeamOwed(verdict, read) {
+function acceptanceRedTeamOwed(loopPayload) {
+  const read = loopPayload.findings.read;
   // Every caller is an accepted publication, so a prevention-outstanding verdict here was accepted at confirm.
-  return redTeamOwedFor({ verdict, findings: { read, confirm: 'accept' } })
-    && !(readRedTeamProbes({ env: process.env }).value.skipCardOnly && redTeamCardOnly(read))
+  const accepted = { ...loopPayload, findings: { ...loopPayload.findings, confirm: 'accept' } };
+  const { skipCardOnly, skipNoWayIn } = readRedTeamProbes({ env: process.env }).value;
+  return redTeamOwedFor(accepted)
+    && !(skipCardOnly && redTeamCardOnly(read))
+    // An earlier confirmed break keeps the pass owed, asked the same way as the producer asks it.
+    && !(skipNoWayIn && redTeamNoWayIn({ repo: read?.repo, read, loopPayload: accepted })
+      && !redTeamMayHaveBrokenPr({ pr: read.pr, repo: read.repo }))
     && redTeamEnabled(process.env);
 }
 
@@ -3294,7 +3302,7 @@ export function reviewPrOperation({
             repo: view.input.repo,
             body: renderAdvisoryNote({ read, verdict: view.verdict }),
             outcome,
-            redTeamOwed: outcome === ADVISORY_OUTCOMES.ACCEPT && acceptanceRedTeamOwed(view.verdict, read),
+            redTeamOwed: outcome === ADVISORY_OUTCOMES.ACCEPT && acceptanceRedTeamOwed(view),
             reviewedHead: read.netBasis?.rev,
           },
           // IDEMPOTENT: FALSE. It posts a real, durable `gh pr comment` — replaying it on an unknown outcome
@@ -3331,7 +3339,7 @@ export function reviewPrOperation({
               pr: view.input.pr,
               repo: view.input.repo,
               outcome,
-              redTeamOwed: outcome === ADVISORY_OUTCOMES.ACCEPT && acceptanceRedTeamOwed(view.verdict, read),
+              redTeamOwed: outcome === ADVISORY_OUTCOMES.ACCEPT && acceptanceRedTeamOwed(view),
               reviewedHead: read.netBasis.rev,
             },
             // NOT idempotent: it reads live labels then writes, and an unknown outcome is safest left for a
@@ -3433,7 +3441,7 @@ export function reviewPrOperation({
           return [{
             type: REVIEW_EFFECTS.STACK_HOLD,
             payload: { pr, repo, bodyFile, reviewedHead: read.netBasis?.rev,
-              redTeamOwed: to === 'accepted' && acceptanceRedTeamOwed(verdict, read),
+              redTeamOwed: to === 'accepted' && acceptanceRedTeamOwed(view),
               marker: plan.stackHold.marker, note: plan.stackHold.note },
             idempotent: false,
           }];
@@ -3456,7 +3464,7 @@ export function reviewPrOperation({
               pr,
               repo,
               to,
-              redTeamOwed: to === 'accepted' && acceptanceRedTeamOwed(verdict, read),
+              redTeamOwed: to === 'accepted' && acceptanceRedTeamOwed(view),
               actor,
               // #2898 — the single home renders WHAT IT IS GIVEN. Told, not guessed: this operation is the
               // only thing that knows a run came through it, and the comment's own footer already says so.

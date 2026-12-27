@@ -376,6 +376,14 @@ describe('the net basis', () => {
     expect(argv.filter((a) => a === request.mandate)).toHaveLength(1); // one token: the whole mandate
   });
 
+  it('a comment thread that is missing or no list never says that no claim was referred', () => {
+    const shaped = comments => shapeReadFinding({ ...stubReader({})({ pr: 1, repo: 'o/n' }), comments }, { pr: 1, repo: 'o/n' }).hasReferralRecord;
+    for (const comments of [undefined, null, 'x', {}]) expect(shaped(comments)).toBe(undefined);
+    expect(shaped([])).toBe(false);
+    expect(shaped([{ body: 'plain' }])).toBe(false);
+    expect(shaped([{ body: '<!-- mandatory-referrals-v1: x -->' }])).toBe(true);
+  });
+
   it('`shapeReadFinding` never lets `gh`\'s stat masquerade as the net list', () => {
     const shaped = shapeReadFinding(stubReader({})({ pr: 1, repo: 'o/n' }), { pr: 1, repo: 'o/n' });
     expect(shaped.netChangedFiles).toEqual(NET_PATHS);
@@ -895,10 +903,27 @@ describe('acceptance payload red-team obligation', () => {
     vi.stubEnv('WE_REVIEW_RED_TEAM', '1');
     vi.stubEnv('WE_REVIEW_EXTRA_SEATS', '1');
     vi.stubEnv('WE_RED_TEAM_SKIP_CARD_ONLY', String(skip));
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0'); // its own cases are below
     const { registry } = registryFor({ netRev: PINNED_HEAD });
     const { run } = atConfirm({ registry, input: BASE_INPUT, answer: answer === 'changes' ? BLOCKING_ANSWER : CLEAN_ANSWER });
     if (cards) run.findings.read.netChangedFiles = ['backlog/1-card.md'];
     const declared = await driveToRecordDeclared({ run, registry, answer });
+    expect(declared.effects.find(e => e.type === REVIEW_EFFECTS.LABEL).payload.redTeamOwed).toBe(owed);
+  });
+
+  it.each([
+    ['plain paths', 'blocks/button/button.ts', '1', false],
+    ['a listed path', 'worker.js', '1', true],
+    ['plain paths with the setting off', 'blocks/button/button.ts', '0', true],
+  ])('no way in: %s', async (_name, path, setting, owed) => {
+    vi.stubEnv('WE_REVIEW_RED_TEAM', '1');
+    vi.stubEnv('WE_REVIEW_EXTRA_SEATS', '1');
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', setting);
+    const { registry } = registryFor({ netRev: PINNED_HEAD });
+    const { run } = atConfirm({ registry, input: BASE_INPUT, answer: CLEAN_ANSWER });
+    Object.assign(run.findings.read, { repo: 'web-everything/web-everything', netChangedFiles: [path], netRenameSources: [],
+      degraded: false, hasReferralRecord: false, diffScored: true, netBasis: { ...run.findings.read.netBasis, scored: true } });
+    const declared = await driveToRecordDeclared({ run, registry, answer: 'accept' });
     expect(declared.effects.find(e => e.type === REVIEW_EFFECTS.LABEL).payload.redTeamOwed).toBe(owed);
   });
 

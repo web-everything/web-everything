@@ -3,6 +3,22 @@ import { isCardOnlyDiff } from '../ci-card-only.mjs';
 import { redTeamRequired, VERDICTS } from './jury-core.mjs';
 import { ADVISORY_OUTCOMES } from './advisory-labels.mjs';
 import { advisoryLabelOutcome } from './review-advisory-outcome.mjs';
+import { couldLetSomebodyIn } from './could-let-somebody-in.mjs';
+import { completedRedTeamSeat, isSecurityFinding } from './red-team-run-result.mjs';
+import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
+
+const named = value => typeof value === 'string' && value.trim() !== '';
+
+/** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. Only a finished
+ *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list, and a row that cannot be read,
+ *  count as a break. A row whose kind, seat, pull request or repository is missing, blank or of the wrong type may be
+ *  about this one. PURE. */
+export function redTeamBrokePr(records, pr, repo) {
+  return !Array.isArray(records) || records.some(r => !r || typeof r !== 'object' || Array.isArray(r)
+    || !named(r.dispatchKind) || (r.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && (!named(r.seat) || r.seat === 'red-team')
+      && (!(Number.isSafeInteger(r.pr) && r.pr > 0) || r.pr === Number(pr)) && (!named(r.repo) || r.repo === repo)
+      && !(completedRedTeamSeat(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept')));
+}
 
 /** Kill switch: `0` (or `off`/`false`) turns every added seat off. Unset = on. */
 export const EXTRA_SEATS_ENV = 'WE_REVIEW_EXTRA_SEATS';
@@ -64,6 +80,37 @@ export function redTeamCardOnly(read) {
     && (read.netRenameSources == null || Array.isArray(read.netRenameSources))
     ? [...read.netChangedFiles, ...(read.netRenameSources ?? [])] : null;
   return isCardOnlyDiff(paths);
+}
+
+/** The recorded reason code of a red team skipped because no fault here could let somebody in. */
+export const NO_WAY_IN = 'no-way-in';
+
+/**
+ * May the red team be skipped because nothing in this change could let somebody in? PURE. The producer, the accept
+ * effect and the settlement retry all ask here. True only when the whole net diff was read, every path (rename sources
+ * included) answers no, and the review has a security answer that raised nothing: one security finding makes it a yes.
+ * A head whose pass was added by proof (trusted accept, operator clearance) keeps that pass.
+ * @param {{repo: string, read: object, loopPayload?: object}} o - `loopPayload` (verdict and flags) of the finished review.
+ */
+export function redTeamNoWayIn({ repo, read, loopPayload } = {}) {
+  const verdict = loopPayload?.verdict;
+  if (loopPayload?.trustedAcceptHead || loopPayload?.operatorClearedHead || loopPayload?.carriedFrom != null) return false;
+  // A review with a missing field is no result, never "no harm": the pass is owed.
+  if (!Object.values(VERDICTS).includes(verdict?.verdict) || ![verdict.lenses, verdict.findings, verdict.deferredAdvisory, verdict.referrals].every(Array.isArray)) return false;
+  // The panel writes a finding's category as `<lens>` or `<lens>/<category>`; a referral is a confirmed serious claim.
+  if (!verdict.lenses.includes('security') || verdict.referrals.length) return false;
+  if ([...verdict.findings, ...verdict.deferredAdvisory].some(f => typeof f?.category !== 'string' || !f.category.trim() || isSecurityFinding(f))) return false;
+  return redTeamPathsNoWayIn({ repo, read });
+}
+
+/** The path half alone: enough for an early pass not to start, never enough to settle a head. */
+export function redTeamPathsNoWayIn({ repo, read } = {}) {
+  // A serious claim was referred on this pull request: a later run leaves a repeated claim out of every list, also after its
+  // ruling. A read that does not say so is no result.
+  if (read?.hasReferralRecord !== false) return false;
+  if (!read || read.repo !== repo || !Array.isArray(read.netChangedFiles) || !read.netChangedFiles.length || !Array.isArray(read.netRenameSources)) return false;
+  return !couldLetSomebodyIn({ repo, paths: [...read.netChangedFiles, ...read.netRenameSources],
+    complete: read.degraded === false && read.netBasis?.scored === true && read.diffScored === true }).answer;
 }
 
 /**

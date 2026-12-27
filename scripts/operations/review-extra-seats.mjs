@@ -17,7 +17,8 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { redTeamCardOnly } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
+import { redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
 import { ownReviewScratch, removeReviewScratch, retainReviewScratch, REVIEW_SCRATCH_PREFIXES } from '../lib/review-scratch.mjs';
 import { openOperatorSendBacks, renderOperatorSendBackReviewBlock } from '../lib/operator-send-backs.mjs';
@@ -1373,6 +1374,8 @@ export function priorRedTeamRow(records, pr, rev, repo) {
   return seatRows(records).filter((r) => r.seat === RED_TEAM_SEAT.seat && r.repo === repo && r.pr === Number(pr) && r.rev === rev && completedRedTeamSeat(r)).at(-1) ?? null;
 }
 
+export { redTeamBrokePr };
+
 /**
  * Has this `(repo, pr, head)` already had a completed red-team execution? PURE. A completed row stops the MODEL from
  * running again — the effects after it (miss rows, delegation trial, comment) are re-checked and finished by
@@ -1803,7 +1806,7 @@ export async function runRedTeam({ pr, repo, lanePath, loopPayload, env = proces
       if (recovery.status) return recovery;
     }
     const recording = record !== false && loopPayload?.replay !== true;
-    const pass = await speculateRedTeam({ pr, repo, lanePath, read, claudeFindings: claudeFindingsFromLoop(loopPayload),
+    const pass = await speculateRedTeam({ pr, repo, lanePath, read, loopPayload, claudeFindings: claudeFindingsFromLoop(loopPayload),
       ...(recovery?.ruledResult ? { ruledResult: recovery.ruledResult, ruledFindings: recovery.ruledFindings } : {}),
       env, post, record: recording, resumeOnly: resumeOnly || redTeamMode === 'resume' },
       recovery ? { ...io, readRecords: () => recovery.records } : io);
@@ -1925,14 +1928,14 @@ export function redTeamReadFingerprint(read) {
  * `resumeOnly` refuses an unreadable store or missing completed prior row before provider selection or reservation.
  */
 export async function speculateRedTeam({
-  pr, repo, lanePath, read, claudeFindings = null, ruledResult, ruledFindings = [], env = process.env, post = true, record = true, onReserved = null, onTiming = () => {}, resume = true, resumeOnly = false,
+  pr, repo, lanePath, read, loopPayload = null, claudeFindings = null, ruledResult, ruledFindings = [], env = process.env, post = true, record = true, onReserved = null, onTiming = () => {}, resume = true, resumeOnly = false,
 } = {}, io = createRedTeamIo({ env })) {
   try {
     if (!redTeamEnabled(env)) return { status: 'disabled', reason: `${RED_TEAM_ENV}=${env?.[RED_TEAM_ENV] ?? ''} ${EXTRA_SEATS_ENV}=${env?.[EXTRA_SEATS_ENV] ?? ''}`.trim() };
     if (!read || typeof read.diffText !== 'string' || !read.diffText.trim()) return { status: 'skipped', reason: 'the review printed no diff' };
     const rev = read.netBasis?.rev;
     if (!isPinnedRev(rev)) return { status: 'skipped', reason: 'the review printed no pinned head commit (netBasis.rev)' };
-    const settings = readRedTeamProbes({ env, log: io.log });
+    const settings = readRedTeamProbes({ env, log: io.log, path: io.redTeamSettingsFile });
     const now = io.now();
     let records = [];
     try { records = io.readRecords(); } catch (e) {
@@ -1952,6 +1955,14 @@ export async function speculateRedTeam({
     if (settings.value.skipCardOnly && redTeamCardOnly(read)) {
       io.log('red team skipped: card-only');
       return { status: 'skipped', policy: 'card-only', reason: 'red team skipped: card-only' };
+    }
+    // Operator ruling 2026-12-26: no fault here could let somebody in. An early pass (`resume: false`) knows only the
+    // paths; its skip settles nothing, and the job asks again with the finished review. Unreadable records, a ruled
+    // rerun or an earlier confirmed break on this PR keep the pass.
+    if (settings.value.skipNoWayIn && !ruledResult && !redTeamMayHaveBrokenPr({ pr, repo, readRecords: () => io.readRecords({ strict: true }) })
+      && (loopPayload ? redTeamNoWayIn({ repo, read, loopPayload }) : !resume && redTeamPathsNoWayIn({ repo, read }))) {
+      io.log(`red team skipped: ${NO_WAY_IN}`);
+      return { status: 'skipped', policy: NO_WAY_IN, reason: `red team skipped: ${NO_WAY_IN}` };
     }
     // Card xn2wf9t — each provider's OWN cap, same treatment as `runExtraSeats`: a provider already at its cap is
     // excluded from `available` up front, so `selectReviewSeatProvider` picks whichever else has budget rather

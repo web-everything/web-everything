@@ -14,7 +14,7 @@ import { EFFECT_DEADLINE_DEFERRED, validateRunRecord } from '../operations/run-r
 import { parseOperatorRulingComment, readReferralRecords, REFERRAL_RECORD_MARKER, activeReferrals,
   referralRecordState, AUTO_POLICY_ACTOR, findingIdentityTable, VERDICTS } from '../lib/jury-core.mjs';
 import { isOperatorAuthored, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
-import { REARM_COMMENT_MARKER } from './rearm-review.mjs';
+import { REARM_COMMENT_MARKER } from './rearm-round-count.mjs';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { readCompletePrComments } from './pr-comments-complete.mjs';
 import { rulingNeeded } from '../lib/ruling-ledger.mjs';
@@ -25,7 +25,7 @@ import { isUnderTest } from '../lib/under-test.mjs';
 import { createActionStore } from '../operations/action-store.mjs';
 import { actionResource } from '../operations/action-record.mjs';
 import { isQuotaError } from '../lib/provider-quota-hold.mjs';
-import { isBodyFileRefusal } from '../operations/review-pr-io.mjs';
+import { isBodyFileRefusal } from '../operations/body-file-refusal.mjs';
 import { parseAdvisories, latestAdvisory, advisoryCoversHead, ADVISORY_OUTCOMES } from '../lib/advisory-labels.mjs';
 import { ADVISORY_NOTE_MARKER } from './advisory-round-count.mjs';
 import { isReviewVerdictComment, reviewedHeadsOf, verdictJudged } from './mechanical-round-cap.mjs';

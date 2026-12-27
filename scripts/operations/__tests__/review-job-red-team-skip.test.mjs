@@ -119,6 +119,25 @@ describe('review-job red-team skip settlement', () => {
     expect(f.io.settleRedTeamSkip).toHaveBeenCalledTimes(1);
   });
 
+  it('the job stores the no-way-in reason code and the settlement retry accepts that stored status', () => {
+    const root = mkdtempSync(join(tmpdir(), 'skip-no-way-in-'));
+    const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), CONVEYOR_STATE_ROOT: root, WE_RED_TEAM_SKIP_NO_WAY_IN: '1', WE_RED_TEAM_STATUS_LABELS: '0' };
+    const key = { repo, pr, head, env };
+    const readEvidence = () => readDrainRedTeamEvidence({ ...key, list: () => [], readScorecards: () => [] });
+    const production = createReviewJobIo({ env, readEvidence, readSeatRecords: () => [], readWitness: k => readRecoveryWitness({ ...k, env, readScorecards: () => [] }) });
+    const f = fixture({ status: 'skipped', policy: 'no-way-in', reason: 'red team skipped: no-way-in' });
+    Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [] });
+    Object.assign(f.loopPayload.findings.read, { repo, degraded: false, hasReferralRecord: false, diffScored: true,
+      netChangedFiles: ['blocks/button/button.ts'], netBasis: { rev: head, scored: true } });
+    f.io.redTeamStatus = production.redTeamStatus;
+    try {
+      runReviewJob({ repo, pr }, f.io);
+      const stored = readRedTeamStatus(key);
+      expect(stored.result).toEqual({ status: 'skipped', policy: 'no-way-in' });
+      expect(redTeamSkipNeedsSettlement(stored, { env })).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it.each([true, false])('real persisted skip survives drain reads and recovery admission (policy=%s)', cardOnly => {
     const root = mkdtempSync(join(tmpdir(), 'skip-provenance-'));
     const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_SKIP_CARD_ONLY: '1', WE_RED_TEAM_STATUS_LABELS: '0' };

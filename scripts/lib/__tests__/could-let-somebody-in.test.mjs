@@ -1,0 +1,498 @@
+// @vitest-environment node
+// @repo-scanning-test scope=full: follows imports from file to file (see scripts/lib/repo-scan-tests.mjs)
+import { describe, expect, it, vi } from 'vitest';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { matchesSome } from '../audit-path.mjs';
+import { GUARD_FLOOR } from '../protected-path-floor.mjs';
+import { RED_TEAM_PROBE_DEFAULTS } from '../red-team-gate.mjs';
+import { SAFE_DIRECTION } from '../settings-safe-direction.mjs';
+import { NOT_A_WAY_IN, WAYS_IN, WAY_IN_PATHS, couldLetSomebodyIn } from '../could-let-somebody-in.mjs';
+import { redTeamBrokePr, redTeamNoWayIn, redTeamPathsNoWayIn } from '../review-red-team-policy.mjs';
+import * as redTeamRunResult from '../red-team-run-result.mjs';
+
+const WE = 'web-everything/web-everything';
+const ask = (repo, ...paths) => couldLetSomebodyIn({ repo, paths, complete: true });
+// One real-looking path for a glob: `**` becomes two folders deep, `*` a letter, a trailing `/` gets a file.
+const sample = glob => `${glob.replace(/\*\*/g, 'a/b').replace(/\*/g, 'c')}${glob.endsWith('/') ? 'file.mjs' : ''}`;
+
+describe('could a fault here let somebody in', () => {
+  it('the Plateau queue view retains the pass as an access gate independently of deploy coverage', () => {
+    expect(ask('plateauapp/plateau-app', 'src/backlog-view/queue-view.ts')).toEqual({
+      answer: true, reason: 'sign-in and access: src/backlog-view/queue-view.ts',
+    });
+  });
+
+  // Reported Plateau production Vite inputs, plus a representative explorer-runs path
+  // to pin that existing directory row. Keep these independent of WAY_IN_PATHS.
+  it.each([
+    ...['src/backlog-view/board-seed.ts', 'src/backlog-view/overlay.ts',
+      'src/backlog-view/preview-runtime/registry.ts', 'src/backlog-view/webcases-resolver.ts',
+      'src/backlog-view/webcases-review.ts', 'src/backlog-view/webcases-reviews-ledger.ts',
+      'src/backlog-view/parse.ts', 'src/backlog-view/decision-forks.ts',
+      'src/backlog-view/card-taxonomy.webcases.ts', 'tests/fixtures/board-seeds.ts',
+      'packages/saas/src/web-docs/seed.ts', 'src/explorer-runs/index.ts']
+      .map(path => ['plateauapp/plateau-app', path]),
+    ['frontier-ui/frontierui', 'tools/intent-resolver/vite-plugin.ts'],
+    ['frontier-ui/frontierui', 'tools/intent-resolver/catalog.ts'],
+    [WE, 'webtraits/intentProfileResolver.ts'],
+  ])('Plateau deploy build input retains the red team: %s %s', (repo, path) => {
+    expect(ask(repo, path)).toMatchObject({ answer: true });
+    expect(redTeamPathsNoWayIn({ repo, read: {
+      repo, degraded: false, hasReferralRecord: false, diffScored: true,
+      netBasis: { rev: 'a'.repeat(40), scored: true }, netChangedFiles: [path], netRenameSources: [],
+    } })).toBe(false);
+  });
+
+  it.each(Object.entries(WAY_IN_PATHS).flatMap(([repo, ways]) => Object.entries(ways).map(([way, globs]) => [repo, way, globs])))(
+    'every list entry of %s (%s) answers yes', (repo, _way, globs) => {
+      for (const glob of globs) expect(ask(repo, sample(glob)), glob).toMatchObject({ answer: true });
+    });
+
+  it('every repository is grouped by the same five ways in, none empty', () => {
+    expect(WAYS_IN).toEqual(['sign-in and access', 'reachable from outside', 'keys and secrets', 'who may approve or merge', 'guards on these']);
+    for (const ways of Object.values(WAY_IN_PATHS)) {
+      expect(Object.keys(ways)).toEqual(WAYS_IN);
+      for (const globs of Object.values(ways)) expect(globs.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('a change to the list, the function, its setting or the rule that reads them is always strict', () => {
+    const own = ['scripts/lib/could-let-somebody-in.mjs', 'scripts/lib/__tests__/could-let-somebody-in.test.mjs', 'scripts/settings/red-team.json',
+      'scripts/lib/red-team-gate.mjs', 'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/review-red-team-history.mjs', 'scripts/lib/settings-safe-direction.mjs'];
+    for (const path of own) {
+      expect(ask(WE, 'blocks/a.ts', path)).toMatchObject({ answer: true });
+      // Named in their own group too, so no exception inside scripts/ can ever let them out.
+      expect(matchesSome(path, WAY_IN_PATHS[WE]['guards on these']), path).toBe(true);
+    }
+  });
+
+  it.each([
+    [WE, 'blocks/button/button.ts'], [WE, 'src/css/card.css'], [WE, 'src/_data/blocks/button.json'], [WE, 'scripts/gen-wrapper/cli.mjs'],
+    ['plateauapp/plateau-app', 'src/plateau/views/board.ts'], ['plateauapp/plateau-app', 'src/styles/main.css'],
+    ['frontier-ui/frontierui', 'blocks/tooltip/Tooltip.ts'], ['longshoreai/longshore', 'docs/modules/operator-feed.md'],
+  ])('a plain change answers no: %s %s', (repo, path) => {
+    expect(ask(repo, path)).toMatchObject({ answer: false });
+  });
+
+  const KNOWN = [
+    [WE, 'scripts/lib/could-let-somebody-in.mjs'], [WE, 'scripts/settings/red-team.json'], [WE, 'scripts/lib/review-red-team-policy.mjs'],
+    [WE, 'scripts/gen-wrapper/secret-map.mjs'], // an exception of one row never beats another row
+    // Loaded by check-standards in the job that packs the npm package, by the operations or by the health service.
+    [WE, 'scripts/gen-inventory.mjs'], [WE, 'scripts/check-memory.mjs'], [WE, 'scripts/gen-decision-docket.mjs'], [WE, 'scripts/operations/pr-size.mjs'],
+    [WE, 'scripts/operations/perf-snapshot-io.mjs'], [WE, 'scripts/operations/capacity-calendar.mjs'], [WE, 'scripts/operations/gap-sweep-status.mjs'],
+    [WE, 'scripts/gap-sweep-status.mjs'], [WE, 'scripts/conveyor/health-smells/index.mjs'],
+    [WE, 'worker.js'], [WE, 'Scripts/Guard-Bash.mjs'], [WE, 'scripts/some-new-tool.mjs'], [WE, '.github/workflows/ci.yml'],
+    ['plateauapp/plateau-app', 'tools/live-adapters/private.mjs'], ['plateauapp/plateau-app', 'src/sign-in-gate.test.ts'],
+    [WE, 'eleventy/filters.cjs'], [WE, 'src/_data/blocks.js'], [WE, 'scripts/golden-corpus/hook-guard-bash/cases.json'], [WE, '.gitmodules'],
+    ['plateauapp/plateau-app', 'src/telemetry/telemetry-api.ts'], ['plateauapp/plateau-app', 'src/graduation/graduation-read.ts'],
+    ['plateauapp/plateau-app', 'src/backlog-view/loader.ts'], ['plateauapp/plateau-app', 'src/backlog-view/queue-read.ts'],
+    ['plateauapp/plateau-app', 'src/plateau/data/stored-keys.ts'], ['plateauapp/plateau-app', 'src/plateau/data/live.ts'],
+    ['plateauapp/plateau-app', 'mocks/api/me/GET.json'], ['frontier-ui/frontierui', 'tools/component-render/render.mjs'],
+    ['longshoreai/longshore', 'packages/repo-test/already-tested.mjs'],
+    ...['hold-reasons/src/index.mjs', 'work-place/src/shape.mjs', 'event-log-file/src/lock.mjs', 'sim/src/validation.mjs', 'run-routing/src/index.mjs',
+      'disk-keeper/src/index.mjs', 'review-policy/src/sensitive-shape.mjs', 'a-new-package/src/index.mjs', 'operator-feed/src/index.mjs', 'operator-feed/src/screen.mjs']
+      .map(path => ['longshoreai/longshore', `packages/${path}`]), ['longshoreai/longshore', 'contracts/hold.json'],
+    ['longshoreai/longshore', 'packages/drain/src/index.mjs'], ['frontier-ui/frontierui', 'packages/vite-plugin/package.json'],
+    // From one sweep over every file of three repositories: what runs in a build beside a token, and what holds or calls a check of markup, links or keys.
+    ...['src/_includes/card.njk', 'src/_includes/block-descriptions/router-example/route-view.mjs', 'src/_layouts/base.txt', 'src/index.html', 'src/posts/first.md', '.gitattributes'].map(path => [WE, path]),
+    ...['src/plateau/types/platform-settings/decide.mjs', 'src/plateau/types/brief/report-format.mjs', 'src/plateau/data/dom.ts', 'src/plateau/data/text-only.test.ts',
+      'src/plateau/feed/feed.ts', 'src/plateau/types/feed/views.ts', 'src/explorer-history/view.ts'].map(path => ['plateauapp/plateau-app', path]),
+    ...['blocks/rich-text-editor/engine.ts', 'packages/rich-text-editor-slate/serialize.ts', 'packages/jsx-runtime/renderToString.ts', 'plugs/webexpressions/CustomTextNodeRegistry.ts',
+      'blocks/router/RouteLinkBehavior.ts', 'blocks/state-view/StateView.ts', 'blocks/app-shell/AppShell.ts', 'blocks/button/Button.ts', 'blocks/button/ButtonHostElement.ts',
+      'blocks/disclosure-nav/DisclosureNav.ts', 'blocks/sectioned-nav/SectionedNav.ts', 'blocks/detail-panel/DetailPanelElement.ts', 'blocks/record-lanes/RecordLanesElement.ts',
+      'blocks/record-list/RecordRowElement.ts', 'blocks/record-table/RecordTableElement.ts', 'blocks/renderers/pagination/index.ts', 'blocks/renderers/audit-timeline/index.ts',
+      'blocks/renderers/decision-trace/index.ts', 'blocks/renderers/status-indicator/index.ts', 'plugs/webvalidation/stripFrameworkMarkup.ts', 'tools/gen-wrapper/cli.ts',
+      'blocks/renderers/upgrader/analyzers/modelComponent.ts'].map(path => ['frontier-ui/frontierui', path]),
+    [WE, 'vitest.setup.ts'], [WE, 'vitest.shared.ts'], [WE, 'vitest.globalSetup.mjs'],
+    [WE, 'blocks/renderers/jsx/htmlToJsx.ts'], [WE, 'blocks/renderers/jsx/dialect.ts'], [WE, 'src/_data/site.cjs'], [WE, 'src/_data/new.mjs'],
+    [WE, 'src/posts/posts.11tydata.js'], [WE, 'src/page.11ty.cjs'], [WE, 'tsconfig.json'], [WE, '.nvmrc'],
+    ['frontier-ui/frontierui', 'blocks/renderers/data-table/renderDataTable.ts'], ['frontier-ui/frontierui', 'tools/data-table-build/cli.ts'],
+    ['frontier-ui/frontierui', 'webtheme/tokens.ts'], ['frontier-ui/frontierui', 'plugs/webtheme/emitCss.ts'], ['frontier-ui/frontierui', 'tsconfig.tools.json'],
+    ['frontier-ui/frontierui', 'blocks/badge/Badge.ts'], ['frontier-ui/frontierui', 'blocks/card/Card.ts'], ['frontier-ui/frontierui', 'blocks/tag/Tag.ts'],
+    ['frontier-ui/frontierui', 'blocks/light-leaf/pieces.ts'], ['frontier-ui/frontierui', 'blocks/renderers/component-render/buildHarness.ts'],
+    ['frontier-ui/frontierui', 'blocks/renderers/serializeMarkup.ts'], ['longshoreai/longshore', 'packages/trial/src/drive.mjs'],
+    [WE, 'blocks/trusted-html/TrustedHtmlBehavior.ts'], ['frontier-ui/frontierui', 'blocks/rich-text-editor/sanitize.ts'],
+    ['frontier-ui/frontierui', 'plugs/webvalidation/CustomSanitizerRegistry.ts'], ['frontier-ui/frontierui', 'blocks/renderers/escapeMarkup.ts'],
+    ['frontier-ui/frontierui', 'plugs/core/attributeSafety.ts'], ['frontier-ui/frontierui', 'plugs/webdirectives/ssr/unsafePlaces.ts'],
+    ['frontier-ui/frontierui', 'blocks/breadcrumb/Breadcrumb.ts'], ['frontier-ui/frontierui', 'plugs/guardsUnplugged.ts'],
+    ['plateauapp/plateau-app', 'src/backlog-view/backlog-view.ts'], ['plateauapp/plateau-app', 'src/plateau/view-docs/document.ts'],
+    ['plateauapp/plateau-app', 'tools/explorer/authRecipe.ts'], ['plateauapp/plateau-app', 'src/delivery/delivery-validate.ts'],
+    ['plateauapp/plateau-app', 'packages/saas/src/profiles/gate-enforcement.ts'],
+    [WE, 'reports/2026-06-03-declarative-component-element.md'], [WE, 'schemas/worker-result.v1.json'],
+    ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['src/jwt.ts', 'src/cookie.ts', 'src/cookies.ts', 'src/cors.ts', 'src/csp.ts', 'src/acl.ts', 'src/roles.ts',
+      'src/passkey.ts', 'src/webauthn.ts', 'src/privateKey.ts', 'src/private-key.ts', 'src/_headers', 'public/_redirects', '.mcp.json', 'GEMINI.md'].map(path => [repo, path])),
+    [WE, 'playwright.config.ts'], [WE, 'playwright.layout.config.ts'], [WE, 'tests/visual/home.spec.ts'], [WE, 'tests/interaction/serve.mjs'],
+    [WE, 'blocks/x/__tests__/tests/visual.spec.ts'], [WE, 'tests/content/tests/visual-pages.spec.ts'],
+    ['plateauapp/plateau-app', 'src/plateau/older.ts'],
+    ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['.gitignore', 'tools/.gitignore', 'src/auth.ts', 'src/auth/check.ts', 'src/session.ts', 'src/token.ts',
+      'src/api-token.mjs', 'src/middleware.ts', 'src/authGuard.ts', 'src/useAuth.ts', 'src/accessToken.ts', 'src/APIToken.ts', 'src/sessionStore.ts',
+      'src/signIn.ts', 'src/apiKey.ts', 'src/apiToken.ts', 'src/sessions.ts', 'src/sessions/store.ts', 'src/sessionStores.ts',
+      'src/accessTokens.ts', 'src/apiTokens.ts', 'src/tokens.ts', 'src/auths.ts', 'src/middlewares.ts',
+      'src/plateau/types/sessions/views.ts', 'src/designAuth.ts', 'src/designSessions.ts', 'src/designMiddlewares.ts'].map(path => [repo, path])),
+    // Rows written out, so that dropping one from the list fails here.
+    ...['src/plateau/data/sign-out.ts', 'src/logout.ts', 'src/signOut.ts', 'tools/local/serve-page.mjs', 'tools/local/run.mjs', 'tools/local/page/key.ts',
+      'src/plateau/data/site-stream.ts', 'src/mock-server/server.ts', 'packages/saas/src/profiles/roster.ts',
+      'live-hosted.js', 'wip-relay.js', 'src/return-to.ts', 'src/main.ts', 'src/plateau/source.ts', 'src/plateau/shell.ts', 'src/build-runner/run.ts', 'tools/wip-publisher/send.mjs']
+      .map(path => ['plateauapp/plateau-app', path]),
+    // npm ci takes npm-shrinkwrap.json before package-lock.json.
+    ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['package-lock.json', 'npm-shrinkwrap.json', 'tools/npm-shrinkwrap.json'].map(path => [repo, path])),
+    ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['CLAUDE.md', 'AGENTS.md', 'docs/agent/platform-decisions.md', 'agent-memory-src/note.md'].map(path => [repo, path])),
+    // One path for every other entry: the names that count in each repository, then each repository's own.
+    ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['src/sign-in.ts', 'src/sign-out.ts', 'src/signed-out.html', 'src/login.ts', 'src/logout.ts', 'src/oauth.ts',
+      'src/session-role.ts', 'wrangler.toml', 'worker.js', 'functions/api.js', 'vite.config.mts', 'vitest.setup.ts', 'vitest.shared.ts', 'vitest.globalSetup.mjs',
+      '.env.local', '.dev.vars', 'src/client-secret.ts', 'src/credentials.ts', 'src/password.ts', 'src/api-key.ts', 'src/scrub.mjs', 'src/redact.mjs',
+      'tools/package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', '.pnpmfile.cjs', 'patches/a.patch', '.github/workflows/ci.yml',
+      'release-please-config.json', '.githooks/pre-push', '.husky/pre-commit', '.claude/settings.json', '.gitmodules', 'tools/.gitattributes',
+      'src/could-let-somebody-in.mjs', 'src/sanitize.ts', 'src/sanitise.ts', 'src/escapeMarkup.ts', 'src/escape-markup.ts', 'src/escapeHtml.ts', 'src/escape-html.ts',
+      'src/htmlEscape.ts', 'src/html-escape.ts', 'src/trusted-html.ts', 'src/trustedHtml.ts', 'src/trusted-type.ts', 'src/trustedType.ts', 'src/permissions.ts',
+      'src/authorize.ts', 'src/authentication.ts', 'src/allowlist.ts', 'src/allow-list.ts', 'src/denylist.ts', 'src/deny-list.ts', 'src/csrf.ts', 'src/xss.ts',
+      'src/content-security.ts', 'src/access-control.ts'].map(path => [repo, path])),
+    ...['guard/index.ts', 'identity/index.ts', 'permissions/index.ts', 'src/page.liquid', '.eleventy.js', 'webtraits/intentProfileResolver.ts', 'PUBLIC-CONTENT.md',
+      'skills-src/conveyor/runner.mjs', 'blocks/renderers/report/renderReport.ts', 'blocks/adapters/report/exportReport.ts', 'blocks/router/sitemap-emitter.ts',
+      'src/assets/js/plug-parity.js', 'config/constellation-ownership.json', 'webeverything.config.json', 'scripts/lib/red-team-gate.mjs',
+      'scripts/lib/review-red-team-history.mjs', 'scripts/lib/settings-safe-direction.mjs'].map(path => [WE, path]),
+    ...['tools/org-database/local.mjs', 'src/plateau/standards/view.ts', 'src/wip/page.ts', 'mocks/api/me.json', 'src/backlog-view/queue-view.ts', 'dev/run.mjs',
+      'tools/dev-panel/panel.ts', 'packages/dev-browser/index.ts', 'packages/extensions/index.ts', 'src/explorer-runs/index.ts', 'tests/fixtures/board-seeds.ts',
+      'packages/saas/src/web-docs/seed.ts', 'src/diagnostics/report.ts', 'tools/drain-daemon/daemon.mjs', 'scripts/release.mjs', 'src/route-mounts.ts',
+      'src/platform-manager/governance.ts', 'src/component-assembler/assembler.ts', 'src/development-guide/skills-catalog.ts', 'packages/saas/src/control-plane/dashboard.ts',
+      'packages/core/src/conformance-engine/conformanceEmbed.ts', 'packages/tooling/src/compatibility-map/dashboard.ts'].map(path => ['plateauapp/plateau-app', path]),
+    ...['plugs/webidentity/index.ts', 'webpolicy/index.ts', 'embed/embed.ts', 'tools/maas/server.mjs', '.eleventy.js', 'tools/intent-resolver/catalog.ts', '.nvmrc',
+      'scripts/release.mjs', 'web-everything.commit', 'packages/auto-update-orchestrator/index.ts', 'blocks/content-security/index.ts', 'blocks/guard/index.ts',
+      'plugs/webguards/index.ts', 'plugs/webdirectives/CustomCommentParser.ts', 'plugs/webexpressions/ExplicitHTMLInsertion.patch.ts',
+      'packages/component-compiler/src/htmlToJsx.ts', 'compiler/src/component-transform/imperative.ts', 'blocks/renderers/component/declarativeComponent.ts',
+      'blocks/renderers/upgrader/upgraderEngine.ts', 'blocks/resource-loader/traits/withReplacement.ts', 'blocks/story-canvas/StoryCanvasElement.ts',
+      'blocks/master-detail/MasterDetailBehavior.ts'].map(path => ['frontier-ui/frontierui', path]),
+    ...['packages/runner-local/src/index.mjs', 'packages/executor-local/src/index.mjs', 'packages/builder/src/index.mjs', 'packages/starter/src/index.mjs',
+      'packages/rehearse/src/index.mjs', 'packages/workspaces/src/index.mjs', 'packages/forge-github/src/index.mjs', 'packages/model-claude/src/index.mjs',
+      'packages/core/src/index.mjs', 'packages/ports/src/index.mjs', 'ports/forge.json', 'scripts/release.mjs', 'conformity.policy.json',
+      'packages/conformity/src/index.mjs', 'packages/confine/src/index.mjs', 'packages/security-rules/src/index.mjs'].map(path => ['longshoreai/longshore', path]),
+  ];
+  it.each(KNOWN)('a known way in answers yes: %s %s', (repo, path) => {
+    expect(ask(repo, path)).toMatchObject({ answer: true });
+  });
+
+  it.each(Object.keys(WAY_IN_PATHS))('every list entry of %s has a path of its own written out above', repo => {
+    // `every list entry answers yes` reads the list itself, so it can't notice a dropped entry; the paths above can.
+    // The floor has its own test (protected-path-floor.test.mjs).
+    const paths = KNOWN.filter(([of]) => of === repo).map(([, path]) => path);
+    expect(Object.values(WAY_IN_PATHS[repo]).flat().filter(entry => !GUARD_FLOOR.includes(entry) && !paths.some(path => matchesSome(path, [entry])))).toEqual([]);
+  });
+
+  it('every relative import and setup file of the root test config answers yes', () => {
+    const config = readFileSync(new URL('../../../vitest.config.ts', import.meta.url), 'utf8');
+    const loaded = [...new Set([...config.matchAll(/(?:from |['"`])['"]?(\.\/[\w./-]+)['"]/g)].map(m => m[1].slice(2)))]
+      .filter(path => /^(vitest\.|scripts\/)/.test(path));
+    expect(loaded).toEqual(expect.arrayContaining(['vitest.shared', 'vitest.setup.ts', 'vitest.globalSetup.mjs', 'scripts/test-cache/trace-setup.mjs']));
+    for (const path of loaded) expect(ask(WE, /\.(ts|mjs)$/.test(path) ? path : `${path}.ts`), path).toMatchObject({ answer: true });
+  });
+
+  // update-visual-baselines.yml runs these beside a token that may write to the repository.
+  it('every file a server of the root browser-test config runs answers yes', () => {
+    const config = readFileSync(new URL('../../../playwright.config.ts', import.meta.url), 'utf8');
+    const commands = [...config.matchAll(/^\s*command:\s*(['"`])(.*)\1,\s*$/gm)].map(m => m[2]);
+    expect(commands).toHaveLength(config.match(/\bcommand:/g).length);
+    const files = commands.flatMap(command => command.split(/\s+/).filter(word => /^[\w./-]+\.[cm]?[jt]s$/.test(word)));
+    expect(files).toContain('tests/interaction/serve.mjs');
+    for (const path of files) expect(ask(WE, path), path).toMatchObject({ answer: true });
+  });
+
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
+  const isFile = (path, probe = { existsSync, statSync }) => {
+    const file = posix.normalize(path);
+    // Quoted parent references can name a sibling checkout or the live lane pool. This scan owns repository files only.
+    if (posix.isAbsolute(file) || file === '..' || file.startsWith('../')) return false;
+    return probe.existsSync(join(root, file)) && probe.statSync(join(root, file)).isFile();
+  };
+
+  it('import scanning stays inside the repository before probing the filesystem', () => {
+    const probe = { existsSync: vi.fn(existsSync), statSync: vi.fn(statSync) };
+    for (const path of ['..', '../', '../package.json', 'scripts/../../', 'scripts/../../package.json', posix.resolve(root, '..')])
+      expect(isFile(path, probe), path).toBe(false);
+    expect(probe.existsSync).not.toHaveBeenCalled();
+    expect(probe.statSync).not.toHaveBeenCalled();
+    expect(isFile('package.json', probe)).toBe(true);
+    expect(isFile('scripts/../package.json', probe)).toBe(true);
+    expect(probe.statSync).toHaveBeenCalledTimes(2);
+  });
+
+  it('a file of ours with the name or an export of a guard answers yes, or stands in a short list with a reason', () => {
+    const NOT_A_GUARD = {
+      'capability-manifest/guard.ts': 'warns a developer in dev mode and blocks nothing',
+      'contracts/guard.ts': 'types only',
+      'tools/trait-enforcer/traitManifestContract.ts': 'the characters allowed in a trait name',
+    };
+    const word = /sanitiz|sanitis|escape|trusted|isadmin|permission|allow|authori[sz]|authenti|csrf|xss|guard/i;
+    const skipped = new Set(['node_modules', '__tests__', '__mocks__', 'tests', 'fixtures', 'dist', '_site', 'coverage', 'test-results', 'playwright-report']);
+    const all = dir => readdirSync(join(root, dir), { withFileTypes: true }).filter(e => !skipped.has(e.name) && !e.name.startsWith('.'))
+      .flatMap(e => (e.isDirectory() ? all(posix.join(dir, e.name)) : e.isFile() ? [posix.join(dir, e.name)] : []));
+    const exported = path => [...readFileSync(join(root, path), 'utf8')
+      .matchAll(/^export\s+(?:default\s+)?(?:async\s+)?(?:abstract\s+)?(?:function\*?|const|let|class)\s+([A-Za-z0-9_$]+)/gm)].map(m => m[1]);
+    const unlisted = all('.').filter(path => /\.([cm]?[jt]sx?|njk|html)$/.test(path) && !/\.(test|spec)\./.test(path) && !ask(WE, path).answer)
+      .filter(path => word.test(posix.basename(path)) || exported(path).some(name => word.test(name)));
+    const excused = path => Object.keys(NOT_A_GUARD).find(start => path === start || (start.endsWith('/') && path.startsWith(start)));
+    expect(unlisted.filter(path => !excused(path))).toEqual([]);
+    // An entry nothing needs any more is removed, so the list stays short.
+    expect([...new Set(unlisted.map(excused))].filter(Boolean).sort()).toEqual(Object.keys(NOT_A_GUARD).sort());
+  });
+
+  it('a file of ours that escapes markup itself, or writes text as markup, answers yes', () => {
+    const own = /&lt;|\b(?:inner|outer)HTML\s*\+?=[^=]|insertAdjacentHTML\(|document\.write\(|setHTMLUnsafe\(|\bsrcdoc\s*=[^=]/;
+    // Pages to look at and test data; nobody signs in there and no job with a key loads them.
+    const plain = /^(demos|reports|conformance-vectors|docs)\//;
+    const skipped = new Set(['node_modules', '__tests__', '__fixtures__', 'tests', 'fixtures', 'dist', '_site', 'coverage', 'test-results', 'playwright-report']);
+    const all = dir => readdirSync(join(root, dir), { withFileTypes: true }).filter(e => !skipped.has(e.name) && !e.name.startsWith('.'))
+      .flatMap(e => (e.isDirectory() ? all(posix.join(dir, e.name)) : e.isFile() ? [posix.join(dir, e.name)] : []));
+    const code = all('.').filter(path => /\.([cm]?[jt]sx?|html)$/.test(path) && !/\.(test|spec)\./.test(path) && !plain.test(path));
+    const writing = code.filter(path => own.test(readFileSync(join(root, path), 'utf8')));
+    expect(writing).toEqual(expect.arrayContaining(['blocks/renderers/decision-trace/renderDecisionTrace.ts', 'src/assets/js/backlog-active.js']));
+    expect(writing.filter(path => !ask(WE, path).answer)).toEqual([]);
+  });
+
+  const walk = dir => readdirSync(join(root, dir), { withFileTypes: true }).filter(e => e.name !== 'node_modules' && e.name !== '__tests__')
+    .flatMap(e => (e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
+  /** Every file of this repository that `roots` load: relative imports, and quoted paths to code (bundled, read and run). */
+  const loadedBy = roots => {
+    const seen = new Set(), queue = [...roots];
+    while (queue.length) {
+      const file = queue.shift();
+      if (seen.has(file)) continue;
+      seen.add(file);
+      if (!/\.([cm]?js|tsx?)$/.test(file)) continue;
+      // Block comments stay in: a `/*` inside a line comment would hide every import below it, and one import too many is safe.
+      const code = readFileSync(join(root, file), 'utf8').replace(/^\s*\/\/.*$/gm, '');
+      for (const [, imported, quoted] of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"`](\.[^'"`$\n]*)['"`]|['"`](\/?\.\.\/[\w./-]+)['"`]/g)) {
+        const at = posix.join(posix.dirname(file), imported ?? `./${quoted.replace(/^\//, '')}`);
+        const hit = [at, `${at}.ts`, `${at}.tsx`, `${at}.js`, `${at}.mjs`, `${at}.cjs`, `${at}/index.ts`, `${at}/index.js`, `${at}/index.mjs`].find(candidate => isFile(candidate));
+        if (hit) queue.push(hit);
+      }
+    }
+    return [...seen];
+  };
+
+  it('everything the deploy build loads answers yes', () => {
+    const roots = ['.eleventy.js', 'worker.js', 'scripts/lib/settings-registry.mjs', 'scripts/check-site-asset-size.mjs', ...walk('eleventy'), ...walk('src/_data'),
+      ...walk('src').filter(path => /\.11ty(data)?\./.test(path))].filter(path => /\.[cm]?js$/.test(path)); // Eleventy runs JavaScript only
+    const loaded = loadedBy(roots);
+    expect(loaded).toEqual(expect.arrayContaining(['blocks/renderers/jsx/htmlToJsx.ts', 'blocks/renderers/jsx/eventHandlerForm.ts',
+      'blocks/renderers/jsx/render-strategy/crossStrategy.ts', 'scripts/lib/component-tokens.mjs', 'scripts/validation-normalize/index.mjs',
+      'scripts/lib/raised-by.cjs', 'scripts/lib/backlog-index.cjs', 'scripts/lib/related-report.cjs', 'scripts/lib/scope-glob-overlap.cjs']));
+    expect(loaded.filter(path => !ask(WE, path).answer)).toEqual([]);
+  });
+
+  it('nothing check-standards, an operation or a service loads lies in a folder left out of the list', () => {
+    const roots = ['scripts/check-standards.mjs', ...['scripts/operations', 'scripts/conveyor', 'scripts/readiness'].flatMap(walk)]
+      .filter(path => /\.[cm]?js$/.test(path) && !NOT_A_WAY_IN[WE].some(out => path.startsWith(out)));
+    const loaded = loadedBy(roots);
+    expect(loaded.length).toBeGreaterThan(roots.length);
+    expect(loaded.filter(path => NOT_A_WAY_IN[WE].some(out => path.startsWith(out)))).toEqual([]);
+  });
+
+  // The drain loads the policy; with the store it loaded the daemon-rebuild modules too.
+  it('importing the red-team policy does not load the scorecard store', () => {
+    const store = 'scripts/conveyor/run-scorecard-store.mjs';
+    // Static imports only: they are what loading the module loads.
+    const imported = start => {
+      const seen = new Set([start]);
+      for (const file of seen) {
+        const code = readFileSync(join(root, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+        for (const [, spec] of code.matchAll(/^(?:import|export)\s+(?:[^'";]*?\sfrom\s+)?['"](\.[^'"]+\.[cm]?js)['"]/gm)) seen.add(posix.join(posix.dirname(file), spec));
+      }
+      return [...seen];
+    };
+    expect(imported('scripts/lib/review-red-team-history.mjs')).toContain(store);
+    expect(imported('scripts/lib/review-red-team-policy.mjs')).not.toContain(store);
+  });
+
+  it.each(['src/tokens.css', 'src/design-tokens/colors.ts', 'src/design-token-theming.css', 'src/author.css', 'src/authors.ts', 'blocks/tokenizer.ts', 'src/designTokens.ts',
+    'src/designToken.ts', 'src/authorCard.ts'])(
+    'a word that only looks like an access name answers no: %s', path => {
+      for (const repo of Object.keys(WAY_IN_PATHS)) expect(ask(repo, path), repo).toMatchObject({ answer: false });
+    });
+
+  it('a template that runs code when the site is built answers yes', () => {
+    const runsCode = /^\uFEFF?---[ \t]*(js|javascript)\b/i;
+    expect(runsCode.test('---js\n{}\n---\n')).toBe(true);
+    const templates = walk('src').filter(path => /\.(njk|md|html|liquid)$/.test(path));
+    expect(templates.length).toBeGreaterThan(0);
+    expect(templates.filter(path => runsCode.test(readFileSync(join(root, path), 'utf8')) && !ask(WE, path).answer)).toEqual([]);
+  });
+
+  it('one listed path among plain ones answers yes and names it', () => {
+    expect(ask(WE, 'blocks/a.ts', 'worker.js')).toEqual({ answer: true, reason: 'reachable from outside: worker.js' });
+  });
+
+  it.each([
+    ['unknown repository', { repo: 'someone/else', paths: ['blocks/a.ts'], complete: true }],
+    ['inherited name', { repo: 'constructor', paths: ['blocks/a.ts'], complete: true }],
+    ['no repository', { paths: ['blocks/a.ts'], complete: true }],
+    ['empty list', { repo: WE, paths: [], complete: true }],
+    ['no list', { repo: WE, complete: true }],
+    ['cut-off list', { repo: WE, paths: ['blocks/a.ts'], complete: false }],
+    ['unstated completeness', { repo: WE, paths: ['blocks/a.ts'] }],
+    ['quoted path', { repo: WE, paths: ['"blocks/\\303\\251.ts"'], complete: true }],
+    ['climbing path', { repo: WE, paths: ['blocks/../worker.js'], complete: true }],
+    ['non-text path', { repo: WE, paths: [null], complete: true }],
+    ['nothing at all', undefined],
+  ])('fails closed on %s', (_name, change) => {
+    expect(couldLetSomebodyIn(change).answer).toBe(true);
+  });
+});
+
+describe('the skip switches are safety keys', () => {
+  it('turning any skip switch off is the safe direction', () => {
+    const skips = Object.entries(RED_TEAM_PROBE_DEFAULTS).filter(([key, value]) => key.startsWith('skip') && typeof value === 'boolean');
+    expect(skips.length).toBeGreaterThan(1);
+    for (const [key] of skips) expect(SAFE_DIRECTION[`redTeam.${key}`], key).toEqual({ kind: 'safety', safe: 'false' });
+  });
+});
+
+describe('may the red team be skipped', () => {
+  const read = (change = {}) => ({ repo: WE, degraded: false, hasReferralRecord: false, diffScored: true, netBasis: { rev: 'a'.repeat(40), scored: true },
+    netChangedFiles: ['blocks/button/button.ts'], netRenameSources: [], ...change });
+  const verdict = (change = {}) => ({ verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [], ...change });
+  const skip = (r = read(), v = verdict(), flags = {}) => redTeamNoWayIn({ repo: WE, read: r, loopPayload: { verdict: v, ...flags } });
+
+  it('yes for a plain change with a quiet security answer', () => {
+    expect(skip()).toBe(true);
+    expect(skip(read(), verdict({ findings: [{ category: 'correctness/logic', summary: 'x' }] }))).toBe(true);
+    expect(skip(read(), verdict({ findings: [{ category: 'correctness/logic', summary: 'x', findingClass: 'live-reproduced', alsoClasses: ['coverage-or-style'],
+      classBasis: 'ran it', file: 'blocks/a.ts', line: 3, preventionCaptured: false }] }))).toBe(true);
+    expect(redTeamPathsNoWayIn({ repo: WE, read: read() })).toBe(true);
+  });
+
+  // Every boolean proof must be explicitly present with its required value. Generate
+  // the absent and malformed cases from one field list so neither policy caller drifts.
+  const requiredEvidence = [
+    ['degraded', false], ['hasReferralRecord', false], ['diffScored', true], ['netBasis.scored', true],
+  ];
+  it.each(requiredEvidence.flatMap(([field, expected]) => [
+    ['absent', undefined], ['undefined', undefined], ['opposite boolean', !expected],
+    ['null', null], ['string', String(expected)], ['number', Number(expected)], ['array', []], ['object', {}],
+  ].map(([shape, value]) => [field, shape, value])))(
+    'never with required evidence %s %s', (field, shape, value) => {
+      const evidence = read();
+      const [parent, child] = field.split('.');
+      const target = child ? evidence[parent] : evidence;
+      const key = child ?? parent;
+      if (shape === 'absent') delete target[key];
+      else target[key] = value;
+      expect(skip(evidence)).toBe(false);
+      expect(redTeamPathsNoWayIn({ repo: WE, read: evidence })).toBe(false);
+    },
+  );
+
+  it.each([
+    ['a rename out of a listed path', { netRenameSources: ['scripts/guard-bash.mjs'] }],
+    ['rename sources missing', { netRenameSources: null }],
+    ['a file list that was not read from git', { netBasis: { rev: 'a'.repeat(40), scored: false } }],
+    ['a diff that was not read', { diffScored: false }],
+    ['a degraded read', { degraded: true }],
+    ['a read that does not say whether it is degraded', { degraded: undefined }],
+    ['a serious claim referred earlier on this pull request', { hasReferralRecord: true }],
+    ['a read that does not say whether a claim was referred', { hasReferralRecord: undefined }],
+    ['an empty list', { netChangedFiles: [] }],
+    ['another repository in the read', { repo: 'frontier-ui/frontierui' }],
+  ])('never with %s', (_name, change) => {
+    expect(skip(read(change))).toBe(false);
+    expect(redTeamPathsNoWayIn({ repo: WE, read: read(change) })).toBe(false);
+  });
+
+  it.each([
+    ['a security-seat finding', { findings: [{ category: 'security/injection' }] }],
+    ['a bare security-seat finding', { findings: [{ category: 'security' }] }],
+    ['a security finding of another seat', { findings: [{ category: 'correctness/Security' }] }],
+    ['a finding marked reachable for security', { findings: [{ category: 'correctness/logic', securityReachableToday: true }] }],
+    ['a set-aside finding of a security class', { deferredAdvisory: [{ category: 'correctness/logic', findingClass: 'security-reachable-today' }] }],
+    ['a finding with a second, security class', { findings: [{ category: 'correctness/logic', findingClass: 'live-reproduced', alsoClasses: ['security-reachable-today'] }] }],
+    ['a security finding set aside as advisory', { deferredAdvisory: [{ category: 'security' }] }],
+    ['a confirmed serious claim', { referrals: [{ seat: 'judge' }] }],
+    ['no security seat', { lenses: ['correctness'] }],
+    ['no lens list', { lenses: undefined }],
+    // A missing field is no result, never "no harm".
+    ['no finding list', { findings: undefined }],
+    ['no set-aside list', { deferredAdvisory: undefined }],
+    ['no referral list', { referrals: undefined }],
+    ['no verdict', { verdict: undefined }],
+    ['an empty verdict', { verdict: '' }],
+    ['an unknown verdict', { verdict: 'approved' }],
+    ['a finding with a blank category', { findings: [{ category: '  ' }] }],
+    ['a finding without a category', { findings: [{ summary: 'x' }] }],
+    ['an empty finding', { findings: [null] }],
+    ['a set-aside finding without a category', { deferredAdvisory: [{ category: '' }] }],
+  ])('never after a review with %s', (_name, change) => {
+    expect(skip(read(), verdict(change))).toBe(false);
+  });
+
+  it.each(['dispatchKind', 'seat'].flatMap(field => [undefined, null, '', ' ', '\t\n', false, true, 0, 7, {}, [], ['red-team']]
+    .map(value => [field, value])))('malformed history discriminator %s=%j retains the pass', (field, value) => {
+    const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok', confirmedMissCount: 1, [field]: value };
+    expect(redTeamBrokePr([row], 7, WE)).toBe(true);
+  });
+
+  it('a history row whose pull request number is no positive whole number may be an earlier break', () => {
+    const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, status: 'ok', confirmedMissCount: 1 };
+    for (const pr of [true, false, [8], [], '8', ' 8 ', 8.5, Number.MAX_SAFE_INTEGER + 1, 0, -8, NaN, Infinity, {}, undefined])
+      expect(redTeamBrokePr([{ ...row, pr }], 7, WE), JSON.stringify(pr)).toBe(true);
+    expect(redTeamBrokePr([{ ...row, pr: 8 }], 7, WE)).toBe(false);
+  });
+
+  it('a history row that cannot be read may be an earlier break', () => {
+    const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok', confirmedMissCount: 1 };
+    for (const bad of [null, undefined, 'row', 7, [], { ...row, pr: null }, { ...row, pr: 'x' }, { ...row, repo: 5 }, { ...row, repo: ' ' },
+      { ...row, pr: true }, { ...row, pr: false }, { ...row, pr: [8] }, { ...row, pr: [] },
+      { ...row, seat: undefined }, { ...row, seat: ' ' }, { ...row, seat: 7 }, { ...row, seat: ['red-team'] },
+      { ...row, dispatchKind: undefined }, { ...row, dispatchKind: ' ' }, { ...row, dispatchKind: 7 }, { ...row, dispatchKind: ['review-seat'] }, {},
+      // unfinished or failed, with no outcome fields: nothing says it found no break
+      { ...row, status: 'error', confirmedMissCount: undefined }, { ...row, status: undefined, confirmedMissCount: undefined }])
+      expect(redTeamBrokePr([bad], 7, WE), JSON.stringify(bad)).toBe(true);
+    expect(redTeamBrokePr([{ ...row, pr: 8 }, { ...row, repo: 'frontier-ui/frontierui' }, { dispatchKind: 'other' }], 7, WE)).toBe(false);
+  });
+
+  // Keep the completion inputs separate so the same assertions also gate the
+  // mutation that treats every prior seat as completed. No source file is changed.
+  const incompleteHistoryRows = [
+    ['failed execution', { status: 'error' }],
+    ['unfinished execution', { status: 'running' }],
+    ['missing execution status', { status: undefined }],
+    ['null execution status', { status: null }],
+    ['empty execution status', { status: '' }],
+    ['non-string execution status', { status: true }],
+    ['failed seat', { seatStatus: 'error' }],
+    ['unfinished seat', { seatStatus: 'running' }],
+    ['null seat status', { seatStatus: null }],
+    ['empty seat status', { seatStatus: '' }],
+    ['non-string seat status', { seatStatus: true }],
+  ].map(([name, completion]) => [name, {
+    dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok',
+    confirmedMissCount: 0, foldedVerdict: 'accept',
+    ...completion,
+  }]);
+  const retainsPass = row => expect(redTeamBrokePr([row], 7, WE)).toBe(true);
+
+  it.each(incompleteHistoryRows)('a history row that cannot be read may be an earlier break: %s', (_name, row) => {
+    retainsPass(row);
+  });
+
+  it.each(incompleteHistoryRows)('completion mutation gate: %s must catch a bypassed completion predicate', (_name, row) => {
+    retainsPass(row);
+    const completion = vi.spyOn(redTeamRunResult, 'completedRedTeamSeat').mockReturnValue(true);
+    try {
+      expect(redTeamBrokePr([row], 7, WE)).toBe(false);
+      expect(() => retainsPass(row)).toThrow();
+      expect(completion).toHaveBeenCalledWith(row);
+    } finally { completion.mockRestore(); }
+  });
+
+  it.each([undefined, 'ok'])('a completed harmless history row with seatStatus=%s permits the skip', seatStatus => {
+    expect(redTeamBrokePr([{ dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7,
+      status: 'ok', seatStatus, confirmedMissCount: 0, foldedVerdict: 'accept' }], 7, WE)).toBe(false);
+  });
+
+  it('never without a finished review, nor where a proof added the pass', () => {
+    expect(redTeamNoWayIn({ repo: WE, read: read() })).toBe(false);
+    for (const flags of [{ trustedAcceptHead: 'a'.repeat(40) }, { operatorClearedHead: 'a'.repeat(40) }, { carriedFrom: 'b'.repeat(40) }])
+      expect(skip(read(), verdict(), flags)).toBe(false);
+  });
+});

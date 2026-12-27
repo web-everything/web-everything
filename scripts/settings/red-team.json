@@ -4,7 +4,8 @@
     "appId": 5037855
   },
   "redTeam": {
-    "$comment": "statusLabels defaults true (WE_RED_TEAM_STATUS_LABELS override); head-bound derived status only, recorded results remain authoritative. skipCardOnly defaults true; card-only net diffs never schedule a pass.",
+    "$comment": "statusLabels defaults true (WE_RED_TEAM_STATUS_LABELS override); head-bound derived status only, recorded results remain authoritative. skipCardOnly defaults true; card-only net diffs never schedule a pass. skipNoWayIn (operator ruling 2026-12-26, review.fastUntilRelease20261226; standard false, WE_RED_TEAM_SKIP_NO_WAY_IN override): no red team when the answer is no to: Could a fault here let somebody in, and can you name how? Ways in: sign-in or access checks, what can be reached from outside, keys and secrets or what keeps them inside, who may approve or merge, a guard that protects one of these. The changed paths (scripts/lib/could-let-somebody-in.mjs) and the review's security seat answer it; set false to give every change its red team back.",
+    "skipNoWayIn": true,
     "confirmedBreaks": {
       "broken": "send-back",
       "degraded": "card",
