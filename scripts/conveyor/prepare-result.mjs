@@ -1,6 +1,6 @@
 /** Mechanical shape check for a completed prepare, shared by observation and lane recovery. */
 import { readField } from '../backlog/frontmatter.mjs';
-import matter from 'gray-matter';
+import matter from '../lib/front-matter.cjs';
 
 const REQUIRED = ['design', 'mvp', 'test plan', 'proof plan'];
 

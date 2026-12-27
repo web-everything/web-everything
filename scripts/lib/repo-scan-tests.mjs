@@ -303,6 +303,12 @@ export const REPO_SCAN_TESTS = Object.freeze([
     matches: (f) => inTree(f, ['src/_data/plugs', 'src/_includes/plug-descriptions']),
     inputs: ['scripts/__tests__/plug-summary-markup.test.mjs'],
   },
+  {
+    test: 'scripts/lib/__tests__/front-matter.test.mjs', scope: 'full',
+    why: 'every script under scripts/, src/_data/ and eleventy/ reads front matter through one reader; a changed-file list would miss a script that stops doing so',
+    matches: (f) => /^(?:scripts|src\/_data|eleventy)\/.*\.[cm]?[jt]s$/.test(f) && !skipped(f),
+    inputs: ['scripts/lib/front-matter.cjs'],
+  },
 ]);
 
 /**

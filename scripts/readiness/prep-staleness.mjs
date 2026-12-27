@@ -13,9 +13,9 @@
  */
 
 import { readGit } from '../lib/proc-read.mjs';
-import { readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { readField } from '../backlog/frontmatter.mjs';
 import { idFromName } from '../backlog/id.mjs';
@@ -164,7 +164,7 @@ export function runCli(argv = process.argv.slice(2)) {
   let scope = backlogItem?.scope;
   if (!scope && content) {
     try {
-      const gm = requireCjs('gray-matter');
+      const gm = requireCjs('../lib/front-matter.cjs');
       const data = gm(content)?.data;
       if (Array.isArray(data?.scope)) {
         scope = data.scope;
@@ -188,10 +188,8 @@ export function runCli(argv = process.argv.slice(2)) {
   }
 }
 
-const IS_CLI = process.argv[1] && (
-  resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url)) ||
-  pathToFileURL(resolve(process.argv[1])).href === import.meta.url
-);
+// Real paths on both sides, so a start through a link counts too.
+const IS_CLI = process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
 
 if (IS_CLI) {
   runCli(process.argv.slice(2));

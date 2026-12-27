@@ -1291,7 +1291,7 @@ export function describeUnparseableFrontmatter(content) {
   const colonHits = findUnquotedColonScalars(content);
   let parseReason = null;
   if (typeof content === 'string') {
-    try { requireCjs('gray-matter')(content); }
+    try { requireCjs('./lib/front-matter.cjs')(content); }
     catch (e) { parseReason = String(e?.reason || e?.message || e).split('\n')[0]; }
   }
   return { colonHits, parseReason };
