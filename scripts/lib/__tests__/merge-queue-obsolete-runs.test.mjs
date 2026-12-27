@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -37,6 +38,91 @@ describe('obsolete run planner', () => {
   });
   it('keeps an unparseable age rather than cancelling without age evidence', () => {
     expect(plan([run({ created_at: 'bad' })]).cancel).toEqual([]);
+  });
+});
+
+const wanted = { state: 'OPEN', inQueue: false, head: 'head-1', testedHead: 'head-1' };
+const second = run({ run_attempt: 2 });
+
+describe('a requested second attempt', () => {
+  const planSecond = (facts, liveRefs = {}) => planObsoleteRunCancels({ runs: [second], liveRefs, nowMs, settings, readRerunFacts: () => facts });
+  it.each([['deleted', {}], ['rebuilt', { [branch]: 'def' }]])('is kept on a %s branch while the pull request is open at the tested head', (_name, refs) => {
+    expect(planSecond(wanted, refs)).toEqual({ cancel: [], keep: [{ id: 42, reason: 'rerun-evidence' }] });
+  });
+  it.each([
+    ['closed', { state: 'CLOSED' }],
+    ['merged', { state: 'MERGED' }],
+    ['at a new head', { head: 'head-2' }],
+    ['already back in the queue', { inQueue: true }],
+  ])('is cancelled when the pull request is %s', (_name, change) => {
+    expect(planSecond({ ...wanted, ...change }).cancel).toEqual([{ id: 42, name: 'CI', headBranch: branch, reason: 'ref-deleted' }]);
+  });
+  it('is kept for this round when the facts cannot be read', () => {
+    expect(planSecond(null)).toEqual({ cancel: [], keep: [{ id: 42, reason: 'rerun-evidence' }] });
+  });
+  it('asks nothing for a first attempt, a live ref or a young run', () => {
+    const readRerunFacts = () => { throw new Error('unexpected read'); };
+    const young = run({ run_attempt: 2, created_at: new Date(nowMs - 1000).toISOString() });
+    for (const [runs, liveRefs] of [[[run(), run({ id: 43, run_attempt: 1 })], {}], [[second], { [branch]: 'abc' }], [[young], {}]]) {
+      expect(() => planObsoleteRunCancels({ runs, liveRefs, nowMs, settings, readRerunFacts })).not.toThrow();
+    }
+  });
+});
+
+describe('a requested second attempt, pull request facts', () => {
+  const queueBranch = `gh-readonly-queue/main/pr-42-${'b'.repeat(40)}`;
+  const rerun = run({ run_attempt: 2, head_branch: queueBranch });
+  const answer = ({ state = 'OPEN', head = 'head-1', inQueue = false, tested = 'head-1' } = {}) => JSON.stringify({ data: { repository: {
+    pullRequest: { state, headRefOid: head, isInMergeQueue: inQueue }, object: { parents: { nodes: [{ oid: 'base' }, { oid: tested }] } },
+  } } });
+  const drive = (graphql, runs = [rerun]) => {
+    const calls = [], logs = [];
+    const exec = (cmd, args) => {
+      calls.push([cmd, ...args]);
+      if (args.includes('POST')) return '';
+      if (args.includes('graphql')) return graphql();
+      if (args.some(a => a.includes('status=in_progress'))) return JSON.stringify([{ workflow_runs: runs }]);
+      if (args.some(a => a.includes('status=queued'))) return JSON.stringify([{ workflow_runs: [] }]);
+      return '[[]]';
+    };
+    const result = cancelObsoleteQueueRuns({ repo: 'owner/repo', exec, nowMs, settings, log: line => logs.push(line) });
+    return { result, logs, posts: calls.filter(c => c.includes('POST')), reads: calls.filter(c => c.includes('graphql')) };
+  };
+
+  it('asks once, for the number in the branch name and the commit the run tests', () => {
+    const { result, reads, posts, logs } = drive(() => answer());
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toEqual(expect.arrayContaining(['owner=owner', 'name=repo', 'pr=42', 'oid=abc']));
+    expect(posts).toEqual([]);
+    expect(result).toMatchObject({ considered: 1, cancelled: [], kept: 1 });
+    expect(logs).toContain(`merge-queue: keeping second attempt of merge_group run 42 on ${queueBranch} (pull request open at the tested head)`);
+  });
+  it.each([{ state: 'CLOSED' }, { head: 'head-2' }, { inQueue: true }])('cancels after reading %j', change => {
+    expect(drive(() => answer(change)).posts).toHaveLength(1);
+  });
+  it.each([
+    ['not JSON', () => 'no'],
+    ['an errors answer', () => JSON.stringify({ errors: [{ message: 'x' }] })],
+    ['no pull request', () => JSON.stringify({ data: { repository: { pullRequest: null } } })],
+    ['no tested head', () => JSON.stringify({ data: { repository: { pullRequest: { state: 'OPEN', headRefOid: 'h', isInMergeQueue: false }, object: null } } })],
+  ])('keeps the run for this round after %s, and cancels the rest', (_name, graphql) => {
+    const { result, posts } = drive(graphql, [rerun, run({ id: 43 })]);
+    expect(posts.map(c => c.at(-1))).toEqual(['repos/owner/repo/actions/runs/43/cancel']);
+    expect(result).toMatchObject({ kept: 1 });
+    expect(result.error).toBeUndefined();
+  });
+  it('keeps a run whose branch name holds no number, without asking', () => {
+    const { reads, posts } = drive(() => answer(), [run({ run_attempt: 2 })]);
+    expect(reads).toEqual([]);
+    expect(posts).toEqual([]);
+  });
+  it('never writes the text of a failed read to the log', () => {
+    const value = () => randomBytes(12).toString('hex');
+    const [quoted, lower, lines, cut] = [value(), value(), value(), value()];
+    const stderr = `password: "${quoted} with blanks"\napi_key=${lower}\ntoken: '\n${lines}\n'\nsecret="${cut}`;
+    const { logs, result } = drive(() => { throw Object.assign(new Error(stderr), { stderr }); });
+    for (const made of [quoted, lower, lines, cut]) expect(`${logs.join('\n')}${JSON.stringify(result)}`).not.toContain(made);
+    expect(logs).toContain(`merge-queue: keeping second attempt of merge_group run 42 on ${queueBranch} (pull request facts unreadable, asked again next round)`);
   });
 });
 
