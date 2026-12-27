@@ -10,7 +10,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import matter from 'gray-matter';
+import matter from '../lib/front-matter.cjs';
 import { isTerminalStatus } from '../lib/backlog-status.cjs';
 import { deliveryLocusForScope } from '../lib/repo-profile.mjs';
 

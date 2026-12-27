@@ -343,7 +343,7 @@ import { readFileSync, mkdtempSync, realpathSync, writeFileSync, lstatSync } fro
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import matter from 'gray-matter';
+import matter from '../lib/front-matter.cjs';
 import { createQueueBudget } from '../readiness/heavy-queue-projection.mjs'; // card xkyw1x4 — queue-time admission
 
 import {

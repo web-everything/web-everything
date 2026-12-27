@@ -164,7 +164,7 @@ export function runCli(argv = process.argv.slice(2)) {
   let scope = backlogItem?.scope;
   if (!scope && content) {
     try {
-      const gm = requireCjs('gray-matter');
+      const gm = requireCjs('../lib/front-matter.cjs');
       const data = gm(content)?.data;
       if (Array.isArray(data?.scope)) {
         scope = data.scope;
