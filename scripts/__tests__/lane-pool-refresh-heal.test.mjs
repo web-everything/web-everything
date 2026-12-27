@@ -7,9 +7,12 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync, appendFileSync, existsSync, mkdirSync, chmodSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
 import { VERIFY_FILENAME } from '../lib/lane-verify.mjs';
 
 const POOL_SCRIPT = resolve(process.cwd(), 'scripts/lane-pool.mjs');
+// From the folder, not from import.meta.url: in this test environment that one is an http address, which Node can't import.
+const LEASE_IO = resolve(process.cwd(), 'scripts/lib/lane-lease-io.mjs');
 const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
 let base; let originDir; let referenceDir; let env; let lane; let marker; let program;
@@ -138,7 +141,7 @@ const runWithSwapProbe = (expectedEvents) => {
   const lock = join(base, 'pool', 'healpool', '.lane-2.lease-mutation-lock');
   const leaseFile = join(lane, '.git', '.lane-lease');
   const contender = `
-    import { lockLaneLeaseMutation, releaseLaneLeaseMutation } from ${JSON.stringify(new URL('../lib/lane-lease-io.mjs', import.meta.url).href)};
+    import { lockLaneLeaseMutation, releaseLaneLeaseMutation } from ${JSON.stringify(pathToFileURL(LEASE_IO).href)};
     try {
       const lock = lockLaneLeaseMutation(${JSON.stringify(leaseFile)});
       releaseLaneLeaseMutation(lock);
@@ -154,11 +157,15 @@ const runWithSwapProbe = (expectedEvents) => {
     import { syncBuiltinESMExports } from 'node:module';
     const { readFileSync: read, existsSync: exists, renameSync: rename, appendFileSync: append } = fs;
     const lane = ${JSON.stringify(lane)};
-    let installed = false;
-    const active = () => !installed && exists(${JSON.stringify(join(base, 'clone-started'))});
+    let done = false; let ours = null;
+    const active = () => !done && exists(${JSON.stringify(join(base, 'clone-started'))});
     const observe = (event) => {
       let owner = null;
       try { owner = JSON.parse(read(${JSON.stringify(join(lock, 'owner.json'))}, 'utf8')); } catch {}
+      // The refresh has let its lock go (a skipped lane): what follows is the closing status list, not the swap. A check
+      // or a rename that belongs inside the lock but comes this late is then missing from the expected order below.
+      if (ours && owner?.token !== ours) { done = true; return; }
+      if (owner?.pid === process.pid) ours = owner.token;
       const rival = spawnSync(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(contender)}], {
         encoding: 'utf8', timeout: 5000, maxBuffer: 4096,
       });
@@ -180,7 +187,7 @@ const runWithSwapProbe = (expectedEvents) => {
       if (active() && String(from) === lane) observe('quarantine');
       if (active() && String(to) === lane) observe('install');
       const result = rename(from, to);
-      if (String(to) === lane) installed = true;
+      if (String(to) === lane) done = true;
       return result;
     };
     syncBuiltinESMExports();
