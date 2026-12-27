@@ -59,6 +59,17 @@ const known = ['html', 'css', 'js'];
 const withoutTags = (text: string): string =>
   text.split('<').map((piece, i) => (i === 0 ? piece : piece.split('>').slice(1).join('>'))).join('');
 
+/**
+ * A reporting model for the harness contract, not a real driver. An omitted or undefined own value means the
+ * driver could not read that key. Null, false and empty lists remain readable observations.
+ */
+export function reportVector(vector: ConformanceVector, observed: Readonly<Record<string, unknown>>) {
+  const incomplete = vector.observeVia.filter((key) => !Object.hasOwn(observed, key) || observed[key] === undefined);
+  const wrong = vector.observeVia.filter((key) => !incomplete.includes(key)
+    && JSON.stringify(observed[key]) !== JSON.stringify(vector.expect[key]));
+  return { id: vector.id, passed: incomplete.length === 0 && wrong.length === 0, incomplete, wrong };
+}
+
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
   const is = (sample: Sample) => fault === sample;
