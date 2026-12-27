@@ -120,6 +120,9 @@ describe('could a fault here let somebody in', () => {
     ['plateauapp/plateau-app', 'src/backlog-view/backlog-view.ts'], ['plateauapp/plateau-app', 'src/plateau/view-docs/document.ts'],
     ['plateauapp/plateau-app', 'tools/explorer/authRecipe.ts'], ['plateauapp/plateau-app', 'src/delivery/delivery-validate.ts'],
     ['plateauapp/plateau-app', 'packages/saas/src/profiles/gate-enforcement.ts'],
+    [WE, 'reports/2026-06-03-declarative-component-element.md'], [WE, 'schemas/worker-result.v1.json'],
+    ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['src/jwt.ts', 'src/cookie.ts', 'src/cookies.ts', 'src/cors.ts', 'src/csp.ts', 'src/acl.ts', 'src/roles.ts',
+      'src/passkey.ts', 'src/webauthn.ts', 'src/privateKey.ts', 'src/private-key.ts', 'src/_headers', 'public/_redirects', '.mcp.json', 'GEMINI.md'].map(path => [repo, path])),
     [WE, 'playwright.config.ts'], [WE, 'playwright.layout.config.ts'], [WE, 'tests/visual/home.spec.ts'],
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['.gitignore', 'tools/.gitignore', 'src/auth.ts', 'src/auth/check.ts', 'src/session.ts', 'src/token.ts',
       'src/api-token.mjs', 'src/middleware.ts', 'src/authGuard.ts', 'src/useAuth.ts', 'src/accessToken.ts', 'src/APIToken.ts', 'src/sessionStore.ts',
@@ -245,7 +248,8 @@ describe('could a fault here let somebody in', () => {
       if (seen.has(file)) continue;
       seen.add(file);
       if (!/\.([cm]?js|tsx?)$/.test(file)) continue;
-      const code = readFileSync(join(root, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+      // Block comments stay in: a `/*` inside a line comment would hide every import below it, and one import too many is safe.
+      const code = readFileSync(join(root, file), 'utf8').replace(/^\s*\/\/.*$/gm, '');
       for (const [, imported, quoted] of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"`](\.[^'"`$\n]*)['"`]|['"`](\/?\.\.\/[\w./-]+)['"`]/g)) {
         const at = posix.join(posix.dirname(file), imported ?? `./${quoted.replace(/^\//, '')}`);
         const hit = [at, `${at}.ts`, `${at}.tsx`, `${at}.js`, `${at}.mjs`, `${at}.cjs`, `${at}/index.ts`, `${at}/index.js`, `${at}/index.mjs`].find(candidate => isFile(candidate));
@@ -260,7 +264,8 @@ describe('could a fault here let somebody in', () => {
       ...walk('src').filter(path => /\.11ty(data)?\./.test(path))].filter(path => /\.[cm]?js$/.test(path)); // Eleventy runs JavaScript only
     const loaded = loadedBy(roots);
     expect(loaded).toEqual(expect.arrayContaining(['blocks/renderers/jsx/htmlToJsx.ts', 'blocks/renderers/jsx/eventHandlerForm.ts',
-      'blocks/renderers/jsx/render-strategy/crossStrategy.ts', 'scripts/lib/component-tokens.mjs', 'scripts/validation-normalize/index.mjs']));
+      'blocks/renderers/jsx/render-strategy/crossStrategy.ts', 'scripts/lib/component-tokens.mjs', 'scripts/validation-normalize/index.mjs',
+      'scripts/lib/raised-by.cjs', 'scripts/lib/backlog-index.cjs', 'scripts/lib/related-report.cjs', 'scripts/lib/scope-glob-overlap.cjs']));
     expect(loaded.filter(path => !ask(WE, path).answer)).toEqual([]);
   });
 

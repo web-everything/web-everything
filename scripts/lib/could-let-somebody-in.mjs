@@ -19,15 +19,15 @@ export const WAYS_IN = Object.freeze(['sign-in and access', 'reachable from outs
 const EVERYWHERE = {
   'sign-in and access': ['**sign-in**', '**sign-out**', '**signed-out**', '**login**', '**logout**', '**oauth**', '**session-role**'],
   // the files a test config loads run like the config itself, guard tests included
-  'reachable from outside': ['**wrangler.*', 'worker.js', 'functions/', '**vite*.config.*', '**vitest.setup.*', '**vitest.shared.*', '**vitest.globalSetup.*'],
+  'reachable from outside': ['**wrangler.*', 'worker.js', 'functions/', '**_headers', '**_redirects', '**vite*.config.*', '**vitest.setup.*', '**vitest.shared.*', '**vitest.globalSetup.*'],
   // .gitignore is what keeps the .env files out of the repository
-  'keys and secrets': ['**.gitignore', '**.env*', '**.dev.vars*', '**secret**', '**credential**', '**password**', '**api-key**', '**scrub**', '**redact**',
+  'keys and secrets': ['**.gitignore', '**.env*', '**.dev.vars*', '**secret**', '**credential**', '**password**', '**api-key**', '**private-key**', '**scrub**', '**redact**',
     // installed packages run beside the keys
     '**package.json', '**package-lock.json', '**npm-shrinkwrap.json', '**pnpm-lock.yaml', '**pnpm-workspace.yaml', '**.npmrc', '**.pnpmfile.cjs', 'patches/'],
   'who may approve or merge': ['.github/', '**release-please*'],
   // the second line is what every agent with push and merge rights is told; the rest are the usual names of a guard
   'guards on these': ['.githooks/', '.husky/', '.claude/', '.gitmodules', '**.gitattributes', '**could-let-somebody-in**',
-    '**CLAUDE.md', '**AGENTS.md', 'docs/agent/', 'agent-memory-src/',
+    '**CLAUDE.md', '**AGENTS.md', '**GEMINI.md', '**.mcp.json', 'docs/agent/', 'agent-memory-src/',
     '**sanitiz**', '**sanitis**', '**escapemarkup**', '**escape-markup**', '**escapehtml**', '**escape-html**', '**htmlescape**', '**html-escape**',
     '**trusted-html**', '**trustedhtml**', '**trusted-type**', '**trustedtype**', '**permission**', '**authoriz**', '**authentic**',
     '**allowlist**', '**allow-list**', '**denylist**', '**deny-list**', '**csrf**', '**xss**', '**content-security**', '**access-control**'],
@@ -41,13 +41,15 @@ export const WAY_IN_PATHS = Object.freeze({
     // A page template can run any code while that build runs, and so can any file it includes, so they belong here for as long as the build and
     // the step with the token share one job. Once deploy.yml has two jobs, that line can go.
     'reachable from outside': ['src/**.njk', 'src/**.html', 'src/**.md', 'src/**.liquid', 'src/_includes/', 'src/_layouts/',
+      // The backlog loader reads the reports that cards point to.
+      'reports/',
       '.eleventy.js', 'eleventy/', 'blocks/renderers/jsx/', 'src/_data/**.*js', 'src/**.11tydata.*', 'src/**.11ty.*',
       // Plateau's deploy build loads this through Frontier UI's intent resolver.
       'webtraits/intentProfileResolver.ts', '**tsconfig*.json', '**.nvmrc'],
     'keys and secrets': ['PUBLIC-CONTENT.md'],
     // The scripts review, merge, publish and hold the keys. NOT_A_WAY_IN names the few that do none of it.
     // A workflow with a write token runs the last two (update-visual-baselines.yml).
-    'who may approve or merge': ['scripts/', 'skills-src/', '**playwright*.config.*', 'tests/visual/'],
+    'who may approve or merge': ['scripts/', 'schemas/', 'skills-src/', '**playwright*.config.*', 'tests/visual/'],
     // The guard list, and what decides who gets a red team: the setting, its reader and the rule.
     'guards on these': [...GUARD_FLOOR,
       // what escapes a value itself, or writes text as markup
@@ -121,7 +123,8 @@ export const NOT_A_WAY_IN = {
  * (`auth.ts`, `session/`, `api-token.mjs`, `authGuard.ts`), including plurals. Only explicitly named design tokens
  * and `tokens.css` are colour/size exceptions; a generic `tokens.ts` or `sessions/` retains the pass.
  */
-export const ACCESS_WORDS = Object.freeze(['auth', 'session', 'token', 'middleware']);
+export const ACCESS_WORDS = Object.freeze(['auth', 'session', 'token', 'middleware',
+  'jwt', 'cookie', 'cors', 'csp', 'acl', 'role', 'passkey', 'webauthn']);
 // A design token is a colour or a size, not a key.
 const ACCESS_WORD = new RegExp(`(^|[/._-])(${ACCESS_WORDS.map(word => word === 'token'
   ? '(?<!design[_-])(?!tokens\\.css$)tokens?' : `${word}s?`).join('|')})([/._-]|$)`, 'i');
