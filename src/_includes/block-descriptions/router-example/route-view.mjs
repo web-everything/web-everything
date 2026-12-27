@@ -43,6 +43,13 @@ function addressFrom(answer, here) {
   return null;
 }
 
+/** The view that holds this element, under whatever element name it is registered. */
+function viewAround(element) {
+  let at = element;
+  while (at && !(at instanceof RouteViewElement)) at = at.parentElement;
+  return at;
+}
+
 export class RouteViewElement extends HTMLElement {
   #shown = null; // the page on the screen: its definition, target, history entry, state and place
   #nodes = []; // its content
@@ -187,9 +194,9 @@ export class RouteViewElement extends HTMLElement {
       this.#latest.first?.abort(); // the guard has moved the view in the page
     }
 
-    // On a reload, on a filter (only the query changes) and on the way back the person stays in place.
+    // On a reload, on a filter (the query changes; a '#' part may stay or go) and on the way back the person stays in place.
     const stays = !!visit.back || (type === 'reload' && url.href === left?.href)
-      || (type === 'replace' && url.pathname === left?.pathname && url.hash === left.hash && url.search !== left.search);
+      || (type === 'replace' && url.pathname === left?.pathname && url.search !== left.search && (!url.hash || url.hash === left.hash));
     const key = (type === 'reload' ? entryOf(url)?.key : event.destination.key) || url.href;
     const place = visit.back ? visit.back.place : !stays && (type === 'reload' || type === 'traverse') ? places.get(key) : null;
 
@@ -377,7 +384,7 @@ export class RouteViewElement extends HTMLElement {
       const part = moves && named;
       if (part) part.scrollIntoView({ behavior: 'instant' });
       else if (moves) scrollTo({ top: 0, left: 0, behavior: 'instant' });
-      const elsewhere = named && !this.contains(named) && named.closest(this.localName); // another view has the part, and the focus
+      const elsewhere = named && !this.contains(named) && viewAround(named); // another view has the part, and the focus
       if (url.hash && !part && !elsewhere) { // no part to go on from: the focus goes to the page's heading or main part
         const start = this.querySelector('h1, h2, h3') ?? this.querySelector('main') ?? this;
         if (!start.hasAttribute('tabindex')) start.tabIndex = -1;

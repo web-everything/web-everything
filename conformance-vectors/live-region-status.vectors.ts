@@ -20,13 +20,14 @@ const spoken = (
   id: string,
   sends: Send[],
   said: string[] | undefined,
-  { notAfter, notBefore }: { notAfter?: Record<string, number>; notBefore?: Record<string, number> } = {},
+  { notAfter, notBefore, pauseMs = 1000 }:
+    { notAfter?: Record<string, number>; notBefore?: Record<string, number>; pauseMs?: number } = {},
 ) => {
   const expect = { ...(said ? { said } : {}), ...(notAfter ? { late: [] } : {}), ...(notBefore ? { early: [] } : {}) };
   return {
     id: `live-region-status/${id}`,
     contract,
-    steps: [{ do: 'mount', pauseMs: 1000, ...(notAfter ? { notAfter } : {}), ...(notBefore ? { notBefore } : {}) }, ...sends],
+    steps: [{ do: 'mount', pauseMs, ...(notAfter ? { notAfter } : {}), ...(notBefore ? { notBefore } : {}) }, ...sends],
     expect: { ...expect, matchers: Object.fromEntries(Object.keys(expect).map((key) => [key, 'deep-equal' as const])) },
     observeVia: Object.keys(expect),
   };
@@ -118,5 +119,24 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
     spoken('commit/replaced-goes-behind',
       [count(0), commit(0, 'A at 2', 'a'), commit(0, 'B dropped', 'b'), commit(500, 'A at 4', 'a')],
       ['3 results', 'B dropped', 'A at 4']),
+    spoken('error/with-no-tag-each-is-said', [send(0, 'error', 'Not saved'), send(0, 'error', 'Offline')],
+      ['Not saved', 'Offline']),
+    spoken('error/waiting-errors-a-window-apart',
+      [send(0, 'error', 'Not saved', 'save'), send(0, 'error', 'Offline', 'net')],
+      undefined, { notAfter: { Offline: 300 }, notBefore: { Offline: 300 } }),
+    spoken('error/taken-back', [count(0), send(0, 'error', 'Not saved', 'save'), send(100, 'error', '', 'save')],
+      ['3 results']),
+    spoken('move/older-keeps-its-place', [
+      count(0), send(0, 'move', 'Milk at 2', 'one'), send(0, 'move', 'Eggs at 4', 'two'),
+      send(500, 'move', 'Milk at 3', 'one'),
+    ], ['3 results', 'Milk at 3', 'Eggs at 4']),
+    spoken('commit/written-is-not-taken-back', [commit(0, 'A dropped', 'a'), commit(500, '', 'a')], ['A dropped']),
+    spoken('text/taken-back',
+      [send(0, 'count', '5 results', 'files'), send(0, 'count', '9 items', 'cart'), send(400, 'count', '', 'files')],
+      ['9 items']),
+    spoken('commit/shorter-pause', [count(0), commit(0, 'A dropped', 'a')],
+      undefined, { pauseMs: 400, notAfter: { 'A dropped': 550 } }),
+    spoken('commit/longer-pause', [count(0), commit(0, 'A dropped', 'a')],
+      undefined, { pauseMs: 3000, notBefore: { 'A dropped': 3150 } }),
   ],
 };

@@ -14,6 +14,22 @@
   <strong>Terminology:</strong> See <a href="/semantics/">Semantics & Glossary</a> for terms like <a href="/semantics/#term-tablist-tab-tabpanel">tablist/tab/tabpanel</a>, <a href="/semantics/#term-trigger">trigger</a>, and <a href="/semantics/#term-name-exclusive-groups">name (exclusive groups)</a>.
 </p>
 
+<h3 id="tabs-rules">Rules</h3>
+<ul>
+  <li id="tb-1"><strong>TB-1 One shown.</strong> Exactly one panel MUST be shown whenever there is a tab that can be chosen. A panel without a tab, and a tab without a panel, are left out of the choice, and the developer MUST be warned; the arrows pass over such a tab.</li>
+  <li id="tb-2"><strong>TB-2 Start.</strong> A tab has a name, the word that ties it to its panel. <code>default</code> names the tab that starts. Without it, or with a name that does not exist, the first tab that can be chosen starts; so it does when <code>default</code> names a tab that cannot be chosen (TB-7). The start MUST NOT send an event.</li>
+  <li id="tb-3"><strong>TB-3 What is said.</strong> The list is a <code>tablist</code> with a name that the page gives (<code>aria-label</code> or <code>aria-labelledby</code>; without one the developer MUST be warned). Each tab says whether it is chosen and which panel it controls. Each panel has its tab's words as its name. A vertical list says so.</li>
+  <li id="tb-4"><strong>TB-4 Not by colour alone.</strong> A sighted reader MUST see which tab is chosen by more than a colour. The focus MUST be visible.</li>
+  <li id="tb-5"><strong>TB-5 Keyboard.</strong> The list is one stop: <kbd>Tab</kbd> goes to the chosen tab, then into the panel. The arrows move along the list and go round at the ends; <kbd>Home</kbd> and <kbd>End</kbd> go to the first and last tab. A horizontal list takes Left and Right, and leaves Up and Down to the page; a vertical one the other way round. In a page that reads right to left, Left is the next tab. Keys pressed with Ctrl, Alt or Meta stay the browser's. A key pressed on something in the list that is no tab stays with that thing.</li>
+  <li id="tb-6"><strong>TB-6 Activation.</strong> With <code>activation="automatic"</code>, the default, an arrow chooses at once. With <code>manual</code> an arrow only moves the focus, and <kbd>Enter</kbd> or <kbd>Space</kbd> chooses. An unknown word is <code>automatic</code>. Changing <code>activation</code> or <code>orientation</code>, or moving the group to another place on the page, keeps the chosen tab.</li>
+  <li id="tb-7"><strong>TB-7 A tab that cannot be chosen</strong> (<code>disabled</code>, or <code>aria-disabled="true"</code>: a tab need not be a native button) is never chosen by a press, a key or <code>default</code>; the arrows pass over it.</li>
+  <li id="tb-8"><strong>TB-8 Panel.</strong> What the reader did in a panel MUST still be there on return: the panel is hidden, never rebuilt. A panel with nothing in it that takes the focus takes it itself.</li>
+  <li id="tb-9"><strong>TB-9 The event.</strong> <code>tab-change</code> comes before the change, with <code>from</code>, <code>to</code> and <code>trigger</code> (the tab that is being chosen); it bubbles and can be cancelled. Cancelled, the chosen tab and its panel stay: in <code>automatic</code> the focus goes back to the chosen tab, so that the list's one stop and the focus are in one place; in <code>manual</code> it stays where it is. Choosing the tab that is already chosen sends nothing.</li>
+  <li id="tb-10"><strong>TB-10 Set from the page.</strong> The page can choose a tab by name; that sends no event. An unknown name, or the name of a tab that cannot be chosen, changes nothing.</li>
+  <li id="tb-11"><strong>TB-11 Groups apart.</strong> A group inside a panel of another is its own: its keys, choice and events change nothing in the outer one.</li>
+  <li id="tb-12"><strong>TB-12 Tabs that come and go.</strong> A tab added later can be chosen. When the chosen one is removed, the next one is chosen, else the one before; the focus, if it was there, goes to it.</li>
+</ul>
+
 <h3>Architecture</h3>
 <p>Tabs is a <strong>UI layer</strong> over <a href="/blocks/view/">View</a> primitives:</p>
 <ul>
@@ -81,9 +97,9 @@
 <we-data-table>
 <table class="data-table">
   <tr><th>Element</th><th>Role</th><th>Attributes</th></tr>
-  <tr><td>tab-list</td><td>tablist</td><td>aria-orientation</td></tr>
+  <tr><td>tab-list</td><td>tablist</td><td>aria-label or aria-labelledby (from the page), aria-orientation (when vertical)</td></tr>
   <tr><td>tab-trigger</td><td>tab</td><td>aria-selected, aria-controls, tabindex</td></tr>
-  <tr><td>tab-panel</td><td>tabpanel</td><td>aria-labelledby, tabindex="0"</td></tr>
+  <tr><td>tab-panel</td><td>tabpanel</td><td>aria-labelledby; tabindex="0" only when nothing in it takes the focus (<a href="#tb-8">TB-8</a>)</td></tr>
 </table>
 </we-data-table>
 <p class="text-sm text-gray-600"><strong>Relation to the Compound Child paradigm:</strong> Tabs is a <em>related-but-distinct</em> variant. Where the <a href="/blocks/segmented-control/">Segmented Control</a>'s <code>&lt;segment&gt;</code> and native <code>&lt;option&gt;</code> declare options as positional <em>authored children</em>, Tabs binds via <code>tab-trigger</code>/<code>tab-panel</code> <em>attributes</em> on arbitrary elements — so a panel can sit anywhere in the DOM, not only as a direct child. Both map authored markup to a value model; only the segmented/select shape is the strict positional compound-child form.</p>
@@ -92,8 +108,10 @@
 <we-data-table>
 <table class="data-table">
   <tr><th>Key</th><th>Horizontal</th><th>Vertical</th></tr>
-  <tr><td>Arrow Left/Up</td><td>Previous tab</td><td>Previous tab</td></tr>
-  <tr><td>Arrow Right/Down</td><td>Next tab</td><td>Next tab</td></tr>
+  <tr><td>Arrow Left</td><td>Previous tab (next in a page that reads right to left)</td><td>Left to the page</td></tr>
+  <tr><td>Arrow Right</td><td>Next tab (previous in a page that reads right to left)</td><td>Left to the page</td></tr>
+  <tr><td>Arrow Up</td><td>Left to the page</td><td>Previous tab</td></tr>
+  <tr><td>Arrow Down</td><td>Left to the page</td><td>Next tab</td></tr>
   <tr><td>Home</td><td colspan="2">First tab</td></tr>
   <tr><td>End</td><td colspan="2">Last tab</td></tr>
   <tr><td>Enter/Space</td><td colspan="2">Activate tab (manual mode only)</td></tr>
@@ -132,7 +150,7 @@
 <h3>Planned Traits</h3>
 <p>Composable behaviors to be added later:</p>
 <ul>
-  <li><strong>closeable-tabs</strong>: Add close buttons to tabs</li>
+  <li><strong>closeable-tabs</strong>: Add close buttons to tabs; closing sends a cancelable <code>tab-close</code> event with <code>{ panel, trigger }</code></li>
   <li><strong>reorderable-tabs</strong>: Drag-and-drop tab reordering</li>
   <li><strong>overflow-tabs</strong>: Scroll or dropdown when too many tabs</li>
   <li><strong>addable-tabs</strong>: "+" button to create new tabs</li>
@@ -144,7 +162,6 @@
 <table class="data-table">
   <tr><th>Event</th><th>Class</th><th>Provider Key</th><th>Detail</th><th>Cancelable</th></tr>
   <tr><td><code>tab-change</code></td><td><code>TabChangeEvent</code></td><td><code>customEvents:tab-change</code></td><td><code>{ from, to, trigger }</code></td><td>Yes</td></tr>
-  <tr><td><code>tab-close</code></td><td><code>TabCloseEvent</code></td><td><code>customEvents:tab-close</code></td><td><code>{ panel, trigger }</code></td><td>Yes</td></tr>
 </table>
 </we-data-table>
 

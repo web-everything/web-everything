@@ -168,7 +168,7 @@ describe('a property that is left out again (React)', () => {
     const useRef = (value) => { refs[next] ??= { current: value }; return refs[next++]; };
     let effect;
     const module = { exports: {} };
-    new Function('module', 'React', 'useRef', 'useEffect', 'reportError', code)(module, { createElement: (_tag, { ref }) => { ref.current = element; } }, useRef, (run) => { effect = run; }, (error) => errors.push(error.message));
+    new Function('module', 'React', 'useRef', 'useLayoutEffect', 'reportError', code)(module, { createElement: (_tag, { ref }) => { ref.current = element; } }, useRef, (run) => { effect = run; }, (error) => errors.push(error.message));
     return (props) => { next = 0; module.exports.default(props); effect(); };
   };
 
@@ -611,7 +611,7 @@ describe('attributes and properties of different names', () => {
     const { code } = transformSync(source.replace(/^import .*$/m, ''), { loader: 'tsx', format: 'cjs' });
     const module = { exports: {} };
     // Capture the actual generated binding without requiring React in this tooling package.
-    new Function('module', 'React', 'useRef', 'useEffect', code)(module,
+    new Function('module', 'React', 'useRef', 'useLayoutEffect', code)(module,
       { createElement: (_tag, { ref, ...attributes }) => attributes }, () => ({ current: null }), () => {});
     const bindings = module.exports.default({ label: 'supplied value' });
     expect(bindings).toEqual({ [key]: 'supplied value' });
@@ -627,7 +627,7 @@ describe('attributes and properties of different names', () => {
     const element = document.createElement('view-sample');
     // Exercise the emitted binding with an attribute writer, not a full React renderer.
     // The source assertion above is essential: happy-dom also lowercases non-ASCII letters.
-    new Function('module', 'React', 'useRef', 'useEffect', code)(module,
+    new Function('module', 'React', 'useRef', 'useLayoutEffect', code)(module,
       { createElement: (_tag, { ref, ...attributes }) => {
         Object.entries(attributes).forEach(([name, value]) => element.setAttribute(name, value));
         return element;
@@ -842,7 +842,7 @@ describe('attributes and properties of different names', () => {
     let drawn;
     let effect;
     const element = { addEventListener: (name) => listened.push(name), removeEventListener: () => {} };
-    load('react', ['React', 'useRef', 'useEffect'], [
+    load('react', ['React', 'useRef', 'useLayoutEffect'], [
       { createElement: (tag, { ref }) => { drawn = tag; ref.current = element; } },
       (value) => ({ current: value }),
       (run) => { effect = run; },
@@ -868,9 +868,9 @@ describe('attributes and properties of different names', () => {
     const module = { exports: {} };
     let effect;
     const element = { addEventListener: () => {}, removeEventListener: () => {} };
-    new Function('module', 'React', 'useRef', 'useEffect', code)(module,
+    new Function('module', 'React', 'useRef', 'useLayoutEffect', code)(module,
       { createElement: (_tag, { ref }) => { ref.current = element; } }, (value) => ({ current: value }), (run) => { effect = run; });
-    module.exports.default({ ...Object.fromEntries(names.map((name) => [name, `is ${name}`])), onChange: () => {} });
+    module.exports.default({ ...Object.fromEntries(names.map((name) => [name === 'ref' ? 'elementRef' : name, `is ${name}`])), onChange: () => {} });
     effect();
     expect(names.map((name) => element[name])).toEqual(names.map((name) => `is ${name}`));
   });
@@ -891,7 +891,7 @@ describe('attributes and properties of different names', () => {
     const refs = [];
     let next = 0;
     let effect;
-    new Function('module', 'React', 'useRef', 'useEffect', 'reportError', code)(module,
+    new Function('module', 'React', 'useRef', 'useLayoutEffect', 'reportError', code)(module,
       { createElement: (_tag, { ref }) => { ref.current = element; } }, (value) => (refs[next++] ??= { current: value }), (run) => { effect = run; }, () => {});
     for (const props of [{ route: 'a' }, { route: 'a', entries: 'b' }, { route: 'a' }]) { next = 0; module.exports.default(props); effect(); }
     expect(kept).toBe('b'); // the first value could not be read, so the last one stays
@@ -908,7 +908,7 @@ describe('attributes and properties of different names', () => {
   it('reads a prop that is a word of JavaScript, or that the React wrapper calls, under another name', () => {
     const names = ['class', 'for', 'undefined', 'reportError', 'useRef', 'React', 'Object', 'Map', 'Set', 'String'];
     const declaration = { ...view, attributes: names.slice(0, 2).map((name) => ({ name, type: { text: 'string' } })), members: names.slice(2).map((name) => ({ kind: 'field', name, type: { text: 'string' } })), events: [] };
-    declaration.attributes.push({ name: 'aria-busy', fieldName: 'useEffect', type: { text: 'boolean' } });
+    declaration.attributes.push({ name: 'aria-busy', fieldName: 'useLayoutEffect', type: { text: 'boolean' } });
     // Members' prop names begin small; the capitals are given as field names.
     declaration.members = fields('undefined', 'reportError', 'useRef');
     declaration.attributes.push(...names.slice(5).map((name, at) => ({ name: `data-${at}`, fieldName: name, type: { text: 'string' } })));
@@ -917,12 +917,12 @@ describe('attributes and properties of different names', () => {
     let effect;
     let attributes;
     const element = {};
-    new Function('module', 'React', 'useRef', 'useEffect', code)(module,
+    new Function('module', 'React', 'useRef', 'useLayoutEffect', code)(module,
       { createElement: (_tag, { ref, ...rest }) => { ref.current = element; attributes = rest; } }, (value) => ({ current: value }), (run) => { effect = run; });
-    const given = ['class', 'for', 'undefined', 'reportError', 'useRef', 'useEffect', 'React', 'Object', 'Map', 'Set', 'String'];
+    const given = ['class', 'for', 'undefined', 'reportError', 'useRef', 'useLayoutEffect', 'React', 'Object', 'Map', 'Set', 'String'];
     module.exports.default(Object.fromEntries(given.map((name) => [name, name])));
     effect();
-    expect(Object.values(attributes)).toEqual(['class', 'for', 'useEffect', 'React', 'Object', 'Map', 'Set', 'String']);
+    expect(Object.values(attributes)).toEqual(['class', 'for', 'useLayoutEffect', 'React', 'Object', 'Map', 'Set', 'String']);
     expect({ ...element }).toEqual({ undefined: 'undefined', reportError: 'reportError', useRef: 'useRef' });
   });
 
@@ -978,7 +978,7 @@ describe('attributes and properties of different names', () => {
     const module = { exports: {} };
     const errors = [];
     const draw = (_tag, attributes) => attributes;
-    new Function('module', 'console', 'React', 'useRef', 'useEffect', 'h', 'defineComponent', code)(
+    new Function('module', 'console', 'React', 'useRef', 'useLayoutEffect', 'h', 'defineComponent', code)(
       module, { error: (...parts) => errors.push(parts.join(' ')) }, { createElement: draw }, (current) => ({ current }), () => {}, draw, (options) => options);
     const wrapper = module.exports.default;
     const attributes = target === 'vue' ? wrapper.setup(props, { slots: {}, emit: () => {} })() : wrapper(props);
@@ -990,6 +990,23 @@ describe('attributes and properties of different names', () => {
     undefined, {}, { type: { text: 'string[]' }, readonly: true }, { type: { text: '{ a: string }' }, privacy: 'private' }, { type: { text: '() => void' }, readonly: true }, { type: { text: 'string' }, static: true },
     { type: { text: 'Row' } }, { type: { text: "Size | 'auto'" } }, { type: { text: '*' } }, { type: { text: 'string1' } }, { type: { text: "'a\\'' | Row | 'b'" } },
   ];
+
+  it.each([['key', 'elementKey'], ['ref', 'elementRef']])('takes %s, which React and Vue keep for themselves, as %s', (name, prop) => {
+    const members = [{ kind: 'field', name, type: { text: 'string' } }];
+    for (const attributes of [[{ name: `${name}-`, fieldName: name, type: { text: 'string' } }], [{ name: `own-${name}`, fieldName: name, type: { text: 'string' } }]]) {
+      for (const target of TARGETS) expect(given({ ...view, attributes, members }, target, attributes[0].name, { [prop]: 'a' })).toEqual({ value: 'a', errors: [] });
+    }
+    const same = { ...view, attributes: [{ name, type: { text: 'string' } }], members };
+    expect(generateWrapper(same, 'react')).toContain(`"${name[0]}${name.slice(1).toUpperCase()}": ${prop} }`);
+    expect(generateWrapper(same, 'vue')).toContain(`"^${name}": props.${prop},`);
+    const onlyProperty = { ...view, attributes: [], members };
+    expect(generateWrapper(onlyProperty, 'react')).toContain(`["${name}", ${prop}],`);
+    expect(generateWrapper(onlyProperty, 'vue')).toContain(`".${name}": props.${prop},`);
+    const inherited = { ...view, attributes: [], members: [{ ...members[0], name: 'toString' }] };
+    expect(generateWrapper(inherited, 'react')).toContain('["toString", toString],');
+    const both = { ...view, attributes: [{ name }, { name: `element-${name}` }], members: [] };
+    for (const target of TARGETS) expect(() => generateWrapper(both, target)).toThrow(`two names that become one, "${prop}"`);
+  });
 
   it.each(LOOSE)('writes text, numbers and booleans to an attribute whose type is not known, and refuses the rest: %j', (field) => {
     for (const target of TARGETS) {
