@@ -1,0 +1,173 @@
+// @vitest-environment node
+// Operator ruling review.fastUntilRelease20261226, patch 2: on a change with no way in, cosmetic and degraded findings, missing tests
+// and owed prevention are follow-ups. Security, broken, unrecoverable, unrated and red-team breaks hold as always.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRegistry } from '../registry.mjs';
+import { createMemoryRunStore } from '../run-store.mjs';
+import { judgeOutcome } from '../cli-adapter.mjs';
+import { REVIEW_EFFECTS, reviewPrOperation, shapeReadFinding } from '../review-pr.mjs';
+import { runReviewLoopOnce } from '../review-loop-cli.mjs';
+import { applyRedTeamGate } from '../red-team-gate-apply.mjs';
+import { renderRedTeamComment } from '../review-extra-seats.mjs';
+import { buildRoundCardsFilingInput, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
+import { CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
+
+const repo = 'web-everything/web-everything', head = 'a'.repeat(40), PLAIN = 'blocks/button/button.ts';
+
+beforeEach(() => { vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '1'); });
+afterEach(() => { vi.unstubAllEnvs(); });
+
+const reader = ({ paths = [PLAIN], labels = ['review:pending'] } = {}) => ({ pr, repo: r }) => ({
+  state: 'OPEN', clearerId: undefined, createdAt: '', comments: [],
+  detail: { pr, repo: r, title: 'a change', url: `https://example.invalid/${pr}`, labels, humanRequired: labels.includes('review:human'),
+    reviewClass: labels.includes('review:human') ? 'human' : 'pending', disposition: { mode: 'converge', autoLand: false },
+    escalationReason: [], advisoryComment: null, humanComment: null, diffStat: paths.map(path => ({ path, additions: 1, deletions: 0 })) },
+  headRefName: 'lane/thing', body: 'd', net: { paths, base: 'abc123', rev: head, scored: true },
+  diff: { text: '--- a/x\n+++ b/x\n+one line\n', scored: true },
+});
+
+const CLEAN = { summary: 'nothing blocking', findings: [] };
+const finding = (o = {}) => ({ summary: 'the guard is inverted', file: PLAIN, line: 4, disposition: 'blocker', impactIfUnfixed: 'degraded', ...o });
+const BLOCKING = { summary: 'one blocker', findings: [finding()] };
+const BROKEN = { summary: 'one break', findings: [finding({ verdict: 'CONFIRMED', impactIfUnfixed: 'broken' })] };
+const MISSING_TEST = finding({ summary: 'COVERAGE: no test pins the refusal', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' });
+
+function reduce({ correctness = BLOCKING, security = CLEAN, ...o } = {}) {
+  const readPr = reader(o);
+  const declaration = reviewPrOperation({ readPr, minNonClaudeSeats: 0 });
+  const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+  return declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+    findings: { read, judge: correctness, judgeSecurity: security } });
+}
+
+describe('review: ordinary findings become follow-ups', () => {
+  it('a changes verdict from a seat other than security becomes an accept, with text, file and line kept', () => {
+    const v = reduce();
+    expect(v.verdict).toBe('accept');
+    expect(v.followUps).toEqual([expect.objectContaining({ summary: 'the guard is inverted', file: PLAIN, line: 4 })]);
+    expect(v.loop.outcome).toBe('converged');
+  });
+
+  it('a cosmetic finding is a follow-up', () => {
+    expect(reduce({ correctness: { summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic' })] } }).verdict).toBe('accept');
+  });
+
+  it('an owed guard on a degraded finding is a follow-up', () => {
+    const v = reduce({ correctness: { summary: 's', findings: [finding({ disposition: 'nit', prevention: 'a test for the branch' })] } });
+    expect(v.verdict).toBe('accept');
+    expect(v.followUps).toEqual([expect.objectContaining({ prevention: 'a test for the branch' })]);
+  });
+
+  it('a referral that is only about a missing test is dropped: it is a follow-up', () => {
+    const v = reduce({ correctness: { summary: 's', findings: [MISSING_TEST] } });
+    expect(v.verdict).toBe('accept');
+    expect(v.referrals).toEqual([]);
+    expect(v.followUps).toHaveLength(1);
+  });
+
+  it('beside a real break the missing-test referral is dropped and the break is still referred', () => {
+    const v = reduce({ correctness: { summary: 's', findings: [MISSING_TEST, ...BROKEN.findings] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.referrals.map(r => r.original.summary)).toEqual(['the guard is inverted']);
+    expect(v.followUps).toBeUndefined();
+  });
+
+  it.each([
+    ['a confirmed broken finding', BROKEN.findings[0], 1],
+    ['a confirmed unrecoverable finding', finding({ verdict: 'CONFIRMED', impactIfUnfixed: 'unrecoverable' }), 1],
+    ['a broken finding not confirmed', finding({ verdict: 'PLAUSIBLE', impactIfUnfixed: 'broken' }), 0],
+    ['a finding with no stated impact', finding({ impactIfUnfixed: undefined }), 0],
+    ['a missing test with no stated impact', finding({ summary: 'COVERAGE: no test', impactIfUnfixed: undefined }), 0],
+  ])('%s holds as today', (_name, held, referrals) => {
+    const v = reduce({ correctness: { summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic', line: 9 }), held] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.referrals).toHaveLength(referrals);
+    expect(v.followUps).toBeUndefined();
+  });
+
+  it.each([
+    ['a security finding', { security: BLOCKING }],
+    ['a security claim of another seat', { correctness: { summary: 's', findings: [finding({ category: 'security', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' })] } }],
+    ['a confirmed claim of the security seat', { security: BROKEN }],
+    ['a listed path', { paths: [PLAIN, 'worker.js'] }],
+    ['a review:human head', { labels: ['review:human'] }],
+  ])('%s goes as today', (_name, o) => {
+    const v = reduce(o);
+    expect(v.verdict).not.toBe('accept');
+    expect(v.followUps).toBeUndefined();
+  });
+
+  it('setting off goes as today, referral included', () => {
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0');
+    const v = reduce({ correctness: { summary: 's', findings: [MISSING_TEST] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.referrals).toHaveLength(1);
+  });
+
+  it.each([
+    ['skipped', { summary: 'skipped', findings: [], skipped: { reason: 'provider-unresponsive' } }, /mandatory seat/],
+    ['silent', { summary: '', findings: [] }, /no summary/],
+  ])('a %s mandatory seat is still no accept', (_name, security, message) => {
+    expect(() => reduce({ security })).toThrow(message);
+  });
+});
+
+describe('review loop: the follow-up card never stands before the merge', () => {
+  async function loop(fileItem) {
+    const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const seen = [];
+    let calls = 0;
+    const out = await runReviewLoopOnce({ declaration, registry, argv: ['--pr=1234', `--repo=${repo}`], store: createMemoryRunStore(),
+      sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async payload => { seen.push({ type, payload }); return { ok: true }; }])),
+      makeJudge: () => async () => judgeOutcome(calls++ === 0 ? BLOCKING : CLEAN, {}), mintRunId: () => 'r-follow-up', fileItem,
+      findFiledRoundCards: () => null, findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
+      advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null });
+    return { out, seen };
+  }
+
+  it('accepts, then files one card with the finding; the comment names the follow-ups', async () => {
+    const cards = [];
+    const { out, seen } = await loop(async input => { cards.push(input); return { code: 0, lines: ['{}'] }; });
+    expect(out.run.findings.confirm).toBe('accept');
+    expect(cards).toHaveLength(1);
+    expect(cards[0].title).toContain('no-way-in');
+    expect(cards[0].digest).toContain('the guard is inverted');
+    expect(cards[0].digest).toContain(`${PLAIN}:4`);
+    expect(JSON.stringify(seen)).toContain('Follow-ups, not blockers');
+    expect(out.lines.join('\n')).toContain('1 finding(s) filed as a follow-up card');
+  });
+
+  it('names an owed guard on the card', async () => {
+    const input = buildRoundCardsFilingInput({ repo, pr: 7, head, decision: { rule: ROUND_CARD_RULES.NO_WAY_IN, cards: [finding({ prevention: 'a test for the branch' })] } });
+    expect(input.digest).toContain('Guard owed: a test for the branch');
+  });
+
+  it.each([
+    ['refused', async () => ({ code: 1, lines: ['password = "made up value"', 'token_x=madeupvalue\nsecond line', 'key sk-made'] })],
+    ['thrown', async () => { throw new Error('password = "made up value" token_x=madeupvalue'); }],
+  ])('a %s filing does not hold the merge and prints no value', async (_name, fileItem) => {
+    const { out, seen } = await loop(fileItem);
+    expect(out.run.findings.confirm).toBe('accept');
+    expect(seen.some(s => s.type === REVIEW_EFFECTS.LABEL)).toBe(true);
+    const text = out.lines.join('\n');
+    expect(text).toContain('follow-up card NOT filed');
+    expect(text).not.toMatch(/made up value|madeupvalue/);
+  });
+});
+
+describe('red-team gate: a confirmed break on a change with no way in', () => {
+  it('is sent back as always', async () => {
+    const findings = [{ summary: 's', category: 'edge-case', impactIfUnfixed: 'broken', file: PLAIN, line: 3, confirmedByRecheck: true, recheckReason: 'real' }];
+    const comments = [{ author: { login: 'web-everything' }, createdAt: '2026-12-26T02:04:41Z',
+      body: renderRedTeamComment({ pr: 4722, rev: head, provider: 'codex', model: 'm', findings, recheckStatus: 'ok', foldedVerdict: 'changes' }) }];
+    const calls = [];
+    const io = { publishNeedsYou: () => {}, readPr: () => ({ headRefOid: head, labels: [{ name: 'review:accepted' }], comments }),
+      readHead: () => head, readSetting: () => ({ value: CONFIRMED_BREAKS_DEFAULTS }), readRound: () => 1, dequeueSentBack: () => ({}),
+      sendBack: () => { calls.push('sendBack'); return { ok: true }; }, appendSendBackEvent: async () => {},
+      fileCard: () => ({ ok: true, session: 'x' }), postComment: ({ body }) => comments.push({ author: { login: 'web-everything' }, body }), log: () => {} };
+    await applyRedTeamGate({ repo, pr: 4722 }, io);
+    expect(calls).toContain('sendBack');
+  });
+});

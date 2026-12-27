@@ -1,0 +1,36 @@
+/**
+ * What earlier rounds of a pull request said about security, read from its comment thread. Kept out of
+ * review-red-team-policy.mjs: the drain loads that policy, and the footer reader brings more modules with it.
+ */
+import { basisLineOf } from '../conveyor/mechanical-round-cap.mjs';
+import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
+import { parseRedTeamComment } from './red-team-gate.mjs';
+import { isSecurityFinding } from './red-team-run-result.mjs';
+
+/** What a review comment looks like, with or without its mark. */
+const REVIEW_COMMENT = /^## (?:Human review verdict |.*Advisory review \(informational only\))|^### Panel verdicts\s*$|^### Findings \(\d+\)\s*$|^\*\*.*THIS IS AN ADVISORY REVIEW/m;
+
+/** The mark at the end of a `Net basis` line; only the full-review anchor may follow it. */
+const MARK = / Security findings: (none|seen)\.(?: Full-review anchor: `[0-9a-f]{40}`\.)?$/;
+
+/** A red-team comment counts when it is not a finished result, or holds a confirmed, unrated or security finding. */
+const redTeamCommentCounts = p => Boolean(p.shapedLines.length) || !(p.completedReview || p.policyClear)
+  || p.findings.some(f => f.confirmed || f.category === 'uncategorised' || isSecurityFinding(f));
+
+/**
+ * Did ANY earlier round of this pull request raise a security finding, or does its thread show a confirmed red-team
+ * break? PURE. Every comment is looked at. A thread that cannot be read, and a review comment without a readable basis
+ * line or without the mark, count as yes. The mark is read only from the producer's own `Net basis` line
+ * (`basisLineOf`), so quoted or reviewer-written text is never it. A `none` counts only from a trusted author.
+ */
+export function hadSecurityFinding(comments) {
+  if (!Array.isArray(comments)) return true;
+  return comments.some(c => {
+    if (typeof c?.body !== 'string') return true;
+    const redTeam = parseRedTeamComment(c.body);
+    if (redTeam) return redTeamCommentCounts(redTeam);
+    const mark = MARK.exec(basisLineOf(c)?.line ?? '')?.[1];
+    if (mark) return mark === 'seen' || !isTrustedMarkerAuthor(c);
+    return REVIEW_COMMENT.test(c.body);
+  });
+}

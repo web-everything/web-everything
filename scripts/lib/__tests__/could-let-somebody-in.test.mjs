@@ -40,7 +40,7 @@ describe('could a fault here let somebody in', () => {
   ])('Plateau deploy build input retains the red team: %s %s', (repo, path) => {
     expect(ask(repo, path)).toMatchObject({ answer: true });
     expect(redTeamPathsNoWayIn({ repo, read: {
-      repo, degraded: false, hasReferralRecord: false, diffScored: true,
+      repo, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
       netBasis: { rev: 'a'.repeat(40), scored: true }, netChangedFiles: [path], netRenameSources: [],
     } })).toBe(false);
   });
@@ -309,7 +309,8 @@ describe('could a fault here let somebody in', () => {
       for (const [, imported, quoted] of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"`](\.[^'"`$\n]*)['"`]|['"`](\/?\.\.\/[\w./-]+)['"`]/g)) {
         const at = posix.join(posix.dirname(file), imported ?? `./${quoted.replace(/^\//, '')}`);
         const hit = [at, `${at}.ts`, `${at}.tsx`, `${at}.js`, `${at}.mjs`, `${at}.cjs`, `${at}/index.ts`, `${at}/index.js`, `${at}/index.mjs`].find(candidate => isFile(candidate));
-        if (hit) queue.push(hit);
+        // Other tests write state under `.conveyor/` while this one runs; nothing there is a file of the repository.
+        if (hit && !hit.startsWith('.conveyor/')) queue.push(hit);
       }
     }
     return [...seen];
@@ -410,7 +411,7 @@ describe('the skip switches are safety keys', () => {
 });
 
 describe('may the red team be skipped', () => {
-  const read = (change = {}) => ({ repo: WE, degraded: false, hasReferralRecord: false, diffScored: true, netBasis: { rev: 'a'.repeat(40), scored: true },
+  const read = (change = {}) => ({ repo: WE, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true, netBasis: { rev: 'a'.repeat(40), scored: true },
     netChangedFiles: ['blocks/button/button.ts'], netRenameSources: [], ...change });
   const verdict = (change = {}) => ({ verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [], ...change });
   const skip = (r = read(), v = verdict(), flags = {}) => redTeamNoWayIn({ repo: WE, read: r, loopPayload: { verdict: v, ...flags } });

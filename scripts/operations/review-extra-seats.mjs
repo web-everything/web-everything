@@ -18,7 +18,7 @@ import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
 import { NO_WAY_IN, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
-import { redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
+import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
 import { ownReviewScratch, removeReviewScratch, retainReviewScratch, REVIEW_SCRATCH_PREFIXES } from '../lib/review-scratch.mjs';
 import { openOperatorSendBacks, renderOperatorSendBackReviewBlock } from '../lib/operator-send-backs.mjs';
@@ -1959,7 +1959,7 @@ export async function speculateRedTeam({
     // Operator ruling 2026-12-26: no fault here could let somebody in. An early pass (`resume: false`) knows only the
     // paths; its skip settles nothing, and the job asks again with the finished review. Unreadable records, a ruled
     // rerun or an earlier confirmed break on this PR keep the pass.
-    if (settings.value.skipNoWayIn && !ruledResult && !redTeamMayHaveBrokenPr({ pr, repo, readRecords: () => io.readRecords({ strict: true }) })
+    if (settings.value.skipNoWayIn && !ruledResult && !redTeamMayHaveBrokenPr({ pr, repo, readRecords: () => io.readRecords({ strict: true, history: true }) })
       && (loopPayload ? redTeamNoWayIn({ repo, read, loopPayload }) : !resume && redTeamPathsNoWayIn({ repo, read }))) {
       io.log(`red team skipped: ${NO_WAY_IN}`);
       return { status: 'skipped', policy: NO_WAY_IN, reason: `red team skipped: ${NO_WAY_IN}` };
@@ -2376,7 +2376,8 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
   return {
     ...base,
     readAiRouting,
-    readRecords: ({ strict = false } = {}) => strict
+    readRecords: ({ strict = false, history = false } = {}) => history
+      ? readHistoryRecords(storePath ?? resolveScorecardStorePath(env)) : strict
       ? readStore({ path: storePath ?? resolveScorecardStorePath(env), strict: true }).records : base.readRecords(),
     readRedTeamStatus: input => readRedTeamStatus({ ...input, env }),
     readRecoveryComments: readCompleteComments,

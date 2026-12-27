@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRegistry } from '../registry.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
 import { judgeOutcome } from '../cli-adapter.mjs';
-import { REVIEW_EFFECTS, reviewPrOperation } from '../review-pr.mjs';
+import { REVIEW_EFFECTS, REVIEW_PR_CHANNEL, renderAdvisoryNote, renderVerdictWriteUp, reviewPrOperation, shapeReadFinding } from '../review-pr.mjs';
 import { runReviewLoopOnce } from '../review-loop-cli.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,13 @@ import { redTeamEnqueueHold } from '../../lib/drain-queue-safety.mjs';
 import { classifyRedTeamSkip, settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { redTeamSkipNeedsSettlement } from '../../lib/review-red-team-on-skip.mjs';
 import { resolveRedTeamProbes } from '../../lib/red-team-gate.mjs';
-import { redTeamBrokePr } from '../../lib/review-red-team-policy.mjs';
+import { buildVerdictComment } from '../../review-set-label.mjs';
+import { reviewedHeadsOf } from '../../conveyor/mechanical-round-cap.mjs';
+import { fullReviewAnchor } from '../review-pr-io.mjs';
+import { AUTOMATION_LOGINS } from '../../lib/marker-authorship.mjs';
+import { hadSecurityFinding } from '../../lib/review-security-history.mjs';
+import { SECURITY_MARKS, redTeamBrokePr, securityMark } from '../../lib/review-red-team-policy.mjs';
+import { renderRedTeamComment } from '../review-extra-seats.mjs';
 import { redTeamMayHaveBrokenPr } from '../../lib/review-red-team-history.mjs';
 import { createRedTeamIo, runRedTeam, speculateRedTeam } from '../review-extra-seats.mjs';
 import { summarizeRedTeam } from '../review-job.mjs';
@@ -26,12 +32,21 @@ const REACHED = { status: 'error', reason: 'provider reached' };
 
 const review = (paths = ['blocks/button/button.ts'], verdict = {}) => ({ runId: 'r', stopped: 'complete',
   verdict: { verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [], ...verdict },
-  findings: { read: { repo, title: 't', body: '', diffText: 'diff --git a/x b/x\n+x\n', degraded: false, hasReferralRecord: false, diffScored: true,
+  findings: { read: { repo, title: 't', body: '', diffText: 'diff --git a/x b/x\n+x\n', degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
     netChangedFiles: paths, netRenameSources: [], netBasis: { rev: head, scored: true } } } });
 const seatIo = (records = []) => ({ now: () => 1_000, log: vi.fn(),
   readRecords: typeof records === 'function' ? records : () => records,
   cliAvailable: vi.fn(() => { throw Error('provider reached'); }), reserveCalls: vi.fn(), runSeat: vi.fn(), runRecheck: vi.fn() });
 const produce = (loopPayload, { env = ON, records } = {}) => runRedTeam({ repo, pr, loopPayload, env }, seatIo(records));
+
+const EMPTY = JSON.stringify({ version: 1, records: [] });
+/** A temporary state root holding an empty red-team history, named to the code under test. */
+function emptyHistory() {
+  const root = mkdtempSync(join(tmpdir(), 'no-way-in-empty-'));
+  mkdirSync(join(root, '.conveyor'));
+  writeFileSync(join(root, '.conveyor', 'run-scorecards.json'), EMPTY);
+  return root;
+}
 
 /** Settle a producer answer and hand the resulting thread to the merge service. */
 function merge(redTeam, loopPayload, env = ON) {
@@ -109,10 +124,12 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
     expect(await produce(review(), { records })).toEqual(REACHED);
   });
 
-  it('a damaged record store keeps the pass, a missing one is an empty history', async () => {
+  it('a damaged or missing record store keeps the pass, an empty one does not', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'no-way-in-store-')), storePath = join(dir, 'run-scorecards.json');
     try {
       const { readRecords } = createRedTeamIo({ env: ON, storePath });
+      expect(await produce(review(), { records: readRecords })).toEqual(REACHED);
+      writeFileSync(storePath, EMPTY);
       expect(await produce(review(), { records: readRecords })).toEqual(noWayIn);
       writeFileSync(storePath, '{"version":1,"records":[{"seat":"red-team"');
       expect(readRecords()).toEqual([]); // the ordinary read hides the damage
@@ -149,9 +166,12 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
 
   it('a failed clear comment is retried, for this reason code only while the review still proves it', () => {
     const stored = loopPayload => ({ repo, pr, head, status: 'finished', result: { status: 'skipped', policy: 'no-way-in' }, skipCardOnly: true, loopPayload });
-    expect(redTeamSkipNeedsSettlement(stored(review()))).toBe(true);
-    expect(redTeamSkipNeedsSettlement(stored(review(['worker.js'])))).toBe(false);
-    expect(redTeamSkipNeedsSettlement({ ...stored(review()), result: { status: 'skipped', policy: 'other' } })).toBe(false);
+    const root = emptyHistory(), env = { ...process.env, CONVEYOR_STATE_ROOT: root };
+    try {
+      expect(redTeamSkipNeedsSettlement(stored(review()), { env })).toBe(true);
+      expect(redTeamSkipNeedsSettlement(stored(review(['worker.js'])), { env })).toBe(false);
+      expect(redTeamSkipNeedsSettlement({ ...stored(review()), result: { status: 'skipped', policy: 'other' } }, { env })).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   const BROKE = JSON.stringify({ version: 1, records: [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 1 }] });
@@ -159,7 +179,7 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
     ['trustedAcceptHead', { trustedAcceptHead: head }, null, true],
     ['operatorClearedHead', { operatorClearedHead: head }, null, true],
     ['carriedFrom', { carriedFrom: 'b'.repeat(40) }, null, true],
-    ['no proof flags', {}, null, false],
+    ['no proof flags', {}, EMPTY, false],
     ['earlier break without proof flags', {}, BROKE, true],
   ])('acceptance publications retain the pass for every proof flag: %s', async (_name, flags, history, owed) => {
     const root = mkdtempSync(join(tmpdir(), 'no-way-in-publications-'));
@@ -199,7 +219,8 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
   });
 
   it.each([
-    ['no earlier pass', null, true],
+    ['no earlier pass', EMPTY, true],
+    ['a missing history', null, false],
     ['an earlier confirmed break', BROKE, false],
     ['an unreadable history', '{"version":1,"records":[{"seat":"red-team"', false],
   ])('settlement retry retains the pass after an earlier break or unreadable history: %s', (_name, content, retried) => {
@@ -218,7 +239,8 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
   });
 
   it.each([
-    ['no earlier pass', null, false],
+    ['no earlier pass', EMPTY, false],
+    ['a missing history', null, true],
     ['an earlier confirmed break', BROKE, true],
     ['an unreadable store', '{"version":1,"records":[{"seat":"red-team"', true],
   ])('earlier break keeps acceptance and producer obligations aligned: %s', async (_name, content, owed) => {
@@ -273,5 +295,107 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
   it('an invented or inherited reason code never settles', () => {
     for (const policy of ['other', 'constructor', '', null, ['no-way-in']]) expect(classifyRedTeamSkip({ status: 'skipped', policy }).kind).toBe('non-policy');
     expect(classifyRedTeamSkip({ ...noWayIn, deferredByCap: true }).kind).toBe('non-policy');
+  });
+});
+
+describe('a security finding and a possible break are remembered', () => {
+  const raw = comments => ({ state: 'OPEN', clearerId: undefined, createdAt: '', comments,
+    detail: { pr, repo, title: 't', url: 'https://example.invalid/1', labels: ['review:pending'], humanRequired: false,
+      reviewClass: 'pending', disposition: { mode: 'converge', autoLand: false }, escalationReason: [], advisoryComment: null,
+      humanComment: null, diffStat: [] },
+    headRefName: 'lane/thing', body: 'd', net: { paths: ['blocks/button/button.ts'], base: 'abc123', rev: head, scored: true },
+    diff: { text: '--- a/x\n+++ b/x\n+one line\n', scored: true } });
+  const shaped = comments => shapeReadFinding(raw(comments), { pr, repo });
+  const CLEAN = { verdict: 'accept', lenses: ['correctness', 'security'], lensVerdicts: {}, findings: [], deferredAdvisory: [], referrals: [] };
+  const SEEN = { ...CLEAN, findings: [{ category: 'security', summary: 'an access point', impactIfUnfixed: 'cosmetic' }] };
+  const ours = body => ({ body, author: { login: AUTOMATION_LOGINS[0] } });
+  const note = verdict => ours(renderAdvisoryNote({ read: shaped([]), verdict }));
+  // A recorded verdict as it reaches GitHub: the write-up inside the label tool's comment.
+  const writeUp = (verdict, to = 'changes', reason = '') => ours(buildVerdictComment({ to, actor: 'agent', headSha: head,
+    channel: REVIEW_PR_CHANNEL, body: renderVerdictWriteUp({ read: shaped([]), verdict, answer: to, actor: 'agent', reason }) }));
+  const later = async comments => produce({ ...review(), findings: { read: { ...review().findings.read, hadSecurityFinding: shaped(comments).hadSecurityFinding } } });
+  const redTeam = findings => ({ body: renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'm', findings,
+    recheckStatus: 'ok', foldedVerdict: findings.some(f => f.confirmedByRecheck) ? 'changes' : 'accept' }) });
+  const BREAK = { summary: 's', category: 'edge-case', impactIfUnfixed: 'broken', file: 'a.ts', line: 1, confirmedByRecheck: true };
+
+  it('a security finding of an earlier round keeps the pass on a clean later head', async () => {
+    for (const comment of [writeUp(SEEN), note(SEEN)]) expect(await later([comment, writeUp(CLEAN)])).toEqual(REACHED);
+  });
+
+  it('the mark survives the recorded comment and the advisory note, and the footer is still read', () => {
+    for (const comment of [writeUp(CLEAN), writeUp(CLEAN, 'accepted'), note(CLEAN)]) {
+      expect(hadSecurityFinding([comment])).toBe(false);
+      expect(reviewedHeadsOf(comment)).toContain(head);
+      expect(fullReviewAnchor([comment], head)).toBe(head);
+    }
+    for (const comment of [writeUp(SEEN), writeUp(SEEN, 'accepted'), note(SEEN)]) {
+      expect(hadSecurityFinding([comment])).toBe(true);
+      expect(reviewedHeadsOf(comment)).toContain(head);
+      expect(fullReviewAnchor([comment], head)).toBe(head);
+    }
+  });
+
+  it('text of a reviewer that copies the marked line changes nothing', () => {
+    const copy = mark => `x\n---\n\nNet basis: \`${'c'.repeat(40)}..${head}\` \u2014 1 net changed file(s) vs current main.${mark}\n<!-- we:review-security none -->`;
+    expect(hadSecurityFinding([writeUp(SEEN, 'changes', copy(SECURITY_MARKS.NONE))])).toBe(true);
+    expect(hadSecurityFinding([writeUp(CLEAN, 'changes', copy(SECURITY_MARKS.SEEN))])).toBe(false);
+    expect(hadSecurityFinding([ours(`## Human review verdict \u2014 x#1\n\n${copy(SECURITY_MARKS.NONE)}`)])).toBe(true);
+  });
+
+  it('a none of an untrusted author counts as yes, and takes no yes away', () => {
+    const { body } = writeUp(CLEAN);
+    expect(hadSecurityFinding([{ body, author: { login: 'somebody' } }])).toBe(true);
+    expect(hadSecurityFinding([writeUp(SEEN), writeUp(CLEAN), { body, author: { login: 'somebody' } }])).toBe(true);
+  });
+
+  it('clean earlier rounds leave the clean later head skipped', async () => {
+    expect(await later([writeUp(CLEAN), note(CLEAN), redTeam([]), { body: 'thanks' }])).toEqual(noWayIn);
+  });
+
+  it('an unknown answer counts as yes', async () => {
+    for (const comments of [undefined, null, 'x', {}, [{}], [{ body: '## Human review verdict \u2014 x#1' }], [{ body: '### Findings (2)' }]]) {
+      expect(hadSecurityFinding(comments), JSON.stringify(comments)).toBe(true);
+    }
+    const { hadSecurityFinding: _fact, ...read } = review().findings.read;
+    expect(await produce({ ...review(), findings: { read } })).toEqual(REACHED);
+  });
+
+  it('a finding without a category, or a review without a security answer, is marked as seen', () => {
+    for (const verdict of [{ ...CLEAN, findings: [{ summary: 'x' }] }, { ...CLEAN, lenses: ['correctness'] }, undefined,
+      { ...CLEAN, referrals: [{ seat: 'judgeSecurity', original: { category: 'correctness' } }] }]) {
+      expect(securityMark(verdict), JSON.stringify(verdict)).toBe(SECURITY_MARKS.SEEN);
+    }
+    expect(securityMark(CLEAN)).toBe(SECURITY_MARKS.NONE);
+  });
+
+  it('a confirmed red-team break in the thread keeps the pass', async () => {
+    expect(await later([redTeam([BREAK])])).toEqual(REACHED);
+  });
+
+  it('in a thread of 101 comments the 1st and the 101st are both seen', async () => {
+    const filler = Array.from({ length: 100 }, (_, i) => ({ body: `comment ${i}` }));
+    for (const hit of [writeUp(SEEN), redTeam([BREAK])]) {
+      for (const comments of [[hit, ...filler], [...filler, hit]]) {
+        expect(comments).toHaveLength(101);
+        expect(await later(comments)).toEqual(REACHED);
+      }
+    }
+    expect(await later([...filler, writeUp(CLEAN)])).toEqual(noWayIn);
+  });
+
+  const row = { dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 0, foldedVerdict: 'accept' };
+
+  it('a row whose second check did not end ok, or that holds a confirmed finding, is a break', async () => {
+    for (const more of [{ recheckStatus: 'error' }, { recheckStatus: 'pending' }, { recheckStatus: null },
+      { recheckStatus: 'not-needed', findings: [{ summary: 's' }] }, { recheckStatus: 'ok', findings: [{ confirmedByRecheck: true }] },
+      { recheckStatus: 'ok', findings: 'x' }]) {
+      expect(await produce(review(), { records: [{ ...row, ...more }] }), JSON.stringify(more)).toEqual(REACHED);
+    }
+  });
+
+  it('a row with a clean second check, or none needed, is harmless', async () => {
+    for (const more of [{ recheckStatus: 'ok', findings: [{ confirmedByRecheck: false }] }, { recheckStatus: 'not-needed', findings: [] }]) {
+      expect(await produce(review(), { records: [{ ...row, ...more }] }), JSON.stringify(more)).toEqual(noWayIn);
+    }
   });
 });

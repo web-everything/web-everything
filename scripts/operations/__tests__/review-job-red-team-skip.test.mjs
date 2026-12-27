@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { publishAttention, replay } from '../needs-you-feed.mjs';
 import { join } from 'node:path';
@@ -121,13 +121,16 @@ describe('review-job red-team skip settlement', () => {
 
   it('the job stores the no-way-in reason code and the settlement retry accepts that stored status', () => {
     const root = mkdtempSync(join(tmpdir(), 'skip-no-way-in-'));
+    // An empty red-team history: a missing one would count as a possible break.
+    mkdirSync(join(root, '.conveyor'));
+    writeFileSync(join(root, '.conveyor', 'run-scorecards.json'), '{"version":1,"records":[]}');
     const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), CONVEYOR_STATE_ROOT: root, WE_RED_TEAM_SKIP_NO_WAY_IN: '1', WE_RED_TEAM_STATUS_LABELS: '0' };
     const key = { repo, pr, head, env };
     const readEvidence = () => readDrainRedTeamEvidence({ ...key, list: () => [], readScorecards: () => [] });
     const production = createReviewJobIo({ env, readEvidence, readSeatRecords: () => [], readWitness: k => readRecoveryWitness({ ...k, env, readScorecards: () => [] }) });
     const f = fixture({ status: 'skipped', policy: 'no-way-in', reason: 'red team skipped: no-way-in' });
     Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [] });
-    Object.assign(f.loopPayload.findings.read, { repo, degraded: false, hasReferralRecord: false, diffScored: true,
+    Object.assign(f.loopPayload.findings.read, { repo, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
       netChangedFiles: ['blocks/button/button.ts'], netBasis: { rev: head, scored: true } });
     f.io.redTeamStatus = production.redTeamStatus;
     try {

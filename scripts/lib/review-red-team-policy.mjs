@@ -9,6 +9,12 @@ import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
 
 const named = value => typeof value === 'string' && value.trim() !== '';
 
+/** A finished row may still hold a break: its second check did not end well, or it lists a confirmed finding. A row that
+ *  names no second check is judged by its count and verdict alone. PURE. */
+const heldByDetail = r => (r.recheckStatus !== undefined && r.recheckStatus !== 'ok'
+    && !(r.recheckStatus === 'not-needed' && Array.isArray(r.findings) && !r.findings.length))
+  || (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.some(f => !f || f.confirmedByRecheck === true)));
+
 /** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. Only a finished
  *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list, and a row that cannot be read,
  *  count as a break. A row whose kind, seat, pull request or repository is missing, blank or of the wrong type may be
@@ -17,7 +23,7 @@ export function redTeamBrokePr(records, pr, repo) {
   return !Array.isArray(records) || records.some(r => !r || typeof r !== 'object' || Array.isArray(r)
     || !named(r.dispatchKind) || (r.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && (!named(r.seat) || r.seat === 'red-team')
       && (!(Number.isSafeInteger(r.pr) && r.pr > 0) || r.pr === Number(pr)) && (!named(r.repo) || r.repo === repo)
-      && !(completedRedTeamSeat(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept')));
+      && !(completedRedTeamSeat(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept' && !heldByDetail(r))));
 }
 
 /** Kill switch: `0` (or `off`/`false`) turns every added seat off. Unset = on. */
@@ -85,10 +91,25 @@ export function redTeamCardOnly(read) {
 /** The recorded reason code of a red team skipped because no fault here could let somebody in. */
 export const NO_WAY_IN = 'no-way-in';
 
+/** The sentence a review comment's `Net basis` line carries to say whether that round raised a security finding. It is
+ *  read back by we:scripts/lib/review-security-history.mjs. */
+export const SECURITY_MARKS = Object.freeze({ NONE: ' Security findings: none.', SEEN: ' Security findings: seen.' });
+
+/** The mark for one reduced verdict. Anything it cannot read is `seen`. PURE. */
+export function securityMark(verdict) {
+  const { lenses, findings, deferredAdvisory, referrals } = verdict ?? {};
+  const clean = Array.isArray(lenses) && lenses.includes('security') && [findings, deferredAdvisory, referrals].every(Array.isArray)
+    && !verdict.uncorroboratedRetirements?.length && !verdict.referrals.some(r => r?.seat === 'judgeSecurity')
+    && [...findings, ...deferredAdvisory, ...(verdict.admittedFindings ?? []), ...referrals.map(r => r?.original)]
+      .every(f => typeof f?.category === 'string' && f.category.trim() !== '' && !isSecurityFinding(f));
+  return clean ? SECURITY_MARKS.NONE : SECURITY_MARKS.SEEN;
+}
+
 /**
  * May the red team be skipped because nothing in this change could let somebody in? PURE. The producer, the accept
  * effect and the settlement retry all ask here. True only when the whole net diff was read, every path (rename sources
- * included) answers no, and the review has a security answer that raised nothing: one security finding makes it a yes.
+ * included) answers no, and the review has a security answer that raised nothing: one security finding makes it a yes,
+ * in this round or any earlier one (`read.hadSecurityFinding`, which must say `false`).
  * A head whose pass was added by proof (trusted accept, operator clearance) keeps that pass.
  * @param {{repo: string, read: object, loopPayload?: object}} o - `loopPayload` (verdict and flags) of the finished review.
  */
@@ -103,11 +124,36 @@ export function redTeamNoWayIn({ repo, read, loopPayload } = {}) {
   return redTeamPathsNoWayIn({ repo, read });
 }
 
+/** A finding its reviewer labelled COVERAGE: a missing test and nothing else. PURE. */
+export const missingTestOnly = f => /^\s*COVERAGE\b/i.test(String(f?.summary ?? ''));
+
+/**
+ * Does this finding still hold a change with no way in? A security finding, one with no stated impact, and a broken or
+ * unrecoverable one that is more than a missing test. PURE.
+ */
+export function holdsNoWayIn(f) {
+  return isSecurityFinding(f) || !['cosmetic', 'degraded', 'broken', 'unrecoverable'].includes(f?.impactIfUnfixed)
+    || (['broken', 'unrecoverable'].includes(f.impactIfUnfixed) && !missingTestOnly(f));
+}
+
+/**
+ * Patch 2 of the ruling: may this review of a change with no way in leave findings as follow-ups? PURE. Asks
+ * {@link redTeamNoWayIn} about the review as it would be without the referrals. Never for a `review:human` head, an open
+ * operator send-back or a claim about security. Which findings still hold is {@link holdsNoWayIn}.
+ */
+export function followUpOnly({ repo, read, verdict, referrals = [] } = {}) {
+  if (read?.humanRequired === true || read?.openOperatorSendBacks?.length) return false;
+  if (!Array.isArray(referrals) || referrals.some(r => r?.seat === 'judgeSecurity' || isSecurityFinding(r?.original))) return false;
+  return redTeamNoWayIn({ repo, read, loopPayload: { verdict: { ...verdict, referrals: [] } } });
+}
+
 /** The path half alone: enough for an early pass not to start, never enough to settle a head. */
 export function redTeamPathsNoWayIn({ repo, read } = {}) {
   // A serious claim was referred on this pull request: a later run leaves a repeated claim out of every list, also after its
   // ruling. A read that does not say so is no result.
   if (read?.hasReferralRecord !== false) return false;
+  // A security finding of an earlier round is not forgotten on a clean later head. Unknown counts as yes.
+  if (read.hadSecurityFinding !== false) return false;
   if (!read || read.repo !== repo || !Array.isArray(read.netChangedFiles) || !read.netChangedFiles.length || !Array.isArray(read.netRenameSources)) return false;
   return !couldLetSomebodyIn({ repo, paths: [...read.netChangedFiles, ...read.netRenameSources],
     complete: read.degraded === false && read.netBasis?.scored === true && read.diffScored === true }).answer;

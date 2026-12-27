@@ -73,7 +73,7 @@ import {
   acceptResumeCommand, buildAcceptQueueEntry, buildPreventionFilingInput, buildPreventionQueueEntry, preventionHeadMarker,
   cardCoversGuard, isPreventionOutstandingClear, isPreventionOutstandingParked, isQueuedAcceptStop, reviewLoopAutoConfirm,
   buildRoundCardsFilingInput, isRoundCardsParked, roundCardsAcceptReason, roundCardsDecision, roundCardsFindingsFingerprint,
-  roundCardsFindingsMarker, roundCardsHeadMarker, postAcceptAdvisoryDecision,
+  roundCardsFindingsMarker, roundCardsHeadMarker, postAcceptAdvisoryDecision, ROUND_CARD_RULES,
 } from '../lib/review-loop-policy.mjs';
 import { resolveReviewRedTeamOnSkip } from '../lib/review-red-team-on-skip.mjs';
 import { resolvePostAcceptAdvisorySettings } from '../lib/post-accept-advisory-settings.mjs';
@@ -1098,6 +1098,28 @@ async function driveReviewRound({
     return { code: 1, lines: [JSON.stringify(payload, null, 2)], run: outcome.run, ...payload };
   }
 
+  // Patch 2 of review.fastUntilRelease20261226 — an accept on a change with no way in keeps its findings as follow-ups:
+  // one card, filed after the accept is recorded, so a refused filing never holds the merge (the PR comment has them).
+  let followUpLines = [];
+  if (outcome.stopped === 'complete' && outcome.run?.findings?.confirm === 'accept' && outcome.run.verdict?.followUps?.length) {
+    const { pr, repo } = outcome.run.input;
+    const read = outcome.run.findings.read ?? {};
+    const head = read.netBasis?.rev ?? null;
+    const decision = { rule: ROUND_CARD_RULES.NO_WAY_IN, round: read.reviewRound ?? null, k: null, cards: outcome.run.verdict.followUps };
+    let failed = null;
+    try {
+      const input = buildRoundCardsFilingInput({ repo, pr, head, decision });
+      if (!findFiledRoundCards(input, { head, fingerprint: roundCardsFindingsFingerprint(decision.cards) })) {
+        const filed = await fileItem(input);
+        if (filed?.code !== 0) failed = refusalClass('filing-refused', filed?.lines);
+      }
+    } catch (e) {
+      failed = describeErrorClass('filing-failed', e);
+    }
+    followUpLines = [failed ? `follow-up card NOT filed (${failed}); the findings stay in the PR comment.`
+      : `${decision.cards.length} finding(s) filed as a follow-up card.`];
+  }
+
   if (outcome.stopped === 'confirm') {
     const hold = acceptHold(outcome.run);
     if (hold) {
@@ -1418,7 +1440,8 @@ async function driveReviewRound({
   const loopLine = (!parsed.control.json && loop && typeof loop === 'object')
     ? [`review loop: ${loop.outcome} — ${loop.why}`]
     : [];
-  return { ...rendered, lines: [...rendered.lines, ...loopLine], run: outcome.run, stopped: outcome.stopped };
+  // `--json` output stays one document.
+  return { ...rendered, lines: [...rendered.lines, ...loopLine, ...(parsed.control.json ? [] : followUpLines)], run: outcome.run, stopped: outcome.stopped };
 }
 
 const IS_CLI = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));
