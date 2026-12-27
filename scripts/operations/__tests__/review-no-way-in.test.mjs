@@ -130,6 +130,17 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
     expect(await produce(review(), { records })).toEqual(noWayIn);
   });
 
+  it.each([
+    ['boolean true', true], ['boolean false', false], ['array containing another PR', [pr + 1]],
+    ['empty array', []], ['numeric string', String(pr + 1)], ['fraction', pr + 0.5],
+    ['unsafe integer', Number.MAX_SAFE_INTEGER + 1], ['missing identifier', undefined],
+  ])('a history row with a malformed PR (%s) retains the producer pass', async (_name, rowPr) => {
+    const records = [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr: rowPr,
+      rev: head, status: 'ok', confirmedMissCount: 1 }];
+    expect(redTeamMayHaveBrokenPr({ pr, repo, readRecords: () => records })).toBe(true);
+    expect(await produce(review(), { records })).toEqual(REACHED);
+  });
+
   it('an early pass skips on the paths alone; the same call outside an early pass never does', async () => {
     const { read } = review().findings;
     expect(await speculateRedTeam({ repo, pr, read, env: ON, resume: false }, seatIo())).toEqual(noWayIn);

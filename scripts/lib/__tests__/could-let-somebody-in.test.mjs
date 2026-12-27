@@ -300,7 +300,7 @@ describe('may the red team be skipped', () => {
 
   it('a history row whose pull request number is no positive whole number may be an earlier break', () => {
     const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, status: 'ok', confirmedMissCount: 1 };
-    for (const pr of [true, [8], '8', ' 8 ', 8.5, 0, -8, NaN, Infinity, {}, undefined])
+    for (const pr of [true, false, [8], [], '8', ' 8 ', 8.5, Number.MAX_SAFE_INTEGER + 1, 0, -8, NaN, Infinity, {}, undefined])
       expect(redTeamBrokePr([{ ...row, pr }], 7, WE), JSON.stringify(pr)).toBe(true);
     expect(redTeamBrokePr([{ ...row, pr: 8 }], 7, WE)).toBe(false);
   });
@@ -308,6 +308,7 @@ describe('may the red team be skipped', () => {
   it('a history row that cannot be read may be an earlier break', () => {
     const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok', confirmedMissCount: 1 };
     for (const bad of [null, undefined, 'row', 7, [], { ...row, pr: null }, { ...row, pr: 'x' }, { ...row, repo: 5 }, { ...row, repo: ' ' },
+      { ...row, pr: true }, { ...row, pr: false }, { ...row, pr: [8] }, { ...row, pr: [] },
       { ...row, seat: undefined }, { ...row, seat: ' ' }, { ...row, seat: 7 }, { ...row, seat: ['red-team'] },
       { ...row, dispatchKind: undefined }, { ...row, dispatchKind: ' ' }, { ...row, dispatchKind: 7 }, { ...row, dispatchKind: ['review-seat'] }, {},
       // unfinished or failed, with no outcome fields: nothing says it found no break
