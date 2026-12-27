@@ -1,6 +1,21 @@
 <h2>Menu — the composition manifest</h2>
 <p>A <strong>menu</strong> is the ARIA <code>menu</code> / <code>menubar</code> / <code>menuitem</code> surface for <strong>invoking commands</strong> — actions, not values. It is deliberately <em>not</em> a member of the <a href="/blocks/droplist/">droplist family</a>: a droplist is a <code>listbox</code>/<code>combobox</code> that commits a <strong>value</strong>; a menu is a <code>role=menu</code> of <strong>commands</strong>. Like droplist, the Menu standard does not re-specify positioning, focus, or checked-state — it <strong>composes</strong> the intents that own them and only declares which dimension values it fixes.</p>
 
+<h3 id="mn-rules">Rules — the menu behind a button</h3>
+<p>These rules are for <code>shape</code> = <code>menu</code>, opened by its button. The menubar, the context menu, submenus and checkable items have no numbered rule yet. The tag is <code>we-menu</code>, with <code>label</code> and <code>open</code> (the start, which then follows the reader); the page reads and sets the property <code>open</code>, and the attribute follows it. The items go in the slot without a name; the slot <code>button</code> holds what is seen on the button instead of the words of <code>label</code>, for example three dots. <code>toggle</code> is sent after the menu has opened or closed, as the platform's own popover and <code>details</code> send it. There is no event for a choice: an item is the page's own button or link, and its own <code>click</code> says it.</p>
+<ul>
+  <li id="mn-1"><strong>MN-1 Button.</strong> A native button that says it opens a menu and whether it is open. <code>label</code> names the button and the menu. Without <code>label</code> the developer is warned.</li>
+  <li id="mn-2"><strong>MN-2 Items.</strong> The page's own buttons and links, each told as a menu item with its own words. A separator and a group with a name may stand between them; neither takes the focus. Other elements are left as they are and are no items; the developer is warned. Items may stand at any depth, because frameworks put wrappers around them.</li>
+  <li id="mn-3"><strong>MN-3 Open.</strong> A press, <kbd>Enter</kbd>, <kbd>Space</kbd> or <kbd>ArrowDown</kbd> on the button opens it with the focus on the first item, <kbd>ArrowUp</kbd> on the last. Opened by the page through <code>open</code>, the focus moves only when it was on the button, and then to the first item. A key still held down from opening chooses nothing.</li>
+  <li id="mn-4"><strong>MN-4 Move.</strong> The arrows go to the next item or the one before and round at the ends; <kbd>Home</kbd> and <kbd>End</kbd> go to the ends. Letters go to the next item that begins with them. Keys with <kbd>Ctrl</kbd>, <kbd>Alt</kbd> or <kbd>Meta</kbd> stay the browser's.</li>
+  <li id="mn-5"><strong>MN-5 Choose.</strong> A press, <kbd>Enter</kbd> or <kbd>Space</kbd> on an item chooses it, a link too: the menu closes, the focus goes back to the button, and then the page hears one click. So the page can move the focus on from there, and a dialog that the item opens later returns it to the button. A link is followed as any link, also in a new tab.</li>
+  <li id="mn-6"><strong>MN-6 Close.</strong> <kbd>Escape</kbd> closes the menu only, not what it stands in, and gives the focus back to the button. <kbd>Tab</kbd> closes it and goes on from the button. A press beside it closes it and leaves the focus where the press put it. A press on the button while it is open closes it, with the focus on the button. When the page closes it while the focus is in the list, the focus goes back to the button.</li>
+  <li id="mn-7"><strong>MN-7 Disabled.</strong> A disabled item is seen and told as disabled, can be reached with the arrows, and does nothing: the item's own click handler does not hear the press. (Not promised: a listener around the menu that hears the click before the part.) <code>disabled</code> on a native button takes no focus, so the page uses <code>aria-disabled="true"</code>; a natively disabled button is passed over.</li>
+  <li id="mn-8"><strong>MN-8 Place.</strong> The list lies over the page, is not cut off by what it stands in, and stays in the window: it turns to the other side or scrolls inside itself. In a narrow window or with large text every item can be reached.</li>
+  <li id="mn-9"><strong>MN-9 Come and go.</strong> Items can be added, removed and changed while it is open. When the item with the focus goes, the focus goes to the next one, else the one before, else the button. When all items are replaced at once, it goes to the one at the same place. With no item left the button stays, and opening shows nothing; a menu with <code>open</code> and no item opens when the first item comes.</li>
+  <li id="mn-10"><strong>MN-10 Shared.</strong> <a href="/blocks/badge/#pp-3">PP-3</a> (never hidden), <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) hold. A page styles the button and the list from outside by the part names <code>button</code> and <code>list</code>.</li>
+</ul>
+
 <h3>Menu vs. select — the distinction this block draws</h3>
 <p>The platform, and every surveyed library, separates three concerns a value-select does not:</p>
 <we-data-table>
@@ -71,11 +86,11 @@
 
 <h3>Keyboard contract</h3>
 <ul>
-  <li><kbd>↓</kbd>/<kbd>↑</kbd> move between items (roving); <kbd>Home</kbd>/<kbd>End</kbd> jump to ends. In a <code>menubar</code>, <kbd>←</kbd>/<kbd>→</kbd> move along the bar and <kbd>↓</kbd> opens a menu.</li>
+  <li><kbd>↓</kbd>/<kbd>↑</kbd> move between items (roving); <kbd>Home</kbd>/<kbd>End</kbd> jump to ends (<a href="#mn-4">MN-4</a>). In a <code>menubar</code>, <kbd>←</kbd>/<kbd>→</kbd> move along the bar and <kbd>↓</kbd> opens a menu.</li>
   <li><kbd>→</kbd> on a submenu parent opens it and focuses its first item; <kbd>←</kbd> closes the current submenu and returns to its parent.</li>
-  <li><kbd>Enter</kbd>/<kbd>Space</kbd> invokes the item's command (toggles a checkable item).</li>
-  <li>A printable character seeks the next item with that prefix (Type-Ahead).</li>
-  <li><kbd>Esc</kbd> closes the menu and returns focus to the trigger; a context menu is summoned by <kbd>Shift</kbd>+<kbd>F10</kbd> or right-click.</li>
+  <li><kbd>Enter</kbd>/<kbd>Space</kbd> invokes the item's command (toggles a checkable item) (<a href="#mn-5">MN-5</a>).</li>
+  <li>A printable character seeks the next item with that prefix (Type-Ahead, <a href="#mn-4">MN-4</a>).</li>
+  <li><kbd>Esc</kbd> closes the menu and returns focus to the trigger (<a href="#mn-6">MN-6</a>); a context menu is summoned by <kbd>Shift</kbd>+<kbd>F10</kbd> or right-click.</li>
 </ul>
 
 <h3>Web Standards Alignment</h3>
