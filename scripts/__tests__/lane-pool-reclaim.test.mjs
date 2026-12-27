@@ -1091,7 +1091,16 @@ describe('what a removal counts as on origin, and what else it keeps', () => {
     expect(existsSync(dir)).toBe(true);
   });
 
-  const worktreeSamples = ['wt', ...[9, 10, 13, 34].map((n) => `w${String.fromCharCode(n)}t`)].map((name, i) => [i + 1, name]);
+  it('the sweep keeps a clone whose own settings hide work', () => {
+    const { poolDir, dir } = stray();
+    const list = join(base, 'left-out'); writeFileSync(list, 'orphan.txt\n');
+    git(['config', 'core.excludesFile', list], dir);
+    writeFileSync(join(dir, 'orphan.txt'), 'never pushed\n');
+    expect(sweep(poolDir).error).toMatch(/can hide work/);
+    expect(existsSync(join(dir, 'orphan.txt'))).toBe(true);
+  });
+
+  const worktreeSamples =['wt', ...[9, 10, 13, 34].map((n) => `w${String.fromCharCode(n)}t`)].map((name, i) => [i + 1, name]);
   const linked = (dir, path) => {
     appendFileSync(join(dir, '.git', 'info', 'exclude'), 'spare/\n.claude/\n');
     git(['worktree', 'add', '--quiet', '--detach', path, 'origin/main'], dir);
