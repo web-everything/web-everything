@@ -663,7 +663,7 @@ describe('runAgyDirectExec / geminiDirectTask — injected process mechanics', (
     expect(report).toMatchObject({ resumed: false, resumeConversationId: null, exitCode: code, events: { terminal: 'ERROR' } });
   });
 
-  it('writes the row of a launch that a signal ends, once, before the signal is re-delivered', async () => {
+  it.each(['SIGINT', 'SIGTERM', 'SIGHUP'])('writes the row of a launch that %s ends, once, before the signal is re-delivered', async (signal) => {
     const dir = tempDir();
     const child = new EventEmitter();
     child.pid = 12345;
@@ -676,12 +676,39 @@ describe('runAgyDirectExec / geminiDirectTask — injected process mechanics', (
     });
     try {
       const pending = runAgyDirectExec({ dir, task: 't', logFile: join(dir, 'events.jsonl'), stream: false, spawnFn: () => child, recordUsage });
-      process.emit('SIGTERM');
+      process.emit(signal);
+      // Let an unhandled signal case finish too, so the regression fails without hanging the suite.
+      child.emit('close', null);
       await pending;
       expect(rowsAtDelivery).toBe(1);
       expect(recordUsage).toHaveBeenCalledOnce();
       expect(recordUsage.mock.calls[0][0]).toMatchObject({ exit: null, timedOut: false });
     } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it.each(['SIGINT', 'SIGTERM', 'SIGHUP'].flatMap(signal => ['none', 'on', 'once'].map(listener => [signal, listener])))(
+    'accounts for concurrent direct launches before %s reaches the caller (%s)', async (signal, listener) => {
+    const dir = tempDir();
+    const first = fakeSpawn('', { hang: true }), second = fakeSpawn('', { hang: true });
+    const recordUsage = vi.fn(() => { throw Error('full'); });
+    const caller = vi.fn(() => expect(recordUsage).toHaveBeenCalledTimes(2));
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    if (listener !== 'none') process[listener](signal, caller);
+    const run = spawnFn => runAgyDirectExec({ dir, task: 't', logFile: join(dir, 'run.jsonl'), stream: false, spawnFn, recordUsage });
+    const pending = [run(first.fn), run(second.fn)];
+    try {
+      process.emit(signal);
+      expect(caller).toHaveBeenCalledTimes(listener === 'none' ? 0 : 1);
+      expect(recordUsage).toHaveBeenCalledTimes(2);
+      if (listener === 'none') expect(kill.mock.calls.filter(([pid]) => pid === process.pid)).toEqual([[process.pid, signal]]);
+      else expect(kill).not.toHaveBeenCalledWith(process.pid, signal);
+    } finally {
+      first.seen.child.emit('close', null);
+      second.seen.child.emit('close', null);
+      await Promise.all(pending);
+      process.removeListener(signal, caller);
       kill.mockRestore();
     }
   });
@@ -700,7 +727,7 @@ describe('runAgyDirectExec / geminiDirectTask — injected process mechanics', (
     const ledger = join(dir, 'agy-usage.jsonl');
     vi.stubEnv('WE_AGY_USAGE_LEDGER', ledger);
     const run = (spawnFn) => runAgyDirectExec({ dir, task: 't', logFile: join(dir, 'run.jsonl'), stream: false, spawnFn });
-    await run(fakeSpawn('').fn);
+    await run((...args) => Object.assign(fakeSpawn('').fn(...args), { pid: 12345 }));
     expect(existsSync(ledger)).toBe(false);
     await run((cli, argv, options) => nodeSpawn(process.execPath, ['-e', 'process.stdin.resume()'], options));
     expect(readFileSync(ledger, 'utf8').trim().split('\n')).toHaveLength(1);
@@ -708,15 +735,16 @@ describe('runAgyDirectExec / geminiDirectTask — injected process mechanics', (
 
   it.each([
     ['SIGINT', false], ['SIGINT', true], ['SIGTERM', false], ['SIGTERM', true],
+    ['SIGHUP', false], ['SIGHUP', true],
   ])('kills the child group and re-delivers %s (group kill throws: %s)', async (signal, groupKillThrows) => {
-    const counts = ['SIGINT', 'SIGTERM'].map((s) => process.listenerCount(s));
+    const counts = ['SIGINT', 'SIGTERM', 'SIGHUP'].map((s) => process.listenerCount(s));
     const dir = mkdtempSync(join(tmpdir(), 'we-direct-signal-test-'));
     const child = new EventEmitter();
     child.pid = 12345;
     child.kill = vi.fn(() => { queueMicrotask(() => child.emit('close', null)); });
     const kill = vi.spyOn(process, 'kill').mockImplementation((pid) => {
       if (pid === process.pid) {
-        expect(['SIGINT', 'SIGTERM'].map((s) => process.listenerCount(s))).toEqual(counts);
+        expect(['SIGINT', 'SIGTERM', 'SIGHUP'].map((s) => process.listenerCount(s))).toEqual(counts);
       } else if (groupKillThrows) throw new Error('group unavailable');
       return true;
     });
@@ -725,12 +753,13 @@ describe('runAgyDirectExec / geminiDirectTask — injected process mechanics', (
         dir, task: 't', logFile: join(dir, 'events.jsonl'), stream: false, spawnFn: () => child,
       });
       process.emit(signal);
+      child.emit('close', null);
       const result = await pending;
       expect(kill).toHaveBeenCalledWith(-12345, 'SIGKILL');
       expect(child.kill).toHaveBeenCalledWith('SIGKILL');
       expect(kill).toHaveBeenCalledWith(process.pid, signal);
       expect(result).toMatchObject({ code: null, timedOut: false });
-      expect(['SIGINT', 'SIGTERM'].map((s) => process.listenerCount(s))).toEqual(counts);
+      expect(['SIGINT', 'SIGTERM', 'SIGHUP'].map((s) => process.listenerCount(s))).toEqual(counts);
     } finally {
       kill.mockRestore();
       rmSync(dir, { recursive: true, force: true });

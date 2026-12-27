@@ -467,18 +467,21 @@ export async function runAgyDirectExec({
     const removeSignalListeners = () => {
       process.removeListener('SIGINT', onSigint);
       process.removeListener('SIGTERM', onSigterm);
+      process.removeListener('SIGHUP', onSighup);
     };
     const onSignal = (signal) => {
+      note(null);
       try {
         if (Number.isInteger(child.pid) && child.pid > 0) process.kill(-child.pid, 'SIGKILL');
       } catch { /* already gone, or process-group kill is unavailable */ }
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
       removeSignalListeners();
-      note(null);
-      process.kill(process.pid, signal);
+      // A caller-owned handler still receives the original signal. Restore default delivery only when alone.
+      if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
     };
     const onSigint = () => onSignal('SIGINT');
     const onSigterm = () => onSignal('SIGTERM');
+    const onSighup = () => onSignal('SIGHUP');
     const settle = (code) => {
       if (settled) return;
       settled = true;
@@ -501,8 +504,10 @@ export async function runAgyDirectExec({
       settle(null);
       return;
     }
-    process.on('SIGINT', onSigint);
-    process.on('SIGTERM', onSigterm);
+    // Account before a caller's handler can exit the process (including a once handler).
+    process.prependListener('SIGINT', onSigint);
+    process.prependListener('SIGTERM', onSigterm);
+    process.prependListener('SIGHUP', onSighup);
     timer = setTimeout(() => {
       timedOut = true;
       try {

@@ -697,6 +697,18 @@ export async function antigravityJudgeSpawn({
   const startedAt = Date.now();
   let result;
   let child;
+  let noted = false;
+  const note = (run) => {
+    if (noted) return;
+    noted = true;
+    try {
+      const record = recordUsage
+        ?? (spawnFn === nodeSpawn || (child instanceof ChildProcess && child.pid) ? appendAgyUsage : null);
+      record?.({ model, effort: effectiveEffort, taskKind: 'review', caller: 'antigravity-judge-spawn.mjs', stdout: run?.stdout,
+        durationMs: Date.now() - startedAt, exit: run?.code ?? null, timedOut: run?.timedOut }, { env });
+    } catch { /* a usage record never fails a review */ }
+  };
+  let removeSignalListeners = () => {};
   try {
     result = await new Promise((resolve, reject) => {
       try {
@@ -715,11 +727,25 @@ export async function antigravityJudgeSpawn({
       const settle = (r) => {
         if (settled) return;
         settled = true;
+        removeSignalListeners();
         if (firstTimer) clearTimeout(firstTimer);
         if (timer) clearTimeout(timer);
         if (grace) clearTimeout(grace);
         resolve(r);
       };
+      const onSignal = signal => {
+        note({ stdout: out, code: null, timedOut: killed });
+        removeSignalListeners();
+        try { child.kill('SIGKILL'); } catch { /* already gone */ }
+        // A caller-owned handler still receives the original signal. Restore default delivery only when alone.
+        if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+      };
+      const handlers = ['SIGINT', 'SIGTERM', 'SIGHUP'].map(signal => [signal, () => onSignal(signal)]);
+      removeSignalListeners = () => {
+        for (const [signal, handler] of handlers) process.removeListener(signal, handler);
+      };
+      // Account before a caller's handler can exit the process (including a once handler).
+      for (const [signal, handler] of handlers) process.prependListener(signal, handler);
       if (timeoutMs > 0) {
         // PARENT-IMPOSED WALL — `agy` has no CLI-side timeout that covers every wait (#3633 probe 17: its own
         // `--print-timeout` does not bound the internal auth wait). Mirrors `judgeSpawn`/`codexJudgeSpawn`'s
@@ -750,6 +776,7 @@ export async function antigravityJudgeSpawn({
       child.stdout?.on('data', (d) => { observe(d); out += d; });
       child.stderr?.on('data', (d) => { observe(d); err += d; });
       child.on('error', (e) => {
+        removeSignalListeners();
         if (firstTimer) clearTimeout(firstTimer);
         if (timer) clearTimeout(timer);
         if (grace) clearTimeout(grace);
@@ -768,13 +795,9 @@ export async function antigravityJudgeSpawn({
     recordScorecard({ ...evidence, model: 'unknown', provider: 'antigravity', dispatchKind: role, kind: 'review', role });
     throw error;
   } finally {
+    removeSignalListeners();
     try { removeFile(workDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
-    try {
-      const record = recordUsage
-        ?? (spawnFn === nodeSpawn || (child instanceof ChildProcess && child.pid) ? appendAgyUsage : null);
-      record?.({ model, effort: effectiveEffort, taskKind: 'review', caller: 'antigravity-judge-spawn.mjs', stdout: result?.stdout,
-        durationMs: Date.now() - startedAt, exit: result?.code ?? null, timedOut: result?.timedOut }, { env });
-    } catch { /* a usage record never fails a review */ }
+    note(result);
   }
 
   const wallMs = Date.now() - startedAt;

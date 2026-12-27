@@ -1,7 +1,7 @@
 /** Host-local, append-only accounting. Observations may include concurrent Codex runs;
  * quota deltas are bucket percentage points, not exact per-run billing. */
 import { appendFileSync, mkdirSync, readdirSync, statSync, fstatSync, lstatSync, realpathSync, openSync, readSync, closeSync } from 'node:fs';
-import { dirname, join, isAbsolute, resolve } from 'node:path';
+import { basename, dirname, join, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { daemonConveyorStateRoot } from './daemon-last-good.mjs';
@@ -209,12 +209,42 @@ export function appendCodexUsage(record, { env = process.env, ...io } = {}) {
   try { return appendRow(codexUsageLedgerPath(env), usageRow(record, env), io); } catch { return null; }
 }
 
+// Resolve existing files by identity, and missing files through their nearest existing parent.
+// An unreadable or dangling alias is not evidence that the files are separate: let the append fail closed.
+function ledgerIdentity(path, depth = 0) {
+  if (depth > 64) throw new Error('usage ledger path is too deep');
+  // Preserve symlink/.. traversal exactly as appendFileSync will see it.
+  const absolute = isAbsolute(path) ? path : `${process.cwd()}/${path}`;
+  try { return { path: realpathSync.native(absolute), stat: statSync(absolute, { bigint: true }) }; }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    try {
+      lstatSync(absolute);
+      throw new Error('usage ledger path has a dangling alias');
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    const parent = dirname(absolute);
+    if (parent === absolute) throw error;
+    return { path: join(ledgerIdentity(parent, depth + 1).path, basename(absolute)), stat: null };
+  }
+}
+
+function sameLedgerFile(left, right) {
+  const a = ledgerIdentity(left), b = ledgerIdentity(right);
+  if (a.stat && b.stat) return a.stat.dev === b.stat.dev && a.stat.ino === b.stat.ino;
+  // Before creation, conservatively separate case/Unicode variants on every filesystem.
+  return a.path.normalize('NFC').toLowerCase() === b.path.normalize('NFC').toLowerCase();
+}
+
 /** agy rows live beside the Codex ledger, not in it: its report and other counts take every ledger row for Codex. */
 export function agyUsageLedgerPath(env = process.env) {
   const codex = codexUsageLedgerPath(env);
   const path = env.WE_AGY_USAGE_LEDGER || join(dirname(codex), 'agy-usage.jsonl');
-  // Whatever the two settings say, the two ledgers never share a file.
-  return resolve(path) === resolve(codex) ? `${path}.agy` : path;
+  // Check fallback names too: an operator may have linked one to the Codex ledger already.
+  let candidate = path;
+  for (let attempt = 0; attempt < 8; attempt++, candidate += '.agy') {
+    if (!sameLedgerFile(candidate, codex)) return candidate;
+  }
+  throw new Error('usage ledgers alias after eight fallback names');
 }
 
 /** agy's own counts in the ledger's names. The ledger's `input` holds the cached part; agy's `input_tokens` does not.
