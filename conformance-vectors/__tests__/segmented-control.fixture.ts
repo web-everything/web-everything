@@ -21,7 +21,7 @@ export const samples = [
   'keeps the unknown word as value', 'lets the arrows choose a disabled one', 'lets a disabled one be pressed',
   'sends a disabled control', 'lets a disabled control be chosen in', 'keeps a disabled control as a stop',
   'sends the words in place of the value', 'sends an empty value when none is chosen',
-  'cuts off the options that do not fit', 'spills out of its place', 'does not take up an added option',
+  'cuts off the options that do not fit', 'hides options although there is room', 'spills out of its place', 'does not take up an added option',
   'does not let an added option be chosen', 'sends change when another one is removed',
   'chooses another when the chosen one is removed', 'sends no change when the chosen one is removed',
   'keeps sending the removed value', 'loses its stop when the chosen one is removed',
@@ -39,7 +39,7 @@ type Step = {
   attributes?: Attributes;
   options?: Option[];
   dir?: 'rtl';
-  width?: 'narrow';
+  width?: 'narrow' | 'wide';
   on?: string;
   key?: 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End' | ' ';
   held?: string;
@@ -243,6 +243,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     moreThanColour: !is('shows the choice by a colour alone'),
     warned: named ? is('warns although the control has a name') : !is('does not warn about a missing name'),
     reachable: narrow && is('cuts off the options that do not fit') ? options.slice(0, 2).map((o) => o.value) : options.map((o) => o.value),
+    seenAtOnce: is('hides options although there is room') || (narrow && is('cuts off the options that do not fit'))
+      ? options.slice(0, 2).map((o) => o.value) : options.map((o) => o.value),
     inPlace: !(narrow && is('spills out of its place')),
   };
 }

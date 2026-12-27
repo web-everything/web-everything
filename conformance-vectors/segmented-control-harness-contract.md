@@ -15,8 +15,8 @@ given to assistive technology.
 - `render`: build one control and wait until it is drawn. `attributes` are its settings; a setting with no value of its
   own is `true`. `options` lists the options in order, each with its `value`, its `words` and, when it is one that
   cannot be chosen, `disabled`. `dir` is `rtl` for a page that reads right to left; else the page reads left to right
-  and is in `en`. `width` is `narrow` when the control is given less width than its options need side by side. Set
-  everything before the control is connected. The control stands in a form.
+  and is in `en`. `width` is `narrow` when the control is given less width than its options need side by side, and
+  `wide` when it is given more. Set everything before the control is connected. The control stands in a form.
 - `tab`: the reader moves into the control with `Tab` from what stands before it.
 - `press`: press the option whose value is `on` with a pointer.
 - `key`: press that key where the focus is; `' '` is the space bar. `held` is a modifier held down with it.
@@ -53,13 +53,14 @@ each key, one sample that breaks that key MUST fail.
 | `value` | what the page reads as `value`; `null`: nothing |
 | `sent` | what the form would send now: each name to the list of the values sent under it, in order; empty: nothing |
 | `reachable` | the options that the reader can bring fully into view, by looking or by scrolling the control |
+| `seenAtOnce` | the options that are fully in view without scrolling the control or pressing anything |
 | `inPlace` | whether the control stays within the width it is given, so that the page need not scroll sideways for it |
 | `readings` | for each `read` step in order, the values of the keys named in it, as they were then |
 
 Inside `readings`: `choices`, `chosen`, `focused`, `stops`, `events` and `sent`, as above.
 
-`seenChosen`, `moreThanColour`, `reachable` and `inPlace` need a real browser or a screen; a person may have to look for
-`moreThanColour`. On a platform without a web page, a driver maps a group of choices and a form to what that platform
+`seenChosen`, `moreThanColour`, `reachable`, `seenAtOnce` and `inPlace` need a real browser or a screen; a person may
+have to look for `moreThanColour`. On a platform without a web page, a driver maps a group of choices and a form to what that platform
 has. A case with a key that a driver cannot read is reported as incomplete, with the name of each such key, and never
 as passed.
 
@@ -149,6 +150,7 @@ The case names are short for `segmented-control/row/<name>`.
 | sends the words in place of the value | `a-form-sends-the-chosen-value` | `sent` |
 | sends an empty value when none is chosen | `none-chosen-nothing-sent` | `sent` |
 | sends an empty value when none is chosen | `the-chosen-one-removed` | `sent` |
+| hides options although there is room | `wide-every-option-is-seen-at-once` | `seenAtOnce` |
 | cuts off the options that do not fit | `narrow-every-option-can-be-reached` | `reachable` |
 | spills out of its place | `narrow-every-option-can-be-reached` | `inPlace` |
 | does not take up an added option | `an-option-added` | `readings` |
@@ -185,7 +187,7 @@ real browser; elsewhere report those cases as not run.
 | SG-4 | `choosing-sends-input-and-change-once` `pressing-the-chosen-sends-nothing` `set-by-property` `set-by-attribute` `value-taken-away` `a-value-before-its-option` `unknown-value-by-property-changes-nothing` `unknown-value-by-attribute-changes-nothing` | the property set to nothing; a value given before its option by the property, or while another option is chosen; what the reader chooses before that option comes |
 | SG-5 | `a-disabled-one-is-never-the-start` `a-disabled-one-is-passed-over` `the-whole-control-disabled` | how a disabled option looks; an option or the chosen one becoming disabled later; `Home` and `End` with a disabled first or last one |
 | SG-6 | `a-form-sends-the-chosen-value` `a-reset-goes-back-to-the-value-attribute` `none-chosen-nothing-sent` `unknown-value-by-attribute-changes-nothing` `the-whole-control-disabled` | |
-| SG-7 | `narrow-every-option-can-be-reached` | whether it wraps or scrolls; that the focused option is scrolled into view |
+| SG-7 | `narrow-every-option-can-be-reached`, `wide-every-option-is-seen-at-once` | whether it wraps or scrolls; that the focused option is scrolled into view |
 | SG-8 | `an-option-added` `options-drawn-anew-keep-the-choice` `the-chosen-one-removed` | where the focus goes when the option that has it is removed; the chosen one moved or its value changed |
 
 Also not graded: help, error and required (IN-3 to IN-5, graded for the fields), dark pages, the size of a control and

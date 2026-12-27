@@ -40,6 +40,20 @@ describe('text field and number field on the model', () => {
     expect(broken(v, runVector(v))).toEqual([]);
   });
 
+  it('a very small step is neither lost nor written with an exponent', () => {
+    const tiny = (value: string) => ({
+      ...cases.find((v) => short(v.id) === 'decimals-of-the-step')!,
+      steps: [
+        { do: 'render', part: 'number-field', attributes: { label: 'Rate', min: '0', step: '0.0000001', value } },
+        { do: 'press', button: 'more' },
+      ],
+      expect: {},
+      observeVia: ['value', 'typed'],
+    }) as unknown as (typeof cases)[number];
+    expect(runVector(tiny('0'))).toMatchObject({ value: 1e-7, typed: '0.0000001' });
+    expect(runVector(tiny('0.0000002'))).toMatchObject({ value: 3e-7, typed: '0.0000003' });
+  });
+
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
   });

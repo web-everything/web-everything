@@ -52,6 +52,8 @@ export const samples = [
   'leaves the other cells as they were while the elements keep their places',
   'shows an element with a link where the link is refused', 'leaves an element with nothing to say as it is',
   'calls a decoration missing', 'takes the element that names a row for decoration', 'drops a given reason beside a decoration',
+  'looks for a link only at the element itself', 'shows a closed element where the link is refused',
+  'does not see a link that is refused later', 'leaves the focus nowhere when the element that had it goes',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -80,7 +82,11 @@ function runElements(vector: ConformanceVector, fault?: Sample): Record<string, 
   const stale = samePlaces && is('leaves the other cells as they were while the elements keep their places');
   const changes = (stale ? {} : set?.columns ?? {}) as Record<string, Partial<ColumnInput['properties']>>;
   const columns = (first.columns as ColumnInput[]).map((c) => ({
-    attributes: c.attributes, properties: { ...c.properties, ...changes[c.attributes.key] },
+    attributes: c.attributes,
+    properties: {
+      ...c.properties, ...changes[c.attributes.key],
+      ...(is('does not see a link that is refused later') ? { links: c.properties.links } : {}),
+    },
   }));
   const after = set && !is('leaves the elements at their old places') ? set.elements! : given;
   const plainOf = (list: ColumnInput[]) => runPlain({
@@ -127,7 +133,9 @@ function runElements(vector: ConformanceVector, fault?: Sample): Record<string, 
   // The link is judged as beside a text, whatever the element says.
   const asGiven = plainOf(filled(() => 'a text', (one) => one.link));
   for (const one of places) one.refused = cellOf(asGiven, one)?.refused ?? false;
-  const keptOut = (one: Place) => one.refused && (one.element.kind === 'link' || one.element.kind === 'closed')
+  const keptOut = (one: Place) => one.refused && (one.element.kind === 'link'
+    || (one.element.kind === 'holder' && !is('looks for a link only at the element itself'))
+    || (one.element.kind === 'closed' && !is('shows a closed element where the link is refused')))
     && !is('shows an element with a link where the link is refused');
   // A link that is given for an element is not used; a refusal is still said.
   const table = plainOf(filled(
@@ -152,10 +160,11 @@ function runElements(vector: ConformanceVector, fault?: Sample): Record<string, 
   const rebuilt: string[] = [];
   if (focus) {
     const held = given.find((one) => one.places.some((p) => p.column === focus.column && p.record === focus.record))!;
-    const now = after.find((one) => one.id === held.id)!.places[0];
-    focusOn = [now.record, now.column];
-    const moved = placeOf(given, held.id) !== placeOf(after, held.id);
-    if (set && !moved && is('takes an element out of its place in a redraw')) focusOn = 'part';
+    const now = after.find((one) => one.id === held.id)?.places[0];
+    if (now) focusOn = [now.record, now.column];
+    else focusOn = is('leaves the focus nowhere when the element that had it goes') ? 'other' : 'part';
+    const moved = now !== undefined && placeOf(given, held.id) !== placeOf(after, held.id);
+    if (set && now && !moved && is('takes an element out of its place in a redraw')) focusOn = 'part';
     if (set && !moved && is('builds a given element anew in a redraw')) {
       typed = '';
       rebuilt.push(...after.map((one) => one.id));
@@ -176,7 +185,7 @@ function runElements(vector: ConformanceVector, fault?: Sample): Record<string, 
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
   // Whatever an element shows, is called or leads to is in the page.
   const fromElements = stands.flatMap(({ element: one }) => [one.words, one.name, one.href]).filter(Boolean).join(' ');
-  const controls = stands.map((one) => one.element).filter((one) => ['button', 'link', 'field'].includes(one.kind)
+  const controls = stands.map((one) => one.element).filter((one) => ['button', 'link', 'holder', 'field'].includes(one.kind)
     && !(one.id === 'b' && is('keeps a button out of the keyboard order')));
   const targets = stands.flatMap((one) => {
     const link = is('uses the link given for an element') ? (one as Place).link as string : one.element.href;
