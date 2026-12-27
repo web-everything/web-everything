@@ -40,7 +40,11 @@
       answer: () => true, // what the guard "asked" answers
       leave: () => true, // what the guard "leave" answers
       load: () => 'data', // what the loader gives
-      wait: () => new Promise((resolve, reject) => { t.open.push({ resolve, reject }); }),
+      wait: (given) => new Promise((resolve, reject) => { // a loader gives its `signal` along
+        const end = (how) => (value) => { one.ended = true; how(value); };
+        const one = { signal: given?.signal, ended: false, resolve: end(resolve), reject: end(reject) };
+        t.open.push(one);
+      }),
       askBeforeLeaving,
       views: () => [...document.querySelectorAll('route-view')].map((view) => view.querySelector('h1')?.textContent ?? ''),
     };
