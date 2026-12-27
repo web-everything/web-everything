@@ -137,7 +137,7 @@ import { resolveExternalJurorSettings } from './review-seat-settings.mjs';
 import { agyRunEvidence, readAgyHold, saveAgyHold, agyEvidenceError } from './antigravity-run-evidence.mjs';
 import { hasAntigravityEffortSuffix } from './antigravity-model-effort.mjs';
 import { appendAgyUsage } from './codex-usage-ledger.mjs';
-import { spawn as nodeSpawn } from 'node:child_process';
+import { spawn as nodeSpawn, ChildProcess } from 'node:child_process';
 import {
   mkdtempSync, mkdirSync, rmSync, writeFileSync,
 } from 'node:fs';
@@ -647,8 +647,9 @@ export async function antigravityJudgeSpawn({
   // `--dangerously-skip-permissions`, so shell and writes stay denied. `role` labels the scorecard row.
   toolPolicy = 'none',
   role = 'advisory-review',
-  // One usage row per launch; an injected process writes none unless the caller injects the writer too.
-  recordUsage = spawnFn === nodeSpawn ? appendAgyUsage : () => {},
+  // One usage row per launch. Without an injected writer: for the real spawn, and for a wrapped one that started a
+  // real process. A stand-in child writes none.
+  recordUsage,
 } = {}) {
   if (firstOutputMs === undefined || cooldownMs === undefined) {
     const settings = resolveExternalJurorSettings({ env }).value;
@@ -695,9 +696,9 @@ export async function antigravityJudgeSpawn({
 
   const startedAt = Date.now();
   let result;
+  let child;
   try {
     result = await new Promise((resolve, reject) => {
-      let child;
       try {
         child = spawnFn(cli, argv, { cwd: spawnCwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
       } catch (e) {
@@ -769,7 +770,9 @@ export async function antigravityJudgeSpawn({
   } finally {
     try { removeFile(workDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
     try {
-      recordUsage({ model, effort: effectiveEffort, taskKind: 'review', caller: 'antigravity-judge-spawn.mjs', stdout: result?.stdout,
+      const record = recordUsage
+        ?? (spawnFn === nodeSpawn || (child instanceof ChildProcess && child.pid) ? appendAgyUsage : null);
+      record?.({ model, effort: effectiveEffort, taskKind: 'review', caller: 'antigravity-judge-spawn.mjs', stdout: result?.stdout,
         durationMs: Date.now() - startedAt, exit: result?.code ?? null, timedOut: result?.timedOut }, { env });
     } catch { /* a usage record never fails a review */ }
   }

@@ -1,8 +1,8 @@
 /** Mechanical tests only. Supplied live agy 1.2.2 streams are literal fixtures; real git regressions; no real agy processes. */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync, existsSync } from 'node:fs';
+import { execFileSync, spawn as nodeSpawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve, relative } from 'node:path';
 import { readAgyHold, saveAgyHold } from '../lib/antigravity-run-evidence.mjs';
@@ -661,6 +661,49 @@ describe('runAgyDirectExec / geminiDirectTask — injected process mechanics', (
     const report = await geminiDirectTask({ dir: tempDir(), task: 't', stream: false, execFn: fakeExec(), spawnFn });
     expect(spawnFn).toHaveBeenCalledTimes(1);
     expect(report).toMatchObject({ resumed: false, resumeConversationId: null, exitCode: code, events: { terminal: 'ERROR' } });
+  });
+
+  it('writes the row of a launch that a signal ends, once, before the signal is re-delivered', async () => {
+    const dir = tempDir();
+    const child = new EventEmitter();
+    child.pid = 12345;
+    child.kill = vi.fn(() => { queueMicrotask(() => child.emit('close', null)); });
+    const recordUsage = vi.fn();
+    let rowsAtDelivery;
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid) => {
+      if (pid === process.pid) rowsAtDelivery = recordUsage.mock.calls.length;
+      return true;
+    });
+    try {
+      const pending = runAgyDirectExec({ dir, task: 't', logFile: join(dir, 'events.jsonl'), stream: false, spawnFn: () => child, recordUsage });
+      process.emit('SIGTERM');
+      await pending;
+      expect(rowsAtDelivery).toBe(1);
+      expect(recordUsage).toHaveBeenCalledOnce();
+      expect(recordUsage.mock.calls[0][0]).toMatchObject({ exit: null, timedOut: false });
+    } finally {
+      kill.mockRestore();
+    }
+  });
+
+  it.each([
+    ['gemini-x-high', 'low', 'high'], ['gemini-x', 'low', 'low'], ['claude-sonnet-4-6', 'low', null],
+  ])('records the effort that applies for %s asked %s', async (model, effort, applied) => {
+    const dir = tempDir();
+    const recordUsage = vi.fn();
+    await runAgyDirectExec({ dir, task: 't', model, effort, logFile: join(dir, 'run.jsonl'), stream: false, spawnFn: fakeSpawn('').fn, recordUsage });
+    expect(recordUsage.mock.calls[0][0].effort).toBe(applied);
+  });
+
+  it('writes a row for a wrapped spawn that starts a real process, and none for a stand-in', async () => {
+    const dir = tempDir();
+    const ledger = join(dir, 'agy-usage.jsonl');
+    vi.stubEnv('WE_AGY_USAGE_LEDGER', ledger);
+    const run = (spawnFn) => runAgyDirectExec({ dir, task: 't', logFile: join(dir, 'run.jsonl'), stream: false, spawnFn });
+    await run(fakeSpawn('').fn);
+    expect(existsSync(ledger)).toBe(false);
+    await run((cli, argv, options) => nodeSpawn(process.execPath, ['-e', 'process.stdin.resume()'], options));
+    expect(readFileSync(ledger, 'utf8').trim().split('\n')).toHaveLength(1);
   });
 
   it.each([

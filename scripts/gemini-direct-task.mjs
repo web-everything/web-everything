@@ -85,7 +85,7 @@
 import { pickAgyEvidence, agyRunEvidence, readAgyHold, saveAgyHold } from './lib/antigravity-run-evidence.mjs';
 import { hasAntigravityEffortSuffix } from './lib/antigravity-model-effort.mjs';
 import { appendAgyUsage } from './lib/codex-usage-ledger.mjs';
-import { spawn as nodeSpawn, execFileSync } from 'node:child_process';
+import { spawn as nodeSpawn, execFileSync, ChildProcess } from 'node:child_process';
 import { mkdtempSync, existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, isAbsolute, dirname } from 'node:path';
@@ -423,8 +423,9 @@ export async function runAgyDirectExec({
   // Callers exercising quota behavior can inject both store operations explicitly.
   readHold = spawnFn === nodeSpawn ? readAgyHold : () => null,
   saveHold = spawnFn === nodeSpawn ? saveAgyHold : () => {},
-  // One usage row per launch; an injected process writes none unless the caller injects the writer too.
-  recordUsage = spawnFn === nodeSpawn ? appendAgyUsage : () => {},
+  // One usage row per launch. Without an injected writer: for the real spawn, and for a wrapped one that started a
+  // real process. A stand-in child writes none.
+  recordUsage,
 } = {}) {
   let argv = [];
   let stdinLine;
@@ -449,6 +450,20 @@ export async function runAgyDirectExec({
     let timer;
     let child;
     const startedAt = Date.now();
+    let noted = false;
+    const note = (code) => {
+      if (noted) return;
+      noted = true;
+      try {
+        const record = recordUsage
+          ?? (spawnFn === nodeSpawn || (child instanceof ChildProcess && child.pid) ? appendAgyUsage : null);
+        // The effort agy applies: a model id's own suffix wins, and some models take none.
+        const applied = hasAntigravityEffortSuffix(model) ? model.trim().split('-').at(-1)
+          : AGY_EFFORT_UNSUPPORTED_MODELS.includes(model?.trim()) ? null : effort;
+        record?.({ model, effort: applied, taskKind: review ? 'review' : 'worker', caller: 'gemini-direct-task.mjs', stdout: out,
+          durationMs: Date.now() - startedAt, exit: code, timedOut });
+      } catch { /* a usage record never fails a run */ }
+    };
     const removeSignalListeners = () => {
       process.removeListener('SIGINT', onSigint);
       process.removeListener('SIGTERM', onSigterm);
@@ -459,6 +474,7 @@ export async function runAgyDirectExec({
       } catch { /* already gone, or process-group kill is unavailable */ }
       try { child.kill('SIGKILL'); } catch { /* already gone */ }
       removeSignalListeners();
+      note(null);
       process.kill(process.pid, signal);
     };
     const onSigint = () => onSignal('SIGINT');
@@ -474,10 +490,7 @@ export async function runAgyDirectExec({
         code = 1;
         err += `agy: ${evidence.fallbackDecision}; quota reset ${evidence.quotaResetsAt ?? 'unknown'}`;
       }
-      try {
-        recordUsage({ model, effort, taskKind: review ? 'review' : 'worker', caller: 'gemini-direct-task.mjs', stdout: out,
-          durationMs: Date.now() - startedAt, exit: code, timedOut });
-      } catch { /* a usage record never fails a run */ }
+      note(code);
       resolvePromise({ stdout: out, stderr: err, code, timedOut, argv, ...evidence });
     };
     const recordError = (e) => { err += `${e.message}\n`; };

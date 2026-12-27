@@ -229,6 +229,16 @@ describe('Codex usage ledger', () => {
       expect(appendAgyUsage({ model: 1n }, { env: { WE_CODEX_USAGE_LEDGER: 'unused' }, mkdir: () => {}, append: () => {} })).toBeNull();
       expect(appendAgyUsage({}, { env: { WE_CODEX_USAGE_LEDGER: 'unused' }, mkdir: () => { throw Error('full'); } })).toBeNull();
     });
+    it.each([
+      ['the Codex ledger carries the agy name', root => ({ WE_CODEX_USAGE_LEDGER: join(root, 'agy-usage.jsonl') })],
+      ['the agy override names the Codex ledger', root => ({ WE_CODEX_USAGE_LEDGER: join(root, 'codex-usage.jsonl'), WE_AGY_USAGE_LEDGER: join(root, '.', 'codex-usage.jsonl') })],
+    ])('never shares a file with the Codex ledger when %s', (_name, settings) => fixture(root => {
+      const env = settings(root);
+      appendCodexUsage({}, { env });
+      expect(appendAgyUsage({ stdout: out() }, { env })).not.toBeNull();
+      expect(resolve(agyUsageLedgerPath(env))).not.toBe(resolve(codexUsageLedgerPath(env)));
+      expect(readCodexUsageReport({ env }).runs).toBe(1);
+    }));
     it('goes to a file of its own: the Codex ledger, its report and its burn rate never see an agy row', () => fixture(root => {
       const env = { WE_CODEX_USAGE_LEDGER: join(root, 'codex-usage.jsonl') };
       const now = Date.now(), window = { resetsAt: now + 3600000, lengthHours: 168, usedPercent: 50 };

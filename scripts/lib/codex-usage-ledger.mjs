@@ -1,7 +1,7 @@
 /** Host-local, append-only accounting. Observations may include concurrent Codex runs;
  * quota deltas are bucket percentage points, not exact per-run billing. */
 import { appendFileSync, mkdirSync, readdirSync, statSync, fstatSync, lstatSync, realpathSync, openSync, readSync, closeSync } from 'node:fs';
-import { dirname, join, isAbsolute } from 'node:path';
+import { dirname, join, isAbsolute, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { daemonConveyorStateRoot } from './daemon-last-good.mjs';
@@ -211,7 +211,10 @@ export function appendCodexUsage(record, { env = process.env, ...io } = {}) {
 
 /** agy rows live beside the Codex ledger, not in it: its report and other counts take every ledger row for Codex. */
 export function agyUsageLedgerPath(env = process.env) {
-  return env.WE_AGY_USAGE_LEDGER || join(dirname(codexUsageLedgerPath(env)), 'agy-usage.jsonl');
+  const codex = codexUsageLedgerPath(env);
+  const path = env.WE_AGY_USAGE_LEDGER || join(dirname(codex), 'agy-usage.jsonl');
+  // Whatever the two settings say, the two ledgers never share a file.
+  return resolve(path) === resolve(codex) ? `${path}.agy` : path;
 }
 
 /** agy's own counts in the ledger's names. The ledger's `input` holds the cached part; agy's `input_tokens` does not.

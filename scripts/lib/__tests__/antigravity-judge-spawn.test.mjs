@@ -13,6 +13,7 @@ import {
 import {
   existsSync, readFileSync, mkdtempSync, rmSync,
 } from 'node:fs';
+import { spawn as nodeSpawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // #3383 mechanical-dispatcher Gap 1 fix — `antigravityJudgeSpawn` now calls `recordAntigravityRunScorecard`
@@ -497,6 +498,23 @@ describe('antigravityJudgeSpawn — exercised over an injected spawn (real temp 
     expect(recordUsage).toHaveBeenCalledTimes(2);
     const again = await judge(fakeSpawn({ stdout: resultJsonl(OK_RESULT) }).fn, () => { throw Error('full'); });
     expect(again.value).toEqual(ok.value);
+  });
+
+  it('writes a row for a wrapped spawn that starts a real process, and none for a stand-in', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-row-test-'));
+    const ledger = join(dir, 'agy-usage.jsonl');
+    const judge = spawnFn => antigravityJudgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, spawnFn,
+      env: { ...process.env, WE_AGY_USAGE_LEDGER: ledger }, readHold: () => null, saveHold: () => {}, persistTranscript: () => null });
+    const answer = `process.stdin.resume();process.stdin.on('end',()=>console.log(${JSON.stringify(resultJsonl(OK_RESULT))}))`;
+    try {
+      await judge(fakeSpawn({ stdout: resultJsonl(OK_RESULT) }).fn);
+      expect(existsSync(ledger)).toBe(false);
+      const real = await judge((cli, argv, options) => nodeSpawn(process.execPath, ['-e', answer], options));
+      expect(real.value).toEqual(OK_RESULT.structured_output);
+      expect(readFileSync(ledger, 'utf8').trim().split('\n')).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('returns the conversation_id as sessionId, costUsd 0, and the structured_output value', async () => {
