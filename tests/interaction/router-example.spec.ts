@@ -838,6 +838,25 @@ test.describe('the dialog of a leave guard belongs to its router', () => {
     expect(await path(page)).toBe('/app/leave');
   });
 
+  test('a yes to going to a page is none to a step back to the same address', async ({ page }) => {
+    await open(page, '/app/b');
+    await go(page, '/app/leave');
+    await dialog(page);
+    await go(page, '/app/b');
+    await page.evaluate(() => {
+      const { navigation } = window as any;
+      navigation.addEventListener('navigate', (event: any) => { // the agreed step is cancelled, and its info goes on with a step back
+        event.preventDefault();
+        const { committed, finished } = navigation.back({ info: event.info });
+        for (const end of [committed, finished]) end.catch(() => {});
+      }, { once: true });
+    });
+    await answer(page, 0, true);
+    await waiting(page, 2);
+    await settled(page);
+    expect(await path(page)).toBe('/app/leave');
+  });
+
   test("a page's own Map as info does not keep a yes", async ({ page }) => {
     await open(page, '/app/leave');
     await shows(page, 'leave');
@@ -1004,6 +1023,43 @@ for (const [how, moves] of [['cancels a navigation', false], ['moves the view an
     await settled(page);
     await shows(page, 'asked');
     expect((await read(page, 'asked')).length).toBe(4);
+  });
+}
+
+test('a later listener cancels a navigation after a guard has failed: nobody is asked again, and the page stays as it is', async ({ page }) => {
+  const cancelled = async () => {
+    await page.evaluate(() => { (window as any).navigation.addEventListener('navigate', (event: Event) => event.preventDefault(), { once: true }); });
+    expect(await go(page, '/app/b')).not.toBe('done');
+    await settled(page);
+  };
+  await open(page, '/app/a');
+  await shows(page, 'a');
+  await page.evaluate(() => { document.querySelector('route-view h1')!.id = 'edited'; });
+  await set(page, 'answer', '() => { throw new Error("broken"); }');
+  expect(await go(page, '/app/asked')).toContain('broken');
+  await set(page, 'answer', '() => true');
+  await cancelled();
+  expect((await read(page, 'asked')).length).toBe(1);
+  expect(await page.evaluate(() => !!document.getElementById('edited'))).toBe(true);
+});
+
+for (const kind of ['push', 'replace', 'reload', 'traverse'] as const) {
+  test(`a later listener cancels a navigation: the visit that is started again is still a ${kind} for its guard`, async ({ page }) => {
+    await open(page, '/app/asked');
+    await shows(page, 'asked');
+    if (kind !== 'reload') await go(page, '/app/a');
+    await page.evaluate(() => { const { t } = window as any; t.kinds = []; t.answer = (to: any) => { t.kinds.push(to.navigationType); return t.wait(); }; });
+    if (kind === 'traverse') await startStep(page, -1);
+    else if (kind === 'reload') await page.evaluate(() => { const { committed, finished } = (window as any).navigation.reload(); for (const end of [committed, finished]) end.catch(() => {}); });
+    else await start(page, '/app/asked', { history: kind });
+    await waiting(page, 1);
+    await page.evaluate(() => { (window as any).navigation.addEventListener('navigate', (event: Event) => event.preventDefault(), { once: true }); });
+    expect(await go(page, '/app/b')).not.toBe('done');
+    await waiting(page, 2);
+    expect(await read(page, 'kinds')).toEqual([kind, kind]);
+    await answer(page, 1, true);
+    await shows(page, 'asked');
+    expect(await path(page)).toBe('/app/asked');
   });
 }
 
