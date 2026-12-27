@@ -514,7 +514,8 @@ export const probeTimeRule = (timeoutMs) => {
     `YOUR TIME. You are stopped ${minutes} minutes after you start, and without an answer by then the whole review is lost.`,
     `Run \`date -u\` first, and again before each longer step. Read the riskiest changes first and all of the diff before you`,
     `plant errors. Give your answer by minute ${answerBy}; start no test run that may not end by then. Never pass over what you did not get`,
-    'to: if a part of the diff is unread, report that as a finding of its own that names the files, and do not accept.',
+    'to: if a part of the diff is unread, report that as a finding of its own, and do not accept.',
+    'Leave `file` empty (`file: ""`) and name every unread file in `summary` so the citation gate retains this finding.',
     'Set `disposition: "blocker"` on this incomplete-review finding even if the three direction answers would otherwise carve it out.',
   ].join('\n');
 };
