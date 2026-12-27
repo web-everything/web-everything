@@ -796,6 +796,93 @@ test.describe('the dialog of a leave guard belongs to its router', () => {
     });
   }
 
+  // A reload and a replace act on the entry that is current, so a yes to them holds for that entry only. The other kinds go to
+  // a page, from whichever entry. The entry changes here with no page drawn: to the same address, while its loader still runs.
+  for (const { kind, onEntry } of [
+    { kind: 'push', onEntry: false }, { kind: 'replace', onEntry: true }, { kind: 'reload', onEntry: true },
+    { kind: 'back', onEntry: false }, { kind: 'forward', onEntry: false },
+  ] as const) {
+    test.describe(`a yes to a step of the kind ${kind}`, () => {
+      /** Starts a step of this kind from the page shown; `info` goes along. */
+      const act = (page: Page, how: string, info = false) => page.evaluate(([type, kept]) => {
+        const { t, navigation } = window as any;
+        const options = kept ? { info: t.kept } : {};
+        const { committed, finished } = type === 'push' || type === 'replace' ? navigation.navigate('/app/b', { ...options, history: type }) : navigation[type as string](options);
+        for (const end of [committed, finished]) end.catch(() => {});
+      }, [how, info] as const);
+      const entry = (page: Page) => page.evaluate(() => (window as any).navigation.currentEntry.id as string);
+      const ask = async (page: Page) => {
+        await open(page, '/app/b');
+        await go(page, '/app/full', { history: 'push' });
+        await go(page, '/app/b', { history: 'push' });
+        await step(page, -1);
+        await shows(page, 'full');
+        await dialog(page);
+        await set(page, 'load', 't.wait');
+        await act(page, kind);
+        await waiting(page, 1);
+      };
+      /** Another entry becomes current, and the page asked about is still shown. */
+      const change = async (page: Page) => {
+        const before = await entry(page);
+        await start(page, '/app/full', { history: 'push' });
+        await waiting(page, 2);
+        await answer(page, 1, true);
+        await waiting(page, 3); // its loader
+        expect(await entry(page)).not.toBe(before);
+        await shows(page, 'full');
+      };
+      /** The step that was agreed to is cancelled, and its info is kept. */
+      const cancel = async (page: Page) => {
+        await page.evaluate(() => { const { t, navigation } = window as any; navigation.addEventListener('navigate', (event: any) => { event.preventDefault(); t.kept = event.info; }, { once: true }); });
+        await answer(page, 0, true);
+        await poll(() => page.evaluate(() => (window as any).t.kept !== undefined)).toBe(true);
+        await settled(page);
+      };
+      const again = kind === 'back' || kind === 'forward' ? 'push' : kind; // after a yes, the page is gone to
+      const loads = async (page: Page) => (await read(page, 'loads')).length as number;
+      /** The step passes, and nobody is asked: only a reload opens something, the loader of its page. */
+      const goesOn = async (page: Page, act: () => Promise<unknown>) => {
+        const before = [await opened(page), await loads(page)];
+        await act();
+        const more = kind === 'reload' ? 1 : 0;
+        if (more) await poll(() => loads(page)).toBe(before[1] + 1);
+        else await poll(() => path(page)).toBe('/app/b');
+        await settled(page);
+        expect([await opened(page), await loads(page)]).toEqual([before[0] + more, before[1] + more]);
+      };
+      /** The step does not pass: the entry and the page stay, no loader starts, and there are this many new questions. */
+      const stays = async (page: Page, act: () => Promise<unknown>, questions: number) => {
+        const before = [await entry(page), await opened(page), await loads(page)] as const;
+        await act();
+        await waiting(page, before[1] + questions);
+        await settled(page);
+        expect([await entry(page), await opened(page), await loads(page), await path(page)]).toEqual([before[0], before[1] + questions, before[2], '/app/full']);
+      };
+
+      test('holds while the entry stays the same', async ({ page }) => {
+        await ask(page);
+        await cancel(page);
+        await goesOn(page, () => act(page, again, true));
+      });
+
+      test(`that comes after another entry is current ${onEntry ? 'does nothing' : 'still leads there'}`, async ({ page }) => {
+        await ask(page);
+        await change(page);
+        const yes = () => answer(page, 0, true);
+        await (onEntry ? stays(page, yes, 0) : goesOn(page, yes));
+      });
+
+      test(`that is used after another entry is current ${onEntry ? 'does not hold: it is asked again' : 'still holds'}`, async ({ page }) => {
+        await ask(page);
+        await cancel(page);
+        await change(page);
+        const use = () => act(page, again, true);
+        await (onEntry ? stays(page, use, 1) : goesOn(page, use));
+      });
+    });
+  }
+
   test('a yes goes with its own step only: one that a listener starts meanwhile is asked about', async ({ page }) => {
     await open(page, '/app/leave');
     await dialog(page);
