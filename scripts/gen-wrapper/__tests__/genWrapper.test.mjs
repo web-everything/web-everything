@@ -185,7 +185,10 @@ describe('Vue property updates without DOM coercion', () => {
     draw({ label: 'Muted', pressed: true });
     expect(element.pressed).toBe(false);
     draw({ label: 'Mute', pressed: undefined });
-    expect(writes).toEqual([...expected, false]);
+    // Left out again: back to what the element had before anything was given, and only once.
+    expect(writes).toEqual([...expected, false, null]);
+    draw({ label: 'Mute again', pressed: undefined });
+    expect(writes).toEqual([...expected, false, null]);
     // Giving the prop again resumes ownership, even if its value is unchanged.
     const bindings = draw({ label: 'Mute', pressed: true });
     expect(element.pressed).toBe(true);
@@ -207,6 +210,42 @@ describe('Vue property updates without DOM coercion', () => {
       expect(element.value).toBe(initial);
     },
   );
+});
+
+describe('Vue properties that are left out, and Vue\'s own hooks', () => {
+  const vueOf = (members, events = []) => {
+    const source = generateWrapper({ kind: 'class', customElement: true, name: 'Lamp', tagName: 'x-lamp', attributes: [], members, events }, 'vue');
+    const { code } = transformSync(source.replace(/^import .*$/gm, ''), { loader: 'ts', format: 'cjs' });
+    const module = { exports: {} };
+    new Function('module', 'defineComponent', 'h', code)(module, (options) => options, (_tag, bindings) => bindings);
+    return module.exports.default;
+  };
+  const field = (name, text) => ({ kind: 'field', name, type: { text } });
+
+  it('a property that is left out gets back what each element had before', () => {
+    const props = { enabled: true, size: 9 };
+    const render = vueOf([field('enabled', 'boolean'), field('size', 'number')]).setup(props, { slots: {}, emit: () => {} });
+    const element = { enabled: false, size: 3 };
+    render().onVnodeBeforeMount({ el: element });
+    expect(element).toEqual({ enabled: true, size: 9 });
+    props.enabled = undefined;
+    render().onVnodeBeforeUpdate({ el: element });
+    expect(element).toEqual({ enabled: false, size: 9 });
+    // Another element of the same component keeps its own first values.
+    const other = { enabled: true, size: 5 };
+    render().onVnodeBeforeMount({ el: other });
+    props.size = undefined;
+    render().onVnodeBeforeUpdate({ el: other });
+    expect(other).toEqual({ enabled: true, size: 5 });
+  });
+
+  it('refuses an event that would take the place of the hook before the mount', () => {
+    expect(() => vueOf([field('enabled', 'boolean')], [{ name: 'vnode-before-mount' }])).toThrow('two names that become one, "onVnodeBeforeMount"');
+  });
+
+  it('refuses an event that would take the place of the hook before an update', () => {
+    expect(() => vueOf([field('enabled', 'boolean')], [{ name: 'vnode-before-update' }])).toThrow('two names that become one, "onVnodeBeforeUpdate"');
+  });
 });
 
 describe('flag, don\'t fake', () => {

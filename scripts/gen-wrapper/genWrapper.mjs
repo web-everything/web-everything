@@ -592,7 +592,11 @@ function vueWrapper(decl) {
   const { attrs, props, names } = givenOf(decl);
   const evs = eventsOf(decl);
   assertNames(decl, names);
-  assertNames(decl, evs.map((e) => [e.name, eventHandlerName(e.name)]));
+  // An event may not take the name of the two hooks that set the properties: Vue would run only one of them.
+  assertNames(decl, [
+    ...['onVnodeBeforeMount', 'onVnodeBeforeUpdate'].map((hook) => [`Vue's own ${hook}`, hook]),
+    ...evs.map((e) => [e.name, eventHandlerName(e.name)]),
+  ]);
 
   const propDefs = [
     ...attrs.map((a) => vueProp(attrFieldName(a), a.loose ? 'null' : vuePropCtor(a.type), isWord(a.name))),
@@ -630,6 +634,7 @@ ${propDefs}
   setup(props, { slots, emit }) {
 ${props.length ? `    let $last: unknown;
     const $previous = new Map<string, unknown>();
+    const $first = new Map<string, unknown>();
 ` : ''}    return () => {
 ${props.length ? `      const $given = new Map<string, unknown>([
 ${props.map((p) => `        [${JSON.stringify(p.name)}, props.${propName(p.name)}],`).join('\n')}
@@ -638,9 +643,14 @@ ${props.map((p) => `        [${JSON.stringify(p.name)}, props.${propName(p.name)
       const $setProperties = ($node: { el: unknown }) => {
         if (!$node.el) return;
         const $element = $node.el as Record<string, unknown>;
-        if ($node.el !== $last) { $previous.clear(); $last = $node.el; }
+        if ($node.el !== $last) { $previous.clear(); $first.clear(); $last = $node.el; }
         for (const [name, value] of $given) {
-          if (value === undefined) { $previous.delete(name); continue; }
+          if (value === undefined) {
+            // One that is left out again gets back what the element had before the wrapper set it.
+            if ($previous.delete(name)) $element[name] = $first.get(name);
+            continue;
+          }
+          if (!$first.has(name)) $first.set(name, $element[name]);
           if (!$previous.has(name) || !Object.is($previous.get(name), value)) {
             $element[name] = value;
             $previous.set(name, value);
