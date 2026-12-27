@@ -26,7 +26,7 @@ const EVERYWHERE = {
     '**package.json', '**package-lock.json', '**npm-shrinkwrap.json', '**pnpm-lock.yaml', '**pnpm-workspace.yaml', '**.npmrc', '**.pnpmfile.cjs', 'patches/'],
   'who may approve or merge': ['.github/', '**release-please*'],
   // the second line is what every agent with push and merge rights is told; the rest are the usual names of a guard
-  'guards on these': ['.githooks/', '.husky/', '.claude/', '.gitmodules', '**could-let-somebody-in**',
+  'guards on these': ['.githooks/', '.husky/', '.claude/', '.gitmodules', '**.gitattributes', '**could-let-somebody-in**',
     '**CLAUDE.md', '**AGENTS.md', 'docs/agent/', 'agent-memory-src/',
     '**sanitiz**', '**sanitis**', '**escapemarkup**', '**escape-markup**', '**escapehtml**', '**escape-html**', '**htmlescape**', '**html-escape**',
     '**trusted-html**', '**trustedhtml**', '**trusted-type**', '**trustedtype**', '**permission**', '**authoriz**', '**authentic**',
@@ -38,9 +38,10 @@ export const WAY_IN_PATHS = Object.freeze({
   'web-everything/web-everything': repository({
     'sign-in and access': ['guard/', 'identity/', 'permissions/'],
     // Everything the deploy job's build loads or runs just before the step that holds its token.
-    // Templates under src/ answer no: they hold text, and none starts with `---js` front matter, which would run in that
-    // build. could-let-somebody-in.test.mjs fails for one that does until its path is listed here.
-    'reachable from outside': ['.eleventy.js', 'eleventy/', 'blocks/renderers/jsx/', 'src/_data/**.*js', 'src/**.11tydata.*', 'src/**.11ty.*',
+    // A page template can run any code while that build runs, and so can any file it includes, so they belong here for as long as the build and
+    // the step with the token share one job. Once deploy.yml has two jobs, that line can go.
+    'reachable from outside': ['src/**.njk', 'src/**.html', 'src/**.md', 'src/**.liquid', 'src/_includes/', 'src/_layouts/',
+      '.eleventy.js', 'eleventy/', 'blocks/renderers/jsx/', 'src/_data/**.*js', 'src/**.11tydata.*', 'src/**.11ty.*',
       // Plateau's deploy build loads this through Frontier UI's intent resolver.
       'webtraits/intentProfileResolver.ts', '**tsconfig*.json', '**.nvmrc'],
     'keys and secrets': ['PUBLIC-CONTENT.md'],
@@ -61,6 +62,8 @@ export const WAY_IN_PATHS = Object.freeze({
       // The production Vite config loads these before later steps receive secrets on the same runner.
       'src/build-runner/', 'src/explorer-runs/', 'src/backlog-view/', 'tests/fixtures/board-seeds.ts', 'packages/saas/src/web-docs/',
       'src/telemetry/', 'src/graduation/'],
+    // what puts the text or the link of a record on the page, and what the local reader runs beside its key
+    'guards on these': ['src/plateau/types/', 'src/plateau/data/', 'src/plateau/feed/feed.ts', 'src/explorer-history/'],
     'keys and secrets': ['tools/live-adapters/', 'tools/wip-publisher/', 'src/diagnostics/', 'tools/explorer/authRecipe.ts', 'src/delivery/delivery-validate.ts'],
     'who may approve or merge': ['tools/drain-daemon/', 'scripts/', 'packages/saas/src/profiles/'],
   }),
@@ -69,14 +72,22 @@ export const WAY_IN_PATHS = Object.freeze({
     'reachable from outside': ['embed/', 'tools/maas/', '.eleventy.js', 'tools/component-render/',
       // Plateau's production Vite config imports this plugin and its catalog.
       'tools/intent-resolver/',
+      // makes the script that tools/maas/ serves to other sites
+      'tools/gen-wrapper/',
       // what the web-everything deploy job builds or bundles from here before the token step: both build:tools
       // entries and the two webtheme folders its token scripts transpile
       'blocks/badge/', 'blocks/card/', 'blocks/tag/', 'blocks/light-leaf/', 'blocks/renderers/component-render/', 'blocks/renderers/data-table/',
       'blocks/renderers/serializeMarkup.ts', 'tools/data-table-build/', 'webtheme/', 'plugs/webtheme/', '**tsconfig*.json', '**.nvmrc'],
+    // reads the keys of the model providers
+    'keys and secrets': ['blocks/renderers/upgrader/analyzers/'],
     'who may approve or merge': ['scripts/', 'web-everything.commit', 'packages/auto-update-orchestrator/'],
     'guards on these': ['blocks/content-security/', 'blocks/guard/', 'plugs/webguards/', 'plugs/guardsUnplugged.ts',
       // what a value from data may put into markup or a link
-      'plugs/core/attributeSafety.ts', 'plugs/webdirectives/ssr/', 'blocks/breadcrumb/Breadcrumb.ts'],
+      'plugs/core/attributeSafety.ts', 'plugs/webdirectives/ssr/', 'blocks/breadcrumb/Breadcrumb.ts',
+      'plugs/webexpressions/CustomTextNodeRegistry.ts', 'plugs/webvalidation/stripFrameworkMarkup.ts', 'packages/jsx-runtime/',
+      'blocks/rich-text-editor/', 'packages/rich-text-editor-slate/', 'blocks/router/', 'blocks/state-view/', 'blocks/app-shell/', 'blocks/button/',
+      'blocks/disclosure-nav/', 'blocks/sectioned-nav/', 'blocks/detail-panel/', 'blocks/record-lanes/', 'blocks/record-list/', 'blocks/record-table/',
+      'blocks/renderers/pagination/', 'blocks/renderers/audit-timeline/', 'blocks/renderers/decision-trace/', 'blocks/renderers/status-indicator/'],
   }),
   'longshoreai/longshore': repository({
     'reachable from outside': ['packages/runner-**', 'packages/executor-**', 'packages/builder/', 'packages/starter/', 'packages/rehearse/', 'packages/workspaces/'],

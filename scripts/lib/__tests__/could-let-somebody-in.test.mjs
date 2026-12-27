@@ -67,9 +67,9 @@ describe('could a fault here let somebody in', () => {
   });
 
   it.each([
-    [WE, 'blocks/button/button.ts'], [WE, 'src/_includes/card.njk'], [WE, 'src/_data/blocks/button.json'], [WE, 'scripts/gen-wrapper/cli.mjs'],
+    [WE, 'blocks/button/button.ts'], [WE, 'src/css/card.css'], [WE, 'src/_data/blocks/button.json'], [WE, 'scripts/gen-wrapper/cli.mjs'],
     ['plateauapp/plateau-app', 'src/plateau/views/board.ts'], ['plateauapp/plateau-app', 'src/styles/main.css'],
-    ['frontier-ui/frontierui', 'blocks/button/Button.ts'], ['longshoreai/longshore', 'docs/modules/operator-feed.md'],
+    ['frontier-ui/frontierui', 'blocks/tooltip/Tooltip.ts'], ['longshoreai/longshore', 'docs/modules/operator-feed.md'],
   ])('a plain change answers no: %s %s', (repo, path) => {
     expect(ask(repo, path)).toMatchObject({ answer: false });
   });
@@ -93,6 +93,16 @@ describe('could a fault here let somebody in', () => {
       'disk-keeper/src/index.mjs', 'review-policy/src/sensitive-shape.mjs', 'a-new-package/src/index.mjs', 'operator-feed/src/index.mjs', 'operator-feed/src/screen.mjs']
       .map(path => ['longshoreai/longshore', `packages/${path}`]), ['longshoreai/longshore', 'contracts/hold.json'],
     ['longshoreai/longshore', 'packages/drain/src/index.mjs'], ['frontier-ui/frontierui', 'packages/vite-plugin/package.json'],
+    // From one sweep over every file of three repositories: what runs in a build beside a token, and what holds or calls a check of markup, links or keys.
+    ...['src/_includes/card.njk', 'src/_includes/block-descriptions/router-example/route-view.mjs', 'src/_layouts/base.txt', 'src/index.html', 'src/posts/first.md', '.gitattributes'].map(path => [WE, path]),
+    ...['src/plateau/types/platform-settings/decide.mjs', 'src/plateau/types/brief/report-format.mjs', 'src/plateau/data/dom.ts', 'src/plateau/data/text-only.test.ts',
+      'src/plateau/feed/feed.ts', 'src/plateau/types/feed/views.ts', 'src/explorer-history/view.ts'].map(path => ['plateauapp/plateau-app', path]),
+    ...['blocks/rich-text-editor/engine.ts', 'packages/rich-text-editor-slate/serialize.ts', 'packages/jsx-runtime/renderToString.ts', 'plugs/webexpressions/CustomTextNodeRegistry.ts',
+      'blocks/router/RouteLinkBehavior.ts', 'blocks/state-view/StateView.ts', 'blocks/app-shell/AppShell.ts', 'blocks/button/Button.ts', 'blocks/button/ButtonHostElement.ts',
+      'blocks/disclosure-nav/DisclosureNav.ts', 'blocks/sectioned-nav/SectionedNav.ts', 'blocks/detail-panel/DetailPanelElement.ts', 'blocks/record-lanes/RecordLanesElement.ts',
+      'blocks/record-list/RecordRowElement.ts', 'blocks/record-table/RecordTableElement.ts', 'blocks/renderers/pagination/index.ts', 'blocks/renderers/audit-timeline/index.ts',
+      'blocks/renderers/decision-trace/index.ts', 'blocks/renderers/status-indicator/index.ts', 'plugs/webvalidation/stripFrameworkMarkup.ts', 'tools/gen-wrapper/cli.ts',
+      'blocks/renderers/upgrader/analyzers/modelComponent.ts'].map(path => ['frontier-ui/frontierui', path]),
     [WE, 'vitest.setup.ts'], [WE, 'vitest.shared.ts'], [WE, 'vitest.globalSetup.mjs'],
     [WE, 'blocks/renderers/jsx/htmlToJsx.ts'], [WE, 'blocks/renderers/jsx/dialect.ts'], [WE, 'src/_data/site.cjs'], [WE, 'src/_data/new.mjs'],
     [WE, 'src/posts/posts.11tydata.js'], [WE, 'src/page.11ty.cjs'], [WE, 'tsconfig.json'], [WE, '.nvmrc'],
@@ -157,7 +167,6 @@ describe('could a fault here let somebody in', () => {
     const NOT_A_GUARD = {
       'capability-manifest/guard.ts': 'warns a developer in dev mode and blocks nothing',
       'contracts/guard.ts': 'types only',
-      'src/_includes/': 'site text about the standards',
       'tools/trait-enforcer/traitManifestContract.ts': 'the characters allowed in a trait name',
     };
     const word = /sanitiz|sanitis|escape|trusted|isadmin|permission|allow|authori[sz]|authenti|csrf|xss|guard/i;
@@ -227,7 +236,7 @@ describe('could a fault here let somebody in', () => {
     expect(imported('scripts/lib/review-red-team-policy.mjs')).not.toContain(store);
   });
 
-  it.each(['src/tokens.css', 'src/design-tokens/colors.ts', 'src/design-token-theming.njk', 'src/author.njk', 'src/authors.ts', 'blocks/tokenizer.ts', 'src/designTokens.ts',
+  it.each(['src/tokens.css', 'src/design-tokens/colors.ts', 'src/design-token-theming.css', 'src/author.css', 'src/authors.ts', 'blocks/tokenizer.ts', 'src/designTokens.ts',
     'src/designToken.ts', 'src/authorCard.ts'])(
     'a word that only looks like an access name answers no: %s', path => {
       for (const repo of Object.keys(WAY_IN_PATHS)) expect(ask(repo, path), repo).toMatchObject({ answer: false });
