@@ -31,6 +31,37 @@ export const samples = [
   'hides the name from assistive technology too', 'gives the pieces names of its own', 'reads a label as markup',
   'writes the key on the box', 'forgets the level when other is opened', 'lets the keyboard reach only the first row',
   'hides the name from sight unasked',
+  'ignores table-hidden',
+  'ignores a table-hidden that the page sets later',
+  'keeps the table left out once it was',
+  'leaves out the words beside the map with the table',
+  'keeps a row for what is too small to press',
+  'makes no link of a box',
+  'gives a linked box to the pointer only',
+  'gives a linked box to the keyboard only',
+  'gives a linked box no name',
+  'does not say where a box leads',
+  'gives the followed page a handle',
+  'sends the whole address as referrer',
+  'asks for an address before it is pressed',
+  'links a refused address',
+  'stops on a box without a link',
+  'links a box without a name',
+  'makes a box that opens a link instead',
+  'leaves out the row link of a box that opens',
+  'gives away the link of a hidden record',
+  'links an object that lacks what it needs',
+  'links an object of an unknown kind or state',
+  'leaves out the origin of an address object on the page\'s own site',
+  'says nothing of a text that names another address',
+  'says nothing of a refused link in the row',
+  'does not say where the link of a row leads',
+  'says nothing in the row of a text that names another address',
+  'drops the link with an amount that is not known',
+  'looks only at the first of several entries',
+  'announces new amounts',
+  'writes numbers in the form of another language',
+  'rounds a small amount to zero',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -40,16 +71,19 @@ type Lists = {
   links?: unknown[]; absences?: (Entry | Entry[])[]; coverage?: ({ used: number; of: number; missing: number } | null)[];
   unassigned?: (boolean | null)[];
 };
+type LinkObject = {
+  kind?: string; state?: string; href?: string; origin?: string; standard?: string; id?: string; reason?: string; flag?: string;
+};
 type Step = {
-  do: string; on?: unknown[]; key?: string; width?: number; textSize?: number; direction?: string; motion?: string;
-  attributes?: Record<string, string>; properties?: Lists;
+  do: string; lang?: string; on?: unknown[]; key?: string; width?: number; textSize?: number; direction?: string; motion?: string;
+  attributes?: Record<string, string | null>; properties?: Lists;
 };
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
   const first = steps[0];
   const is = (sample: Sample) => fault === sample;
-  const attributes: Record<string, string> = { ...first.attributes };
+  const attributes = { ...first.attributes } as Record<string, string>;
   const p: Lists = { ...first.properties };
   let warned = false;
   const warn = () => { if (!is('does not warn the developer')) warned = true; };
@@ -92,7 +126,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
     const own = (i: number): { n: number | null; why: string | null } => {
       const raw = p.absences?.[i];
-      const entries = Array.isArray(raw) ? raw : [raw];
+      const entries = (Array.isArray(raw) ? raw : [raw]).slice(0, is('looks only at the first of several entries') ? 1 : undefined);
       const value = p.values?.[i];
       if (entries.some((e) => e?.reason === 'hidden' || e?.hidden === true)) return { n: null, why: 'hidden' };
       if (value === null || value === undefined || value === '') {
@@ -249,7 +283,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (how === 'press' && on[0] !== 'trail' && is('does not open by a press')) return;
     if (how === 'Enter' && is('does not open by Enter')) return;
     if (how === ' ' && is('does not open by a blank')) return;
-    if (on[0] === 'box') open(on[1] as number, 'box');
+    if (on[0] === 'box') {
+      const now = view();
+      const item = now.alone.find((one) => one.r === on[1]);
+      if (!(item && item.opens && boxLink(now.tree, item))) open(on[1] as number, 'box');
+    }
     else if (on[0] === 'row') {
       if (!is('does not open from a row') && !is('gives no way in from a row')) open(on[1] as number, 'rows');
     } else if (on[0] === 'trail') back(on[1]);
@@ -259,17 +297,85 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
   };
 
+  const hasTableOff = () => attributes['table-hidden'] !== undefined && !is('ignores table-hidden');
+  let tableOff = hasTableOff();
+
+  type Address = { href: string; origin: string; refused: boolean; saysOrigin: boolean; otherText: boolean };
+  /** The address that a link input leads to, or that it is refused, or null where it is no link. */
+  const resolve = (raw: unknown): Address | null => {
+    if (raw === null || raw === undefined || raw === '') return null;
+    const refused = { href: String(raw), origin: '', refused: true, saysOrigin: false, otherText: false };
+    let address: unknown = raw;
+    let ofAddress = false;
+    let otherText = false;
+    if (typeof raw === 'object') {
+      const link = raw as LinkObject;
+      const loose = is('links an object of an unknown kind or state') && link.href !== undefined;
+      if (link.kind !== 'address' && link.kind !== 'record' && !loose) return refused;
+      if (link.state === 'absent') return null;
+      if (link.state === 'refused') return link.reason ? refused : null;
+      if (link.state !== 'resolved' && !loose) return refused;
+      const whole = link.kind === 'record' ? link.standard && link.id : link.origin;
+      if (!link.href || (!whole && !loose && !is('links an object that lacks what it needs'))) return null;
+      address = link.href;
+      ofAddress = link.kind === 'address';
+      otherText = link.flag === 'text-names-another-address';
+    }
+    if (typeof address !== 'string') return refused;
+    const url = new URL(address, 'https://app.example/list');
+    const plain = (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password;
+    const saysOrigin = url.origin !== 'https://app.example'
+      || (ofAddress && !is('leaves out the origin of an address object on the page\'s own site'));
+    return plain ? { href: url.href, origin: url.origin, refused: false, saysOrigin, otherText } : refused;
+  };
+
+  /** The link of a record, where it may be drawn. */
+  const linkOf = (tree: ReturnType<typeof read>, r: number) => {
+    if (tree.own(r).why === 'unknown' && is('drops the link with an amount that is not known')) return null;
+    if (!p.labels?.[r] && !is('links a box without a name')) return null;
+    if (tree.own(r).why === 'hidden' && !is('gives away the link of a hidden record')) return null;
+    const link = resolve(p.links?.[r]);
+    return link && (!link.refused || is('links a refused address')) ? link : null;
+  };
+
+  /** The link that the box of an item is. */
+  const boxLink = (tree: ReturnType<typeof read>, item: { r: number; opens: boolean }) => (
+    is('makes no link of a box') || (item.opens && !is('makes a box that opens a link instead'))
+      ? null : linkOf(tree, item.r));
+
+  /** What the level that is shown holds, and which of it has a row in the part's own table. */
+  const draw = () => {
+    const now = view();
+    const { items, ordered, rest } = now;
+    const listed = [...ordered, ...items.filter((item) => !ordered.includes(item) && !(item.unassigned && is('spreads the unassigned over the others')))];
+    const rows = listed.filter((item) => !(item.why === 'unreadable' && is('drops an unreadable amount without a word')));
+    const shown = !tableOff ? rows : rows.filter((item) => is('keeps a row for what is too small to press') && rest.includes(item));
+    return { ...now, rows, shown };
+  };
+  let rowsBefore: number[] = [];
+
   setLevel(attributes.level);
   let redraws = 0;
   for (const step of steps.slice(1)) {
     if (step.do === 'press') act(step.on!, 'press');
-    else if (step.do === 'focus') focusOn = step.on![0] === 'row' ? 'rows' : step.on;
+    else if (step.do === 'focus') {
+      const now = view();
+      const item = now.alone.find((one) => one.r === step.on![1]);
+      const link = item && boxLink(now.tree, item);
+      const stop = step.on![0] !== 'box' || !link || !is('gives a linked box to the pointer only');
+      if (stop) focusOn = step.on![0] === 'row' ? 'rows' : step.on;
+    }
     else if (step.do === 'key') {
       const where = steps[steps.indexOf(step) - 1].on!;
       act(where, step.key!);
     } else if (step.do === 'set') {
       const path = trailOf().keys;
+      rowsBefore = draw().shown.map((item) => item.r);
       Object.assign(attributes, step.attributes);
+      for (const [name, value] of Object.entries(step.attributes ?? {})) if (value === null) delete attributes[name];
+      if (!is('ignores a table-hidden that the page sets later')) {
+        tableOff = hasTableOff() || (tableOff && is('keeps the table left out once it was'));
+      }
       Object.assign(p, step.properties);
       redraws = is('draws after each change') ? Object.keys({ ...step.attributes, ...step.properties }).length : 1;
       if (step.attributes?.level !== undefined) {
@@ -289,7 +395,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
   }
 
-  const { tree, items, ordered, alone, rest, total } = view();
+  const { tree, items, alone, rest, total, rows: all, shown } = draw();
   const width = first.width ?? 800;
   const expected = vector.expect as Record<string, unknown>;
   const list = (name: string) => (expected[name] as string[] | undefined) ?? [];
@@ -303,20 +409,25 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const secrets = items.reduce((t, item) => t + item.secret, 0);
   const shareBase = total + (is('shares the level as if the hidden amount counted') ? secrets : 0);
 
-  const listed = [...ordered, ...items.filter((item) => !ordered.includes(item) && !(item.unassigned && is('spreads the unassigned over the others')))];
-  const rows = listed.filter((item) => !(item.why === 'unreadable' && is('drops an unreadable amount without a word')));
+  const wordsGone = tableOff && is('leaves out the words beside the map with the table');
   const ownLabel = is('ignores own-label') ? 'itself' : attributes['own-label'] ?? 'itself';
   const name = (item: (typeof items)[number]) => (item.itself ? ownLabel : p.labels?.[item.r] ?? '');
   const byRecord = <T>(pick: (item: (typeof items)[number]) => T | undefined) =>
-    Object.fromEntries(rows.flatMap((item) => { const value = pick(item); return value === undefined ? [] : [[item.r, value]]; }));
-  const records = (test: (item: (typeof items)[number]) => boolean) => rows.filter(test).map((item) => item.r).sort((a, b) => a - b);
+    Object.fromEntries(shown.flatMap((item) => { const value = pick(item); return value === undefined ? [] : [[item.r, value]]; }));
+  const records = (test: (item: (typeof items)[number]) => boolean) => shown.filter(test).map((item) => item.r).sort((a, b) => a - b);
 
   const noted = (item: (typeof items)[number]) => (is('leaves the note out of the row') ? undefined : p.notes?.[item.r] ?? undefined);
-  const linked = (item: (typeof items)[number]) => (is('makes no link in the row') ? undefined : (p.links?.[item.r] as string | null | undefined) ?? undefined);
+  const linked = (item: (typeof items)[number]) => (is('makes no link in the row')
+    || (item.opens && is('leaves out the row link of a box that opens')) ? undefined : linkOf(tree, item.r)?.href);
+  const links = alone.flatMap((item) => { const link = boxLink(tree, item); return link ? [{ item, link }] : []; });
+  const rowLink = (item: (typeof items)[number]) => (linked(item) === undefined ? null : linkOf(tree, item.r));
+  const byBox = <T>(pick: (one: (typeof links)[number]) => T) => Object.fromEntries(links.map((one) => [one.item.r, pick(one)]));
+  const boxLinks = is('gives a linked box to the keyboard only') ? {} : byBox((one) => one.link.href);
+  const boxKeyLinks = is('gives a linked box to the pointer only') ? {} : byBox((one) => one.link.href);
   const unit = is('writes no unit') ? '' : attributes.unit ?? '';
 
-  const missing = rows.filter((item) => item.why !== null);
-  const unplaced = level === null && !is('drops a box whose parent is not there')
+  const missing = wordsGone ? [] : all.filter((item) => item.why !== null);
+  const unplaced = !wordsGone && level === null && !is('drops a box whose parent is not there')
     ? tree.unplaced.map((i) => [i, p.values?.[i]]) : [];
   const trail = trailOf().names;
   const emptyWords = !nothing ? ''
@@ -326,9 +437,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const hideName = attributes['caption-hidden'] !== undefined && !is('ignores caption-hidden');
   const caption = attributes.label;
 
+  const spelled = (n: number) => (first.lang === undefined ? String(n)
+    : n.toLocaleString(is('writes numbers in the form of another language') ? 'en' : first.lang));
   const seen = [
     hideName ? '' : caption, level === null ? '' : trail.join(' '), emptyWords, zeroWords, unit,
-    ...rows.flatMap((item) => [name(item), noted(item) ?? '', item.n === null ? item.why : String(item.n)]),
+    ...shown.flatMap((item) => [name(item), noted(item) ?? '', item.n === null ? item.why : spelled(item.n)]),
+    ...missing.flatMap((item) => [name(item), item.why]),
   ].join(' ');
   const extras: string[] = [];
   if (is('keeps a hidden number in a tooltip')) {
@@ -336,11 +450,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   }
   if (is('writes the key on the box')) extras.push(...tree.keys.map(String));
   if (is('counts the hidden amount in the sums')) extras.push(...items.map((item) => String(item.n)));
-  const everything = [seen, caption, ...extras].join(' ');
+  const addresses = [...shown.map((item) => linked(item) ?? ''), ...Object.values(boxLinks), ...Object.values(boxKeyLinks)];
+  const everything = [seen, caption, ...addresses, ...extras].join(' ');
 
   const pieces = [
-    ...(caption ? ['caption'] : []), ...(boxes.length ? ['mark'] : []), ...(rows.length ? ['row', 'name', 'value'] : []),
-    ...(rows.some((item) => item.opens) ? ['action'] : []), ...(rows.some(noted) ? ['note'] : []), ...(rows.some(linked) ? ['link'] : []), ...(missing.length ? ['absence'] : []),
+    ...(caption ? ['caption'] : []), ...(boxes.length ? ['mark'] : []), ...(shown.length ? ['row', 'name', 'value'] : []),
+    ...(shown.some((item) => item.opens) ? ['action'] : []), ...(shown.some(noted) ? ['note'] : []), ...(shown.some(linked) || links.length ? ['link'] : []), ...(missing.length ? ['absence'] : []),
     ...(unplaced.length ? ['left-out'] : []),
   ];
   const own = is('gives the pieces names of its own');
@@ -351,14 +466,39 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     boxes: [...boxes, ...zeroBoxes],
     areas,
     boxNames: alone.map(name),
-    opens: alone.filter((item) => item.opens).map((item) => item.r),
-    rowOrder: rows.map((item) => item.r),
-    rowNames: rows.map((item) => (is('cuts the name in the row too') && name(item).length > 20 ? `${name(item).slice(0, 20)}…` : name(item))),
+    opens: alone.filter((item) => item.opens && !boxLink(tree, item)).map((item) => item.r),
+    boxStops: [
+      ...alone.filter((item) => item.opens || is('stops on a box without a link')
+        || (boxLink(tree, item) && !is('gives a linked box to the pointer only'))).map((item) => item.r),
+      ...(rest.length ? ['other'] : []),
+    ],
+    boxLinks,
+    boxKeyLinks,
+    boxLinkNames: byBox((one) => (is('gives a linked box no name') ? '' : name(one.item))),
+    boxOrigins: is('does not say where a box leads') ? {} : Object.fromEntries(links
+      .filter((one) => one.link.saysOrigin).map((one) => [one.item.r, one.link.origin])),
+    boxWarnings: is('says nothing of a text that names another address') ? []
+      : links.filter((one) => one.link.otherText).map((one) => one.item.r).sort((a, b) => a - b),
+    noHandle: !is('gives the followed page a handle'),
+    originOnly: !is('sends the whole address as referrer'),
+    askedFor: is('asks for an address before it is pressed'),
+    rowsBefore,
+    rowOrder: shown.map((item) => item.r),
+    rowNames: shown.map((item) => (is('cuts the name in the row too') && name(item).length > 20 ? `${name(item).slice(0, 20)}…` : name(item))),
     amounts: byRecord((item) => item.n),
     unitWritten: unit !== '',
     shares: byRecord((item) => (item.n === null || !total ? undefined : Math.round((item.n / shareBase) * 100))),
     notes: byRecord(noted),
     linkTargets: byRecord(linked),
+    rowOrigins: is('does not say where the link of a row leads') ? {} : byRecord((item) => {
+      const link = rowLink(item);
+      return link?.saysOrigin ? link.origin : undefined;
+    }),
+    rowWarnings: is('says nothing in the row of a text that names another address') ? [] : records((item) => rowLink(item)?.otherText === true),
+    rowRefused: is('says nothing of a refused link in the row') ? [] : records((item) => Boolean(p.labels?.[item.r])
+      && tree.own(item.r).why !== 'hidden' && !rowLink(item) && resolve(p.links?.[item.r])?.refused === true),
+    readsZero: is('rounds a small amount to zero') ? records((item) => item.n !== null && item.n < 0.001) : records((item) => item.n === 0),
+    announced: is('announces new amounts') && steps.some((step) => step.do === 'set'),
     rowOpens: is('gives no way in from a row') ? [] : records((item) => item.opens),
     rowsReached: records(() => true).slice(0, is('lets the keyboard reach only the first row') ? 1 : undefined),
     aside: Object.fromEntries(missing.map((item) => [item.r, item.why])),

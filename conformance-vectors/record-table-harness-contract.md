@@ -80,6 +80,8 @@ by column.
 | `saysUnknownZone` | whether visible words say that the part does not know the zone name |
 | `saysReaderZone` | whether visible words say that its times are in the reader's zone |
 | `strokes` | for the trend line of the first record, each unbroken stroke in order, as the places of the readings it joins, counted from zero; a lone mark is a stroke of one reading. On the web the numbers come from `data-readings`, and the driver MUST compare them with the drawing: a stroke draws something, has one point for each reading that it names, and its points follow each other in the order of the readings; the strokes stand one after the other in that order too, and between the last point of one and the first point of the next nothing is drawn. A stroke for which one of these is not so is given as `not as drawn` in place of its readings, never as what it says |
+| `marked` | the places of the readings of the trend line of the first record that have the mark of the last reading: the look that, in a line of two readings, sets the second apart from the first |
+| `markedBefore` | what `marked` was before the last `set` |
 | `gapSaid` | whether the cell of that trend line says in words that a reading given cannot be drawn |
 | `images` | how many images assistive technology finds in the part |
 | `reached` | the expected texts that a reader can read at this width, with the keyboard alone: as shown, or after scrolling or opening a row |
@@ -201,6 +203,9 @@ pass every case for which it has no line.
 | shows trend text that was to be hidden | `trend/the-line-is-decoration-beside-its-text` | `noText` |
 | hides the words of a missing value with the trend text | `trend/hidden-trend-text-never-hides-a-missing-value` | `reasonsSaid` |
 | draws a trend line for a missing value | `trend/hidden-trend-text-never-hides-a-missing-value` | `strokes` |
+| draws a missing reading as zero | `trend/the-last-mark-is-for-the-newest-reading-only` | `marked` `strokes` |
+| marks the last reading it can draw | `trend/the-last-mark-is-for-the-newest-reading-only` | `marked` |
+| gives the newest reading no mark | `trend/the-last-mark-is-for-the-newest-reading-only` | `markedBefore` |
 | drops a column that is for wide screens | `narrow/values-stay-reachable-and-said-where` | `reached` |
 | does not say where the values are | `narrow/values-stay-reachable-and-said-where` | `whereSaid` |
 | counts the records from one | `names/each-record-carries-its-place` | `places` |
@@ -298,7 +303,7 @@ reads them. Each rule below says what has no case.
 | RT-7 | `structure/empty-keeps-the-headers`, `structure/empty-with-no-column` | `empty-hidden`, and the part's own words without `empty` |
 | RT-8 | `narrow/values-stay-reachable-and-said-where` | a row that opens, which a part MAY draw |
 | RT-9 | `trend/the-line-is-decoration-beside-its-text`, `trend/hidden-trend-text-never-hides-a-missing-value` | hidden trend text beside a link or a state word |
-| RT-10 | `trend/a-gap-stays-a-gap` | |
+| RT-10 | `trend/a-gap-stays-a-gap`, `trend/the-last-mark-is-for-the-newest-reading-only` | |
 | RT-11 | `element/*` | a partial count beside an element; a column with `format` `date-time` or `status`; a search that reads the element's words |
 
 ## Running them against an implementation

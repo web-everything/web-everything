@@ -8,7 +8,7 @@ shape.
 ## Steps
 
 - `render`: build one tree map with `attributes` (attribute name to text) and `properties` (the lists). Set everything
-  before the element is connected, and wait until it is drawn. The page's language is `en`. The page is served over
+  before the element is connected, and wait until it is drawn. The page's language is `en`, or `lang` when given. The page is served over
   `https` from `https://app.example/list`, and no request has to reach another site. `width` is the width of the box in
   CSS pixels. `textSize`, when given, is the text size that the reader has set, in per cent of the usual one.
   `direction`, when given, is the direction of the page's text. `motion`, when `reduce`, means that the reader asks for
@@ -17,7 +17,7 @@ shape.
 - `focus`: put the keyboard focus on what `on` names.
 - `key`: press the key `key` (`Enter`, or a blank) where the focus is, and wait until the part is drawn.
 - `set`: set `attributes` and `properties` of the tree map, all in the same turn of the page's script, with the part in
-  place. Then wait until it is drawn again.
+  place. An attribute given as `null` is taken away from the part. Then wait until it is drawn again.
 
 A record is named by its place in the lists, counted from zero. `on` is `["box", record]` (the box of that record on the
 map), `["row", record]` (what opens it in its row), `["other"]` (the box for several records) or `["trail", name]` (that
@@ -29,7 +29,8 @@ Each name in `observeVia` is a key of `expect`. The driver returns one value for
 last step, never taken from `expect` (a list of expected texts or names only says what to look for). Prove the driver
 first: for each key, one sample that breaks that key MUST fail. The "map" is the drawing of boxes, and a "box" is a
 shape on it that stands for one record or for several. The "rows" are the level shown, given as text. The "level" is
-whole, or the record whose inside is shown. Where a value is given "by record", it is a set of pairs whose names are the
+whole, or the record whose inside is shown. A row of the part's own table is there also when only sight, or only
+assistive technology, gets it. Where a value is given "by record", it is a set of pairs whose names are the
 record numbers written as text.
 
 | Key | The driver returns |
@@ -45,6 +46,21 @@ record numbers written as text.
 | `shares` | by record, the share of the level written in its row, in whole per cent; a row without one is not in the answer |
 | `notes` | by record, the note written in its row; a row without one is not in the answer |
 | `linkTargets` | by record, the full address that a press on the link of its row would follow; a row without a link is not in the answer |
+| `rowOrigins` | by record, the origin (scheme, host and port) written beside the link of its row; a row with none written is not in the answer |
+| `rowWarnings` | the records whose row says that the text of its link names another address, smallest number first |
+| `rowRefused` | the records whose row says that its link is not allowed, smallest number first |
+| `readsZero` | the records whose row gives the amount as 0, such as `0` or `0.00`, smallest number first |
+| `announced` | whether assistive technology is given an announcement after a `set` |
+| `rowsBefore` | what `rowOrder` was before the last `set` |
+| `boxStops` | the boxes of the map that the keyboard stops on, in the order in which the part holds them, each as in `boxes` |
+| `boxLinks` | by record, the full address that a press with a pointer on its box would follow; a box that follows none is not in the answer |
+| `boxKeyLinks` | by record, the full address that `Enter` would follow with the focus on its box; a box where it would follow none is not in the answer |
+| `boxLinkNames` | by record, for each box that assistive technology finds as a link, the name that it gives that link |
+| `boxOrigins` | by record, for each box that is a link, the origin (scheme, host and port) written with its name; a box with none written is not in the answer |
+| `boxWarnings` | the records of the boxes that are links and say that their text names another address, smallest number first |
+| `noHandle` | whether the page that the link of a box or row opens gets no handle on this one |
+| `originOnly` | whether following such a link sends no referrer beyond the origin of this page |
+| `askedFor` | whether the part asked for a link's address before anybody pressed it |
 | `rowOpens` | the records whose rows offer a way to open them, smallest number first |
 | `rowsReached` | the records whose rows a reader can read at this width with the keyboard alone, as shown or after scrolling, smallest number first |
 | `aside` | by record, for each record that the words beside the map list as having no area for want of an amount, its `data-missing` word |
@@ -79,7 +95,7 @@ record numbers written as text.
 | `foreignPieces` | the `data-piece` names on the part that are neither in the list of RS-1 nor start with `x-` |
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
 
-**Web only:** `noElement`, `piecesHeld`, `foreignPieces`, `level`. A case with a key that a driver on another platform, or
+**Web only:** `noElement`, `piecesHeld`, `foreignPieces`, `level`, `noHandle`, `originOnly`. A case with a key that a driver on another platform, or
 any driver, cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
@@ -111,6 +127,11 @@ pass every case for which it has no line.
 | shows only what a box has itself | `room/less-movement` | `boxes` |
 | shows only what a box has itself | `redraw/new-amounts-keep-level-and-focus` | `boxes` `areas` `focusOn` |
 | shows only what a box has itself | `text/keys-are-never-shown` | `boxes` |
+| shows only what a box has itself | `table/set-leaves-it-out` | `rowsBefore` `boxes` |
+| shows only what a box has itself | `table/taken-away-brings-it-back` | `rowOrder` `amounts` `boxes` |
+| shows only what a box has itself | `table/a-box-too-small-to-press-gets-no-row` | `boxes` `otherSays` |
+| shows only what a box has itself | `links/a-box-that-opens-stays-what-it-is` | `boxes` |
+| shows only what a box has itself | `links/a-hidden-record-that-opens-gives-no-link` | `opens` |
 | gives an open box no box for itself | `amounts/an-open-box-shows-itself` | `boxes` `areas` `boxNames` |
 | gives an open box no box for itself | `hidden/the-level-between` | `boxes` `areas` `amounts` `shares` |
 | gives an open box no box for itself | `unassigned/inside-a-box` | `boxes` `areas` |
@@ -148,12 +169,19 @@ pass every case for which it has no line.
 | counts the hidden amount in the sums | `hidden/every-sum-above-says-so` | `amounts` `sameWhateverHidden` |
 | counts the hidden amount in the sums | `hidden/the-level-between` | `boxes` `areas` `amounts` `shares` `nowhere` `sameWhateverHidden` |
 | counts the hidden amount in the sums | `hidden/the-box-itself` | `sameWhateverHidden` |
+| counts the hidden amount in the sums | `links/the-link-of-a-hidden-record-is-given-nowhere` | `sameWhateverHidden` |
+| counts the hidden amount in the sums | `hidden/one-of-several-entries-says-so` | `sameWhateverHidden` |
 | shares the level as if the hidden amount counted | `hidden/every-sum-above-says-so` | `sameWhateverHidden` |
 | shares the level as if the hidden amount counted | `hidden/the-level-between` | `shares` `sameWhateverHidden` |
 | shares the level as if the hidden amount counted | `hidden/the-box-itself` | `sameWhateverHidden` |
+| shares the level as if the hidden amount counted | `links/the-link-of-a-hidden-record-is-given-nowhere` | `sameWhateverHidden` |
+| shares the level as if the hidden amount counted | `hidden/one-of-several-entries-says-so` | `sameWhateverHidden` |
 | keeps a hidden number in a tooltip | `hidden/every-sum-above-says-so` | `nowhere` `sameWhateverHidden` |
 | keeps a hidden number in a tooltip | `hidden/the-level-between` | `nowhere` `sameWhateverHidden` |
 | keeps a hidden number in a tooltip | `hidden/the-box-itself` | `nowhere` `sameWhateverHidden` |
+| keeps a hidden number in a tooltip | `table/the-words-beside-the-map-stay` | `nowhere` |
+| keeps a hidden number in a tooltip | `links/the-link-of-a-hidden-record-is-given-nowhere` | `nowhere` `sameWhateverHidden` |
+| keeps a hidden number in a tooltip | `hidden/one-of-several-entries-says-so` | `nowhere` `sameWhateverHidden` |
 | gives every box the same area | `amounts/a-box-shows-its-own-and-all-below` | `areas` |
 | gives every box the same area | `amounts/an-open-box-shows-itself` | `areas` |
 | gives every box the same area | `amounts/nothing-itself-is-no-gap` | `areas` |
@@ -186,11 +214,13 @@ pass every case for which it has no line.
 | keeps the order given | `redraw/the-open-box-is-gone` | `boxes` `areas` |
 | keeps the order given | `text/keys-are-never-shown` | `boxes` |
 | draws what is too small on its own | `areas/what-is-too-small-goes-into-other` | `boxes` `otherSays` |
+| draws what is too small on its own | `table/a-box-too-small-to-press-gets-no-row` | `boxes` `otherSays` |
 | ignores max-boxes | `areas/max-boxes-does-the-same-by-count` | `boxes` `areas` `otherSays` |
 | ignores max-boxes | `areas/other-is-opened-and-the-level-stays` | `boxes` `areas` |
 | takes a max-boxes that cannot be read as one | `areas/a-max-boxes-that-cannot-be-read-counts-as-not-given` | `boxes` |
 | says how many are in other and not how much | `areas/what-is-too-small-goes-into-other` | `otherSays` |
 | says how many are in other and not how much | `areas/max-boxes-does-the-same-by-count` | `otherSays` |
+| says how many are in other and not how much | `table/a-box-too-small-to-press-gets-no-row` | `otherSays` |
 | sends an event when other is opened | `areas/other-is-opened-and-the-level-stays` | `events` |
 | does not open other | `areas/other-is-opened-and-the-level-stays` | `boxes` `areas` |
 | spreads the unassigned over the others | `unassigned/comes-last-and-looks-neutral` | `boxes` `areas` `rowOrder` |
@@ -203,12 +233,14 @@ pass every case for which it has no line.
 | drops a box whose parent is not there | `wrong/a-circle-and-an-own-parent` | `unplaced` |
 | drops a box whose parent is not there | `wrong/a-key-twice` | `unplaced` |
 | drops a box whose parent is not there | `pieces/carry-their-names` | `piecesHeld` |
+| drops a box whose parent is not there | `table/the-words-beside-the-map-stay` | `unplaced` |
 | draws a circle in the top level | `wrong/a-circle-and-an-own-parent` | `boxes` `unplaced` `warned` |
 | lets the second of two equal keys count | `wrong/a-key-twice` | `boxes` `unplaced` `amounts` `warned` |
 | does not warn the developer | `wrong/no-parent-there` | `warned` |
 | does not warn the developer | `wrong/a-circle-and-an-own-parent` | `warned` |
 | does not warn the developer | `wrong/a-key-twice` | `warned` |
 | does not warn the developer | `open/an-unknown-level-shows-the-whole` | `warned` |
+| does not warn the developer | `table/the-words-beside-the-map-stay` | `warned` |
 | does not open by a press | `areas/other-is-opened-and-the-level-stays` | `boxes` `areas` |
 | does not open by a press | `open/a-press-on-a-box` | `trail` `boxes` `events` `focusOn` |
 | does not open by a press | `open/a-press-in-a-row` | `trail` `boxes` `events` `focusOn` |
@@ -221,6 +253,7 @@ pass every case for which it has no line.
 | does not open by a press | `redraw/new-amounts-keep-level-and-focus` | `trail` `boxes` `areas` `events` `focusOn` |
 | does not open by a press | `redraw/the-open-box-is-gone` | `trail` `boxes` `areas` |
 | does not open by a press | `text/keys-are-never-shown` | `trail` `boxes` `events` |
+| does not open by a press | `links/a-box-that-opens-stays-what-it-is` | `events` |
 | does not open by Enter | `open/enter-on-a-box` | `trail` `boxes` `events` `focusOn` |
 | does not open by Enter | `open/enter-in-a-row` | `trail` `boxes` `events` |
 | does not open by a blank | `open/a-blank-on-a-box` | `trail` `boxes` `events` `focusOn` |
@@ -243,6 +276,7 @@ pass every case for which it has no line.
 | sends the event twice | `room/less-movement` | `events` |
 | sends the event twice | `redraw/new-amounts-keep-level-and-focus` | `events` |
 | sends the event twice | `text/keys-are-never-shown` | `events` |
+| sends the event twice | `links/a-box-that-opens-stays-what-it-is` | `events` |
 | tells the new level as the one left | `open/a-press-on-a-box` | `events` |
 | tells the new level as the one left | `open/enter-on-a-box` | `events` |
 | tells the new level as the one left | `open/a-blank-on-a-box` | `events` |
@@ -257,6 +291,7 @@ pass every case for which it has no line.
 | tells the new level as the one left | `room/less-movement` | `events` |
 | tells the new level as the one left | `redraw/new-amounts-keep-level-and-focus` | `events` |
 | tells the new level as the one left | `text/keys-are-never-shown` | `events` |
+| tells the new level as the one left | `links/a-box-that-opens-stays-what-it-is` | `events` |
 | sends the event before it draws | `open/a-press-on-a-box` | `eventsAfterChange` |
 | sends an event when the page sets the level | `open/the-page-sets-the-level` | `events` |
 | ignores a level that the page sets later | `open/the-page-sets-the-level` | `trail` `boxes` |
@@ -279,6 +314,7 @@ pass every case for which it has no line.
 | does not lead back from the trail | `back/to-the-box-one-came-from` | `boxes` `events` `focusOn` |
 | does not lead back from the trail | `back/two-levels-at-once` | `boxes` `events` `focusOn` |
 | does not lead back from the trail | `back/and-in-again` | `events` |
+| does not lead back from the trail | `links/a-box-that-opens-stays-what-it-is` | `events` `boxes` `opens` `boxStops` `boxLinks` `boxKeyLinks` `boxLinkNames` |
 | steps back one level only | `back/two-levels-at-once` | `boxes` `events` `focusOn` |
 | ignores root-label | `amounts/an-open-box-shows-itself` | `trail` |
 | ignores root-label | `open/a-press-on-a-box` | `trail` |
@@ -302,11 +338,22 @@ pass every case for which it has no line.
 | leaves the note out of the row | `text/host-text-is-never-markup` | `text` |
 | makes no link in the row | `rows/what-a-row-says` | `linkTargets` |
 | makes no link in the row | `pieces/carry-their-names` | `piecesHeld` |
+| makes no link in the row | `table/taken-away-brings-it-back` | `linkTargets` |
+| makes no link in the row | `links/a-box-that-opens-nothing-is-its-link` | `rowOrigins` |
+| makes no link in the row | `links/a-refused-address-leaves-a-plain-box` | `linkTargets` |
+| makes no link in the row | `links/a-password-or-another-scheme-is-refused` | `linkTargets` |
+| makes no link in the row | `links/nothing-to-link-leaves-a-plain-box` | `linkTargets` |
+| makes no link in the row | `links/an-object-says-where-it-leads` | `rowOrigins` `rowWarnings` |
+| makes no link in the row | `links/an-object-of-another-form-is-no-link` | `linkTargets` |
+| makes no link in the row | `links/a-box-that-opens-stays-what-it-is` | `linkTargets` |
+| makes no link in the row | `links/the-link-of-a-hidden-record-is-given-nowhere` | `linkTargets` |
+| makes no link in the row | `links/an-amount-that-is-not-known-keeps-the-link` | `linkTargets` |
 | gives no way in from a row | `open/a-press-in-a-row` | `trail` `boxes` `events` `focusOn` |
 | gives no way in from a row | `open/enter-in-a-row` | `trail` `boxes` `events` |
 | gives no way in from a row | `open/a-blank-in-a-row` | `trail` `boxes` `events` |
 | gives no way in from a row | `rows/what-a-row-says` | `rowOpens` |
 | gives no way in from a row | `rows/a-tiny-box-is-opened-from-its-row` | `trail` `boxes` `events` `focusOn` |
+| gives no way in from a row | `table/taken-away-brings-it-back` | `rowOpens` |
 | cuts the name in the row too | `rows/a-long-name-is-cut-in-its-box-only` | `rowNames` |
 | lets a long name run out of its box | `rows/a-long-name-is-cut-in-its-box-only` | `spills` |
 | tells boxes apart by colour alone | `look/edges-are-seen-without-colour` | `edgesSeen` |
@@ -322,16 +369,92 @@ pass every case for which it has no line.
 | draws after each change | `redraw/new-amounts-keep-level-and-focus` | `redraws` |
 | shows the whole when the open box is gone | `redraw/the-open-box-is-gone` | `trail` `boxes` `areas` |
 | ignores the empty text | `empty/says-the-empty-text` | `text` |
+| ignores the empty text | `text/the-empty-text-is-never-markup` | `text` |
 | says nothing when there is no record and no empty text | `empty/says-that-there-is-nothing` | `saysSomething` |
 | draws boxes for a sum of zero | `empty/a-sum-of-zero` | `saysSomething` `boxes` |
 | ignores caption-hidden | `name/hidden-from-sight-only` | `captionShown` |
 | hides the name from assistive technology too | `name/hidden-from-sight-only` | `partName` |
 | gives the pieces names of its own | `pieces/carry-their-names` | `piecesHeld` `foreignPieces` |
 | reads a label as markup | `text/host-text-is-never-markup` | `noElement` `text` |
+| reads a label as markup | `text/the-empty-text-is-never-markup` | `noElement` `text` |
 | writes the key on the box | `text/keys-are-never-shown` | `nowhere` |
 | forgets the level when other is opened | `areas/other-is-opened-and-the-level-stays` | `level` |
 | lets the keyboard reach only the first row | `room/large-text` | `rowsReached` |
+| lets the keyboard reach only the first row | `table/taken-away-brings-it-back` | `rowsReached` |
 | hides the name from sight unasked | `name/the-label-is-seen-and-is-the-name` | `captionShown` |
+| ignores table-hidden | `table/set-leaves-it-out` | `rowOrder` `rowsReached` `rowOpens` `amounts` `linkTargets` |
+| ignores table-hidden | `table/taken-away-brings-it-back` | `rowsBefore` |
+| ignores table-hidden | `table/the-words-beside-the-map-stay` | `rowOrder` |
+| ignores table-hidden | `table/a-box-too-small-to-press-gets-no-row` | `rowOrder` `rowOpens` |
+| ignores a table-hidden that the page sets later | `table/set-leaves-it-out` | `rowOrder` `rowsReached` `rowOpens` `amounts` `linkTargets` |
+| ignores a table-hidden that the page sets later | `table/taken-away-brings-it-back` | `rowOrder` `rowsReached` `rowOpens` `amounts` `linkTargets` |
+| keeps the table left out once it was | `table/taken-away-brings-it-back` | `rowOrder` `rowsReached` `rowOpens` `amounts` `linkTargets` |
+| leaves out the words beside the map with the table | `table/the-words-beside-the-map-stay` | `aside` `asideRecords` `unplaced` |
+| keeps a row for what is too small to press | `table/a-box-too-small-to-press-gets-no-row` | `rowOrder` `rowOpens` |
+| makes no link of a box | `links/a-box-that-opens-nothing-is-its-link` | `boxLinks` `boxLinkNames` `boxOrigins` `boxStops` |
+| makes no link of a box | `links/the-keyboard-follows-the-link-of-a-box` | `boxStops` `boxKeyLinks` `boxLinkNames` |
+| makes no link of a box | `links/a-refused-address-leaves-a-plain-box` | `boxStops` `boxLinks` `boxKeyLinks` `boxLinkNames` |
+| makes no link of a box | `links/a-password-or-another-scheme-is-refused` | `boxStops` `boxLinks` `boxKeyLinks` |
+| makes no link of a box | `links/nothing-to-link-leaves-a-plain-box` | `boxStops` `boxLinks` `boxKeyLinks` |
+| makes no link of a box | `links/an-object-says-where-it-leads` | `boxLinks` `boxOrigins` `boxWarnings` |
+| makes no link of a box | `links/an-object-of-another-form-is-no-link` | `boxStops` `boxLinks` `boxKeyLinks` |
+| makes no link of a box | `links/the-link-of-a-hidden-record-is-given-nowhere` | `boxLinks` |
+| gives a linked box to the pointer only | `links/a-box-that-opens-nothing-is-its-link` | `boxStops` |
+| gives a linked box to the pointer only | `links/the-keyboard-follows-the-link-of-a-box` | `focusOn` `boxStops` `boxKeyLinks` |
+| gives a linked box to the pointer only | `links/a-refused-address-leaves-a-plain-box` | `boxStops` `boxKeyLinks` |
+| gives a linked box to the pointer only | `links/a-password-or-another-scheme-is-refused` | `boxStops` `boxKeyLinks` |
+| gives a linked box to the pointer only | `links/nothing-to-link-leaves-a-plain-box` | `boxStops` `boxKeyLinks` |
+| gives a linked box to the pointer only | `links/an-object-of-another-form-is-no-link` | `boxStops` `boxKeyLinks` |
+| gives a linked box to the keyboard only | `links/a-box-that-opens-nothing-is-its-link` | `boxLinks` |
+| gives a linked box to the keyboard only | `links/a-refused-address-leaves-a-plain-box` | `boxLinks` |
+| gives a linked box to the keyboard only | `links/a-password-or-another-scheme-is-refused` | `boxLinks` |
+| gives a linked box to the keyboard only | `links/nothing-to-link-leaves-a-plain-box` | `boxLinks` |
+| gives a linked box to the keyboard only | `links/an-object-says-where-it-leads` | `boxLinks` |
+| gives a linked box to the keyboard only | `links/an-object-of-another-form-is-no-link` | `boxLinks` |
+| gives a linked box to the keyboard only | `links/the-link-of-a-hidden-record-is-given-nowhere` | `boxLinks` |
+| gives a linked box no name | `links/a-box-that-opens-nothing-is-its-link` | `boxLinkNames` |
+| gives a linked box no name | `links/the-keyboard-follows-the-link-of-a-box` | `boxLinkNames` |
+| gives a linked box no name | `links/a-refused-address-leaves-a-plain-box` | `boxLinkNames` |
+| does not say where a box leads | `links/a-box-that-opens-nothing-is-its-link` | `boxOrigins` |
+| does not say where a box leads | `links/an-object-says-where-it-leads` | `boxOrigins` |
+| gives the followed page a handle | `links/a-box-that-opens-nothing-is-its-link` | `noHandle` |
+| sends the whole address as referrer | `links/a-box-that-opens-nothing-is-its-link` | `originOnly` |
+| asks for an address before it is pressed | `links/a-box-that-opens-nothing-is-its-link` | `askedFor` |
+| links a refused address | `links/a-refused-address-leaves-a-plain-box` | `boxStops` `boxLinks` `boxKeyLinks` `boxLinkNames` `linkTargets` `rowRefused` |
+| links a refused address | `links/a-password-or-another-scheme-is-refused` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` `rowRefused` |
+| links a refused address | `links/an-object-of-another-form-is-no-link` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` `rowRefused` |
+| stops on a box without a link | `links/a-box-that-opens-nothing-is-its-link` | `boxStops` |
+| stops on a box without a link | `links/the-keyboard-follows-the-link-of-a-box` | `boxStops` |
+| stops on a box without a link | `links/a-refused-address-leaves-a-plain-box` | `boxStops` |
+| stops on a box without a link | `links/a-password-or-another-scheme-is-refused` | `boxStops` |
+| stops on a box without a link | `links/nothing-to-link-leaves-a-plain-box` | `boxStops` |
+| stops on a box without a link | `links/an-object-that-lacks-something-is-no-link` | `boxStops` |
+| stops on a box without a link | `links/an-object-of-another-form-is-no-link` | `boxStops` |
+| stops on a box without a link | `links/a-box-that-opens-stays-what-it-is` | `boxStops` |
+| links a box without a name | `links/nothing-to-link-leaves-a-plain-box` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` |
+| makes a box that opens a link instead | `links/a-box-that-opens-stays-what-it-is` | `events` `opens` `boxLinks` `boxKeyLinks` `boxLinkNames` |
+| leaves out the row link of a box that opens | `rows/what-a-row-says` | `linkTargets` |
+| leaves out the row link of a box that opens | `pieces/carry-their-names` | `piecesHeld` |
+| leaves out the row link of a box that opens | `table/taken-away-brings-it-back` | `linkTargets` |
+| leaves out the row link of a box that opens | `links/a-box-that-opens-stays-what-it-is` | `linkTargets` |
+| gives away the link of a hidden record | `links/the-link-of-a-hidden-record-is-given-nowhere` | `nowhere` `linkTargets` |
+| gives away the link of a hidden record | `links/a-hidden-record-that-opens-gives-no-link` | `linkTargets` `nowhere` |
+| links an object that lacks what it needs | `links/an-object-that-lacks-something-is-no-link` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` |
+| links an object of an unknown kind or state | `links/an-object-that-lacks-something-is-no-link` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` |
+| links an object of an unknown kind or state | `links/an-object-of-another-form-is-no-link` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` `rowRefused` |
+| leaves out the origin of an address object on the page's own site | `links/an-object-says-where-it-leads` | `boxOrigins` `rowOrigins` |
+| says nothing of a text that names another address | `links/an-object-says-where-it-leads` | `boxWarnings` |
+| says nothing of a refused link in the row | `links/a-refused-address-leaves-a-plain-box` | `rowRefused` |
+| says nothing of a refused link in the row | `links/a-password-or-another-scheme-is-refused` | `rowRefused` |
+| says nothing of a refused link in the row | `links/an-object-of-another-form-is-no-link` | `rowRefused` |
+| does not say where the link of a row leads | `links/a-box-that-opens-nothing-is-its-link` | `rowOrigins` |
+| does not say where the link of a row leads | `links/an-object-says-where-it-leads` | `rowOrigins` |
+| says nothing in the row of a text that names another address | `links/an-object-says-where-it-leads` | `rowWarnings` |
+| drops the link with an amount that is not known | `links/an-amount-that-is-not-known-keeps-the-link` | `linkTargets` |
+| looks only at the first of several entries | `hidden/one-of-several-entries-says-so` | `boxes` `areas` `aside` `nowhere` |
+| announces new amounts | `redraw/new-amounts-keep-level-and-focus` | `announced` |
+| writes numbers in the form of another language | `text/numbers-in-the-language-of-the-page` | `text` `nowhere` |
+| rounds a small amount to zero | `text/a-small-number-is-not-zero` | `readsZero` |
 
 The case names are short for `record-treemap/<name>`.
 
@@ -356,20 +479,24 @@ report those cases as incomplete.
 | RM-3 | `amounts/*`, `hidden/*` | the words for a number below zero; how the words beside the map stop after five names; a partial count beside a sum with something hidden |
 | RM-4 | `unassigned/*` | that the box looks neutral, beyond unlike the others; the part's own words for it |
 | RM-5 | `wrong/*` | what stands below a record that could not be placed |
-| RM-6 | `open/*`, `back/*` | a box without anything in it that is pressed |
+| RM-6 | `open/*`, `back/*`, `links/*` | a box with nothing in it and no link that is pressed; the box for what an open record has itself, when that record has a link |
 | RM-7 | `open/*`, `back/*`, `redraw/new-amounts-keep-level-and-focus` | which row has the focus after a step in the rows; the focus and the event when the open box goes away |
-| RM-8 | `rows/*`, `open/a-press-in-a-row`, `open/enter-in-a-row`, `open/a-blank-in-a-row` | the 24 CSS pixels themselves; where the rows stand |
+| RM-8 | `rows/*`, `open/a-press-in-a-row`, `open/enter-in-a-row`, `open/a-blank-in-a-row`, `table/*` | the 24 CSS pixels themselves; where the rows stand; what the page owes with `table-hidden`, which is asked of the page; where a sum is then said to be partial or to leave out something hidden; the focus when the table is left out while it has the focus |
 | RM-9 | `rows/a-long-name-is-cut-in-its-box-only`, `look/edges-are-seen-without-colour` | that colour means nothing |
 | RM-10 | `redraw/new-amounts-keep-level-and-focus`, `room/*` | |
 | RM-11 | `empty/*` | the part's own words |
 | RV-1 | `amounts/a-leaf-without-an-amount-and-a-zero`, `hidden/*` | |
-| RV-3 | `amounts/unreadable-has-no-area` | a list of entries where only one says hidden |
+| RV-2 | `links/the-link-of-a-hidden-record-is-given-nowhere`, `links/a-hidden-record-that-opens-gives-no-link`, `links/an-amount-that-is-not-known-keeps-the-link` | |
+| RV-3 | `amounts/unreadable-has-no-area`, `hidden/one-of-several-entries-says-so` | |
 | RV-5 | `look/edges-are-seen-without-colour` | tones, which the tree map takes no word for |
-| RV-10 | `text/host-text-is-never-markup` | `empty` as markup |
-| RV-11 | | no case writes a number in another language, a date or a zone |
+| RV-6 | `links/*` | |
+| RV-7 | `links/a-box-that-opens-nothing-is-its-link`, `links/an-object-says-where-it-leads` | |
+| RV-8 | `links/a-refused-address-leaves-a-plain-box`, `links/nothing-to-link-leaves-a-plain-box`, `links/a-password-or-another-scheme-is-refused`, `links/an-object-that-lacks-something-is-no-link`, `links/an-object-of-another-form-is-no-link` | |
+| RV-10 | `text/host-text-is-never-markup`, `text/the-empty-text-is-never-markup` | |
+| RV-11 | `text/numbers-in-the-language-of-the-page`, `text/a-small-number-is-not-zero` | the language of the part's own words; the tree map writes no date |
 | RV-12 | | the tree map writes no time |
 | RV-13 | `areas/*` | |
-| RV-16 | `redraw/*` | the scroll place; that a redraw is not announced; keys that are missing |
+| RV-16 | `redraw/*` | the scroll place; keys that are missing |
 | RV-17 | | the tree map takes no such word |
 | RV-18 | | no rule of the tree map lets the page give an element |
 | RS-1 | `pieces/carry-their-names` | the pieces that no case asks for |

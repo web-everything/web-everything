@@ -6570,6 +6570,13 @@
                 "text": "boolean"
               },
               "description": "The scale starts at the lowest value, not at zero."
+            },
+            {
+              "name": "domain-max",
+              "type": {
+                "text": "number"
+              },
+              "description": "Fixes the top of the scale, so that several lines share one height."
             }
           ],
           "members": [
@@ -7089,6 +7096,13 @@
               "description": "Hides the name from sight only."
             },
             {
+              "name": "table-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Leaves out the own table of the part, for a page that shows the records of the level as a table itself."
+            },
+            {
               "name": "empty",
               "type": {
                 "text": "string"
@@ -7215,6 +7229,132 @@
           "declaration": {
             "name": "RecordTreemap",
             "module": "@frontierui/blocks/record-treemap/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-trend/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordTrend",
+          "description": "A read-only trend: the readings of one number in their order as a small line without axes, with the last reading as text beside it. The line is one picture with one name. The shared record value rules are on the Record Table page.",
+          "customElement": true,
+          "tagName": "we-record-trend",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the number is; the name starts with it."
+            },
+            {
+              "name": "unit",
+              "type": {
+                "text": "string"
+              },
+              "description": "The unit written after numbers."
+            },
+            {
+              "name": "format",
+              "type": {
+                "text": "string"
+              },
+              "description": "number (the default), or largest, two or clock for readings that are seconds."
+            },
+            {
+              "name": "summary",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words that stand in the name in place of the last reading, the lowest and the highest; the label and what the part itself knows stay."
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "string"
+              },
+              "description": "Fixes the upper end of the range."
+            },
+            {
+              "name": "min",
+              "type": {
+                "text": "string"
+              },
+              "description": "Fixes the lower end of the range."
+            },
+            {
+              "name": "max-readings",
+              "type": {
+                "text": "string"
+              },
+              "description": "How many of the last readings are drawn."
+            },
+            {
+              "name": "text-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Hides the text beside the line from sight only, never a missing or hidden last reading."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "What to say when there is no reading. Without it the part uses its own words."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "values",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | null)[]"
+              },
+              "description": "The readings, in their order."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a reading is missing."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "ariaImg": {
+                "status": "W3C Recommendation",
+                "pattern": "The img role with a name",
+                "usage": "The trend is one image for assistive technology; its name says what the line shows",
+                "reference": "https://www.w3.org/TR/wai-aria-1.2/#img"
+              },
+              "wcag22": {
+                "status": "W3C Recommendation",
+                "pattern": "1.1.1 Non-text Content, 1.4.1 Use of Color",
+                "usage": "The name and the text stand for the picture; colour means nothing",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordTrend",
+          "declaration": {
+            "name": "RecordTrend",
+            "module": "@frontierui/blocks/record-trend/index.ts"
           }
         }
       ]

@@ -30,6 +30,7 @@ export const samples = [
   'puts a tone on a missing value', 'rounds a duration up', 'leaves out the zero part of a duration', 'moves a date alone into the zone west of Greenwich',
   'writes times in the reader zone although a zone is named', 'uses UTC for a zone name it does not know',
   'says nothing of a zone name it does not know', 'does not say whose zone the times are in', 'draws a missing reading as zero', 'draws across a gap and names the right readings',
+  'marks the last reading it can draw', 'gives the newest reading no mark',
   'says nothing of a reading it cannot draw', 'offers the trend line as an image', 'takes the hidden trend text from everybody',
   'shows trend text that was to be hidden', 'hides the words of a missing value with the trend text',
   'draws a trend line for a missing value', 'drops a column that is for wide screens', 'does not say where the values are',
@@ -481,6 +482,16 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
     });
     if (stroke.length) strokes.push(stroke);
   }
+  // The mark of the last reading is for the newest reading of the line only.
+  const marks = (readings: unknown[] | undefined) => {
+    if (!readings || is('gives the newest reading no mark')) return [];
+    const drawn = (i: number) => (typeof readings[i] === 'number' && Number.isFinite(readings[i]))
+      || (readings[i] === null && is('draws a missing reading as zero'));
+    let at = readings.length - 1;
+    while (is('marks the last reading it can draw') && at > 0 && !drawn(at)) at -= 1;
+    return at >= 0 && drawn(at) ? [at] : [];
+  };
+  const trendBefore = (step.columns as ColumnInput[])[0]?.properties.trends?.[0] ?? undefined;
   const gapGiven = Boolean(trend?.some((reading) => reading !== null && !Number.isFinite(reading)));
 
   const pieces = ['caption', 'table', 'header', 'records', 'row', 'cell'];
@@ -551,6 +562,8 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
     // The driver finds something drawn between two strokes, whatever their numbers say.
     strokes: is('draws across a gap and names the right readings')
       ? strokes.map((stroke, i) => (i < strokes.length - 1 ? 'not as drawn' : stroke)) : strokes,
+    marked: marks(trend),
+    markedBefore: marks(trendBefore),
     gapSaid: gapGiven && !is('says nothing of a reading it cannot draw'),
     images: trend && is('offers the trend line as an image') ? 1 : 0,
     reached: list('reached').filter((part) => cells.some((c) => c.words === part)),
