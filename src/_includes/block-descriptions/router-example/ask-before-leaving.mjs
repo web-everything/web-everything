@@ -24,7 +24,7 @@ export function askBeforeLeaving(ask, view) {
       if (/^(reload|replace)$/.test(to.navigationType) && navigation.currentEntry !== entry) return;
       const info = agreed.set(guard, { count: drawn + refused, step: step(to) });
       if (to.navigationType === 'reload') navigation.reload({ state: to.state, info });
-      else navigation.navigate(to.url.href, { state: to.state, info, history: to.navigationType === 'replace' ? 'replace' : 'auto' });
+      else navigation.navigate(to.url.href, { state: to.state, info, history: to.navigationType === 'replace' ? 'replace' : 'push' }); // 'auto' would replace at the same address
     });
     return false;
   };

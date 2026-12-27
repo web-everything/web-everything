@@ -807,6 +807,20 @@ test.describe('the dialog of a leave guard belongs to its router', () => {
     expect(await path(page)).toBe('/app/leave');
   });
 
+  test('a step back to an entry with the same address is asked about once', async ({ page }) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await go(page, '/app/leave', { history: 'push' });
+    await dialog(page);
+    const shown = (await read(page, 'events')).length;
+    await step(page, -1);
+    await waiting(page, 1);
+    await answer(page, 0, true);
+    await poll(async () => (await read(page, 'events')).length).toBe(shown + 1);
+    await settled(page);
+    expect([await opened(page), await path(page)]).toEqual([1, '/app/leave']);
+  });
+
   test('a yes goes with its own destination: a step that a listener forwards elsewhere is asked about', async ({ page }) => {
     await open(page, '/app/leave');
     await dialog(page);
@@ -1919,16 +1933,80 @@ test.describe('a change of account', () => {
     })).toEqual(['ann']);
   });
 
+  test('a change while a page is loading anew saves nothing of what was added since, and leads on', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    served.get(page)!.held = true; // the new document is a long time coming
+    const [asked, left] = await Promise.all([
+      page.waitForRequest((request) => request.isNavigationRequest() && new URL(request.url()).pathname === '/'),
+      page.evaluate(() => {
+        const { account } = (window as any).t;
+        const drafts: string[] = [];
+        account.page.account = 'ann';
+        account.page.saveDraft = () => { drafts.push('saved'); };
+        dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        document.body.append('what the page still adds');
+        account.accountChanged('ben');
+        return [account.page.account, document.body.childNodes.length, ...drafts];
+      }),
+    ]);
+    expect([new URL(asked.url()).pathname, ...left]).toEqual(['/', 'ben', 0]);
+  });
+
+  test('a change while the page still comes in stops the rest of it', async ({ page }) => {
+    await open(page);
+    await shows(page, 'a');
+    let release = () => {};
+    const slow = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/app/slow.js', async (route) => { await slow; await route.fulfill({ contentType: 'text/javascript', body: '' }).catch(() => {}); });
+    served.get(page)!.body = `<!doctype html><title>first</title><script>
+      import(${JSON.stringify(adapter.modules.accountChange)}).then((account) => {
+        window.found = document.readyState;
+        account.page.account = 'ann';
+        window.change = () => account.accountChanged('ben');
+      });
+    </script><h1>first</h1><script src="/app/slow.js"></script><h2>rest</h2><script>document.title = 'rest';</script>`;
+    await page.goto('/app/b', { waitUntil: 'commit' });
+    await page.waitForFunction(() => 'change' in window && !!document.querySelector('h1'));
+    // The new document is a long time coming, so that the rest of this one could come in first. Then it brings nothing.
+    const home = (url: URL) => url.pathname === '/';
+    await page.route(home, async (route) => { await slow; await new Promise((next) => { setTimeout(next, 500); }); await route.fulfill({ status: 204 }); });
+    await Promise.all([
+      page.waitForRequest((request) => request.isNavigationRequest() && new URL(request.url()).pathname === '/'),
+      page.evaluate(() => { (window as any).change(); }),
+    ]);
+    release();
+    await page.waitForFunction(() => document.readyState === 'complete');
+    expect(await page.evaluate(() => [(window as any).found, document.title, document.querySelectorAll('h1, h2').length, document.documentElement.style.display]))
+      .toEqual(['loading', '', 0, 'none']);
+    await page.unroute(home);
+    await page.unroute('**/app/slow.js');
+  });
+
   for (const [step, most] of [['its reload', 1], ['the step to /login', 2]] as const) {
     test(`a page fetched ahead stays hidden while ${step} is pending`, async ({ page }) => {
       const always = { deliveryType: 'navigational-prefetch' };
-      await open(page, '/app/a', { first: (0, eval)(beginsWith(always, always)), most }); // the next document does not come
-      await poll(() => served.get(page)!.count).toBe(most + 1);
-      await page.waitForFunction((second) => (window as any).anew === second, most === 2);
-      await poll(() => page.locator('html').isVisible()).toBe(false);
-      await settled(page);
-      expect([await page.locator('html').isVisible(), await path(page), served.get(page)!.count]).toEqual([false, '/app/a', most + 1]);
-      await page.evaluate(() => { delete sessionStorage.shown; });
+      // In a tab of its own, which tells how it stands by itself: a page can be asked nothing while its next document
+      // is pending, and here that one never comes.
+      const own = await beside(page);
+      let told: unknown;
+      let turns = 0;
+      own.on('console', (message) => {
+        if (!message.text().startsWith('stands ')) return;
+        const [second, ...now] = JSON.parse(message.text().slice(7));
+        if (second === (most === 2)) { told = now; turns += 1; }
+      });
+      const first = `() => { (${beginsWith(always, always)})(); const tell = () => {
+        console.log('stands ' + JSON.stringify([window.anew, getComputedStyle(document.documentElement).display, location.pathname]));
+        setTimeout(tell, 5);
+      }; setTimeout(tell); }`;
+      void open(own, '/app/a', { first: (0, eval)(first), most }).catch(() => {}); // the next document does not come
+      await poll(() => served.get(own)?.count).toBe(most + 1);
+      await poll(() => told).toEqual(['none', '/app/a']);
+      const before = turns;
+      await poll(() => turns).toBeGreaterThan(before + 8);
+      expect([told, served.get(own)!.count]).toEqual([['none', '/app/a'], most + 1]);
+      await own.close();
     });
   }
 
