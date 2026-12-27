@@ -168,6 +168,21 @@ describe('review-job red-team skip settlement', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  it('a stored no-way-in skip is admitted for a fresh pass once the setting is off', () => {
+    const root = mkdtempSync(join(tmpdir(), 'skip-switched-off-'));
+    const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_SKIP_NO_WAY_IN: '0', WE_RED_TEAM_STATUS_LABELS: '0' };
+    const key = { repo, pr, head, env };
+    const readEvidence = () => readDrainRedTeamEvidence({ ...key, list: () => [], readScorecards: () => [] });
+    const production = createReviewJobIo({ env, readEvidence, readSeatRecords: () => [], readWitness: k => readRecoveryWitness({ ...k, env, readScorecards: () => [] }) });
+    const loopPayload = payload();
+    try {
+      writeRun({ ...newRunRecord({ id: 'review-pr-skip', op: 'review-pr', input: { repo, pr } }), ...loopPayload }, env.WE_SHARED_RUNS_DIR);
+      production.redTeamStatus({ repo, pr, loopPayload, status: 'finished', result: { status: 'skipped', policy: 'no-way-in' } });
+      const admission = production.redTeamStatus({ repo, pr, loopPayload, status: 'queued', redTeamMode: 'fresh' });
+      expect(admission.redTeamAdmission.prior).toBeNull();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('queued admission preserves string resumed so a crashed worker can recover its finished result', () => {
     const root = mkdtempSync(join(tmpdir(), 'resumed-admission-'));
     const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_STATUS_LABELS: '0' };

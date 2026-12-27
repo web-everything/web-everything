@@ -1422,6 +1422,7 @@ export function shapeReadFinding(raw, { pr, repo, careLevel } = {}) {
     ...(referralVerified.length ? { referralVerified } : {}),
     ...(referralOpenHeads.length ? { referralOpenHeads } : {}),
     // Without a readable thread nobody knows whether a claim was referred: `undefined`, which keeps the red team.
+    // `gh pr view --json comments` pages through the whole thread itself, so an array is all of it.
     hasReferralRecord: Array.isArray(raw.comments) ? JSON.stringify(raw.comments).includes('mandatory-referrals-v1') : undefined,
     // Any earlier round's security finding keeps the red team owed; see `redTeamNoWayIn`.
     hadSecurityFinding: hadSecurityFinding(raw.comments),
@@ -1459,6 +1460,8 @@ export function shapeReadFinding(raw, { pr, repo, careLevel } = {}) {
     netChangedFiles,
     // The old path of every rename or copy in the net diff (the path-only list above lacks it); read by the roster check only.
     netRenameSources,
+    // Set only when the diffed commit is not the head GitHub named; it refuses the no-way-in exemption.
+    ...(raw.headMismatch ? { headMismatch: true } : {}),
     // THE BASIS IS PINNED TO COMMITS, NOT REFS. `base` is already a merge-base SHA. `rev` used to be
     // `computeNetDiffPaths`'s `candidate`, i.e. `origin/<headRefName>` — a ref that moves the moment the lane
     // pushes again, so the recorded basis stopped describing the diff that was actually judged. The io shell

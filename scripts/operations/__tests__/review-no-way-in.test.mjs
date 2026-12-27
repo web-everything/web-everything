@@ -21,7 +21,7 @@ import { hadSecurityFinding } from '../../lib/review-security-history.mjs';
 import { SECURITY_MARKS, redTeamBrokePr, securityMark } from '../../lib/review-red-team-policy.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
 import { redTeamMayHaveBrokenPr } from '../../lib/review-red-team-history.mjs';
-import { createRedTeamIo, runRedTeam, speculateRedTeam } from '../review-extra-seats.mjs';
+import { buildMissRows, createRedTeamIo, runRedTeam, speculateRedTeam } from '../review-extra-seats.mjs';
 import { summarizeRedTeam } from '../review-job.mjs';
 
 const repo = 'web-everything/web-everything', pr = 7001, head = 'a'.repeat(40);
@@ -49,11 +49,13 @@ function emptyHistory() {
 }
 
 /** Settle a producer answer and hand the resulting thread to the merge service. */
-function merge(redTeam, loopPayload, env = ON) {
+function merge(redTeam, loopPayload, env = ON, { history = EMPTY, evidence = loopPayload } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'no-way-in-')), comments = [];
+  mkdirSync(join(dir, '.conveyor'));
+  writeFileSync(join(dir, '.conveyor', 'run-scorecards.json'), history);
   try {
-    const settled = settleRedTeamSkip({ redTeam, repo, pr, head, readHead: head, comments: [],
-      io: { env: { WE_SHARED_RUNS_DIR: join(dir, 'runs') }, log: () => {}, publishNeedsYou: () => {},
+    const settled = settleRedTeamSkip({ redTeam, repo, pr, head, readHead: head, comments: [], loopPayload: evidence,
+      io: { env: { ...env, WE_SHARED_RUNS_DIR: join(dir, 'runs'), CONVEYOR_STATE_ROOT: dir }, log: () => {}, publishNeedsYou: () => {},
         readStoredReview: () => ({ newest: loopPayload }),
         postComment: ({ body }) => comments.push({ body, author: { login: 'web-everything' } }) } });
     return { settled, comments, hold: redTeamEnqueueHold({ loopPayload, comments, pr, head, repo, env }) };
@@ -89,6 +91,21 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
     expect(comments).toHaveLength(1);
     expect(comments[0].body).toContain('no-way-in (policy redTeam.skipNoWayIn; operator ruling review.fastUntilRelease20261226)');
     expect(hold).toBeNull();
+  });
+
+  const breakRow = { dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 1 };
+  it.each([
+    ['no finished review was handed in', ON, { evidence: undefined }],
+    ['the setting is off by now', OFF, {}],
+    ['a break was recorded on another head since', ON, { history: JSON.stringify({ version: 1, records: [breakRow] }) }],
+    ['the history cannot be read', ON, { history: '{' }],
+    ['the review raised a security finding', ON, { evidence: review(undefined, { findings: [{ category: 'security', summary: 's' }] }) }],
+    ['the review is of another head', ON, { evidence: { ...review(), findings: { read: { ...review().findings.read, netBasis: { rev: 'c'.repeat(40), scored: true } } } } }],
+  ])('the first clearance asks again and posts nothing when %s', (_name, env, over) => {
+    const options = Object.hasOwn(over, 'evidence') && over.evidence === undefined ? { ...over, evidence: null } : over;
+    const { settled, comments } = merge(noWayIn, review(), env, options);
+    expect(settled.outcome).toBe('non-policy');
+    expect(comments).toEqual([]);
   });
 
   it('a listed path starts the pass, and the merge service holds the head without its result', async () => {
@@ -384,6 +401,37 @@ describe('a security finding and a possible break are remembered', () => {
   });
 
   const row = { dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 0, foldedVerdict: 'accept' };
+  const missRows = () => buildMissRows({ pr, repo, rev: 'b'.repeat(40), runCallId: 'c', redTeamProvider: 'codex', redTeamModel: 'm',
+    builder: { provider: 'claude', model: 'm', taskType: null, source: 'trailer' }, confirmed: [BREAK] });
+
+  // The seat row's append failed; the miss rows and the result comment stand.
+  it('a red-team-miss row alone keeps the pass, and the next head gets no clearance', async () => {
+    const records = missRows();
+    expect(records.every(r => r.seat === undefined)).toBe(true);
+    expect(await produce(review(), { records })).toEqual(REACHED);
+    expect(await produce(review(), { records: [records[0]] })).toEqual(REACHED);
+    const history = JSON.stringify({ version: 1, records });
+    expect(merge(noWayIn, review(), ON, { history })).toMatchObject({ settled: { outcome: 'non-policy' }, comments: [] });
+    expect(await later([redTeam([BREAK])])).toEqual(REACHED);
+  });
+
+  it('a miss row of another PR or repository changes nothing; one that names neither counts', async () => {
+    const [miss] = missRows();
+    expect(await produce(review(), { records: [{ ...miss, pr: pr + 1 }] })).toEqual(noWayIn);
+    expect(await produce(review(), { records: [{ ...miss, repo: 'other/repo' }] })).toEqual(noWayIn);
+    expect(await produce(review(), { records: [{ ...miss, pr: undefined, repo: '' }] })).toEqual(REACHED);
+  });
+
+  it('a read of another commit than the head GitHub named refuses the exemption, early pass included', async () => {
+    const shapedRead = shapeReadFinding({ ...raw([]), headMismatch: true }, { pr, repo });
+    expect(shapedRead.headMismatch).toBe(true);
+    expect(shaped([]).headMismatch).toBeUndefined();
+    const payload = review();
+    payload.findings.read.headMismatch = true;
+    expect(await produce(payload)).toEqual(REACHED);
+    expect(await speculateRedTeam({ repo, pr, read: payload.findings.read, env: ON, resume: false }, seatIo())).toEqual(REACHED);
+    expect(merge(noWayIn, payload)).toMatchObject({ settled: { outcome: 'non-policy' }, comments: [] });
+  });
 
   it('a row whose second check did not end ok, or that holds a confirmed finding, is a break', async () => {
     for (const more of [{ recheckStatus: 'error' }, { recheckStatus: 'pending' }, { recheckStatus: null },

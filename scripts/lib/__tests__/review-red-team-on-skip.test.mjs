@@ -2349,6 +2349,15 @@ describe('planRedTeamOnSkip — heal a previously skipped card-only head', () =>
         .toMatchObject({ action: 'dispatch', mode: 'fresh' });
     });
 
+  // The clearance post failed, then the exemption stopped applying: the skip ran no pass, so one is still owed.
+  it.each([
+    ['the setting was switched off', { WE_RED_TEAM_SKIP_NO_WAY_IN: '0' }],
+    ['the stored review no longer proves it', { WE_RED_TEAM_SKIP_NO_WAY_IN: '1' }],
+  ])('a no-way-in skip that can no longer be cleared dispatches fresh: %s', (_name, env) => {
+    const status = { status: 'finished', head, result: { status: 'skipped', policy: 'no-way-in' }, loopPayload: cardPayload() };
+    expect(decide(heal({ env, readStatus: () => status }))).toMatchObject({ action: 'dispatch', mode: 'fresh' });
+  });
+
   it.each([1, 2])('card-only settlement cannot restore a spent retry count of %i', retryCount => {
     const status = { ...heal().readStatus(), retryCount };
     expect(decide(heal({ readStatus: () => status })))

@@ -18,13 +18,18 @@ const heldByDetail = r => (r.recheckStatus !== undefined && r.recheckStatus !== 
 /** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. Only a finished
  *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list, and a row that cannot be read,
  *  count as a break. A row whose kind, seat, pull request or repository is missing, blank or of the wrong type may be
- *  about this one. PURE. */
+ *  about this one. A `red-team-miss` row is a confirmed break by itself: the seat row beside it may have failed to
+ *  write. PURE. */
 export function redTeamBrokePr(records, pr, repo) {
+  const mayBeThisPr = r => (!(Number.isSafeInteger(r.pr) && r.pr > 0) || r.pr === Number(pr)) && (!named(r.repo) || r.repo === repo);
   return !Array.isArray(records) || records.some(r => !r || typeof r !== 'object' || Array.isArray(r)
-    || !named(r.dispatchKind) || (r.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && (!named(r.seat) || r.seat === 'red-team')
-      && (!(Number.isSafeInteger(r.pr) && r.pr > 0) || r.pr === Number(pr)) && (!named(r.repo) || r.repo === repo)
+    || !named(r.dispatchKind) || (r.dispatchKind === RED_TEAM_MISS_DISPATCH_KIND && mayBeThisPr(r))
+    || (r.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && (!named(r.seat) || r.seat === 'red-team') && mayBeThisPr(r)
       && !(completedRedTeamSeat(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept' && !heldByDetail(r))));
 }
+
+/** The kind of the confirmed-miss rows we:scripts/operations/review-extra-seats.mjs writes. */
+export const RED_TEAM_MISS_DISPATCH_KIND = 'red-team-miss';
 
 /** Kill switch: `0` (or `off`/`false`) turns every added seat off. Unset = on. */
 export const EXTRA_SEATS_ENV = 'WE_REVIEW_EXTRA_SEATS';
@@ -152,6 +157,8 @@ export function redTeamPathsNoWayIn({ repo, read } = {}) {
   // A serious claim was referred on this pull request: a later run leaves a repeated claim out of every list, also after its
   // ruling. A read that does not say so is no result.
   if (read?.hasReferralRecord !== false) return false;
+  // The commit that was read is not the head GitHub named: these paths are not that head's.
+  if (read.headMismatch) return false;
   // A security finding of an earlier round is not forgotten on a clean later head. Unknown counts as yes.
   if (read.hadSecurityFinding !== false) return false;
   if (!read || read.repo !== repo || !Array.isArray(read.netChangedFiles) || !read.netChangedFiles.length || !Array.isArray(read.netRenameSources)) return false;

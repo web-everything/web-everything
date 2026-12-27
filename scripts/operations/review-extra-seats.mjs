@@ -17,7 +17,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
 import { ownReviewScratch, removeReviewScratch, retainReviewScratch, REVIEW_SCRATCH_PREFIXES } from '../lib/review-scratch.mjs';
@@ -1327,7 +1327,7 @@ function aiSeatRoute(role, current, { env, io, available, operation, taskType, p
   return route?.provider === provider ? { ...route, model, effort } : route ?? current;
 }
 export const RED_TEAM_RUBRIC = 'review-red-team.1';
-export const RED_TEAM_MISS_DISPATCH_KIND = 'red-team-miss';
+export { RED_TEAM_MISS_DISPATCH_KIND };
 /** The red team digs deeper than an advisory lens, so it runs at the higher effort each provider offers. */
 export const RED_TEAM_MODELS = Object.freeze({
   codex: Object.freeze({ model: REVIEW_SEAT_MODELS.codex.model, effort: 'high' }),
