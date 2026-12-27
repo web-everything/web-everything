@@ -5734,7 +5734,7 @@ function stoppedOperation(dir) {
 const WORKTREE_WORK = 'a linked worktree holds changes of its own';
 
 /** Does the linked worktree at `path` hold anything of its own? An unreadable answer counts. */
-function worktreeHoldsWork(path) {
+export function worktreeHoldsWork(path) {
   if (!existsSync(path)) return false;
   // A linked worktree can have settings of its own; check them before trusting its content probes.
   if (laneMayHideWork(path)) return true;

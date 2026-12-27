@@ -14,11 +14,7 @@ export default {
   title: 'trim validates linked worktree settings before trusting content evidence',
   card: 'we:PR#8112',
   fixedBy: { sha: 'HEAD', where: 'lane/we-lane-save-refresh', paths: ['scripts/lane-pool.mjs'] },
-  fixPresent(root) {
-    const source = readFileSync(join(root, 'scripts/lane-pool.mjs'), 'utf8');
-    const body = source.match(/function worktreeHoldsWork\([^]*?\n\}/)?.[0] || '';
-    return body.includes('laneMayHideWork(path)');
-  },
+  fixPresent: { marker: 'worktreeHoldsWork' },
   async run({ root = REPO_ROOT } = {}) {
     const source = readFileSync(join(root, 'scripts/lane-pool.mjs'), 'utf8');
     const functionSource = (name) => {
