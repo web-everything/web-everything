@@ -105,7 +105,7 @@ import {
 // untrusted `cleared-human` marker cannot rename it (the other three parsers it reaches gate themselves).
 import { isTrustedMarkerAuthor, AUTOMATION_LOGINS } from './lib/marker-authorship.mjs';
 import { GATE_OUTCOMES, readRedTeamDisposition } from './lib/red-team-gate.mjs';
-import { REARM_COMMENT_MARKER } from './conveyor/rearm-review.mjs';
+import { REARM_COMMENT_MARKER } from './conveyor/rearm-round-count.mjs';
 import { sleepSyncMs } from './readiness/drain-lock.mjs';
 
 export const CHANGES_VERDICT_PREFIX = '🔁 review — changes requested';

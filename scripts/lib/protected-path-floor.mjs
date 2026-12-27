@@ -85,6 +85,8 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   'scripts/conveyor/log-delegation-trial.mjs', 'scripts/conveyor/pr-comments-complete.mjs', 'scripts/conveyor/learnings-drop.mjs',
   'scripts/operations/registry.mjs', 'scripts/operations/step-kinds.mjs', 'scripts/operations/run-store.mjs',
   'scripts/operations/coordination-root.mjs',
+  // The comment marker of a rearm and the refusals of the label tool, in files of their own so that no import ring forms.
+  'scripts/conveyor/rearm-round-count.mjs', 'scripts/operations/body-file-refusal.mjs',
   // record-referral-ruling.mjs builds the ruling card's locus prefix through this module (PR #6754).
   'scripts/lib/locus-prefix-text.mjs',
   // The -io and -cli halves' imports: the seat provider and review settings they decide with, and the operation engine.
