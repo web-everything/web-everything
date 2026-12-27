@@ -21,6 +21,7 @@ import { scanScope } from '../repo-scan-tests.mjs';
 import { CONSTELLATION_REPOS, PENDING_REPOS } from '../constellation-repos.mjs';
 import { keepAliveScript } from '../test-keepalive.mjs';
 import { deriveVerdict, scopeFindingsToCitedFiles } from '../jury-core.mjs';
+import { roundBudgetDecision } from '../review-loop-policy.mjs';
 
 // Import actual module text in a fixture tree. Its dependency ports cannot consult host settings,
 // resolve a real CLI, or read a real checkout; only the injected lane and probe root exist here.
@@ -646,7 +647,8 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
       'plant errors. Give your answer by minute 30; start no test run that may not end by then. Never pass over what you did not get',
       'to: if a part of the diff is unread, report that as a finding of its own, and do not accept.',
       'Leave `file` empty (`file: ""`) and name every unread file in `summary` so the citation gate retains this finding.',
-      'Set `disposition: "blocker"` on this incomplete-review finding even if the three direction answers would otherwise carve it out.',
+      'Set `disposition: "blocker"` and `impactIfUnfixed: "broken"` on this incomplete-review finding, whatever the three direction answers say: an',
+      'unread part is never a small point that may wait on a card.',
     ].join('\n');
     expect(judge.probeTimeRule(judge.JUDGE_TOOL_TIMEOUT_MS)).toBe(expectedRule);
     expect(prompt(fake.calls[0])).toBe(request.mandate + '\n\n' + judge.PROBE_DIR_RULE + '\n\n' + expectedRule);
@@ -690,6 +692,19 @@ if (ran) { console.log('GUARD TEST FAILED'); process.exit(1); }
     expect(scoped.admitted).toHaveLength(1);
     expect(scoped.admitted[0].file ?? '').toBe(''); // an empty file is left out of the answer
     for (const unread of unreadFiles) expect(scoped.admitted[0].summary).toContain(unread);
+  });
+
+  it('an unread part still blocks after the round budget, where a small point becomes a card', async () => {
+    await judge.judgeSpawn({ ...request, timeoutMs: undefined });
+    const instructions = prompt(fake.calls[0]);
+    const told = (name) => instructions.match(new RegExp(`${name}: "([^"]+)"`))?.[1];
+    const finding = { summary: 'Review incomplete: scripts/a.mjs was unread.', category: 'security/coverage', verdict: 'PLAUSIBLE',
+      introduced: false, worseThanBase: false, parallelizable: true, disposition: told('disposition') };
+    const round4 = (impactIfUnfixed) => roundBudgetDecision({ round: 4, budget: 3,
+      verdict: { verdict: 'changes', admittedFindings: [{ ...finding, impactIfUnfixed }] } });
+    expect(round4('degraded')).toMatchObject({ apply: true, reason: 'over-budget' });
+    expect(told('impactIfUnfixed')).toBe('broken');
+    expect(round4(told('impactIfUnfixed'))).toMatchObject({ apply: false, reason: 'blocking-impact' });
   });
 
   it('a reviewer with a shell gets the time rule also when its probe directory could not be made', async () => {

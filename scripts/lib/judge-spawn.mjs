@@ -516,7 +516,8 @@ export const probeTimeRule = (timeoutMs) => {
     `plant errors. Give your answer by minute ${answerBy}; start no test run that may not end by then. Never pass over what you did not get`,
     'to: if a part of the diff is unread, report that as a finding of its own, and do not accept.',
     'Leave `file` empty (`file: ""`) and name every unread file in `summary` so the citation gate retains this finding.',
-    'Set `disposition: "blocker"` on this incomplete-review finding even if the three direction answers would otherwise carve it out.',
+    'Set `disposition: "blocker"` and `impactIfUnfixed: "broken"` on this incomplete-review finding, whatever the three direction answers say: an',
+    'unread part is never a small point that may wait on a card.',
   ].join('\n');
 };
 
