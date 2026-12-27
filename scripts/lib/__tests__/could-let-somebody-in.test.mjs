@@ -9,6 +9,7 @@ import { RED_TEAM_PROBE_DEFAULTS } from '../red-team-gate.mjs';
 import { SAFE_DIRECTION } from '../settings-safe-direction.mjs';
 import { NOT_A_WAY_IN, WAYS_IN, WAY_IN_PATHS, couldLetSomebodyIn } from '../could-let-somebody-in.mjs';
 import { redTeamBrokePr, redTeamNoWayIn, redTeamPathsNoWayIn } from '../review-red-team-policy.mjs';
+import * as redTeamRunResult from '../red-team-run-result.mjs';
 
 const WE = 'web-everything/web-everything';
 const ask = (repo, ...paths) => couldLetSomebodyIn({ repo, paths, complete: true });
@@ -379,6 +380,46 @@ describe('may the red team be skipped', () => {
       { ...row, status: 'error', confirmedMissCount: undefined }, { ...row, status: undefined, confirmedMissCount: undefined }])
       expect(redTeamBrokePr([bad], 7, WE), JSON.stringify(bad)).toBe(true);
     expect(redTeamBrokePr([{ ...row, pr: 8 }, { ...row, repo: 'frontier-ui/frontierui' }, { dispatchKind: 'other' }], 7, WE)).toBe(false);
+  });
+
+  // Keep the completion inputs separate so the same assertions also gate the
+  // mutation that treats every prior seat as completed. No source file is changed.
+  const incompleteHistoryRows = [
+    ['failed execution', { status: 'error' }],
+    ['unfinished execution', { status: 'running' }],
+    ['missing execution status', { status: undefined }],
+    ['null execution status', { status: null }],
+    ['empty execution status', { status: '' }],
+    ['non-string execution status', { status: true }],
+    ['failed seat', { seatStatus: 'error' }],
+    ['unfinished seat', { seatStatus: 'running' }],
+    ['null seat status', { seatStatus: null }],
+    ['empty seat status', { seatStatus: '' }],
+    ['non-string seat status', { seatStatus: true }],
+  ].map(([name, completion]) => [name, {
+    dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok',
+    confirmedMissCount: 0, foldedVerdict: 'accept',
+    ...completion,
+  }]);
+  const retainsPass = row => expect(redTeamBrokePr([row], 7, WE)).toBe(true);
+
+  it.each(incompleteHistoryRows)('a history row that cannot be read may be an earlier break: %s', (_name, row) => {
+    retainsPass(row);
+  });
+
+  it.each(incompleteHistoryRows)('completion mutation gate: %s must catch a bypassed completion predicate', (_name, row) => {
+    retainsPass(row);
+    const completion = vi.spyOn(redTeamRunResult, 'completedRedTeamSeat').mockReturnValue(true);
+    try {
+      expect(redTeamBrokePr([row], 7, WE)).toBe(false);
+      expect(() => retainsPass(row)).toThrow();
+      expect(completion).toHaveBeenCalledWith(row);
+    } finally { completion.mockRestore(); }
+  });
+
+  it.each([undefined, 'ok'])('a completed harmless history row with seatStatus=%s permits the skip', seatStatus => {
+    expect(redTeamBrokePr([{ dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7,
+      status: 'ok', seatStatus, confirmedMissCount: 0, foldedVerdict: 'accept' }], 7, WE)).toBe(false);
   });
 
   it('never without a finished review, nor where a proof added the pass', () => {
