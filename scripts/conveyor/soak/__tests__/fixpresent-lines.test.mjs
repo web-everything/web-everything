@@ -9,7 +9,8 @@
  */
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -33,8 +34,8 @@ const PROBE = `
 import fs from 'node:fs';
 import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { join, relative } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { isAbsolute, join, relative, sep } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { discoverModuleFiles } from '../../registry-discovery.mjs';
 import { resolveFixPresent } from '../breaks-shape.mjs';
 import { BREAKS } from './index.mjs';
@@ -45,6 +46,11 @@ for (const file of discoverModuleFiles('.')) fileById.set((await import(pathToFi
 const { readFileSync, existsSync } = fs, { spawnSync, execFileSync } = cp;
 const { includes, indexOf } = String.prototype, { test } = RegExp.prototype;
 const isNode = (command) => command === process.execPath || command === 'node';
+const repoPath = (path) => {
+  if (typeof path === 'number') return null;
+  const name = relative(root, path instanceof URL ? fileURLToPath(path) : String(path));
+  return name === '..' || name.startsWith('..' + sep) || isAbsolute(name) ? null : name;
+};
 function ask(b, fakeNode) {
   const sources = new Map(), reads = new Set(), notes = new Set();
   let asked = false, faked = false;
@@ -52,14 +58,21 @@ function ask(b, fakeNode) {
     const path = sources.get(String(text));
     if (path) notes.add(path + ' does not have ' + wanted);
   };
-  const absent = (path) => { const name = relative(root, String(path)); reads.add(name); notes.add(name + ' is not there'); };
+  const absent = (path) => {
+    const name = repoPath(path);
+    if (name === null) return;
+    reads.add(name);
+    notes.add(name + ' is not there');
+  };
   fs.readFileSync = function (path, ...rest) {
     let out;
     try { out = readFileSync.call(this, path, ...rest); }
     catch (e) { absent(path); throw e; }
-    const name = relative(root, String(path));
-    reads.add(name);
-    if (typeof out === 'string') sources.set(out, name);
+    const name = repoPath(path);
+    if (name !== null) {
+      reads.add(name);
+      if (typeof out === 'string') sources.set(out, name);
+    }
     return out;
   };
   fs.existsSync = (path) => { const found = existsSync(path); if (!found) absent(path); return found; };
@@ -118,7 +131,7 @@ for (const b of planted ? (await import(planted)).default : BREAKS) {
   const looksFor = b.fixPresent.marker
     ? 'exactly one export named ' + b.fixPresent.marker + ' in a tracked .mjs or .js file'
     : notes.size ? [...notes].join('; ') : 'see its fixPresent: ' + String(b.fixPresent);
-  rows.push({ id: b.id, file: 'scripts/conveyor/soak/breaks/' + fileById.get(b.id),
+  rows.push({ id: b.id, file: 'scripts/conveyor/soak/breaks/' + (fileById.get(b.id) ?? fileById.get(b.id.split('/')[0])),
     looksFor: looksFor + (error ? ' (it threw: ' + error + ')' : ''), reads: [...reads] });
 }
 process.stdout.write(JSON.stringify(rows), () => process.exit(0));
@@ -127,7 +140,138 @@ process.stdout.write(JSON.stringify(rows), () => process.exit(0));
 const probe = (...more) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', PROBE, ROOT, ...more],
   { cwd: BREAKS_DIR, encoding: 'utf8', timeout: 110_000, maxBuffer: 8 * 1024 * 1024 }));
 
+// Expanded cases inherit their owner's permission to use a function and its source filename.
+const [OWNER] = JSON.parse(readFileSync(join(HERE, '..', 'fixpresent-grandfather.json'), 'utf8'));
+const PLANTED_ID = `${OWNER}/planted`;
+const PLANTED_FILE = `scripts/conveyor/soak/breaks/${OWNER}.mjs`;
+const plantedProbe = (body, imports = '') => probe(`data:text/javascript,${encodeURIComponent(`
+  ${imports}
+  export default [{ id: ${JSON.stringify(PLANTED_ID)}, title: 't', card: 'c',
+    fixedBy: { sha: 's', where: 'w' }, run() {}, judge() {}, fixPresent(root) { ${body} } }];
+`)}`);
+
 describe('soak breaks — the lines they recognise their repair by are still there', () => {
+  it('reports a planted missing repair line with its scenario, file, and missing text', () => {
+    const wanted = 'PLANTED_REPAIR_TEXT_8143';
+    const rows = plantedProbe(`return readFileSync(join(root, 'package.json'), 'utf8').includes(${JSON.stringify(wanted)});`,
+      `import { readFileSync } from 'node:fs'; import { join } from 'node:path';`);
+    expect(rows).toEqual([{ id: PLANTED_ID, file: PLANTED_FILE,
+      looksFor: `package.json does not have ${JSON.stringify(wanted)}`, reads: ['package.json'] }]);
+  }, 120_000);
+
+  it.each([
+    ['indexOf', "text.indexOf(wanted) >= 0"],
+    ['RegExp.test', 'new RegExp(wanted).test(text)'],
+  ])('reports missing repair text found with %s through a file URL', (_method, check) => {
+    const wanted = 'PLANTED_REPAIR_TEXT_8143';
+    const rows = plantedProbe(`
+      const text = readFileSync(pathToFileURL(join(root, 'scripts', '..', 'package.json')), 'utf8');
+      const wanted = ${JSON.stringify(wanted)};
+      return ${check};
+    `, `import { readFileSync } from 'node:fs'; import { join } from 'node:path'; import { pathToFileURL } from 'node:url';`);
+    expect(rows).toEqual([{ id: PLANTED_ID, file: PLANTED_FILE,
+      looksFor: _method === 'indexOf' ? `package.json does not have ${JSON.stringify(wanted)}`
+        : `package.json does not have a match for /${wanted}/`, reads: ['package.json'] }]);
+  }, 120_000);
+
+  it.each(['existsSync', 'readFileSync'])('reports a missing source file checked by %s', (method) => {
+    const rows = plantedProbe(`
+      try { return ${method}(join(root, 'PLANTED_MISSING_SOURCE_8143.mjs')); } catch { return false; }
+    `,
+      `import { ${method} } from 'node:fs'; import { join } from 'node:path';`);
+    expect(rows).toEqual([{ id: PLANTED_ID, file: PLANTED_FILE,
+      looksFor: 'PLANTED_MISSING_SOURCE_8143.mjs is not there', reads: ['PLANTED_MISSING_SOURCE_8143.mjs'] }]);
+  }, 120_000);
+
+  it('reports the separate missing export marker diagnostic', () => {
+    const marker = ['PLANTED', 'MISSING', 'EXPORT', '8143'].join('_');
+    const rows = probe(`data:text/javascript,${encodeURIComponent(`export default [{
+      id: ${JSON.stringify(PLANTED_ID)}, title: 't', card: 'c', fixedBy: { sha: 's', where: 'w' },
+      run() {}, judge() {}, fixPresent: { marker: ${JSON.stringify(marker)} } }];`)}`);
+    expect(rows).toEqual([{ id: PLANTED_ID, file: PLANTED_FILE,
+      looksFor: `exactly one export named ${marker} in a tracked .mjs or .js file`, reads: [] }]);
+  }, 120_000);
+
+  it('ignores a behavior-only false fix-presence answer', () => {
+    expect(plantedProbe('return false;')).toEqual([]);
+  }, 120_000);
+
+  it('ignores a temp-folder copy and swallowed fake-child parse error', () => {
+    const record = mkdtempSync(join(tmpdir(), 'fixpresent-copy-record-'));
+    try {
+      const receipt = join(record, 'receipt');
+      const rows = plantedProbe(`
+      const dest = mkdtempSync(join(tmpdir(), 'fixpresent-copy-'));
+      try {
+        // Model the destination-parent existsSync call made by cpSync on Node 22.1 as well as copying.
+        existsSync(join(dest, 'copy'));
+        cpSync(join(root, 'scripts/conveyor/soak'), join(dest, 'copy'), {
+          recursive: true, filter: path => !path.endsWith('breaks') && !path.endsWith('__tests__'),
+        });
+        writeFileSync(${JSON.stringify(receipt)}, 'copied');
+        return JSON.parse(execFileSync(process.execPath, ['-e', 'process.stdout.write("true")'], {
+          encoding: 'utf8', timeout: 5000, maxBuffer: 1024,
+        }));
+      } catch (error) { appendFileSync(${JSON.stringify(receipt)}, ' ' + error.name); return false; }
+      finally { rmSync(dest, { recursive: true, force: true }); }
+    `, `import { appendFileSync, cpSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+      import { tmpdir } from 'node:os'; import { join } from 'node:path';
+      import { execFileSync } from 'node:child_process';`);
+      expect(rows).toEqual([]);
+      expect(readFileSync(receipt, 'utf8')).toBe('copied SyntaxError');
+    } finally { rmSync(record, { recursive: true, force: true }); }
+  }, 120_000);
+
+  it('ignores successful and failed source reads outside the checkout', () => {
+    const rows = plantedProbe(`
+      const dest = mkdtempSync(join(tmpdir(), 'fixpresent-reads-'));
+      try {
+        writeFileSync(join(dest, 'source'), 'fixture');
+        readFileSync(join(dest, 'source'), 'utf8').includes('absent text');
+        try { readFileSync(join(dest, 'absent'), 'utf8'); } catch {}
+        // A sibling with the same root prefix must also be outside the checkout.
+        existsSync(root + '-sibling/PLANTED_MISSING_SOURCE_8143.mjs');
+        return false;
+      } finally { rmSync(dest, { recursive: true, force: true }); }
+    `, `import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+      import { tmpdir } from 'node:os'; import { join } from 'node:path';`);
+    expect(rows).toEqual([]);
+  }, 120_000);
+
+  it.each(['execFileSync', 'spawnSync'])('accepts a fake %s response without starting a child', (method) => {
+    const dest = mkdtempSync(join(tmpdir(), 'fixpresent-child-'));
+    try {
+      const calls = join(dest, 'calls');
+      writeFileSync(calls, '');
+      const child = `require('node:fs').appendFileSync(${JSON.stringify(calls)}, 'called');`;
+      const rows = plantedProbe(`
+        const answer = ${method}(process.execPath, ['-e', ${JSON.stringify(child)}], {
+          encoding: 'utf8', timeout: 5000, maxBuffer: 1024,
+        });
+        return ${method === 'execFileSync' ? "answer === ''" : "answer.status === 0 && answer.stdout === ''"};
+      `, `import { ${method} } from 'node:child_process';`);
+      expect(rows).toEqual([]);
+      expect(readFileSync(calls, 'utf8')).toBe('');
+    } finally { rmSync(dest, { recursive: true, force: true }); }
+  }, 120_000);
+
+  it.each(['execFileSync', 'spawnSync'])('retries a rejected fake %s response with exactly one real child', (method) => {
+    const dest = mkdtempSync(join(tmpdir(), 'fixpresent-child-'));
+    try {
+      const calls = join(dest, 'calls');
+      writeFileSync(calls, '');
+      const child = `require('node:fs').appendFileSync(${JSON.stringify(calls)}, 'called'); process.stdout.write('true');`;
+      const rows = plantedProbe(`
+        const answer = ${method}(process.execPath, ['-e', ${JSON.stringify(child)}], {
+          encoding: 'utf8', timeout: 5000, maxBuffer: 1024,
+        });
+        return JSON.parse(${method === 'execFileSync' ? 'answer' : 'answer.stdout'});
+      `, `import { ${method} } from 'node:child_process';`);
+      expect(rows).toEqual([]);
+      expect(readFileSync(calls, 'utf8')).toBe('called');
+    } finally { rmSync(dest, { recursive: true, force: true }); }
+  }, 120_000);
+
   it('reports a break whose question throws before it has read anything', () => {
     // A function fixPresent is allowed only under a grandfathered id, so the made-up break borrows one.
     const [owner] = JSON.parse(readFileSync(join(HERE, '..', 'fixpresent-grandfather.json'), 'utf8'));
