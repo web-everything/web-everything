@@ -4,6 +4,14 @@
   "status": "draft",
   "type": "Component",
   "summary": "A structured trail showing the user's location within a site or data hierarchy, as an ordered list of links from root to current. Native-first: it IS a <nav aria-label=\"Breadcrumb\"> wrapping an ordered list of <a> elements, with the current page a plain non-link node carrying aria-current=\"page\" — the block adds only what the bare markup cannot express alone: overflow collapse when the trail is too wide for its container, and a separator that is presentational (CSS ::before / aria-hidden), never an announced character. It composes the Navigation Intent (it is a navigation landmark) and the Typography Intent (the responsible-truncation paradigm for a long crumb label). Deliberately distinct from nav-list (APG Disclosure Navigation menus), from tabs (panel switching), and from a stepper (a linear process, not a location).",
+  "implementedBy": "@frontierui/blocks/breadcrumb/index.ts",
+  "exports": [
+    "BreadcrumbElement",
+    "registerBreadcrumb",
+    "createBreadcrumb",
+    "planBreadcrumb",
+    "isSafeHref"
+  ],
   "implementsIntent": "navigation",
   "composesIntents": [
     "navigation",

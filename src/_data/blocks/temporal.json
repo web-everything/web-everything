@@ -4,6 +4,14 @@
   "status": "draft",
   "type": "Component",
   "summary": "The abstract core block that realizes the Temporal Intent (date/time selection) — the shared machinery every concrete picker pins down. Native-first by construction: a temporal control IS a native date/time input (<input type=\"date|time|datetime-local\">), so the core's job is only the enhancements native cannot express alone — a spatial/linear presentation surface (calendar grid, clock, scroll wheel), locale-aware parsing and display, and range/multi coordination — all behind one intent contract. It composes the Temporal Intent (presentation × granularity), the Locale Intent (parse/format), the Input Intent (pointer vs keyboard vs touch modality), and Focus Delegation (roving the surface). It ships no concrete picker itself: named shallow presets (date-picker, time-picker, datetime-picker, date-range-picker) pin granularity/presentation and bind their native anchor over this one core.",
+  "implementedBy": "@frontierui/blocks/temporal/index.ts",
+  "exports": [
+    "TemporalHostElement",
+    "DatePickerElement",
+    "TimePickerElement",
+    "DatetimePickerElement",
+    "registerTemporal"
+  ],
   "implementsIntent": "temporal",
   "composesIntents": [
     "temporal",

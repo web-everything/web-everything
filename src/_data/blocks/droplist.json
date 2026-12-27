@@ -4,6 +4,7 @@
   "status": "draft",
   "type": "Component",
   "summary": "Composition manifest for the droplist family — the abstract substrate every list-based selection surface conforms to (Dropdown, Multi-dropdown, Autocomplete, Tree-select, native <select>). Composes existing intents rather than re-specifying their behavior, and documents the two-channel resolution rule (ambient intent vs. trait selection) that concrete members resolve through.",
+  "implementedBy": "@frontierui/blocks/droplist/index.ts",
   "implementsIntent": "anchor",
   "composesIntents": [
     "anchor",

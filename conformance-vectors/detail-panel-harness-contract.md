@@ -91,7 +91,8 @@ The driver's author declares these before the run, and reports them with the res
   `1` to `24` before the first row is chosen is not graded on their `abortedReads`, whatever it then does with them.
   A run with a case that is not graded for this reason is not green until a person has looked and written down the
   decision, and it names the case. "Not graded" is said only when every other key and `failed` are as they should be,
-  and `abortedReads` holds no id that the case does not list. Where a case is both not graded and not run, it is
+  and `abortedReads` holds no id that the case does not list; `unlike` in the judgement names the keys that differ from
+  what the case expects. Where a case is both not graded and not run, it is
   reported as not graded.
   `judgeDetailPanel` of `detail-panel.vectors.ts` holds the grading: the driver tells it what it saw read before the
   first choice. For a case that has not been run it passes `not-run`. Where a wrong key is one that a part reading too

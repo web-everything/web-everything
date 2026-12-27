@@ -11,6 +11,7 @@
     "typography",
     "density"
   ],
+  "implementedBy": "@frontierui/blocks/segmented-control/index.ts",
   "exports": [
     "SegmentedControlElement",
     "SegmentElement"

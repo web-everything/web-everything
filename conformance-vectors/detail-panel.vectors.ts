@@ -50,7 +50,7 @@ function keepsTheLimit(reads: unknown, steps: ReadonlyArray<{ do: string; row?: 
   type Read = { id: string; shown: string | null; running: boolean };
   // A read counts only for a record that has a row in the list.
   const listed = rowsFrom(1, 24);
-  if (!Array.isArray(reads) || reads.length === 0 || !reads.every((read: Partial<Read> | null) => typeof read?.id === 'string'
+  if (!Array.isArray(reads) || reads.length === 0 || !Array.from(reads).every((read: Partial<Read> | null | undefined) => typeof read?.id === 'string'
     && listed.includes(read.id) && (read.shown === null || typeof read.shown === 'string') && typeof read.running === 'boolean')) return false;
   const all = reads as Read[];
   const chosen = steps.flatMap((step) => (step.do === 'choose' ? [step.row!] : []));
@@ -85,6 +85,7 @@ function same(a: unknown, b: unknown): boolean {
 /**
  * The judgement of one case from what a driver observed, or `'not-run'` for a case that has not been run. A case that
  * is not graded has not passed, so the run is not green; a wrong `failed` or other key is reported before that.
+ * `unlike` names the keys of such a case that differ from what it expects, for the person who looks.
  * `readEveryRowAtOpen`: the part had read records `1` to `24` before the first row was chosen. `message` names the
  * rule on reading ahead where a wrong key is one that a part reading too far gets wrong.
  */
@@ -97,17 +98,19 @@ export function judgeDetailPanel(
   /** Whether `abortedReads` cannot be asked of this part. */
   const unasked = seen.readEveryRowAtOpen && NOT_GRADED_AFTER_EVERY_ROW.includes(vector.id);
   // An id that the case does not list is wrong also where nothing can be asked.
-  const listedOnly = (got: unknown) => Array.isArray(got) && got.every((id) => (expected.abortedReads as unknown[]).includes(id));
+  const listedOnly = (got: unknown) => Array.isArray(got) && Array.from(got).every((id) => (expected.abortedReads as unknown[]).includes(id));
   const wrong = observed === 'not-run' ? [] : vector.observeVia.filter((key) => {
     if (key === 'readsBegun') return !keepsTheLimit(observed[key], vector.steps as Array<{ do: string; row?: string; record?: string }>);
     return !(key === 'abortedReads' && unasked ? listedOnly(observed[key]) : same(observed[key], expected[key]));
   });
   if (observed !== 'not-run' && observed.failed === true) wrong.unshift('failed');
   const notGraded = unasked && wrong.length === 0;
+  const unlike = notGraded && observed !== 'not-run'
+    ? vector.observeVia.filter((key) => key !== 'readsBegun' && !same(observed[key], expected[key])) : [];
   const tooFar = wrong.includes('readsBegun') || (wrong.includes('abortedReads') && READ_AHEAD_CASES.test(vector.id));
   return {
     id: vector.id, passed: observed !== 'not-run' && !unasked && wrong.length === 0, wrong, notGraded,
-    ...(tooFar ? { message: READ_AHEAD_RULE } : {}),
+    ...(tooFar ? { message: READ_AHEAD_RULE } : {}), ...(unlike.length ? { unlike } : {}),
   };
 }
 
