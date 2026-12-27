@@ -5351,6 +5351,13 @@
               "description": "On we-record-row. A plain address for the action."
             },
             {
+              "name": "action-refused",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On we-record-row. The host refused the action's link."
+            },
+            {
               "name": "action-of",
               "type": {
                 "text": "string"
@@ -5382,7 +5389,7 @@
               "name": "notes",
               "privacy": "public",
               "type": {
-                "text": "readonly (string | null)[]"
+                "text": "readonly (string | number | boolean | null)[]"
               },
               "description": "On we-record-row. More note lines."
             },
@@ -5791,9 +5798,9 @@
               "name": "values",
               "privacy": "public",
               "type": {
-                "text": "readonly (number | null)[]"
+                "text": "readonly (number | '' | null)[]"
               },
-              "description": "One number or null per reading, at the same places."
+              "description": "One number per reading, or null or an empty text for a missing one, at the same places."
             },
             {
               "kind": "field",

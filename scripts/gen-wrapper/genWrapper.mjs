@@ -274,7 +274,7 @@ const isPlain = (text) => /^(?:[\s|()[\]]|'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|(?
  */
 const withFieldType = (decl, a, fields, settable) => {
   if (a.type?.text) return a;
-  const field = fields.get(attrFieldName(a));
+  const field = fields.get(fieldOf(a));
   const { readable, lists, objects, functions } = readType(field?.type);
   if (!readable) throw new Error(`genWrapper: <${decl.tagName}> has a field ${JSON.stringify(field.name)} whose type can't be read: ${JSON.stringify(field.type.text)}`);
   if (lists || objects || functions) return settable.has(field.name) ? { ...a, type: field.type } : { ...a, type: undefined, loose: true };
@@ -301,7 +301,7 @@ const attributesOf = (decl) => {
       return [type.others.includes('anything') ? { ...a, type: undefined, loose: true } : a];
     }
     // An attribute holds text, so one that may be a list, an object or a function is left to the property that it stands for.
-    if (settable.has(attrFieldName(a))) return [];
+    if (settable.has(fieldOf(a))) return [];
     // Without one, only what is left of the type can be given.
     if (type.others.length) return [{ ...a, type: undefined, loose: true }];
     throw new Error(`genWrapper: attribute "${a.name}" of <${decl.tagName}> has the type "${a.type.text}", which no attribute can hold, and no property of that name can be set`);
@@ -316,16 +316,19 @@ const assertNames = (decl, names) => {
     seen.set(made, name);
   }
 };
-const propNames = (attrs, props) => [...attrs.map((a) => [a.name, attrFieldName(a)]), ...props.map((p) => [p.name, camel(p.name)])];
+const propNames = (attrs, props) => [...attrs.map((a) => [a.name, attrFieldName(a)]), ...props.map((p) => [p.name, propName(p.name)])];
 /** Words that JavaScript keeps, and names that the React wrapper calls: a prop of such a name is read under `$` and the name. */
 const TAKEN = new Set(('arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if ' +
   'implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield ' +
-  'undefined Map Object React Set String reportError useEffect useRef').split(' '));
+  'undefined Map Object React Set String reportError useLayoutEffect useRef').split(' '));
 const local = (name) => (TAKEN.has(name) ? `$${name}` : name);
 const eventsOf = (decl) => decl.events || [];
 const slotsOf = (decl) => decl.slots || [];
 /** Property name an attribute reflects to (CEM `fieldName`), used to avoid double-emitting. */
-const attrFieldName = (a) => a.fieldName || camel(a.name);
+const fieldOf = (a) => a.fieldName || camel(a.name);
+/** React and Vue keep `key` and `ref` for themselves: a wrapper never receives them, so its props have other names. */
+const propName = (name) => new Map([['key', 'elementKey'], ['ref', 'elementRef']]).get(camel(name)) ?? camel(name);
+const attrFieldName = (a) => (['key', 'ref'].includes(fieldOf(a)) ? propName(fieldOf(a)) : fieldOf(a));
 
 function assertCustomElement(decl) {
   if (!decl || !decl.customElement || !decl.tagName) {
@@ -412,7 +415,7 @@ function reactWrapper(decl) {
   const comp = pascal(decl.name);
   const attrs = attributesOf(decl);
   // Properties not already covered by a reflected attribute (avoid emitting both).
-  const attrFields = new Set(attrs.map(attrFieldName));
+  const attrFields = new Set(attrs.map(fieldOf));
   const props = propertyMembers(decl).filter((m) => !attrFields.has(m.name));
   const evs = eventsOf(decl);
   const handlers = evs.map((e) => [e.name, eventHandlerName(e.name)]);
@@ -420,24 +423,25 @@ function reactWrapper(decl) {
 
   const propTypeLines = [
     ...attrs.map((a) => `  /** attribute */ ${attrFieldName(a)}?: ${a.loose ? 'string | number | boolean | null' : tsType(decl, 'attribute', a)};`),
-    ...props.map((p) => `  /** property */ ${camel(p.name)}?: ${tsType(decl, 'property', p)};`),
+    ...props.map((p) => `  /** property */ ${propName(p.name)}?: ${tsType(decl, 'property', p)};`),
     ...evs.map((e) => `  ${eventHandlerName(e.name)}?: (event: ${tsType(decl, 'event', e, 'Event')}) => void;`),
     '  children?: React.ReactNode;',
   ];
 
   const destructure = [
-    ...[...attrs.map(attrFieldName), ...props.map((p) => camel(p.name))].map((name) => (local(name) === name ? name : `${name}: ${local(name)}`)),
+    ...[...attrs.map(attrFieldName), ...props.map((p) => propName(p.name))].map((name) => (local(name) === name ? name : `${name}: ${local(name)}`)),
     ...evs.map((e) => eventHandlerName(e.name)),
     'children',
   ].join(', ');
 
-  // Reactive properties: assigned on the element instance, never serialized to attributes. One that is left out again
+  // Reactive properties: assigned on the element instance, never serialized to attributes, and in a layout effect: before the
+  // browser shows the element or takes a press on it. One that is left out again
   // gets the value that the element had before the wrapper assigned any, whatever the element has made of it by itself
   // since; one that it did not have is taken off.
   const propEffects = props
     .map(
       (p) =>
-        `      [${JSON.stringify(p.name)}, ${local(camel(p.name))}],`,
+        `      [${JSON.stringify(p.name)}, ${local(propName(p.name))}],`,
     )
     .join('\n');
 
@@ -456,7 +460,7 @@ function reactWrapper(decl) {
   const members = new Set((decl.members || []).filter((m) => m.static !== true).map((m) => m.name));
   const attrProps = attrs.map((a) => `${reactAttribute(decl, a.name, members)}: ${reactValue(a)}`).join(', ');
 
-  return `import React, { useEffect, useRef } from 'react';
+  return `import React, { useLayoutEffect, useRef } from 'react';
 
 export interface ${comp}Props {
 ${propTypeLines.join('\n')}
@@ -471,7 +475,7 @@ export function ${comp}({ ${destructure} }: ${comp}Props) {
   const $ref = useRef<HTMLElement>(null);${props.length ? `
   const $own = useRef({ first: new Map<string, unknown>(), none: new Set<string>(), given: new Set<string>(), ever: new Set<string>(), owed: new Map<string, unknown>(), moved: new Set<string>() });` : ''}
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const $el = $ref.current;
     if (!$el) return;
     const $cleanups: Array<() => void> = [];
@@ -566,7 +570,7 @@ function vueWrapper(decl) {
   const tag = decl.tagName;
   const comp = pascal(decl.name);
   const attrs = attributesOf(decl);
-  const attrFields = new Set(attrs.map(attrFieldName));
+  const attrFields = new Set(attrs.map(fieldOf));
   const props = propertyMembers(decl).filter((m) => !attrFields.has(m.name));
   const evs = eventsOf(decl);
   assertNames(decl, propNames(attrs, props));
@@ -574,7 +578,7 @@ function vueWrapper(decl) {
 
   const propDefs = [
     ...attrs.map((a) => vueProp(attrFieldName(a), a.loose ? 'null' : vuePropCtor(a.type), isWord(a.name))),
-    ...props.map((p) => vueProp(camel(p.name), vuePropCtor(p.type))),
+    ...props.map((p) => vueProp(propName(p.name), vuePropCtor(p.type))),
   ].join('\n');
 
   const emits = evs.map((e) => JSON.stringify(e.name)).join(', ');
@@ -584,7 +588,7 @@ function vueWrapper(decl) {
   // events via `onXxx` listeners that re-emit through Vue's emit.
   const renderBindings = [
     ...attrs.map((a) => `        ${JSON.stringify(`^${a.name}`)}: ${vueAttribute(a)},`),
-    ...props.map((p) => `        ${JSON.stringify(`.${p.name}`)}: props.${camel(p.name)},`),
+    ...props.map((p) => `        ${JSON.stringify(`.${p.name}`)}: props.${propName(p.name)},`),
     ...evs.map((e) => `        '${eventHandlerName(e.name)}': (event: Event) => emit(${JSON.stringify(e.name)}, event),`),
   ].join('\n');
 
