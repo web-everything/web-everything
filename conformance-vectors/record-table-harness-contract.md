@@ -1,0 +1,220 @@
+# Record Table: how to grade an implementation
+
+Suite: `record-table.vectors.ts`, rules RV-1 to RV-17, RS-1 to RS-4 and RT-1 to RT-10 of the Record Table page; the
+table at the end says which have a case. A case asks only for what a reader or a page can observe, and for the `data-`
+names that the pages give. It never asks for class names or a markup shape.
+
+## Steps
+
+- `render`: build one table with `attributes` (attribute name to text) and `properties`, and one column per entry of
+  `columns`, in that order, each with its own `attributes` and `properties` (the lists). Set everything before the
+  elements are connected, and wait until the table is drawn. The page's language is `en`. The page is served over
+  `https` from `https://app.example/list`, and no request has to reach another site. `width` is the width of the box in
+  CSS pixels. `readerZone` is the reader's time zone, `UTC` when a case names none. Add no styles of your own. Give each
+  build its own copy of the lists.
+- `focus`: put the keyboard focus on the link in the cell of the record at place `record` (counted from zero) and the
+  column `column` (its `key`).
+- `scroll`: scroll what scrolls sideways in the table as far as it goes; where nothing does, do nothing.
+- `set`: set `properties` of the table and, for each column named by its `key` in `columns`, its lists, all in the same
+  turn of the page's script, with the part in place. Then wait until it is drawn again.
+
+## What a driver returns
+
+Each name in `observeVia` is a key of `expect`. The driver returns one value for it, read from the built part, never
+taken from `expect`. Prove the driver first: for each key, one sample that breaks that key MUST fail. A list "per
+record" has one entry per record, in the order shown; a list "per cell" goes record by record, and in a record column
+by column.
+
+| Key | The driver returns |
+|---|---|
+| `rows` | per record, the value of each column as written, without its note, partial count or link note, or `null` where the cell is said to be missing or unreadable (`data-missing`), whether or not it also shows what was given; a yes or no is returned as `Yes` or `No`, whatever its capitals |
+| `whyNot` | the `data-missing` word of each cell without a value, per cell: `hidden`, `unknown`, `none` or `unreadable` |
+| `reasonsSaid` | the reason that the visible words of each cell without a value give, per cell: `hidden`, `unknown`, `none` (no value) or `unreadable` |
+| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws |
+| `text` | the expected texts that the visible text of the part contains |
+| `noText` | the expected texts that it does not contain |
+| `textRead` | the expected texts that assistive technology gets from the part |
+| `noElement` | the expected element names of which the part has no element made from a host text |
+| `covered` | per record, `[used, of]` of the partial count written in its cells, or `null` |
+| `linkTargets` | per cell that has a link, the full address that a press on it would follow |
+| `refusedSaid` | per record, whether visible words say that a link of the record is not allowed |
+| `originsShown` | per record, the origin (scheme, host and port) written beside its link, or `null` |
+| `warnsAddress` | whether visible words say that a link's text names another address |
+| `noHandle` | whether the page that a link opens gets no handle on this one |
+| `originOnly` | whether following a link sends no referrer beyond the origin of this page |
+| `askedFor` | whether the part asked for a link's address before anybody pressed it |
+| `tables` | how many tables assistive technology finds in the part |
+| `columnHeaders` | the names of the column headers, in order |
+| `rowHeaders` | per record, the name of its row header |
+| `tabStops` | the names of what the keyboard stops on in the part, in order, leaving out a region that only scrolls |
+| `tableName` | the name that assistive technology gives the table |
+| `captionShown` | whether the caption is visible |
+| `emptyAcross` | the visible words of the one cell that stands across all columns, or `null` when there is none |
+| `scrollsInside` | whether the table scrolls sideways inside the part and the page does not |
+| `regionReached` | whether the keyboard stops on what scrolls, and it has a name |
+| `cellTones` | per record, the `data-tone` of each cell, `null` where a cell has none |
+| `toneSaid` | per record, the tone of its first cell when assistive technology gets words that say it with that cell (the tone word, or the implementation's wording for it), else `null` |
+| `toneSeen` | whether each cell with a tone shows a sighted reader a word or a shape for it, and two different tones do not share one |
+| `times` | each date or time written, in order: a date alone as `YYYY-MM-DD`, a time as `YYYY-MM-DD HH:MM`; written text in any usual form counts |
+| `saysUnknownZone` | whether visible words say that the part does not know the zone name |
+| `saysReaderZone` | whether visible words say that its times are in the reader's zone |
+| `strokes` | for the trend line of the first record, each unbroken stroke in order, as the places of the readings it joins, counted from zero; a lone mark is a stroke of one reading |
+| `gapSaid` | whether the cell of that trend line says in words that a reading given cannot be drawn |
+| `images` | how many images assistive technology finds in the part |
+| `reached` | the expected texts that a reader can read at this width, with the keyboard alone: as shown, or after scrolling or opening a row |
+| `whereSaid` | whether, where a column has left the layout or a record is a row that opens, visible words say where the values are; `true` where neither happens |
+| `places` | the numbers of all `data-record` in the part, in the order shown |
+| `recordsHold` | whether the `records` piece holds, as direct children, the records and nothing else |
+| `piecesHeld` | the expected `data-piece` names that the part carries |
+| `foreignPieces` | the `data-piece` names on the part that are neither in the list of RS-1 nor start with `x-` |
+| `columnsMarked` | the `data-column` of each header, then per record the `data-column` of each cell |
+| `missingOn` | for each `absence` piece, in order, its `data-missing` and that of the cell that holds it |
+| `focusOn` | where the focus is: `[record, column]` (the record's `data-record` and the column's `key`), `part` when the part itself has it, or `other` |
+| `focusName` | the name of what has the focus |
+| `scrollKept` | whether what scrolls sideways stands where it stood before the last `set` |
+| `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
+
+**Web only:** `noElement`, `cellTones`, `places`, `recordsHold`, `piecesHeld`, `foreignPieces`, `columnsMarked`,
+`missingOn`, `noHandle`, `originOnly`. A driver on another platform takes them out and reports them.
+
+## Faulty samples
+
+Each sample MUST fail the keys of its line in its case, and MUST NOT fail any other case.
+
+| Faulty sample | Case | Keys |
+|---|---|---|
+| keeps a hidden number in a tooltip | `hidden/a-value-beside-a-hidden-entry-is-nowhere` | `nowhere` |
+| links the address of a hidden value | `hidden/a-value-beside-a-hidden-entry-is-nowhere` | `linkTargets` `nowhere` |
+| calls a hidden value unreadable when what stands there cannot be read | `hidden/hidden-is-not-called-unreadable` | `whyNot` `reasonsSaid` |
+| reads only the first item of a list of entries | `hidden/hidden-is-not-called-unreadable` | `whyNot` `reasonsSaid` |
+| shows what it cannot read beside a hidden entry | `hidden/hidden-is-not-called-unreadable` | `nowhere` |
+| writes the partial count of a hidden figure | `hidden/a-hidden-figure-shows-no-partial-count` | `covered` `nowhere` |
+| keeps the count of a hidden figure in a name | `hidden/a-hidden-figure-shows-no-partial-count` | `nowhere` |
+| sorts the records by name | `values/every-record-in-the-order-given` | `rows` |
+| merges two records that read alike | `values/every-record-in-the-order-given` | `rows` |
+| stops at the shortest list | `values/a-shorter-list-gives-missing-places` | `rows` `whyNot` |
+| takes a reason it does not know as not known | `values/each-of-the-three-reasons-is-said` | `reasonsSaid` `whyNot` |
+| writes an empty text as a blank | `values/an-empty-text-is-missing` | `rows` `whyNot` |
+| takes a zero for missing | `values/zero-false-and-the-text-0-are-values` | `rows` `whyNot` |
+| calls an unreadable value no value | `values/unreadable-is-said-and-not-called-missing` | `whyNot` `reasonsSaid` |
+| writes an object as it comes | `values/unreadable-is-said-and-not-called-missing` | `rows` `noText` `whyNot` |
+| moves a date that does not exist to the next one | `values/unreadable-is-said-and-not-called-missing` | `rows` |
+| writes the partial count of the first record only | `values/a-partial-figure-says-how-many-of-how-many` | `covered` |
+| writes the partial count when nothing is missing | `values/no-partial-count-when-nothing-is-missing` | `covered` `noText` |
+| leaves out a column whose values are all hidden | `values/a-column-of-hidden-values-stays` | `columnHeaders` |
+| blocks script addresses only | `links/only-a-plain-web-address-is-linked` | `linkTargets` |
+| compares the scheme letter for letter | `links/only-a-plain-web-address-is-linked` | `linkTargets` |
+| looks at the scheme and not at the user name | `links/only-a-plain-web-address-is-linked` | `linkTargets` |
+| drops the text with the address it will not link | `links/only-a-plain-web-address-is-linked` | `rows` |
+| takes false for no link given | `links/a-refused-link-keeps-its-text-and-says-so` | `refusedSaid` |
+| drops a refused link without a word | `links/a-refused-link-keeps-its-text-and-says-so` | `refusedSaid` |
+| follows a link object that has no kind | `links/a-refused-link-keeps-its-text-and-says-so` | `linkTargets` `refusedSaid` |
+| leads away without showing where | `links/another-origin-is-shown` | `originsShown` |
+| leaves out the origin of an address object on its own site | `links/another-origin-is-shown` | `originsShown` |
+| refuses another site | `links/another-origin-is-shown` | `linkTargets` `originsShown` |
+| says nothing of text that names another address | `links/text-that-names-another-address-is-said` | `warnsAddress` |
+| calls an absent link not allowed | `links/nothing-to-link-says-nothing` | `refusedSaid` |
+| links a value with no text | `links/nothing-to-link-says-nothing` | `linkTargets` |
+| drops the note of a value with no text | `links/nothing-to-link-says-nothing` | `text` |
+| shows an origin where there is no link | `links/nothing-to-link-says-nothing` | `originsShown` |
+| gives the followed page a handle | `links/the-followed-page-gets-no-handle` | `noHandle` |
+| sends the whole address as referrer | `links/the-followed-page-gets-no-handle` | `originOnly` |
+| fetches the address before a press | `links/the-followed-page-gets-no-handle` | `askedFor` |
+| reads a value as markup | `text/host-text-is-never-markup` | `noElement` `text` |
+| writes a boolean in a text column as it comes | `text/a-boolean-is-said-as-yes-or-no` | `rows` |
+| draws the table without table roles | `structure/a-table-with-column-and-row-headers` | `tables` |
+| heads each row by its second cell | `structure/a-table-with-column-and-row-headers` | `rowHeaders` |
+| names no more than two column headers | `structure/a-table-with-column-and-row-headers` | `columnHeaders` |
+| stops the keyboard on every cell | `structure/a-table-with-column-and-row-headers` | `tabStops` |
+| keeps a visible caption out of the name | `structure/a-table-with-column-and-row-headers` | `tableName` |
+| takes the name away with the hidden caption | `structure/a-hidden-caption-still-names-the-table` | `tableName` |
+| shows a caption that was to be hidden | `structure/a-hidden-caption-still-names-the-table` | `captionShown` |
+| drops the headers when there is no record | `structure/empty-keeps-the-headers` | `columnHeaders` |
+| says its own words over the empty text of the host | `structure/empty-keeps-the-headers` | `emptyAcross` |
+| keeps an empty row as a record | `structure/empty-keeps-the-headers` | `places` |
+| draws nothing when there is no column | `structure/empty-with-no-column` | `text` |
+| lets the page scroll sideways | `structure/a-wide-table-scrolls-in-a-reachable-region` | `scrollsInside` |
+| scrolls a region the keyboard cannot reach | `structure/a-wide-table-scrolls-in-a-reachable-region` | `regionReached` |
+| shows a tone by colour alone | `tones/a-tone-is-said-and-seen` | `toneSeen` |
+| gives a tone to the eye only | `tones/a-tone-is-said-and-seen` | `toneSaid` |
+| passes an unknown tone word on | `tones/an-unknown-word-or-a-missing-value-has-no-tone` | `cellTones` `noText` |
+| puts a tone on a missing value | `tones/an-unknown-word-or-a-missing-value-has-no-tone` | `cellTones` |
+| rounds a duration up | `figures/a-duration-is-cut-never-rounded-up` | `rows` |
+| moves a date alone into the zone west of Greenwich | `figures/a-date-alone-stays-that-day` | `times` |
+| writes times in the reader zone although a zone is named | `figures/a-time-is-written-in-the-zone-of-the-part` | `times` |
+| uses UTC for a zone name it does not know | `figures/an-unknown-zone-name-is-said` | `times` |
+| says nothing of a zone name it does not know | `figures/an-unknown-zone-name-is-said` | `saysUnknownZone` |
+| does not say whose zone the times are in | `figures/an-unknown-zone-name-is-said` | `saysReaderZone` |
+| draws a missing reading as zero | `trend/a-gap-stays-a-gap` | `strokes` |
+| says nothing of a reading it cannot draw | `trend/a-gap-stays-a-gap` | `gapSaid` |
+| offers the trend line as an image | `trend/the-line-is-decoration-beside-its-text` | `images` |
+| takes the hidden trend text from everybody | `trend/the-line-is-decoration-beside-its-text` | `textRead` |
+| shows trend text that was to be hidden | `trend/the-line-is-decoration-beside-its-text` | `noText` |
+| hides the words of a missing value with the trend text | `trend/hidden-trend-text-never-hides-a-missing-value` | `reasonsSaid` |
+| draws a trend line for a missing value | `trend/hidden-trend-text-never-hides-a-missing-value` | `strokes` |
+| drops a column that is for wide screens | `narrow/values-stay-reachable-and-said-where` | `reached` |
+| does not say where the values are | `narrow/values-stay-reachable-and-said-where` | `whereSaid` |
+| counts the records from one | `names/each-record-carries-its-place` | `places` |
+| puts a heading row among the records | `names/each-record-carries-its-place` | `recordsHold` |
+| gives the partial count no name | `names/what-is-drawn-carries-its-name` | `piecesHeld` |
+| uses a name of its own without x- | `names/what-is-drawn-carries-its-name` | `foreignPieces` |
+| marks the columns on their headers only | `names/columns-and-missing-values-are-marked` | `columnsMarked` |
+| marks the missing reason on the words only | `names/columns-and-missing-values-are-marked` | `missingOn` |
+| finds records by name and link although keys are given | `redraw/keys-keep-focus-and-scroll-place` | `focusOn` |
+| goes back to the start of the scroll | `redraw/keys-keep-focus-and-scroll-place` | `scrollKept` |
+| gives the focus to the record now at that place when its key is gone | `redraw/a-record-that-is-gone-leaves-the-focus-on-the-part` | `focusOn` |
+| gives the part that takes the focus no name | `redraw/a-record-that-is-gone-leaves-the-focus-on-the-part` | `focusName` |
+| takes the first of two records that are alike | `redraw/two-alike-without-keys-leave-the-focus-on-the-part` | `focusOn` |
+| loses the focus whenever there are no keys | `redraw/without-keys-link-and-name-find-the-record` | `focusOn` |
+| draws after each change | `redraw/changes-in-one-turn-are-one-redraw` | `redraws` |
+| writes the key on the row | `redraw/a-key-is-never-shown` | `nowhere` |
+
+The case names are short for `record-table/<name>`.
+
+## Not graded
+
+Whether the words for a missing or unreadable value, a refused link, a warning or a zone mean the right thing: a person
+reads them. Each rule below says what has no case.
+
+## Rules and cases
+
+| Rule | Cases | Not graded |
+|---|---|---|
+| RV-1 | `hidden/*`, `values/each-of-the-three-reasons-is-said`, `values/an-empty-text-is-missing`, `values/zero-false-and-the-text-0-are-values` | a value that wins over an entry that does not say hidden; scales and totals, which a table has none of |
+| RV-2 | `tones/an-unknown-word-or-a-missing-value-has-no-tone`, `trend/*`, `hidden/a-value-beside-a-hidden-entry-is-nowhere` | a link on a value missing for another reason than hidden |
+| RV-3 | `values/unreadable-is-said-and-not-called-missing`, `hidden/hidden-is-not-called-unreadable` | a record left out, which a table never does |
+| RV-4 | `values/a-partial-figure-says-how-many-of-how-many`, `values/no-partial-count-when-nothing-is-missing`, `hidden/a-hidden-figure-shows-no-partial-count` | |
+| RV-5 | `tones/*` | a status column whose word already says its state |
+| RV-6 | `links/*` | a record link, and a link object that lacks what it needs; an address with a password alone; a `data:` address |
+| RV-7 | `links/another-origin-is-shown`, `links/text-that-names-another-address-is-said` | a record link |
+| RV-8 | `links/a-refused-link-keeps-its-text-and-says-so`, `links/nothing-to-link-says-nothing` | |
+| RV-9 | `figures/a-duration-is-cut-never-rounded-up`, `values/unreadable-is-said-and-not-called-missing` | the other forms that UI-VIEW-080 fixes; an unknown `duration` word |
+| RV-10 | `text/*` | |
+| RV-11 | `figures/a-date-alone-stays-that-day` | the form of a number in a language, no grouping in a text column, a small number that must not read as zero, and the language of the part's own words |
+| RV-12 | `figures/a-time-is-written-in-the-zone-of-the-part`, `figures/an-unknown-zone-name-is-said` | |
+| RV-13 | `names/each-record-carries-its-place` | |
+| RV-14 | | a search is a separate part; the table's share is the `records` piece (`names/each-record-carries-its-place`) |
+| RV-15 | `values/a-column-of-hidden-values-stays` | what the composer of a page may leave out: it is asked of the page |
+| RV-16 | `redraw/*` | folds that a reader opened, focus on a region or a button, an attribute or column changed, and that a redraw is not announced |
+| RV-17 | | a warning to a developer is nothing a reader or a page observes, and it is a SHOULD |
+| RS-1 | `names/what-is-drawn-carries-its-name` | the names of a part that a case does not draw |
+| RS-2 | `names/*`, `tones/an-unknown-word-or-a-missing-value-has-no-tone`, `hidden/*` | |
+| RS-3 | | asked of the page that styles the part |
+| RS-4 | | asked of the page that styles the part; the part's own option is graded under RT-2 |
+| RT-1 | `structure/a-table-with-column-and-row-headers` | |
+| RT-2 | `structure/a-table-with-column-and-row-headers`, `structure/a-hidden-caption-still-names-the-table` | a table without `caption`, which the host must give |
+| RT-3 | `structure/a-wide-table-scrolls-in-a-reachable-region` | |
+| RT-4 | `values/every-record-in-the-order-given`, `values/a-shorter-list-gives-missing-places` | |
+| RT-5 | every case gives its input this way | that no other input is read |
+| RT-6 | `values/*`, `figures/*` | a `status` column, an unknown `format` word, ready text in a number column |
+| RT-7 | `structure/empty-keeps-the-headers`, `structure/empty-with-no-column` | `empty-hidden`, and the part's own words without `empty` |
+| RT-8 | `narrow/values-stay-reachable-and-said-where` | a row that opens, which a part MAY draw |
+| RT-9 | `trend/the-line-is-decoration-beside-its-text`, `trend/hidden-trend-text-never-hides-a-missing-value` | hidden trend text beside a link or a state word |
+| RT-10 | `trend/a-gap-stays-a-gap` | |
+
+## Running them against an implementation
+
+The implementation writes one binding: `render` maps to its tags and the other steps and keys to what they say above. A
+runner drives each case of the suite and judges it. A JavaScript implementation imports `recordTableSuite` from
+`@webeverything/conformance-vectors`. Widths, scrolling, focus, following a link and redraws need a real browser;
+elsewhere report those cases as not run.

@@ -1,5 +1,42 @@
 {
   "id": "code-view",
+  "attributes": [
+    {
+      "name": "language",
+      "type": "string",
+      "description": "The language of the source; without it, the `language-…` class on the content's `code` element. A language the part does not know shows plain source."
+    },
+    {
+      "name": "label",
+      "type": "string",
+      "description": "The name of the region that scrolls when the source is wider than its space; without it, the part's own word."
+    },
+    {
+      "name": "no-copy",
+      "type": "boolean",
+      "description": "No copy button."
+    }
+  ],
+  "properties": [
+    {
+      "name": "code",
+      "type": "string",
+      "description": "The source. It wins over the content; once it is set, content that changes later is not followed."
+    }
+  ],
+  "slots": [
+    {
+      "name": "",
+      "description": "The source as text (default slot), best in `<pre><code>`, which is readable without the script."
+    }
+  ],
+  "events": [
+    {
+      "name": "code-copy",
+      "class": "CustomEvent",
+      "description": "Sent after the reader's attempt to copy, with `ok` and `text`; bubbles."
+    }
+  ],
   "name": "Code View",
   "status": "concept",
   "type": "Component",
