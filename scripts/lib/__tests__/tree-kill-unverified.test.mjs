@@ -190,15 +190,20 @@ function runWatchdog(mode, fallback = false) {
     import { startTreeWatchdog } from ${JSON.stringify(watchdogUrl)};
     const root = spawn(process.execPath, ['-e', ${JSON.stringify(keepAliveScript({ anchorPid: process.pid, maxLifetimeMs: 60000 }))}], { stdio: 'ignore' });
     writeFileSync('root.pid', String(root.pid));
-    let watchdog;
+    let watchdog, hold;
+    // The kill ends the only child and the worker is unref'd: without this timer Node can exit before 'fired' arrives.
+    const late = new Promise((_, reject) => {
+      hold = setTimeout(() => reject(new Error('fixture watchdog did not fire within 10000ms')), 10000);
+    });
     try {
       const fired = new Promise(resolve => {
         watchdog = startTreeWatchdog({ pid: root.pid, timeoutMs: 100, onFire: resolve,
           ${fallback ? 'moduleUrl: null,' : ''} warn: m => console.error(m) });
       });
-      await fired; await watchdog.settled();
+      await Promise.race([fired, late]); await watchdog.settled();
       console.log(JSON.stringify({ fired: watchdog.fired(), unverified: watchdog.treeKillUnverified() }));
     } finally {
+      clearTimeout(hold);
       try { process.kill(root.pid, 'SIGKILL'); } catch (e) { if (e.code !== 'ESRCH') throw e; }
       await watchdog?.stop();
     }
