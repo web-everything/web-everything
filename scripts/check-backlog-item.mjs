@@ -73,7 +73,7 @@ const body = content.replace(/^---\n[\s\S]*?\n---\n/, '');
 // When the loader skipped the item, synthesize the minimal record the rendering lint reads from the raw
 // frontmatter (so type/status/batchable-gated checks still run sensibly).
 if (!item) {
-  const matter = require('gray-matter');
+  const matter = require('./lib/front-matter.cjs');
   let fm = {};
   try { fm = matter(content).data || {}; } catch { /* unparseable — reported by the frontmatter check below */ }
   const firstPara = body.split('\n').find((l) => l.trim() && !l.startsWith('#')) || '';

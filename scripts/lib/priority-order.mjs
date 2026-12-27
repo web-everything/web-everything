@@ -29,7 +29,7 @@ import { isTerminalStatus } from './backlog-status.cjs';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import matter from 'gray-matter';
+import matter from './front-matter.cjs';
 import { UNWRITTEN_WHY } from './priority-markers.mjs';
 
 export const ROOT_EPIC = '3383';

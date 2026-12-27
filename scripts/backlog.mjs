@@ -244,7 +244,7 @@ function resolveFile(ref) {
  *  malformed-YAML item is already reported by the gate; here it just reads as unscoped. */
 function readScopeList(content) {
   try {
-    const data = requireCjs('gray-matter')(content)?.data;
+    const data = requireCjs('./lib/front-matter.cjs')(content)?.data;
     const scope = data?.scope;
     return Array.isArray(scope) ? scope.filter((s) => typeof s === 'string' && s.trim()) : null;
   } catch { return null; }
@@ -363,7 +363,7 @@ function transition(v) {
     }
   }
   if (v === 'close' || v === 'reopen' || v === 'unresolve') {
-    const cards = files().map(name => ({ ...requireCjs('gray-matter')(readFileSync(join(DIR, name), 'utf8')).data,
+    const cards = files().map(name => ({ ...requireCjs('./lib/front-matter.cjs')(readFileSync(join(DIR, name), 'utf8')).data,
       num: idFromName(name), file: name }));
     const index = cardIndex(cards), card = cards.find(c => c.file === file);
     const linked = v === 'close' ? closedDuplicatesBySurvivor(cards, index).get(card) ?? []

@@ -73,7 +73,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join, dirname, posix as pathPosix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import matter from 'gray-matter';
+import matter from './lib/front-matter.cjs';
 
 import { readField, setFrontmatterField } from './backlog/frontmatter.mjs';
 import { writeBacklogMd } from './backlog/guarded-write.mjs';

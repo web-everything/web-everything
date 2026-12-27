@@ -142,7 +142,7 @@ import { pinnedMergeBase as privacyMergeBase } from './readiness/test-selection.
 const require = createRequire(import.meta.url);
 // #4166 — cheap outgoing-edge resolution for the scoped backlog load below (a changed item's OWN
 // blockedBy/parent targets); reads frontmatter only, never the heavy markdown-render path.
-const matter = require('gray-matter');
+const matter = require('./lib/front-matter.cjs');
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const DATA = join(ROOT, 'src/_data');
@@ -1041,7 +1041,7 @@ mark("6d-quinquies. Unquoted-colon scalar in frontmatter (#453)");
 // overlapping lanes could both launch (the exact hazard the conveyor prevents). A bare ref is ALSO rejected by
 // the write-time locus-prefix hook (#883). Hence a bare entry is an error here too.
 {
-  const matterFm = require('gray-matter');
+  const matterFm = require('./lib/front-matter.cjs');
   // Recognize a `<repo>:` locus prefix — the SAME key set as check-standards-rules.mjs `LOCUS_MARKER_RE`
   // (we/fui/plateau + full names) and the #883 locus-prefix convention, anchored to the START of the entry.
   const SCOPE_REPO_PREFIX_RE = /^(?:we|fui|plateau|webeverything|frontierui|plateau-app):/;

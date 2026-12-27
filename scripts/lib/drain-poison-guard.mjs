@@ -1,7 +1,7 @@
 /** Fail-closed admission check for backlog identities already present on main. */
 import { lstatSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import matter from 'gray-matter';
+import matter from './front-matter.cjs';
 import { healLaneRefs, looksLikeCorruption } from './lane-repair.mjs';
 import { DrainReadError, isTransientReadFailure, resolveDrainReadsSource, readAddedFiles, readFileAtRef, unwrap } from './drain-api-reads.mjs';
 

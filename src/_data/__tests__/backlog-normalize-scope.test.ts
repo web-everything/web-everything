@@ -363,4 +363,9 @@ describe('backlog loader normalizeScope — multi-path entries (R372)', () => {
     expect(computeLoaderVersion(read)).not.toBe(base);
     expect(computeLoaderVersion(read)).toBe(computeLoaderVersion(read));
   });
+  it('loader cache version changes when the shared front-matter reader changes', () => {
+    const reader = require.resolve('../../../scripts/lib/front-matter.cjs');
+    const read = (path: string) => path === reader ? 'module.exports = {};' : readFileSync(path, 'utf8');
+    expect(computeLoaderVersion(read)).not.toBe(computeLoaderVersion());
+  });
 });
