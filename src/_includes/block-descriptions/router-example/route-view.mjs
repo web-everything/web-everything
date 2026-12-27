@@ -93,6 +93,7 @@ export class RouteViewElement extends HTMLElement {
       const visit = again ? this.#where.visit : new Visit();
       const where = again && (this.#restart || this.#where.drawing) ? this.#where : { stays: this.#drawn };
       if (again) visit.count += 1;
+      if (again && to) to.target.navigationType = this.#where.type; // a guard hears of the same kind of step as before
       if (!to) this.#clear();
       else if (visit.count <= limit) this.#visit(event, to, visit, where).finally(() => { if (this.#latest === event) this.#stay(); }).catch(reportError);
       else {
@@ -225,7 +226,7 @@ export class RouteViewElement extends HTMLElement {
     event.signal.addEventListener('abort', () => {
       if (this.#coming !== event) return;
       this.#coming = null;
-      queueMicrotask(() => { if (this.#latest === event && this.isConnected && (this.#where || !this.#drawn)) this.#load(); });
+      queueMicrotask(() => { if (this.#latest === event && this.isConnected && (this.#where ? !this.#where.failed : !this.#drawn)) this.#load(); });
     });
   }
 
@@ -241,7 +242,7 @@ export class RouteViewElement extends HTMLElement {
     return new Promise((resolve, reject) => {
       const ends = AbortSignal.any([event.signal, this.#off.signal]); // a newer visit, or the view is taken out
       if (ends.aborted) { resolve(); return; }
-      this.#where = { ...where, visit, href: to.target.url.href, drawing: false, drawn: false };
+      this.#where = { ...where, visit, href: to.target.url.href, type: to.target.navigationType, drawing: false, drawn: false, failed: false };
       ends.addEventListener('abort', resolve);
       const former = this.#stop;
       this.#stop = () => { run.abort(); resolve(); };
@@ -251,7 +252,7 @@ export class RouteViewElement extends HTMLElement {
         const signal = this.#run = AbortSignal.any([ends, run.signal]);
         former?.(); // only now, so that whoever hears of it finds the new run
         if (signal.aborted) return; // and has ended it, or started it again
-        const end = (settle) => (value) => { if (signal.aborted) return; if (this.#run === signal) this.#restart = this.#stop = null; settle(value); };
+        const end = (settle) => (value) => { if (signal.aborted) return; if (this.#run === signal) this.#restart = this.#stop = null; if (settle === reject && this.#where) this.#where.failed = true; settle(value); };
         this.#steps(event, to, visit, where, signal).then(end(resolve), end(reject));
       };
       this.#restart = () => {
