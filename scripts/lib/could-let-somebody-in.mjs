@@ -41,7 +41,8 @@ export const WAY_IN_PATHS = Object.freeze({
     // Templates under src/ answer no: they hold text, and none starts with `---js` front matter, which would run in that
     // build. could-let-somebody-in.test.mjs fails for one that does until its path is listed here.
     'reachable from outside': ['.eleventy.js', 'eleventy/', 'blocks/renderers/jsx/', 'src/_data/**.*js', 'src/**.11tydata.*', 'src/**.11ty.*',
-      '**tsconfig*.json', '**.nvmrc'],
+      // Plateau's deploy build loads this through Frontier UI's intent resolver.
+      'webtraits/intentProfileResolver.ts', '**tsconfig*.json', '**.nvmrc'],
     'keys and secrets': ['PUBLIC-CONTENT.md'],
     // The scripts review, merge, publish and hold the keys. NOT_A_WAY_IN names the few that do none of it.
     // A workflow with a write token runs the last two (update-visual-baselines.yml).
@@ -57,14 +58,17 @@ export const WAY_IN_PATHS = Object.freeze({
       // the admin gate of the paid Build-now action; the view documents that hide redacted fields
       'src/backlog-view/backlog-view.ts', 'src/plateau/view-docs/'],
     'reachable from outside': ['live-hosted.js', 'wip-relay.js', 'tools/local/', 'src/mock-server/', 'dev/', 'tools/dev-panel/', 'packages/dev-browser/', 'packages/extensions/',
-      'src/build-runner/', 'src/explorer-runs/', 'src/backlog-view/**write**', 'src/backlog-view/**action**',
-      'src/backlog-view/**-read*', 'src/backlog-view/loader*', 'src/telemetry/', 'src/graduation/'],
+      // The production Vite config loads these before later steps receive secrets on the same runner.
+      'src/build-runner/', 'src/explorer-runs/', 'src/backlog-view/', 'tests/fixtures/board-seeds.ts', 'packages/saas/src/web-docs/',
+      'src/telemetry/', 'src/graduation/'],
     'keys and secrets': ['tools/live-adapters/', 'tools/wip-publisher/', 'src/diagnostics/', 'tools/explorer/authRecipe.ts', 'src/delivery/delivery-validate.ts'],
     'who may approve or merge': ['tools/drain-daemon/', 'scripts/', 'packages/saas/src/profiles/'],
   }),
   'frontier-ui/frontierui': repository({
     'sign-in and access': ['plugs/webidentity/', 'webpolicy/'],
     'reachable from outside': ['embed/', 'tools/maas/', '.eleventy.js', 'tools/component-render/',
+      // Plateau's production Vite config imports this plugin and its catalog.
+      'tools/intent-resolver/',
       // what the web-everything deploy job builds or bundles from here before the token step: both build:tools
       // entries and the two webtheme folders its token scripts transpile
       'blocks/badge/', 'blocks/card/', 'blocks/tag/', 'blocks/light-leaf/', 'blocks/renderers/component-render/', 'blocks/renderers/data-table/',

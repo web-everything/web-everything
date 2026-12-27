@@ -16,6 +16,27 @@ const ask = (repo, ...paths) => couldLetSomebodyIn({ repo, paths, complete: true
 const sample = glob => `${glob.replace(/\*\*/g, 'a/b').replace(/\*/g, 'c')}${glob.endsWith('/') ? 'file.mjs' : ''}`;
 
 describe('could a fault here let somebody in', () => {
+  // Reported Plateau production Vite inputs, plus a representative explorer-runs path
+  // to pin that existing directory row. Keep these independent of WAY_IN_PATHS.
+  it.each([
+    ...['src/backlog-view/board-seed.ts', 'src/backlog-view/overlay.ts',
+      'src/backlog-view/preview-runtime/registry.ts', 'src/backlog-view/webcases-resolver.ts',
+      'src/backlog-view/webcases-review.ts', 'src/backlog-view/webcases-reviews-ledger.ts',
+      'src/backlog-view/parse.ts', 'src/backlog-view/decision-forks.ts',
+      'src/backlog-view/card-taxonomy.webcases.ts', 'tests/fixtures/board-seeds.ts',
+      'packages/saas/src/web-docs/seed.ts', 'src/explorer-runs/index.ts']
+      .map(path => ['plateauapp/plateau-app', path]),
+    ['frontier-ui/frontierui', 'tools/intent-resolver/vite-plugin.ts'],
+    ['frontier-ui/frontierui', 'tools/intent-resolver/catalog.ts'],
+    [WE, 'webtraits/intentProfileResolver.ts'],
+  ])('Plateau deploy build input retains the red team: %s %s', (repo, path) => {
+    expect(ask(repo, path)).toMatchObject({ answer: true });
+    expect(redTeamPathsNoWayIn({ repo, read: {
+      repo, degraded: false, hasReferralRecord: false, diffScored: true,
+      netBasis: { rev: 'a'.repeat(40), scored: true }, netChangedFiles: [path], netRenameSources: [],
+    } })).toBe(false);
+  });
+
   it.each(Object.entries(WAY_IN_PATHS).flatMap(([repo, ways]) => Object.entries(ways).map(([way, globs]) => [repo, way, globs])))(
     'every list entry of %s (%s) answers yes', (repo, _way, globs) => {
       for (const glob of globs) expect(ask(repo, sample(glob)), glob).toMatchObject({ answer: true });
