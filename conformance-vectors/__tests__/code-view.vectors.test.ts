@@ -40,6 +40,25 @@ describe('code view on the model', () => {
     expect(broken(v, runVector(v))).toEqual([]);
   });
 
+  it.each([
+    ['before <script', 'before '],
+    ['before <ScRiPt src="unfinished"', 'before '],
+    ['before <<script', 'before '],
+    ['before <b>text</b><script', 'before text'],
+    ['before <script>text</script', 'before text'],
+    ['before <<script>script>after', 'before script>after'],
+    ['before <b>text</b> &amp; after', 'before text & after'],
+  ])('the markup-reading sample removes tag starts from %j', (source, expected) => {
+    const vector = {
+      ...cases[0],
+      steps: [{ do: 'render', code: source }],
+    };
+    expect(runVector(vector).source).toBe(source);
+    const got = runVector(vector, 'reads the source as markup');
+    expect(got.source).toBe(expected);
+    expect(got.source).not.toContain('<');
+  });
+
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
   });

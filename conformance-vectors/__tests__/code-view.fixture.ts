@@ -89,7 +89,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
     let source = code ?? fromContent;
     if (code !== undefined && is('leaves out the indent of code')) source = source.replace(/^ +/gm, '');
-    if (is('reads the source as markup')) source = source.replace(/<[^>]*>/g, '').replace(/&amp;/g, '&');
+    // Consume unfinished tags too: no tag opener may survive the sample's text projection.
+    if (is('reads the source as markup')) source = source.replace(/<[^>]*>?/g, '').replace(/&amp;/g, '&');
     return source;
   };
 
