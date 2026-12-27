@@ -61,6 +61,10 @@ const LENGTH = { short: 4, long: 10 } as const;
 const PART = { half: 0.5, 'three-quarters': 0.75 } as const;
 const SEVERITIES = ['info', 'success', 'warning', 'error'];
 
+/** The text without its tags, also without one that is never closed. */
+const withoutTags = (text: string): string =>
+  text.split('<').map((piece, i) => (i === 0 ? piece : piece.split('>').slice(1).join('>'))).join('');
+
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
   const is = (sample: Sample) => fault === sample;
@@ -269,7 +273,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   }
 
   const markup = is('reads the message as markup');
-  const seen = messages().map((m) => (markup ? m.replace(/<[^>]*>/g, '').trim() : m));
+  const seen = messages().map((m) => (markup ? withoutTags(m).trim() : m));
   const loud = shown.filter((n) => n.severity === 'warning' || n.severity === 'error');
 
   return {
