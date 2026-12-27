@@ -144,7 +144,7 @@
     },
     {
       "kind": "javascript-module",
-      "path": "@frontierui/blocks/app-shell/AppShellElement.ts",
+      "path": "@frontierui/blocks/app-shell/index.ts",
       "declarations": [
         {
           "kind": "class",
@@ -182,7 +182,7 @@
           "name": "AppShellElement",
           "declaration": {
             "name": "AppShellElement",
-            "module": "@frontierui/blocks/app-shell/AppShellElement.ts"
+            "module": "@frontierui/blocks/app-shell/index.ts"
           }
         },
         {
@@ -190,7 +190,7 @@
           "name": "registerAppShell",
           "declaration": {
             "name": "registerAppShell",
-            "module": "@frontierui/blocks/app-shell/AppShellElement.ts"
+            "module": "@frontierui/blocks/app-shell/index.ts"
           }
         },
         {
@@ -198,7 +198,7 @@
           "name": "createAppShell",
           "declaration": {
             "name": "createAppShell",
-            "module": "@frontierui/blocks/app-shell/AppShellElement.ts"
+            "module": "@frontierui/blocks/app-shell/index.ts"
           }
         },
         {
@@ -206,7 +206,7 @@
           "name": "mountAppShell",
           "declaration": {
             "name": "mountAppShell",
-            "module": "@frontierui/blocks/app-shell/AppShellElement.ts"
+            "module": "@frontierui/blocks/app-shell/index.ts"
           }
         },
         {
@@ -214,7 +214,7 @@
           "name": "mountAppShellLight",
           "declaration": {
             "name": "mountAppShellLight",
-            "module": "@frontierui/blocks/app-shell/AppShellElement.ts"
+            "module": "@frontierui/blocks/app-shell/index.ts"
           }
         },
         {
@@ -222,7 +222,7 @@
           "name": "mountInDocument",
           "declaration": {
             "name": "mountInDocument",
-            "module": "@frontierui/blocks/app-shell/AppShellElement.ts"
+            "module": "@frontierui/blocks/app-shell/index.ts"
           }
         }
       ]
@@ -438,7 +438,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "BackgroundTaskSurface",
+          "name": "BackgroundTasksElement",
           "description": "The persistent app-shell surface that hosts long-running work after it goes async — the receiving end of a Loader's escalation:async handoff. Renders one entry per registered task with per-task progress (the Loader's own state machine, hosted off-view), per-task retry delegating to Reliability, and arms the navigation-away / before-unload guard while any task is in flight. Distinct from the Feedback Intent (transient toasts) and the Loader Intent (in-view pending state that dies with its view).",
           "customElement": true,
           "tagName": "we-background-task-surface",
@@ -634,9 +634,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "BackgroundTaskSurface",
+          "name": "BackgroundTasksElement",
           "declaration": {
-            "name": "BackgroundTaskSurface",
+            "name": "BackgroundTasksElement",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerBackgroundTasks",
+          "declaration": {
+            "name": "registerBackgroundTasks",
             "module": "@frontierui/blocks/background-task-surface/index.ts"
           }
         }
@@ -728,7 +736,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Breadcrumb",
+          "name": "BreadcrumbElement",
           "description": "A structured trail showing the user's location within a site or data hierarchy, as an ordered list of links from root to current. Native-first: it IS a <nav aria-label=\"Breadcrumb\"> wrapping an ordered list of <a> elements, with the current page a plain non-link node carrying aria-current=\"page\" — the block adds only what the bare markup cannot express alone: overflow collapse when the trail is too wide for its container, and a separator that is presentational (CSS ::before / aria-hidden), never an announced character. It composes the Navigation Intent (it is a navigation landmark) and the Typography Intent (the responsible-truncation paradigm for a long crumb label). Deliberately distinct from nav-list (APG Disclosure Navigation menus), from tabs (panel switching), and from a stepper (a linear process, not a location).",
           "x-webeverything": {
             "implementsIntent": "navigation",
@@ -754,9 +762,41 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Breadcrumb",
+          "name": "BreadcrumbElement",
           "declaration": {
-            "name": "Breadcrumb",
+            "name": "BreadcrumbElement",
+            "module": "@frontierui/blocks/breadcrumb/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerBreadcrumb",
+          "declaration": {
+            "name": "registerBreadcrumb",
+            "module": "@frontierui/blocks/breadcrumb/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "createBreadcrumb",
+          "declaration": {
+            "name": "createBreadcrumb",
+            "module": "@frontierui/blocks/breadcrumb/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "planBreadcrumb",
+          "declaration": {
+            "name": "planBreadcrumb",
+            "module": "@frontierui/blocks/breadcrumb/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "isSafeHref",
+          "declaration": {
+            "name": "isSafeHref",
             "module": "@frontierui/blocks/breadcrumb/index.ts"
           }
         }
@@ -1208,7 +1248,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "CheckboxElement",
+          "name": "WeCheckbox",
           "description": "Native-first over `<input type=\"checkbox\">`: a single boolean control, a checkbox group (multi-select), and the `indeterminate` (mixed) tri-state. Realizes the `input` boolean control and composes `selection` (model: multiple) for groups; the box above a group says all, none or some, with `aria-checked=\"mixed\"` for some. Zero JS for the single/standalone case (the native element IS the block); a thin behavior only coordinates a group. Sliced from #468 (form-control inventory).",
           "customElement": true,
           "tagName": "we-checkbox",
@@ -1367,7 +1407,7 @@
         },
         {
           "kind": "class",
-          "name": "CheckboxGroupElement",
+          "name": "WeCheckboxGroup",
           "customElement": true,
           "tagName": "we-checkbox-group",
           "attributes": [
@@ -1407,17 +1447,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "CheckboxElement",
+          "name": "WeCheckbox",
           "declaration": {
-            "name": "CheckboxElement",
+            "name": "WeCheckbox",
             "module": "@frontierui/blocks/checkbox/index.ts"
           }
         },
         {
           "kind": "js",
-          "name": "CheckboxGroupElement",
+          "name": "WeCheckboxGroup",
           "declaration": {
-            "name": "CheckboxGroupElement",
+            "name": "WeCheckboxGroup",
             "module": "@frontierui/blocks/checkbox/index.ts"
           }
         }
@@ -2525,7 +2565,7 @@
     },
     {
       "kind": "javascript-module",
-      "path": "@frontierui/blocks/disclosure-nav/DisclosureNavElement.ts",
+      "path": "@frontierui/blocks/disclosure-nav/index.ts",
       "declarations": [
         {
           "kind": "class",
@@ -2558,7 +2598,7 @@
           "name": "DisclosureNavElement",
           "declaration": {
             "name": "DisclosureNavElement",
-            "module": "@frontierui/blocks/disclosure-nav/DisclosureNavElement.ts"
+            "module": "@frontierui/blocks/disclosure-nav/index.ts"
           }
         },
         {
@@ -2566,7 +2606,7 @@
           "name": "registerDisclosureNav",
           "declaration": {
             "name": "registerDisclosureNav",
-            "module": "@frontierui/blocks/disclosure-nav/DisclosureNavElement.ts"
+            "module": "@frontierui/blocks/disclosure-nav/index.ts"
           }
         },
         {
@@ -2574,7 +2614,7 @@
           "name": "createDisclosureNav",
           "declaration": {
             "name": "createDisclosureNav",
-            "module": "@frontierui/blocks/disclosure-nav/DisclosureNavElement.ts"
+            "module": "@frontierui/blocks/disclosure-nav/index.ts"
           }
         },
         {
@@ -2582,7 +2622,7 @@
           "name": "mountDisclosureNav",
           "declaration": {
             "name": "mountDisclosureNav",
-            "module": "@frontierui/blocks/disclosure-nav/DisclosureNavElement.ts"
+            "module": "@frontierui/blocks/disclosure-nav/index.ts"
           }
         },
         {
@@ -2590,7 +2630,7 @@
           "name": "mountDisclosureNavLight",
           "declaration": {
             "name": "mountDisclosureNavLight",
-            "module": "@frontierui/blocks/disclosure-nav/DisclosureNavElement.ts"
+            "module": "@frontierui/blocks/disclosure-nav/index.ts"
           }
         },
         {
@@ -2598,7 +2638,7 @@
           "name": "mountInDocument",
           "declaration": {
             "name": "mountInDocument",
-            "module": "@frontierui/blocks/disclosure-nav/DisclosureNavElement.ts"
+            "module": "@frontierui/blocks/disclosure-nav/index.ts"
           }
         }
       ]
@@ -4788,7 +4828,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "PicturePair",
+          "name": "PicturePairElement",
           "description": "One or two pictures of one thing, each with a visible word such as Before and After, and one text that says what changed. A press opens one large, with a switch between the two. The page reads in full without script.",
           "customElement": true,
           "tagName": "we-picture-pair",
@@ -4824,9 +4864,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "PicturePair",
+          "name": "PicturePairElement",
           "declaration": {
-            "name": "PicturePair",
+            "name": "PicturePairElement",
+            "module": "@frontierui/blocks/picture-pair/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerPicturePair",
+          "declaration": {
+            "name": "registerPicturePair",
             "module": "@frontierui/blocks/picture-pair/index.ts"
           }
         }
@@ -7770,7 +7818,7 @@
     },
     {
       "kind": "javascript-module",
-      "path": "@frontierui/blocks/sectioned-nav/SectionedNavElement.ts",
+      "path": "@frontierui/blocks/sectioned-nav/index.ts",
       "declarations": [
         {
           "kind": "class",
@@ -7803,7 +7851,7 @@
           "name": "SectionedNavElement",
           "declaration": {
             "name": "SectionedNavElement",
-            "module": "@frontierui/blocks/sectioned-nav/SectionedNavElement.ts"
+            "module": "@frontierui/blocks/sectioned-nav/index.ts"
           }
         },
         {
@@ -7811,7 +7859,7 @@
           "name": "registerSectionedNav",
           "declaration": {
             "name": "registerSectionedNav",
-            "module": "@frontierui/blocks/sectioned-nav/SectionedNavElement.ts"
+            "module": "@frontierui/blocks/sectioned-nav/index.ts"
           }
         },
         {
@@ -7819,7 +7867,7 @@
           "name": "createSectionedNav",
           "declaration": {
             "name": "createSectionedNav",
-            "module": "@frontierui/blocks/sectioned-nav/SectionedNavElement.ts"
+            "module": "@frontierui/blocks/sectioned-nav/index.ts"
           }
         },
         {
@@ -7827,7 +7875,7 @@
           "name": "mountSectionedNav",
           "declaration": {
             "name": "mountSectionedNav",
-            "module": "@frontierui/blocks/sectioned-nav/SectionedNavElement.ts"
+            "module": "@frontierui/blocks/sectioned-nav/index.ts"
           }
         },
         {
@@ -7835,7 +7883,7 @@
           "name": "mountSectionedNavLight",
           "declaration": {
             "name": "mountSectionedNavLight",
-            "module": "@frontierui/blocks/sectioned-nav/SectionedNavElement.ts"
+            "module": "@frontierui/blocks/sectioned-nav/index.ts"
           }
         },
         {
@@ -7843,7 +7891,7 @@
           "name": "mountInDocument",
           "declaration": {
             "name": "mountInDocument",
-            "module": "@frontierui/blocks/sectioned-nav/SectionedNavElement.ts"
+            "module": "@frontierui/blocks/sectioned-nav/index.ts"
           }
         }
       ]
@@ -8556,7 +8604,7 @@
             "traits": [
               {
                 "name": "withCloseableTabs",
-                "description": "Adds close buttons to tabs for dismissible panels; closing sends a cancelable `tab-close` event",
+                "description": "Adds close buttons to tabs for dismissible panels; closing sends a `tab-close` event (`TabCloseEvent`, provider `customEvents:tab-close`, with `panel` and `trigger`) that bubbles and can be cancelled",
                 "intentDimension": null
               },
               {
@@ -8656,7 +8704,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Temporal",
+          "name": "TemporalHostElement",
           "description": "The abstract core block that realizes the Temporal Intent (date/time selection) — the shared machinery every concrete picker pins down. Native-first by construction: a temporal control IS a native date/time input (<input type=\"date|time|datetime-local\">), so the core's job is only the enhancements native cannot express alone — a spatial/linear presentation surface (calendar grid, clock, scroll wheel), locale-aware parsing and display, and range/multi coordination — all behind one intent contract. It composes the Temporal Intent (presentation × granularity), the Locale Intent (parse/format), the Input Intent (pointer vs keyboard vs touch modality), and Focus Delegation (roving the surface). It ships no concrete picker itself: named shallow presets (date-picker, time-picker, datetime-picker, date-range-picker) pin granularity/presentation and bind their native anchor over this one core.",
           "x-webeverything": {
             "implementsIntent": "temporal",
@@ -8680,9 +8728,41 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Temporal",
+          "name": "TemporalHostElement",
           "declaration": {
-            "name": "Temporal",
+            "name": "TemporalHostElement",
+            "module": "@frontierui/blocks/temporal/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "DatePickerElement",
+          "declaration": {
+            "name": "DatePickerElement",
+            "module": "@frontierui/blocks/temporal/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "TimePickerElement",
+          "declaration": {
+            "name": "TimePickerElement",
+            "module": "@frontierui/blocks/temporal/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "DatetimePickerElement",
+          "declaration": {
+            "name": "DatetimePickerElement",
+            "module": "@frontierui/blocks/temporal/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerTemporal",
+          "declaration": {
+            "name": "registerTemporal",
             "module": "@frontierui/blocks/temporal/index.ts"
           }
         }
