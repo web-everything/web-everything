@@ -38,6 +38,19 @@ export const samples = [
   'counts Space on a link',
   'keeps name, value and form on the tag',
   'tells the page of a press on a disabled button',
+  'lets a link with open show and hide',
+  'tells the page of a press while it draws nothing',
+  'turns a switch on but never off',
+  'ends the switch when the page sets false',
+  'makes a switch of a button that gets open',
+  'opens but never closes',
+  'takes pressed before controls',
+  'takes no open that is set as a property',
+  'takes false for open as true when it is set as a property',
+  'refuses only javascript and data',
+  'checks only the first address',
+  'refuses a tel address',
+  'refuses a relative address',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -46,7 +59,7 @@ interface Step {
   do: string;
   with?: 'click' | 'Enter' | 'Space';
   attributes?: Attributes;
-  properties?: { pressed?: boolean | null };
+  properties?: { pressed?: boolean | null; open?: boolean };
   children?: ReadonlyArray<{ element?: string; text?: string }>;
 }
 
@@ -54,11 +67,14 @@ const NOT_ALLOWED = 'This link is not allowed.';
 const ALLOWED = ['http:', 'https:', 'mailto:', 'tel:'];
 
 /** Exact witness inputs keep deliberately faulty samples out of the URL validator. */
-const ADDRESS_FAULTS: Partial<Record<Sample, { address: string; kind: 'link' | 'refused' }>> = {
-  'allows a javascript address': { address: 'javascript:alert(1)', kind: 'link' },
-  'finds javascript only where it is written plainly': { address: ' Java\tScript:alert(1)', kind: 'link' },
-  'allows a data address': { address: 'data:text/html,hello', kind: 'link' },
-  'refuses a mailto address': { address: 'mailto:team@example.com', kind: 'refused' },
+const ADDRESS_FAULTS: Partial<Record<Sample, { addresses: string[]; kind: 'link' | 'refused' }>> = {
+  'allows a javascript address': { addresses: ['javascript:alert(1)'], kind: 'link' },
+  'finds javascript only where it is written plainly': { addresses: [' Java\tScript:alert(1)'], kind: 'link' },
+  'allows a data address': { addresses: ['data:text/html,hello'], kind: 'link' },
+  'refuses a mailto address': { addresses: ['mailto:team@example.com'], kind: 'refused' },
+  'refuses only javascript and data': { addresses: ['vbscript:msgbox(1)', 'notes:start'], kind: 'link' },
+  'refuses a tel address': { addresses: ['tel:+15551230100'], kind: 'refused' },
+  'refuses a relative address': { addresses: ['../docs'], kind: 'refused' },
 };
 
 /** Runs a case on the model and reads what its `observeVia` asks for. */
@@ -73,7 +89,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
   let pressed: boolean | null = null;
   let open: boolean | null = null;
   let touched = false;
-  let wasSet = false;
+  let firstAddress: string | undefined;
   let clicks = 0;
   const told: Record<string, unknown>[] = [];
   const stateWhenTold: (boolean | null)[] = [];
@@ -91,17 +107,22 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
   const kind = (): 'button' | 'link' | 'refused' => {
     if (attributes.href === undefined) return 'button';
     const witness = fault === undefined ? undefined : ADDRESS_FAULTS[fault];
-    if (witness !== undefined && attributes.href === witness.address) return witness.kind;
-    const { protocol } = new URL(attributes.href, 'https://page.example/here');
+    if (witness !== undefined && witness.addresses.includes(attributes.href)) return witness.kind;
+    const judged = fault === 'checks only the first address' ? firstAddress! : attributes.href;
+    const { protocol } = new URL(judged, 'https://page.example/here');
     return ALLOWED.includes(protocol) ? 'link' : 'refused';
   };
 
   const readState = (): void => {
+    firstAddress ??= attributes.href;
     const set = (name: string) => attributes[name] !== undefined && attributes[name] !== 'false';
     const isButton = kind() === 'button';
-    const controls = isButton && attributes.controls !== undefined;
+    const controls = isButton && attributes.controls !== undefined
+      && !(fault === 'takes pressed before controls' && attributes.pressed !== undefined);
     open = controls ? set('open') : null;
     pressed = isButton && !controls && attributes.pressed !== undefined ? set('pressed') : null;
+    if (fault === 'lets a link with open show and hide' && kind() === 'link' && attributes.open !== undefined) open = set('open');
+    if (fault === 'makes a switch of a button that gets open' && isButton && !controls && attributes.open !== undefined) pressed ??= set('open');
     if (controls && fault === 'adds aria-pressed to a control that shows and hides') pressed = false;
     if (fault === 'makes a link with pressed a switch' && kind() === 'link' && attributes.pressed !== undefined) pressed = set('pressed');
   };
@@ -112,6 +133,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
   };
 
   const activate = (how: 'click' | 'Enter' | 'Space'): void => {
+    if (!drawn() && fault === 'tells the page of a press while it draws nothing') tell({ on: !pressed }, pressed);
     if (!drawn() || kind() === 'refused') return;
     if (attributes.disabled !== undefined) {
       if (fault === 'tells the page of a press on a disabled button') tell({ on: !pressed }, pressed);
@@ -120,13 +142,17 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
     if (how === 'Space' && kind() === 'link' && fault !== 'counts Space on a link') return;
     clicks += how === 'Enter' && kind() === 'button' && fault === 'counts Enter twice on a button' ? 2 : 1;
     if (open !== null) {
+      if (open && fault === 'opens but never closes') return;
       open = !open;
+      attributes = { ...attributes, open: String(open) };
       if (fault === 'hides the element it names') touched = true;
       tell(fault === 'sends an event that can be cancelled when it shows or hides' ? { open, cancelable: true } : { open }, open);
     } else if (pressed !== null && kind() === 'button') {
       if (how === 'Space' && fault === 'does not turn a switch over with Space') return;
+      if (pressed && fault === 'turns a switch on but never off') return;
       const before = pressed;
       pressed = !pressed;
+      attributes = { ...attributes, pressed: String(pressed) };
       tell({ on: pressed }, fault === 'tells the page of a switch before turning it over' ? before : pressed);
     }
   };
@@ -141,12 +167,14 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
       lastWords = words();
       readState();
     } else if (step.do === 'set' && step.properties) {
-      const { pressed: value } = step.properties;
-      if (value !== null) {
-        if (fault !== 'takes no pressed that is set as a property') attributes = { ...attributes, pressed: String(value) };
-      } else if (fault === 'stays a switch when the page sets null') attributes = { ...attributes, pressed: 'false' };
-      else delete attributes.pressed;
-      wasSet = true;
+      const { pressed: value, open: shows } = step.properties;
+      if (shows !== undefined && fault !== 'takes no open that is set as a property') {
+        attributes = { ...attributes, open: String(shows || fault === 'takes false for open as true when it is set as a property') };
+      }
+      const ends = value === null || (value === false && fault === 'ends the switch when the page sets false');
+      if (ends && fault === 'stays a switch when the page sets null') attributes = { ...attributes, pressed: 'false' };
+      else if (ends) delete attributes.pressed;
+      else if (value !== undefined && fault !== 'takes no pressed that is set as a property') attributes = { ...attributes, pressed: String(value) };
       readState();
     } else if (step.do === 'set') {
       attributes = { ...attributes, ...step.attributes };
@@ -207,7 +235,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
       case 'nativeType': return nativeType();
       case 'linkTo': return linkTo();
       case 'pressedState': return element ? pressed : null;
-      case 'pressedProperty': return fault === 'reads false where it is no switch' && !wasSet ? pressed ?? false : pressed;
+      case 'pressedProperty': return fault === 'reads false where it is no switch' ? pressed ?? false : pressed;
       case 'expandedState': return element ? open : null;
       case 'controlsId': return open !== null && fault !== 'names no element with aria-controls' ? attributes.controls : null;
       case 'told': return told;

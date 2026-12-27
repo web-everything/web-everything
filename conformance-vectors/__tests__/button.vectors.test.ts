@@ -29,7 +29,7 @@ const lines = contract
 describe('the button on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(buttonSuite)).not.toThrow();
-    expect(cases).toHaveLength(29);
+    expect(cases).toHaveLength(44);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('the model passes %s', (_, v) => {
@@ -63,6 +63,9 @@ describe('the button on the model', () => {
       'finds javascript only where it is written plainly',
       'allows a data address',
       'refuses a mailto address',
+      'refuses only javascript and data',
+      'refuses a tel address',
+      'refuses a relative address',
     ] as const)('the fault that %s', (fault) => {
       it.each(otherRefusedAddresses)('keeps a non-witness refused: %s', (address) => {
         expect(observe(withAddress(address), fault)).toEqual(refused);
@@ -92,14 +95,21 @@ describe('the button on the model', () => {
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
-    expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
+    expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
   });
 
-  it.each(lines.map((line) => [line.words, line] as const))('a button that %s fails its case only', (words, line) => {
+  it.each(samples)('fails the cases of its lines and no other: %s', (words) => {
+    const named = lines.filter((line) => line.words === words).flatMap((line) => line.where);
+    expect(cases.filter((v) => broken(v, observe(v, words)).length > 0).map((v) => short(v.id)).sort()).toEqual([...named].sort());
+  });
+
+  it.each(lines.map((line) => [line.words, line.where.join(' '), line] as const))('a button that %s breaks every key of its line in %s', (words, _, line) => {
     expect(line.where).toHaveLength(1);
-    const failed = cases.filter((v) => broken(v, observe(v, words)).length > 0);
-    expect(failed.map((v) => short(v.id))).toEqual(line.where);
-    expect(line.keys.filter((key) => !broken(failed[0], observe(failed[0], words)).includes(key))).toEqual([]);
+    expect(line.keys.length).toBeGreaterThan(0);
+    const v = cases.find((one) => short(one.id) === line.where[0])!;
+    expect(line.keys.filter((key) => !v.observeVia.includes(key))).toEqual([]);
+    const wrong = broken(v, observe(v, words));
+    expect(line.keys.filter((key) => !wrong.includes(key))).toEqual([]);
   });
 
   it('every case has a faulty sample, and every key is broken by one', () => {
