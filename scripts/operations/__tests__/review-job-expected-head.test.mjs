@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { dispatchReviewByMode, dispatchReviewJob, runReviewJob, runReviewJobCli } from '../review-job.mjs';
+import { createReviewJobIo, dispatchReviewByMode, dispatchReviewJob, runReviewJob, runReviewJobCli } from '../review-job.mjs';
 import { dispatchReview } from '../review-dispatch.mjs';
 import { createLandAdvanceApplier } from '../land-advance-io.mjs';
 import { planLandAdvance } from '../land-advance.mjs';
@@ -269,5 +269,36 @@ describe('expected review head admission', () => {
       runReviewJobCli(['run', `--pr=${pr}`, `--repo=${repo}`, '--red-team-only', `--expected-head=${head}`], { runJob });
       expect(runJob).toHaveBeenCalledWith(expect.objectContaining({ expectedHead: head }));
     } finally { process.exitCode = prior; }
+  });
+});
+
+describe('the job hands its pull request and repository to what it starts', () => {
+  const run = (argv, env) => {
+    let seen;
+    const prior = process.exitCode;
+    try { runReviewJobCli(argv, { env, runJob: () => { seen = env.BAGGAGE; return { refused: true }; } }); }
+    finally { process.exitCode = prior; }
+    return seen;
+  };
+  const argv = ['run', `--pr=${pr}`, `--repo=${repo}`, `--expected-head=${head}`];
+  it('adds them once, before the job runs, and keeps the other members', () => {
+    expect(run(argv, {})).toBe(`change=${pr},repo=${repo}`);
+    expect(run(argv, { BAGGAGE: 'step=S.1,change=3,repo=old/one,chargeCode=C1' }))
+      .toBe(`step=S.1,chargeCode=C1,change=${pr},repo=${repo}`);
+  });
+  it('hands nothing on, and drops an inherited pair, when a value is not one', () => {
+    for (const bad of [['run', '--pr=x', `--repo=${repo}`], ['run', `--pr=${pr}`, '--repo=a b'], ['run']]) {
+      expect(run([...bad, `--expected-head=${head}`], { BAGGAGE: 'step=S.1,change=3,repo=old/one' })).toBe('step=S.1');
+    }
+    const env = {};
+    run(['run', '--pr=1,step=x', `--repo=${repo}`, `--expected-head=${head}`], env);
+    expect(env).toEqual({});
+  });
+  it('reaches the children of the job', () => {
+    const env = {};
+    run(argv, env);
+    const spawnNode = vi.fn(() => ({ status: 0, stdout: '{}', stderr: '' }));
+    createReviewJobIo({ env, root: '/daemon', dir: join(process.env.TMPDIR, 'unused'), spawnNode }).runRedTeamGate({ pr, repo });
+    expect(spawnNode.mock.calls[0][2].env.BAGGAGE).toBe(`change=${pr},repo=${repo}`);
   });
 });

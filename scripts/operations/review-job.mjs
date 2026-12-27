@@ -2360,8 +2360,17 @@ export function installReviewJobExitHooks({ proc = process, dir = reviewJobsDir(
   return value => { if (value) slug = value; };
 }
 
+/** The job's own pull request and repository, handed once to what it starts (W3C Baggage) for the usage record.
+ *  Nothing else reads them: no prompt, limit, seat choice or verdict. */
+function handOnRunFacts(env, pr, repo) {
+  const kept = String(env.BAGGAGE ?? '').split(',').filter(member => member.trim() && !/^\s*(?:change|repo)\s*=/.test(member));
+  if (/^[1-9]\d{0,9}$/.test(pr ?? '') && /^[\w.-]+(?:\/[\w.-]+)?$/.test(repo ?? '')) kept.push(`change=${pr}`, `repo=${repo}`);
+  if (kept.length) env.BAGGAGE = kept.join(',');
+  else delete env.BAGGAGE;
+}
+
 /** CLI boundary; injected job and rating effects keep recovery guard tests hermetic. */
-export function runReviewJobCli(argv = process.argv.slice(2), { runJob = runReviewJob, rate = rateAndRecordReviewJob, trackExit = false } = {}) {
+export function runReviewJobCli(argv = process.argv.slice(2), { runJob = runReviewJob, rate = rateAndRecordReviewJob, trackExit = false, env = process.env } = {}) {
   const [sub, ...rest] = argv;
   const flag = (name) => {
     const hit = rest.find((a) => a.startsWith(`--${name}=`));
@@ -2388,6 +2397,7 @@ export function runReviewJobCli(argv = process.argv.slice(2), { runJob = runRevi
         process.exitCode = 75;
         return;
       }
+      handOnRunFacts(env, flag('pr'), flag('repo'));
       const out = runJob({ pr: flag('pr'), repo: flag('repo'), redTeamOnly, redTeamMode, onSessionSlug,
         ...(rest.includes('--carry-only') ? { carryOnly: true } : {}),
         ...(flag('ruled-rerun') === undefined ? {} : { ruledRerun: flag('ruled-rerun') }),

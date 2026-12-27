@@ -545,6 +545,19 @@ describe('runAgyDirectExec / geminiDirectTask — injected process mechanics', (
     expect(readAgyHold('gemini-3.1-pro')).not.toBeNull();
   });
 
+  it('writes one usage record per launch, and a failing record changes nothing', async () => {
+    const dir = tempDir();
+    const events = jsonl([{ event: 'init', conversation_id: 'c' }, { event: 'result', result: { status: 'SUCCESS' } }]);
+    const run = (recordUsage) => runAgyDirectExec({ dir, task: 't', model: 'gemini-x', review: true, logFile: join(dir, 'run.jsonl'), stream: false,
+      spawnFn: fakeSpawn(events).fn, recordUsage });
+    const recordUsage = vi.fn();
+    const result = await run(recordUsage);
+    expect(recordUsage).toHaveBeenCalledOnce();
+    expect(recordUsage.mock.calls[0][0]).toMatchObject({ model: 'gemini-x', taskKind: 'review', caller: 'gemini-direct-task.mjs', stdout: events, exit: 0, timedOut: false });
+    const failed = await run(() => { throw Error('full'); });
+    expect(failed).toMatchObject({ code: result.code, stdout: result.stdout, stderr: result.stderr });
+  });
+
   it('still enforces persisted quota holds before a real process launch', async () => {
     const dir = tempDir();
     vi.stubEnv('ANTIGRAVITY_QUOTA_DIR', join(dir, 'quota'));

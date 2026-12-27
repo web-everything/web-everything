@@ -136,6 +136,7 @@
 import { resolveExternalJurorSettings } from './review-seat-settings.mjs';
 import { agyRunEvidence, readAgyHold, saveAgyHold, agyEvidenceError } from './antigravity-run-evidence.mjs';
 import { hasAntigravityEffortSuffix } from './antigravity-model-effort.mjs';
+import { appendAgyUsage } from './codex-usage-ledger.mjs';
 import { spawn as nodeSpawn } from 'node:child_process';
 import {
   mkdtempSync, mkdirSync, rmSync, writeFileSync,
@@ -646,6 +647,8 @@ export async function antigravityJudgeSpawn({
   // `--dangerously-skip-permissions`, so shell and writes stay denied. `role` labels the scorecard row.
   toolPolicy = 'none',
   role = 'advisory-review',
+  // One usage row per launch; an injected process writes none unless the caller injects the writer too.
+  recordUsage = spawnFn === nodeSpawn ? appendAgyUsage : () => {},
 } = {}) {
   if (firstOutputMs === undefined || cooldownMs === undefined) {
     const settings = resolveExternalJurorSettings({ env }).value;
@@ -765,6 +768,10 @@ export async function antigravityJudgeSpawn({
     throw error;
   } finally {
     try { removeFile(workDir, { recursive: true, force: true }); } catch { /* best-effort cleanup */ }
+    try {
+      recordUsage({ model, effort: effectiveEffort, taskKind: 'review', caller: 'antigravity-judge-spawn.mjs', stdout: result?.stdout,
+        durationMs: Date.now() - startedAt, exit: result?.code ?? null, timedOut: result?.timedOut }, { env });
+    } catch { /* a usage record never fails a review */ }
   }
 
   const wallMs = Date.now() - startedAt;

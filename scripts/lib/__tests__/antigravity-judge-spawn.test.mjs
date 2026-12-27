@@ -487,6 +487,18 @@ describe('antigravityJudgeSpawn — exercised over an injected spawn (real temp 
     expect(parsed.message.role).toBe('user');
   });
 
+  it('writes one usage record per launch, also for a failed one, and a failing record changes nothing', async () => {
+    const recordUsage = vi.fn();
+    const judge = (spawnFn, record) => antigravityJudgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, spawnFn, recordUsage: record });
+    const ok = await judge(fakeSpawn({ stdout: resultJsonl(OK_RESULT) }).fn, recordUsage);
+    expect(recordUsage).toHaveBeenCalledOnce();
+    expect(recordUsage.mock.calls[0][0]).toMatchObject({ model: ok.requestedModel, taskKind: 'review', caller: 'antigravity-judge-spawn.mjs', stdout: resultJsonl(OK_RESULT), exit: 0 });
+    await expect(judge(() => { throw Error('no binary'); }, recordUsage)).rejects.toThrow(/could not start/);
+    expect(recordUsage).toHaveBeenCalledTimes(2);
+    const again = await judge(fakeSpawn({ stdout: resultJsonl(OK_RESULT) }).fn, () => { throw Error('full'); });
+    expect(again.value).toEqual(ok.value);
+  });
+
   it('returns the conversation_id as sessionId, costUsd 0, and the structured_output value', async () => {
     const { fn } = fakeSpawn({ stdout: resultJsonl(OK_RESULT) });
     const r = await antigravityJudgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, spawnFn: fn });
