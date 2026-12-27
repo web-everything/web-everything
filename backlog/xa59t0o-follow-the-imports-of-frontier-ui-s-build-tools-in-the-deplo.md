@@ -19,6 +19,7 @@ PR #8106's 2026-12-26 review also found the same coverage gap in Plateau's calle
 - [A2] **Executable** — the test "says so when Frontier UI is not checked out" shows that a missing checkout is reported and never counts as passed.
 - [A3] **Executable** — the test "every Plateau sign-out or gate importer answers yes or has a reason" follows direct and transitive importers of the listed sign-out and gate modules, including `plateau-app:src/return-to.ts`, `plateau-app:src/plateau/data/live.ts` and stored-key helpers. Every caller answers yes or has an explicit, checked exception with a reason. Pin `plateau-app:src/main.ts` and `plateau-app:src/plateau/source.ts` as known callers independently of the classifier list.
 - [A4] **Executable** — a missing Plateau checkout, unreadable module or unresolved local import is reported as incomplete coverage, never a passing trace. Fixture cases exercise a newly added caller and a stale exception.
+- [A5] **Executable** — the test "an import that cannot be resolved fails the scan" shows that the existing scan of web-everything's own protected entry points reports a dropped import, or lists it with a reason, instead of passing without it.
 
 ## Non-goals
 

@@ -16,7 +16,7 @@ const named = value => typeof value === 'string' && value.trim() !== '';
 export function redTeamBrokePr(records, pr, repo) {
   return !Array.isArray(records) || records.some(r => !r || typeof r !== 'object' || Array.isArray(r)
     || !named(r.dispatchKind) || (r.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && (!named(r.seat) || r.seat === 'red-team')
-      && (!(Number(r.pr) > 0) || Number(r.pr) === Number(pr)) && (!named(r.repo) || r.repo === repo)
+      && (!(Number.isSafeInteger(r.pr) && r.pr > 0) || r.pr === Number(pr)) && (!named(r.repo) || r.repo === repo)
       && !(completedRedTeamSeat(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept')));
 }
 
