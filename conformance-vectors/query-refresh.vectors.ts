@@ -138,6 +138,9 @@ export const queryRefreshSuite: ConformanceVectorSuite = {
     vector('frequency/holds-through-a-filter', 'QR-2',
       [open('timer'), slowest, filter('1'), waitForFilter, change('amount'), waitBeforeSlowest],
       { amount: 100 }),
+    vector('frequency/reads-less-after-a-filter', 'QR-2',
+      [open('timer'), mark, wait(120), slowest, filter('1'), waitForFilter, mark, wait(120)],
+      { fewerReads: true }),
     vector('frequency/holds-after-the-background', 'QR-2',
       [open('timer'), slowest, away(30), wait(1), change('amount'), waitBeforeSlowest],
       { amount: 100 }),
@@ -176,6 +179,9 @@ export const queryRefreshSuite: ConformanceVectorSuite = {
 
     // QR-4
     vector('quiet/automatic-refresh', 'QR-4', [open('timer'), mark, change('amount'), wait(60)],
+      { announcedAtMostOnce: true }),
+    vector('quiet/automatic-refreshes-with-two-changes', 'QR-4',
+      [open('timer'), mark, change('amount'), wait(60), change('rows-above'), wait(60)],
       { announcedAtMostOnce: true }),
     vector('quiet/failing-said-once', 'QR-4', [open('timer'), mark, answer('error'), waitForFailure, wait(60)],
       { announced: 1, announcedResult: 'failure' }),
