@@ -41,24 +41,42 @@ const READ_AHEAD_RULE = 'A part reads ahead at most five rows on each side of th
   + 'of rows farther away, or it has read all the rows when the list is first drawn, before a row is chosen. '
   + 'While no row is shown, it reads nothing else ahead.';
 
+type Step = { do: string; row?: string; record?: string; firstRows?: number };
+
 /**
  * Whether the reads of a case keep the limit. `reads` is every read as it began, in order: its record, the row shown
  * at that moment or `null`, and whether it was still running when the keys were read. A list without a read of each
  * chosen row is not the list of all reads, and the rows named as shown must come in the order of the case's steps.
  */
-function keepsTheLimit(reads: unknown, steps: ReadonlyArray<{ do: string; row?: string; record?: string }>): boolean {
+function keepsTheLimit(reads: unknown, steps: ReadonlyArray<Step>): boolean {
   type Read = { id: string; shown: string | null; running: boolean };
   // A read counts only for a record that has a row in the list.
   const listed = rowsFrom(1, 24);
-  if (!Array.isArray(reads) || reads.length === 0 || !Array.from(reads).every((read: Partial<Read> | null | undefined) => typeof read?.id === 'string'
+  if (!Array.isArray(reads) || reads.length === 0 || !entries(reads).every((read: Partial<Read> | null | undefined) => typeof read?.id === 'string'
     && listed.includes(read.id) && (read.shown === null || typeof read.shown === 'string') && typeof read.running === 'boolean')) return false;
-  const all = reads as Read[];
-  const chosen = steps.flatMap((step) => (step.do === 'choose' ? [step.row!] : []));
+  const all = entries(reads) as Read[];
+  /** Every record that a step shows: a chosen row, and the record of the page's address. */
+  const chosen = steps.flatMap((step) => (step.do === 'choose' ? [step.row!] : step.do === 'render' && step.record ? [step.record] : []));
   /** The row shown at the end. */
-  const last = steps.reduce<string | null>((row, step) => (step.do === 'choose' ? step.row! : step.do === 'close' ? null : row), null);
+  const last = steps.reduce<string | null>((row, step) => (step.do === 'choose' ? step.row! : step.do === 'close' ? null
+    : step.do === 'render' && step.record ? step.record : row), null);
   const near = (id: string, row: string | null) => row !== null && Math.abs(Number(id) - Number(row)) <= 5;
-  const first = all.findIndex((read) => read.shown !== null);
-  const drawn = all.slice(0, first < 0 ? all.length : first);
+  const render = steps.find((step) => step.do === 'render');
+  /** The rows of the first drawing of the list: all of them, but in a list that loads page by page. */
+  const firstDrawing = rowsFrom(1, render?.firstRows ?? 24);
+  const everyRow = (some: Read[]) => firstDrawing.every((id) => some.some((read) => read.id === id));
+  /** The reads from the start for as long as no row is named as shown but `opened`. */
+  const before = (opened: string | null) => {
+    const end = all.findIndex((read) => read.shown !== null && read.shown !== opened);
+    return all.slice(0, end < 0 ? all.length : end);
+  };
+  // On a page opened on a record's address its row counts as shown from the start, so a reading of all the rows is
+  // named with that row.
+  const onAddress = before(render?.record ?? null);
+  const start = render?.record && everyRow(onAddress) ? onAddress : before(null);
+  // The reading of all the rows is over with the read that completes it. What comes after it keeps the limit.
+  const whole = start.findIndex((_, i) => everyRow(start.slice(0, i + 1)));
+  const drawn = whole < 0 ? start : start.slice(0, whole + 1);
   const later = all.slice(drawn.length);
   /** The row shown after each step that changes it. */
   const states = steps.reduce<Array<string | null>>((list, step) => (step.do === 'choose' ? [...list, step.row!]
@@ -66,7 +84,7 @@ function keepsTheLimit(reads: unknown, steps: ReadonlyArray<{ do: string; row?: 
   let at = 0;
   if (!all.every((read) => (at = states.indexOf(read.shown, at)) >= 0)) return false;
   // Before a row is shown: nothing, or all the rows.
-  return (drawn.length === 0 || rowsFrom(1, 24).every((id) => drawn.some((read) => read.id === id)))
+  return (drawn.length === 0 || (everyRow(drawn) && drawn.every((read) => firstDrawing.includes(read.id))))
     && chosen.every((id) => all.some((read) => read.id === id))
     && later.every((read) => near(read.id, read.shown) && (!read.running || near(read.id, last)));
 }
@@ -98,9 +116,9 @@ export function judgeDetailPanel(
   /** Whether `abortedReads` cannot be asked of this part. */
   const unasked = seen.readEveryRowAtOpen && NOT_GRADED_AFTER_EVERY_ROW.includes(vector.id);
   // An id that the case does not list is wrong also where nothing can be asked.
-  const listedOnly = (got: unknown) => Array.isArray(got) && Array.from(got).every((id) => (expected.abortedReads as unknown[]).includes(id));
+  const listedOnly = (got: unknown) => Array.isArray(got) && entries(got).every((id) => (expected.abortedReads as unknown[]).includes(id));
   const wrong = observed === 'not-run' ? [] : vector.observeVia.filter((key) => {
-    if (key === 'readsBegun') return !keepsTheLimit(observed[key], vector.steps as Array<{ do: string; row?: string; record?: string }>);
+    if (key === 'readsBegun') return !keepsTheLimit(observed[key], vector.steps as Step[]);
     return !(key === 'abortedReads' && unasked ? listedOnly(observed[key]) : same(observed[key], expected[key]));
   });
   if (observed !== 'not-run' && observed.failed === true) wrong.unshift('failed');
@@ -112,6 +130,11 @@ export function judgeDetailPanel(
     id: vector.id, passed: observed !== 'not-run' && !unasked && wrong.length === 0, wrong, notGraded,
     ...(tooFar ? { message: READ_AHEAD_RULE } : {}), ...(unlike.length ? { unlike } : {}),
   };
+}
+
+/** Every place of a list, read by its number: an empty one gives `undefined`, and the list's own iterator is not asked. */
+function entries(list: readonly unknown[]): any[] {
+  return Array.from({ length: list.length }, (_, i) => list[i]);
 }
 
 /** The ids of the rows from one to the other, in that order. */
@@ -563,6 +586,23 @@ const element = [
     { abortedReads: ['1'], readsBegun: 'within-the-limit' }),
   api('load-lifecycle/chosen-again-is-read-again', 'load: a record that was read is read again when chosen again',
     [page(1400), choose('2'), choose('5'), choose('2')], { readAnew: ['2'], readsBegun: 'within-the-limit' }),
+  // The focus on a row chooses nothing: as with the pointer.
+  api('load-lifecycle/read-ahead-under-the-focus', 'load: how far a part reads ahead',
+    [page(1400), focus('row:13'), choose('1'), focus('row:7'), focus('row:24')], { readsBegun: 'within-the-limit' }),
+  // The row shown is taken out of the list. Then come two occasions to read ahead: a pointer on a row, and a new read
+  // of the record shown.
+  api('load-lifecycle/read-ahead-with-the-row-shown-filtered-out', 'load: how far a part reads ahead',
+    [page(1400), choose('5'), { do: 'note-reads' }, { do: 'remove-row', row: '5' }, { do: 'hover', row: '12' }, reload],
+    { readsSince: ['5'] }),
+  // A list that loads page by page: rows 11 to 24 come after its first drawing.
+  api('load-lifecycle/read-ahead-in-a-list-loaded-by-pages', 'load: how far a part reads ahead',
+    [page(1400, { firstRows: 10 }), { do: 'more-rows' }, choose('8')], { readsBegun: 'within-the-limit' }),
+  api('load-lifecycle/read-ahead-with-load-given-late', 'load: how far a part reads ahead',
+    [page(1400, { load: 'not-yet' }), choose('8'), { do: 'give-load' }], { readsBegun: 'within-the-limit' }),
+  api('load-lifecycle/read-ahead-for-a-record-not-in-the-list', 'open(), load: how far a part reads ahead',
+    [page(1400), choose('2'), { do: 'note-reads' }, call('open', { id: 'plain' })], { readsSince: ['plain'] }),
+  api('load-lifecycle/read-ahead-on-a-record-address', 'load: how far a part reads ahead',
+    [page(1400, { record: '12' })], { readsBegun: 'within-the-limit' }),
 
   api('methods-and-row-refresh/open', 'open()', [page(1400), call('open', { id: '5' })], open('5')),
   api('methods-and-row-refresh/open-another', 'open()', [page(1400), choose('2'), call('open', { id: '5' })], open('5')),

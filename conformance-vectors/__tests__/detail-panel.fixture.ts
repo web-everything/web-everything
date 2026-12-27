@@ -27,7 +27,7 @@ export type Fault =
   | 'allRefused' | 'noResolve' | 'emptyLinked' | 'absentSaid' | 'deadLinks' | 'handsPage' | 'sendsAll' | 'fetches'
   | 'noTrailOrigin' | 'noPageOrigin' | 'hostOnly'
   | 'noDataForm' | 'emptyOpenId' | 'noOpenId' | 'firstOpenId' | 'noFormProperty' | 'documentOnly'
-  | 'noLoadNotThere' | 'lateLoadIgnored' | 'onlyPromise' | 'onlyAtOnce' | 'throwUncaught' | 'rejectUncaught'
+  | 'allThenFarAgain' | 'addressUnread' | 'noLoadNotThere' | 'lateLoadIgnored' | 'onlyPromise' | 'onlyAtOnce' | 'throwUncaught' | 'rejectUncaught'
   | 'noneFails' | 'noneLoads' | 'nodeAsText' | 'neverAborts' | 'allAborted' | 'openNothing' | 'closeCallNothing'
   | 'closeCallHides' | 'closeCallOne' | 'noMark' | 'noEvents' | 'firstOnly' | 'closeUntold' | 'noBubble'
   | 'eventAgain' | 'sharedUntold' | 'noPieces' | 'fixedColour' | 'unheard' | 'smallTarget' | 'paleColour'
@@ -44,7 +44,8 @@ export type Fault =
   | 'sendsSameOrigin' | 'sendsSameOriginPage' | 'abortsFirstOnly' | 'eventOnDocument' | 'eventOnDocumentToo'
   | 'firstOfShownLeft' | 'readsOnce' | 'eventStopped' | 'reloadDead' | 'enterOnRefused' | 'takenGivenUp' | 'paneNameLost' | 'paneNameWaits' | 'reloadShares' | 'returnsEarly' | 'showsStopped' | 'readsTwice' | 'keepsMiddleReads' | 'leavesRowBeside'
   | 'lateReturnsEarly' | 'lateReadsTwice' | 'leavesRowAfter' | 'stopsRowBefore' | 'closeWithoutId'
-  | 'eightAhead' | 'eightAtOpen' | 'readsUnderPointer' | 'readsAfterClose';
+  | 'eightAhead' | 'eightAtOpen' | 'readsUnderPointer' | 'readsAfterClose' | 'readsUnderFocus'
+  | 'aheadWhileFiltered' | 'readsLaterRows' | 'allOnLateLoad' | 'aheadOfUnlisted' | 'countsFromTheTop';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -161,6 +162,11 @@ export function kindOf(fault: Fault | undefined, given: Kind): Kind {
       readsAhead: false, forward: undefined, distances: undefined, direction: undefined,
       ...(f('eightAhead') ? { window: 8, atOpen: undefined } : { window: undefined, atOpen: 8 }) };
   }
+  // A part that has read every row could not count from a wrong row: this sample reads only what its fault reads.
+  if (f('countsFromTheTop') || f('addressUnread')) {
+    return { ...given, readsNextAhead: false, readsNeighbours: false, readsThreeBeside: false, readsAllRows: false,
+      readsAhead: false, forward: undefined, distances: undefined, direction: undefined, window: undefined, atOpen: undefined };
+  }
   const late = f('lateReturnsEarly') || f('lateReadsTwice');
   const nextAhead = late || f('returnsEarly') || f('showsStopped') || f('readsTwice');
   return !nextAhead && !f('leavesRowAfter') ? given : {
@@ -214,6 +220,10 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   let lastRow: string | null = null;
   const removed = new Set<string>();
   let noRows = false;
+  /** The last row that the list has drawn: in a list that loads page by page, more come later. */
+  let loaded = 24;
+  /** How many reads there were at the step from which the driver notes them. */
+  let notedAt = 0;
   let listAtEnd = false;
   let listMoved = false;
   let readerScrolled = false;
@@ -279,7 +289,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   };
 
   const inPanel = () => ['title', 'note', 'panel-field', 'tool', 'close', 'link', 'back'].includes(focus);
-  const rowThere = (id: string) => !noRows && /^\d+$/.test(id) && !removed.has(id);
+  const rowThere = (id: string) => !noRows && /^\d+$/.test(id) && Number(id) >= 1 && Number(id) <= loaded && !removed.has(id);
+  /** A faulty part reads these rows ahead, each as a read of its own. */
+  const readAhead = (rows: number[]) => {
+    for (const row of rows) reads.push({ id: String(row), aborted: false, answered: mode !== 'held', shown });
+  };
   /** After closing: where the focus goes, and how far the list scrolls. */
   const returnFocus = (was: string | null) => {
     if (was === null) return;
@@ -352,6 +366,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
       tell(f('nobodyLoads') ? 'loading' : 'not-there');
     }
   };
+  /** While the page opens on a record's address. */
+  let onAddress = false;
   /** The record the panel showed before this one. */
   let left = null as string | null;
   /** `anew`: the page asked for the record to be read again, so no earlier read will do. */
@@ -377,9 +393,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     const offsets = kind.distances
       ?? (kind.direction ? Array.from({ length: kind.direction }, (_, i) => way * (i + 1))
         : Array.from({ length: 2 * far + 1 }, (_, i) => i - far).filter((from) => from > 0 || !onlyAfter));
-    const beside = !readsBeside || !/^\d+$/.test(id) ? []
+    const beside = !readsBeside || !rowThere(id) ? []
       : offsets.map((from) => Number(id) + from)
-        .filter((other) => other >= 1 && other <= 24 && other !== Number(id)).map(String);
+        .filter((other) => rowThere(String(other)) && other !== Number(id)).map(String);
     if (anew && f('reloadShares') && reads.some((one) => one.id === id && underWay(one))) return;
     const running = reads.find((one) => one.id === id && underWay(one));
     // One sample returns before it stops anything, another stops the read it is about to show.
@@ -404,7 +420,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
       else if (f('takenGivenUp')) shared.aborted = true;
       (shared ?? ahead)!.used = true;
     } else if (!f('readsOnce') || !reads.some((one) => one.id === id)) {
-      made = [{ id, aborted: f('allAborted'), answered: false, used: true, shown }];
+      made = [{ id: onAddress && f('addressUnread') ? String(Number(id) - 1) : id, aborted: f('allAborted'), answered: false, used: true, shown }];
       reads.push(...made);
     }
     if (f('stopsRowBefore') && left !== null && Number(left) - Number(id) === 1) {
@@ -603,11 +619,14 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         history.push({ id: 'other', q: '' }, entry(step.record ?? null));
         at = 1;
         loadGiven = step.load !== 'not-yet';
+        loaded = step.firstRows ?? 24;
         if ((kind.readsAhead || kind.readsAllRows) && loadGiven) {
-          for (let row = 1; row <= 24; row += 1) reads.push({ id: String(row), aborted: false, answered: true, shown });
+          for (let row = 1; row <= loaded; row += 1) {
+            reads.push({ id: String(row), aborted: false, answered: true, shown: step.record ?? null });
+          }
         }
-        for (let row = 1; row <= (loadGiven ? kind.atOpen ?? 0 : 0); row += 1) {
-          reads.push({ id: String(row), aborted: false, answered: true, shown });
+        for (let row = 1; row <= (loadGiven ? Math.min(kind.atOpen ?? 0, loaded) : 0); row += 1) {
+          reads.push({ id: String(row), aborted: false, answered: true, shown: step.record ?? null });
         }
         if (step.inShadow && f('documentOnly')) marked = false;
         if (kind.listUnderShared && step.record) {
@@ -615,7 +634,14 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
           history.push(entry(step.record));
           at = 2;
         }
+        onAddress = !!step.record;
         open(step.record ?? null);
+        onAddress = false;
+        if (step.record && f('allThenFarAgain')) {
+          for (let row = 1; row <= loaded; row += 1) reads.push({ id: String(row), aborted: false, answered: true, shown });
+          reads.push({ id: '1', aborted: false, answered: false, shown });
+        }
+        if (step.record && f('countsFromTheTop')) readAhead([1, 2, 3, 4, 5]);
         if (step.record && f('sharedUntold')) told = shown;
         break;
       case 'load': how = step.how; break;
@@ -623,7 +649,15 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         if (f('lateLoadIgnored')) break;
         loadGiven = true;
         if (shown !== null) read(shown);
+        if (f('allOnLateLoad')) readAhead(Array.from({ length: loaded }, (_, i) => i + 1));
         break;
+      case 'more-rows': {
+        const from = loaded + 1;
+        loaded = 24;
+        if (f('readsLaterRows')) readAhead(Array.from({ length: loaded - from + 1 }, (_, i) => from + i));
+        break;
+      }
+      case 'note-reads': notedAt = reads.length; break;
       case 'redraw-list': marked = false; break;
       case 'room': width = step.width; break;
       case 'keyboard-up': break;
@@ -690,7 +724,13 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         if (f('behindReachable') && width < 960) reachedBehind = true;
         break;
       case 'read-down': break;
-      case 'remove-row': removed.add(step.row); break;
+      case 'remove-row':
+        removed.add(step.row);
+        // It reads on from the place where the row stood.
+        if (f('aheadWhileFiltered') && step.row === shown) {
+          readAhead([1, 2, 3, 4, 5].map((from) => Number(step.row) + from).filter((row) => rowThere(String(row))));
+        }
+        break;
       case 'remove-rows': noRows = true; break;
       case 'scroll-list':
         readerScrolled = true;
@@ -734,7 +774,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         // Unsaved text is asked about first, as for every other way of taking the record away.
         else if (!f('requestNothing')) guard(goBack);
         break;
-      case 'focus': focus = step.to; break;
+      case 'focus':
+        focus = step.to;
+        // The focus on a row: this sample reads its record there and then.
+        if (f('readsUnderFocus') && loadGiven && focus.startsWith('row:')) readAhead([Number(focus.slice(4))]);
+        break;
       case 'type':
         if (step.into === 'filter') {
           filter = step.text;
@@ -751,7 +795,11 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         break;
       case 'page-sets': note = step.text; break;
       case 'call':
-        if (['open', 'close', 'markRow'].includes(step.call)) called(step);
+        if (['open', 'close', 'markRow'].includes(step.call)) {
+          called(step);
+          // With no row for the record, it reads the first rows of the list.
+          if (step.call === 'open' && f('aheadOfUnlisted') && !rowThere(step.id)) readAhead([1, 2, 3, 4, 5]);
+        }
         else if (step.call === 'saved') {
           if (f('savedNotHeard')) break;
           if (f('firstStays')) touched.clear();
@@ -967,6 +1015,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
 
   return {
     readsBegun: reads.map((one) => ({ id: one.id, shown: one.shown, running: underWay(one) })),
+    readsSince: [...new Set(reads.slice(notedAt).map((one) => one.id))],
     failed,
     ...linkKeys,
     ...elementKeys,
@@ -1214,6 +1263,8 @@ export const samples: Record<string, Fault> = {
   'the list is looked for in the document, not in the panel\'s own tree': 'documentOnly',
   'with no `load` the part says that there is no record': 'noLoadNotThere',
   'a `load` given late is not used': 'lateLoadIgnored',
+  'on a page opened on an address the part reads all the rows, and then a far one once more': 'allThenFarAgain',
+  'on a page opened on an address the part reads the row before that record, and not the record': 'addressUnread',
   'only a promise is read as an answer': 'onlyPromise',
   'only an answer given at once is read': 'onlyAtOnce',
   'what `load` throws is not caught': 'throwUncaught',
@@ -1299,6 +1350,12 @@ export const samples: Record<string, Fault> = {
   'the part reads the first eight rows when the list is first drawn': 'eightAtOpen',
   'the part reads the row under the pointer': 'readsUnderPointer',
   'the part reads a record after closing': 'readsAfterClose',
+  'on a page opened on an address the part counts from the first row, not from that record': 'countsFromTheTop',
+  'for a record that is not in the list, the part reads the first rows ahead': 'aheadOfUnlisted',
+  'a late `load` is used to read every row of the list': 'allOnLateLoad',
+  'rows that come later are read as they come, as if they were in the first drawing': 'readsLaterRows',
+  'with the row shown filtered out, the part reads on from the place where it stood': 'aheadWhileFiltered',
+  'the part reads the row that has the focus': 'readsUnderFocus',
   'a part that reads the next record only once the shown one has come shows a read still under way and returns before it stops the read of the row left': 'lateReturnsEarly',
   'a part that reads the next record only once the shown one has come reads the chosen record again beside a read still under way, and both run': 'lateReadsTwice',
   'a part that reads the next record ahead stops every read and then shows the one it has just stopped': 'showsStopped',

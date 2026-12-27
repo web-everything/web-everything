@@ -40,6 +40,7 @@ describe('picture pair on the model', () => {
     // Whatever the driver says of the case itself is not read.
     expect(judgePicturePair(v, { ...got, passed: true })).toEqual({
       id: 'picture-pair/held/marked-while-open', passed: false, wrong: ['unseenAfterHold'], notSettled: ['unseenAfterHold'],
+      takenOut: [],
     });
     expect(judgePicturePair(v, runVector(v)).passed).toBe(true);
   });
@@ -49,6 +50,13 @@ describe('picture pair on the model', () => {
     expect(() => judgePicturePair(v, runVector(v), ['pinch', 'modal'])).not.toThrow();
     expect(() => judgePicturePair(v, runVector(v), ['unseenAfterHold' as 'modal']))
       .toThrow('unseenAfterHold is not a web-only key');
+  });
+
+  it('says in the result which keys were taken out', () => {
+    const v = cases.find((one) => short(one.id) === 'press/opens-the-one-pressed')!;
+    const { modal: _, ...got } = runVector(v);
+    expect(judgePicturePair(v, got, ['modal'])).toMatchObject({ passed: true, wrong: [], takenOut: ['modal'] });
+    expect(judgePicturePair(v, runVector(v)).takenOut).toEqual([]);
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
