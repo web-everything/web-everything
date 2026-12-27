@@ -376,6 +376,14 @@ describe('the net basis', () => {
     expect(argv.filter((a) => a === request.mandate)).toHaveLength(1); // one token: the whole mandate
   });
 
+  it('a comment thread that is missing or no list never says that no claim was referred', () => {
+    const shaped = comments => shapeReadFinding({ ...stubReader({})({ pr: 1, repo: 'o/n' }), comments }, { pr: 1, repo: 'o/n' }).hasReferralRecord;
+    for (const comments of [undefined, null, 'x', {}]) expect(shaped(comments)).toBe(undefined);
+    expect(shaped([])).toBe(false);
+    expect(shaped([{ body: 'plain' }])).toBe(false);
+    expect(shaped([{ body: '<!-- mandatory-referrals-v1: x -->' }])).toBe(true);
+  });
+
   it('`shapeReadFinding` never lets `gh`\'s stat masquerade as the net list', () => {
     const shaped = shapeReadFinding(stubReader({})({ pr: 1, repo: 'o/n' }), { pr: 1, repo: 'o/n' });
     expect(shaped.netChangedFiles).toEqual(NET_PATHS);

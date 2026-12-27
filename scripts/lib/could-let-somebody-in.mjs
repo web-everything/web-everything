@@ -49,7 +49,10 @@ export const WAY_IN_PATHS = Object.freeze({
     // A workflow with a write token runs the last two (update-visual-baselines.yml).
     'who may approve or merge': ['scripts/', 'skills-src/', '**playwright*.config.*', 'tests/visual/'],
     // The guard list, and what decides who gets a red team: the setting, its reader and the rule.
-    'guards on these': [...GUARD_FLOOR, 'scripts/golden-corpus/hook-guard-bash/', 'config/', 'webeverything.config.json', 'scripts/settings/red-team.json', 'scripts/lib/red-team-gate.mjs',
+    'guards on these': [...GUARD_FLOOR,
+      // what escapes a value itself, or writes text as markup
+      'blocks/renderers/', 'blocks/adapters/report/', 'blocks/router/', 'src/assets/js/',
+      'scripts/golden-corpus/hook-guard-bash/', 'config/', 'webeverything.config.json', 'scripts/settings/red-team.json', 'scripts/lib/red-team-gate.mjs',
       'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/review-red-team-history.mjs','scripts/lib/settings-safe-direction.mjs'],
   }),
   'plateauapp/plateau-app': repository({
@@ -63,7 +66,10 @@ export const WAY_IN_PATHS = Object.freeze({
       'src/build-runner/', 'src/explorer-runs/', 'src/backlog-view/', 'tests/fixtures/board-seeds.ts', 'packages/saas/src/web-docs/',
       'src/telemetry/', 'src/graduation/'],
     // what puts the text or the link of a record on the page, and what the local reader runs beside its key
-    'guards on these': ['src/plateau/types/', 'src/plateau/data/', 'src/plateau/feed/feed.ts', 'src/explorer-history/'],
+    'guards on these': ['src/plateau/types/', 'src/plateau/data/', 'src/plateau/feed/feed.ts', 'src/explorer-history/',
+      // views with an escaper of their own in front of innerHTML
+      'src/route-mounts.ts', 'src/platform-manager/', 'src/component-assembler/', 'src/development-guide/', 'packages/saas/src/',
+      'packages/core/src/conformance-engine/', 'packages/tooling/src/compatibility-map/'],
     'keys and secrets': ['tools/live-adapters/', 'tools/wip-publisher/', 'src/diagnostics/', 'tools/explorer/authRecipe.ts', 'src/delivery/delivery-validate.ts'],
     'who may approve or merge': ['tools/drain-daemon/', 'scripts/', 'packages/saas/src/profiles/'],
   }),
@@ -87,7 +93,10 @@ export const WAY_IN_PATHS = Object.freeze({
       'plugs/webexpressions/CustomTextNodeRegistry.ts', 'plugs/webvalidation/stripFrameworkMarkup.ts', 'packages/jsx-runtime/',
       'blocks/rich-text-editor/', 'packages/rich-text-editor-slate/', 'blocks/router/', 'blocks/state-view/', 'blocks/app-shell/', 'blocks/button/',
       'blocks/disclosure-nav/', 'blocks/sectioned-nav/', 'blocks/detail-panel/', 'blocks/record-lanes/', 'blocks/record-list/', 'blocks/record-table/',
-      'blocks/renderers/pagination/', 'blocks/renderers/audit-timeline/', 'blocks/renderers/decision-trace/', 'blocks/renderers/status-indicator/'],
+      'blocks/renderers/pagination/', 'blocks/renderers/audit-timeline/', 'blocks/renderers/decision-trace/', 'blocks/renderers/status-indicator/',
+      // they turn text into markup or escape it themselves
+      'plugs/webdirectives/', 'plugs/webexpressions/', 'packages/component-compiler/', 'compiler/', 'blocks/renderers/component/', 'blocks/renderers/upgrader/',
+      'blocks/resource-loader/', 'blocks/story-canvas/', 'blocks/master-detail/'],
   }),
   'longshoreai/longshore': repository({
     'reachable from outside': ['packages/runner-**', 'packages/executor-**', 'packages/builder/', 'packages/starter/', 'packages/rehearse/', 'packages/workspaces/'],

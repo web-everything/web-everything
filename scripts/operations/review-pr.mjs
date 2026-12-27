@@ -1418,7 +1418,8 @@ export function shapeReadFinding(raw, { pr, repo, careLevel } = {}) {
     ...(findingIdentity.length ? { findingIdentity } : {}),
     ...(referralVerified.length ? { referralVerified } : {}),
     ...(referralOpenHeads.length ? { referralOpenHeads } : {}),
-    hasReferralRecord: JSON.stringify(raw.comments ?? []).includes('mandatory-referrals-v1'),
+    // Without a readable thread nobody knows whether a claim was referred: `undefined`, which keeps the red team.
+    hasReferralRecord: Array.isArray(raw.comments) ? JSON.stringify(raw.comments).includes('mandatory-referrals-v1') : undefined,
     openOperatorSendBacks: openOperatorSendBacks({ comments: raw.comments, headRefOid: pinnedSha(net.revSha) ?? pinnedSha(net.rev) }),
     priorRounds: Number(raw?.priorRounds) || 0,
     latestFix: raw?.latestFix && typeof raw.latestFix === 'object' ? raw.latestFix : undefined,

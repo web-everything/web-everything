@@ -5,6 +5,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { matchesSome } from '../audit-path.mjs';
+import { GUARD_FLOOR } from '../protected-path-floor.mjs';
 import { RED_TEAM_PROBE_DEFAULTS } from '../red-team-gate.mjs';
 import { SAFE_DIRECTION } from '../settings-safe-direction.mjs';
 import { NOT_A_WAY_IN, WAYS_IN, WAY_IN_PATHS, couldLetSomebodyIn } from '../could-let-somebody-in.mjs';
@@ -75,7 +76,7 @@ describe('could a fault here let somebody in', () => {
     expect(ask(repo, path)).toMatchObject({ answer: false });
   });
 
-  it.each([
+  const KNOWN = [
     [WE, 'scripts/lib/could-let-somebody-in.mjs'], [WE, 'scripts/settings/red-team.json'], [WE, 'scripts/lib/review-red-team-policy.mjs'],
     [WE, 'scripts/gen-wrapper/secret-map.mjs'], // an exception of one row never beats another row
     // Loaded by check-standards in the job that packs the npm package, by the operations or by the health service.
@@ -133,8 +134,45 @@ describe('could a fault here let somebody in', () => {
     // npm ci takes npm-shrinkwrap.json before package-lock.json.
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['package-lock.json', 'npm-shrinkwrap.json', 'tools/npm-shrinkwrap.json'].map(path => [repo, path])),
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['CLAUDE.md', 'AGENTS.md', 'docs/agent/platform-decisions.md', 'agent-memory-src/note.md'].map(path => [repo, path])),
-  ])('a known way in answers yes: %s %s', (repo, path) => {
+    // One path for every other entry: the names that count in each repository, then each repository's own.
+    ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['src/sign-in.ts', 'src/sign-out.ts', 'src/signed-out.html', 'src/login.ts', 'src/logout.ts', 'src/oauth.ts',
+      'src/session-role.ts', 'wrangler.toml', 'worker.js', 'functions/api.js', 'vite.config.mts', 'vitest.setup.ts', 'vitest.shared.ts', 'vitest.globalSetup.mjs',
+      '.env.local', '.dev.vars', 'src/client-secret.ts', 'src/credentials.ts', 'src/password.ts', 'src/api-key.ts', 'src/scrub.mjs', 'src/redact.mjs',
+      'tools/package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', '.pnpmfile.cjs', 'patches/a.patch', '.github/workflows/ci.yml',
+      'release-please-config.json', '.githooks/pre-push', '.husky/pre-commit', '.claude/settings.json', '.gitmodules', 'tools/.gitattributes',
+      'src/could-let-somebody-in.mjs', 'src/sanitize.ts', 'src/sanitise.ts', 'src/escapeMarkup.ts', 'src/escape-markup.ts', 'src/escapeHtml.ts', 'src/escape-html.ts',
+      'src/htmlEscape.ts', 'src/html-escape.ts', 'src/trusted-html.ts', 'src/trustedHtml.ts', 'src/trusted-type.ts', 'src/trustedType.ts', 'src/permissions.ts',
+      'src/authorize.ts', 'src/authentication.ts', 'src/allowlist.ts', 'src/allow-list.ts', 'src/denylist.ts', 'src/deny-list.ts', 'src/csrf.ts', 'src/xss.ts',
+      'src/content-security.ts', 'src/access-control.ts'].map(path => [repo, path])),
+    ...['guard/index.ts', 'identity/index.ts', 'permissions/index.ts', 'src/page.liquid', '.eleventy.js', 'webtraits/intentProfileResolver.ts', 'PUBLIC-CONTENT.md',
+      'skills-src/conveyor/runner.mjs', 'blocks/renderers/report/renderReport.ts', 'blocks/adapters/report/exportReport.ts', 'blocks/router/sitemap-emitter.ts',
+      'src/assets/js/plug-parity.js', 'config/constellation-ownership.json', 'webeverything.config.json', 'scripts/lib/red-team-gate.mjs',
+      'scripts/lib/review-red-team-history.mjs', 'scripts/lib/settings-safe-direction.mjs'].map(path => [WE, path]),
+    ...['tools/org-database/local.mjs', 'src/plateau/standards/view.ts', 'src/wip/page.ts', 'mocks/api/me.json', 'src/backlog-view/queue-view.ts', 'dev/run.mjs',
+      'tools/dev-panel/panel.ts', 'packages/dev-browser/index.ts', 'packages/extensions/index.ts', 'src/explorer-runs/index.ts', 'tests/fixtures/board-seeds.ts',
+      'packages/saas/src/web-docs/seed.ts', 'src/diagnostics/report.ts', 'tools/drain-daemon/daemon.mjs', 'scripts/release.mjs', 'src/route-mounts.ts',
+      'src/platform-manager/governance.ts', 'src/component-assembler/assembler.ts', 'src/development-guide/skills-catalog.ts', 'packages/saas/src/control-plane/dashboard.ts',
+      'packages/core/src/conformance-engine/conformanceEmbed.ts', 'packages/tooling/src/compatibility-map/dashboard.ts'].map(path => ['plateauapp/plateau-app', path]),
+    ...['plugs/webidentity/index.ts', 'webpolicy/index.ts', 'embed/embed.ts', 'tools/maas/server.mjs', '.eleventy.js', 'tools/intent-resolver/catalog.ts', '.nvmrc',
+      'scripts/release.mjs', 'web-everything.commit', 'packages/auto-update-orchestrator/index.ts', 'blocks/content-security/index.ts', 'blocks/guard/index.ts',
+      'plugs/webguards/index.ts', 'plugs/webdirectives/CustomCommentParser.ts', 'plugs/webexpressions/ExplicitHTMLInsertion.patch.ts',
+      'packages/component-compiler/src/htmlToJsx.ts', 'compiler/src/component-transform/imperative.ts', 'blocks/renderers/component/declarativeComponent.ts',
+      'blocks/renderers/upgrader/upgraderEngine.ts', 'blocks/resource-loader/traits/withReplacement.ts', 'blocks/story-canvas/StoryCanvasElement.ts',
+      'blocks/master-detail/MasterDetailBehavior.ts'].map(path => ['frontier-ui/frontierui', path]),
+    ...['packages/runner-local/src/index.mjs', 'packages/executor-local/src/index.mjs', 'packages/builder/src/index.mjs', 'packages/starter/src/index.mjs',
+      'packages/rehearse/src/index.mjs', 'packages/workspaces/src/index.mjs', 'packages/forge-github/src/index.mjs', 'packages/model-claude/src/index.mjs',
+      'packages/core/src/index.mjs', 'packages/ports/src/index.mjs', 'ports/forge.json', 'scripts/release.mjs', 'conformity.policy.json',
+      'packages/conformity/src/index.mjs', 'packages/confine/src/index.mjs', 'packages/security-rules/src/index.mjs'].map(path => ['longshoreai/longshore', path]),
+  ];
+  it.each(KNOWN)('a known way in answers yes: %s %s', (repo, path) => {
     expect(ask(repo, path)).toMatchObject({ answer: true });
+  });
+
+  it.each(Object.keys(WAY_IN_PATHS))('every list entry of %s has a path of its own written out above', repo => {
+    // `every list entry answers yes` reads the list itself, so it can't notice a dropped entry; the paths above can.
+    // The floor has its own test (protected-path-floor.test.mjs).
+    const paths = KNOWN.filter(([of]) => of === repo).map(([, path]) => path);
+    expect(Object.values(WAY_IN_PATHS[repo]).flat().filter(entry => !GUARD_FLOOR.includes(entry) && !paths.some(path => matchesSome(path, [entry])))).toEqual([]);
   });
 
   it('every relative import and setup file of the root test config answers yes', () => {
@@ -182,6 +220,19 @@ describe('could a fault here let somebody in', () => {
     expect(unlisted.filter(path => !excused(path))).toEqual([]);
     // An entry nothing needs any more is removed, so the list stays short.
     expect([...new Set(unlisted.map(excused))].filter(Boolean).sort()).toEqual(Object.keys(NOT_A_GUARD).sort());
+  });
+
+  it('a file of ours that escapes markup itself, or writes text as markup, answers yes', () => {
+    const own = /&lt;|\b(?:inner|outer)HTML\s*\+?=[^=]|insertAdjacentHTML\(|document\.write\(|setHTMLUnsafe\(|\bsrcdoc\s*=[^=]/;
+    // Pages to look at and test data; nobody signs in there and no job with a key loads them.
+    const plain = /^(demos|reports|conformance-vectors|docs)\//;
+    const skipped = new Set(['node_modules', '__tests__', '__fixtures__', 'tests', 'fixtures', 'dist', '_site', 'coverage', 'test-results', 'playwright-report']);
+    const all = dir => readdirSync(join(root, dir), { withFileTypes: true }).filter(e => !skipped.has(e.name) && !e.name.startsWith('.'))
+      .flatMap(e => (e.isDirectory() ? all(posix.join(dir, e.name)) : e.isFile() ? [posix.join(dir, e.name)] : []));
+    const code = all('.').filter(path => /\.([cm]?[jt]sx?|html)$/.test(path) && !/\.(test|spec)\./.test(path) && !plain.test(path));
+    const writing = code.filter(path => own.test(readFileSync(join(root, path), 'utf8')));
+    expect(writing).toEqual(expect.arrayContaining(['blocks/renderers/decision-trace/renderDecisionTrace.ts', 'src/assets/js/backlog-active.js']));
+    expect(writing.filter(path => !ask(WE, path).answer)).toEqual([]);
   });
 
   const walk = dir => readdirSync(join(root, dir), { withFileTypes: true }).filter(e => e.name !== 'node_modules' && e.name !== '__tests__')
