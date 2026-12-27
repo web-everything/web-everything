@@ -55,6 +55,10 @@ type Part = {
 
 const known = ['html', 'css', 'js'];
 
+/** The text without its tags, also without one that is never closed. */
+const withoutTags = (text: string): string =>
+  text.split('<').map((piece, i) => (i === 0 ? piece : piece.split('>').slice(1).join('>'))).join('');
+
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
   const is = (sample: Sample) => fault === sample;
@@ -89,8 +93,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
     let source = code ?? fromContent;
     if (code !== undefined && is('leaves out the indent of code')) source = source.replace(/^ +/gm, '');
-    // Consume unfinished tags too: no tag opener may survive the sample's text projection.
-    if (is('reads the source as markup')) source = source.replace(/<[^>]*>?/g, '').replace(/&amp;/g, '&');
+    if (is('reads the source as markup')) source = withoutTags(source).replace(/&amp;/g, '&');
     return source;
   };
 
