@@ -20,7 +20,7 @@ export type Fault =
   | 'recovery-said-as-failure' | 'hand-said-wrong-kind' | 'failure-drops-other-rows' | 'hand-reads-nothing'
   | 'control-gone-while-paused' | 'hand-starts-late' | 'hand-ends-late' | 'removed-flashes-back'
   | 'failure-entry-restores-blocked' | 'failure-flashes-blocked' | 'first-failed-read-takes-the-time'
-  | 'draws-once-after-filter';
+  | 'draws-once-after-filter' | 'new-data-said' | 'choice-forgotten-while-data-held';
 
 export interface SampleOptions {
   /** The time the driver declares that its page may take to say a failed read; at most 60. */
@@ -74,6 +74,7 @@ export function runVector(
     handWithin = 5, answersAfter = 0, announceDelay = 0, holdsWhileFiltering = false,
   }: SampleOptions = {},
 ): Record<string, unknown> {
+  const holds = holdsWhileFiltering || fault === 'choice-forgotten-while-data-held';
   let now = 0;
   let handDueAt: number | null = null;
   let retryDueAt: number | null = null;
@@ -202,12 +203,14 @@ export function runVector(
     }
     if (answer === 'ok') {
       const recovered = failing;
-      if (byHand || !(holdsWhileFiltering && filterText !== '')) succeeded();
+      const news = amount !== serverAmount || rows !== serverRows;
+      if (byHand || !(holds && filterText !== '')) succeeded();
       failing = false;
       firstFailedAt = null;
       if (recovered && fault === 'failure-text-stays') textStuck = true;
       if (byHand) { if (fault !== 'hand-result-silent') sayHand('success'); return; }
-      if (recovered || fault === 'recovery-repeats' || fault === 'every-refresh-said') {
+      if (recovered || fault === 'recovery-repeats' || fault === 'every-refresh-said'
+        || (news && fault === 'new-data-said')) {
         say(fault === 'recovery-said-as-failure' ? 'failure' : 'success');
       }
       return;
@@ -325,7 +328,7 @@ export function runVector(
           serverRows = [...Array.from({ length: added }, (_, i) => String(41 + i)), ...serverRows];
         }
         if (source === 'push' && connected && (!paused || fault === 'pause-takes-pushes')
-          && !(holdsWhileFiltering && filterText !== '')) succeeded();
+          && !(holds && filterText !== '')) succeeded();
         break;
       case 'answer':
         answer = step.with as string;
@@ -369,7 +372,7 @@ export function runVector(
         filteredAt = now;
         // Once, on its own, 2 s after the filter's result is drawn.
         if (fault === 'draws-once-after-filter') drawsOnceAt = now + (serverFilter ? filterAfter : 0) + 2;
-        if (fault === 'choice-forgotten-on-filter') period = PERIOD;
+        if (fault === 'choice-forgotten-on-filter' || fault === 'choice-forgotten-while-data-held') period = PERIOD;
         if (fault === 'filter-ends-pause') paused = false;
         break;
       case 'type': if (!(waiting && fault === 'refresh-blocks')) typedText = step.text as string; break;
@@ -534,6 +537,9 @@ export const faultsFor: Readonly<Record<string, Partial<Record<Fault, readonly s
     'choice-forgotten-on-filter': ['amount'],
     'draws-once-after-filter': ['amount'],
   },
+  'frequency/reads-less-after-a-filter': {
+    'choice-forgotten-while-data-held': ['fewerReads'],
+  },
   'frequency/holds-after-the-background': {
     'choice-forgotten-in-background': ['amount'],
   },
@@ -570,6 +576,9 @@ export const faultsFor: Readonly<Record<string, Partial<Record<Fault, readonly s
   },
   'quiet/automatic-refresh': {
     'every-refresh-said': ['announcedAtMostOnce'],
+  },
+  'quiet/automatic-refreshes-with-two-changes': {
+    'new-data-said': ['announcedAtMostOnce'],
   },
   'quiet/failing-said-once': {
     'every-failure-said': ['announced'],

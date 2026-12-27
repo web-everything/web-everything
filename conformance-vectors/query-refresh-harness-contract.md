@@ -29,7 +29,7 @@ The driver declares these inputs of its own. Report them with the result.
   no choice of frequency leaves it out.
 - `filterWithin`: the longest your page may take, from the moment text is put in the filter, until it shows the rows
   that match and has the answer to any read the filter causes, when the server answers at once with `ok`. A wait before
-  filtering, such as a debounce, counts. It is at most 5 seconds; a page that needs longer is not graded on the two cases
+  filtering, such as a debounce, counts. It is at most 5 seconds; a page that needs longer is not graded on the three cases
   that use `wait-for-filter`, which is no pass.
 - `handWithin`: the longest your page may take, from the moment the refresh control is used, until it shows what the
   refresh brought and has said its result, when the server answers at once with `ok`. It is at most 5 seconds.
@@ -184,6 +184,7 @@ that page; when they show differently, the sample must break it. `said/failure-k
 | `pause/block-hides-a-stale-value` | a paused page keeps a stale value in sight |
 | `frequency/choice-changes-the-reading` | the choice is shown and not followed |
 | `frequency/holds-through-a-filter` | changing the address forgets the choice; and it draws once on its own, 2 seconds after the filter's result |
+| `frequency/reads-less-after-a-filter` | changing the address forgets the choice, on a page that holds new data back while the filter is in use |
 | `frequency/holds-after-the-background` | coming back forgets the choice |
 | `frequency/goes-on-reading-at-the-choice` | choosing the slowest ends the reading |
 | `age/true-after-the-background` | the age stands still while in the background and is not corrected |
@@ -195,6 +196,7 @@ that page; when they show differently, the sample must break it. `said/failure-k
 | `place/reader-goes-on-during-a-refresh` | the page takes no typing while a read is under way |
 | `place/block-keeps-the-place` | the whole list is replaced by a loading state |
 | `quiet/automatic-refresh` | each refresh is announced |
+| `quiet/automatic-refreshes-with-two-changes` | each refresh that brings new data is announced |
 | `quiet/failing-said-once` | each failure is announced; and a failure is announced as a success |
 | `quiet/failing-said-in-time` | the failure is written and not announced; and it is announced as a success |
 | `quiet/lost-connection-said-once` | each attempt to reconnect is announced; and the loss is announced as a success |
@@ -232,11 +234,11 @@ These are decided by the rules and have no case yet, so a passing run says nothi
 - a refresh by hand while not paused, other than at a chosen frequency;
 - the words for the states, beyond a person reading them once;
 - that a push change alone, without a sign, moves the time;
-- a page that announces each refresh that brings new data: `quiet/automatic-refresh` changes the data once;
 - that a paused page is still paused more than 10 minutes later;
 - on a push page: a failed refresh by hand, and one answered `403` or `404`; old data staying away after access ended; a
   pause kept through a filter or the background; a choice of frequency, if the page offers one; `block`;
-- that the reading goes on at the chosen frequency after a filter;
+- that the reading goes on after a filter at a chosen frequency: `frequency/reads-less-after-a-filter` checks that it
+  is not read more often, so a page that stops reading passes it;
 - while paused or at a chosen frequency, one draw of the page's own between 1 second after the filter and the filter's
   result, on a page whose filter needs longer than 1 second;
 - under `block`, a page whose failing starts before the value is stale, and that shows the hidden value for a moment at
