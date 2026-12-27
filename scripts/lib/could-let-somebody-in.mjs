@@ -17,7 +17,7 @@ export const WAYS_IN = Object.freeze(['sign-in and access', 'reachable from outs
 
 /** The same in every repository. */
 const EVERYWHERE = {
-  'sign-in and access': ['**sign-in**', '**signed-out**', '**login**', '**oauth**', '**session-role**'],
+  'sign-in and access': ['**sign-in**', '**sign-out**', '**signed-out**', '**login**', '**logout**', '**oauth**', '**session-role**'],
   // the files a test config loads run like the config itself, guard tests included
   'reachable from outside': ['**wrangler.*', 'worker.js', 'functions/', '**vite*.config.*', '**vitest.setup.*', '**vitest.shared.*', '**vitest.globalSetup.*'],
   // .gitignore is what keeps the .env files out of the repository
@@ -53,14 +53,14 @@ export const WAY_IN_PATHS = Object.freeze({
   'plateauapp/plateau-app': repository({
     'sign-in and access': ['tools/org-database/', 'src/plateau/standards/', 'src/return-to*', 'src/wip/', 'mocks/api/me*', 'mocks/api/me/',
       // they take live data out of the browser when the sign-in ends
-      'src/plateau/data/stored-keys*', 'src/plateau/data/live.ts', 'src/main.ts', 'src/plateau/source.ts',
+      'src/plateau/data/stored-keys*', 'src/plateau/data/live.ts', 'src/plateau/data/site-stream.ts', 'src/main.ts', 'src/plateau/source.ts',
       // the admin gate of the paid Build-now action; the view documents that hide redacted fields
       'src/backlog-view/backlog-view.ts', 'src/plateau/view-docs/'],
-    'reachable from outside': ['live-hosted.js', 'wip-relay.js', 'dev/', 'tools/dev-panel/', 'packages/dev-browser/', 'packages/extensions/',
+    'reachable from outside': ['live-hosted.js', 'wip-relay.js', 'tools/local/', 'src/mock-server/', 'dev/', 'tools/dev-panel/', 'packages/dev-browser/', 'packages/extensions/',
       'src/build-runner/', 'src/explorer-runs/', 'src/backlog-view/**write**', 'src/backlog-view/**action**',
       'src/backlog-view/**-read*', 'src/backlog-view/loader*', 'src/telemetry/', 'src/graduation/'],
     'keys and secrets': ['tools/live-adapters/', 'tools/wip-publisher/', 'src/diagnostics/', 'tools/explorer/authRecipe.ts', 'src/delivery/delivery-validate.ts'],
-    'who may approve or merge': ['tools/drain-daemon/', 'scripts/', 'packages/saas/src/profiles/gate-enforcement.ts'],
+    'who may approve or merge': ['tools/drain-daemon/', 'scripts/', 'packages/saas/src/profiles/'],
   }),
   'frontier-ui/frontierui': repository({
     'sign-in and access': ['plugs/webidentity/', 'webpolicy/'],

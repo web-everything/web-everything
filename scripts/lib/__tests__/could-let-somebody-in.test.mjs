@@ -85,7 +85,9 @@ describe('could a fault here let somebody in', () => {
       'src/accessTokens.ts', 'src/apiTokens.ts', 'src/tokens.ts', 'src/auths.ts', 'src/middlewares.ts',
       'src/plateau/types/sessions/views.ts', 'src/designAuth.ts', 'src/designSessions.ts', 'src/designMiddlewares.ts'].map(path => [repo, path])),
     // Rows written out, so that dropping one from the list fails here.
-    ...['live-hosted.js', 'wip-relay.js', 'src/return-to.ts', 'src/main.ts', 'src/plateau/source.ts', 'src/build-runner/run.ts', 'tools/wip-publisher/send.mjs']
+    ...['src/plateau/data/sign-out.ts', 'src/logout.ts', 'src/signOut.ts', 'tools/local/serve-page.mjs', 'tools/local/run.mjs', 'tools/local/page/key.ts',
+      'src/plateau/data/site-stream.ts', 'src/mock-server/server.ts', 'packages/saas/src/profiles/roster.ts',
+      'live-hosted.js', 'wip-relay.js', 'src/return-to.ts', 'src/main.ts', 'src/plateau/source.ts', 'src/build-runner/run.ts', 'tools/wip-publisher/send.mjs']
       .map(path => ['plateauapp/plateau-app', path]),
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['CLAUDE.md', 'AGENTS.md', 'docs/agent/platform-decisions.md', 'agent-memory-src/note.md'].map(path => [repo, path])),
   ])('a known way in answers yes: %s %s', (repo, path) => {
