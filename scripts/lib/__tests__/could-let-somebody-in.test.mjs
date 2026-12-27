@@ -87,8 +87,10 @@ describe('could a fault here let somebody in', () => {
     // Rows written out, so that dropping one from the list fails here.
     ...['src/plateau/data/sign-out.ts', 'src/logout.ts', 'src/signOut.ts', 'tools/local/serve-page.mjs', 'tools/local/run.mjs', 'tools/local/page/key.ts',
       'src/plateau/data/site-stream.ts', 'src/mock-server/server.ts', 'packages/saas/src/profiles/roster.ts',
-      'live-hosted.js', 'wip-relay.js', 'src/return-to.ts', 'src/main.ts', 'src/plateau/source.ts', 'src/build-runner/run.ts', 'tools/wip-publisher/send.mjs']
+      'live-hosted.js', 'wip-relay.js', 'src/return-to.ts', 'src/main.ts', 'src/plateau/source.ts', 'src/plateau/shell.ts', 'src/build-runner/run.ts', 'tools/wip-publisher/send.mjs']
       .map(path => ['plateauapp/plateau-app', path]),
+    // npm ci takes npm-shrinkwrap.json before package-lock.json.
+    ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['package-lock.json', 'npm-shrinkwrap.json', 'tools/npm-shrinkwrap.json'].map(path => [repo, path])),
     ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['CLAUDE.md', 'AGENTS.md', 'docs/agent/platform-decisions.md', 'agent-memory-src/note.md'].map(path => [repo, path])),
   ])('a known way in answers yes: %s %s', (repo, path) => {
     expect(ask(repo, path)).toMatchObject({ answer: true });

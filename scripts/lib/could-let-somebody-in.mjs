@@ -23,7 +23,7 @@ const EVERYWHERE = {
   // .gitignore is what keeps the .env files out of the repository
   'keys and secrets': ['**.gitignore', '**.env*', '**.dev.vars*', '**secret**', '**credential**', '**password**', '**api-key**', '**scrub**', '**redact**',
     // installed packages run beside the keys
-    '**package.json', '**package-lock.json', '**pnpm-lock.yaml', '**pnpm-workspace.yaml', '**.npmrc', '**.pnpmfile.cjs', 'patches/'],
+    '**package.json', '**package-lock.json', '**npm-shrinkwrap.json', '**pnpm-lock.yaml', '**pnpm-workspace.yaml', '**.npmrc', '**.pnpmfile.cjs', 'patches/'],
   'who may approve or merge': ['.github/', '**release-please*'],
   // the second line is what every agent with push and merge rights is told; the rest are the usual names of a guard
   'guards on these': ['.githooks/', '.husky/', '.claude/', '.gitmodules', '**could-let-somebody-in**',
@@ -53,7 +53,7 @@ export const WAY_IN_PATHS = Object.freeze({
   'plateauapp/plateau-app': repository({
     'sign-in and access': ['tools/org-database/', 'src/plateau/standards/', 'src/return-to*', 'src/wip/', 'mocks/api/me*', 'mocks/api/me/',
       // they take live data out of the browser when the sign-in ends
-      'src/plateau/data/stored-keys*', 'src/plateau/data/live.ts', 'src/plateau/data/site-stream.ts', 'src/main.ts', 'src/plateau/source.ts',
+      'src/plateau/data/stored-keys*', 'src/plateau/data/live.ts', 'src/plateau/data/site-stream.ts', 'src/main.ts', 'src/plateau/source.ts', 'src/plateau/shell.ts',
       // the admin gate of the paid Build-now action; the view documents that hide redacted fields
       'src/backlog-view/backlog-view.ts', 'src/plateau/view-docs/'],
     'reachable from outside': ['live-hosted.js', 'wip-relay.js', 'tools/local/', 'src/mock-server/', 'dev/', 'tools/dev-panel/', 'packages/dev-browser/', 'packages/extensions/',
