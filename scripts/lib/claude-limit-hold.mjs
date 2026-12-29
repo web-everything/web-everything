@@ -90,7 +90,7 @@ function clampedHold(hold, now) {
   if (out.until !== null) out.until = Math.min(out.until, now + CLAUDE_LIMIT_MAX_HOLD_MS);
   out.nextAt = Math.min(out.nextAt, now + CLAUDE_PAUSE_MAX_MS);
   // A refusal dated ahead of now would keep every answer from ending the hold.
-  if ((out.refusedAt ?? out.since) > now) out.refusedAt = now;
+  if ((out.refusedAt ?? out.since) > now + QUOTA_COOLOFF_MS) out.refusedAt = now;
   return ['until', 'nextAt', 'refusedAt'].some((key) => out[key] !== hold[key]) ? out : hold;
 }
 
@@ -145,7 +145,14 @@ export function createClaudeLimitHold({
     const hold = clampedHold(state.hold, now());
     if (hold === state.hold) return state;
     try { update((fresh) => { fresh.hold = clampedHold(fresh.hold, now()); }); }
-    catch (error) { log(`claude limit hold: a time too far ahead could not be cut back (${codeOf(error)})`); }
+    catch (error) {
+      log(`claude limit hold: a time too far ahead could not be cut back (${codeOf(error)})`);
+      // Not stored, so counted from the file's own time, like an unreadable one.
+      let end;
+      try { end = statSync(path).mtimeMs + CLAUDE_BROKEN_STORE_HOLD_MS; } catch { return empty(); }
+      if (now() >= end) return empty();
+      return { ...state, hold: { ...hold, until: Math.min(hold.until ?? end, end), nextAt: Math.min(hold.nextAt, end) } };
+    }
     return { ...state, hold };
   };
 
@@ -171,22 +178,27 @@ export function createClaudeLimitHold({
     return empty();
   };
 
-  /** An ended hold and its heads are removed. A newer hold written since the look stays. */
+  /** An ended hold and its heads are removed. Gives back what is stored then: a newer hold stays. */
   const retire = () => {
     try {
-      update((fresh) => {
-        if (!hasEnded(fresh.hold, now())) return;
-        fresh.hold = null;
-        fresh.heads = {};
+      return update((fresh) => {
+        if (hasEnded(fresh.hold, now())) {
+          fresh.hold = null;
+          fresh.heads = {};
+        }
+        return fresh.hold;
       });
-    } catch (error) { log(`claude limit hold: the ended hold could not be removed (${codeOf(error)})`); }
+    } catch (error) {
+      log(`claude limit hold: the ended hold could not be removed (${codeOf(error)})`);
+      return readState(path).hold;
+    }
   };
 
   /** The hold in force. Its end time is looked at first: the account is asked only about a hold still running. */
   const standing = (state) => {
-    const { hold } = state;
-    if (!hold) return null;
-    if (hasEnded(hold, now())) { retire(); return null; }
+    let { hold } = state;
+    if (hold && hasEnded(hold, now())) hold = retire();
+    if (!hold || hasEnded(hold, now())) return null;
     return claudeHoldStands(hold, now(), account()) ? hold : null;
   };
 
@@ -267,12 +279,14 @@ export function createClaudeLimitHold({
         update((state) => {
           // Switched since the seat started: a hold that stands for the current account is not this refusal's to write.
           if (who !== current && state.hold?.account !== who && claudeHoldStands(state.hold, now(), current)) return;
-          const old = claudeHoldStands(state.hold, now(), who) ? state.hold : null;
+          let old = claudeHoldStands(state.hold, now(), who) ? state.hold : null;
+          // A known account is never replaced by "unknown": the one signed in now, else the one the hold names.
+          const owner = who ?? (old?.account ? current ?? old.account : null);
+          // Another account's hold gives this one nothing: not its reset time, its pauses or its heads.
+          if (old?.account && old.account !== owner) old = null;
           const tries = old ? old.tries + (old.claimed ? 1 : 0) : 1;
           // A later refusal never shortens the hold of the same account.
           const resets = [old?.until, until].filter(Number.isFinite);
-          // A known account is never replaced by "unknown": the one signed in now, else the one the hold names.
-          const owner = who ?? (old?.account ? current ?? old.account : null);
           // A new hold: the heads of an earlier one are of no use.
           if (!old) state.heads = {};
           state.hold = {

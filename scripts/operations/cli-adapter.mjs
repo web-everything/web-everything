@@ -1047,6 +1047,9 @@ export function dropSkippedSavedSeats(run) {
  */
 const keptFailure = (telemetry) => (telemetry?.failureText ? { ...telemetry, failureText: 'claude usage limit' } : telemetry);
 
+/** A failed seat's error as it goes on to the caller: a limit answer carries fixed words only. PURE. */
+const outwardError = (error) => (error?.quota === true ? Object.assign(new Error('claude usage limit'), { quota: true }) : error);
+
 /**
  * DRIVE A RUN to its next stop. The whole adapter, in one loop.
  *
@@ -1289,9 +1292,15 @@ export async function driveRun({
                 current = saveRemainingSeats(current);
                 store.write(current);
                 if (probe.error?.timedOut === true) return { run: current, stopped: 'juror-timeout', error: probe.error, applied };
-                throw probe.error;
+                throw outwardError(probe.error);
               }
               claudeHold.answered({ askedAt: probe.startedAt, startedAs: startedAs.get(probe.request) });
+              // The answer may not have ended the hold: the others start only once none stands.
+              const still = claudeHold.gate({ peek: true })?.wait;
+              if (still) {
+                claudeHold.held(headOf());
+                return waitForProvider(still);
+              }
             }
             attempted = true;
             gatePassed = true;
@@ -1326,7 +1335,7 @@ export async function driveRun({
           current = saveRemainingSeats(current);
           store.write(current);
           if (e?.timedOut === true) return { run: current, stopped: 'juror-timeout', error: e, applied };
-          throw e;
+          throw outwardError(e);
         }
         returned = pre.value;
         current = dropSaved(current, stepName);
@@ -1356,7 +1365,7 @@ export async function driveRun({
           const waiting = limited && waitAfterRefusal(limited, e, current.pending.request);
           if (waiting) return waiting;
           if (e?.timedOut === true) return { run: current, stopped: 'juror-timeout', error: e, applied };
-          throw e;
+          throw outwardError(e);
         }
       }
       const { value, telemetry } = unwrapJudgeOutcome(returned);
