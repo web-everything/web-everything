@@ -13,7 +13,7 @@ import { buildVerdictComment } from '../../review-set-label.mjs';
 import {
   countAdvisoryFixComments, buildAdvisoryFixComment, ADVISORY_FIX_COMMENT_MARKER,
   isLatestAdvisoryFindingAddressed, isAdvisoryMechanismStandDownSuperseded,
-  countCompletedAdvisoryEpisodes,
+  countCompletedAdvisoryEpisodes, buildOvertakenRepairComment, advisoryNoteKey,
 } from '../advisory-fix-mark.mjs';
 import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
 import { CONVERTED_ADVISORY_NOTE_MARKER, renderConvertedAdvisoryNote } from '../../lib/review-escalation.mjs';
@@ -21,6 +21,28 @@ import { STAND_DOWN_MARKER } from '../stand-down.mjs';
 
 const AUTOMATION = { login: 'web-everything' };
 const FRESH_NOTE = `${ADVISORY_NOTE_MARKER}\n\nan ordinary advise-step advisory note`;
+
+describe('a repair of a note that a newer one overtook', () => {
+  const older = { body: FRESH_NOTE, author: AUTOMATION, createdAt: '2026-11-20T10:00:00Z' };
+  const newer = { body: FRESH_NOTE, author: AUTOMATION, createdAt: '2026-11-20T12:00:00Z' };
+  const record = (author = AUTOMATION) => ({ body: buildOvertakenRepairComment({ noteKey: advisoryNoteKey(older) }), author });
+
+  it('counts towards its own note, and answers neither', () => {
+    const thread = [older, newer, record()];
+    expect(countCompletedAdvisoryEpisodes(thread)).toBe(1);
+    expect(countAdvisoryFixComments(thread)).toBe(0);
+    expect(isLatestAdvisoryFindingAddressed(thread)).toBe(false);
+  });
+
+  it('counts its note once when a mark is there too', () => {
+    const mark = { body: buildAdvisoryFixComment(), author: AUTOMATION };
+    expect(countCompletedAdvisoryEpisodes([older, mark, newer, record()])).toBe(1);
+  });
+
+  it('takes no record from an unknown login', () => {
+    expect(countCompletedAdvisoryEpisodes([older, newer, record({ login: 'fixture-stranger' })])).toBe(0);
+  });
+});
 
 describe('#3507 — advisory supersede stays inside the fix cycle', () => {
   const note = { body: FRESH_NOTE, author: AUTOMATION };

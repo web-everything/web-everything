@@ -59,6 +59,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { hostname } from 'node:os';
 import { statSync, writeFileSync, rmSync } from 'node:fs';
 import { resolve, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { isLeaseExpired, readLockEntry, heartbeat, releaseLockDir, reserve, lockDirFor, draftSidecarFor } from '../readiness/file-locks.mjs';
 import {
@@ -703,8 +704,23 @@ async function labelProviderDefault() {
   return createGhProvider();
 }
 
+/**
+ * Ask the launcher to pay what an earlier push owes, in a process of its own: the launcher imports this file, so it
+ * cannot be imported from here. Throws when the process hangs past the limit or gives no answer.
+ */
+export function payDebtInOwnProcess({ repo, pr, who }, {
+  script = fileURLToPath(new URL('../operations/fix-run.mjs', import.meta.url)), timeoutMs = 120_000,
+} = {}) {
+  const said = execFileSync('node', [script, '--pay-debt', `--pr=${pr}`, `--repo=${repo}`, `--who=${who}`],
+    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], timeout: timeoutMs, killSignal: 'SIGKILL' });
+  return JSON.parse(said.trim().split('\n').at(-1));
+}
+
 /** Human-readable refusal, alongside the CLI JSON result. */
 export function fixBeginRefusalMessage(result) {
+  if (result.reason === 'earlier-repair-paid') {
+    return `✗ fix-begin refused on PR #${result.pr}: ${result.reason} — the repair was already pushed and nothing new has come in; there is nothing to repair. To reserve the request anyway, run the same command again`;
+  }
   const message = `✗ fix-begin refused on PR #${result.pr}: ${result.reason} — held by ${result.heldBy ?? 'unknown'}`;
   return result.reason === 'dispatched-fixer'
     ? `${message} (daemon ${result.dispatchKind} dispatch claim; it frees on that session's stand-down/exit or its 10-minute TTL)`
@@ -722,7 +738,7 @@ export function fixBeginRefusalMessage(result) {
 export async function fixBegin({
   repo, pr, who, why = '', sessionId = callerIdentity().sessionId, token = callerIdentity().token, gh = ghDefault, labels = null,
   lockRoot = fixDispatchClaimRoot(), nowMs = Date.now(), ttlMinutes = DEFAULT_FIX_CLAIM_TTL_MINUTES,
-  draft = false, reason = null,
+  draft = false, reason = null, payDebt = null,
 } = {}) {
   const repoKey = repoKeyOf(repo);
   if (draft && !FIX_DRAFT_REASONS.includes(reason)) {
@@ -741,6 +757,20 @@ export async function fixBegin({
   if (!claim.ok) return { ok: false, reason: claim.reason, heldBy: claim.heldBy, ...(claim.dispatchKind ? { dispatchKind: claim.dispatchKind } : {}), pr: Number(pr) };
   const heldToken = claim.token ?? token;
   const steps = [];
+  // A pushed repair that still owes its hand-back is paid first. Paid and nothing new since: this start has no
+  // repair to do, so the claim goes back, once (the record is gone, so the same command then keeps it). A debt that
+  // cannot be paid, or a payment that cannot run, never refuses anybody. A withdrawal (`--draft`) does neither: it
+  // must not order a new review.
+  if (payDebt && !draft && claim.reason !== 'own') {
+    let debt = null;
+    try { debt = await payDebt({ repo, pr: Number(pr), who }); }
+    catch (e) { steps.push(`pay-debt-failed: ${String(e?.message ?? e).split('\n')[0]}`); }
+    if (debt?.paid === true && !debt.newJob) {
+      releaseFixClaim({ repo: repoKey, pr, who, sessionId, token: heldToken, lockRoot });
+      return { ok: false, reason: 'earlier-repair-paid', pr: Number(pr), steps };
+    }
+    if (debt?.paid != null) steps.push(debt.paid ? 'debt-paid' : 'debt-unpaid');
+  }
   const draftFile = join(lockDirFor(lockRoot, claim.resource), draftSidecarFor(claim.entry));
   try {
     // Every begin must earn its own conversion evidence, including a reentrant begin.
@@ -926,7 +956,7 @@ if (IS_CLI) {
         // `--draft` needs `--reason=scope-change|withdrawn`; `fixBegin` itself refuses any other combination.
         const draft = flags.draft === true || flags.draft === 'true';
         const draftReason = typeof flags.reason === 'string' ? flags.reason : null;
-        const r = await fixBegin({ repo, pr, who, why: typeof flags.why === 'string' ? flags.why : '', draft, reason: draftReason });
+        const r = await fixBegin({ repo, pr, who, why: typeof flags.why === 'string' ? flags.why : '', draft, reason: draftReason, payDebt: payDebtInOwnProcess });
         if (!r.ok) writeLineSync(2, fixBeginRefusalMessage(r));
         out(r, r.ok ? 0 : 3);
       }

@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 import { deriveAgyFixAdmission } from '../lib/agy-fix-admission.mjs';
-import { ghRepoSlug } from '../lib/constellation-repos.mjs';
+import { ghRepoSlug, repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { renderNoPromptCommandRules, assertBriefTaskContent } from '../lib/no-prompt-command-rules.mjs';
 import { readCiJobLog } from '../lib/gh-ci-log.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { boundedCiLogTail } from '../lib/ci-log-evidence.mjs';
 import { buildStandDownComment } from '../conveyor/stand-down.mjs';
 import { buildFixEndComment, buildNoCodeOwedStandDown, FIX_END_MARKER } from '../conveyor/fix-procedure.mjs';
-import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
-import { buildAdvisoryFixComment, isLatestAdvisoryFindingAddressed, ADVISORY_FIX_COMMENT_MARKER } from '../conveyor/advisory-fix-mark.mjs';
+import { isTrustedMarkerAuthor, isOperatorAuthored } from '../lib/marker-authorship.mjs';
+import { buildAdvisoryFixComment, buildOvertakenRepairComment, advisoryNoteKey, countCompletedAdvisoryEpisodes, isLatestAdvisoryFindingAddressed, ADVISORY_FIX_COMMENT_MARKER } from '../conveyor/advisory-fix-mark.mjs';
 import { latestAdvisory, trustedAdvisoryComments, ADVISORY_OUTCOMES } from '../lib/advisory-labels.mjs';
 import { noCodeOwedAuthorization, rearmWindow } from '../conveyor/rearm-review.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
@@ -55,7 +55,7 @@ import { FIX_RUN_EXECUTORS } from './dispatch-providers/fix.mjs';
 import { PR_BASE_MERGE_TARGET, recordBorrowOutcome, recordRoutedOutcome, consecutiveUnproductiveOnHead, ROUTED_CODEX_MAX_UNPRODUCTIVE } from '../lib/fix-slot-borrow.mjs';
 import { appendFixLoopRow, isInfraFixRunOutcome, FIX_RUN_OUTCOME } from '../conveyor/fix-loop-ledger.mjs';
 import { learningCauseFor } from '../conveyor/fix-learning-cause.mjs';
-import { collapseRollupToLatestPerName } from '../lib/rollup-collapse.mjs';
+import { collapseRollupToLatestPerName, FAILED_CHECK_CONCLUSIONS } from '../lib/rollup-collapse.mjs';
 import { riskyLaneConfig, LANE_CONFIG_LIST_ARGS, laneGitConfigArgs, laneGitHardeningEnv } from '../lib/lane-git-hardening.mjs';
 import { LEASE_FILENAME, renewedLease } from '../lib/lane-lease.mjs';
 import { cascadePolicy } from '../lib/policy-cascade.mjs';
@@ -84,6 +84,7 @@ export const HARDENED_GIT_ARGS = Object.freeze(laneGitConfigArgs());
 export { riskyLaneConfig } from '../lib/lane-git-hardening.mjs';
 
 const PENDING_REARM_MAX_AGE_MS = 7 * 24 * 3_600_000;
+const DROPPED_DEBT_HEADING = '⚠️ repair hand-back dropped';
 const pendingRearmDir = () => join(homedir(), '.claude', 'conveyor', 'fix-run-pending');
 const pendingKey = (repo, pr) => `${String(repo ?? 'we').replace(/[^\w.-]/g, '_')}-${String(pr).replace(/[^\w.-]/g, '_')}.json`;
 
@@ -97,6 +98,13 @@ export const defaultPendingRearm = (dir = pendingRearmDir()) => ({
     try {
       const v = JSON.parse(readFileSync(join(dir, pendingKey(repo, pr)), 'utf8'));
       return v && typeof v.sha === 'string' && now - Number(v.at) < PENDING_REARM_MAX_AGE_MS ? v : null;
+    } catch { return null; }
+  },
+  // A record past its lifetime: no longer a debt, kept until the request has been told it was dropped.
+  expired(repo, pr, now = Date.now()) {
+    try {
+      const v = JSON.parse(readFileSync(join(dir, pendingKey(repo, pr)), 'utf8'));
+      return v && typeof v.sha === 'string' && !(now - Number(v.at) < PENDING_REARM_MAX_AGE_MS) ? v : null;
     } catch { return null; }
   },
   write(repo, pr, sha, now = Date.now(), kind = 'push', facts = {}) {
@@ -420,7 +428,7 @@ function newestAdvisory(comments) {
   const note = latestAdvisory(trusted);
   if (!note) return { note: null, at: -1, key: null };
   const comment = trusted[note.index];
-  const key = createHash('sha256').update(`${comment.createdAt}\n${comment.body}`).digest('hex');
+  const key = advisoryNoteKey(comment);
   return { note, at: comments.indexOf(comment), key };
 }
 
@@ -772,6 +780,7 @@ export async function runFixCli(argv = [], {
   weRoot = REPO_ROOT,
   write = (l) => process.stdout.write(l),
   writeErr = (l) => process.stderr.write(l),
+  payOnly = null, // { pr, repo, who }: post what an earlier push owes and stop (no claim, no lane, no agent)
 } = {}) {
   let launch;
   const runId = createRunId();
@@ -787,7 +796,7 @@ export async function runFixCli(argv = [], {
   let superseded = false;
   let reason = 'launch did not complete';
   const settle = async () => {
-    if (!launch?.pr) return;
+    if (!launch?.pr || payOnly) return;
     const repo = launch.claimRepo ?? 'we';
     reason = singleLine(reason);
     if (!superseded) {
@@ -829,8 +838,9 @@ export async function runFixCli(argv = [], {
     }
   };
   try {
-    launch = parseFixRunArgv(argv);
-    if (!FIX_RUN_EXECUTORS.includes(launch.provider)) {
+    launch = payOnly ? { pr: String(payOnly.pr), sessionSlug: payOnly.who, repo: ghRepoSlug(payOnly.repo), repairKind: 'fix', provider: 'claude' }
+      : parseFixRunArgv(argv);
+    if (!payOnly && !FIX_RUN_EXECUTORS.includes(launch.provider)) {
       throw new TypeError(`fix-run: executor ${JSON.stringify(launch.provider)} has no fix launcher (supported: ${FIX_RUN_EXECUTORS.join('|')})`);
     }
   } catch (e) {
@@ -842,8 +852,17 @@ export async function runFixCli(argv = [], {
     return { code: 1, result: null };
   }
   const { pr, sessionSlug, ref } = launch;
-  write(`fix-run: starting borrowed repair of PR #${pr} (session ${sessionSlug}, provider ${launch.provider}) - pid ${process.pid}\n`);
+  if (payOnly) {
+    // The launcher keys a record by the repository as it was told it: the slug, the short key, or nothing.
+    const store = pendingRearm;
+    const key = [payOnly.repo, launch.repo, repoKeyForSlug(payOnly.repo)].find(k => store.read(k, pr) || store.expired?.(k, pr)) ?? launch.repo;
+    pendingRearm = {
+      read: () => store.read(key, pr), expired: () => store.expired?.(key, pr), clear: () => store.clear(key, pr),
+      write: (_repo, _pr, ...rest) => store.write(key, pr, ...rest),
+    };
+  } else write(`fix-run: starting borrowed repair of PR #${pr} (session ${sessionSlug}, provider ${launch.provider}) - pid ${process.pid}\n`);
   try {
+    if (payOnly) return await payOnlyDebt();
     const brief = assertBriefTaskContent(readPrompt(launch.promptFile));
     // The launcher has the network, the agent does not: fetch the reviewer's finding here and hand it over in the brief.
     const prHead = JSON.parse(run('gh', ['pr', 'view', pr, '--json', 'title,body,baseRefName,mergeable,headRefOid', ...(launch.repo ? [`--repo=${launch.repo}`] : [])], { cwd: weRoot }) || '{}');
@@ -992,6 +1011,8 @@ export async function runFixCli(argv = [], {
       if (e instanceof LauncherError) checkSuperseded();
       throw e;
     }
+    // What posts an owed hand-back. A function declaration, so the pay-only start above reaches it without a lane.
+    function payments() {
     const rearmReview = () => {
       try {
         return run('node', [resolve(weRoot, 'scripts', 'conveyor', 'rearm-review.mjs'), pr, ...(launch.repo ? [`--repo=${launch.repo}`] : [])], { cwd: weRoot });
@@ -1020,6 +1041,21 @@ export async function runFixCli(argv = [], {
       const earlier = debt.earlier && Date.now() - debt.earlier.at < PENDING_REARM_MAX_AGE_MS ? debt.earlier : null;
       if (debt.repairKind === 'ci-heal' && !earlier) return 'done';
       const { note, key } = newestAdvisory(comments);
+      // A charge for a note that a newer one has overtaken cannot take the mark: that would answer the newer note.
+      // It is recorded against its own note, which the counter reads.
+      const overtaken = [
+        !(debt.repairKind === 'ci-heal' || debt.merge || debt.sendBack || debt.marked) && debt.review,
+        earlier?.review,
+      ].filter((review, i, all) => review && review !== key && all.indexOf(review) === i);
+      for (const review of overtaken) {
+        const body = buildOvertakenRepairComment({ actor: launch.sessionSlug, noteKey: review });
+        if (comments.some(c => isTrustedMarkerAuthor(c) && String(c?.body ?? '').trim() === body.trim())) continue;
+        try { postComment(body); }
+        catch {
+          writeErr(`fix-run: PR #${pr} no fix-end: could not record the repair of an overtaken note; a later run posts it\n`);
+          return 'failed';
+        }
+      }
       if (debt.repairKind !== 'ci-heal' && key !== debt.review && note?.outcome === ADVISORY_OUTCOMES.CHANGES) {
         writeErr(`fix-run: PR #${pr} no fix-end: a newer review asks for changes than the one this repair was started for\n`);
         return 'newer';
@@ -1077,9 +1113,10 @@ export async function runFixCli(argv = [], {
       // The mark first: an ending that is already there does not count the repair.
       const marked = markAdvisoryRepair(comments, labels, debt);
       if (marked !== 'done') return marked === 'newer';
-      // Ours may have landed though reported as failed, or the fixer posted its own, naming the short head.
-      if (comments.some(c => isTrustedMarkerAuthor(c) && String(c?.body ?? '').trimStart().startsWith(FIX_END_MARKER)
-        && head.startsWith(/released the fix claim at `([a-f0-9]{7,40})`/.exec(c.body)?.[1] ?? 'none'))) return true;
+      // Ours may have landed though reported as failed, or the fixer posted its own, naming the short head. Read as
+      // the planner reads it: an ending it would not take must not stand in for ours.
+      const { fixClaimReleaseHead } = await import('../conveyor/reconcile-core.mjs');
+      if (comments.some(c => isTrustedMarkerAuthor(c) && head.startsWith(fixClaimReleaseHead(String(c?.body ?? '')) ?? 'none'))) return true;
       try { postComment(borrowedFixEndBody({ who: launch.sessionSlug, head })); }
       catch {
         writeErr(`fix-run: PR #${pr} could not post the fix-end comment; a later run posts it\n`);
@@ -1093,8 +1130,69 @@ export async function runFixCli(argv = [], {
       try { pendingRearm.write(launch.repo, pr, sha, at, 'push', debt); }
       catch (e) { writeErr(`fix-run: could not record the pending re-arm: ${String(e?.message ?? e)}\n`); }
     };
+    // An evidence record carries what an earlier push still owes; a repair that changed nothing must not lose it.
+    const payCarried = async (record, head) => {
+      if (!record?.push) { pendingRearm.clear(launch.repo, pr); return true; }
+      const { at, ...debt } = record.push;
+      debt.rearmed = true;
+      const settled = await postFixEnd(head, debt.previous, debt);
+      settlePending(settled, head, at, { ...debt, asks: record.asks, asksVersion: record.asksVersion });
+      return settled;
+    };
+    const sayDropped = () => {
+      const dropped = pendingRearm.expired?.(launch.repo, pr);
+      if (!dropped) return;
+      writeErr(`fix-run: PR #${pr} dropped an unfinished hand-back for ${dropped.sha}, older than 7 days\n`);
+      // Said once: the record goes only when the request has been told.
+      try {
+        postComment(`${DROPPED_DEBT_HEADING}\n\nThe hand-back of the repair at \`${dropped.sha}\` was not finished within 7 days. Check that the current head has its review.`);
+        pendingRearm.clear(launch.repo, pr);
+      } catch { writeErr(`fix-run: PR #${pr} could not say that the hand-back was dropped; a later run tries again\n`); }
+    };
+    // A record without the pushing run's facts (an older launcher wrote it) is only re-armed: nothing is guessed.
+    const payPush = async (record, head) => {
+      const { sha, at, kind, ...facts } = record;
+      const debt = typeof facts.merge === 'boolean' ? facts : null;
+      if (!debt?.rearmed) rearm(head);
+      if (!debt) {
+        writeErr(`fix-run: PR #${pr} no fix-end: the pending record does not say what repair was pushed\n`);
+        pendingRearm.clear(launch.repo, pr);
+        return true;
+      }
+      debt.rearmed = true;
+      const settled = await postFixEnd(head, debt.previous, debt);
+      settlePending(settled, head, at, debt);
+      return settled;
+    };
+    return { rearmReview, rearm, postComment, postFixEnd, settlePending, payCarried, payPush, sayDropped, closed: () => requestClosed };
+    }
+    // The pay-only start: an ordinary fixer's fix-begin asks for the owed hand-back before any repair.
+    async function payOnlyDebt() {
+      const { rearmReview, payCarried, payPush, sayDropped, closed } = payments();
+      sayDropped();
+      const pending = pendingRearm.read(launch.repo, pr);
+      if (!pending) return { code: 0, paid: null };
+      const view = JSON.parse(run('gh', ['pr', 'view', pr, '--json', 'headRefOid,mergeable,statusCheckRollup', `--repo=${launch.repo}`], { cwd: weRoot }));
+      const head = view.headRefOid;
+      if (pending.sha !== head) return { code: 0, paid: null };
+      const comments = await readComments(pr, { repo: launch.repo });
+      const sentBack = openOperatorSendBacks({ comments, headRefOid: head }).length > 0;
+      // Evidence that did not close its request goes through a repair again.
+      if (pending.kind === 'evidence' && sentBack) return { code: 0, paid: null };
+      // Anything that makes this start more than the repair already pushed.
+      const newJob = sentBack || view.mergeable === 'CONFLICTING'
+        || (view.statusCheckRollup ?? []).some(c => FAILED_CHECK_CONCLUSIONS.includes(String(c?.conclusion || c?.state || '').toUpperCase()))
+        || (Array.isArray(pending.asks) && askKeys(comments, pending.asksVersion === 2).some(key => !pending.asks.includes(key)))
+        || comments.some(c => isOperatorAuthored(c) && Date.parse(c.createdAt) > Number(pending.at));
+      let settled;
+      if (pending.kind === 'evidence') { rearmReview(); settled = await payCarried(pending, head); }
+      else settled = await payPush(pending, head);
+      return { code: 0, paid: settled, newJob: newJob || closed() };
+    }
+    const { rearmReview, rearm, postComment, postFixEnd, settlePending, payCarried, payPush, sayDropped, closed } = payments();
     // Recover only at the recorded tip. An evidence marker precedes publication, so it alone cannot prove that
     // publication succeeded: unresolved requests must go through the agent/evidence path again.
+    sayDropped();
     const pending = pendingRearm.read(launch.repo, pr);
     const pendingEvidence = pending?.kind === 'evidence';
     const recoverPending = pending?.sha === before && (!pendingEvidence || !openOperatorSendBacks({
@@ -1107,24 +1205,22 @@ export async function runFixCli(argv = [], {
         && askKeys(await readComments(pr, { repo: launch.repo }), pending.asksVersion === 2).some(key => !pending.asks.includes(key));
       const newJob = askedSince || launch.repairKind === 'ci-heal' || Boolean(mergeOnto);
       let settled = true;
-      if (pendingEvidence) { rearmReview(); pendingRearm.clear(launch.repo, pr); }
-      else {
-        // A record without the pushing run's facts (an older launcher wrote it) is only re-armed: nothing is guessed.
-        const { sha, at, kind, ...facts } = pending;
-        const debt = typeof facts.merge === 'boolean' ? facts : null;
-        if (!debt?.rearmed) rearm(before);
-        if (!debt) {
-          writeErr(`fix-run: PR #${pr} no fix-end: the pending record does not say what repair was pushed\n`);
-          pendingRearm.clear(launch.repo, pr);
-        } else {
-          debt.rearmed = true;
-          settled = await postFixEnd(before, debt.previous, debt);
-          settlePending(settled, before, at, debt);
-        }
-      }
+      if (pendingEvidence) { rearmReview(); settled = await payCarried(pending, before); }
+      else settled = await payPush(pending, before);
       // A newer request for changes wins even when posting still fails. A CI repair or a merge waits for the payment,
       // because its push would replace the record.
-      if (!newJob || requestClosed || (!settled && !askedSince)) {
+      // The planner checked the advisory limit before the payment above added to the count. A newer advisory note
+      // alone does not start a second repair past it: the planner, which knows of extra rounds, orders that one.
+      let atLimit = false;
+      if (askedSince && !closed() && launch.repairKind !== 'ci-heal' && !mergeOnto) {
+        const thread = await readComments(pr, { repo: launch.repo });
+        const others = thread.filter(c => !latestAdvisory([c]));
+        const { ADVISORY_FIX_ROUND_CAP } = await import('../conveyor/reconcile-core.mjs');
+        atLimit = !askKeys(others, pending.asksVersion === 2).some(key => !pending.asks.includes(key))
+          && countCompletedAdvisoryEpisodes(thread) >= ADVISORY_FIX_ROUND_CAP;
+        if (atLimit) write(`fix-run: PR #${pr} has used its advisory repair rounds; the planner decides on the newer note\n`);
+      }
+      if (!newJob || atLimit || closed() || (!settled && !askedSince)) {
         const result = `PR #${pr} (${pendingEvidence ? 'evidence already posted for' : 'already pushed'} ${before.slice(0, 9)}; re-armed review:pending after a failed earlier re-arm)`;
         outcome = pendingEvidence || !settled ? FIX_RUN_OUTCOME.NO_CHANGE : FIX_RUN_OUTCOME.PUSHED;
         reason = !settled ? 'the comments of an earlier push are still owed'
@@ -1470,7 +1566,13 @@ export async function runFixCli(argv = [], {
         const evidence = buildFixEvidenceComment({ openSendBacks, evidenceText, head, verifyCitation });
         if (!evidence.ok) return { posted: false, missing: evidence.missing };
         // Fail closed if the debt cannot be saved. Posting can close the last request, removing the retry trigger.
-        if (after === before) pendingRearm.write(launch.repo, pr, head, Date.now(), 'evidence', sessionThread);
+        if (after === before) {
+          // This record takes the place of an unpaid push's: the push travels with it.
+          const held = pendingRearm.read(launch.repo, pr);
+          const { sha, kind, push: carried, ...facts } = held?.sha === head ? held : {};
+          const push = kind === 'evidence' ? carried : typeof facts.merge === 'boolean' ? facts : null;
+          pendingRearm.write(launch.repo, pr, head, Date.now(), 'evidence', { ...sessionThread, ...(push && { push }) });
+        }
         withMessageFile(evidence.body, file => run('gh', ['pr', 'comment', pr, ...(launch.repo ? ['--repo', launch.repo] : []), '--body-file', file], { cwd: weRoot }));
         return { posted: true, missing: [] };
       } catch (e) {
@@ -1485,7 +1587,7 @@ export async function runFixCli(argv = [], {
       if (openSendBacks.length || evidence.reason) {
         if (evidence.posted) {
           rearmReview();
-          pendingRearm.clear(launch.repo, pr);
+          await payCarried(pendingRearm.read(launch.repo, pr), before);
           reason = `evidence posted for send-back(s) ${openSendBacks.map(item => item.id).join(', ')}; review re-armed: ${finalMessage}`;
         } else {
           outcome = FIX_RUN_OUTCOME.NO_CHANGE_UNPROVEN;
@@ -1533,7 +1635,8 @@ export async function runFixCli(argv = [], {
       const debt = { previous: before, review: sessionReview, repairKind: launch.repairKind ?? null, merge: Boolean(launch.mergeOnto), sendBack: sessionSendBack, ...sessionThread };
       // At most one unpaid advisory charge is carried over; its seven-day lifetime starts at its own push.
       // `rearmed` is written only after a push landed.
-      const prior = pendingRearm.read(launch.repo, pr);
+      const held = pendingRearm.read(launch.repo, pr);
+      const prior = held?.kind === 'evidence' ? held.push : held;
       const unpaid = prior?.rearmed && prior.merge === false && !prior.sendBack && !prior.marked && prior.repairKind !== 'ci-heal'
         ? { review: prior.review, marks: prior.marks, at: prior.at } : prior?.earlier;
       if (unpaid && pushedAt - unpaid.at < PENDING_REARM_MAX_AGE_MS) debt.earlier = unpaid;
@@ -1562,7 +1665,7 @@ export async function runFixCli(argv = [], {
     }
     return { code: 1, result: null };
   } finally {
-    removePrompt(launch.promptFile); // one-shot, untrusted text: gone on every exit, success or not
+    if (!payOnly) removePrompt(launch.promptFile); // one-shot, untrusted text: gone on every exit, success or not
     try { laneRelease?.(); } catch (e) { writeErr(`fix-run: lane release failed: ${String(e?.message ?? e)}\n`); }
     await settle();
   }
@@ -1579,6 +1682,13 @@ if (IS_CLI) {
       console.log(JSON.stringify(probeLaneHead({ lanePath: resolve(flags['lane-path']), pr: flags.pr,
         repo: flags.repo, holder: flags.holder }), null, 2));
     } catch (e) { console.error(`fix-run: probe failed: ${e.message}`); process.exitCode = 1; }
+  } else if (process.argv.includes('--pay-debt')) {
+    const flag = name => process.argv.find(a => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+    // Only the last line of stdout is the answer; everything said along the way goes to stderr.
+    const toErr = line => process.stderr.write(line);
+    const { code, paid, newJob } = await runFixCli([], { payOnly: { pr: flag('pr'), repo: flag('repo'), who: flag('who') }, write: toErr });
+    console.log(JSON.stringify({ paid: paid ?? null, newJob: newJob ?? false }));
+    process.exitCode = code;
   } else {
     const { code } = await runFixCli(process.argv.slice(2));
     process.exitCode = code;

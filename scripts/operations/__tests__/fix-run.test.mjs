@@ -2430,6 +2430,8 @@ describe('the pending re-arm store', () => {
       s.write('o/r', 7, 'abc', 1000);
       expect(s.read('o/r', 7, 2000)).toMatchObject({ sha: 'abc' });
       expect(s.read('o/r', 7, 1000 + 8 * 24 * 3_600_000)).toBeNull();
+      expect(s.expired('o/r', 7, 1000 + 8 * 24 * 3_600_000)).toMatchObject({ sha: 'abc' });
+      expect(s.expired('o/r', 7, 2000)).toBeNull();
       s.clear('o/r', 7);
       expect(s.read('o/r', 7, 2000)).toBeNull();
     } finally { rmSync(dir, { recursive: true, force: true }); }
