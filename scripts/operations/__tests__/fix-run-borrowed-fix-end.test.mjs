@@ -31,7 +31,7 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
   const initialHead = queue.shift();
   let laneHead = initialHead;
   const views = [...shown];
-  const calls = [], posted = [], stderr = [], saved = [];
+  const calls = [], posted = [], stderr = [], saved = [], outcomes = [];
   const live = [...thread]; // `during` arrives while the agent works
   const run = (cmd, args) => {
     calls.push([cmd, ...args]);
@@ -44,7 +44,7 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
     if (cmd === 'gh' && args.includes('comment')) {
       const body = readFileSync(args.at(-1), 'utf8');
       const fails = postFails && body.startsWith(failOn);
-      if (!fails || lands) posted.push(body);
+      if (!fails || lands) { posted.push(body); live.push({ author, createdAt: at(13), body }); }
       if (fails) throw new Error(postFails);
       return '';
     }
@@ -68,11 +68,11 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
     }, resolveProvider: () => ({ spawn: async () => { live.push(...during); } }), readLease: () => ({ holder: 'fixture-lease' }),
     pendingRearm: store ?? { read: () => owed, write: (...args) => saved.push(structuredClone(args)), clear: () => {} }, recordPush: () => {},
     timingPolicy: { pushAfterCi: false }, persistEvidence: () => {}, releaseClaim: async () => ({ released: [] }),
-    recordOutcome: () => {}, recordRouted: () => ({}), appendLoopRow: () => {}, write: () => {},
+    recordOutcome: ({ outcome }) => outcomes.push(outcome), recordRouted: () => ({}), appendLoopRow: () => {}, write: () => {},
     writeErr: line => stderr.push(line) };
   const pushes = () => calls.filter(c => c[0] === 'git' && c.includes('push')).length;
   const extra = [...(repairKind ? [`--repair-kind=${repairKind}`] : []), ...(mergeOnto ? [`--merge-onto=${mergeOnto}`] : [])];
-  return { run: () => runFixCli([...argv, ...extra], io), calls, posted, stderr, saved, sleep, pushes };
+  return { run: () => runFixCli([...argv, ...extra], io), calls, posted, stderr, saved, outcomes, sleep, pushes };
 }
 
 const fixEndLines = stderr => stderr.filter(line => line.includes('fix-end'));
@@ -95,15 +95,95 @@ describe('the debt of a borrowed repair', () => {
     expect((await fixture.run()).code).toBe(0);
     return fixture;
   };
-  // The next run finds the branch already at the pushed head: no agent, no push, no second re-arm.
-  const next = async (first, options = {}) => {
+  // The next run finds the branch already at the pushed head. With nothing new: no agent, no push, no second re-arm.
+  // With a new job (`repairs`): it pays first, then does that job in the same start.
+  const next = async (first, options = {}, { repairs = false } = {}) => {
     const thread = [...(options.thread ?? [verdict(OLD, 10)]), ...asComments(first.posted)];
-    const fixture = borrowedRepair({ store, heads: [NEW], shown: [NEW], ...options, thread });
+    const moved = repairs ? [NEW, THIRD] : [NEW];
+    const fixture = borrowedRepair({ store, heads: moved, shown: moved, ...options, thread });
     expect((await fixture.run()).code).toBe(0);
-    expect(fixture.pushes()).toBe(0);
-    expect(fixture.calls.filter(c => String(c[2]).endsWith('rearm-review.mjs'))).toEqual([]);
+    expect(fixture.pushes()).toBe(repairs ? 1 : 0);
+    if (!repairs) expect(fixture.calls.filter(c => String(c[2]).endsWith('rearm-review.mjs'))).toEqual([]);
     return fixture;
   };
+  const counts = fixture => [marks(fixture.posted).length, fixEnds(fixture.posted).length];
+  const ownEnd = { author, createdAt: at(11), body: buildFixEndComment({ who: 'the-fixer', headSha: NEW }) };
+  const ownMark = { author, createdAt: at(11), body: buildAdvisoryFixComment({ actor: 'the-fixer' }) };
+  const review = { author, createdAt: at(12), body: '🔁 review — changes requested\n\nThe import is wrong too.' };
+
+  it.each([
+    ['its own ending', { during: [ownEnd] }, [1, 0]],
+    ['its own mark, with no note to answer', { thread: [], during: [ownMark] }, [0, 1]],
+    ['both', { during: [ownMark, ownEnd] }, [0, 0]],
+  ])('posts only what the fixer did not: the fixer posted %s', async (_name, options, expected) => {
+    const fixture = await push(options);
+    expect(counts(fixture)).toEqual(expected);
+    expect(owedNow()).toBeNull();
+  });
+
+  it('counts a repair whose fixer posted the ending without the mark', async () => {
+    const fixture = await push({ during: [ownEnd] });
+    expect(countCompletedAdvisoryEpisodes([verdict(OLD, 10), ownEnd, ...asComments(fixture.posted)])).toBe(1);
+  });
+
+  it.each([
+    ['a newer advisory note asks for changes', verdict(NEW, 12), [1, 1]],
+    ['a newer review asks for changes', review, [1, 2]],
+    ['the operator sends it back', sendBack(12), [1, 2]],
+  ])('pays the debt and repairs in the same start when %s', async (_name, came, expected) => {
+    const first = await push({ readFails: true });
+    const second = await next(first, { thread: [verdict(OLD, 10), came] }, { repairs: true });
+    expect(counts(second)).toEqual(expected);
+    expect(fixEnds(second.posted).at(-1)).toContain(THIRD);
+    expect(owedNow()).toBeNull();
+  });
+
+  it('knows what came in after a CI repair, which reads the thread only at its push', async () => {
+    const first = await push({ repairKind: 'ci-heal', readFails: true });
+    await next(first, { thread: [verdict(OLD, 10), review] }, { repairs: true });
+  });
+
+  it('repairs for a newer request even when the debt still cannot be paid', async () => {
+    const first = await push({ readFails: true });
+    await next(first, { thread: [verdict(OLD, 10), sendBack(12)], readFails: true }, { repairs: true });
+    expect(owedNow()).toMatchObject({ sha: THIRD });
+  });
+
+  it.each([
+    ['a CI repair', { repairKind: 'ci-heal' }],
+    ['a merge of the base', { mergeOnto: 'main' }],
+  ])('pays the debt, then does %s in the same start', async (_name, options) => {
+    const first = await push({ readFails: true });
+    const second = await next(first, options, { repairs: true });
+    expect(counts(second)).toEqual([1, 2]);
+  });
+
+  it('holds a CI repair back, without reporting success, while the debt cannot be paid', async () => {
+    const first = await push({ readFails: true });
+    const second = await next(first, { repairKind: 'ci-heal', readFails: true });
+    expect(second.outcomes).toEqual(['no-change']);
+    expect(owedNow()).toMatchObject({ sha: NEW });
+  });
+
+  it('takes no new job from an unknown login', async () => {
+    const first = await push({ readFails: true });
+    await next(first, { thread: [verdict(OLD, 10), { ...review, author: { login: 'fixture-stranger' } }] });
+  });
+
+  it('does no repair on a closed request', async () => {
+    const first = await push({ readFails: true });
+    await next(first, { repairKind: 'ci-heal', state: 'MERGED' });
+  });
+
+  it('repairs for a newer request over an evidence record too', async () => {
+    store.write('fixture/example', '7', NEW, Date.now(), 'evidence', { asks: [] });
+    await next({ posted: [] }, {}, { repairs: true });
+  });
+
+  it('forgets a debt after 24 hours', () => {
+    store.write('fixture/example', '7', NEW, Date.now() - 25 * 3_600_000);
+    expect(owedNow()).toBeNull();
+  });
 
   it('saves what the pushing run was started for, and keeps the time of the push', async () => {
     await push({ readFails: true });
@@ -169,14 +249,14 @@ describe('the debt of a borrowed repair', () => {
   });
 
   it.each([
-    ['a repair paid by a CI run', {}, { repairKind: 'ci-heal' }, 1],
-    ['a CI repair paid by a plain run', { repairKind: 'ci-heal' }, {}, 0],
-    ['a merge paid by a plain run', { mergeOnto: 'main' }, {}, 0],
-    ['a send-back repair paid by a CI run', { thread: [verdict(OLD, 10), sendBack(11)] }, { repairKind: 'ci-heal' }, 0],
+    ['a repair paid by a CI run', {}, { repairKind: 'ci-heal' }, [1, 2]],
+    ['a CI repair paid by a plain run', { repairKind: 'ci-heal' }, {}, [0, 1]],
+    ['a merge paid by a plain run', { mergeOnto: 'main' }, {}, [0, 1]],
+    ['a send-back repair paid by a CI run', { thread: [verdict(OLD, 10), sendBack(11)] }, { repairKind: 'ci-heal' }, [0, 2]],
   ])('%s is marked as the pushing run was', async (_name, firstOptions, secondOptions, expected) => {
     const first = await push({ ...firstOptions, readFails: true });
-    const second = await next(first, { thread: firstOptions.thread, ...secondOptions });
-    expect([marks(second.posted).length, fixEnds(second.posted).length]).toEqual([expected, 1]);
+    const second = await next(first, { thread: firstOptions.thread, ...secondOptions }, { repairs: Boolean(secondOptions.repairKind) });
+    expect(counts(second)).toEqual(expected);
   });
 
   it('only re-arms for a record without the facts', async () => {
@@ -197,7 +277,7 @@ describe('the debt of a borrowed repair', () => {
 
   it.each([
     ['review note', verdict(OLD, 11)],
-    ['ending comment', { createdAt: at(11), body: `${FIX_END_MARKER}\n\n\`${NEW}\`` }],
+    ['ending comment', { createdAt: at(11), body: buildFixEndComment({ who: 'other', headSha: NEW }) }],
   ])('a look-alike %s by an unknown login changes nothing', async (_name, comment) => {
     const fixture = await push({ during: [{ ...comment, author: { login: 'fixture-stranger' } }] });
     expect([marks(fixture.posted).length, fixEnds(fixture.posted).length]).toEqual([1, 1]);
@@ -266,13 +346,6 @@ describe('the fix-end of a borrowed repair', () => {
 
   it('answers only the review it was started for', async () => {
     const fixture = borrowedRepair({ during: [verdict(OLD, 11)] });
-    expect((await fixture.run()).code).toBe(0);
-    expect(fixture.posted).toEqual([]);
-    expect(fixEndLines(fixture.stderr)).toEqual([expect.stringContaining(newer)]);
-  });
-
-  it('a repair finished later does not answer a review that came after its start', async () => {
-    const fixture = borrowedRepair({ heads: [NEW], shown: [NEW], owed: await earlierRun(), thread: [verdict(OLD, 10), verdict(OLD, 11)] });
     expect((await fixture.run()).code).toBe(0);
     expect(fixture.posted).toEqual([]);
     expect(fixEndLines(fixture.stderr)).toEqual([expect.stringContaining(newer)]);

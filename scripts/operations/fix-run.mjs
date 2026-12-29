@@ -8,7 +8,7 @@ import { boundedCiLogTail } from '../lib/ci-log-evidence.mjs';
 import { buildStandDownComment } from '../conveyor/stand-down.mjs';
 import { buildFixEndComment, buildNoCodeOwedStandDown, FIX_END_MARKER } from '../conveyor/fix-procedure.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
-import { buildAdvisoryFixComment, isLatestAdvisoryFindingAddressed } from '../conveyor/advisory-fix-mark.mjs';
+import { buildAdvisoryFixComment, isLatestAdvisoryFindingAddressed, ADVISORY_FIX_COMMENT_MARKER } from '../conveyor/advisory-fix-mark.mjs';
 import { latestAdvisory, trustedAdvisoryComments, ADVISORY_OUTCOMES } from '../lib/advisory-labels.mjs';
 import { noCodeOwedAuthorization, rearmWindow } from '../conveyor/rearm-review.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
@@ -83,7 +83,7 @@ export const HARDENED_GIT_ARGS = Object.freeze(laneGitConfigArgs());
 
 export { riskyLaneConfig } from '../lib/lane-git-hardening.mjs';
 
-const PENDING_REARM_MAX_AGE_MS = 7 * 24 * 3_600_000;
+const PENDING_REARM_MAX_AGE_MS = 24 * 3_600_000;
 const pendingRearmDir = () => join(homedir(), '.claude', 'conveyor', 'fix-run-pending');
 const pendingKey = (repo, pr) => `${String(repo ?? 'we').replace(/[^\w.-]/g, '_')}-${String(pr).replace(/[^\w.-]/g, '_')}.json`;
 
@@ -423,6 +423,19 @@ function newestAdvisory(comments) {
   const key = createHash('sha256').update(`${comment.createdAt}\n${comment.body}`).digest('hex');
   return { note, at: comments.indexOf(comment), key };
 }
+
+/** PURE. One key per trusted comment that asks for changes: an advisory note, a review, or an operator send-back. */
+function askKeys(comments) {
+  return comments.filter(c => {
+    if (!isTrustedMarkerAuthor(c)) return false;
+    const note = latestAdvisory([c]);
+    return note ? note.outcome === ADVISORY_OUTCOMES.CHANGES : /changes requested/i.test(String(c?.body ?? '').trimStart().split('\n')[0]);
+  }).map(c => createHash('sha256').update(`${c.createdAt}\n${c.body}`).digest('hex'));
+}
+
+/** PURE. How many trusted advisory repair marks the thread holds. */
+const markCount = comments => comments.filter(c => isTrustedMarkerAuthor(c)
+  && String(c?.body ?? '').trimStart().startsWith(ADVISORY_FIX_COMMENT_MARKER)).length;
 
 const CHANGES_COMMENT_RE = /changes requested|THIS IS AN ADVISORY REVIEW/i;
 const cap = (t, n) => (String(t ?? '').length > n ? `${String(t).slice(0, n)}\n[... truncated ...]` : String(t ?? ''));
@@ -839,6 +852,9 @@ export async function runFixCli(argv = [], {
     // What this repair was started for. It travels with the pending record, so a later run answers the same thing.
     let sessionReview = null; // the advisory note
     let sessionSendBack = false; // an operator send-back newer than that note
+    let sessionThread = {}; // the requests for changes and the marks already there
+    const startedAt = Date.now();
+    const threadFacts = comments => ({ asks: askKeys(comments), marks: markCount(comments) });
     let repeatPlan = { action: 'patch' };
     if (launch.repairKind === 'ci-heal') {
       const inputs = await readCiHeal({ repo: launch.repo, pr, run: (cmd, args, opts) => run(cmd, args, { cwd: weRoot, ...opts }) });
@@ -846,6 +862,7 @@ export async function runFixCli(argv = [], {
       prContext = renderCiHealContext(inputs, { head: prHeadSha });
     } else {
       const comments = await readComments(pr, { repo: launch.repo });
+      sessionThread = threadFacts(comments);
       openSendBacks = openOperatorSendBacks({ comments, headRefOid: prHeadSha });
       const started = newestAdvisory(comments);
       sessionReview = started.key;
@@ -982,7 +999,9 @@ export async function runFixCli(argv = [], {
         return 'newer';
       }
       const found = key === debt.review && (labels.includes('advisory:changes') || note?.outcome === ADVISORY_OUTCOMES.CHANGES);
-      if (debt.merge || debt.sendBack || debt.marked || !found || isLatestAdvisoryFindingAddressed(comments)) return 'done';
+      // The fixer may have posted the mark itself; with no note to answer, only the count tells.
+      if (debt.merge || debt.sendBack || debt.marked || !found || isLatestAdvisoryFindingAddressed(comments)
+        || markCount(comments) > (debt.marks ?? Infinity)) return 'done';
       try {
         postComment(buildAdvisoryFixComment({ actor: launch.sessionSlug }));
       } catch {
@@ -995,13 +1014,14 @@ export async function runFixCli(argv = [], {
     // The planner orders the review of a pushed repair only from a trusted fix-end naming the current head. Only a
     // review:human pull request needs it from here: elsewhere rearm-review already hands the head back. Never throws.
     // True = nothing is owed any more (posted, or it never can be); false = a later run posts what is missing.
+    let requestClosed = false;
     const postFixEnd = async (pushed, previous, debt) => {
       const repoArg = launch.repo ? [`--repo=${launch.repo}`] : [];
       let head, labels;
       for (let attempt = 0; ; attempt += 1) {
         try {
           const view = JSON.parse(run('gh', ['pr', 'view', pr, '--json', 'headRefOid,labels,state', ...repoArg], { cwd: weRoot }));
-          if (view.state && view.state !== 'OPEN') return true;
+          if (view.state && view.state !== 'OPEN') { requestClosed = true; return true; }
           labels = (view.labels ?? []).map(label => label?.name ?? label);
           if (!labels.includes('review:human')) return true;
           head = view.headRefOid;
@@ -1024,11 +1044,12 @@ export async function runFixCli(argv = [], {
         writeErr(`fix-run: PR #${pr} no fix-end: the comments could not be read; a later run posts what is owed\n`);
         return false;
       }
-      // A post can land and still be reported as failed.
-      if (comments.some(c => isTrustedMarkerAuthor(c) && String(c?.body ?? '').trimStart().startsWith(FIX_END_MARKER)
-        && c.body.includes(`\`${head}\``))) return true;
+      // The mark first: an ending that is already there does not count the repair.
       const marked = markAdvisoryRepair(comments, labels, debt);
       if (marked !== 'done') return marked === 'newer';
+      // Ours may have landed though reported as failed, or the fixer posted its own, naming the short head.
+      if (comments.some(c => isTrustedMarkerAuthor(c) && String(c?.body ?? '').trimStart().startsWith(FIX_END_MARKER)
+        && head.startsWith(/released the fix claim at `([a-f0-9]{7,40})`/.exec(c.body)?.[1] ?? 'none'))) return true;
       try { postComment(borrowedFixEndBody({ who: launch.sessionSlug, head })); }
       catch {
         writeErr(`fix-run: PR #${pr} could not post the fix-end comment; a later run posts it\n`);
@@ -1050,24 +1071,38 @@ export async function runFixCli(argv = [], {
       comments: await readComments(pr, { repo: launch.repo }), headRefOid: prHeadSha,
     }).length);
     if (recoverPending) {
+      // What came in while the debt was open is this start's own job: a request for changes the pushing run did not
+      // see, a CI repair or a merge of the base. Finishing the earlier push must not stand in for it.
+      const askedSince = Array.isArray(pending.asks)
+        && askKeys(await readComments(pr, { repo: launch.repo })).some(key => !pending.asks.includes(key));
+      const newJob = askedSince || launch.repairKind === 'ci-heal' || Boolean(mergeOnto);
+      let settled = true;
       if (pendingEvidence) { rearmReview(); pendingRearm.clear(launch.repo, pr); }
       else {
         // A record without the pushing run's facts (an older launcher wrote it) is only re-armed: nothing is guessed.
-        const debt = typeof pending.merge === 'boolean' ? { review: pending.review ?? null, repairKind: pending.repairKind,
-          merge: pending.merge, sendBack: pending.sendBack, rearmed: pending.rearmed, marked: pending.marked } : null;
+        const { sha, at, kind, ...facts } = pending;
+        const debt = typeof facts.merge === 'boolean' ? facts : null;
         if (!debt?.rearmed) rearm(before);
-        if (!debt) writeErr(`fix-run: PR #${pr} no fix-end: the pending record does not say what repair was pushed\n`);
-        else {
+        if (!debt) {
+          writeErr(`fix-run: PR #${pr} no fix-end: the pending record does not say what repair was pushed\n`);
+          pendingRearm.clear(launch.repo, pr);
+        } else {
           debt.rearmed = true;
-          settlePending(await postFixEnd(before, before, debt), before, pending.at, debt);
+          settled = await postFixEnd(before, before, debt);
+          settlePending(settled, before, at, debt);
         }
-        if (!debt) pendingRearm.clear(launch.repo, pr);
       }
-      const result = `PR #${pr} (${pendingEvidence ? 'evidence already posted for' : 'already pushed'} ${before.slice(0, 9)}; re-armed review:pending after a failed earlier re-arm)`;
-      outcome = pendingEvidence ? FIX_RUN_OUTCOME.NO_CHANGE : FIX_RUN_OUTCOME.PUSHED;
-      reason = pendingEvidence ? 'finished an earlier evidence re-arm' : 'finished an earlier push';
-      write(`fix-run: PR #${pr} finished - ${result}\n`);
-      return { code: 0, result };
+      // A newer request for changes wins even when posting still fails. A CI repair or a merge waits for the payment,
+      // because its push would replace the record.
+      if (!newJob || requestClosed || (!settled && !askedSince)) {
+        const result = `PR #${pr} (${pendingEvidence ? 'evidence already posted for' : 'already pushed'} ${before.slice(0, 9)}; re-armed review:pending after a failed earlier re-arm)`;
+        outcome = pendingEvidence || !settled ? FIX_RUN_OUTCOME.NO_CHANGE : FIX_RUN_OUTCOME.PUSHED;
+        reason = !settled ? 'the comments of an earlier push are still owed'
+          : pendingEvidence ? 'finished an earlier evidence re-arm' : 'finished an earlier push';
+        write(`fix-run: PR #${pr} finished - ${result}\n`);
+        return { code: 0, result };
+      }
+      write(`fix-run: PR #${pr} finished an earlier push; repairing what came in since\n`);
     }
     const provider = await resolveProvider(launch.provider);
     const git = (...args) => run('git', [...HARDENED_GIT_ARGS, ...args], { cwd: lanePath, env: gitEnv });
@@ -1405,7 +1440,7 @@ export async function runFixCli(argv = [], {
         const evidence = buildFixEvidenceComment({ openSendBacks, evidenceText, head, verifyCitation });
         if (!evidence.ok) return { posted: false, missing: evidence.missing };
         // Fail closed if the debt cannot be saved. Posting can close the last request, removing the retry trigger.
-        if (after === before) pendingRearm.write(launch.repo, pr, head, Date.now(), 'evidence');
+        if (after === before) pendingRearm.write(launch.repo, pr, head, Date.now(), 'evidence', sessionThread);
         withMessageFile(evidence.body, file => run('gh', ['pr', 'comment', pr, ...(launch.repo ? ['--repo', launch.repo] : []), '--body-file', file], { cwd: weRoot }));
         return { posted: true, missing: [] };
       } catch (e) {
@@ -1464,8 +1499,14 @@ export async function runFixCli(argv = [], {
         throw new LauncherError('lane git config changed while the agent ran; refusing to push');
       }
       // Record the owed re-arm BEFORE the push (best effort): a crash anywhere after the push must not lose it.
+      // A CI repair reads the thread only now, for the record: what was there before it started. Unread = unknown.
+      if (launch.repairKind === 'ci-heal') {
+        try {
+          sessionThread = threadFacts((await readComments(pr, { repo: launch.repo })).filter(c => Date.parse(c.createdAt) < startedAt));
+        } catch { /* left unknown */ }
+      }
       const pushedAt = Date.now();
-      const debt = { review: sessionReview, repairKind: launch.repairKind ?? null, merge: Boolean(launch.mergeOnto), sendBack: sessionSendBack };
+      const debt = { review: sessionReview, repairKind: launch.repairKind ?? null, merge: Boolean(launch.mergeOnto), sendBack: sessionSendBack, ...sessionThread };
       try { pendingRearm.write(launch.repo, pr, after, pushedAt, 'push', debt); } catch (e) { writeErr(`fix-run: could not record the pending re-arm: ${String(e?.message ?? e)}\n`); }
       assertLaneLease({ lanePath, holder, readLease, phase: 'push' });
       run('git', [...HARDENED_GIT_ARGS, 'push', '--no-verify', 'origin', `HEAD:refs/heads/${ref}`], { cwd: lanePath, env: gitEnv }); // never --force
