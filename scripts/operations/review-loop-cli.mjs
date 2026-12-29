@@ -491,6 +491,8 @@ export function findHeldRoundCards({ repo, pr, head }, { root = SCAFFOLD_ROOT } 
 
 /** Every kept receipt of this request and head that says which findings it holds and still answers. */
 function heldReceipts({ store, run, repo, pr, head, op, nowMs }) {
+  // With no pinned commit a receipt may be for other code: its findings are filed again, never taken as covered.
+  if (!head) return [];
   let ids = [];
   try { ids = store.list().filter((id) => id.startsWith(`${op}-`)); } catch { /* the run's own are still read */ }
   const runs = [run, ...ids.map((id) => { try { return store.read(id); } catch { return null; } })
@@ -524,8 +526,10 @@ function planRoundCardParts({ repo, pr, head, decision, run, store, op, findFile
   const others = [...findHeld({ repo, pr, head }), ...heldReceipts({ store, run, repo, pr, head, op, nowMs })];
   if (others.every((r) => r.identities.every((k) => covered.has(k)))) return { parts, prior: [] };
   const done = new Set();
+  // A filing that holds none of this set is not one of its cards, so it is never reported as one.
+  const mine = new Set(parts.flatMap((p) => p.keys));
   const prior = [...current, ...others].filter((r) => {
-    const adds = r.identities.some((k) => !done.has(k));
+    const adds = r.identities.some((k) => mine.has(k) && !done.has(k));
     for (const k of r.identities) done.add(k);
     return adds;
   });

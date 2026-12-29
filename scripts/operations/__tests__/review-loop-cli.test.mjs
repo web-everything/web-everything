@@ -1422,6 +1422,20 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
     expect(held.size).toBe(4);
   });
 
+  it('an earlier card that holds none of the current findings is not reported as theirs', async () => {
+    const [a, b] = MANY_ANSWER.findings.slice(0, 2).map((f, i) => ({ ...f, summary: `other ${i}` }));
+    const filed = [];
+    const stopped = { ...recordingSinks([]), [REVIEW_EFFECTS.LABEL]: async () => { throw new Error('network error'); } };
+    const drive = roundFour(async (input) => {
+      filed.push(input.digest);
+      return { code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/${7000 + filed.length}-card.md` } })] };
+    }, (id) => (id.endsWith('-1') ? stopped : recordingSinks([])));
+    await drive('review-pr-other-1', [a]);
+    const second = await drive('review-pr-other-2', [b]);
+    expect(second.run.input.roundCardsFiling.path).toBe('backlog/7002-card.md');
+    expect(second.lines.join('\n')).not.toContain('7001-card');
+  });
+
   it('after one card and a stopped accept, a review with one more finding cards only that one', async () => {
     const [a, b, c] = MANY_ANSWER.findings.slice(0, 3).map((f, i) => ({ ...f, summary: `small ${i}` }));
     const filed = [];
