@@ -104,7 +104,7 @@ The driver's author declares these before the run, and reports them with the res
   reported as not graded.
   `judgeDetailPanel` of `detail-panel.vectors.ts` holds the grading: the driver tells it what it saw read before the
   first choice. For a case that has not been run it passes `not-run`. Where a wrong key is one that a part reading too
-  far ahead gets wrong, the `message` of the judgement names the rule. It reads each key once and copies it before the next. A value that is no plain data (a function, a date, a list with an empty place, one that throws when it is read) is wrong. So is a `failed` that is neither left out nor `false`.
+  far ahead gets wrong, the `message` of the judgement names the rule. It reads each key once and copies it before the next. A value that is no plain data (a function, a date, an object of a class, a list with an empty place, one that throws when it is read) is wrong. So is a `failed` that is neither left out nor `false`. That one key is asked several times, before the first other key and after each, and the case has failed if any answer says so.
 - `triesAgain`: whether the part tries a failed read again by itself, and how long until it stops, or, when it doesn't
   stop, until it first says that the record could not be read. The driver waits that long after a step that leads to a
   failed read, before the next step and before it reads a key. With a part that doesn't stop,

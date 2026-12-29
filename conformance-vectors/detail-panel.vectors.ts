@@ -113,23 +113,38 @@ const READ_AHEAD_CASES = /\/(abort-on-another-row|abort-every-older-read|abort-a
  * rule on reading ahead where a wrong key is one that a part reading too far gets wrong.
  */
 export function judgeDetailPanel(
-  vector: ConformanceVectorSuite['vectors'][number],
+  given: ConformanceVectorSuite['vectors'][number],
   observed: Readonly<Record<string, unknown>> | 'not-run',
   seen: { readonly readEveryRowAtOpen: boolean },
 ) {
+  const vector = structuredClone(given); // before anything of the driver's is asked
   const expected = vector.expect as Readonly<Record<string, unknown>>;
   /** Whether `abortedReads` cannot be asked of this part. */
   const unasked = seen.readEveryRowAtOpen && NOT_GRADED_AFTER_EVERY_ROW.includes(vector.id);
-  /** Every key and `failed`, each read once and copied before the next; all below looks at these. */
-  const got = observed === 'not-run' ? null : takeOver(observed, [...vector.observeVia, 'failed']);
+  // Each key is read once and copied before the next; all below looks at these.
+  const got = observed === 'not-run' ? null : new Map<string, unknown>();
+  // `failed` alone is asked again and again: before the first key and after each one. One answer that says so is enough, so
+  // it is not missed where a key sets it late, and no key takes it back. It counts also where it is inherited. Only a
+  // `failed` that is left out or `false` says that nothing failed; one that cannot be read does not.
+  let failed = false;
+  if (observed !== 'not-run' && got !== null) {
+    const ask = () => {
+      const word = takeOver(observed, ['failed'], ['failed']).get('failed');
+      if (word !== undefined && word !== false) failed = true;
+    };
+    ask();
+    for (const key of vector.observeVia) {
+      if (!got.has(key)) got.set(key, takeOver(observed, [key]).get(key));
+      ask();
+    }
+  }
   // An id that the case does not list is wrong also where nothing can be asked.
   const listedOnly = (list: unknown) => Array.isArray(list) && everyPlace(list, (id) => (expected.abortedReads as unknown[]).includes(id));
   const wrong = got === null ? [] : vector.observeVia.filter((key) => {
     if (key === 'readsBegun') return !keepsTheLimit(got.get(key), vector.steps as Step[]);
     return !(key === 'abortedReads' && unasked ? listedOnly(got.get(key)) : same(got.get(key), expected[key]));
   });
-  // Only a `failed` that is left out or `false` says that nothing failed; one that cannot be read does not.
-  if (got !== null && got.get('failed') !== undefined && got.get('failed') !== false) wrong.unshift('failed');
+  if (failed) wrong.unshift('failed');
   const notGraded = unasked && wrong.length === 0;
   const unlike = notGraded && got !== null
     ? vector.observeVia.filter((key) => key !== 'readsBegun' && !same(got.get(key), expected[key])) : [];

@@ -25,14 +25,14 @@ const judges = [
 describe.each(judges)('the judge of $name', ({ v, judge, right: more, list, also }) => {
   const right = (): Observed => ({ ...asExpected(v), ...structuredClone(more) });
 
-  it('finds nothing wrong in a right answer, and reads each key exactly once', () => {
+  it('finds nothing wrong in a right answer, and reads each key exactly once, but for `failed`', () => {
     const reads: Record<string, number> = {};
     const counted: Observed = {};
     for (const [key, value] of Object.entries({ ...right(), ...Object.fromEntries(also.map((one) => [one, false])) })) {
       Object.defineProperty(counted, key, { enumerable: true, get: () => { reads[key] = (reads[key] ?? 0) + 1; return value; } });
     }
     expect(judge(v, counted).wrong).toEqual([]);
-    expect(reads).toEqual(Object.fromEntries([...v.observeVia, ...also].map((key) => [key, 1])));
+    expect(reads).toEqual(Object.fromEntries([...v.observeVia.map((key) => [key, 1]), ...also.map((key) => [key, v.observeVia.length + 1])]));
   });
 
   it('judges a list as it was when it was read, whatever a later key does to it', () => {
@@ -47,6 +47,32 @@ describe.each(judges)('the judge of $name', ({ v, judge, right: more, list, also
     Object.defineProperty(got, key, { enumerable: true, get: () => { held.splice(0, held.length, ...good); return value; } });
     expect(judge(v, got)).toMatchObject({ passed: false, wrong: [list] });
     expect(held).toEqual(good); // the later key did mend it
+  });
+
+  it('takes a key as not given that is no longer the observation\'s own when it is read', () => {
+    const [first, later] = v.observeVia;
+    const full = right();
+    const { [later]: inherited, ...rest } = full;
+    const got: Observed = Object.assign(Object.create({ [later]: inherited }) as Observed, rest, { [later]: inherited });
+    Object.defineProperty(got, first, { enumerable: true, get: () => { delete got[later]; return full[first]; } });
+    expect(judge(v, got)).toMatchObject({ passed: false, wrong: [later] });
+    expect(got[later]).toEqual(inherited); // it could still be read, but it is inherited
+  });
+
+  it('judges by the case as it was given, whatever a key does to it', () => {
+    const mine = structuredClone(v);
+    const got = right();
+    const held = got[list];
+    Object.defineProperty(got, list, { enumerable: true, get: () => {
+      (mine.expect as Observed)[list] = ['wrong'];
+      return ['wrong'];
+    } });
+    expect(judge(mine, got)).toMatchObject({ passed: false, wrong: [list] });
+    const less = structuredClone(v);
+    const short = right();
+    delete short[v.observeVia.at(-1)!];
+    Object.defineProperty(short, list, { enumerable: true, get: () => { (less.observeVia as string[]).length = 1; return held; } });
+    expect(judge(less, short).passed).toBe(false);
   });
 
   it('takes a value that cannot be copied as wrong', () => {
@@ -73,6 +99,33 @@ describe('the word of a driver that a case of the detail panel has failed', () =
   it.each([['left out', null], ['undefined', { value: undefined }], ['false', { value: false }]])('counts for nothing when it is %s', (_, failed) => {
     expect(answer(graded, failed)).toMatchObject({ passed: true, wrong: [] });
     expect(answer(notGraded, failed)).toMatchObject({ passed: false, wrong: [], notGraded: true });
+  });
+
+  /** The right answer, with a getter for one key that first does something to the answer itself. */
+  const doing = (one: typeof graded, key: string, act: (got: Observed) => void, more: Observed = {}) => {
+    const got: Observed = { ...asExpected(one.v), ...structuredClone(one.right), ...more };
+    const value = got[key];
+    return Object.defineProperty(got, key, { enumerable: true, get: () => { act(got); return value; } });
+  };
+
+  it('counts also where it is inherited', () => {
+    const got = Object.assign(Object.create({ failed: true }) as Observed, asExpected(graded.v), structuredClone(graded.right));
+    expect(graded.judge(graded.v, got)).toMatchObject({ passed: false, wrong: ['failed'] });
+  });
+
+  it('is heard whenever it is given: set by any key, taken back by any key, or both', () => {
+    for (const one of [graded, notGraded]) {
+      const keys = one.v.observeVia;
+      const wrong = { passed: false, wrong: ['failed'], notGraded: false };
+      for (const key of keys) {
+        expect(one.judge(one.v, doing(one, key, (got) => { got.failed = true; })), `${key} sets it`).toMatchObject(wrong);
+        expect(one.judge(one.v, doing(one, key, (got) => { delete got.failed; }, { failed: true })), `${key} deletes it`).toMatchObject(wrong);
+      }
+      const both = doing(one, keys[0], (got) => { got.failed = true; });
+      const value = both[keys[1]];
+      Object.defineProperty(both, keys[1], { enumerable: true, get: () => { both.failed = false; return value; } });
+      expect(one.judge(one.v, both)).toMatchObject(wrong);
+    }
   });
 
   it.each<[string, PropertyDescriptor]>([
@@ -104,6 +157,23 @@ describe('what a judge takes over', () => {
     expect(taken.get('one')).toEqual([{ nested: [{ state: 'wrong' }] }]);
     expect(given.one).toEqual([{ nested: [{ state: 'right' }] }]);
     expect(taken.get('two')).toBe(true);
+  });
+
+  it('keeps an own key named __proto__ apart, and takes no date, set, map or object of a class for an empty one', () => {
+    const odd = JSON.parse('{ "__proto__": 1 }') as unknown;
+    const like = (value: unknown, expected: unknown) => same(takeOver({ value }, ['value']).get('value'), expected);
+    expect(like(odd, { x: 1 })).toBe(false);
+    expect(like(odd, {})).toBe(false);
+    expect(like({}, {})).toBe(true);
+    for (const value of [new Date(0), new Set(), new Map(), new (class Empty {})()]) expect(like(value, {})).toBe(false);
+  });
+
+  it('takes no key inside a value that is inherited by the time it is read', () => {
+    const inner = Object.create(null) as Observed;
+    Object.setPrototypeOf(inner, Object.assign(Object.create(null) as Observed, { later: 1 }));
+    Object.defineProperty(inner, 'first', { enumerable: true, get: () => { delete inner.later; return 1; } });
+    Object.defineProperty(inner, 'later', { enumerable: true, configurable: true, value: 1 });
+    expect(same(takeOver({ inner }, ['inner']).get('inner'), { first: 1, later: 1 })).toBe(false);
   });
 
   it('is like the expected value only when it is the same data', () => {

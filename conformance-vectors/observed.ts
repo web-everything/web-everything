@@ -1,18 +1,30 @@
 /**
  * How a published judge takes over what a driver observed. A judge reads each key once and copies what it got before it
  * reads the next one, so nothing that the driver does later, and no second answer of a getter, changes what is judged.
+ * The case itself is copied before the first read (`structuredClone`), since a driver holds the same object. After the last
+ * read a judge looks at its copies only. What a driver does to the language itself, such as a changed `Array.prototype`, is
+ * out of reach here.
  */
+
+const own = (value: object, key: string | number) => Object.prototype.hasOwnProperty.call(value, key);
 
 /** Stands in for an observation that could not be copied. It is like nothing that a case expects. */
 const NOT_COPIED = Symbol('an observation that could not be copied');
 
-/** The keys, each read once, in their order, with a copy of its value. `undefined` stays for a key without a value. */
-export function takeOver(observed: Readonly<Record<string, unknown>>, keys: readonly string[]): ReadonlyMap<string, unknown> {
+/**
+ * The keys, each read once, in their order, with a copy of its value. `undefined` stands for a key without a value. A key
+ * that is not the observation's own at the moment of its read is not given, but for those in `orInherited`.
+ */
+export function takeOver(
+  observed: Readonly<Record<string, unknown>>,
+  keys: readonly string[],
+  orInherited: readonly string[] = [],
+): ReadonlyMap<string, unknown> {
   const taken = new Map<string, unknown>();
   for (const key of keys) {
     if (taken.has(key)) continue;
     let value: unknown = NOT_COPIED;
-    try { value = copyOf(observed[key], []); } catch { /* it cannot be read or copied, and that is what is judged */ }
+    try { value = orInherited.includes(key) || own(observed, key) ? copyOf(observed[key], []) : undefined; } catch { /* it cannot be read or copied, and that is what is judged */ }
     taken.set(key, value);
   }
   return taken;
@@ -28,14 +40,21 @@ function copyOf(value: unknown, around: readonly object[]): unknown {
     const list: unknown[] = [];
     for (let i = 0; i < length; i += 1) {
       // An empty place is no value, and it ends the copy of a list that is long and empty.
-      if (!(i in value)) throw new TypeError('a list with an empty place');
+      if (!own(value, i)) throw new TypeError('a list with an empty place');
       list.push(copyOf(value[i], inside));
     }
     return list;
   }
-  if (Object.prototype.toString.call(value) !== '[object Object]') throw new TypeError('not plain data');
+  // A plain object, also one of another window, has nothing above it but the one object where every chain ends.
+  const above = Object.getPrototypeOf(value) as object | null;
+  if ((above !== null && Object.getPrototypeOf(above) !== null) || Object.prototype.toString.call(value) !== '[object Object]') {
+    throw new TypeError('not plain data');
+  }
   const copy = Object.create(null) as Record<string, unknown>;
-  for (const key of Object.keys(value)) copy[key] = copyOf((value as Record<string, unknown>)[key], inside);
+  for (const key of Object.keys(value)) {
+    if (!own(value, key)) throw new TypeError('an object that changes while it is read');
+    copy[key] = copyOf((value as Record<string, unknown>)[key], inside);
+  }
   return copy;
 }
 
@@ -53,5 +72,5 @@ export function same(a: unknown, b: unknown): boolean {
   const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>];
   const keys = Object.keys(left);
   return keys.length === Object.keys(right).length
-    && keys.every((key) => Object.prototype.hasOwnProperty.call(right, key) && same(left[key], right[key]));
+    && keys.every((key) => own(right, key) && same(left[key], right[key]));
 }

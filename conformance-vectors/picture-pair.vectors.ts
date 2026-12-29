@@ -70,10 +70,11 @@ const one = (
  * never a pass. `takenOut`: the web-only keys that a driver on another platform reports and does not grade.
  */
 export function judgePicturePair(
-  vector: ConformanceVectorSuite['vectors'][number],
+  given: ConformanceVectorSuite['vectors'][number],
   observed: Readonly<Record<string, unknown>>,
   takenOut: readonly ('pinch' | 'modal')[] = [],
 ) {
+  const vector = structuredClone(given); // before anything of the driver's is asked
   // The list is read once, by its places, and ends at the first wrong one; what is checked here is what is left out and
   // what is reported.
   const omitted: ('pinch' | 'modal')[] = [];
@@ -85,8 +86,8 @@ export function judgePicturePair(
   }
   const expected = vector.expect as Readonly<Record<string, unknown>>;
   const keys = vector.observeVia.filter((key) => !(omitted as readonly string[]).includes(key));
-  /** Each observation that is given, read once and copied before the next; every check below looks at these. */
-  const got = takeOver(observed, keys.filter((key) => Object.prototype.hasOwnProperty.call(observed, key)));
+  /** Each observation, read once and copied before the next; every check below looks at these. */
+  const got = takeOver(observed, keys);
   /** Keys that the observation does not give itself: left out, `undefined`, or only inherited. */
   const incomplete = keys.filter((key) => got.get(key) === undefined);
   const notSettled = keys.filter((key) => got.get(key) === 'not settled');
