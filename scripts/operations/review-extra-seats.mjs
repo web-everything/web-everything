@@ -18,6 +18,7 @@ import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
 import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
+import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
 import { ownReviewScratch, removeReviewScratch, retainReviewScratch, REVIEW_SCRATCH_PREFIXES } from '../lib/review-scratch.mjs';
@@ -1799,11 +1800,17 @@ export async function runRedTeam({ pr, repo, lanePath, loopPayload, env = proces
   try {
     if (!redTeamEnabled(env)) return { status: 'disabled', reason: `${RED_TEAM_ENV}=${env?.[RED_TEAM_ENV] ?? ''} ${EXTRA_SEATS_ENV}=${env?.[EXTRA_SEATS_ENV] ?? ''}`.trim() };
     if (!redTeamOwedFor(loopPayload)) return { status: 'not-owed', reason: notOwedReason(loopPayload) };
-    const read = loopPayload?.findings?.read;
+    let read = loopPayload?.findings?.read;
     let recovery;
     if (redTeamMode !== undefined) {
       recovery = redTeamRecoveryGuard({ pr, repo, head: read?.netBasis?.rev, redTeamMode, redTeamAdmission, env }, io);
       if (recovery.status) return recovery;
+      // Settlement may have seen a new break that the stored review predates. Carry the recovery
+      // guard's complete live-thread answer into the producer so it cannot repeat that policy skip.
+      if (recovery.hadSecurityFinding) {
+        read = { ...read, hadSecurityFinding: true };
+        loopPayload = { ...loopPayload, findings: { ...loopPayload.findings, read } };
+      }
     }
     const recording = record !== false && loopPayload?.replay !== true;
     const pass = await speculateRedTeam({ pr, repo, lanePath, read, loopPayload, claudeFindings: claudeFindingsFromLoop(loopPayload),
@@ -1904,7 +1911,8 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, e
       || priorComment === 'posted') return refuse('prior red-team result is not resumable');
     if (!priorRedTeamRow(records, pr, head, repo)) return refuse('no clean prior red-team row');
   }
-  return { records, ...(ruled ? { ruledResult: { id: release.id, at: release.at }, ruledFindings: release.findings } : {}) };
+  return { records, hadSecurityFinding: hadSecurityFinding(comments),
+    ...(ruled ? { ruledResult: { id: release.id, at: release.at }, ruledFindings: release.findings } : {}) };
 }
 
 /**

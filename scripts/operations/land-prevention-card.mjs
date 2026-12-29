@@ -975,7 +975,18 @@ export async function runLandPreventionCardCli(argv = [], {
     return { code: 1, result: null };
   }
   write(`land-prevention-card: starting (session ${input.session}) — pid ${process.pid}\n`);
-  const result = await land(input, { ...deps, write });
+  let result;
+  try { result = await land(input, { ...deps, write }); }
+  catch {
+    // A rejected call may already have made a card or PR. Report the loss without retracting
+    // the filing marker and authorizing a duplicate. Do not print the exception's values.
+    result = { ok: false, step: 'landing', reason: 'landing call threw; inspect the job before retrying' };
+    writeErr(`land-prevention-card: did not land — ${result.reason}\n`);
+    if (!input.dryRun && input.unfiled) {
+      reportUnfiled({ unfiled: input.unfiled, session: input.session, digest: input.digest, step: result.step });
+    }
+    return { code: 1, result };
+  }
   if (!result.ok) {
     writeErr(`land-prevention-card: did not land — ${result.step}: ${result.reason}\n`);
     // The approval that spawned this job already posted its filing marker; retract it so the guard is retried on

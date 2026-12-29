@@ -14,6 +14,7 @@ import { applyRedTeamGate } from '../red-team-gate-apply.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
 import { buildRoundCardsFilingInput, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
+import { couldBeSecurity, missingTestOnly } from '../../lib/review-red-team-policy.mjs';
 
 const repo = 'web-everything/web-everything', head = 'a'.repeat(40), PLAIN = 'blocks/button/button.ts';
 
@@ -52,6 +53,40 @@ function reduce({ correctness = BLOCKING, security = CLEAN, ...o } = {}) {
 }
 
 describe('review: ordinary findings become follow-ups', () => {
+  it.each([
+    ['coverage: no test', 'broken', false],
+    ['needs COVERAGE: no test', 'broken', false],
+    ['COVERAGE: no test', 'unrecoverable', false],
+    ['COVERAGE: no test', 'broken', true],
+  ])('missingTestOnly requires an exact leading label and recoverable impact: %s / %s', (summary, impactIfUnfixed, expected) => {
+    expect(missingTestOnly(finding({ category: 'logic', summary, impactIfUnfixed }))).toBe(expected);
+  });
+
+  it.each([
+    'anyone can read every customer record', 'any visitor can read the records',
+    'the list is publicly readable', 'arbitrary file read through the name',
+    'the ACL is not asked', 'the check of the caller is skipped', 'user input reaches eval',
+    'the page shows another customer record', 'the request uses unvalidated input',
+  ])('keeps an effect-only access finding in the strict review: %s', summary => {
+    const f = finding({ category: 'correctness', summary });
+    expect(couldBeSecurity(f)).toBe(true);
+    const v = reduce({ correctness: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.followUps).toBeUndefined();
+  });
+
+  it('a confirmed broken advisory claim beside a cosmetic correctness finding keeps its referral', () => {
+    const readPr = reader();
+    const declaration = reviewPrOperation({ readPr, codexAdvisory: true, minNonClaudeSeats: 0 });
+    const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: { summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic' })] },
+        judgeSecurity: CLEAN, judgeAdvisory: { summary: 's', findings: [finding({ category: 'logic', verdict: 'CONFIRMED', impactIfUnfixed: 'broken', line: 8 })] } } });
+    expect(v.verdict).toBe('changes');
+    expect(v.referrals).toHaveLength(1);
+    expect(v.referrals[0].original).toMatchObject({ category: 'logic', impactIfUnfixed: 'broken', line: 8 });
+    expect(v.followUps).toBeUndefined();
+  });
   it('a changes verdict from a seat other than security becomes an accept, with text, file and line kept', () => {
     const v = reduce();
     expect(v.verdict).toBe('accept');
@@ -113,8 +148,8 @@ describe('review: ordinary findings become follow-ups', () => {
     ['a broken finding not confirmed', finding({ verdict: 'PLAUSIBLE', impactIfUnfixed: 'broken' }), 0],
     ['a finding with no stated impact', finding({ impactIfUnfixed: undefined }), 0],
     ['a missing test with no stated impact', finding({ summary: 'COVERAGE: no test', impactIfUnfixed: undefined }), 0],
-    ['a sentence that starts with the word coverage', finding({ summary: "Coverage cleanup deletes the user's folder", verdict: 'CONFIRMED', impactIfUnfixed: 'broken' }), 1],
-    ['a COVERAGE: label on unrecoverable damage', finding({ summary: 'COVERAGE: no test', verdict: 'CONFIRMED', impactIfUnfixed: 'unrecoverable' }), 1],
+    ['a sentence that starts with the word coverage', finding({ category: 'logic', summary: "Coverage cleanup deletes the user's folder", verdict: 'CONFIRMED', impactIfUnfixed: 'broken' }), 1],
+    ['a COVERAGE: label on unrecoverable damage', finding({ category: 'logic', summary: 'COVERAGE: no test', verdict: 'CONFIRMED', impactIfUnfixed: 'unrecoverable' }), 1],
   ])('%s holds as today', (_name, held, referrals) => {
     const v = reduce({ correctness: { summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic', line: 9 }), held] } });
     expect(v.verdict).toBe('changes');
@@ -164,6 +199,40 @@ describe('review loop: the follow-up card never stands before the merge', () => 
       advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null });
     return { out, seen, appendLearning, publishNeedsYou };
   }
+
+  it('already-accepted findings are filed as follow-ups', async () => {
+    const findings = ['cosmetic', 'degraded'].map((impactIfUnfixed, i) => finding({
+      summary: `${impactIfUnfixed} layout issue`, line: i + 4, impactIfUnfixed,
+      disposition: 'nit', prevention: 'regression captured', preventionCaptured: true,
+      introduced: false, worseThanBase: false, parallelizable: true,
+    }));
+    const first = { summary: 'accepted with minor findings', findings };
+    expect(reduce({ correctness: first }).lensVerdicts.correctness).toBe('accept');
+    const fileItem = vi.fn(async () => ({ code: 0, lines: ['{}'] }));
+    const { out } = await loop(fileItem, { first });
+    expect(out.run.findings.confirm).toBe('accept');
+    expect(out.run.findings.reduce.followUps).toEqual(findings.map(f => expect.objectContaining(f)));
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(fileItem.mock.calls[0][0].digest).toContain(findings[0].summary);
+    expect(fileItem.mock.calls[0][0].digest).toContain(findings[1].summary);
+  });
+
+  it('a rejected landing call pools findings and requests attention', async () => {
+    let argv;
+    await loop(input => fileItemForPreventionViaLandingJob(input, { spawnJob: (card, o) => spawnPreventionLandingJob(card, { ...o,
+      spawnDetached: args => { argv = args.slice(1); return { pid: 42 }; }, logPathFor: () => 'job.log', resolveSettingsEnv: () => null }) }));
+    const publishNeedsYou = vi.fn(), appendLearning = vi.fn();
+    const { code } = await runLandPreventionCardCli(argv, {
+      land: async () => { throw new Error('token_x=madeupvalue'); }, publishNeedsYou, appendLearning, write: () => {}, writeErr: () => {},
+    });
+    expect(code).toBe(1);
+    expect(appendLearning).toHaveBeenCalledTimes(1);
+    expect(appendLearning.mock.calls[0][0].suggestion).toContain('the guard is inverted');
+    expect(validateEntry(appendLearning.mock.calls[0][0]).errors).toEqual([]);
+    expect(publishNeedsYou).toHaveBeenCalledTimes(1);
+    expect(publishNeedsYou.mock.calls[0][0]).toMatchObject({ repo, pr: 1234, head, kind: 'follow-up-findings-unfiled' });
+    expect(JSON.stringify([...appendLearning.mock.calls, ...publishNeedsYou.mock.calls])).not.toContain('madeupvalue');
+  });
 
   it('asks for a person when neither the card nor the learnings pool can take the findings; the accept stays', async () => {
     const refuse = async () => ({ code: 1, lines: ['token_x=madeupvalue'] });

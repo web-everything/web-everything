@@ -3178,7 +3178,6 @@ export function reviewPrOperation({
         const referred = noWayIn ? referrals.filter((r) => !missingTestOnly(r.original)) : referrals;
         const basis = buildPanelFindings(verdictAdmitted);
         const followUp = noWayIn && retiredOnOneAnswer.length === 0 && referred.length === 0
-          && (panelVerdict !== VERDICTS.ACCEPT || referrals.length > 0)
           // A send-back that names no finding states no impact.
           && (panelVerdict !== VERDICTS.CHANGES || basis.length > 0 || referrals.length > 0)
           && !basis.some(holdsNoWayIn);

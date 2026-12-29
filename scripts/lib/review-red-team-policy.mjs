@@ -108,6 +108,8 @@ const SECURITY_WORDS = new RegExp([
   'expos', 'inner ?html', 'wrong ?origin', 'post ?message', 'click ?jack', 'sym ?link', 'allow ?list', 'signature', 'unsigned',
   'certificate', 'another ?user', 'another ?tenant', 'who ?calls', 'authority', 'shell', 'command ?execution', 'plain ?text',
   'clear ?text', 'unencrypt', 'denial ?of ?service', 'toctou', 'race ?condition', 'overflow', 'use ?after ?free',
+  'anyone', 'any ?visitor', 'publicly', 'arbitrary ?file', '(?:another|other) ?customer', 'unvalidated',
+  '\\beval\\b', '\\bacls?\\b', '\\bcaller\\b',
   ...['cors', 'csp', 'jwt', 'sso', 'sqli', 'sql injection', 'xxe', 'idor', 'redos', 'dos', 'roles?'].map(w => `\\b${w}\\b`),
 ].join('|'));
 const FINDING_TEXT = ['category', 'findingClass', 'summary', 'title', 'claim', 'detail', 'message', 'description',
