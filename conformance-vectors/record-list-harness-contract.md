@@ -13,12 +13,14 @@ never asks for class names or a markup shape.
   A value written NaN or Infinity in a case is that JavaScript number, also when the cases are passed on as JSON, which
   cannot hold it.
 - `set`: on the same row, still in the page, set these `attributes` and `properties` in one turn of the script. After a
-  refusal or a hidden entry read the row in that same turn, without waiting; after anything else wait until it is drawn.
+  refusal or a hidden entry, first read in that same turn, without waiting, what must be gone: `noText`, `notTold`,
+  `pressAction` and `followed`. Then wait until the row is drawn and read every key, these four again; a key that was
+  read twice holds only if both readings do. After anything else wait until it is drawn.
 - Where `render` has `elements`, build each one as below and give it to the row in the place that its `slot` names
   (on the web a child of the row with that `slot`), in the order of the list, before the row is connected. Its `id` is
   only how a case and a driver name it. A press on a link of the page is followed as on any page.
 - `reword`: the page sets the `words` of the element `element` to these, and waits until the row is drawn.
-- `unmark`: the page takes the mark of decoration off the element `element`, and waits until the row is drawn.
+- `unmark`: the page takes every mark of decoration off the element `element`, and waits until the row is drawn.
 - `render-list`: build one `list` with `attributes`, holding this many `records` before it is connected, and wait until it is
   drawn: `list` (`we-record-list`), `tiles` (`we-record-tiles`), `group` (`we-record-group`) or `items` (`we-record-items`).
   A record is a row with a title, or in `tiles` a tile with a label and a value, or in `items` a text. The language and the
@@ -36,7 +38,7 @@ An element's `kind` says what the driver builds:
 | `button` | a button that shows `words` |
 | `badge` | a plain element that shows `words`, takes no focus and no press, and has `name`, where given, as its name for assistive technology |
 | `field` | a text field for one line, whose label for assistive technology is `name` |
-| `drawing` | a picture with no text in it, with `name`, where given, as its name for assistive technology |
+| `drawing` | a picture with no text in it, with `name`, where given, as its name for assistive technology; by itself it carries no mark of decoration (on the web no `aria-hidden` and no empty `alt`) |
 | `image` | an image with an empty text alternative (on the web `alt=""`), which the page thereby calls decoration |
 | `closed` | an element that shows `words` but lets no code outside it read them (on the web, inside a shadow root of its own), with `name`, where given, as its name for assistive technology |
 
@@ -75,9 +77,9 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `elementsShown` | the `id` of each element of the case that a reader sees in the row, in the order shown |
 | `elementsKept` | of those, the `id` of each that is the very element the page gave, not a copy or a rebuilt one, unchanged by the row, and still a direct child of it |
 | `toldInOrder` | the expected texts that assistive technology gets from the row in this order (stop at the first that it does not) |
-| `notTold` | the expected texts that assistive technology does not get from the row |
+| `notTold` | the expected texts that assistive technology does not get from the row, neither in its text nor in the name of anything in it |
 | `followed` | the one address followed when the middle of the page's own link is pressed; `null` when the press follows nothing |
-| `elementsClear` | whether every point inside each of the page's links and buttons leads to that element |
+| `elementsClear` | whether every point inside each of the page's links, buttons and fields leads to that element |
 | `warned` | whether the developer was given a warning about this row |
 | `saysMissing` | whether visible words say, in the place of an element of the page, that a value is missing there |
 | `emptyTimes` | how many times the text of `empty` is in sight in the list |
@@ -143,8 +145,13 @@ a button that leads nowhere.
 | does not know the attribute that refuses | `refused-by-attribute-says-so` `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` `pressAction` |
 | shows no refusal where there is no address | `refused-by-attribute-with-no-address` | `text` `saysRefused` |
 | draws a button for a refused action | `refused-by-attribute-with-no-address` `a-refused-action-beside-an-element-says-so` | `tabStops` `pressAction` |
-| keeps its first drawing when something is set later | `refusal-set-later` `address-set-later` `hidden-title-set-later` `a-refusal-that-comes-later-takes-the-element-out` | `tabStops` `saysRefused` `pressAction` `noText` `saysHidden` |
-| leaves the place of a hidden title blank | `hidden-title-set-later` | `saysHidden` |
+| keeps its first drawing when something is set later | `refusal-set-later` `address-set-later` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-refusal-that-comes-later-takes-the-element-out` | `tabStops` `saysRefused` `pressAction` `noText` `notTold` `saysHidden` |
+| leaves the place of a hidden title blank | `a-hidden-title-has-no-link` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-hidden-title-shows-no-element` | `saysHidden` |
+| shows a hidden title | `a-hidden-title-has-no-link` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-hidden-title-shows-no-element` | `noText` `notTold` |
+| keeps the link of a hidden title | `a-hidden-title-has-no-link` `a-title-hidden-later-loses-its-link` | `tabStops` |
+| names the action after a title that is hidden | `hidden-title-set-later` `a-hidden-title-shows-no-element` | `notTold` |
+| drops the action with a hidden title | `hidden-title-set-later` `a-hidden-title-shows-no-element` | `actionShown` |
+| takes away what is refused or hidden only with the redraw | `refusal-set-later` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-refusal-that-comes-later-takes-the-element-out` | `noText` `notTold` `pressAction` `followed` |
 | takes false for no link given | `refused-by-false-says-so` | `tabStops` `saysRefused` |
 | keeps one line on a narrow screen | `narrow-screen-keeps-the-action` | `sideScroll` |
 | hides the action on a narrow screen | `narrow-screen-keeps-the-action` | `actionShown` `tabStops` |

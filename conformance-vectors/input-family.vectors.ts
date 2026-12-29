@@ -46,7 +46,7 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('checks-are-the-inputs', [text({ type: 'email' }), type('ada'), leave], {
       inputType: 'email', valid: false, checkPasses: false,
     }),
-    field('unknown-type-is-text', [text({ type: 'colour' })], { inputType: 'text' }),
+    field('unknown-type-is-text', [text({ type: 'date' })], { inputType: 'text' }),
     field('label-seen-and-pressed', [text(), { do: 'pressLabel' }], {
       name: 'Email', labelSeen: true, focused: 'field',
     }),
@@ -127,6 +127,18 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('arrow-keys-step', [
       number({ min: '0', step: '2', value: '4' }), focus, key('ArrowUp'), key('ArrowUp'), key('ArrowDown'),
     ], { value: 6, events: ['input', 'change', 'input', 'change', 'input', 'change'], focused: 'field' }),
+    field('steps-start-at-the-value-attribute', [
+      number({ step: '2', value: '1' }), press('more'), read('value', 'invalid'), { do: 'set', value: '4' },
+      read('value', 'invalid'), press('more'), read('value', 'invalid'),
+    ], {
+      readings: [{ value: 3, invalid: false }, { value: 4, invalid: true }, { value: 5, invalid: false }],
+    }),
+    field('min-starts-the-steps-before-the-value', [
+      number({ min: '0', step: '2', value: '1' }), read('value', 'invalid'), press('more'), read('value', 'invalid'),
+    ], { readings: [{ value: 1, invalid: true }, { value: 2, invalid: false }] }),
+    field('steps-start-at-0-without-min-and-value', [
+      number({ step: '2' }), type('3'), leave, read('value', 'invalid'), press('more'), read('value', 'invalid'),
+    ], { readings: [{ value: 3, invalid: true }, { value: 4, invalid: false }] }),
     field('no-steps', [number({ 'no-steps': true })], { buttons: [] }),
     field('scrolling-changes-nothing', [number({ value: '7' }), focus, scroll], { value: 7, events: [] }),
     field('unit-beside-the-number', [number({ label: 'Weight', name: 'weight', unit: 'kg', value: '12' })], {

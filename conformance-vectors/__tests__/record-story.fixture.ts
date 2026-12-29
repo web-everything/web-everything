@@ -56,7 +56,7 @@ export const samples = [
   'keeps the time beside the line on a narrow window', 'needs sideways scrolling', 'cuts off a long word',
   'names nothing day', 'names nothing gap', 'names nothing time', 'says the state by colour alone',
   // Cases of one kind each.
-  'keeps a hidden title in an attribute', "says a hidden title in the action's name",
+  'keeps the link of a hidden title', 'keeps a hidden title in an attribute', "says a hidden title in the action's name",
   'puts a first entry without a time under the last day', 'says a gap after an end that it cannot read',
   'measures from the start of an entry whose end is a date alone', 'forgets an end that is a date alone after the next entry',
   'says no gap any more after an end that is a date alone',
@@ -392,8 +392,12 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
     if (stateWord && at.tone && is('says the state by colour alone')) stateWord = '';
     if (stateWord) states[id] = stateWord;
     if (refused && !is('drops a refused link without a word')) saysRefused.push(id);
-    const linkedTitle = at.href !== undefined && !refused && !hiddenTitle && !is('drops the link of the title');
-    if (linkedTitle) tabStops.push(title);
+    const linkedTitle = at.href !== undefined && !refused && !is('drops the link of the title')
+      && (!hiddenTitle || is('keeps the link of a hidden title'));
+    if (linkedTitle) {
+      tabStops.push(hiddenTitle ? 'hidden' : title);
+      attributesWritten.push(at.href!);
+    }
     const action = is('drops the action') ? '' : at.action ?? '';
     // The action is named after what the row says as its title: for a hidden one, that it is hidden.
     const actedOn = hiddenTitle && !is("says a hidden title in the action's name") ? 'hidden' : at.title;

@@ -29,6 +29,7 @@ export const samples = [
   'keeps the choice when value is taken away', 'forgets a value that no option has yet',
   'sends events when the option of the value comes', 'loses the choice when the options are drawn anew',
   'clears the choice on a reset',
+  'keeps the old form value on a reset',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -110,6 +111,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const sent = (): Record<string, string[]> => {
     if (disabled() && !is('sends a disabled control')) return {};
     const name = attr('name')!;
+    if (kept !== undefined && is('keeps the old form value on a reset')) return { [name]: [kept] };
     if (chosen === null) {
       if (kept !== undefined) return { [name]: [kept] };
       return is('sends an empty value when none is chosen') ? { [name]: [''] } : {};
@@ -214,6 +216,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       // New options with the same values, in one go: nothing that the page or the reader could see has changed.
       if (is('loses the choice when the options are drawn anew')) chosen = null;
     } else if (s.do === 'reset') {
+      if (is('keeps the old form value on a reset') && chosen !== null) kept = chosen;
       chosen = is('clears the choice on a reset') ? null : start();
     } else if (s.do === 'remove') {
       options = options.filter((o) => o.value !== s.value);

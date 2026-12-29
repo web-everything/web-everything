@@ -1244,7 +1244,9 @@ describe('attributes and properties of different names', () => {
         kind: 'class', name: block.exports?.[0] || block.name, customElement: true, tagName: `we-${block.id}`,
         attributes: entries(block.attributes).map(typed),
         members: entries(block.properties).map((p) => ({ kind: 'field', ...typed(p) })),
-        events: entries(block.events).map((e) => ({ name: e.name, type: { text: e.class || 'CustomEvent' } })),
+        // Two elements of a block may each send an event of the same name; here the block is one element, so the first counts.
+        events: entries(block.events).filter((e, i, all) => !all.slice(0, i).some((before) => (
+          before.name === e.name && before.on && e.on && !before.on.some((tag) => e.on.includes(tag))))).map((e) => ({ name: e.name, type: { text: e.class || 'CustomEvent' } })),
       };
       for (const target of TARGETS) expect(() => parses(generateWrapper(declaration, target), target), file).not.toThrow();
     }

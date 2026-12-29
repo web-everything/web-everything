@@ -13,10 +13,10 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, cpSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, cpSync, symlinkSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
-import { join, dirname, resolve, sep } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { reconcileScope } from '../scope-reconcile.mjs';
 import { ROUTE_ENTRIES } from '../../lib/route-import-graph.mjs';
@@ -89,20 +89,14 @@ beforeAll(() => {
   // The transcript check imports this skill module during CLI startup.
   cpSync(join(WE_ROOT, 'skills-src', 'inspect-codex-transcript'),
     join(clone, 'skills-src', 'inspect-codex-transcript'), { recursive: true });
-  // backlog.mjs reads `scope:` through gray-matter via createRequire — resolution walks up from
-  // <clone>/scripts, so the clone needs a node_modules to find it. We resolve `gray-matter`'s REAL
-  // install location via this process's OWN module resolution (`createRequire(...).resolve(...)`)
-  // rather than assuming `WE_ROOT/node_modules` is populated: a harness-sandboxed Claude Code agent
-  // worktree (`.claude/worktrees/agent-*`, created by the `isolation: "worktree"` mechanism) can have
-  // an absent or stray near-empty `node_modules` of its own, since nothing ever ran `npm install`
-  // there — CI and every normal checkout always run `npm ci` first, so this only bites a worktree that
-  // never got one. Resolving via `createRequire` walks up the directory tree exactly the way the
-  // running test process itself resolves `gray-matter` (and the way Node's own `require` would from
-  // `<clone>/scripts`), so it always lands on wherever `gray-matter` truly lives — it can never point
-  // at an empty/nonexistent directory the way `WE_ROOT/node_modules` could.
-  const grayMatterEntry = createRequire(import.meta.url).resolve('gray-matter');
-  const grayMatterNodeModules = grayMatterEntry.slice(0, grayMatterEntry.lastIndexOf(`${sep}node_modules${sep}`) + `${sep}node_modules`.length);
-  symlinkSync(grayMatterNodeModules, join(clone, 'node_modules'), 'dir');
+  // backlog.mjs loads gray-matter (`scope:`) and, through review-escalation, markdown-it. Resolution walks up
+  // from <clone>/scripts, so the clone needs a node_modules holding both. We take the folder this process's own
+  // lookup finds them in, walking up: a sandboxed agent worktree can have an empty `WE_ROOT/node_modules`.
+  // The folder is the one the packages are visible from, not where their files really are: under pnpm the real
+  // folder of one package holds only that package's own dependencies.
+  const installed = createRequire(import.meta.url).resolve.paths('gray-matter')
+    .find((dir) => ['gray-matter', 'markdown-it'].every((name) => existsSync(join(dir, name))));
+  symlinkSync(installed, join(clone, 'node_modules'), 'dir');
   mkdirSync(join(clone, '.claude', 'skills', 'batch-backlog-items'), { recursive: true });
   mkdirSync(join(clone, 'backlog'), { recursive: true });
   // `src/_includes/` must be TRACKED before the per-test presentation file is written into it: plain
@@ -221,10 +215,11 @@ describe('backlog.mjs resolve — the #2803 guard, wired (CLI)', () => {
     // printed note and the resolve must still succeed. This is the row that proves a git hiccup can never
     // block a resolve (and, incidentally, why the fixture above must be git-initialised to mean anything).
     const bare = mkdtempSync(join(tmpdir(), 'we-scope-reconcile-nogit-'));
+    const installed = realpathSync(join(clone, 'node_modules'));
     try {
       cpSync(join(clone, 'scripts'), join(bare, 'scripts'), { recursive: true });
       cpSync(join(clone, 'skills-src'), join(bare, 'skills-src'), { recursive: true });
-      symlinkSync(join(WE_ROOT, 'node_modules'), join(bare, 'node_modules'), 'dir');
+      symlinkSync(installed, join(bare, 'node_modules'), 'dir');
       mkdirSync(join(bare, '.claude', 'skills', 'batch-backlog-items'), { recursive: true });
       mkdirSync(join(bare, 'backlog'), { recursive: true });
       writeFileSync(join(bare, 'backlog', '8204-nogit.md'), scopedItem());

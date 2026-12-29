@@ -133,7 +133,7 @@ for `limitAt`, `limitPast`, `limitContrast` and `sameFill`, which need drawn pix
 The keys below are read from the web's tags, attributes, roles and `data-` names. **Only the web can grade them:**
 `role`, `noRole`, `anyRole`, `noElement`, `noNativeValue`, `noTooltip`, `pieces`, `pieceWords`, `hiddenFromAt`,
 `tone`, `missing`, `missingWords`, `exposedToAt`, `openSaid`, `elementsKept`, `noNativeZones`, `meters`, `metersHeard`, `limitSilent` and
-`piecesInOrder`, `limitLines`.
+`piecesInOrder`, `limitLines`, `noRoles`.
 
 A driver on another platform grades the other keys from what its reader gets and maps `attributes` to the inputs
 of its own part. Where a key speaks of "the element with the role", it means the element that a screen reader
@@ -270,19 +270,24 @@ source: after a change there, run `pnpm run gen:plain-parts-vectors`. A test fai
 
 Suite: `button.vectors.ts`; the rules are on the button's block page. It is not one of the five suites above, and
 `plain-parts.vectors.json` does not hold it. The steps and keys above hold, with these. `name` is the accessible name
-of the native `button` or `a`. "The native element" is that element.
+of the native `button` or `a`. "The native element" is that element. A case with a key that a driver cannot read is
+reported as incomplete, with the name of each such key, and never as passed.
 
 | Step | What the driver does |
 |---|---|
 | `set` | set these `attributes` on the last part built, after it is drawn, as a page does (on the tag, or through what the factory returns), then wait until it has drawn again. With `properties`, set these properties of the tag instead. No step of the reader takes place |
 
-`activate` acts as a reader's input does, also on a disabled button, and stops a link from leaving the page.
-Where the part draws nothing, `click` sends a native `click` to the tag itself. In `children`, an entry with the element `svg` is an SVG element given by the page.
+`activate` acts as a reader's input does, also on a disabled button, and stops a link from leaving the page. It keeps
+for `followed` each address that a press tries to open.
+Where the part draws nothing, `click` sends a native `click` to the tag itself. Where it draws words and no native
+element, `click` presses those words. In `children`, an entry with the element `svg` is an SVG element given by the page.
 
 | Key | The driver returns |
 |---|---|
 | `nativeType` | the `type` in effect on the native `button`; `null`: there is none |
-| `linkTo` | the `href` attribute of the native link; `null`: there is no link |
+| `linkTo` | where the native link leads; `null`: there is no link. The driver resolves the link's `href` and the expected address against the same base, that of the page. Where both give the same address it returns the expected one as written, else the address that the `href` resolves to |
+| `followed` | the addresses that the presses of the case tried to open, in order, equal ones too, each resolved against the page's base; it counts whether the link or a script tried it; `[]`: none |
+| `noRoles` | the roles of the expected list that no element of the part has, given or implicit, in the expected order |
 | `pressedState` | what assistive technology gets as pressed: `true` or `false`; `null`: the part is no switch |
 | `expandedState` | what assistive technology gets as expanded: `true` or `false`; `null`: nothing |
 | `pressedProperty` | the `pressed` property of the tag, read after the last step |
@@ -323,6 +328,7 @@ pass every case for which it has no line. The names of the cases are those under
 | reads false where it is no switch | `switch/plain-button-reads-null` | `pressedProperty` |
 | reads false where it is no switch | `switch/null-ends-the-switch` | `pressedProperty` |
 | reads false where it is no switch | `switch/open-makes-no-switch` | `pressedProperty` |
+| reads false where it is no switch | `switch/open-true-makes-no-switch` | `pressedProperty` |
 | stays a switch when the page sets null | `switch/null-ends-the-switch` | `pressedState` `pressedProperty` |
 | takes no pressed that is set as a property | `switch/property-makes-a-switch` | `pressedState` `pressedProperty` |
 | takes no pressed that is set as a property | `switch/false-as-a-property-keeps-the-switch` | `pressedState` `pressedProperty` |
@@ -336,14 +342,14 @@ pass every case for which it has no line. The names of the cases are those under
 | tells the page when it sets pressed | `state/pressed-set-by-the-page` | `told` |
 | tells the page when it sets open | `state/open-set-by-the-page` | `told` |
 | stays closed when the page sets open | `state/open-set-by-the-page` | `expandedState` |
-| allows a javascript address | `address/javascript-is-refused` | `anyRole` `partWords` |
-| allows a javascript address | `address/set-later-is-checked-too` | `anyRole` `partWords` |
-| finds javascript only where it is written plainly | `address/disguised-javascript-is-refused` | `anyRole` `partWords` |
-| allows a data address | `address/data-is-refused` | `anyRole` `partWords` |
+| allows a javascript address | `address/javascript-is-refused` | `noRoles` `partWords` `followed` |
+| allows a javascript address | `address/set-later-is-checked-too` | `noRoles` `partWords` `followed` |
+| finds javascript only where it is written plainly | `address/disguised-javascript-is-refused` | `noRoles` `partWords` `followed` |
+| allows a data address | `address/data-is-refused` | `noRoles` `partWords` `followed` |
 | refuses a mailto address | `address/mailto-is-allowed` | `role` `linkTo` |
 | counts Enter twice on a button | `press/enter-counts-once` | `clicks` |
 | does not turn a switch over with Space | `press/space-counts-once` | `pressedState` `told` |
-| counts Space on a link | `press/link-takes-enter-only` | `clicks` |
+| counts Space on a link | `press/link-takes-enter-only` | `clicks` `followed` |
 | keeps name, value and form on the tag | `native/attributes-reach-the-element` | `nativeAttributes` |
 | tells the page of a press on a disabled button | `native/disabled-tells-nothing` | `told` |
 | lets a link with open show and hide | `kind/link-shows-and-hides-nothing` | `expandedState` `told` |
@@ -352,13 +358,27 @@ pass every case for which it has no line. The names of the cases are those under
 | turns a switch on but never off | `switch/second-press-turns-it-off` | `pressedState` `told` `stateWhenTold` |
 | ends the switch when the page sets false | `switch/false-as-a-property-keeps-the-switch` | `pressedState` `pressedProperty` |
 | makes a switch of a button that gets open | `switch/open-makes-no-switch` | `pressedState` `pressedProperty` `told` |
+| makes a switch of a button that gets open | `switch/open-true-makes-no-switch` | `pressedState` `pressedProperty` `told` |
 | opens but never closes | `controls/second-press-closes` | `expandedState` `told` `stateWhenTold` |
 | takes pressed before controls | `controls/pressed-is-not-used` | `pressedState` `expandedState` `told` |
 | takes no open that is set as a property | `state/open-as-a-property` | `expandedState` |
 | takes no open that is set as a property | `state/open-false-as-a-property` | `expandedState` |
 | takes false for open as true when it is set as a property | `state/open-false-as-a-property` | `expandedState` |
-| refuses only javascript and data | `address/vbscript-is-refused` | `anyRole` `partWords` |
-| refuses only javascript and data | `address/unknown-scheme-is-refused` | `anyRole` `partWords` |
-| checks only the first address | `address/set-later-is-checked-too` | `anyRole` `partWords` |
+| refuses only javascript and data | `address/vbscript-is-refused` | `noRoles` `partWords` `followed` |
+| refuses only javascript and data | `address/unknown-scheme-is-refused` | `noRoles` `partWords` `followed` |
+| checks only the first address | `address/set-later-is-checked-too` | `noRoles` `partWords` `followed` |
 | refuses a tel address | `address/tel-is-allowed` | `role` `linkTo` |
 | refuses a relative address | `address/relative-is-allowed` | `role` `linkTo` |
+| keeps a handler that opens a refused address | `address/javascript-is-refused` | `followed` |
+| keeps a handler that opens a refused address | `address/disguised-javascript-is-refused` | `followed` |
+| keeps a handler that opens a refused address | `address/data-is-refused` | `followed` |
+| keeps a handler that opens a refused address | `address/vbscript-is-refused` | `followed` |
+| keeps a handler that opens a refused address | `address/unknown-scheme-is-refused` | `followed` |
+| keeps a handler that opens a refused address | `address/set-later-is-checked-too` | `followed` |
+| draws a button where the address is refused | `address/javascript-is-refused` | `noRoles` |
+| draws a button where the address is refused | `address/disguised-javascript-is-refused` | `noRoles` |
+| draws a button where the address is refused | `address/data-is-refused` | `noRoles` |
+| draws a button where the address is refused | `address/vbscript-is-refused` | `noRoles` |
+| draws a button where the address is refused | `address/unknown-scheme-is-refused` | `noRoles` |
+| draws a button where the address is refused | `address/set-later-is-checked-too` | `noRoles` |
+| makes a switch of a button that gets open true | `switch/open-true-makes-no-switch` | `pressedState` `pressedProperty` `told` |

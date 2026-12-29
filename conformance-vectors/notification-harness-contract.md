@@ -47,7 +47,7 @@ key, one sample that breaks that key MUST fail.
 | `shown` | the messages of the notifications that are seen, in reading order |
 | `shownEach` | what `shown` returns at each `look` step, in order |
 | `said` | one entry for each announcement that assistive technology gets from the region, in order, from the start of the case: `politely` or `at once`, then `: `, then the words announced, parts joined by one space. A word that only names the kind is left out of the entry |
-| `events` | one entry for each notification event that reached the document, in order, from the start of the case: `shown`, the id and the severity; `dismissed`, the id and the reason; or `action`, the id and the action's id. Where one step closes one and shows another, the `dismissed` entry is written first. Where one `clear` closes several, their entries are written in the order in which they came |
+| `events` | one entry for each notification event that reached the document, in order, from the start of the case: `shown`, the id and the severity; `dismissed`, the id and the reason; or `action`, the id and the action's id. Where one step closes one and shows another, the `dismissed` entry is written first. Where one `clear` closes several, their entries stand in the order in which the events came, which is that of the `show` steps that first gave their ids |
 | `eventBubbles` | whether every one of these events reaches a listener on the document |
 | `eventCancelable` | whether any of these events says that it can be cancelled |
 | `returned` | for each `show` step in order, the id it returned: the given id as it is, `new` for an id that is not empty and that no other notification has, when none was given |
@@ -93,6 +93,7 @@ implementation with such a fault may fail more cases. The case names are short f
 | sends an event for an update | `same-id-while-shown` | `events` |
 | adds a second one for the id of one that waits | `same-id-while-waiting` | `shown` |
 | moves a changed one that waits to the end | `same-id-while-waiting` | `shown` |
+| announces a changed one while it waits | `same-id-while-waiting` | `said` |
 | says everything politely | `said-politely-or-at-once` | `said` |
 | leaves the words of the action out | `said-politely-or-at-once` | `said` |
 | says the words of the close button after the action | `said-politely-or-at-once` | `said` |
@@ -132,6 +133,7 @@ implementation with such a fault may fail more cases. The case names are short f
 | cannot close one that waits | `dismiss-from-the-page` | `events` |
 | sends an event for an unknown id | `dismiss-from-the-page` | `events` |
 | lets one that waits move up while it clears | `clear-with-some-waiting` | `shown` `said` `events` |
+| tells of a clear newest first | `clear-with-some-waiting` | `events` |
 | starts the time again when it is moved | `region-moved` | `shown` |
 | loses the ones that wait when it is moved | `region-moved` | `shown` |
 | falls behind the page when it is moved | `region-moved` | `above` |

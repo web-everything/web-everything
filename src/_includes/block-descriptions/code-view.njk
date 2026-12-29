@@ -20,7 +20,7 @@
   <li id="cv-7"><strong>CV-7 Copied or not.</strong> After a press the part MUST say in words whether it worked, for sight and for assistive technology, and the focus stays on the button. It says "copied" only when the source is on the clipboard; where the browser has no clipboard or refuses, it says that it failed.</li>
   <li id="cv-8"><strong>CV-8 The event.</strong> <code>code-copy</code> bubbles and says after the attempt whether it worked (<code>detail.ok</code>), with the text (<code>detail.text</code>).</li>
   <li id="cv-9"><strong>CV-9 Scrolling.</strong> Source wider than its space scrolls inside a region that the keyboard can reach and that has a name (<code>label</code>, else the part's own word); the page doesn't scroll sideways. Source that fits is no stop for the keyboard.</li>
-  <li id="cv-10"><strong>CV-10 Change.</strong> Setting <code>code</code> or <code>language</code> later shows the new source or colours in place, and keeps the focus on the button if it was there.</li>
+  <li id="cv-10"><strong>CV-10 Change.</strong> Setting <code>code</code> or <code>language</code> later shows the new source or colours in place, and keeps the focus on the button, where the button remains. When the button that had the focus goes (<a href="#cv-11">CV-11</a>), the focus goes to the part, which is then able to take it.</li>
   <li id="cv-11"><strong>CV-11 Empty.</strong> With no source the part says that there is nothing to show, and has no copy button.</li>
 </ul>
 <p><a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) apply, to the highlight colours too: 4.5 to 1 on their ground, light and dark.</p>
@@ -43,7 +43,7 @@
 
 <h3>Usage</h3>
 <we-code-view><pre><code class="language-html">&lt;code-view language="html" label="Country list"&gt;
-  &lt;drop-list options="@countries"&gt;&lt;/drop-list&gt;
+  &lt;pre&gt;&lt;code&gt;&amp;lt;drop-list options="@countries"&amp;gt;&amp;lt;/drop-list&amp;gt;&lt;/code&gt;&lt;/pre&gt;
 &lt;/code-view&gt;</code></pre></we-code-view>
 
 <h3>Contract</h3>

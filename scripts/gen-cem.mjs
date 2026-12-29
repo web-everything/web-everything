@@ -260,6 +260,10 @@ export const cemModules = (b, tokenGroups) => {
   }));
 
   const own = mainIsElement ? [] : [{ kind: 'class', name: declName, ...about, ...weExtension(b) }];
+  // A property of a class that is no element, such as a behavior on a native element, names that class as `class`.
+  const classes = new Map();
+  for (const p of asEntries(b.properties).filter((p) => p.class)) classes.set(p.class, [...(classes.get(p.class) || []), p]);
+  for (const [name, properties] of classes) own.push({ kind: 'class', name, members: cemMembers({ properties }) });
   const elsewhere = new Map(); // module path → the elements that come from it
   for (const [i, decl] of [declaration, ...extraDecls].entries()) {
     const module = tags[i]?.module;

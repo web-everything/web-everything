@@ -44,7 +44,7 @@ order shown. A list "per lane" has one entry per lane that the part lists, in or
 | `toneSaid` | per row, the tone that words in the row give (the tone word, or the implementation's wording for it), or `null` |
 | `rowTexts` | per row, the second text as written, or `null` |
 | `drawingHidden` | whether assistive technology gets nothing from the drawing |
-| `textRead` | the expected texts that assistive technology gets from the part |
+| `textRead` | the expected texts that assistive technology gets from the part, rows open |
 | `windowSaid` | the start and the end of the period that visible words give, as two moments, or `null` when they give none |
 | `zoneSaid` | the zone that visible words name for the times, as an IANA name; a zone named by its city counts |
 | `yearsSaid` | the years written in the words about the period, each once, in order |
@@ -78,7 +78,8 @@ platform cannot read is reported as incomplete, with the name of each such key, 
 
 ## Faulty samples
 
-Each sample MUST fail the keys of its line in its case, and MUST NOT fail any other case.
+A sample that fails several cases has a line for each. It MUST fail every key of a line in the case of that line, and MUST
+pass every case for which it has no line.
 
 | Faulty sample | Case | Keys |
 |---|---|---|
@@ -140,6 +141,10 @@ Each sample MUST fail the keys of its line in its case, and MUST NOT fail any ot
 | gives the focus to the record now at that place when its key is gone | `redraw/a-record-that-is-gone-leaves-the-focus-on-the-part` | `focusOn` |
 | draws after each change | `redraw/changes-in-one-turn-are-one-redraw` | `redraws` |
 | writes the key on the mark | `redraw/a-key-is-never-shown` | `nowhere` |
+| keeps a hidden label in a tooltip | `hidden/a-hidden-entry-after-another-hides-too` | `nowhere` |
+| links the address of a hidden label | `hidden/a-hidden-entry-after-another-hides-too` | `linkTargets` `nowhere` |
+| takes every missing label for no value | `hidden/a-hidden-entry-after-another-hides-too` | `reasonsSaid` |
+| reads only the first entry of a list of entries | `hidden/a-hidden-entry-after-another-hides-too` | `rowLabels` `reasonsSaid` `nowhere` `linkTargets` |
 
 The case names are short for `record-lanes/<name>`.
 
@@ -171,7 +176,7 @@ those cases as not run.
 | RN-8 | `left-out/*`, `lanes/a-record-of-an-unknown-lane-is-counted`, `time/a-time-without-an-offset-is-unreadable` | a count that the host and the part both have |
 | RN-9 | `tones/a-tone-is-said-and-seen-without-opening-the-rows` | |
 | RN-10 | `structure/empty-says-so-and-keeps-the-counts`, `names/what-is-drawn-carries-its-name` | the part's own words without `empty` |
-| RV-1 | `hidden/a-hidden-label-is-nowhere`, `values/each-reason-a-label-is-missing-is-said` | a list of entries for one label; a lane name, which has no input for why it is missing |
+| RV-1 | `hidden/a-hidden-label-is-nowhere`, `hidden/a-hidden-entry-after-another-hides-too`, `values/each-reason-a-label-is-missing-is-said` | a lane name, which has no input for why it is missing |
 | RV-2 | `hidden/a-hidden-label-is-nowhere` | the tone of a record whose label is missing: the page does not say whether it belongs to the label |
 | RV-3 | `values/each-reason-a-label-is-missing-is-said`, `time/a-time-without-an-offset-is-unreadable` | a tone, text or lane name of the wrong kind |
 | RV-4 | | the lanes take no partial count |

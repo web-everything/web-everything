@@ -1096,6 +1096,27 @@
                 "text": "boolean"
               },
               "description": "Goes to the native element, as other native attributes do."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "Goes to the native element: the name a form sends the value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "Goes to the native element: the value the form sends."
+            },
+            {
+              "name": "form",
+              "type": {
+                "text": "string"
+              },
+              "description": "Goes to the native element: the id of the form it belongs to."
             }
           ],
           "members": [
@@ -1125,6 +1146,13 @@
             }
           ],
           "events": [
+            {
+              "name": "click",
+              "type": {
+                "text": "MouseEvent"
+              },
+              "description": "The platform's event: a press."
+            },
             {
               "name": "button-change",
               "type": {
@@ -1475,7 +1503,7 @@
               "type": {
                 "text": "Event"
               },
-              "description": "The reader's change is done. On a box it is the platform's event. On a group it is a CustomEvent, one for each change; `detail.values` holds the values that are on."
+              "description": "The platform's event: the reader's change is done."
             }
           ],
           "x-webeverything": {
@@ -1525,9 +1553,9 @@
             {
               "name": "change",
               "type": {
-                "text": "Event"
+                "text": "CustomEvent"
               },
-              "description": "The reader's change is done. On a box it is the platform's event. On a group it is a CustomEvent, one for each change; `detail.values` holds the values that are on."
+              "description": "The reader's change is done, one event for each change; `detail.values` holds the values that are on."
             }
           ]
         }
@@ -4474,6 +4502,8 @@
           "kind": "class",
           "name": "NotificationRegionElement",
           "description": "The runnable surface that realizes the Feedback Intent — a transient, non-blocking message that appears, is accessibly announced, persists for a bounded time (or until dismissed), and is removed. It owns the general notification contract: a top-layer region host plus an injectable controller that app code calls imperatively to enqueue messages, with queueing/stacking, severity-mapped announcement, auto-timeout (paused on hover, on focus and while the page is hidden; forced indefinite when an action is present), and manual dismissal. Presentation styles (toast, snackbar, banner-position, …) are the implementation's choice, not part of the contract — the block defines behaviour, the implementation picks the look. Native-first: the region mounts to the top layer via the Popover API where supported, falling back to a Web Portals mount. Composes the Message Intent (shared severity/tone vocabulary), the Live-Region Status Intent (announcement transport), the Surface Intent (card elevation/material), and the Motion Intent (enter/exit). Deliberately distinct from the OS-level Web Notifications API (system notifications, permission-gated — Web Permissions #009), from background-task-surface (#135, a persistent long-running-task surface), and from inline Message banners (structural, in-flow).",
+          "customElement": true,
+          "tagName": "notification-region",
           "attributes": [
             {
               "name": "label",
@@ -7606,7 +7636,7 @@
               "type": {
                 "text": "string"
               },
-              "description": "Words that stand in the name in place of the last reading, the lowest and the highest; the label and what the part itself knows stay."
+              "description": "Words that stand in the name in place of the lowest and the highest; the label, the last reading and what the part itself knows stay."
             },
             {
               "name": "max",
@@ -8409,6 +8439,22 @@
       "declarations": [
         {
           "kind": "class",
+          "name": "RouteLinkBehavior",
+          "members": [
+            {
+              "kind": "field",
+              "name": "isActive",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Gets whether this link’s route is currently active (RouteLinkBehavior on the host <a>). Read-only.",
+              "readonly": true
+            }
+          ]
+        },
+        {
+          "kind": "class",
           "name": "RouteViewElement",
           "description": "Declarative client-side routing built on Navigation API, URLPattern, and ViewEngine.",
           "customElement": true,
@@ -8804,7 +8850,7 @@
         {
           "kind": "class",
           "name": "SegmentedControlElement",
-          "description": "A single-select choice rendered as a row of adjacent buttons — the iOS/macOS segmented control, or 'pill' toggle group. It is the Selection Intent's single model in a horizontal, always-visible variant (compare radio group / select / switch): every option is visible at once (only a row too narrow for them wraps or scrolls), and exactly one is chosen, except before the first choice or after the chosen one was removed or cleared by the page, when none is. It composes the Selection Intent (model=single, live immediacy — selecting commits immediately), Focus Delegation (roving tabindex, horizontal orientation with arrow-key movement), and the Typography / Density intents for sizing. Its options are authored as compound children (<we-segment> elements inside <we-segmented-control>) that map to the value model — an instance of the cross-cutting compound-child paradigm (see #176's spin-off) shared with Tabs and the native <select>/<option>.",
+          "description": "A single-select choice rendered as a row of adjacent buttons — the iOS/macOS segmented control, or 'pill' toggle group. It is the Selection Intent's single model in a horizontal, always-visible variant (compare radio group / select / switch): every option is visible at once (only a row too narrow for them wraps or scrolls), and exactly one is chosen, except before the first choice or after the chosen one was removed or cleared by the page, when none is. It composes the Selection Intent (model=single, deselectable=false, live immediacy — selecting commits immediately), Focus Delegation (roving tabindex, arrow keys on both axes, wrapping, selection follows focus), and the Typography / Density intents for sizing. Its options are authored as compound children (<we-segment> elements inside <we-segmented-control>) that map to the value model — an instance of the cross-cutting compound-child paradigm (see #176's spin-off) shared with Tabs and the native <select>/<option>.",
           "customElement": true,
           "tagName": "we-segmented-control",
           "attributes": [

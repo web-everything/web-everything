@@ -59,6 +59,7 @@ export const samples = [
   'keeps the place only when records come', 'takes the record at the old place when records go',
   'pads the cells inside a page element like its own', 'fills the values inside a page element like its own',
   'lets an element through where the address is refused',
+  'hides the words of a reason beside a decoration',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -100,7 +101,7 @@ function runElements(vector: ConformanceVector, fault?: Sample): Record<string, 
     steps: [{ ...first, columns: list }, ...(set ? [{ ...set, columns: {} }] : [])],
   } as unknown as ConformanceVector, fault);
 
-  type Place = { element: PageElement; key: string; record: number; stands: boolean; nothing: boolean; reasonGiven: boolean; link: unknown; refused: boolean };
+  type Place = { element: PageElement; key: string; record: number; stands: boolean; nothing: boolean; marked: boolean; reasonGiven: boolean; link: unknown; refused: boolean };
   const places: Place[] = after.flatMap((element) => element.places.map((at, i) => {
     const column = columns.find((c) => c.attributes.key === at.column)!;
     const inText = (column.attributes.format ?? 'text') === 'text' || is('puts an element into a column of any format');
@@ -110,7 +111,7 @@ function runElements(vector: ConformanceVector, fault?: Sample): Record<string, 
     const decorates = marked && !is('calls a decoration missing')
       && (at.column !== columns[0].attributes.key || is('takes the element that names a row for decoration'));
     return {
-      element, key: at.column, record: at.record, stands: inText && only, nothing: !readable(element) && !decorates,
+      element, key: at.column, record: at.record, stands: inText && only, nothing: !readable(element) && !decorates, marked,
       reasonGiven: Boolean(column.properties.absences?.[at.record]) && !is('drops a given reason beside a decoration'),
       link: column.properties.links?.[at.record], refused: false,
     };
@@ -218,6 +219,10 @@ function runElements(vector: ConformanceVector, fault?: Sample): Record<string, 
     nowhere: list('nowhere').filter((part) => !`${table.everything} ${fromElements}`.includes(part)),
     whyNot: table.records.flatMap((r) => r.cells.flatMap((c) => (
       c.missing && !built.some((one) => one.key === c.key && one.record === r.place) ? [c.missing] : []))),
+    reasonsSaid: table.records.flatMap((r) => r.cells.flatMap((c) => (
+      c.missing && !(is('hides the words of a reason beside a decoration')
+        && places.some((one) => one.key === c.key && one.record === r.place && one.marked && one.reasonGiven))
+        ? [c.missing] : []))),
     tabStops: [...observed.tabStops as unknown[], ...controls.map((one) => one.words || one.name)],
     pressed: steps.filter((one) => one.do === 'press').map((one) => one.element!)
       .filter(() => !is('puts a copy of a button into the cell')),

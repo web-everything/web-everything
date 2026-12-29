@@ -29,7 +29,7 @@ region.addEventListener('notification-action', (event) =&gt; {
 });</code></pre>
 <ul>
   <li id="nt-1"><strong>NT-1 The region.</strong> The region MUST be one landmark with a name: <code>label</code>, also when it changes later, else the part's own word. It stands above the page. Empty, it MUST show nothing, cover nothing and catch no press. It MUST NOT take the focus by itself.</li>
-  <li id="nt-2"><strong>NT-2 Showing.</strong> <code>show</code> takes <code>message</code> (plain text, never read as markup), <code>severity</code> (<code>info</code>, <code>success</code>, <code>warning</code> or <code>error</code>; without one <code>info</code>), <code>duration</code> (<code>short</code>, <code>long</code> or <code>indefinite</code>), <code>action</code> (<code>label</code>, <code>id</code>) and <code>id</code>, and returns the id. <code>danger</code>, the word of the <a href="/intents/feedback/">Feedback Intent</a>, is taken as <code>error</code>. Any other unknown <code>severity</code> or <code>duration</code> counts as not given, and the part SHOULD warn the developer. An id that is shown or waiting already updates that notification in its place: there are never two with one id, its time starts again, a changed message is announced once more, and no event is sent.</li>
+  <li id="nt-2"><strong>NT-2 Showing.</strong> <code>show</code> takes <code>message</code> (plain text, never read as markup), <code>severity</code> (<code>info</code>, <code>success</code>, <code>warning</code> or <code>error</code>; without one <code>info</code>), <code>duration</code> (<code>short</code>, <code>long</code> or <code>indefinite</code>), <code>action</code> (<code>label</code>, <code>id</code>) and <code>id</code>, and returns the id. <code>danger</code>, the word of the <a href="/intents/feedback/">Feedback Intent</a>, is taken as <code>error</code>. Any other unknown <code>severity</code> or <code>duration</code> counts as not given, and the part SHOULD warn the developer. An id that is shown or waiting already updates that notification in its place: there are never two with one id, its time starts again, and no event is sent. A changed message of one that is shown is announced once more. One that is waiting is announced only when its turn comes, once, with its latest words.</li>
   <li id="nt-3"><strong>NT-3 Said once.</strong> Each notification is announced once when it is shown: <code>info</code> and <code>success</code> politely, <code>warning</code> and <code>error</code> at once. What is announced is the message and the action's words, not the words of the close button. The first one after the page has loaded MUST be announced too.</li>
   <li id="nt-4"><strong>NT-4 Not by colour alone.</strong> What kind it is (<a href="#nt-2">NT-2</a>) MUST also be a word or a shape, and MUST be told to assistive technology for <code>warning</code> and <code>error</code>.</li>
   <li id="nt-5"><strong>NT-5 How many.</strong> With <code>stack-limit</code> 1, the default (a value that is no whole number above 0 counts as not given, and the part SHOULD warn the developer), a new one replaces the one shown. Above 1, up to that many stand together in the order they came; the rest wait in order and move up when a place is free. None is dropped without an event.</li>
@@ -38,7 +38,7 @@ region.addEventListener('notification-action', (event) =&gt; {
   <li id="nt-8"><strong>NT-8 Closing.</strong> Each has a close button with a name. <kbd>Escape</kbd> with the focus in the region closes the one that has the focus, else the newest; elsewhere <kbd>Escape</kbd> stays the page's.</li>
   <li id="nt-9"><strong>NT-9 Focus.</strong> When the one with the focus leaves, the focus goes to the next one shown, else back to where it was before it came into the region.</li>
   <li id="nt-10"><strong>NT-10 Events.</strong> <code>notification-shown</code> (<code>id</code>, <code>severity</code>); <code>notification-action</code> (<code>id</code>, <code>actionId</code>), then the notification closes; <code>notification-dismissed</code> (<code>id</code>, <code>reason</code>: <code>timeout</code>, <code>user</code>, <code>replaced</code> or <code>programmatic</code>; after an action <code>user</code>). They bubble; none can be cancelled.</li>
-  <li id="nt-11"><strong>NT-11 Closed from the page.</strong> <code>dismiss(id)</code> closes one, also one that waits. An unknown id does nothing. <code>clear()</code> closes all, shown and waiting; nothing moves up after it.</li>
+  <li id="nt-11"><strong>NT-11 Closed from the page.</strong> <code>dismiss(id)</code> closes one, also one that waits. An unknown id does nothing. <code>clear()</code> closes all, shown and waiting, and tells of them in the order in which they were first shown with <code>show</code>; nothing moves up after it.</li>
   <li id="nt-12"><strong>NT-12 Moved.</strong> When the page moves the region, what is shown and waiting stays and is still seen above the page, and the time runs on.</li>
 </ul>
 <p>For the page: a notification stands over what is there, and one with an action stays until it is closed. Give the region a place where nobody presses just then: not over the buttons of a panel that is open beside a list, and not over the button that follows next. Where the screen is narrow, leave <code>stack-limit</code> at 1.</p>
@@ -75,7 +75,8 @@ region.addEventListener('notification-action', (event) =&gt; {
 {% highlight "typescript" %}
 // Resolved from the injector chain; app code calls it imperatively.
 interface NotificationController {
-  // Show or enqueue a notification; returns its id. Shape mirrors the Feedback Intent.
+  // Show or enqueue a notification; returns its id. From the Feedback Intent: its tone is
+  // severity here, and the intent of its action is the action's id.
   show(notification: NotificationMessage): string;
   // Close one, shown or waiting.
   dismiss(id: string): void;
@@ -85,9 +86,9 @@ interface NotificationController {
 
 interface NotificationMessage {
   message: string;                                       // what the user reads; plain text
-  severity?: 'info' | 'success' | 'warning' | 'error';  // shared severity vocabulary (Message Intent)
+  severity?: 'info' | 'success' | 'warning' | 'error' | 'danger'; // the Intent's tone; 'danger' is sent out as 'error'
   duration?: 'short' | 'long' | 'indefinite';            // auto-timeout tier; default follows the severity
-  action?: { label: string; id: string };                // optional; no time runs
+  action?: { label: string; id: string };                // id: the Intent's action intent; no time runs
   id?: string;                                           // the same id again updates that notification
 }
 
@@ -104,7 +105,7 @@ interface NotificationMessage {
 
 <h2>Behaviour</h2>
 <ul>
-  <li><strong>Announcement (severity-mapped).</strong> The region is a live region; <code>info</code>/<code>success</code> → <code>role="status"</code> (polite), <code>warning</code>/<code>error</code> → <code>role="alert"</code> (assertive). Announced once on show, and once more when the same id changes the message (<a href="#nt-2">NT-2</a>, <a href="#nt-3">NT-3</a>); decoupled from visual persistence. Transport is the <a href="/intents/live-region-status/">Live-Region Status Intent</a>.</li>
+  <li><strong>Announcement (severity-mapped).</strong> The region is a live region; <code>info</code>/<code>success</code> → <code>role="status"</code> (polite), <code>warning</code>/<code>error</code> → <code>role="alert"</code> (assertive). Announced once on show, and once more when the same id changes the message of one that is shown (<a href="#nt-2">NT-2</a>, <a href="#nt-3">NT-3</a>); decoupled from visual persistence. Transport is the <a href="/intents/live-region-status/">Live-Region Status Intent</a>.</li>
   <li><strong>Queue / stack.</strong> <code>stackLimit = 1</code> replaces the current message; <code>&gt; 1</code> shows a FIFO stack up to the limit, surplus queued (<a href="#nt-5">NT-5</a>).</li>
   <li><strong>Timeout.</strong> <code>duration</code> drives auto-dismiss, <strong>paused</strong> while the pointer is over the region, focus is within it or the page is hidden, and <strong>forced indefinite</strong> whenever an <code>action</code> is present (<a href="#nt-6">NT-6</a>, <a href="#nt-7">NT-7</a>).</li>
   <li><strong>Dismissal.</strong> Every notification is manually dismissable (a close button), and by <kbd>Escape</kbd> while the focus is in the region (<a href="#nt-8">NT-8</a>).</li>

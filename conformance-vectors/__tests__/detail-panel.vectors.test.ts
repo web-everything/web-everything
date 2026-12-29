@@ -40,7 +40,7 @@ describe('detail panel cases on the model', () => {
   });
 
   const kinds: Array<[string, Kind, RegExp | null]> = [
-    ['reads ahead', { readsAhead: true }, /^loading\/(failure-and-retry|late-answer-cannot-replace-current)\/|^loading\/title-and-status\/(while-loading|read|failed)$|^api\/load-lifecycle\/(answer-|a-|none|abort-)|^api\/styling-contract\/pieces-(while-loading|after-a-failure)$|^shared\/plain-parts-and-record-rules\/(targets|contrast)-after-a-failure$|\/(name-while-loading(-in-a-pane)?|narrow-after-a-failure|chosen-again-is-read-again)$/],
+    ['reads ahead', { readsAhead: true }, /^loading\/(failure-and-retry|late-answer-cannot-replace-current)\/|^loading\/title-and-status\/(while-loading|read|failed)$|^api\/load-lifecycle\/(answer-|a-|none|abort-)|^api\/styling-contract\/pieces-(while-loading|after-a-failure)$|^shared\/plain-parts-and-record-rules\/(targets|contrast)-after-a-failure$|\/(name-while-loading(-in-a-pane)?|narrow-after-a-failure)$/],
     ['reads every row when the page opens, and again when chosen', { readsAllRows: true }, null],
     ['asks with the browser box', { browserBox: true }, /^unsaved\/restore-before-confirmation\/back(-after-a-link)?$/],
     ['builds no drag', { noDrag: true }, /^closing\/drag\//],
@@ -58,10 +58,10 @@ describe('detail panel cases on the model', () => {
     ['reads both sides once the shown one has come', { readsNeighbours: true, aheadOnceCome: true },
       /^api\/load-lifecycle\/abort-(back-and-forth|on-the-row-before)$/],
     ['reads three on each side and shows each answer once', { readsThreeBeside: true },
-      /^api\/load-lifecycle\/(chosen-again-is-read-again|abort-back-and-forth|abort-on-the-row-before)$/],
+      /^api\/load-lifecycle\/(abort-back-and-forth|abort-on-the-row-before)$/],
     ['has own widths below the widths of the rule page', { ownWidths: { pane: 800, drawer: 500 } }, null],
     ['reads five on each side', { window: 5 },
-      /^api\/load-lifecycle\/(chosen-again-is-read-again|abort-back-and-forth|abort-on-the-row-before)$/],
+      /^api\/load-lifecycle\/(abort-back-and-forth|abort-on-the-row-before)$/],
     ...[3, 5].map((n): [string, Kind, RegExp] => [`reads ${n} ahead and none behind`, { forward: n },
       /^api\/load-lifecycle\/abort-on-the-row-before$/]),
     ...[3, 5].map((n): [string, Kind, RegExp] => [`reads ${n} ahead the way the reader goes`, { direction: n },
@@ -525,15 +525,14 @@ describe('detail panel cases on the model', () => {
   });
 
   /**
-   * In these three cases a right part is excused by what it did, not by the steps. These are all the faulty samples
+   * In these two cases a right part is excused by what it did, not by the steps. These are all the faulty samples
    * that such an excuse may cover. A new name here is an excuse that has grown.
    */
-  const BY_BEHAVIOUR = /\/(chosen-again-is-read-again|abort-back-and-forth|abort-on-the-row-before)$/;
+  const BY_BEHAVIOUR = /\/(abort-back-and-forth|abort-on-the-row-before)$/;
   const EXCUSED = [
     'abort-back-and-forth: every signal is aborted',
     'abort-back-and-forth: on a move to the row beside, the read of the row left keeps running',
     'abort-on-the-row-before: on a move to the row before, the read of the chosen record is stopped too',
-    'chosen-again-is-read-again: a record opened a second time is not read again',
   ];
 
   it.each(kinds)('each faulty sample breaks its keys, also in a right part that %s', (_, kind, notRun) => {

@@ -75,6 +75,10 @@ export const recordLanesSuite: ConformanceVectorSuite = {
     lanes('hidden/a-hidden-label-is-nowhere', [['Ada', on(2), on(4), 'Zed clinic'], ['Ada', on(5), on(6), 'Cover']], {
       rowLabels: [null, 'Cover'], nowhere: ['Zed clinic', 'zed-5521'], linkTargets: [],
     }, { properties: { absences: [hidden, null], links: ['/visits/zed-5521', null] } }),
+    // A list of entries hides when any one of them says so, not only the first.
+    lanes('hidden/a-hidden-entry-after-another-hides-too', [['Ada', on(2), on(4), 'Zed clinic'], ['Ada', on(5), on(6), 'Cover']], {
+      rowLabels: [null, 'Cover'], reasonsSaid: ['hidden'], nowhere: ['Zed clinic', 'zed-5521'], linkTargets: [],
+    }, { properties: { absences: [[unknown, hidden], null], links: ['/visits/zed-5521', null] } }),
     lanes('values/each-reason-a-label-is-missing-is-said', [
       ['Ada', on(2), on(3), null], ['Ada', on(3), on(4), null], ['Ada', on(4), on(5), ''], ['Ada', on(5), on(6), { code: 7 }],
     ], {

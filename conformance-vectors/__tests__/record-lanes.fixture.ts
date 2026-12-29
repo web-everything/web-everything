@@ -27,6 +27,7 @@ export const samples = [
   'gives the marks no name', 'uses a name of its own without x-', 'marks the missing reason on the words only',
   'finds records by their place', 'folds the rows again after a redraw', 'gives the part that takes the focus no name',
   'gives the focus to the record now at that place when its key is gone', 'draws after each change', 'writes the key on the mark',
+  'reads only the first entry of a list of entries',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -34,7 +35,7 @@ type Entry = { reason?: string; hidden?: boolean } | null | undefined;
 type Lists = {
   lanes: unknown[]; starts: unknown[]; ends: unknown[]; labels: unknown[]; opens?: (boolean | null)[];
   clips?: (string | null)[]; texts?: (string | null)[]; tones?: (string | null)[]; links?: unknown[];
-  absences?: Entry[]; keys?: unknown[]; laneKeys?: string[]; laneLabels?: (string | null)[];
+  absences?: (Entry | Entry[])[]; keys?: unknown[]; laneKeys?: string[]; laneLabels?: (string | null)[];
 };
 type Step = {
   do: string; record?: number; readerZone?: string; attributes: Record<string, string>; properties: Lists;
@@ -142,8 +143,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   const records = shown.map((r) => {
     const given = p.labels[r.place];
-    const entry = p.absences?.[r.place];
-    const hidden = entry?.reason === 'hidden' || entry?.hidden === true;
+    const raw = p.absences?.[r.place];
+    const hides = (one: Entry) => one?.reason === 'hidden' || one?.hidden === true;
+    const entry = Array.isArray(raw) ? raw[0] : raw;
+    const hidden = Array.isArray(raw)
+      ? (is('reads only the first entry of a list of entries') ? hides(raw[0]) : raw.some(hides))
+      : hides(raw);
     const empty = given === null || given === undefined || given === '';
     let missing: string | null = null;
     if (hidden) missing = 'hidden';

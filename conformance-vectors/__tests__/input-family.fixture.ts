@@ -29,6 +29,7 @@ export const samples = [
   'sends no events from the buttons', 'adds decimals without rounding', 'steps past the ends',
   'does not say that a button is at its end', 'does not take the arrow keys', 'keeps the buttons with no-steps',
   'changes the number on scroll', 'does not show the unit', 'does not tell the unit', 'sends the unit with the value',
+  'starts the steps at the value attribute before min', 'counts the steps from the number in the field',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -53,8 +54,19 @@ const decimals = (n: number) => {
   const [digits, power = '0'] = String(n).split('e');
   return Math.max(0, (digits.split('.')[1]?.length ?? 0) - Number(power));
 };
-/** A number as a reader would type it, without an exponent. */
-const written = (n: number) => (String(n).includes('e-') ? n.toFixed(decimals(n)) : String(n));
+/** A number as a reader would type it, a small one without an exponent, however many decimals it has. */
+const written = (n: number) => {
+  const [digits, power] = String(n).split('e-');
+  if (power === undefined) return String(n);
+  return `${n < 0 ? '-' : ''}0.${'0'.repeat(Number(power) - 1)}${digits.replace('-', '').replace('.', '')}`;
+};
+/** The number with no more than that many decimals. A double has at most 17 digits that count. */
+const rounded = (n: number, places: number) => {
+  const digits = Number(n.toExponential().split('e')[1]) + 1 + places;
+  if (n === 0 || digits > 17) return n;
+  if (digits > 0) return Number(n.toPrecision(digits));
+  return digits === 0 && Math.abs(n) >= Number(`5e${-places - 1}`) ? Math.sign(n) * Number(`1e${-places}`) : 0;
+};
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
@@ -88,6 +100,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return numeric.test(content) ? Number(content) : null;
   };
   const badInput = () => isNumber && content !== '' && !numeric.test(content);
+  /** Where the steps start: `min`, else the `value` attribute, else 0. */
+  const base = (): number => {
+    if (is('counts the steps from 0')) return 0;
+    const min = num('min');
+    const given = num('value');
+    if (is('starts the steps at the value attribute before min') && Number.isFinite(given)) return given!;
+    if (min !== undefined) return min;
+    if (is('counts the steps from the number in the field')) return Number(value() ?? 0);
+    return Number.isFinite(given) ? given! : 0;
+  };
   const outOfRange = (): 'above' | 'below' | 'between' | null => {
     const n = value();
     if (!isNumber || typeof n !== 'number' || content === '') return null;
@@ -97,7 +119,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (max !== undefined && n > max) return 'above';
     if (min !== undefined && n < min) return 'below';
     if (step !== undefined) {
-      const steps = (n - (min ?? 0)) / step;
+      const steps = (n - base()) / step;
       if (Math.abs(steps - Math.round(steps)) > 1e-7) return 'between';
     }
     return null;
@@ -165,13 +187,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const step = num('step') ?? 1;
     const min = num('min');
     const max = num('max');
-    const start = is('counts the steps from 0') ? 0 : min ?? 0;
+    const start = base();
     let next = at + by * step;
     const along = (next - start) / step;
     if (Math.abs(along - Math.round(along)) > 1e-7) {
       next = start + (by > 0 ? Math.floor(along) : Math.ceil(along)) * step;
     }
-    if (!is('adds decimals without rounding')) next = Number(next.toFixed(Math.max(decimals(step), decimals(start))));
+    if (!is('adds decimals without rounding')) next = rounded(next, Math.max(decimals(step), decimals(start)));
     if (!is('steps past the ends') && ((max !== undefined && next > max) || (min !== undefined && next < min))) return;
     content = written(next);
     caret = content.length;

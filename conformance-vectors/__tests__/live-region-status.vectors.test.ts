@@ -29,7 +29,7 @@ const lines = contract
 describe('the announcer of a live region on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(liveRegionStatusSuite)).not.toThrow();
-    expect(cases).toHaveLength(41);
+    expect(cases).toHaveLength(47);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('the model passes %s', (_, v) => {
@@ -41,7 +41,17 @@ describe('the announcer of a live region on the model', () => {
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
-    expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
+    expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
+    const pairs = lines.flatMap((line) => line.where.map((name) => `${line.words} ${name}`));
+    expect(pairs).toEqual([...new Set(pairs)]);
+  });
+
+  it('reads nothing that is written after the deadline, and nothing from a region written too often', () => {
+    const v = cases.find((one) => short(one.id) === 'commit/goes-before-a-lost-text')!;
+    const [mount, ...sends] = v.steps;
+    const withMount = (more: object) => ({ ...v, steps: [{ ...mount, ...more }, ...sends] }) as typeof v;
+    expect(observe(withMount({ untilMs: 1200 })).said).toEqual(['Not saved', 'A dropped']);
+    expect(observe(withMount({ maxWrites: 3 }))).toEqual({});
   });
 
   it.each(lines.map((line) => [line.words, line] as const))('an announcer that %s fails each case of its line', (words, line) => {

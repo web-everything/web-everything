@@ -29,7 +29,7 @@ const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
 describe('record lanes on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordLanesSuite)).not.toThrow();
-    expect(cases).toHaveLength(39);
+    expect(cases).toHaveLength(40);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
@@ -37,13 +37,16 @@ describe('record lanes on the model', () => {
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
-    expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
+    expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
   });
 
-  it.each(lines.map((line) => [line.words, line] as const))('%s fails only its own case, at its keys', (words, line) => {
+  it.each(samples)('fails the cases of its lines and no other: %s', (words) => {
+    const named = lines.filter((line) => line.words === words).flatMap((line) => line.where);
+    expect(cases.filter((v) => broken(v, runVector(v, words)).length > 0).map((v) => short(v.id)).sort()).toEqual([...named].sort());
+  });
+
+  it.each(lines.map((line) => [line.words, line.where.join(' '), line] as const))('%s breaks every key of its line in %s', (words, _, line) => {
     expect(line.where).toHaveLength(1);
-    const failing = cases.filter((v) => broken(v, runVector(v, words)).length > 0).map((v) => short(v.id));
-    expect(failing).toEqual(line.where);
     const v = cases.find((one) => short(one.id) === line.where[0])!;
     const wrong = broken(v, runVector(v, words));
     expect(line.keys.filter((key) => !wrong.includes(key))).toEqual([]);

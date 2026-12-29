@@ -41,8 +41,8 @@
     <tr><th>Concern</th><th>Disposition</th><th>Notes</th></tr>
   </thead>
   <tbody>
-    <tr><td>The value model (at most one chosen)</td><td><code>compose</code> — <a href="/intents/selection/">Selection</a> (<code>model=single</code>, <code>live</code>)</td><td>Choosing commits immediately; no separate confirm.</td></tr>
-    <tr><td>Keyboard (one tab stop, arrows move + select)</td><td><code>compose</code> — <a href="/intents/focus-delegation/">Focus Delegation</a> (<code>roving</code>, <code>horizontal</code>)</td><td>Tab enters at the chosen segment, or with none chosen at the first that can be chosen; the arrows choose as they move and go round at the ends; Home/End jump to ends.</td></tr>
+    <tr><td>The value model (at most one chosen)</td><td><code>compose</code> — <a href="/intents/selection/">Selection</a> (<code>model=single</code>, <code>deselectable=false</code>, <code>live</code>)</td><td>Choosing commits immediately; no separate confirm.</td></tr>
+    <tr><td>Keyboard (one tab stop, arrows move + select)</td><td><code>compose</code> — <a href="/intents/focus-delegation/">Focus Delegation</a> (<code>roving</code>, <code>orientation=both</code>, <code>wrap</code>, selection follows focus)</td><td>Tab enters at the chosen segment, or with none chosen at the first that can be chosen; the arrows choose as they move and go round at the ends; Home/End jump to ends.</td></tr>
     <tr><td>Sizing / spacing</td><td><code>compose</code> — <a href="/intents/typography/">Typography</a> / <a href="/intents/density/">Density</a></td><td>Compact / comfortable sizing; the control doesn't redefine scale.</td></tr>
     <tr><td>Options as authored children</td><td><code>compose</code> — compound-child paradigm (see below)</td><td><code>&lt;we-segment&gt;</code> children map to value-model entries — the same shape as <code>&lt;tab&gt;</code> and <code>&lt;option&gt;</code>.</td></tr>
   </tbody>

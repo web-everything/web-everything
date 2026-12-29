@@ -33,7 +33,7 @@ const lines = section('## Faulty samples')
 describe('text field and number field on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(inputFamilySuite)).not.toThrow();
-    expect(cases).toHaveLength(31);
+    expect(cases).toHaveLength(34);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
@@ -54,18 +54,32 @@ describe('text field and number field on the model', () => {
     expect(runVector(tiny('0.0000002'))).toMatchObject({ value: 3e-7, typed: '0.0000003' });
   });
 
-  it('every faulty sample has a line, and every line a faulty sample', () => {
-    expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
+  it('a step past 100 decimal places is taken and written in full', () => {
+    const got = runVector({
+      ...cases.find((v) => short(v.id) === 'decimals-of-the-step')!,
+      steps: [
+        { do: 'render', part: 'number-field', attributes: { label: 'Rate', min: '0', step: '1e-101', value: '0' } },
+        { do: 'press', button: 'more' },
+      ],
+      expect: {},
+      observeVia: ['value', 'typed'],
+    } as unknown as (typeof cases)[number]);
+    expect(got).toMatchObject({ value: 1e-101, typed: `0.${'0'.repeat(100)}1` });
   });
 
-  it.each(lines.map((line) => [line.words, line] as const))('%s fails its own case and no other', (words, line) => {
+  it('every faulty sample has a line, and every line a faulty sample', () => {
+    expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
+  });
+
+  it.each(samples)('fails the cases of its lines and no other: %s', (words) => {
+    const named = lines.filter((line) => line.words === words).flatMap((line) => line.where);
+    expect(cases.filter((v) => broken(v, runVector(v, words)).length > 0).map((v) => short(v.id)).sort()).toEqual([...named].sort());
+  });
+
+  it.each(lines.map((line) => [line.words, line.where.join(' '), line] as const))('%s breaks every key of its line in %s', (words, _, line) => {
     expect(line.where).toHaveLength(1);
-    const wrong = cases.flatMap((v) => {
-      const keys = broken(v, runVector(v, words));
-      return keys.length ? [{ name: short(v.id), keys }] : [];
-    });
-    expect(wrong.map((w) => w.name)).toEqual(line.where);
-    expect(line.keys.filter((key) => !wrong[0].keys.includes(key))).toEqual([]);
+    const v = cases.find((one) => short(one.id) === line.where[0])!;
+    expect(line.keys.filter((key) => !broken(v, runVector(v, words)).includes(key))).toEqual([]);
   });
 
   it('every case has a sample of its own', () => {

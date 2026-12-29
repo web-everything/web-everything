@@ -7,11 +7,14 @@ The rules are on the [Live Region Status](/intents/live-region-status/) page. Th
 
 | Step | What the harness does |
 | --- | --- |
-| `mount` | Puts one announcer and its region on the page, with `pauseMs` as the pause, at time 0. |
+| `mount` | Puts one announcer and its region on the page, with `pauseMs` as the pause, at time 0. Where `lostAfter` is given, the announcer is set to it: the number of commits or moves after which a lost text goes next. |
 | `send` | At `atMs` on a clock that the harness controls, dispatches `statuschange` with `kind`, `message` and `tag`. |
 
 Steps with the same `atMs` are sent in their order, in one task. After the last
-step the harness lets the clock run until the region no longer changes.
+step the harness lets the clock run to `untilMs` (on `mount`) and no further, and
+reads what was written by then. A region that is written more than `maxWrites`
+times (on `mount`) fails the case. A harness that cannot set `lostAfter`, or cannot
+hold to `untilMs` or `maxWrites`, reports the case as incomplete and names that key.
 
 ## Keys
 
@@ -25,8 +28,9 @@ Times are in milliseconds and take a settle window of 150 ms. A harness allows t
 
 ## An error at the end of a pause
 
-An error that is sent less than 150 ms before a pause ends is said when the pause ends, before its 150 ms are over.
-It then goes before the commit or move that is due at that moment. If it is the first error of that pause, the pause
+Of the errors sent less than 150 ms before a pause ends, the oldest is said when the pause ends, before its 150 ms
+are over, but no sooner than a settle window after the last write. The others follow, a settle window apart. The one
+said then goes before the commit or move that is due at that moment. If it is the first error of that pause, the pause
 starts again, so that message cannot cover it.
 
 ## Limit
@@ -42,17 +46,17 @@ other cases too.
 
 | Faulty sample | Cases | Keys |
 |---|---|---|
-| drops a move that loses | `move/kept-after-a-count` | `said` |
+| drops a move that loses | `move/kept-after-a-count`, `move/goes-before-a-lost-text`, `move/counts-toward-the-turn-of-a-lost-text` | `said` |
 | says a move without the pause | `move/kept-after-a-count` | `early` |
 | keeps the first position of a move | `move/latest-position`, `move/later-position-keeps-the-pause` | `said` |
 | keeps a move that was taken back | `move/replaced-by-its-commit`, `move/replaced-by-its-cancel` | `said` |
 | keeps every move with no tag | `move/with-no-tag` | `said` |
-| says the newest move first | `move/older-first` | `said` |
+| says the newest move first | `move/older-first`, `move/counts-toward-the-turn-of-a-lost-text` | `said` |
 | says another kind before a waiting move | `move/before-another-kind` | `late` |
 | lets every count go first | `commit/passed-by-a-count-once`, `move/passed-by-a-count-once` | `said` |
 | lets every loading message go first | `commit/passed-by-a-loading-once` | `said` |
 | lets no count go before the next commit | `commit/next-after-one-written` | `said` |
-| drops a count or loading message that is passed | `commit/result-not-lost`, `commit/later-messages-leave-the-pause` | `said` |
+| drops a count or loading message that is passed | `commit/result-not-lost`, `commit/later-messages-leave-the-pause`, `commit/goes-before-a-lost-text`, `move/goes-before-a-lost-text`, `commit/lost-text-has-its-turn`, `move/counts-toward-the-turn-of-a-lost-text`, `commit/lost-text-turn-as-set` | `said` |
 | says the newest commit first | `commit/each-oldest-first` | `said`, `late` |
 | says a commit that was taken back | `commit/taken-back`, `commit/take-back-keeps-the-pause` | `said` |
 | keeps the mark of a passed commit after a take-back | `commit/take-back-clears-the-mark` | `said` |
@@ -77,9 +81,9 @@ other cases too.
 | starts the pause again for a later position | `move/later-position-keeps-the-pause` | `late` |
 | gives the commit that ends a move the place of the move | `commit/ends-a-move-in-its-own-turn` | `said` |
 | clears the mark when a message comes between a take-back and its commit | `move/replaced-by-its-cancel` | `said` |
-| says a new text before one that has waited | `text/longest-waiting-first` | `said` |
+| says a new text before one that has waited | `text/longest-waiting-first`, `commit/goes-before-a-lost-text`, `move/goes-before-a-lost-text` | `said` |
 | gives a newer text of a tag a new place | `text/longest-waiting-first` | `said` |
-| keeps only the latest error | `error/each-tag-is-said` | `said` |
+| keeps only the latest error | `error/each-tag-is-said`, `error/window-held` | `said` |
 | says the newest error first | `error/each-tag-is-said` | `said` |
 | keeps only the latest error with no tag | `error/with-no-tag-each-is-said` | `said` |
 | says errors that came together at once | `error/waiting-errors-a-window-apart` | `early` |
@@ -91,6 +95,27 @@ other cases too.
 | says a count or loading text that was taken back | `text/taken-back` | `said` |
 | never pauses less than 1 second | `commit/shorter-pause` | `late` |
 | never pauses more than 1 second | `commit/longer-pause` | `early` |
+| says the newest commit first | `commit/lost-text-has-its-turn`, `commit/lost-text-turn-as-set` | `said` |
+| drops a waiting commit when it says an error | `commit/goes-before-a-lost-text` | `said` |
+| says a waiting move before a commit | `move/counts-toward-the-turn-of-a-lost-text` | `said` |
+| says a waiting commit with no pause | `text/result-replaces-a-waiting-loading` | `said` |
+| keeps a waiting loading message beside its result | `text/result-replaces-a-waiting-loading` | `said` |
+| drops a later error that comes while a text waits | `error/window-held` | `said` |
+| holds back the first of two errors that came together | `error/waiting-errors-a-window-apart` | `late` |
+| says a lost text ahead of a waiting commit | `commit/goes-before-a-lost-text` | `said` |
+| says a lost text ahead of a waiting move | `move/goes-before-a-lost-text` | `said` |
+| lets a lost text wait for ever | `commit/lost-text-has-its-turn`, `move/counts-toward-the-turn-of-a-lost-text`, `commit/lost-text-turn-as-set` | `said` |
+| counts only commits toward the turn of a lost text | `move/counts-toward-the-turn-of-a-lost-text` | `said` |
+| keeps counting after a lost text has had its turn | `commit/lost-text-has-its-turn` | `said` |
+| gives the turn to the text that has waited least | `commit/lost-text-has-its-turn` | `said` |
+| always lets three commits or moves go ahead of a lost text | `commit/lost-text-turn-as-set` | `said` |
+| says a written message over and over at its take-back | `commit/written-is-not-taken-back` | `said` |
+| drops a count or loading message that is passed | `error/window-held` | `said`, `late` |
+| says the newest error first | `error/window-held` | `said`, `late` |
+| says the newest error first | `error/waiting-errors-a-window-apart` | `said`, `late`, `early` |
+| keeps only the latest error | `error/waiting-errors-a-window-apart` | `said`, `late`, `early` |
+| says a message with no settle window | `error/waiting-errors-a-window-apart` | `early` |
+| says the commit with no time after an error | `error/waiting-errors-a-window-apart` | `early` |
 
 ## Running them
 

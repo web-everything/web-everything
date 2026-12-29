@@ -24,7 +24,10 @@
     { "name": "pressed", "type": "string", "description": "Makes it a switch: \"false\" is off, anything else is on." },
     { "name": "controls", "type": "string", "description": "The id of the element it shows and hides." },
     { "name": "open", "type": "string", "description": "With controls: whether that element is open. \"false\" or not given is closed." },
-    { "name": "disabled", "type": "boolean", "description": "Goes to the native element, as other native attributes do." }
+    { "name": "disabled", "type": "boolean", "description": "Goes to the native element, as other native attributes do." },
+    { "name": "name", "type": "string", "description": "Goes to the native element: the name a form sends the value under." },
+    { "name": "value", "type": "string", "description": "Goes to the native element: the value the form sends." },
+    { "name": "form", "type": "string", "description": "Goes to the native element: the id of the form it belongs to." }
   ],
   "properties": [
     { "name": "pressed", "type": "boolean | null", "description": "The state of a switch; null: it is no switch. Setting it sends no event." },
@@ -34,6 +37,11 @@
     { "name": "", "description": "The words, as text, and a drawing if there is one." }
   ],
   "events": [
+    {
+      "name": "click",
+      "class": "MouseEvent",
+      "description": "The platform's event: a press."
+    },
     {
       "name": "button-change",
       "class": "CustomEvent",

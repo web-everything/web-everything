@@ -58,9 +58,7 @@ The driver's author declares these before the run, and reports them with the res
 - `readsAhead`: whether the part reads a record before it is chosen. A case with a `reading` step has not been run when
   the part had read, before that step, a record that is chosen after it, and does not read it again after the step. The same holds for a case with a `load`
   step. `api/load-lifecycle/no-load-yet` is run also for a part that reads ahead: with no `load`, nothing can have been
-  read. `api/load-lifecycle/chosen-again-is-read-again` has also not been run when such a part shows record `2`,
-  the second time it is chosen, from a read of it that no choice of record `2` made: one made before record `2` was first
-  chosen, or while another record was shown. The abort cases choose rows that are
+  read. The abort cases choose rows that are
   not next to each other, so that a part that reads ahead the records beside the one shown is run on them.
   A part reads ahead at most five rows on each side of the row shown, or it has read all the rows of the list when the
   list is first drawn, before a row is chosen. While no row is shown, it reads nothing else ahead. In that
@@ -323,9 +321,10 @@ Before it reads `form` in a case under `forms/`, the driver checks that the list
 
 ## What a driver returns
 
-Each name in `observeVia` is a key of `expect`, judged `exact`, or `deep-equal` for the lists. The driver returns what
+Each name in `observeVia` is a key of `expect`, judged `exact`, or `deep-equal` for the lists, but for `readsBegun`, which `judgeDetailPanel` judges (its
+row says how). The driver returns what
 it read, never a value from `expect`. Keys are read after the last step. For a list, the driver returns the expected
-entries that hold, in the expected list's order.
+entries that hold, in the expected list's order; for `readsBegun` it returns every read, as its row says.
 
 A case that has not been run is reported as not run, with the reason. It never counts as passed.
 
@@ -408,7 +407,7 @@ the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer:
 | `nodeKept` | the page keeps a reference to the node it gave as content; whether that very node (not a copy, not its text) is inside the panel |
 | `readsSince` | the ids of the records that the page was asked to read from the step `note-reads` on, each once, in the order first asked |
 | `abortedReads`, `liveReads` | the page keeps the signal given with each read, and whether it has given that read its answer. A read that has its answer is under way no more and is left out: there is nothing left to stop. The list: an entry of `abortedReads` holds when that record was read and `aborted` is true on the signal of every read of it that is still under way; an entry of `liveReads` when a read of it is under way, `aborted` is false on the signal of the last such read and true on that of every earlier one |
-| `readAnew` | the list: an entry holds when the page was asked to read that record after the start of the last step that asks for it (the last `choose` of its row, or, for the record then shown, a later `call` with `reload`). For a `choose` it holds also when a read of the record that was under way at that start, its signal not aborted, still is under way and not aborted: the part shares that read, whichever step began it. After `reload` only a read begun after the call counts: one begun before it may bring what was there before. A read that had its answer before the step does not count |
+| `readAnew` | the list: an entry holds when the page was asked to read that record after the start of the last step that asks for it (the last `choose` of its row, or, for the record then shown, a later `call` with `reload`). For a `choose` it holds also when a read of the record that was under way at that start, its signal not aborted, still is under way and not aborted when the next step other than `decide` begins, or, with no such step, when the keys are read: the part shares that read, whichever step began it. After `reload` only a read begun after the call counts: one begun before it may bring what was there before. A read that had its answer before the step does not count |
 | `changes` | the driver listens for `detail-panel-change` on the window in the capture phase, from before the panel is on the page, so that it also hears an event that does not bubble, and one sent on the document or the window itself; the whole list of the ids in `detail.id` of the events heard there, in order, `null` for none. An event that does not bubble, or whose target is not the panel (from a shadow tree: whose path does not hold the panel), is returned as `not from the panel` in its place. A second listener on the document, not in the capture phase, checks apart that each other event comes up to it: one that does not is returned as `did not reach the document` in its place. Unlike the other lists, this one is all that was heard |
 | `wentOnTo` | the path and the query of the page's address, read once `shownWithin` has passed after the last step, when the page went on at `go-on-at-close` and the address is still the one it went to; `null` when the page never went on, or its address is another one by then |
 | `pieces` | the list: an entry holds when an element of the panel has that name in `data-piece` and is what the name says (see the pieces above) |
@@ -734,7 +733,7 @@ As above.
 | each event is sent from the panel and once more on the window | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
 | the event is stopped before it comes up to the document | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
 | the first read of the record shown last is never given up, and the record is read again beside it | `api/load-lifecycle/abort-every-older-read` | `liveReads` |
-| a record opened a second time is not read again | `api/load-lifecycle/abort-every-older-read`, `api/load-lifecycle/chosen-again-is-read-again` | `readAnew` |
+| a record opened a second time is not read again | `api/load-lifecycle/abort-every-older-read` | `readAnew` |
 | no signal is ever aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-on-close`, `api/load-lifecycle/abort-after-a-row-beside`, `api/load-lifecycle/abort-after-a-row-beside-upward` | `abortedReads`, `readsBegun` |
 | every signal is aborted | `api/load-lifecycle/abort-on-another-row`, `api/load-lifecycle/abort-after-a-row-beside`, `api/load-lifecycle/abort-after-a-row-beside-upward`, `api/load-lifecycle/abort-back-and-forth` | `liveReads` |
 | the part reads eight rows ahead on each side | `api/load-lifecycle/read-ahead-walking-down`, `api/load-lifecycle/read-ahead-walking-up`, `api/load-lifecycle/read-ahead-after-a-jump` | `readsBegun` |

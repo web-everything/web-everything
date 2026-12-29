@@ -40,7 +40,7 @@ export { checkboxSuite } from './checkbox.vectors.js';
 export { segmentedControlSuite } from './segmented-control.vectors.js';
 export { menuSuite } from './menu.vectors.js';
 export { viewSwitcherSuite } from './view-switcher.vectors.js';
-export { detailPanelSuite } from './detail-panel.vectors.js';
+export { detailPanelSuite, judgeDetailPanel } from './detail-panel.vectors.js';
 export { queryRefreshSuite } from './query-refresh.vectors.js';
 export { judgePicturePair } from './picture-pair.vectors.js';
 export { recordHeatSuite } from './record-heat.vectors.js';

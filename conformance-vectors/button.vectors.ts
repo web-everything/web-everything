@@ -11,6 +11,8 @@ const set = (attributes: Attributes) => ({ do: 'set', attributes });
 const setProperties = (properties: Record<string, unknown>) => ({ do: 'set', properties });
 const press = (key: 'click' | 'Enter' | 'Space') => ({ do: 'activate', with: key });
 const panel = { do: 'page', id: 'panel', text: 'The panel' };
+/** What a refused address leaves: no link, no button, the words as text, and a press that opens nothing. */
+const refused = { noRoles: ['link', 'button'], text: ['Docs'], partWords: true, followed: [] };
 
 /** One case: every key of `expect` is read, and lists and objects are compared by their contents. */
 const vector = (id: string, steps: ConformanceVector['steps'], expect: Record<string, unknown>): ConformanceVector => {
@@ -81,6 +83,8 @@ export const buttonSuite: ConformanceVectorSuite = {
       { pressedState: false, pressedProperty: false, told: [] }),
     vector('switch/open-makes-no-switch', [render({ label: 'Mute' }), setProperties({ open: false }), press('click')],
       { pressedState: null, expandedState: null, pressedProperty: null, told: [] }),
+    vector('switch/open-true-makes-no-switch', [render({ label: 'Mute' }), setProperties({ open: true }), press('click')],
+      { pressedState: null, expandedState: null, pressedProperty: null, told: [] }),
     vector('controls/press-shows-and-hides', [panel, render({ label: 'Filters', controls: 'panel' }), press('click')],
       { expandedState: true, pressedState: null, controlsId: 'panel', told: [{ open: true }], stateWhenTold: [true], pageUntouched: true }),
     vector('controls/second-press-closes',
@@ -98,19 +102,20 @@ export const buttonSuite: ConformanceVectorSuite = {
     vector('state/open-false-as-a-property',
       [panel, render({ label: 'Filters', controls: 'panel', open: 'true' }), setProperties({ open: false })],
       { expandedState: false, told: [] }),
-    vector('address/javascript-is-refused', [render({ label: 'Docs', href: 'javascript:alert(1)' })],
-      { anyRole: null, text: ['Docs'], partWords: true }),
-    vector('address/disguised-javascript-is-refused', [render({ label: 'Docs', href: ' Java\tScript:alert(1)' })],
-      { anyRole: null, text: ['Docs'], partWords: true }),
-    vector('address/data-is-refused', [render({ label: 'Docs', href: 'data:text/html,hello' })],
-      { anyRole: null, text: ['Docs'], partWords: true }),
-    vector('address/vbscript-is-refused', [render({ label: 'Docs', href: 'vbscript:msgbox(1)' })],
-      { anyRole: null, text: ['Docs'], partWords: true }),
-    vector('address/unknown-scheme-is-refused', [render({ label: 'Docs', href: 'notes:start' })],
-      { anyRole: null, text: ['Docs'], partWords: true }),
+    vector('address/javascript-is-refused', [render({ label: 'Docs', href: 'javascript:alert(1)' }), press('click')],
+      refused),
+    vector('address/disguised-javascript-is-refused', [render({ label: 'Docs', href: ' Java\tScript:alert(1)' }), press('click')],
+      refused),
+    vector('address/data-is-refused', [render({ label: 'Docs', href: 'data:text/html,hello' }), press('click')],
+      refused),
+    vector('address/vbscript-is-refused', [render({ label: 'Docs', href: 'vbscript:msgbox(1)' }), press('click')],
+      refused),
+    vector('address/unknown-scheme-is-refused', [render({ label: 'Docs', href: 'notes:start' }), press('click')],
+      refused),
     vector('address/set-later-is-checked-too',
-      [render({ label: 'Docs', href: 'https://example.com/docs' }), set({ href: 'javascript:alert(1)' })],
-      { anyRole: null, text: ['Docs'], partWords: true }),
+      [render({ label: 'Docs', href: 'https://example.com/docs' }), press('click'), set({ href: 'javascript:alert(1)' }),
+        press('click')],
+      { ...refused, followed: ['https://example.com/docs'] }),
     vector('address/tel-is-allowed', [render({ label: 'Call', href: 'tel:+15551230100' })],
       { role: 'link', linkTo: 'tel:+15551230100' }),
     vector('address/relative-is-allowed', [render({ label: 'Docs', href: '../docs' })],
@@ -123,7 +128,7 @@ export const buttonSuite: ConformanceVectorSuite = {
       { clicks: 1, pressedState: true, told: [{ on: true }] }),
     vector('press/link-takes-enter-only',
       [render({ label: 'Docs', href: 'https://example.com/docs' }), press('Enter'), press('Space')],
-      { clicks: 1 }),
+      { clicks: 1, followed: ['https://example.com/docs'] }),
     vector('native/attributes-reach-the-element',
       [render({ label: 'Send', name: 'action', value: 'send', form: 'report' })],
       { nativeAttributes: { name: 'action', value: 'send', form: 'report' } }),

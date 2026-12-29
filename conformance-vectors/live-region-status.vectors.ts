@@ -15,19 +15,26 @@ const count = (atMs: number, message = '3 results') => send(atMs, 'count', messa
 const move = (atMs: number, message: string) => send(atMs, 'move', message, 'grab');
 const commit = (atMs: number, message: string, tag: string) => send(atMs, 'commit', message, tag);
 
-/** One case. `notAfter` and `notBefore` give, for a message, the latest and earliest time it may be written. */
+/**
+ * One case. `notAfter` and `notBefore` give, for a message, the latest and earliest time it may be written.
+ * The clock runs to `untilMs`, well past the last send, and the region may be written once for each send.
+ */
 const spoken = (
   id: string,
   sends: Send[],
   said: string[] | undefined,
-  { notAfter, notBefore, pauseMs = 1000 }:
-    { notAfter?: Record<string, number>; notBefore?: Record<string, number>; pauseMs?: number } = {},
+  { notAfter, notBefore, pauseMs = 1000, lostAfter }:
+    { notAfter?: Record<string, number>; notBefore?: Record<string, number>; pauseMs?: number; lostAfter?: number } = {},
 ) => {
   const expect = { ...(said ? { said } : {}), ...(notAfter ? { late: [] } : {}), ...(notBefore ? { early: [] } : {}) };
   return {
     id: `live-region-status/${id}`,
     contract,
-    steps: [{ do: 'mount', pauseMs, ...(notAfter ? { notAfter } : {}), ...(notBefore ? { notBefore } : {}) }, ...sends],
+    steps: [{
+      do: 'mount', pauseMs, ...(lostAfter ? { lostAfter } : {}),
+      untilMs: Math.max(...sends.map((one) => one.atMs)) + 20000, maxWrites: sends.length,
+      ...(notAfter ? { notAfter } : {}), ...(notBefore ? { notBefore } : {}),
+    }, ...sends],
     expect: { ...expect, matchers: Object.fromEntries(Object.keys(expect).map((key) => [key, 'deep-equal' as const])) },
     observeVia: Object.keys(expect),
   };
@@ -110,7 +117,7 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
       undefined, { notAfter: { '3 results': 150, 'Milk at 3': 1150 } }),
     spoken('error/window-held',
       [send(0, 'error', 'Not saved', 'save'), count(100), send(100, 'error', 'Offline', 'net')],
-      undefined, { notAfter: { 'Not saved': 150, '3 results': 1300 } }),
+      ['Not saved', 'Offline', '3 results'], { notAfter: { 'Not saved': 150, '3 results': 1300 } }),
     spoken('text/empty-with-no-tag-does-nothing',
       [count(0), send(0, 'move', 'Milk at 2'), count(500, '5 results'), send(700, 'move', ''), send(700, 'count', '')],
       ['3 results', 'Milk at 2', '5 results']),
@@ -123,7 +130,7 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
       ['Not saved', 'Offline']),
     spoken('error/waiting-errors-a-window-apart',
       [send(0, 'error', 'Not saved', 'save'), send(0, 'error', 'Offline', 'net')],
-      undefined, { notAfter: { Offline: 300 }, notBefore: { Offline: 300 } }),
+      ['Not saved', 'Offline'], { notAfter: { 'Not saved': 150, Offline: 300 }, notBefore: { Offline: 300 } }),
     spoken('error/taken-back', [count(0), send(0, 'error', 'Not saved', 'save'), send(100, 'error', '', 'save')],
       ['3 results']),
     spoken('move/older-keeps-its-place', [
@@ -138,5 +145,28 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
       undefined, { pauseMs: 400, notAfter: { 'A dropped': 550 } }),
     spoken('commit/longer-pause', [count(0), commit(0, 'A dropped', 'a')],
       undefined, { pauseMs: 3000, notBefore: { 'A dropped': 3150 } }),
+    spoken('text/result-replaces-a-waiting-loading', [
+      send(0, 'loading', 'Loading', 'search'), send(0, 'error', 'Not saved', 'save'), send(500, 'count', '5 results', 'search'),
+    ], ['Not saved', '5 results']),
+    spoken('commit/goes-before-a-lost-text', [
+      send(0, 'error', 'Not saved', 'save'), send(0, 'count', '9 items', 'cart'), commit(0, 'A dropped', 'a'),
+      send(500, 'count', '5 results', 'files'),
+    ], ['Not saved', 'A dropped', '9 items', '5 results']),
+    spoken('move/goes-before-a-lost-text', [
+      send(0, 'error', 'Not saved', 'save'), send(0, 'count', '9 items', 'cart'), move(0, 'Milk at 2'),
+      send(500, 'count', '5 results', 'files'),
+    ], ['Not saved', 'Milk at 2', '9 items', '5 results']),
+    spoken('commit/lost-text-has-its-turn', [
+      send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'), send(0, 'count', '2 files', 'files'),
+      ...['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((name) => commit(0, `${name} dropped`, name.toLowerCase())),
+    ], ['Loading', 'A dropped', 'B dropped', 'C dropped', '9 items', 'D dropped', 'E dropped', 'F dropped', '2 files', 'G dropped']),
+    spoken('move/counts-toward-the-turn-of-a-lost-text', [
+      send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'), commit(0, 'A dropped', 'a'),
+      send(0, 'move', 'Milk at 2', 'one'), send(0, 'move', 'Eggs at 4', 'two'), send(0, 'move', 'Tea at 1', 'three'),
+    ], ['Loading', 'A dropped', 'Milk at 2', 'Eggs at 4', '9 items', 'Tea at 1']),
+    spoken('commit/lost-text-turn-as-set', [
+      send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
+      commit(0, 'A dropped', 'a'), commit(0, 'B dropped', 'b'),
+    ], ['Loading', 'A dropped', '9 items', 'B dropped'], { lostAfter: 1 }),
   ],
 };

@@ -30,6 +30,7 @@ export const samples = [
   'says that an event can be cancelled', 'cannot close one that waits', 'sends an event for an unknown id',
   'lets one that waits move up while it clears', 'starts the time again when it is moved',
   'loses the ones that wait when it is moved', 'falls behind the page when it is moved', 'announces again when it is moved',
+  'announces a changed one while it waits', 'tells of a clear newest first',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -173,6 +174,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (is('sends an event for an update')) events.push(`shown ${id} ${severity}`);
     } else if (waiting.some((n) => n.id === id) && !is('adds a second one for the id of one that waits')) {
       const at = waiting.findIndex((n) => n.id === id);
+      if (waiting[at].message !== note.message && is('announces a changed one while it waits')) say(note);
       if (is('moves a changed one that waits to the end')) {
         waiting.splice(at, 1);
         waiting.push(note);
@@ -264,10 +266,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       } else if (is('sends an event for an unknown id')) events.push(`dismissed ${id} programmatic`);
     } else if (step.do === 'clear') {
       const held = waiting;
+      const from = events.length;
       if (!is('lets one that waits move up while it clears')) waiting = [];
       for (const n of [...shown]) close(n, 'programmatic', false);
       if (is('lets one that waits move up while it clears')) fill();
       else for (const n of held) events.push(`dismissed ${n.id} programmatic`);
+      if (is('tells of a clear newest first')) events.push(...events.splice(from).reverse());
     } else if (step.do === 'change') {
       if (!is('keeps the first label')) Object.assign(attributes, step.attributes);
     } else if (step.do === 'move') {

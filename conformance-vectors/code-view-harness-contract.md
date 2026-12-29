@@ -22,9 +22,11 @@ A step that acts on a part acts on the last one built, unless `at` gives its pla
   the write and `none` for a platform with no clipboard; else the clipboard works. It starts empty. `width` is the
   width of the space for the part, in CSS pixels. The page's language is `en`.
 - `define`: define the part, and wait until it is drawn.
-- `set`: the page sets the `code` property; then wait until the part is drawn.
+- `set`: the page sets the `code` property; then wait until the part is drawn. A part not yet defined draws nothing,
+  so there is nothing to wait for.
 - `change`: the page changes those settings; then wait until the part is drawn.
-- `content`: the page changes the text of the content; then wait until the part has drawn again.
+- `content`: the page changes the text of the content; then give the part up to one second to draw again, and read it
+  as it stands. A part may rightly not draw again, so never wait longer for a redraw.
 - `remove`: the page removes the part.
 - `select`: the reader selects that text in the source.
 - `focus`: move the keyboard focus there.
@@ -152,7 +154,7 @@ browser; elsewhere report those cases as not run.
 | CV-7 | `copied` `copy-refused` `no-clipboard` | what the words mean; how long they stay; a second press |
 | CV-8 | `event-after-a-copy` `event-after-a-failure` | |
 | CV-9 | `wide-source-scrolls` `wide-source-without-a-label` `source-that-fits` | scrolling with the keys; a width that changes later |
-| CV-10 | `code-set-later` `copy-after-code-set-later` `language-set-later` | whether the same elements stay on the page |
+| CV-10 | `code-set-later` `copy-after-code-set-later` `language-set-later` | whether the same elements stay on the page; where the focus goes when the button goes |
 | CV-11 | `empty` | content with only empty lines |
 | PP-4, PP-5 | | the size of the button, and the contrast of text and highlight colours, light and dark |
 | No rule yet | | line numbers, marked lines, line focus, the morph between two sources, a live editor, the choice of highlighter |
