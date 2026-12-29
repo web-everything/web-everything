@@ -128,6 +128,10 @@ export const recordSeriesSuite: ConformanceVectorSuite = {
       limitDrawn: false, text: ['90'], nameLacks: ['90'], visibleWords: true,
     }),
     small('limit/far-from-the-readings-under-a-domain-max', { limit: '90', 'domain-max': '100' }, low, { limitDrawn: true }),
+    small('limit/below-the-start-under-a-domain-max-is-said', { limit: '-10', 'domain-max': '100' },
+      { times: hours('09:00', '10:00'), values: [10, 20] }, {
+        limitDrawn: false, text: ['-10'], nameLacks: ['-10'], visibleWords: true,
+      }),
     small('scale/a-domain-max-below-zero-leaves-zero-out', { 'domain-max': '-50' }, { times: hours('09:00', '10:00'), values: [-60, -100] }, {
       highUnderLow: 0.2,
       text: ['-50'], visibleWords: true, wordsRead: true,

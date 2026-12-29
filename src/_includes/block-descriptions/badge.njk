@@ -25,6 +25,18 @@
   <li id="pp-5"><strong>PP-5 Colours.</strong> A part takes its colours from named values. A theme or an organisation's policy MAY give a second set for dark. What each colour means, and the contrast that WCAG 2.2 AA asks, hold in both (<a href="/projects/webtheme/">Web Theme</a>).</li>
   <li id="pp-6"><strong>PP-6 On the web.</strong> These pages are written for the web. What their rules say about words, values, order, what is kept and what is never hidden holds on every platform. So does what they say about links and where they lead (<a href="/blocks/record-table/#rv-6">RV-6</a> to <a href="/blocks/record-table/#rv-8">RV-8</a>), about language and time zone (<a href="/blocks/record-table/#rv-11">RV-11</a>, <a href="/blocks/record-table/#rv-12">RV-12</a>), and that colour is never alone (<a href="/blocks/record-table/#rv-5">RV-5</a>). Tags, attributes, roles, <code>data-</code> names, events, keys and style properties are the web's way; another platform uses its own, with the same result for the reader.</li>
 </ul>
+<p>The colour names that the parts share on the web (PP-5): <code>--color-text</code>, <code>--color-muted</code> (quieter text), <code>--color-surface</code> (what the text stands on), <code>--color-border</code>, <code>--color-border-strong</code>, <code>--color-primary</code>, <code>--color-link</code>, <code>--color-focus</code>, and the tones <code>--tone-neutral</code>, <code>--tone-info</code>, <code>--tone-success</code>, <code>--tone-warning</code> and <code>--tone-danger</code>. No part uses all of them, and a part's page may name more. A page or a theme sets them where the parts stand, and gives the second set under the same names:</p>
+<pre><code>:root { color-scheme: light dark; --color-text: #1d2433; --color-surface: #ffffff; /* and the others */ }
+@media (prefers-color-scheme: dark) {
+  :root { --color-text: #e6eaf2; --color-surface: #151a24; /* and the others */ }
+}</code></pre>
+
+<p id="part-styles">How a part's styles reach the page is up to each library. In Frontier UI one import defines the tag and brings its styles, for example <code>import '@frontierui/blocks/badge/styled'</code>. Those styles stand in cascade layers, so the page's own rules win over them, apart from the few that are <code>!important</code>. For the page:</p>
+<ul>
+  <li>A reset such as <code>* { margin: 0 }</code> goes into <code>@layer fui-before</code>. Outside it, the reset takes the parts' spacing away too.</li>
+  <li>The import doesn't reach into a shadow root.</li>
+  <li>A page whose security policy refuses style elements, and that has layers of its own, begins its styles with <code>@layer fui-before, fui-parts;</code>.</li>
+</ul>
 
 <h3 id="badge-rules">Badge rules</h3>
 <ul>

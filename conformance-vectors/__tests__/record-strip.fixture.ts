@@ -27,6 +27,13 @@ export const samples = [
   'says nothing when there is no cell and no empty text', 'makes each cell a stop for the tab key', 'makes a cell a button',
   'reads a label as markup', 'draws after each change', 'keeps the first lists after a change',
   'keeps the first attributes after a change', 'writes the key on the cell',
+  'shows the tone of a hidden cell', 'says the tone of a hidden cell', 'shows the tone of a cell without a value',
+  'says the tone of a cell without a value', 'writes what is left of the whole in an attribute of its own',
+  'says nothing of a cell that has a value and no text', 'takes cells of different labels together',
+  'shows more in a tooltip than the name says', 'says nothing of a tone without a text', 'takes any shape for shares',
+  'takes a max-cells of zero as a limit', 'drops the sign of a max-cells below zero',
+  'draws every cell together once the room runs out', 'takes small cells together across a large one',
+  'ends the list before twelve groups', 'warns of a whole beside a hidden size',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -35,7 +42,7 @@ type Lists = {
   labels?: (string | null)[]; texts?: (string | null)[]; tones?: (string | null)[]; values?: unknown[]; sizes?: unknown[];
   absences?: (Entry | Entry[])[]; keys?: unknown[];
 };
-type Step = { do: string; width?: number; direction?: string; attributes?: Record<string, string>; properties?: Lists };
+type Step = { do: string; cell?: number; width?: number; direction?: string; attributes?: Record<string, string>; properties?: Lists };
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const all = vector.steps as unknown as Step[];
@@ -45,7 +52,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const attributes: Record<string, string> = { ...first.attributes, ...(is('keeps the first attributes after a change') ? {} : set?.attributes) };
   const p: Lists = { ...first.properties, ...(is('keeps the first lists after a change') ? {} : set?.properties) };
   const width = first.width ?? 800;
-  const sharing = attributes.shape === 'share';
+  const sharing = attributes.shape === 'share' || (attributes.shape !== undefined && is('takes any shape for shares'));
   const length = Math.max(0, ...[p.labels, p.texts, p.tones, p.values, p.sizes, p.absences].map((list) => list?.length ?? 0));
 
   const hiddenEntry = (entry: Entry) => entry?.reason === 'hidden' || entry?.hidden === true;
@@ -83,6 +90,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const readableMax = asked !== undefined && /^[1-9]\d*$/.test(asked);
   let max = readableMax ? Number(asked) : 14;
   if (asked !== undefined && !readableMax && is('takes a max-cells that cannot be read as no limit')) max = Infinity;
+  if (asked === '0' && is('takes a max-cells of zero as a limit')) max = 0;
+  if (asked?.startsWith('-') && is('drops the sign of a max-cells below zero')) max = Math.abs(Number(asked));
   if (is('ignores max-cells')) max = Infinity;
   const limited = !sharing || is('applies max-cells to shares');
   const left = limited && records.length > max ? records.length - max : 0;
@@ -105,16 +114,34 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const mixed = crowded && !is('never draws cells together') && !is('drops what is too narrow to be seen');
   const offset = is('counts the records from the first one shown') ? left : 0;
   let places: (number | string)[] = drawn.map((r) => r.i - offset);
-  if (mixed) places = Array.from({ length: Math.floor(width / 8) }, () => 'other');
+  // A mixed cell takes neighbours that are too narrow to be seen; one of them alone keeps its own cell.
+  const narrowAt = drawn.map((r) => (r.size / basis) * width < 2);
+  if (mixed && is('draws every cell together once the room runs out')) places = ['other'];
+  else if (mixed && is('takes small cells together across a large one')) {
+    places = [...new Set(places.map((place, at) => (narrowAt[at] ? 'other' : place)))];
+  } else if (mixed) {
+    places = places.flatMap((place, at) => {
+      if (!narrowAt[at] || (!narrowAt[at - 1] && !narrowAt[at + 1])) return [place];
+      return narrowAt[at - 1] ? [] : ['other'];
+    });
+  }
 
   // The name.
-  const words = (r: (typeof records)[number]) => r.missing ?? r.text ?? (r.value === undefined ? r.tone : String(r.value));
+  const words = (r: (typeof records)[number]) => {
+    if (r.missing) return r.missing;
+    if (r.text !== null) return r.text;
+    if (r.value === undefined) return is('says nothing of a tone without a text') ? '' : r.tone;
+    return is('says nothing of a cell that has a value and no text') ? '' : String(r.value);
+  };
+  const toneOfNothing = (r: (typeof records)[number], sample: 'shows' | 'says') => r.missing !== null
+    && is(r.missing === 'hidden' ? `${sample} the tone of a hidden cell` : `${sample} the tone of a cell without a value`);
   const items: [string | null, string | null, number][] = [];
   kept.filter((r) => !(r.badSize && is('drops an unreadable size without a word')))
     .filter((r) => !(sharing && r.size === 0 && !r.badSize && !r.hidden && is('leaves a size of zero out of the name')))
     .forEach((r) => {
       const last = items[items.length - 1];
-      const same = (item: [string | null, string | null, number]) => item[0] === r.label && item[1] === words(r);
+      const same = (item: [string | null, string | null, number]) => (item[0] === r.label
+        || is('takes cells of different labels together')) && item[1] === words(r);
       const found = is('takes equal cells together across other cells') ? items.find(same) : last && same(last) ? last : undefined;
       if (found && !is('says each cell singly')) found[2] += 1;
       else items.push([r.label, words(r), 1]);
@@ -122,7 +149,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const summary = attributes.summary ?? null;
   const listed = summary !== null && !is('lists the cells beside the summary') ? [] : items;
   const cutShort = is('ends a long list without saying how many follow') && listed.length > 10;
-  const nameItems = cutShort ? listed.slice(0, 10) : listed;
+  // A list ended early with its rest counted is complete, but not before twelve groups.
+  const early = is('ends the list before twelve groups') && listed.length > 10;
+  const nameItems = cutShort || early ? listed.slice(0, 10) : listed;
+  const follow = early ? [String(listed.slice(10).reduce((total, item) => total + item[2], 0))] : [];
 
   const counts: Record<string, number> = {};
   const count = (kind: string, n: number) => { if (n) counts[kind] = n; };
@@ -139,7 +169,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     : attributes.label ?? (is('puts words of its own where there is no label') ? 'Strip' : null);
   const sizeNumbers = hiddenShare && is('says the other sizes beside a hidden one')
     ? records.filter((r) => !r.hidden).map((r) => r.size) : [];
-  const name = [label, summary, ...nameItems.flatMap(([l, w]) => [l, w]), ...Object.values(counts), ...sizeNumbers]
+  const tonesOfNothing = kept.filter((r) => r.tone !== null && toneOfNothing(r, 'says')).map((r) => r.tone);
+  const name = [label, summary, ...nameItems.flatMap(([l, w]) => [l, w]), ...follow, ...Object.values(counts), ...sizeNumbers, ...tonesOfNothing]
     .filter((part) => part !== null).join(' ');
 
   // What is seen, and what is anywhere.
@@ -156,6 +187,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     });
   }
   if (is('writes the key on the cell')) extras.push(...(p.keys ?? []).map(String));
+  // Attributes that the part itself writes; those that the page set on it are not among them.
+  if (hiddenShare && whole !== null && is('writes what is left of the whole in an attribute of its own')) {
+    extras.push(String(whole), String(whole - sum));
+  }
   const everything = [name, seen, ...extras].join(' ');
 
   const expected = vector.expect as Record<string, unknown>;
@@ -181,6 +216,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const thin = (is('draws a tiny size too thin to see') && tooThin) || belowFour
     || (crowded && is('never draws cells together') && drawn.length * 2 > width && is('draws a tiny size too thin to see'));
 
+  const pointed = all.find((one) => one.do === 'hover');
+  const under = pointed ? drawn[pointed.cell!] : undefined;
+  const tip = under ? [under.label, under.text, ...(is('shows more in a tooltip than the name says') ? [String(under.value)] : [])] : [];
+  const nameWords = name.split(' ');
+
   return {
     images: is('draws the cells without one image') ? 0 : nothing && !is('draws a strip with no cell') ? 0 : 1,
     nameStart: label,
@@ -188,7 +228,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     nameHas: list('nameHas').filter((part) => name.includes(part) && !(markup && part.startsWith('<'))),
     nameCounts: counts,
     listComplete: !cutShort,
-    numbersInName: [...Object.values(counts), ...nameItems.map((item) => item[2]).filter((n) => n > 1), ...sizeNumbers],
+    numbersInName: [...follow.map(Number), ...Object.values(counts),...nameItems.map((item) => item[2]).filter((n) => n > 1), ...sizeNumbers],
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
     text: list('text').filter((part) => seen.includes(part)),
     saysSomething: seen !== '',
@@ -201,7 +241,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     fills,
     sameFillsWithout: !(is('shades the others as if the hidden value counted') && records.some((r) => r.hidden && typeof r.value === 'number')),
     toldApart: !is('tells tones apart by colour alone'),
-    sameWidth: !is('gives each equal cell the width of its words'),
+    sameWidth: sharing ? new Set(tenths).size <= 1 : !is('gives each equal cell the width of its words'),
+    toneShows: drawn.map((r) => r.tone !== null && (!r.missing || toneOfNothing(r, 'shows'))),
+    sameWordsWithoutTones: tonesOfNothing.length === 0,
+    toneSaid: kept.map((r) => (r.tone !== null && words(r) === r.tone ? r.tone : null)),
+    tipInName: tip.filter((part) => part !== null).every((part) => part!.split(' ').every((word) => nameWords.includes(word))),
     tenths,
     wideEnough: !thin,
     cutOff: (is('cuts cells off in a narrow place') && (small || width < drawn.length * 40))
@@ -212,7 +256,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     sameDrawingWhenSizesChange: hiddenShare && !is('draws the shares of the sizes that are not hidden')
       && !(whole !== null && is('keeps the empty rest of a whole beside a hidden size')),
     leftOutSaid,
-    warned: whole !== null && whole < sum && !is('does not warn the developer'),
+    warned: whole !== null && whole < sum && (!hiddenShare || is('warns of a whole beside a hidden size'))
+      && !is('does not warn the developer'),
     startSide: first.direction === 'rtl' && !is('starts at the left in a right-to-left page') ? 'right' : 'left',
     stops: is('makes each cell a stop for the tab key') ? places.length : 0,
     pressable: is('makes a cell a button') && places.length ? 1 : 0,

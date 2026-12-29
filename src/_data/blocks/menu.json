@@ -28,6 +28,7 @@
     {
       "name": "open",
       "type": "boolean",
+      "fieldName": "open",
       "description": "The menu starts open; afterwards it follows the reader."
     }
   ],
@@ -35,6 +36,8 @@
     {
       "name": "open",
       "type": "boolean",
+      "reflects": true,
+      "attribute": "open",
       "description": "Whether the menu is open; the page can read and set it, and the attribute `open` follows it."
     }
   ],

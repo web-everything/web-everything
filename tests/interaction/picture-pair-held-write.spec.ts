@@ -12,14 +12,15 @@ async function start(page: Page) {
     <figure data-held-back><img src="${HELD}" alt=""><p>Held back</p></figure>
     <div id="large"><img src="b.png" alt="After"><p>After</p></div>
   </we-picture-pair>`);
-  // The page's own nodes are named one by one, as they stand now. Such a node is left out while it is inside the figure;
-  // whatever else gets into the figure is read.
+  // The page's own nodes are named one by one, as they stand now. Such a node is left out while it is inside the figure
+  // in which it stood; whatever else gets into that figure, and whatever gets into another, is read.
   await page.addScriptTag({
     content: `window.pageOwn = new Set();
-      const nodes = document.createTreeWalker(document.querySelector('figure'));
+      const ownFigure = document.querySelector('figure');
+      const nodes = document.createTreeWalker(ownFigure);
       while (nodes.nextNode()) window.pageOwn.add(nodes.currentNode);
       window.probe = (${installWriteProbe.toString()})((node, above) => window.pageOwn.has(node)
-        && above.some((element) => element.localName === 'figure'));`,
+        && above.includes(ownFigure));`,
   });
 }
 
@@ -48,6 +49,7 @@ const ways = [
   'on a namespaced address of a drawing that stood there, put back and cleared at once',
   'on the page\'s own picture, in a link that is moved into the part and given back at once',
   'on a picture in a box, put in the part and then hidden in the figure at once',
+  'on the page\'s own picture, moved into a second figure and given back at once',
   'taken back at once, in the same go as a change on the document itself',
   'taken back at once, in the same go as a cloned tree takes in the view that was around it',
 ] as const;
@@ -204,6 +206,13 @@ async function after(page: Page, way: Way | RightWay) {
         const own = document.querySelector('figure img')!;
         const figure = own.parentElement!;
         large.appendChild(own);
+        figure.prepend(own);
+        break;
+      }
+      case 'on the page\'s own picture, moved into a second figure and given back at once': {
+        const own = document.querySelector('figure img')!;
+        const figure = own.parentElement!;
+        large.appendChild(document.createElement('figure')).appendChild(own);
         figure.prepend(own);
         break;
       }

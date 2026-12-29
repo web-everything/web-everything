@@ -69,6 +69,9 @@ const many = (first: number, last: number) => {
   return { keys: numbers.map((n) => `k${n}`), records: numbers.map((n) => `Run ${n}`), links: numbers.map((n) => `/runs/${n}`) };
 };
 
+/** An element inside an element of the page, that carries a part name, with a look that the page gives it. */
+type Inside = { piece: 'cell' | 'value'; words: string; width: number; height: number; padding: number; border: number };
+
 /**
  * An element of the page's own, and the places of `values` where the driver puts it. The column holds `null` there.
  * One `id` is one element, wherever and however often a case names it.
@@ -76,7 +79,7 @@ const many = (first: number, last: number) => {
 const el = (
   id: string,
   kind: 'link' | 'holder' | 'button' | 'badge' | 'field' | 'drawing' | 'image' | 'closed',
-  more: { words?: string; name?: string; href?: string; decoration?: boolean },
+  more: { words?: string; name?: string; href?: string; decoration?: boolean; inside?: Inside[] },
   ...places: [string, number][]
 ) => ({ id, kind, ...more, places: places.map(([column, record]) => ({ column, record })) });
 
@@ -310,6 +313,8 @@ export const recordTableSuite: ConformanceVectorSuite = {
       { focusOn: [0, 'name'] }),
     redraw('records-that-come-above-do-not-move-the-record-with-the-focus', many(0, 59).keys, many(0, 59).records, many(0, 59).links, 40,
       many(-5, 59), { focusOn: [45, 'name'], rowStays: true }),
+    redraw('records-that-go-above-do-not-move-the-record-with-the-focus', many(0, 79).keys, many(0, 79).records, many(0, 79).links, 40,
+      many(5, 79), { focusOn: [35, 'name'], rowStays: true }),
     vector('redraw/changes-in-one-turn-are-one-redraw', [
       render([names(['Ada']), column('owner', 'Owner', ['Ben'])]),
       { do: 'set', properties: {}, columns: { name: { values: ['Cy'] }, owner: { values: ['Dee'] } } },
@@ -339,6 +344,36 @@ export const recordTableSuite: ConformanceVectorSuite = {
     ], [el('p', 'badge', { words: 'vault-q9' }, ['pay', 0])], {
       elementsIn: [], nowhere: ['vault-q9'], whyNot: ['hidden'], warned: true,
     }),
+    withElements('the-tables-styles-stop-at-an-element', [names(['Ada']), column('strip', 'Days', [null])], [
+      el('s', 'badge', {
+        words: 'Passed', inside: [
+          { piece: 'cell', words: 'Mon', width: 40, height: 20, padding: 3, border: 2 },
+          { piece: 'value', words: 'Passed', width: 60, height: 20, padding: 1, border: 1 },
+        ],
+      }, ['strip', 0]),
+    ], {
+      elementsIn: [[0, 'strip', 's']],
+      insideLooks: [
+        ['s', 'cell', ['size', 'padding', 'border', 'background']],
+        ['s', 'value', ['size', 'padding', 'border', 'background']],
+      ],
+    }),
+    withElements('a-refused-address-does-not-come-back-in-an-element', [
+      names(['Ada', 'Ben']),
+      column('review', 'Review', [null, null], { links: ['javascript:void(0)', 'https://someone@other.example/reviews/7'] }),
+    ], [
+      el('l', 'link', { words: 'Price rounding', href: '/reviews/7' }, ['review', 0]),
+      el('m', 'badge', { words: 'Late' }, ['review', 1]),
+    ], {
+      elementsIn: [[1, 'review', 'm']], linkTargets: [], textRead: ['Price rounding', 'Late'], refusedSaid: [true, true],
+      warned: true,
+    }),
+    withElements('a-refused-address-that-comes-later-takes-the-elements-out', refusedLater, linkedElements, {
+      elementsIn: [], linkTargets: [], textRead: ['Price rounding', 'Late'], refusedSaid: [true, true], warned: true,
+    }, [{
+      do: 'set', properties: {}, columns: { review: { links: ['javascript:void(0)', 'mailto:review@example.invalid'] } },
+      elements: linkedElements,
+    }]),
     withElements('the-first-columns-element-names-the-row', [
       column('name', 'Name', [null], { links: ['/other/7'] }), column('owner', 'Owner', ['night shift']),
     ], [el('l', 'link', { words: 'Price rounding', href: '/reviews/7' }, ['name', 0])], {

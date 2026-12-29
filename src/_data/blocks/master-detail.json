@@ -36,7 +36,7 @@
   ],
   "events": {
     "detail-panel-change": {
-      "description": "Sent by we-detail-panel when another record is shown, or none. It bubbles; its detail is { id }, with null for none.",
+      "description": "Sent by we-detail-panel when another record is shown, or none. It bubbles; its detail is { id }, with null for none. With null it comes once the address is right.",
       "detail": {
         "id": "string | null"
       },

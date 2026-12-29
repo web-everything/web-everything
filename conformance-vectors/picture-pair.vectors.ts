@@ -73,14 +73,21 @@ export function judgePicturePair(
   observed: Readonly<Record<string, unknown>>,
   takenOut: readonly ('pinch' | 'modal')[] = [],
 ) {
-  for (const key of takenOut) {
+  // The list is read once, by its places; what is checked here is what is left out and what is reported.
+  const omitted = Array.from({ length: takenOut.length }, (_, i) => takenOut[i]);
+  for (const key of omitted) {
     if (key !== 'pinch' && key !== 'modal') throw new Error(`${String(key)} is not a web-only key`);
   }
   const expected = vector.expect as Readonly<Record<string, unknown>>;
-  const keys = vector.observeVia.filter((key) => !(takenOut as readonly string[]).includes(key));
-  const notSettled = keys.filter((key) => observed[key] === 'not settled');
-  const wrong = keys.filter((key) => JSON.stringify(observed[key]) !== JSON.stringify(expected[key]));
-  return { id: vector.id, passed: wrong.length === 0, wrong, notSettled, takenOut: [...takenOut] };
+  const keys = vector.observeVia.filter((key) => !(omitted as readonly string[]).includes(key));
+  /** Keys that the observation does not give itself: left out, `undefined`, or only inherited. */
+  const incomplete = keys.filter((key) => !Object.prototype.hasOwnProperty.call(observed, key) || observed[key] === undefined);
+  const notSettled = keys.filter((key) => !incomplete.includes(key) && observed[key] === 'not settled');
+  const wrong = keys.filter((key) => incomplete.includes(key) || JSON.stringify(observed[key]) !== JSON.stringify(expected[key]));
+  return {
+    id: vector.id, passed: wrong.length === 0, wrong, notSettled, takenOut: omitted,
+    ...(incomplete.length ? { incomplete } : {}),
+  };
 }
 
 export const picturePairSuite: ConformanceVectorSuite = {

@@ -7,11 +7,18 @@ import type { ConformanceVectorSuite } from './schema.js';
 const contract = '@webeverything/record-treemap';
 
 type Lists = Record<string, unknown>;
-type Extra = { lang?: string; width?: number; textSize?: number; direction?: 'rtl'; motion?: 'reduce'; attributes?: Record<string, string> };
+type Fit = Record<number, 'all' | 'name-and-share' | 'name' | 'none'>;
+type Extra = {
+  lang?: string; width?: number; window?: number; fit?: Fit; size?: Record<number, [number, number]>; textSize?: number; direction?: 'rtl'; motion?: 'reduce';
+  attributes?: Record<string, string>;
+};
 
 const render = (properties: Lists, extra: Extra = {}) => ({
   do: 'render',
   width: extra.width ?? 800,
+  ...(extra.window ? { window: extra.window } : {}),
+  ...(extra.fit ? { fit: extra.fit } : {}),
+  ...(extra.size ? { size: extra.size } : {}),
   ...(extra.textSize ? { textSize: extra.textSize } : {}),
   ...(extra.lang ? { lang: extra.lang } : {}),
   ...(extra.direction ? { direction: extra.direction } : {}),
@@ -22,7 +29,8 @@ const render = (properties: Lists, extra: Extra = {}) => ({
 const press = (...on: unknown[]) => ({ do: 'press', on });
 const focus = (...on: unknown[]) => ({ do: 'focus', on });
 const key = (name: 'Enter' | ' ') => ({ do: 'key', key: name });
-const set = (change: { attributes?: Record<string, string | null>; properties?: Lists }) => ({ do: 'set', ...change });
+const hover = (...on: unknown[]) => ({ do: 'hover', on });
+const set = (change: { attributes?: Record<string, string | null>; properties?: Lists; width?: number }) => ({ do: 'set', ...change });
 
 const vector = (id: string, steps: ConformanceVectorSuite['vectors'][number]['steps'], expect: Record<string, unknown>) => {
   const deep = Object.keys(expect).filter((name) => expect[name] !== null && typeof expect[name] === 'object');
@@ -84,6 +92,33 @@ const withoutTable = { rowOrder: [], rowsReached: [], rowOpens: [], amounts: {},
 
 const search = 'https://app.example/search';
 
+const everyPart = ['name', 'amount', 'share'];
+const fullText = ['name', 'amount', 'share', 'note'];
+/** Two records with a note on the first, and a unit. */
+const noted = () => flat([5, 3], { notes: ['two teams'] });
+const hours = { unit: 'h' };
+const bothFit: Fit = { 0: 'all', 1: 'all' };
+const noWords: Fit = { 0: 'none', 1: 'none' };
+/** A link to another site whose text names another address. */
+const otherName = {
+  kind: 'address', state: 'resolved', href: 'https://other.example/billing', origin: 'https://other.example',
+  flag: 'text-names-another-address',
+};
+/** A link on the page's own site whose text names another address: a warning and no origin. */
+const ownName = {
+  kind: 'record', state: 'resolved', href: '/exports/8', standard: 'export', id: '8', flag: 'text-names-another-address',
+};
+const leading = ['name', 'amount', 'share', 'origin', 'warning'];
+/** The tree with signs of markup in the name and in the note of Search. */
+const marked = () => tree({
+  labels: ['<i>Search</i>', 'Billing', 'Index', 'Rank', 'Reports', 'Tokens', 'Grams', 'Invoices'], notes: ['<b>late</b>'],
+});
+const treeKeys = ['zq-a', 'zq-b', 'zq-c', 'zq-d', 'zq-e', 'zq-f', 'zq-g', 'zq-h'];
+/** A row for each of the two records, with everything whole. */
+const wholeRows = {
+  rowNames: ['Search', 'Billing'], amounts: { 0: 5, 1: 3 }, shares: { 0: 63, 1: 38 }, notes: { 0: 'two teams' },
+};
+
 export const recordTreemapSuite: ConformanceVectorSuite = {
   standard: 'record-treemap',
   contract,
@@ -124,6 +159,18 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       boxes: [6], areas: [10], aside: { 5: 'hidden' }, amounts: { 5: null, 6: 1 }, nowhere: hiddenNumbers,
       sameWhateverHidden: true,
     }, { attributes: { level: 'zq-c' } }),
+    vector('hidden/the-text-on-hover-gives-no-hidden-number', [
+      render(withHidden(), { fit: { 0: 'none', 1: 'all', 4: 'all' } }), hover('box', 0),
+    ], { hiddenSaid: [0], tipBefore: {}, tip: { 0: everyPart }, nowhere: hiddenNumbers, sameWhateverHidden: true }),
+    vector('hidden/the-text-on-focus-gives-no-hidden-number', [
+      render(withHidden(), { fit: { 0: 'none', 1: 'all', 4: 'all' } }), focus('box', 0),
+    ], { hiddenSaid: [0], tipBefore: {}, tip: { 0: everyPart }, nowhere: hiddenNumbers, sameWhateverHidden: true }),
+    map('hidden/a-hidden-amount-shows-no-partial-count', flat([5, 73519], {
+      absences: [null, { reason: 'hidden' }], coverage: [{ used: 2, of: 3, missing: 1 }, { used: 37, of: 58, missing: 21 }],
+    }), { covered: { 0: [2, 3] }, amounts: { 0: 5, 1: null }, nowhere: ['37', '58', '21'] }),
+    map('amounts/the-open-box-says-what-it-lacks', tree({ absences: at(2, { reason: 'unknown' }) }), {
+      boxes: [5, 6], aside: { 2: 'unknown' }, asideRecords: [2], amounts: { 2: null, 5: 4, 6: 1 },
+    }, { attributes: { level: 'zq-c' } }),
 
     // Areas and order.
     map('areas/largest-first', flat([2, 9, 4, 7]), { boxes: [1, 3, 2, 0], areas: [4, 3, 2, 1], rowOrder: [1, 3, 2, 0] }),
@@ -138,12 +185,41 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     }, { attributes: { 'max-boxes': 'many' } }),
     vector('areas/other-is-opened-and-the-level-stays', [
       render(five(), { attributes: { level: 'zq-p', 'max-boxes': '3' } }), press('other'),
-    ], { boxes: [3, 4, 5], areas: [6, 3, 1], events: [], level: 'zq-p' }),
+    ], {
+      boxes: [3, 4, 5], areas: [6, 3, 1], events: [], level: 'zq-p', rowOrder: [3, 4, 5], shares: { 3: 56, 4: 33, 5: 11 },
+    }),
+    vector('areas/the-way-back-from-other', [
+      render(five(), { attributes: { level: 'zq-p', 'max-boxes': '3' } }), press('other'), press('trail', 'Work'),
+    ], {
+      boxesBefore: [3, 4, 5], boxes: [1, 2, 'other'], areas: [4, 3, 4], rowOrder: [1, 2, 3, 4, 5], events: [],
+      focusOn: ['box', 'other'],
+    }),
 
     // Unassigned.
     map('unassigned/comes-last-and-looks-neutral', flat([3, 9, 2], {
       labels: ['Search', 'no team', 'Billing'], unassigned: at(1, true),
     }), { boxes: [0, 2, 1], areas: [2, 1, 6], rowOrder: [0, 2, 1], neutralApart: true }),
+    map('unassigned/large-stands-by-itself-after-other', flat([3, 9, 2, 1], {
+      labels: ['Search', 'no team', 'Billing', 'Reports'], unassigned: at(1, true),
+    }), {
+      boxes: [0, 'other', 1], areas: [2, 2, 6], boxNames: ['Search', 'no team'], otherSays: [2, 3], unassignedBeside: {},
+      rowOrder: [0, 2, 3, 1],
+    }, { attributes: { 'max-boxes': '3' } }),
+    map('unassigned/small-goes-into-other-and-is-named', flat([9, 7, 5, 1], {
+      labels: ['Search', 'Billing', 'Reports', 'no team'], unassigned: at(3, true),
+    }), {
+      boxes: [0, 1, 'other'], areas: [4, 3, 3], otherSays: [2, 6], unassignedBeside: { 3: 5 },
+    }, { attributes: { 'max-boxes': '3' } }),
+    map('unassigned/too-small-is-alone-in-other', flat([600000, 400000, 1], {
+      labels: ['Search', 'Billing', 'no team'], unassigned: at(2, true),
+    }), { boxes: [0, 1, 'other'], otherSays: [1, 1], unassignedBeside: { 2: 0 } }),
+    map('unassigned/the-share-beside-the-map-leaves-out-what-is-hidden', flat([9, 7, 5, 73519, 1], {
+      labels: ['Search', 'Billing', 'Reports', 'Exports', 'no team'], unassigned: at(4, true),
+      absences: at(3, { reason: 'hidden' }),
+    }), {
+      boxes: [0, 1, 'other'], otherSays: [2, 6], unassignedBeside: { 4: 5 }, nowhere: hiddenNumbers,
+      sameWhateverHidden: true,
+    }, { attributes: { 'max-boxes': '3' } }),
     map('unassigned/inside-a-box', {
       keys: ['zq-a', 'zq-b', 'zq-c'], labels: ['Search', 'Index', 'no step'], parents: [null, 'zq-a', 'zq-a'],
       values: [2, 1, 6], unassigned: at(2, true),
@@ -178,6 +254,13 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     map('open/an-unknown-level-shows-the-whole', tree(), { boxes: [0, 1, 4], events: [], warned: true }, {
       attributes: { level: 'zq-z' },
     }),
+    vector('open/a-box-with-nothing-in-it-does-nothing', [render(tree()), press('box', 4), press('box', 0)], {
+      ...intoSearch,
+    }),
+
+    vector('open/the-part-writes-no-level', [render(tree(), { attributes: { level: 'zq-a' } }), press('box', 2)], {
+      boxes: [5, 6], events: [['zq-a', 'zq-c']], level: 'zq-a',
+    }),
 
     // Back.
     vector('back/to-the-box-one-came-from', [render(tree()), press('box', 1), press('trail', 'All work')], {
@@ -205,15 +288,116 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       }),
       press('row', 1),
     ], { trail: ['All work', 'Tiny'], boxes: [2], events: [[null, 'zq-b']], focusOn: 'rows' }),
-    map('rows/a-long-name-is-cut-in-its-box-only', flat([5, 3], {
+    map('rows/the-way-in-from-a-row-is-large-enough', tree(), {
+      smallBoxes: [0, 4], rowOpens: [0, 1], rowControlsTooSmall: [],
+    }, { size: { 0: [23, 40], 1: [24, 24], 4: [40, 23] } }),
+    vector('rows/a-box-just-under-24-is-opened-from-its-row', [
+      render(tree(), { size: { 0: [23, 23] } }), press('row', 0),
+    ], { smallBoxesBefore: [0], ...intoSearch }),
+    vector('rows/a-box-of-24-is-opened-by-a-press', [render(tree(), { size: { 1: [24, 24] } }), press('box', 1)], {
+      smallBoxesBefore: [], trail: ['All work', 'Billing'], boxes: [7, 1], events: [[null, 'zq-b']],
+    }),
+
+    // Words in a box.
+    map('words/all-fit', noted(), {
+      boxWords: { 0: everyPart, 1: everyPart }, boxPartWords: [], boxSays: { 0: fullText, 1: everyPart },
+    }, { attributes: hours, fit: { 0: 'all', 1: 'all' } }),
+    map('words/the-amount-is-left-out-first', noted(), {
+      boxWords: { 0: ['name', 'share'], 1: everyPart }, boxPartWords: [],
+    }, { attributes: hours, fit: { 0: 'name-and-share', 1: 'all' } }),
+    map('words/then-the-share', noted(), {
+      boxWords: { 0: ['name'], 1: everyPart }, boxPartWords: [],
+    }, { attributes: hours, fit: { 0: 'name', 1: 'all' } }),
+    map('words/the-name-is-left-out-last', noted(), {
+      boxWords: { 0: [], 1: [] }, boxPartWords: [], boxSays: { 0: fullText, 1: everyPart }, edgesSeen: true, ...wholeRows,
+    }, { attributes: hours, fit: { 0: 'none', 1: 'none' } }),
+    map('words/a-long-name-of-one-word-is-never-broken', flat([5, 3], {
+      labels: ['Quarterlybillingrunreconciliationexceptionsandfollowupsofthewholeyear', 'Search'],
+    }), {
+      rowNames: ['Quarterlybillingrunreconciliationexceptionsandfollowupsofthewholeyear', 'Search'], spills: false,
+      boxWords: { 0: [], 1: everyPart }, boxPartWords: [],
+    }, { width: 240, fit: { 0: 'none', 1: 'all' } }),
+    map('words/a-long-name-of-several-words-is-never-cut', flat([5, 3], {
       labels: ['Everything that has to do with the quarterly billing run and its exceptions', 'Search'],
     }), {
       rowNames: ['Everything that has to do with the quarterly billing run and its exceptions', 'Search'], spills: false,
-    }, { width: 240 }),
+      boxWords: { 0: [], 1: everyPart }, boxPartWords: [],
+    }, { width: 240, fit: { 0: 'none', 1: 'all' } }),
+    vector('words/the-full-text-on-hover', [
+      render(noted(), { attributes: hours, fit: { 0: 'none', 1: 'all' } }), hover('box', 0),
+    ], { tipBefore: {}, tip: { 0: fullText } }),
+    vector('words/the-full-text-on-focus', [
+      render(tree({ notes: ['two teams'] }), { attributes: hours, fit: { 0: 'none', 1: 'all', 4: 'all' } }),
+      focus('box', 0),
+    ], { tipBefore: {}, tip: { 0: fullText }, focusOn: ['box', 0] }),
+    vector('words/the-full-text-on-hover-when-all-words-fit', [
+      render(noted(), { attributes: hours, fit: bothFit }), hover('box', 0),
+    ], { boxWords: { 0: everyPart, 1: everyPart }, tipBefore: {}, tip: { 0: fullText } }),
+    vector('words/the-full-text-on-focus-when-all-words-fit', [
+      render(tree({ notes: ['two teams'] }), { attributes: hours, fit: { 0: 'all', 1: 'all', 4: 'all' } }), focus('box', 0),
+    ], { boxWords: { 0: everyPart, 1: everyPart, 4: everyPart }, tipBefore: {}, tip: { 0: fullText }, focusOn: ['box', 0] }),
+    vector('words/where-a-box-without-words-leads-on-hover', [
+      render(flat([5, 3], { links: [null, otherName] }), { fit: noWords }), hover('box', 1),
+    ], {
+      boxWords: { 0: [], 1: [] }, boxSays: { 0: everyPart, 1: leading }, boxOrigins: { 1: 'https://other.example' },
+      boxWarnings: [1], tipBefore: {},
+      tip: { 1: leading },
+    }),
+    vector('words/where-a-box-without-words-leads-on-focus', [
+      render(flat([5, 3], { links: [null, otherName] }), { fit: noWords }), focus('box', 1),
+    ], {
+      boxWords: { 0: [], 1: [] }, boxSays: { 0: everyPart, 1: leading }, boxOrigins: { 1: 'https://other.example' },
+      boxWarnings: [1], tipBefore: {},
+      tip: { 1: leading }, focusOn: ['box', 1],
+    }),
+    vector('words/another-site-and-no-warning', [
+      render(flat([5, 3], { links: ['https://other.example/search'] }), { fit: noWords }), hover('box', 0),
+    ], {
+      boxSays: { 0: [...everyPart, 'origin'], 1: everyPart }, boxOrigins: { 0: 'https://other.example' }, boxWarnings: [],
+      tip: { 0: [...everyPart, 'origin'] },
+    }),
+    vector('words/a-warning-and-no-other-site', [
+      render(flat([5, 3], { links: [null, ownName] }), { fit: noWords }), focus('box', 1),
+    ], {
+      boxSays: { 0: everyPart, 1: [...everyPart, 'warning'] }, boxOrigins: {}, boxWarnings: [1],
+      tip: { 1: [...everyPart, 'warning'] },
+    }),
+    vector('words/the-text-on-hover-is-never-markup', [
+      render(marked(), { fit: { 0: 'none', 1: 'all', 4: 'all' } }), hover('box', 0),
+    ], { tip: { 0: fullText }, noElement: ['i', 'b'], nowhere: treeKeys }),
+    vector('words/the-text-on-focus-is-never-markup', [
+      render(marked(), { fit: { 0: 'none', 1: 'all', 4: 'all' } }), focus('box', 0),
+    ], { tip: { 0: fullText }, noElement: ['i', 'b'], nowhere: treeKeys }),
+    vector('words/a-box-without-words-still-opens', [
+      render(tree(), { fit: { 0: 'none', 1: 'none', 4: 'none' } }), press('box', 0),
+    ], { boxWordsBefore: { 0: [], 1: [], 4: [] }, ...intoSearch }),
+    vector('words/a-box-without-words-still-leads', [
+      render(flat([5, 3], { links: [null, '/billing'] }), { fit: { 0: 'none', 1: 'none' } }), focus('box', 1),
+    ], {
+      boxWords: { 0: [], 1: [] }, boxStops: [1], boxLinks: { 1: 'https://app.example/billing' },
+      boxKeyLinks: { 1: 'https://app.example/billing' },
+    }),
 
     // Looks and room.
     map('look/edges-are-seen-without-colour', flat([5, 5, 5, 5]), { edgesSeen: true }),
     map('room/a-narrow-window', tree(), { cutOff: false, stacked: true }, { width: 240 }),
+    map('room/at-480-the-boxes-share-the-width', tree(), { boxes: [0, 1, 4], stacked: false }, { width: 480 }),
+    map('room/below-480-one-below-the-other', tree(), {
+      stacked: true, wholeWidth: true, topDown: [0, 1, 4], cutOff: false,
+    }, { width: 479 }),
+    map('room/a-narrow-part-in-a-wide-window', tree(), { stacked: true, wholeWidth: true }, { width: 400, window: 1280 }),
+    map('room/a-window-of-320-reaches-everything', tree(), {
+      stacked: true, cutOff: false, boxStops: [0, 1], rowsReached: [0, 1, 4], rowOpens: [0, 1],
+    }, { width: 320, window: 320 }),
+    map('room/a-low-amount-is-still-44-high', flat([900, 90, 2]), {
+      boxes: [0, 1, 2], topDown: [0, 1, 2], lowBoxes: [], heightsInOrder: true, higherForMore: true,
+    }, { width: 320 }),
+    map('room/other-is-as-high-as-its-amount-asks', flat([9, 7, 6, 4, 2]), {
+      topDown: [0, 1, 'other'], lowBoxes: [], heightsInOrder: true,
+    }, { width: 320, attributes: { 'max-boxes': '3' } }),
+    vector('room/side-by-side-again-when-it-grows', [render(tree(), { width: 400 }), set({ width: 800 })], {
+      stackedBefore: true, stacked: false, events: [],
+    }),
     map('room/large-text', tree(), { cutOff: false, rowsReached: [0, 1, 4] }, { width: 320, textSize: 200 }),
     map('room/right-to-left', tree(), { trailStart: 'right', cutOff: false, boxes: [2, 3, 0] }, {
       direction: 'rtl', attributes: { level: 'zq-a' },
@@ -379,7 +563,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     }), { boxes: [0], aside: { 1: 'unknown' }, linkTargets: { 1: search } }),
 
     // One entry of several, and how a number is written.
-    map('hidden/one-of-several-entries-says-so', flat([5, 73519], {
+    map('hidden/one-of-several-entries-says-so', flat([50000, 73519], {
       absences: [null, [{ reason: 'unknown' }, { reason: 'hidden' }]],
     }), { boxes: [0], areas: [10], aside: { 1: 'hidden' }, nowhere: hiddenNumbers, sameWhateverHidden: true }),
     map('text/the-empty-text-is-never-markup', {}, { noElement: ['i'], text: ['<i>None</i>'] }, {

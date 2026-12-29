@@ -39,7 +39,7 @@ export const samples = [
   'uses a domain-max that is not above the start', 'does not warn of a domain-max it cannot use',
   'measures three times also under a domain-max', 'takes in zero above a domain-max below zero',
   'looks only at the first of several entries',
-  'does not say that a domain-max below zero leaves zero out',
+  'does not say that a domain-max below zero leaves zero out', 'draws a limit below the start under a domain-max',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -184,11 +184,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
   const warned = (unreadTop || lowTop) && !is('does not warn of a domain-max it cannot use')
     && !(lowTop && is('uses a domain-max that is not above the start'));
   const above = fixed === undefined ? 0 : values.filter((value) => value > fixed).length;
-  // Under a fixed top a limit cannot press the readings together, so between the start and the top it is always drawn.
-  const underTop = limit !== undefined && fixed !== undefined && limit >= base && limit <= fixed
-    && !is('measures three times also under a domain-max');
-  const fits = limit !== undefined && !badLimit && !(raised && limit < base) && (underTop || Math.abs(limit) <= far * 3)
-    && (fixed === undefined || limit <= fixed || is('draws a limit above domain-max'));
+  // Under a fixed top a limit cannot press the readings together: between the start and the top it is always drawn, and
+  // outside the scale never. The three times rule is for a scale that the part finds itself.
+  const near = limit !== undefined && Math.abs(limit) <= far * 3;
+  const fits = limit !== undefined && !badLimit && (fixed === undefined
+    ? !(raised && limit < base) && near
+    : (limit >= base || is('draws a limit below the start under a domain-max'))
+      && (limit <= fixed || is('draws a limit above domain-max'))
+      && (near || !is('measures three times also under a domain-max')));
   const limitDrawn = !nothing && !is('never draws the limit') && (is('always draws the limit') ? limit !== undefined : fits);
 
   const candidates = is('takes the last readable reading as the newest') ? inside.filter((r) => !r.unreadable) : inside;

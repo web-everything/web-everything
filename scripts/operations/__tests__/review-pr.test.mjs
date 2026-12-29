@@ -1,6 +1,6 @@
 import { reviewSeatOptionsForRun } from '../review-pr.mjs';
 import { ADVISORY_NOTE_MARKER, countAdvisoryComments } from '../../conveyor/advisory-round-count.mjs';
-import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join as joinPath } from 'node:path';
 import { renderReferralRecord, mandatoryReferralReviewer, explainPanelOutcome } from '../../lib/jury-core.mjs';
@@ -919,12 +919,18 @@ describe('acceptance payload red-team obligation', () => {
     vi.stubEnv('WE_REVIEW_RED_TEAM', '1');
     vi.stubEnv('WE_REVIEW_EXTRA_SEATS', '1');
     vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', setting);
+    // An empty red-team history: a missing one would count as a possible break.
+    const root = mkdtempSync(joinPath(tmpdir(), 'no-way-in-history-'));
+    mkdirSync(joinPath(root, '.conveyor'));
+    writeFileSync(joinPath(root, '.conveyor', 'run-scorecards.json'), '{"version":1,"records":[]}');
+    vi.stubEnv('CONVEYOR_STATE_ROOT', root);
     const { registry } = registryFor({ netRev: PINNED_HEAD });
     const { run } = atConfirm({ registry, input: BASE_INPUT, answer: CLEAN_ANSWER });
     Object.assign(run.findings.read, { repo: 'web-everything/web-everything', netChangedFiles: [path], netRenameSources: [],
-      degraded: false, hasReferralRecord: false, diffScored: true, netBasis: { ...run.findings.read.netBasis, scored: true } });
+      degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true, netBasis: { ...run.findings.read.netBasis, scored: true } });
     const declared = await driveToRecordDeclared({ run, registry, answer: 'accept' });
     expect(declared.effects.find(e => e.type === REVIEW_EFFECTS.LABEL).payload.redTeamOwed).toBe(owed);
+    rmSync(root, { recursive: true, force: true });
   });
 
   it('disabled red team owes neither normal nor advisory acceptance', async () => {

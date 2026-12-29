@@ -962,6 +962,36 @@ test.describe('the dialog of a leave guard belongs to its router', () => {
     expect(await path(page)).toBe('/app/leave');
   });
 
+  test('a yes holds for the same step sent once more, also with another state, until a page is drawn', async ({ page }) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await dialog(page);
+    /** Sends the step with the info that is kept; `stop` cancels it and keeps its info. */
+    const send = (cart: number, stop: boolean) => page.evaluate(([count, cancels]) => {
+      const { t, navigation } = window as any;
+      if (cancels) navigation.addEventListener('navigate', (event: any) => { event.preventDefault(); t.kept = event.info; }, { once: true });
+      const { committed, finished } = navigation.navigate('/app/b', { info: t.kept, state: { cart: count } });
+      for (const end of [committed, finished]) end.catch(() => {});
+    }, [cart, stop] as const);
+    await start(page, '/app/b', { state: { cart: 1 } });
+    await waiting(page, 1);
+    await page.evaluate(() => { const { t, navigation } = window as any; navigation.addEventListener('navigate', (event: any) => { event.preventDefault(); t.kept = event.info; }, { once: true }); });
+    await answer(page, 0, true);
+    await poll(() => page.evaluate(() => (window as any).t.kept !== undefined)).toBe(true);
+    await send(2, true);
+    await settled(page);
+    expect([await opened(page), await path(page)]).toEqual([1, '/app/leave']);
+    await send(3, false);
+    await shows(page, 'b');
+    expect([await opened(page), await state(page)]).toEqual([1, { cart: 3 }]);
+    // A page is drawn now, so the yes is over.
+    await go(page, '/app/leave');
+    await shows(page, 'leave');
+    await send(4, false);
+    await waiting(page, 2);
+    expect(await path(page)).toBe('/app/leave');
+  });
+
   test('in a shadow root: a late yes counts only while that router has drawn no page since', async ({ page }) => {
     await open(page, '/app/leave');
     await shows(page, 'leave');
@@ -3477,6 +3507,35 @@ test.describe('a view that is taken out of the document', () => {
     expect((await read(page, 'asked')).length).toBe(inARow + 1);
     expect(errors.get(page)!.join()).toContain('/app/asked');
   });
+
+  // Each of these is a new visit to the same address, and the count goes on. Far above the limit it ends by itself.
+  for (const [what, answer] of [
+    ['when its guard throws each time', `() => {
+      if (t.asked.length < 5 * LIMIT) setTimeout(() => { document.body.append(document.querySelector("route-view")); });
+      throw new Error("no answer");
+    }`],
+    ['at a new entry with the same address each time', `async () => {
+      if (t.asked.length >= 5 * LIMIT) return true;
+      const view = document.querySelector("route-view");
+      view.remove();
+      await null;
+      history.pushState(null, "", location.href);
+      document.body.append(view);
+      return true;
+    }`],
+  ]) {
+    test(`put back ${what}: it stops at the limit`, async ({ page }) => {
+      await open(page);
+      await shows(page, 'a');
+      await set(page, 'answer', answer.replace('LIMIT', String(inARow)));
+      await start(page, '/app/asked');
+      const refusals = () => errors.get(page)!.filter((text) => text.includes('/app/asked'));
+      await poll(() => refusals().length).toBe(1);
+      await settled(page);
+      expect((await read(page, 'asked')).length).toBe(inARow + 1);
+      expect(refusals().length).toBe(1);
+    });
+  }
 
   test('draws its page when it is put back as often as the limit allows, and counts anew after that', async ({ page }) => {
     await open(page);

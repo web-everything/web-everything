@@ -38,7 +38,7 @@ for the image of the trend. A number that is written in one of the three duratio
 |---|---|
 | `images` | how many images assistive technology finds in the part |
 | `stops` | how many times the Tab key stops inside the part or on it |
-| `nameOrder` | which of these the name says, in the order in which it says them: `label` (the text of `label`), `last` (the last reading), `range` (the lowest and the highest) |
+| `nameOrder` | which of these the name says, in the order in which it says them: `label` (the text of `label`), `summary` (the text of `summary`), `last` (the last reading), `range` (the lowest and the highest) |
 | `nameLast` | what the name gives as the last reading: its number, or the reason its words give (`hidden`, `unknown`, `none` or `unreadable`), or `null` when it says nothing of a last reading |
 | `lastUnit` | whether the name gives the text of the unit with the last reading |
 | `nameRange` | [the lowest, the highest] that the name gives, or `null` when it gives none |
@@ -88,9 +88,11 @@ pass every case for which it has no line.
 | lets the keyboard stop on the line | `name/the-label-and-the-readings` | `stops` |
 | says the range before the last reading | `name/the-label-and-the-readings` | `nameOrder` |
 | leaves the label out of the name | `name/the-label-and-the-readings` | `nameOrder` `nameHas` |
-| leaves the label out of the name | `name/a-summary-stands-for-the-readings` | `nameHas` |
+| leaves the label out of the name | `name/a-summary-stands-for-the-readings` | `nameHas` `nameOrder` |
 | leaves the label out of the name | `text/host-text-is-never-markup` | `nameHas` |
+| leaves the label out of the name | `name/a-summary-keeps-a-hidden-last-reading-hidden` | `nameOrder` |
 | leaves the unit out of the name | `name/the-label-and-the-readings` | `lastUnit` |
+| leaves the unit out of the name | `name/a-summary-stands-for-the-readings` | `lastUnit` |
 | leaves the range out of the name | `name/the-label-and-the-readings` | `nameOrder` `nameRange` |
 | leaves the range out of the name | `format/largest` | `nameRange` |
 | leaves the range out of the name | `format/two` | `nameRange` |
@@ -103,12 +105,17 @@ pass every case for which it has no line.
 | leaves the range out of the name | `height/a-reading-beyond-each-end` | `nameRange` |
 | leaves the range out of the name | `many/the-last-are-kept` | `nameRange` |
 | leaves the range out of the name | `few/all-zero-give-a-level-line` | `nameRange` |
-| says its own words beside a summary | `name/a-summary-stands-for-the-readings` | `nameLast` `nameRange` |
-| ignores the summary | `name/a-summary-stands-for-the-readings` | `nameHas` `nameLast` `nameRange` |
+| leaves the range out of the name | `hidden/an-entry-can-say-hidden-true` | `nameRange` |
+| says its own words beside a summary | `name/a-summary-stands-for-the-readings` | `nameOrder` `nameRange` |
+| says its own words beside a summary | `name/a-summary-keeps-a-hidden-last-reading-hidden` | `nameOrder` `nameRange` |
+| ignores the summary | `name/a-summary-stands-for-the-readings` | `nameHas` `nameOrder` `nameRange` |
 | ignores the summary | `text/host-text-is-never-markup` | `nameHas` |
-| drops the label beside a summary | `name/a-summary-stands-for-the-readings` | `nameHas` |
+| ignores the summary | `name/a-summary-keeps-a-hidden-last-reading-hidden` | `nameOrder` `nameRange` |
+| drops the label beside a summary | `name/a-summary-stands-for-the-readings` | `nameHas` `nameOrder` |
 | drops the label beside a summary | `text/host-text-is-never-markup` | `nameHas` |
+| drops the label beside a summary | `name/a-summary-keeps-a-hidden-last-reading-hidden` | `nameOrder` |
 | says nothing of its own beside a summary | `name/a-summary-stands-for-the-readings` | `nameCounts` |
+| says nothing of its own beside a summary | `name/a-summary-keeps-a-hidden-last-reading-hidden` | `nameCounts` |
 | leaves the counts out of the name | `name/a-summary-stands-for-the-readings` | `nameCounts` |
 | leaves the counts out of the name | `last/not-known-is-said` | `nameCounts` |
 | leaves the counts out of the name | `format/largest` | `nameCounts` |
@@ -119,6 +126,8 @@ pass every case for which it has no line.
 | leaves the counts out of the name | `hidden/one-of-several-entries-says-so` | `nameCounts` |
 | leaves the counts out of the name | `height/a-reading-beyond-each-end` | `nameCounts` |
 | leaves the counts out of the name | `many/the-last-are-kept` | `nameCounts` |
+| leaves the counts out of the name | `name/a-summary-keeps-a-hidden-last-reading-hidden` | `nameCounts` |
+| leaves the counts out of the name | `hidden/an-entry-can-say-hidden-true` | `nameCounts` |
 | leaves the unit off the text | `last/stands-beside-the-line` | `textUnit` |
 | leaves the unit off the text | `text/host-text-is-never-markup` | `text` |
 | says the text twice | `last/stands-beside-the-line` | `saidTimes` |
@@ -126,6 +135,7 @@ pass every case for which it has no line.
 | draws no text beside the line | `last/text-hidden-from-sight-only` | `textBefore` |
 | draws no text beside the line | `last/text-hidden-never-hides-a-missing-one` | `textSaid` |
 | draws no text beside the line | `last/text-hidden-never-hides-a-hidden-one` | `textSaid` |
+| draws no text beside the line | `last/text-hidden-never-hides-an-unreadable-one` | `textSaid` |
 | draws no text beside the line | `last/not-known-is-said` | `textSaid` |
 | draws no text beside the line | `format/largest` | `textSaid` |
 | draws no text beside the line | `format/two` | `textSaid` |
@@ -150,14 +160,19 @@ pass every case for which it has no line.
 | takes the line away with the text | `room/the-line-stays-when-the-text-is-hidden` | `lineDrawnBefore` `lineDrawn` |
 | hides a missing last reading with the text | `last/text-hidden-never-hides-a-missing-one` | `textSaid` |
 | hides a hidden last reading with the text | `last/text-hidden-never-hides-a-hidden-one` | `textSaid` |
+| hides an unreadable last reading with the text | `last/text-hidden-never-hides-an-unreadable-one` | `textSaid` |
 | shows an earlier reading as the last one | `last/text-hidden-never-hides-a-missing-one` | `textSaid` `nameLast` |
 | shows an earlier reading as the last one | `last/text-hidden-never-hides-a-hidden-one` | `textSaid` `nameLast` |
+| shows an earlier reading as the last one | `last/text-hidden-never-hides-an-unreadable-one` | `textSaid` `nameLast` |
 | shows an earlier reading as the last one | `last/not-known-is-said` | `textSaid` `nameLast` |
 | shows an earlier reading as the last one | `gaps/at-the-start-inside-and-at-the-end` | `textSaid` |
+| shows an earlier reading as the last one | `name/a-summary-keeps-a-hidden-last-reading-hidden` | `nameLast` |
 | marks an earlier reading as the last one | `last/text-hidden-never-hides-a-missing-one` | `marked` |
 | marks an earlier reading as the last one | `last/text-hidden-never-hides-a-hidden-one` | `marked` |
+| marks an earlier reading as the last one | `last/text-hidden-never-hides-an-unreadable-one` | `marked` |
 | marks an earlier reading as the last one | `last/not-known-is-said` | `marked` |
 | marks an earlier reading as the last one | `gaps/at-the-start-inside-and-at-the-end` | `marked` |
+| says unreadable is missing | `last/text-hidden-never-hides-an-unreadable-one` | `textSaid` `nameLast` |
 | says unreadable is missing | `empty/all-unreadable-says-so` | `textSaid` |
 | draws a missing reading as zero | `last/text-hidden-never-hides-a-missing-one` | `marked` `strokes` |
 | draws a missing reading as zero | `gaps/at-the-start-inside-and-at-the-end` | `strokes` `heights` `marked` |
@@ -169,12 +184,15 @@ pass every case for which it has no line.
 | joins the neighbours of a gap | `gaps/at-the-start-inside-and-at-the-end` | `strokes` |
 | joins the neighbours of a gap | `hidden/gives-nothing-away` | `strokes` |
 | joins the neighbours of a gap | `hidden/one-of-several-entries-says-so` | `strokes` |
+| joins the neighbours of a gap | `hidden/an-entry-can-say-hidden-true` | `strokes` |
 | draws across a gap and names the right readings | `format/largest` | `strokes` |
 | draws across a gap and names the right readings | `format/two` | `strokes` |
 | draws across a gap and names the right readings | `format/clock` | `strokes` |
 | draws across a gap and names the right readings | `gaps/at-the-start-inside-and-at-the-end` | `strokes` |
 | draws across a gap and names the right readings | `hidden/gives-nothing-away` | `strokes` |
 | draws across a gap and names the right readings | `hidden/one-of-several-entries-says-so` | `strokes` |
+| draws across a gap and names the right readings | `hidden/an-entry-can-say-hidden-true` | `strokes` |
+| draws an unreadable reading as zero | `last/text-hidden-never-hides-an-unreadable-one` | `marked` `strokes` |
 | draws an unreadable reading as zero | `format/largest` | `strokes` |
 | draws an unreadable reading as zero | `format/two` | `strokes` |
 | draws an unreadable reading as zero | `format/clock` | `strokes` |
@@ -187,20 +205,28 @@ pass every case for which it has no line.
 | numbers the readings of a stroke by what is drawn | `hidden/gives-nothing-away` | `strokes` |
 | numbers the readings of a stroke by what is drawn | `hidden/one-of-several-entries-says-so` | `strokes` |
 | numbers the readings of a stroke by what is drawn | `many/the-last-are-kept` | `strokes` |
+| numbers the readings of a stroke by what is drawn | `hidden/an-entry-can-say-hidden-true` | `strokes` |
 | keeps a hidden number in a tooltip | `last/text-hidden-never-hides-a-hidden-one` | `nowhere` |
 | keeps a hidden number in a tooltip | `hidden/gives-nothing-away` | `nowhere` `sameWhateverHidden` |
 | keeps a hidden number in a tooltip | `hidden/one-of-several-entries-says-so` | `nowhere` `sameWhateverHidden` |
 | keeps a hidden number in a tooltip | `empty/all-hidden-says-so` | `nowhere` |
 | keeps a hidden number in a tooltip | `empty/one-hidden-reading-keeps-the-empty-text-away` | `nowhere` |
+| keeps a hidden number in a tooltip | `name/a-summary-keeps-a-hidden-last-reading-hidden` | `nowhere` |
+| keeps a hidden number in a tooltip | `hidden/an-entry-can-say-hidden-true` | `nowhere` `sameWhateverHidden` |
 | widens the range by a hidden reading | `hidden/gives-nothing-away` | `heights` `sameWhateverHidden` |
 | widens the range by a hidden reading | `hidden/one-of-several-entries-says-so` | `heights` `sameWhateverHidden` |
+| widens the range by a hidden reading | `hidden/an-entry-can-say-hidden-true` | `heights` `sameWhateverHidden` |
 | counts a hidden reading into the lowest and highest | `last/text-hidden-never-hides-a-hidden-one` | `nowhere` |
 | counts a hidden reading into the lowest and highest | `hidden/gives-nothing-away` | `nameRange` `nowhere` `sameWhateverHidden` |
 | counts a hidden reading into the lowest and highest | `hidden/one-of-several-entries-says-so` | `nameRange` `nowhere` `sameWhateverHidden` |
 | counts a hidden reading into the lowest and highest | `empty/all-hidden-says-so` | `nowhere` |
 | counts a hidden reading into the lowest and highest | `empty/one-hidden-reading-keeps-the-empty-text-away` | `nowhere` |
+| counts a hidden reading into the lowest and highest | `name/a-summary-keeps-a-hidden-last-reading-hidden` | `nowhere` |
+| counts a hidden reading into the lowest and highest | `hidden/an-entry-can-say-hidden-true` | `nameRange` `nowhere` `sameWhateverHidden` |
 | does not say that a reading is hidden | `hidden/gives-nothing-away` | `nameCounts` |
 | does not say that a reading is hidden | `hidden/one-of-several-entries-says-so` | `nameCounts` |
+| does not say that a reading is hidden | `name/a-summary-keeps-a-hidden-last-reading-hidden` | `nameCounts` |
+| does not say that a reading is hidden | `hidden/an-entry-can-say-hidden-true` | `nameCounts` |
 | starts the range at the lowest reading | `gaps/at-the-start-inside-and-at-the-end` | `heights` |
 | starts the range at the lowest reading | `hidden/gives-nothing-away` | `heights` |
 | starts the range at the lowest reading | `hidden/one-of-several-entries-says-so` | `heights` |
@@ -208,6 +234,7 @@ pass every case for which it has no line.
 | starts the range at the lowest reading | `height/all-below-zero` | `heights` |
 | starts the range at the lowest reading | `height/a-min-not-below-max-drops-both` | `heights` |
 | starts the range at the lowest reading | `room/right-to-left` | `heights` |
+| starts the range at the lowest reading | `hidden/an-entry-can-say-hidden-true` | `heights` |
 | ends the range at zero | `height/all-below-zero` | `heights` |
 | drops the sign of a reading | `height/all-below-zero` | `heights` |
 | drops the sign of a reading | `height/readings-on-both-sides-of-zero` | `heights` |
@@ -282,14 +309,18 @@ pass every case for which it has no line.
 | writes numbers in the form of another language | `text/numbers-in-the-language-of-the-page` | `text` `nameHas` `nowhere` |
 | rounds a small reading to zero | `last/a-small-number-is-not-zero` | `readsZero` |
 | does not say where a range below zero ends | `height/a-max-below-zero-is-said` | `nameEnds` |
+| lets a summary swallow the last reading | `name/a-summary-stands-for-the-readings` | `nameOrder` `nameLast` `lastUnit` |
+| lets a summary swallow the last reading | `name/a-summary-keeps-a-hidden-last-reading-hidden` | `nameOrder` `nameLast` |
+| says the last reading before the summary | `name/a-summary-stands-for-the-readings` | `nameOrder` |
+| says the last reading before the summary | `name/a-summary-keeps-a-hidden-last-reading-hidden` | `nameOrder` |
+| reads only the reason of an entry | `hidden/an-entry-can-say-hidden-true` | `strokes` `heights` `nameRange` `nameCounts` `nowhere` |
 
 The case names are short for `record-trend/<name>`.
 
 ## Not graded
 
 Whether the words for a missing, hidden or unreadable reading, a count mean the right thing: a person reads
-them. Also not graded, because the rules leave them open: an unreadable last reading with `text-hidden`; a `format` word
-that is not known; and the unit in the three duration forms. Each rule below says what else has no case.
+them. Also not graded, because the rules leave them open: a `format` word that is not known, and the unit in the three duration forms. Each rule below says what else has no case.
 
 ## Rules and cases
 
@@ -306,7 +337,7 @@ that is not known; and the unit in the three duration forms. Each rule below say
 | RD-9 | the rows below | |
 | RV-1 | `last/text-hidden-never-hides-a-missing-one`, `empty/one-hidden-reading-keeps-the-empty-text-away`, `last/not-known-is-said`, `hidden/*` | |
 | RV-2 | `gaps/*`, `last/text-hidden-never-hides-a-hidden-one` | |
-| RV-3 | `gaps/at-the-start-inside-and-at-the-end`, `format/*`, `empty/all-unreadable-says-so` | |
+| RV-3 | `gaps/at-the-start-inside-and-at-the-end`, `last/text-hidden-never-hides-an-unreadable-one`, `format/*`, `empty/all-unreadable-says-so` | |
 | RV-10 | `text/host-text-is-never-markup`, `text/the-empty-text-is-never-markup` | |
 | RV-11 | `text/numbers-in-the-language-of-the-page`, `last/a-small-number-is-not-zero` | the language of the part's own words |
 | RV-12 | | the trend writes no time |

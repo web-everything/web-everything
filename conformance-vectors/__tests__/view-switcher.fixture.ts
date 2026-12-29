@@ -60,6 +60,11 @@ export const samples = [
   'takes focus() to the first link although a view is current',
   'does not take focus() to the first link when none is current',
   'leaves out the options of focus()', 'never scrolls to what focus() goes to',
+  'names the last view that asks for attention', 'lets a hidden view ask for attention',
+  'stays open when it is taken out of the page', 'sends an event when it is taken out of the page',
+  'throws when focus() is called with no view', 'takes the focus away on focus() with no view',
+  'reads the current name on the button as markup', 'reads the notice words as markup', 'reads the label as markup',
+  'reads the names in the list as markup',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -104,6 +109,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /** What a faulty part says where it has taken `open` from the page although no list can be. */
   let stuckOpen = false;
   const keysLeft: boolean[] = [];
+  /** For each call of a method, whether it threw. */
+  const threw: boolean[] = [];
   const readings: Record<string, unknown>[] = [];
   /** Notices that a faulty part still holds after the page took them away. */
   const stale = new Map<string, string>();
@@ -199,6 +206,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /** The page calls `focus()` on the part, which may stand out of sight. */
   let pageScrolled = false;
   const callFocus = (options?: { preventScroll?: boolean }) => {
+    if (!views().length) {
+      threw.push(is('throws when focus() is called with no view'));
+      if (is('takes the focus away on focus() with no view')) focused = null;
+      return;
+    }
+    threw.push(false);
     const before = focused;
     moveFocus();
     const stays = options?.preventScroll === true && !is('leaves out the options of focus()');
@@ -314,18 +327,39 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /** The views, other than the current one, that ask for attention. */
   const noticed = (): View[] => {
     if (!hasButton() || is('leaves a notice off the button')) return [];
-    return views().filter((e) => (e.notice || stale.has(e.id))
+    const asking = entries.filter((e) => views().includes(e) || (e.hidden && is('lets a hidden view ask for attention')));
+    return asking.filter((e) => (e.notice || stale.has(e.id))
       && (e.id !== current()?.id || is('names the notice of the current view')));
   };
-  const noticeShown = () => (is('says a notice and does not show it') ? [] : ids(noticed().slice(0, 1)));
-  const noticeSaid = () => (is('shows a notice and does not say it') ? [] : ids(noticed().slice(0, 1)));
+  /** Whether a faulty part reads this text as markup, so that the words with their signs no longer stand there. */
+  const marked = (text: string | undefined, sample: Sample) => is(sample) && !!text && text.includes('<');
+  const named = () => ids(is('names the last view that asks for attention') ? noticed().slice(-1) : noticed().slice(0, 1));
+  const noticeShown = () => {
+    if (is('says a notice and does not show it')) return [];
+    return named().filter((id) => !marked(entries.find((e) => e.id === id)?.notice, 'reads the notice words as markup'));
+  };
+  const noticeSaid = () => (is('shows a notice and does not say it') ? [] : named());
+  /** What is left of a text that is read as markup. */
+  const unmarked = (text: string) => text.split('<').map((part, at) => (at ? part.slice(part.indexOf('>') + 1) : part)).join('');
+  /** Of the element names that the case asks about, those of which no element was made from a given text. */
+  const noElement = () => {
+    const made = (text: string | undefined, sample: Sample, tag: string) => marked(text, sample) && text!.includes(`<${tag}>`);
+    const asked = ((vector.expect as Record<string, unknown>).noElement as string[] | undefined) ?? [];
+    return asked.filter((tag) => !(
+      (hasButton() && made(current()?.words, 'reads the current name on the button as markup', tag))
+      || (hasButton() && noticed().some((e) => made(e.notice, 'reads the notice words as markup', tag)))
+      || (hasButton() && made(label, 'reads the label as markup', tag))
+      || (open && seen().some((e) => made(e.words, 'reads the names in the list as markup', tag)))
+    ));
+  };
 
-  const onButton = () => {
+  /** `noticed` are the views that the button names for their notice. */
+  const onButton = (noticed: string[]) => {
     if (!hasButton()) return { views: [] as string[], numbers: [] as number[] };
     const now = is('names the first view and not the current one') && current() ? views()[0] : current();
     const place = now ? views().findIndex((e) => e.id === now.id) + 1 : 0;
     return {
-      views: now ? [now.id] : [],
+      views: [...new Set([...(now ? [now.id] : []), ...noticed])],
       numbers: [
         ...(now && !is('leaves the place off the button') ? [place] : []),
         ...(is('leaves the number of views off the button') ? [] : [views().length]),
@@ -357,7 +391,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       return is('does not name the landmark') ? '' : label ?? '';
     },
     links: () => (is('leaves out the addresses of the links') || is('tells the links as menu items') ? [] : ids(seen())),
-    linkNames: () => seen().map((e) => (is('does not tell the words of a link') ? '' : e.words)),
+    linkNames: () => seen().map((e) => {
+      if (is('does not tell the words of a link')) return '';
+      const name = open && marked(e.words, 'reads the names in the list as markup') ? unmarked(e.words) : e.words;
+      return e.notice ? `${name} ${e.notice}` : name; // the page writes the notice in the link, after its name
+    }),
     menuOrTab: () => (is('tells the links as menu items') ? ids(seen()) : []),
     currentTold: () => (is('does not tell which view is current') ? [] : ids(seen().filter((e) => e.current))),
     currentMarked: () => {
@@ -379,15 +417,20 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       return is('keeps saying open after it has closed') ? saidOpen : open;
     },
     shown: () => open && form === 'button',
-    buttonShows: () => (is('does not show what it says') ? { views: [], numbers: [] } : onButton()),
-    buttonSays: () => (is('does not say what it shows') ? { views: [], numbers: [] } : onButton()),
+    buttonShows: () => {
+      if (is('does not show what it says')) return { views: [], numbers: [] };
+      const drawn = onButton(is('says a notice and does not show it') ? [] : named());
+      return marked(current()?.words, 'reads the current name on the button as markup') ? { ...drawn, views: drawn.views.filter((id) => id !== current()!.id) } : drawn;
+    },
+    buttonSays: () => (is('does not say what it shows') ? { views: [], numbers: [] } : onButton(noticeSaid())),
     nameNow: () => {
       const both = !is('does not say what it shows') && !is('does not show what it says');
       return both && hasButton() && current() ? [current()!.words] : [];
     },
     labelOnButton: () => {
       const there = hasButton() && !current() && !is('leaves the label off the button');
-      return { shown: there && !is('does not show what it says'), said: there && !is('does not say what it shows') };
+      const seenWhole = !is('does not show what it says') && !marked(label, 'reads the label as markup');
+      return { shown: there && seenWhole, said: there && !is('does not say what it shows') };
     },
     nameWhole: () => hasButton() && !(long() && is('cuts off a long name')),
     inPlace: () => !(long() && is('lets a long name push the button out of its place')),
@@ -402,6 +445,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     adds: () => form === 'row' && entries.some((e) => e.notice) && is('adds words to the row for a notice'),
     focused: () => focused,
     pageScrolled: () => pageScrolled,
+    threw: () => [...threw],
+    noElement,
     keysLeft: () => [...keysLeft],
     clicks: () => [...clicks],
     focusAtClick: () => [...focusAtClick],
@@ -486,6 +531,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (!held && !is('does not take up a removed view')) {
         change(() => { entries = entries.filter((e) => e.as === 'other'); }, true);
       }
+    } else if (s.do === 'take-out') {
+      // What has the focus loses it with its place in the page.
+      if (focused === 'button' || entries.some((e) => e.id === focused)) focused = null;
+      if (open && !is('stays open when it is taken out of the page')) {
+        setOpen(false, null);
+        if (is('sends an event when it is taken out of the page')) emit(false, 'outside');
+      }
+    } else if (s.do === 'put-back') {
+      refit();
     } else if (s.do === 'set') {
       pageSets(s.to as boolean);
     } else if (s.do === 'call') {

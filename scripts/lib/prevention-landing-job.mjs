@@ -101,6 +101,9 @@ export function spawnPreventionLandingJob(input, {
     ...(input.retractTo?.repo && input.retractTo?.pr && input.retractTo?.headSha
       ? [`--retract-repo=${input.retractTo.repo}`, `--retract-pr=${input.retractTo.pr}`, `--retract-head=${input.retractTo.headSha}`]
       : []),
+    ...(input.unfiled?.repo && input.unfiled?.pr
+      ? [`--unfiled-repo=${input.unfiled.repo}`, `--unfiled-pr=${input.unfiled.pr}`, `--unfiled-head=${input.unfiled.head ?? ''}`]
+      : []),
   ];
   try {
     // `cwd: root` — the checkout THIS process is running in (whatever reviewed the PR, or is running the review

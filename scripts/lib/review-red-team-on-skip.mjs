@@ -21,12 +21,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
   readCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
-import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision, isPublishableRedTeamResult, readRedTeamProbes } from './red-team-gate.mjs';
-import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly, redTeamNoWayIn } from './review-red-team-policy.mjs';
-import { redTeamMayHaveBrokenPr } from './review-red-team-history.mjs';
+import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision, isPublishableRedTeamResult } from './red-team-gate.mjs';
+import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
-import { isRealHead, safeErrorText, settleRedTeamSkip, boundedNotOwedEvidence, isRedTeamNotOwedCauseCode } from './red-team-skip-outcome.mjs';
+import { isRealHead, safeErrorText, settleRedTeamSkip, noWayInStillHolds, boundedNotOwedEvidence, isRedTeamNotOwedCauseCode } from './red-team-skip-outcome.mjs';
 import { PreStartDispatchRefusalError } from './main-staleness.mjs';
 import { runGhSync } from './gh-throttle.mjs';
 import { createPolicyClearPublisher, readRedTeamGateSource, readRedTeamRecoveryFact, resolveWeAppId,
@@ -315,7 +314,7 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
   if (mode === 'resume' && (executionPrior?.status !== 'finished' || !['ran', 'resumed'].includes(priorResult)
     || normalizeRedTeamResult(executionPrior.result).priorComment === 'posted')) return reject('prior result not resumable');
   if (mode === 'fresh' && (w.markers.retry && !retry ||w.seats.length && !retry
-    || executionPrior && !retry && !redTeamStatusWithoutRun(executionPrior) && !redTeamSkipNeedsSettlement(executionPrior))) return reject('prior pass cannot restart');
+    || executionPrior && !retry && !redTeamStatusWithoutRun(executionPrior) && !redTeamSkipMayRestart(executionPrior))) return reject('prior pass cannot restart');
   if (mode === 'fresh' && !retry) executionPrior = null;
   return { rawWriter: w.rawWriter, executionPrior, mode, payload, retry, abandon: active && !raw.staleAbandoned,
     ...(active && dead ? { deathReason } : {}), ...(refill ? { refill: true } : {}) };
@@ -614,7 +613,11 @@ export function normalizeRedTeamResult(result) {
   };
 }
 
-/** Historical card-only skips need a result comment, not a resumed model pass. PURE. */
+/**
+ * Is this finished policy skip waiting for its result comment? Such a skip needs the comment, not a resumed model
+ * pass. A card-only skip is judged from the stored status alone. A `no-way-in` skip also reads the live setting and
+ * the stored history ({@link noWayInStillHolds}).
+ */
 export function redTeamSkipNeedsSettlement(status, { env = process.env } = {}) {
   const read = status?.loopPayload?.findings?.read;
   const result = status?.result;
@@ -628,9 +631,18 @@ export function redTeamSkipNeedsSettlement(status, { env = process.env } = {}) {
     && isRealHead(status?.head) && read.netBasis?.rev === status.head
     && status?.status === 'finished' && normalizeRedTeamResult(status.result).priorResult === 'skipped'
     // A failed clear is retried only while the setting is still on and no red team has broken this PR since.
-    && (noWayIn ? readRedTeamProbes({ env }).value.skipNoWayIn === true && redTeamNoWayIn({ repo: status.repo, read, loopPayload: status.loopPayload })
-      && !redTeamMayHaveBrokenPr({ pr: status.pr, repo: status.repo, env })
+    && (noWayIn ? noWayInStillHolds({ repo: status.repo, pr: status.pr, head: status.head, loopPayload: status.loopPayload, env })
       : status.skipCardOnly === true && redTeamCardOnly(status.loopPayload?.findings?.read));
+}
+
+/**
+ * May a fresh pass replace this stored state? Also for a `no-way-in` skip whose clearance can no longer be posted
+ * (setting switched off, a break recorded since): a skip ran no pass, so the head still owes one.
+ */
+export function redTeamSkipMayRestart(status) {
+  const result = status?.result;
+  return (status?.status === 'finished' && isRealHead(status.head) && result?.status === 'skipped' && result.policy === NO_WAY_IN
+    && !result.deferredByGuard && !result.deferredByCap) || redTeamSkipNeedsSettlement(status);
 }
 
 /** A finished policy skip with no seat can be re-settled after a proven card-only move. PURE. */
@@ -1202,7 +1214,7 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
         && (completedSeat || (!placeholder && typeof effStatus.result === 'object'
           && effEvidence.recorded === true && effEvidence.completedRecorded !== false))) {
         mode = 'resume';
-      } else if (redTeamSkipNeedsSettlement(effStatus)) mode = 'fresh';
+      } else if (redTeamSkipMayRestart(effStatus)) mode = 'fresh';
       else if (placeholder && (effEvidence.seatRecorded === false
         || (effEvidence.seatRecorded === undefined && effEvidence.recorded === false))) mode = 'fresh';
       else if (effStatus == null && effEvidence.recorded === false) mode = 'fresh';

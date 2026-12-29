@@ -647,6 +647,94 @@
             "name": "registerBackgroundTasks",
             "module": "@frontierui/blocks/background-task-surface/index.ts"
           }
+        },
+        {
+          "kind": "js",
+          "name": "withBatchAggregation",
+          "declaration": {
+            "name": "withBatchAggregation",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "withStickyEntries",
+          "declaration": {
+            "name": "withStickyEntries",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "withNavigationGuard",
+          "declaration": {
+            "name": "withNavigationGuard",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "withCompletionToast",
+          "declaration": {
+            "name": "withCompletionToast",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "withPerTaskRetry",
+          "declaration": {
+            "name": "withPerTaskRetry",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "withReloadDurability",
+          "declaration": {
+            "name": "withReloadDurability",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "isBackgroundFetchAvailable",
+          "declaration": {
+            "name": "isBackgroundFetchAvailable",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerDurableTransfer",
+          "declaration": {
+            "name": "registerDurableTransfer",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "rehydrateDurableTasks",
+          "declaration": {
+            "name": "rehydrateDurableTasks",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "DEFAULT_CONFIG",
+          "declaration": {
+            "name": "DEFAULT_CONFIG",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "FEEDBACK_TOAST_EVENT",
+          "declaration": {
+            "name": "FEEDBACK_TOAST_EVENT",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
         }
       ]
     },
@@ -4032,7 +4120,7 @@
               "type": {
                 "text": "CustomEvent"
               },
-              "description": "Sent by we-detail-panel when another record is shown, or none. It bubbles; its detail is { id }, with null for none."
+              "description": "Sent by we-detail-panel when another record is shown, or none. It bubbles; its detail is { id }, with null for none. With null it comes once the address is right."
             }
           ]
         }
@@ -4071,7 +4159,8 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "The menu starts open; afterwards it follows the reader."
+              "description": "The menu starts open; afterwards it follows the reader.",
+              "fieldName": "open"
             }
           ],
           "members": [
@@ -4082,7 +4171,9 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Whether the menu is open; the page can read and set it, and the attribute `open` follows it."
+              "description": "Whether the menu is open; the page can read and set it, and the attribute `open` follows it.",
+              "reflects": true,
+              "attribute": "open"
             }
           ],
           "slots": [
@@ -4960,6 +5051,105 @@
           "declaration": {
             "name": "registerPicturePair",
             "module": "@frontierui/blocks/picture-pair/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/popover/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "Popover",
+          "description": "A small panel with any content that a button of the page opens: beside the button, over the page, in a wide window, and a sheet from the lower edge in a narrow one, where it is a dialog by the dialog's rules.",
+          "customElement": true,
+          "tagName": "we-popover",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the panel, and its heading in the narrow form; without it the button's words name the panel."
+            },
+            {
+              "name": "open",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Whether the panel is shown.",
+              "default": "false",
+              "fieldName": "open"
+            },
+            {
+              "name": "narrow-below",
+              "type": {
+                "text": "number"
+              },
+              "description": "The width of the window, in CSS pixels, below which the panel is a sheet.",
+              "default": "600"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "open",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Reads and sets whether the panel is shown.",
+              "reflects": true,
+              "attribute": "open"
+            }
+          ],
+          "slots": [
+            {
+              "name": "button",
+              "description": "The page's own native button, which opens and closes the panel."
+            },
+            {
+              "name": "",
+              "description": "The content of the panel (default slot)."
+            }
+          ],
+          "events": [
+            {
+              "name": "open-change",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The panel was opened or closed by the reader; `detail.open` is the new state and `detail.reason` is `button`, `escape`, `outside`, `focus`, `link` or `close`. It can't be stopped."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "panel",
+              "description": "The panel that holds the content."
+            },
+            {
+              "name": "title",
+              "description": "The heading of the narrow form."
+            },
+            {
+              "name": "close",
+              "description": "The control named Close."
+            }
+          ],
+          "x-webeverything": {
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "Popover",
+          "declaration": {
+            "name": "Popover",
+            "module": "@frontierui/blocks/popover/index.ts"
           }
         }
       ]
@@ -7444,7 +7634,7 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Hides the text beside the line from sight only, never a missing or hidden last reading."
+              "description": "Hides the text beside the line from sight only, never a missing, hidden or unreadable last reading."
             },
             {
               "name": "empty",

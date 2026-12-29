@@ -38,6 +38,7 @@
   <li id="dg-11"><strong>DG-11 Shared.</strong> <a href="/blocks/badge/#pp-3">PP-3</a> (never hidden), <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) hold; a page styles from outside by the part names <code>panel</code>, <code>title</code>, <code>close</code>, <code>content</code> and <code>actions</code>; no movement when the reader asks for less.</li>
 </ul>
 <p><strong>Left out for now:</strong> a dialog beside which the page stays usable. The drawer and the sheet stay blocks of their own.</p>
+<p>A small panel with any content that a button opens over the page is a <a href="/blocks/popover/">Popover</a>.</p>
 
 <h2>Web Standards Alignment</h2>
 <we-data-table>
@@ -62,8 +63,8 @@
 
 <h2>Contract</h2>
 {% highlight "typescript" %}
-// The substrate's open/close lifecycle. Concrete members extend this; they do not redefine it.
-// In the tag we-dialog, `open` is a property and `mode` is always 'modal' (see the rules).
+// The substrate's inner open/close lifecycle, not the API of a tag. Concrete members extend it; they do not redefine it.
+// The tag we-dialog has no `open()` method: the page sets its property `open`, and its `mode` is always 'modal' (see the rules).
 interface DialogSurface {
   open(): void;     // modal -> showModal(); non-modal -> show()/popover
   close(reason?: 'escape' | 'outside' | 'explicit'): void;

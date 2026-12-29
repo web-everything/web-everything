@@ -54,6 +54,43 @@ export const samples = [
   'links an object of an unknown kind or state',
   'leaves out the origin of an address object on the page\'s own site',
   'says nothing of a text that names another address',
+  'leaves the amount out though everything fits',
+  'leaves the share out before the amount',
+  'leaves the name out before the amount',
+  'leaves every word out when not all fit',
+  'keeps the amount where only the name fits',
+  'keeps the amount where the name does not fit',
+  'keeps the share where the name does not fit',
+  'cuts off the amount that does not fit',
+  'ends a name with dots in its box',
+  'leaves out of the row what does not fit in the box',
+  'takes the edge from a box without words',
+  'gives a box only the words it shows as its name',
+  'leaves the note out of the name of a box',
+  'shows the full text unasked',
+  'shows nothing more on hover',
+  'shows nothing more on focus',
+  'does not open a box without words',
+  'takes the link from a box without words',
+  'puts the unassigned into other before what is smaller',
+  'never puts the unassigned into other',
+  'puts other after the unassigned',
+  'does not name the unassigned that is in other',
+  'names the unassigned in other without its share',
+  'names the unassigned beside the map though it has its box',
+  'turns to one column already at 480',
+  'turns to one column only far below 480',
+  'measures the window and not its own room',
+  'stays in one column once it was narrow',
+  'sends an event when the room changes',
+  'makes a box of a column only as wide as its words',
+  'puts the boxes of a column smallest first',
+  'makes a box of a column as low as its share',
+  'gives every box of a column the same height',
+  'makes the box for others the lowest of a column',
+  'writes the partial count of a hidden amount', 'keeps the partial count of a hidden amount in a tooltip',
+  'does not say what the open box lacks', 'opens a box with nothing in it', 'sends an event for a box with nothing in it',
+  'makes the way in from a row too small to press', 'draws a box smaller than the room it is given',
   'says nothing of a refused link in the row',
   'does not say where the link of a row leads',
   'says nothing in the row of a text that names another address',
@@ -62,6 +99,23 @@ export const samples = [
   'announces new amounts',
   'writes numbers in the form of another language',
   'rounds a small amount to zero',
+  'shows only the first words of a long name',
+  'shows the full text only when something is left out of the box',
+  'does not say where a box without words leads',
+  'leaves the origin out of the text on hover and focus',
+  'leaves the warning out of the text on hover and focus',
+  'gives the origin of a linked box only on hover and focus',
+  'gives the warning of a linked box only on hover and focus',
+  'gives a hidden amount in the text on hover and focus',
+  'reads the text on hover as markup',
+  'reads the text on focus as markup',
+  'shows the key in the text on hover and focus',
+  'works out the share beside the map with the hidden amount',
+  'writes the key into level',
+  'keeps all the rows when other is opened',
+  'keeps the total of the level when other is opened',
+  'does not lead back from other',
+  'sends an event on the way back from other',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -75,7 +129,8 @@ type LinkObject = {
   kind?: string; state?: string; href?: string; origin?: string; standard?: string; id?: string; reason?: string; flag?: string;
 };
 type Step = {
-  do: string; lang?: string; on?: unknown[]; key?: string; width?: number; textSize?: number; direction?: string; motion?: string;
+  do: string; lang?: string; on?: unknown[]; key?: string; width?: number; window?: number; textSize?: number; direction?: string;
+  motion?: string; fit?: Record<string, string>; size?: Record<string, [number, number]>;
   attributes?: Record<string, string | null>; properties?: Lists;
 };
 
@@ -85,6 +140,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const is = (sample: Sample) => fault === sample;
   const attributes = { ...first.attributes } as Record<string, string>;
   const p: Lists = { ...first.properties };
+  let width = first.width ?? 800;
+  const windowWidth = first.window ?? width;
+  /** How much of the words of a record's box there is room for. */
+  const fit = (r: number) => first.fit?.[r] ?? 'all';
   let warned = false;
   const warn = () => { if (!is('does not warn the developer')) warned = true; };
 
@@ -202,12 +261,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     let max = readable ? Number(asked) : Infinity;
     if (asked !== undefined && !readable && is('takes a max-boxes that cannot be read as one')) max = 1;
     if (is('ignores max-boxes')) max = Infinity;
-    let alone = ordered.filter((item) => item.n! / total >= 0.001 || is('draws what is too small on its own'));
-    let rest = ordered.filter((item) => !alone.includes(item));
-    if (alone.length + (rest.length ? 1 : 0) > max) {
-      rest = [...alone.slice(max - 1), ...rest];
-      alone = alone.slice(0, max - 1);
-    }
+    // Size alone decides what has a box of its own; the order shown is another matter.
+    const bySize = is('puts the unassigned into other before what is smaller') || is('keeps the order given')
+      ? [...ordered] : [...ordered].sort((a, b) => b.n! - a.n!);
+    let own = bySize.filter((item) => item.n! / total >= 0.001 || is('draws what is too small on its own'));
+    if (own.length + (own.length < bySize.length ? 1 : 0) > max) own = own.slice(0, max - 1);
+    if (is('never puts the unassigned into other')) own = [...own, ...ordered.filter((item) => item.unassigned && !own.includes(item))];
+    let alone = ordered.filter((item) => own.includes(item));
+    let rest = ordered.filter((item) => !own.includes(item));
     if (otherOpen) { alone = rest; rest = []; }
     const shown = otherOpen ? alone : ordered;
     return { tree, items, ordered: shown, alone, rest, total: shown.reduce((t, item) => t + item.n!, 0) };
@@ -240,7 +301,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
   };
 
+  /** The key that the part itself has put into its level attribute. */
+  let ownKey: string | null = null;
   const send = (left: string | null) => {
+    if (is('writes the key into level')) {
+      ownKey = level;
+      if (level === null) delete attributes.level;
+      else attributes.level = level;
+    }
     if (is('sends the event before it draws')) eventsAfterChange = false;
     const told: [string | null, string | null] = is('tells the new level as the one left') ? [level, level] : [left, level];
     events.push(told);
@@ -249,7 +317,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   const open = (r: number, from: 'box' | 'rows') => {
     const tree = read();
-    if (!tree.childrenOf(r).length) return;
+    if (!tree.childrenOf(r).length && !is('opens a box with nothing in it')) {
+      if (is('sends an event for a box with nothing in it')) send(level);
+      return;
+    }
     const left = level;
     level = tree.keys[r] as string;
     otherOpen = false;
@@ -269,6 +340,19 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (name === 'All work' && is('ignores root-label')) at = 0;
     if (at < 0) return;
     if (is('steps back one level only')) at = trail.keys.length - 2;
+    // The name of the level that holds "other" leads out of it; the level is the same, so nothing is sent.
+    if (otherOpen && at === trail.keys.length - 1) {
+      if (is('does not lead back from other')) return;
+      otherOpen = false;
+      if (is('sends an event on the way back from other')) send(level);
+      const now = view();
+      const opening = now.alone.find((item) => item.opens);
+      if (is('focuses the first box after going back')) focusOn = opening ? ['box', opening.r] : 'drawing';
+      else focusOn = now.rest.length ? ['box', 'other'] : 'drawing';
+      return;
+    }
+    if (at === trail.keys.length - 1) return; // the level that is shown leads nowhere
+    otherOpen = false;
     const came = trail.keys[at + 1] as string;
     const left = level;
     level = trail.keys[at];
@@ -283,15 +367,17 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (how === 'press' && on[0] !== 'trail' && is('does not open by a press')) return;
     if (how === 'Enter' && is('does not open by Enter')) return;
     if (how === ' ' && is('does not open by a blank')) return;
+    if (on[0] === 'box' && fit(on[1] as number) === 'none' && is('does not open a box without words')) return;
     if (on[0] === 'box') {
       const now = view();
       const item = now.alone.find((one) => one.r === on[1]);
-      if (!(item && item.opens && boxLink(now.tree, item))) open(on[1] as number, 'box');
+      if (item && !(item.opens && boxLink(now.tree, item))) open(on[1] as number, 'box');
     }
     else if (on[0] === 'row') {
       if (!is('does not open from a row') && !is('gives no way in from a row')) open(on[1] as number, 'rows');
     } else if (on[0] === 'trail') back(on[1]);
-    else if (on[0] === 'other' && !is('does not open other')) {
+    else if (on[0] === 'other' && is('does not open other')) focusOn = ['box', 'other']; // pressed, so it has the focus
+    else if (on[0] === 'other') {
       otherOpen = true;
       if (is('sends an event when other is opened')) send(level);
     }
@@ -340,7 +426,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   /** The link that the box of an item is. */
   const boxLink = (tree: ReturnType<typeof read>, item: { r: number; opens: boolean }) => (
-    is('makes no link of a box') || (item.opens && !is('makes a box that opens a link instead'))
+    is('makes no link of a box') || (fit(item.r) === 'none' && is('takes the link from a box without words'))
+    || (item.opens && !is('makes a box that opens a link instead'))
       ? null : linkOf(tree, item.r));
 
   /** What the level that is shown holds, and which of it has a row in the part's own table. */
@@ -349,15 +436,104 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const { items, ordered, rest } = now;
     const listed = [...ordered, ...items.filter((item) => !ordered.includes(item) && !(item.unassigned && is('spreads the unassigned over the others')))];
     const rows = listed.filter((item) => !(item.why === 'unreadable' && is('drops an unreadable amount without a word')));
-    const shown = !tableOff ? rows : rows.filter((item) => is('keeps a row for what is too small to press') && rest.includes(item));
+    // With "other" open, the rows are those of the boxes that it held.
+    const held = otherOpen && !is('keeps all the rows when other is opened') ? rows.filter((item) => ordered.includes(item)) : rows;
+    const shown = !tableOff ? held : held.filter((item) => is('keeps a row for what is too small to press') && rest.includes(item));
     return { ...now, rows, shown };
   };
   let rowsBefore: number[] = [];
 
+  /** Whether the boxes stand one below the other. */
+  const column = () => {
+    if (is('keeps boxes side by side in a narrow place')) return false;
+    const room = is('measures the window and not its own room') ? windowWidth : width;
+    if (is('turns to one column already at 480')) return room <= 480;
+    return room < (is('turns to one column only far below 480') ? 400 : 480);
+  };
+
+  /** The words shown in the box of a record, whole. */
+  const wordsIn = (r: number) => {
+    const room = fit(r);
+    if (room === 'all') return is('leaves the amount out though everything fits') ? ['name', 'share'] : ['name', 'amount', 'share'];
+    if (room === 'none') {
+      if (is('keeps the amount where the name does not fit')) return ['amount'];
+      return is('keeps the share where the name does not fit') ? ['share'] : [];
+    }
+    if (is('leaves every word out when not all fit')) return [];
+    if (room === 'name-and-share') {
+      if (is('leaves the share out before the amount')) return ['name', 'amount'];
+      return is('leaves the name out before the amount') ? ['amount', 'share'] : ['name', 'share'];
+    }
+    if (is('leaves the name out before the amount')) return ['amount'];
+    return is('keeps the amount where only the name fits') ? ['name', 'amount'] : ['name'];
+  };
+  const wordsNow = () => Object.fromEntries(view().alone.map((item) => [item.r, wordsIn(item.r)]));
+  const fullText = (r: number) => ['name', 'amount', 'share', ...(p.notes?.[r] ? ['note'] : [])];
+
+  type Way = 'hover' | 'focus' | null;
+  const tagsIn = (text: unknown) => [...String(text ?? '').matchAll(/<([a-z]+)>/g)].map((found) => found[1]);
+  const readAsMarkup = (way: Way) => (way === 'hover' && is('reads the text on hover as markup'))
+    || (way === 'focus' && is('reads the text on focus as markup'));
+
+  /** What the text on hover or focus of a record's box holds in full: for a box that leads, also where to. */
+  const tipText = (r: number, way: Way) => {
+    const now = view();
+    const item = now.alone.find((one) => one.r === r);
+    const link = item ? boxLink(now.tree, item) : null;
+    const origin = link?.saysOrigin && !is('does not say where a box leads')
+      && !is('leaves the origin out of the text on hover and focus');
+    const warning = link?.otherText && !is('says nothing of a text that names another address')
+      && !is('leaves the warning out of the text on hover and focus');
+    // A name or note that is read as markup is not seen with its signs, so not in full.
+    const lost = (part: string) => (part === 'name' && (readAsMarkup(way) || is('reads a label as markup'))
+      && tagsIn(p.labels?.[r]).length > 0) || (part === 'note' && readAsMarkup(way) && tagsIn(p.notes?.[r]).length > 0);
+    return [...fullText(r), ...(origin ? ['origin'] : []), ...(warning ? ['warning'] : [])].filter((part) => !lost(part));
+  };
+
+  let pointerOn: number | null = null;
+  /** The element names that a text shown on hover or focus made from a host text. */
+  const madeByTip = () => {
+    const focused = Array.isArray(focusOn) && focusOn[0] === 'box' ? focusOn[1] as number : null;
+    return ([[pointerOn, 'hover'], [focused, 'focus']] as const).flatMap(([r, way]) => (
+      r !== null && readAsMarkup(way) ? [...tagsIn(p.labels?.[r]), ...tagsIn(p.notes?.[r])] : []));
+  };
+  /** The full text that is shown because the pointer is over a box, or the focus on it. */
+  const tipNow = () => {
+    const focused = Array.isArray(focusOn) && focusOn[0] === 'box' ? focusOn[1] as number : null;
+    if (is('shows the full text unasked')) return Object.fromEntries(view().alone.map((item) => [item.r, tipText(item.r, null)]));
+    const tips: Record<number, string[]> = {};
+    const shows = (r: number) => !(is('shows the full text only when something is left out of the box') && wordsIn(r).length === 3);
+    if (pointerOn !== null && !is('shows nothing more on hover') && shows(pointerOn)) tips[pointerOn] = tipText(pointerOn, 'hover');
+    if (focused !== null && !is('shows nothing more on focus') && shows(focused)) tips[focused] = tipText(focused, 'focus');
+    return tips;
+  };
+
+  /** Of the boxes that were given a size, those under 24 CSS pixels in either direction. */
+  const smallNow = () => view().alone.filter((item) => {
+    const size = first.size?.[item.r];
+    const less = is('draws a box smaller than the room it is given') ? 2 : 0;
+    return size !== undefined && (size[0] - less < 24 || size[1] - less < 24);
+  }).map((item) => item.r).sort((a, b) => a - b);
+
   setLevel(attributes.level);
+  let smallBoxesBefore: number[] = [];
   let redraws = 0;
+  let wasColumn = column();
+  let stackedBefore: boolean | null = null;
+  let tipBefore: Record<string, string[]> = {};
+  const boxesNow = () => {
+    const now = view();
+    return [...now.alone.map((item) => item.r as number | string), ...(now.rest.length ? ['other'] : [])];
+  };
+  let boxesBefore: (number | string)[] = [];
+  let boxWordsBefore: Record<string, string[]> = {};
   for (const step of steps.slice(1)) {
-    if (step.do === 'press') act(step.on!, 'press');
+    tipBefore = tipNow();
+    boxesBefore = boxesNow();
+    boxWordsBefore = wordsNow();
+    smallBoxesBefore = smallNow();
+    if (step.do === 'hover') pointerOn = step.on![1] as number;
+    else if (step.do === 'press') act(step.on!, 'press');
     else if (step.do === 'focus') {
       const now = view();
       const item = now.alone.find((one) => one.r === step.on![1]);
@@ -370,6 +546,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       act(where, step.key!);
     } else if (step.do === 'set') {
       const path = trailOf().keys;
+      stackedBefore = view().alone.length < 2 || wasColumn;
+      if (step.width !== undefined) {
+        width = step.width;
+        wasColumn = column() || (wasColumn && is('stays in one column once it was narrow'));
+        if (is('sends an event when the room changes')) send(level);
+      }
       rowsBefore = draw().shown.map((item) => item.r);
       Object.assign(attributes, step.attributes);
       for (const [name, value] of Object.entries(step.attributes ?? {})) if (value === null) delete attributes[name];
@@ -396,18 +578,26 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   }
 
   const { tree, items, alone, rest, total, rows: all, shown } = draw();
-  const width = first.width ?? 800;
   const expected = vector.expect as Record<string, unknown>;
   const list = (name: string) => (expected[name] as string[] | undefined) ?? [];
   const markup = is('reads a label as markup');
   const nothing = !tree.length;
 
-  const boxes: (number | string)[] = [...alone.map((item) => item.r), ...(rest.length ? ['other'] : [])];
-  const sizes = [...alone.map((item) => item.n!), ...(rest.length ? [rest.reduce((t, item) => t + item.n!, 0)] : [])];
+  // The unassigned box comes after the box for others.
+  const after = is('puts other after the unassigned') || is('puts the unassigned by its size') || is('keeps the order given')
+    ? [] : alone.filter((item) => item.unassigned);
+  const before = alone.filter((item) => !after.includes(item));
+  const inOther = rest.reduce((t, item) => t + item.n!, 0);
+  const cell = (item: (typeof items)[number]) => ({ box: item.r as number | string, n: item.n! });
+  const cells = [...before.map(cell), ...(rest.length ? [{ box: 'other', n: inOther }] : []), ...after.map(cell)];
+  const boxes = cells.map((one) => one.box);
+  const sizes = cells.map((one) => one.n);
   const zeroBoxes = is('draws boxes for a sum of zero') && !total ? items.filter((item) => item.n === 0).map((item) => item.r) : [];
   const areas = sizes.map((n) => Math.round((is('gives every box the same area') ? 1 / sizes.length : n / total) * 10));
   const secrets = items.reduce((t, item) => t + item.secret, 0);
-  const shareBase = total + (is('shares the level as if the hidden amount counted') ? secrets : 0);
+  const levelTotal = otherOpen && is('keeps the total of the level when other is opened')
+    ? items.reduce((t, item) => t + (item.n ?? 0), 0) : total;
+  const shareBase = levelTotal + (is('shares the level as if the hidden amount counted') ? secrets : 0);
 
   const wordsGone = tableOff && is('leaves out the words beside the map with the table');
   const ownLabel = is('ignores own-label') ? 'itself' : attributes['own-label'] ?? 'itself';
@@ -425,8 +615,29 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const boxLinks = is('gives a linked box to the keyboard only') ? {} : byBox((one) => one.link.href);
   const boxKeyLinks = is('gives a linked box to the pointer only') ? {} : byBox((one) => one.link.href);
   const unit = is('writes no unit') ? '' : attributes.unit ?? '';
+  const fitsInRow = (item: (typeof items)[number], part: string) => !is('leaves out of the row what does not fit in the box')
+    || wordsIn(item.r).includes(part);
+  const stackedNow = boxes.length < 2 || wasColumn;
+  const least = Math.min(...sizes);
+  const heights = cells.map((one) => {
+    if (is('gives every box of a column the same height')) return 44;
+    if (is('makes a box of a column as low as its share')) return (200 * one.n) / total;
+    if (is('makes the box for others the lowest of a column') && one.box === 'other') return 44;
+    return (44 * one.n) / least;
+  });
+  const beside: Record<number, number | null> = {};
+  const besideBase = shareBase + (is('works out the share beside the map with the hidden amount') ? secrets : 0);
+  if (!is('does not name the unassigned that is in other')) {
+    for (const item of rest.filter((one) => one.unassigned)) {
+      beside[item.r] = is('names the unassigned in other without its share') ? null : Math.round((item.n! / besideBase) * 100);
+    }
+  }
+  if (is('names the unassigned beside the map though it has its box')) {
+    for (const item of alone.filter((one) => one.unassigned)) beside[item.r] = Math.round((item.n! / besideBase) * 100);
+  }
+  const perBox = <T>(pick: (item: (typeof items)[number]) => T) => Object.fromEntries(alone.map((item) => [item.r, pick(item)]));
 
-  const missing = wordsGone ? [] : all.filter((item) => item.why !== null);
+  const missing = wordsGone ? [] : all.filter((item) => item.why !== null && !(item.itself && is('does not say what the open box lacks')));
   const unplaced = !wordsGone && level === null && !is('drops a box whose parent is not there')
     ? tree.unplaced.map((i) => [i, p.values?.[i]]) : [];
   const trail = trailOf().names;
@@ -448,8 +659,26 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   if (is('keeps a hidden number in a tooltip')) {
     (p.values ?? []).forEach((value, i) => { if (tree.own(i).why === 'hidden') extras.push(String(value)); });
   }
+  /** The records whose text on hover or focus is shown and whose sum holds a hidden amount. */
+  const givenAway = !is('gives a hidden amount in the text on hover and focus') ? []
+    : items.filter((item) => item.secret && item.r in tipNow());
+  extras.push(...givenAway.map((item) => String(item.secret)));
   if (is('writes the key on the box')) extras.push(...tree.keys.map(String));
+  if (is('shows the key in the text on hover and focus')) extras.push(...Object.keys(tipNow()).map((r) => String(tree.keys[Number(r)])));
+  if (ownKey !== null) extras.push(ownKey);
   if (is('counts the hidden amount in the sums')) extras.push(...items.map((item) => String(item.n)));
+  const covered = is('ignores coverage') ? {} : byRecord((item) => {
+    const c = p.coverage?.[item.r];
+    const told = item.why !== 'hidden' || is('writes the partial count of a hidden amount');
+    return c && c.missing > 0 && !item.itself && told ? [c.used, c.of] : undefined;
+  });
+  extras.push(...Object.values(covered).flat().map(String));
+  if (is('keeps the partial count of a hidden amount in a tooltip')) {
+    shown.filter((item) => item.why === 'hidden').forEach((item) => {
+      const c = p.coverage?.[item.r];
+      if (c) extras.push(String(c.used), String(c.of), String(c.missing));
+    });
+  }
   const addresses = [...shown.map((item) => linked(item) ?? ''), ...Object.values(boxLinks), ...Object.values(boxKeyLinks)];
   const everything = [seen, caption, ...addresses, ...extras].join(' ');
 
@@ -464,8 +693,31 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const focusNow = focusOn;
   return {
     boxes: [...boxes, ...zeroBoxes],
+    boxesBefore,
     areas,
     boxNames: alone.map(name),
+    boxWords: perBox((item) => wordsIn(item.r)),
+    boxWordsBefore,
+    boxPartWords: alone.filter((item) => (fit(item.r) === 'none' && is('ends a name with dots in its box'))
+      || ((fit(item.r) === 'name' || fit(item.r) === 'name-and-share') && is('cuts off the amount that does not fit'))
+      || (fit(item.r) === 'none' && name(item).includes(' ') && is('shows only the first words of a long name')))
+      .map((item) => item.r),
+    boxSays: perBox((item) => {
+      if (is('gives a box only the words it shows as its name')) return wordsIn(item.r);
+      if (is('gives a linked box no name') && boxLink(tree, item)) return [];
+      const link = boxLink(tree, item);
+      const origin = link?.saysOrigin && !is('does not say where a box leads')
+        && !(fit(item.r) === 'none' && is('does not say where a box without words leads'))
+        && !is('gives the origin of a linked box only on hover and focus');
+      const warning = link?.otherText && !is('says nothing of a text that names another address')
+        && !is('gives the warning of a linked box only on hover and focus');
+      return [
+        ...fullText(item.r).filter((part) => !(part === 'note' && is('leaves the note out of the name of a box'))),
+        ...(origin ? ['origin'] : []), ...(warning ? ['warning'] : []),
+      ];
+    }),
+    tip: tipNow(),
+    tipBefore,
     opens: alone.filter((item) => item.opens && !boxLink(tree, item)).map((item) => item.r),
     boxStops: [
       ...alone.filter((item) => item.opens || is('stops on a box without a link')
@@ -476,7 +728,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     boxKeyLinks,
     boxLinkNames: byBox((one) => (is('gives a linked box no name') ? '' : name(one.item))),
     boxOrigins: is('does not say where a box leads') ? {} : Object.fromEntries(links
-      .filter((one) => one.link.saysOrigin).map((one) => [one.item.r, one.link.origin])),
+      .filter((one) => one.link.saysOrigin && !(fit(one.item.r) === 'none' && is('does not say where a box without words leads')))
+      .map((one) => [one.item.r, one.link.origin])),
     boxWarnings: is('says nothing of a text that names another address') ? []
       : links.filter((one) => one.link.otherText).map((one) => one.item.r).sort((a, b) => a - b),
     noHandle: !is('gives the followed page a handle'),
@@ -484,10 +737,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     askedFor: is('asks for an address before it is pressed'),
     rowsBefore,
     rowOrder: shown.map((item) => item.r),
-    rowNames: shown.map((item) => (is('cuts the name in the row too') && name(item).length > 20 ? `${name(item).slice(0, 20)}…` : name(item))),
-    amounts: byRecord((item) => item.n),
+    rowNames: shown.map((item) => {
+      if (!fitsInRow(item, 'name')) return '';
+      return is('cuts the name in the row too') && name(item).length > 20 ? `${name(item).slice(0, 20)}…` : name(item);
+    }),
+    amounts: byRecord((item) => (fitsInRow(item, 'amount') ? item.n : undefined)),
     unitWritten: unit !== '',
-    shares: byRecord((item) => (item.n === null || !total ? undefined : Math.round((item.n / shareBase) * 100))),
+    shares: byRecord((item) => (item.n === null || !total || !fitsInRow(item, 'share')
+      ? undefined : Math.round((item.n / shareBase) * 100))),
     notes: byRecord(noted),
     linkTargets: byRecord(linked),
     rowOrigins: is('does not say where the link of a row leads') ? {} : byRecord((item) => {
@@ -505,12 +762,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     asideRecords: missing.map((item) => item.r),
     atLeast: is('says no sum is partial') ? [] : records((item) => item.partial),
     hiddenSaid: is('says nothing above of what is hidden') ? [] : records((item) => item.hidden),
-    covered: is('ignores coverage') ? {} : byRecord((item) => {
-      const c = p.coverage?.[item.r];
-      return c && c.missing > 0 && !item.itself && item.why !== 'hidden' ? [c.used, c.of] : undefined;
-    }),
+    covered,
+    smallBoxes: smallNow(),
+    smallBoxesBefore,
+    rowControlsTooSmall: is('makes the way in from a row too small to press') && !is('gives no way in from a row')
+      ? records((item) => item.opens) : [],
     unplaced,
-    otherSays: rest.length ? [rest.length, is('says how many are in other and not how much') ? null : sizes[sizes.length - 1]] : null,
+    otherSays: rest.length ? [rest.length, is('says how many are in other and not how much') ? null : inOther] : null,
+    unassignedBeside: beside,
     neutralApart: !is('colours the unassigned like any box'),
     trail,
     events,
@@ -520,15 +779,23 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     focusName: focusNow === 'drawing' && !is('gives the drawing no name') ? levelName(tree) : '',
     warned,
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
-    sameWhateverHidden: !secrets || !(is('keeps a hidden number in a tooltip') || is('counts the hidden amount in the sums')
-      || is('shares the level as if the hidden amount counted')),
-    noElement: list('noElement').filter((tag) => !(markup && tag === 'i')),
+    sameWhateverHidden: !secrets || !(is('keeps a hidden number in a tooltip') || givenAway.length > 0 || is('counts the hidden amount in the sums')
+      || is('shares the level as if the hidden amount counted')
+      || (is('works out the share beside the map with the hidden amount') && Object.values(beside).some((share) => share !== null))),
+    noElement: list('noElement').filter((tag) => !(markup && tag === 'i') && !madeByTip().includes(tag)),
     text: list('text').filter((part) => seen.includes(part) && !(markup && part.startsWith('<i>'))),
     saysSomething: emptyWords !== '' || zeroWords !== '',
-    spills: is('lets a long name run out of its box') && alone.some((item) => name(item).length * 8 > (width * item.n!) / total),
-    edgesSeen: !(is('tells boxes apart by colour alone') && boxes.length > 1),
+    spills: is('lets a long name run out of its box') && alone.some((item) => fit(item.r) === 'none'),
+    edgesSeen: !(is('tells boxes apart by colour alone') && boxes.length > 1)
+      && !(is('takes the edge from a box without words') && alone.some((item) => fit(item.r) === 'none')),
     cutOff: (is('cuts boxes off in a narrow place') && narrow) || (is('cuts large text off') && (first.textSize ?? 100) > 100),
-    stacked: !(is('keeps boxes side by side in a narrow place') && narrow && boxes.length > 1),
+    stacked: stackedNow,
+    stackedBefore,
+    wholeWidth: stackedNow && !is('makes a box of a column only as wide as its words'),
+    topDown: is('puts the boxes of a column smallest first') && stackedNow ? [...boxes].reverse() : boxes,
+    lowBoxes: stackedNow ? cells.filter((_, i) => heights[i] < 44).map((one) => one.box) : [],
+    heightsInOrder: !stackedNow || cells.every((a, i) => cells.every((b, j) => !(b.n < a.n && heights[i] < heights[j]))),
+    higherForMore: !stackedNow || heights[sizes.indexOf(Math.max(...sizes))] > heights[sizes.indexOf(least)],
     trailStart: first.direction === 'rtl' && !is('starts the trail at the left in a right-to-left page') ? 'right' : 'left',
     moves: is('slides whatever the reader asks') && events.length > 0,
     partName: hideName && is('hides the name from assistive technology too') ? '' : caption,

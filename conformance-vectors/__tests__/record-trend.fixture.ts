@@ -14,6 +14,7 @@ export const samples = [
   'says the text twice', 'draws no text beside the line', 'gives the last reading no mark', 'ignores text-hidden',
   'hides the text from assistive technology too', 'takes the line away with the text',
   'hides a missing last reading with the text', 'hides a hidden last reading with the text',
+  'hides an unreadable last reading with the text',
   'shows an earlier reading as the last one', 'marks an earlier reading as the last one', 'says unreadable is missing',
   'draws a missing reading as zero', 'joins the neighbours of a gap',
   'draws across a gap and names the right readings', 'draws an unreadable reading as zero',
@@ -35,7 +36,8 @@ export const samples = [
   'keeps the old line after new readings', 'reads a host text as markup', 'gives the pieces names of its own',
   'looks only at the first of several entries', 'calls a reading that is not known no value',
   'writes numbers in the form of another language', 'rounds a small reading to zero',
-  'does not say where a range below zero ends',
+  'does not say where a range below zero ends', 'lets a summary swallow the last reading',
+  'says the last reading before the summary', 'reads only the reason of an entry',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -86,7 +88,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const entries = (Array.isArray(given) ? given : [given]).slice(0, is('looks only at the first of several entries') ? 1 : undefined);
       const [entry] = entries;
       const notKnown = entry?.reason === 'unknown' && !is('calls a reading that is not known no value');
-      const why = entries.some((one) => one?.reason === 'hidden' || one?.hidden === true) ? 'hidden'
+      const why = entries.some((one) => one?.reason === 'hidden'
+        || (one?.hidden === true && !is('reads only the reason of an entry'))) ? 'hidden'
         : value === null || value === undefined || value === '' ? (notKnown ? 'unknown' : 'none')
           : readable(value) ? null : 'unreadable';
       return { i, raw: value, why, value: why === null ? (value as number) : null };
@@ -157,7 +160,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const hidesText = attributes['text-hidden'] !== undefined && !is('ignores text-hidden');
     const textShown = !hidesText
       || (last?.why === 'none' || last?.why === 'unknown' ? !is('hides a missing last reading with the text') : false)
-      || (last?.why === 'unreadable')
+      || (last?.why === 'unreadable' && !is('hides an unreadable last reading with the text'))
       || (last?.why === 'hidden' && !is('hides a hidden last reading with the text'))
       || (is('shows the hidden text when the place is narrow') && room < 24);
     const hasLine = plot.length > 0;
@@ -188,13 +191,18 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       ...(is('counts a hidden reading into the lowest and highest') ? secrets : [])];
     const range = own && rangeOf.length && !is('leaves the range out of the name')
       ? [show(Math.min(...rangeOf)), show(Math.max(...rangeOf))] : null;
-    const nameLast = own ? shownAsLast : null;
+    const nameLast = summary !== undefined && is('lets a summary swallow the last reading') ? null : shownAsLast;
     const label = is('leaves the label out of the name') || (is('drops the label beside a summary') && summary !== undefined)
       ? '' : attributes.label ?? '';
     const unit = attributes.unit ?? '';
 
-    let order = [label && 'label', nameLast !== null && 'last', range && 'range'].filter(Boolean) as string[];
+    let order = [label && 'label', summary !== undefined && 'summary', nameLast !== null && 'last', range && 'range']
+      .filter(Boolean) as string[];
     if (is('says the range before the last reading') && range) order = ['label', 'range', 'last'];
+    if (is('says the last reading before the summary') && summary !== undefined && nameLast !== null) {
+      order = order.filter((part) => part !== 'last');
+      order.splice(order.indexOf('summary'), 0, 'last');
+    }
 
     const flagged = kept.some((r) => r.why === 'hidden' || r.why === 'unknown' || r.why === 'unreadable')
       && !is('says empty although a reading is hidden or unreadable');
@@ -235,7 +243,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       stops: is('lets the keyboard stop on the line') ? 1 : 0,
       nameOrder: order,
       nameLast,
-      lastUnit: unit !== '' && !is('leaves the unit out of the name'),
+      lastUnit: nameLast !== null && unit !== '' && !is('leaves the unit out of the name'),
       nameRange: range,
       nameEnds: top !== null && top < 0 && !is('does not say where a range below zero ends') ? top : null,
       nameBegins: min !== null && min > 0 && !is('does not say where the line begins') ? min : null,

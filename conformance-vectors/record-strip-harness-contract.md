@@ -12,6 +12,8 @@ or a page can observe, and for the `data-` names that the pages give. It never a
   except where a key says so. Give each build its own copy of the lists.
 - `set`: set `attributes` and `properties` of the strip, all in the same turn of the page's script, with the part in
   place. Then wait until it is drawn again.
+- `hover`: move the pointer over the drawn cell `cell`, counted from zero from the side where a line of text starts,
+  without pressing, and wait until the part is drawn.
 
 ## What a driver returns
 
@@ -25,12 +27,12 @@ name" is the name that assistive technology gets for the image of the strip.
 |---|---|
 | `images` | how many images assistive technology finds in the part |
 | `nameStart` | the words that stand in the name before the first group of cells and before the summary, or `null` when no words stand there |
-| `nameItems` | the groups of cells that the name says, in order, each as [the cell's label or `null`, its state, how many cells]. The state is the host's text; for a cell without a value it is the reason that the words give: `hidden`, `unknown`, `none` or `unreadable`. Words said once with a number of cells are one group with that number; with no number, 1. An empty list when the name says no group |
+| `nameItems` | the groups of cells that the name says, in order, each as [the cell's label or `null`, its state, how many cells]. The state is the host's text; for a cell with a value and no text it is the value as written; for a cell without a value it is the reason that the words give: `hidden`, `unknown`, `none` or `unreadable`. Words said once with a number of cells are one group with that number; with no number, 1. An empty list when the name says no group |
 | `nameHas` | the expected texts that the name contains, in the order of the expected list |
 | `nameCounts` | the numbers that the part itself says in the name about cells, by kind: `not-read` (no value, or not known), `unreadable`, `hidden` and `left-out`. A kind that is not said is not in the answer |
 | `listComplete` | whether every cell that the limit of equal cells did not leave out is accounted for: it is in one of the groups that the name says, which are the first groups in order, or it is counted in the number that the name says follows them |
 | `numbersInName` | every number in the name that is not part of a text of the host, in the order said |
-| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws |
+| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws; the attributes that the page itself set on the part do not count |
 | `text` | the expected texts that the visible words of the part contain |
 | `saysSomething` | whether the part shows any words |
 | `noElement` | the expected element names of which the part has no element made from a host text |
@@ -55,6 +57,10 @@ name" is the name that assistive technology gets for the image of the strip.
 | `stops` | how many times the Tab key stops inside the part or on it |
 | `pressable` | how many things in the part a reader can press: a button, a link, or anything else that answers to a press |
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
+| `toneShows` | for each drawn cell, whether it looks different from the same cell in a second build in which no record has a tone |
+| `sameWordsWithoutTones` | whether the name and every word, label, title and `data-` name of the part are the same as in a second build without the tones of these records: each that has an entry in `absences`, and each whose value is given and cannot be read |
+| `toneSaid` | for each record, in order: its tone when the words of the name for it say that tone (the tone word, or the implementation's wording for it), else `null` |
+| `tipInName` | whether every word that the part shows only while the pointer rests where the last `hover` put it, in sight or as a title there, stands in the name; punctuation is not counted; true when nothing more is shown |
 
 **Web only:** `noElement`, `places`, `piecesHeld`, `mixedCells`, `mixedUnlikeTones`. A case with a key that a driver on
 another platform, or any driver, cannot read is reported as incomplete, with the name of each such key, and never as
@@ -86,8 +92,10 @@ no line.
 | leaves the counts out of the name | `share/what-is-not-known-keeps-its-width` | `nameCounts` |
 | leaves the counts out of the name | `share/a-hidden-size-stops-the-shares` | `numbersInName` `nameCounts` |
 | leaves the counts out of the name | `share/a-hidden-size-beside-a-whole-leaves-no-rest` | `numbersInName` `nameCounts` |
+| leaves the counts out of the name | `share/a-hidden-size-beside-a-small-whole-gives-no-warning` | `nameCounts` |
 | ends a long list without saying how many follow | `name/many-groups-are-all-accounted-for` | `listComplete` |
 | ends a long list without saying how many follow | `share/more-cells-than-the-place-can-hold` | `listComplete` |
+| ends a long list without saying how many follow | `name/twelve-groups-are-said-before-the-list-may-end` | `nameItems` |
 | draws what has no value like a zero | `values/what-has-no-value-does-not-look-like-zero` | `unlikeZero` |
 | calls a hidden value unreadable when what stands there cannot be read | `values/what-has-no-value-does-not-look-like-zero` | `nameCounts` |
 | closes up the place of a hidden cell | `values/what-has-no-value-does-not-look-like-zero` | `unlikeZero` `places` |
@@ -148,9 +156,11 @@ no line.
 | gives what is not known no width | `share/what-is-not-known-keeps-its-width` | `tenths` |
 | draws the shares of the sizes that are not hidden | `share/a-hidden-size-stops-the-shares` | `sameDrawingWhenSizesChange` |
 | draws the shares of the sizes that are not hidden | `share/a-hidden-size-beside-a-whole-leaves-no-rest` | `sameDrawingWhenSizesChange` |
+| draws the shares of the sizes that are not hidden | `share/a-hidden-size-beside-a-small-whole-gives-no-warning` | `sameDrawingWhenSizesChange` |
 | says the other sizes beside a hidden one | `share/a-hidden-size-stops-the-shares` | `numbersInName` `nowhere` |
 | says the other sizes beside a hidden one | `share/a-hidden-size-beside-a-whole-leaves-no-rest` | `numbersInName` `nowhere` |
 | keeps the empty rest of a whole beside a hidden size | `share/a-hidden-size-beside-a-whole-leaves-no-rest` | `sameDrawingWhenSizesChange` |
+| keeps the empty rest of a whole beside a hidden size | `share/a-hidden-size-beside-a-small-whole-gives-no-warning` | `sameDrawingWhenSizesChange` |
 | cuts cells off in a narrow place | `share/more-cells-than-the-place-can-hold` | `cutOff` |
 | cuts cells off in a narrow place | `room/equal-cells-shrink-in-a-narrow-place` | `cutOff` |
 | cuts cells off in a narrow place | `room/equal-cells-then-go-on-in-a-second-line` | `cutOff` |
@@ -170,6 +180,43 @@ no line.
 | keeps the first lists after a change | `redraw/lists-changed-in-one-turn-are-one-redraw` | `nameItems` `places` |
 | keeps the first attributes after a change | `redraw/a-changed-attribute-draws-again` | `places` `leftOutSaid` |
 | writes the key on the cell | `redraw/lists-changed-in-one-turn-are-one-redraw` | `nowhere` |
+| says each cell singly | `name/the-same-words-under-other-labels-stay-apart` | `nameItems` |
+| closes up the place of a hidden cell | `hidden/a-tone-on-a-hidden-cell-is-not-shown` | `toneShows` |
+| closes up the place of a hidden cell | `share/a-hidden-size-beside-a-small-whole-gives-no-warning` | `places` `cellsDrawn` |
+| gives each equal cell the width of its words | `equal/shape-equal-set-by-the-page` | `sameWidth` |
+| keeps the first cells instead of the last | `equal/shape-equal-set-by-the-page` | `places` |
+| keeps the first cells instead of the last | `equal/a-max-cells-of-zero-counts-as-not-given` | `places` |
+| keeps the first cells instead of the last | `equal/a-max-cells-below-zero-counts-as-not-given` | `places` |
+| ignores max-cells | `equal/shape-equal-set-by-the-page` | `places` `leftOutSaid` |
+| ignores max-cells | `equal/a-max-cells-of-zero-counts-as-not-given` | `places` `leftOutSaid` |
+| ignores max-cells | `equal/a-max-cells-below-zero-counts-as-not-given` | `places` `leftOutSaid` |
+| takes a max-cells that cannot be read as no limit | `equal/a-max-cells-of-zero-counts-as-not-given` | `places` `leftOutSaid` |
+| takes a max-cells that cannot be read as no limit | `equal/a-max-cells-below-zero-counts-as-not-given` | `places` `leftOutSaid` |
+| says the left-out count in the name only | `equal/shape-equal-set-by-the-page` | `leftOutSaid` |
+| says the left-out count in the name only | `equal/a-max-cells-of-zero-counts-as-not-given` | `leftOutSaid` |
+| says the left-out count in the name only | `equal/a-max-cells-below-zero-counts-as-not-given` | `leftOutSaid` |
+| counts the records from the first one shown | `equal/shape-equal-set-by-the-page` | `places` |
+| counts the records from the first one shown | `equal/a-max-cells-of-zero-counts-as-not-given` | `places` |
+| counts the records from the first one shown | `equal/a-max-cells-below-zero-counts-as-not-given` | `places` |
+| draws a tiny size too thin to see | `share/only-neighbours-too-narrow-are-drawn-together` | `wideEnough` |
+| drops what is too narrow to be seen | `share/only-neighbours-too-narrow-are-drawn-together` | `places` `mixedCells` |
+| never draws cells together | `share/only-neighbours-too-narrow-are-drawn-together` | `places` `mixedCells` |
+| shows the tone of a hidden cell | `hidden/a-tone-on-a-hidden-cell-is-not-shown` | `toneShows` |
+| says the tone of a hidden cell | `hidden/a-tone-on-a-hidden-cell-is-not-shown` | `sameWordsWithoutTones` |
+| shows the tone of a cell without a value | `values/a-tone-on-a-cell-without-a-value-is-not-shown` | `toneShows` |
+| says the tone of a cell without a value | `values/a-tone-on-a-cell-without-a-value-is-not-shown` | `sameWordsWithoutTones` |
+| writes what is left of the whole in an attribute of its own | `share/a-hidden-size-beside-a-whole-leaves-no-rest` | `nowhere` |
+| says nothing of a cell that has a value and no text | `name/a-value-without-a-text-is-said` | `nameItems` |
+| takes cells of different labels together | `name/the-same-words-under-other-labels-stay-apart` | `nameItems` |
+| shows more in a tooltip than the name says | `name/the-words-on-a-cell-are-in-the-name` | `tipInName` |
+| says nothing of a tone without a text | `tones/a-tone-without-a-text-is-said` | `toneSaid` |
+| takes any shape for shares | `equal/shape-equal-set-by-the-page` | `sameWidth` `places` `leftOutSaid` |
+| takes a max-cells of zero as a limit | `equal/a-max-cells-of-zero-counts-as-not-given` | `places` `leftOutSaid` |
+| drops the sign of a max-cells below zero | `equal/a-max-cells-below-zero-counts-as-not-given` | `places` `leftOutSaid` |
+| draws every cell together once the room runs out | `share/only-neighbours-too-narrow-are-drawn-together` | `places` |
+| takes small cells together across a large one | `share/only-neighbours-too-narrow-are-drawn-together` | `places` |
+| ends the list before twelve groups | `name/twelve-groups-are-said-before-the-list-may-end` | `nameItems` |
+| warns of a whole beside a hidden size | `share/a-hidden-size-beside-a-small-whole-gives-no-warning` | `warned` |
 
 The case names are short for `record-strip/<name>`.
 
@@ -189,22 +236,30 @@ report those cases as incomplete.
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| RP-1 | `name/*`, `share/more-cells-than-the-place-can-hold` | that a cell with a value and no text says its value; neighbours with different labels and the same words; that a page with more groups gives `summary` |
-| RP-2 | `reader/nothing-stops-the-tab-key-or-can-be-pressed` | words shown when a pointer rests on a cell; what the page puts in the row's own detail |
+| RP-1 | `name/*`, `share/more-cells-than-the-place-can-hold` | that a page with more groups gives `summary` |
+| RP-2 | `reader/nothing-stops-the-tab-key-or-can-be-pressed`, `name/the-words-on-a-cell-are-in-the-name` | what the page puts in the row's own detail |
 | RP-3 | `values/*`, `hidden/*`, `share/a-hidden-size-*`, `share/a-known-gap-is-a-cell-and-not-missing`, `share/what-is-not-known-keeps-its-width` | that missing, unreadable and hidden look different from each other, which the rule does not ask; what the page says beside the strip |
-| RP-4 | `tones/are-told-apart-without-colour`, `shade/darker-for-more-and-none-at-zero` | that a tone with no text is said in words |
-| RP-5 | `equal/*`, `redraw/a-changed-attribute-draws-again` | a `max-cells` of 0 or less |
-| RP-6 | `share/*` | that the mixed cell is used only for neighbours too narrow to be seen; a size that is not given |
+| RP-4 | `tones/*`, `shade/darker-for-more-and-none-at-zero` | |
+| RP-5 | `equal/*`, `redraw/a-changed-attribute-draws-again` | |
+| RP-6 | `share/*` | a size that is not given |
 | RP-7 | `room/*`, `direction/the-first-cell-stands-where-a-line-starts` | the order of a second line |
 | RP-8 | `empty/*` | the words of the part's own for nothing |
 | RP-9 | `equal/fourteen-cells-when-not-given`, `redraw/*`, `text/host-text-is-never-markup` | the height; `data-piece` names on other pieces |
 | RV-1 | `values/*`, `hidden/*` | visible words for a missing value |
+| RV-2 | `hidden/a-tone-on-a-hidden-cell-is-not-shown`, `values/a-tone-on-a-cell-without-a-value-is-not-shown` | a drawn mark or a trend line, which the strip has none of; a link, which it takes none of |
 | RV-3 | `values/what-has-no-value-does-not-look-like-zero`, `share/a-size-that-cannot-be-drawn-is-unreadable` | a list of entries where only one says hidden |
-| RV-5 | `tones/are-told-apart-without-colour` | tone words for assistive technology; a tone word that is not known |
+| RV-4 | | the strip takes no partial counts |
+| RV-5 | `tones/*` | a tone word that is not known |
+| RV-6 | | the strip takes no link |
+| RV-7 | | the strip takes no link |
+| RV-8 | | the strip takes no link |
+| RV-9 | | the strip takes no `duration` |
 | RV-10 | `text/host-text-is-never-markup` | `summary` and `empty` as markup |
 | RV-11 | | no case writes a number in another language, a date or a zone |
 | RV-12 | | the strip writes no time |
 | RV-13 | `name/equal-neighbours-are-taken-together`, `equal/*`, `share/*` | |
+| RV-14 | | a search is a separate part, and the strip has no `records` piece |
+| RV-15 | | what the composer of a page may leave out is asked of the page |
 | RV-16 | `redraw/*` | a region, a fold or a button, which the strip has none of; that a redraw is not announced; the name of what takes the focus |
 | RV-17 | | the strip takes no such word |
 | RV-18 | | no rule of the strip lets the page give an element |

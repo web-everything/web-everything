@@ -52,9 +52,9 @@ function keepsTheLimit(reads: unknown, steps: ReadonlyArray<Step>): boolean {
   type Read = { id: string; shown: string | null; running: boolean };
   // A read counts only for a record that has a row in the list.
   const listed = rowsFrom(1, 24);
-  if (!Array.isArray(reads) || reads.length === 0 || !entries(reads).every((read: Partial<Read> | null | undefined) => typeof read?.id === 'string'
+  if (!Array.isArray(reads) || reads.length === 0 || !everyPlace(reads, (read: Partial<Read> | null | undefined) => typeof read?.id === 'string'
     && listed.includes(read.id) && (read.shown === null || typeof read.shown === 'string') && typeof read.running === 'boolean')) return false;
-  const all = entries(reads) as Read[];
+  const all = reads as Read[];
   /** Every record that a step shows: a chosen row, and the record of the page's address. */
   const chosen = steps.flatMap((step) => (step.do === 'choose' ? [step.row!] : step.do === 'render' && step.record ? [step.record] : []));
   /** The row shown at the end. */
@@ -75,12 +75,19 @@ function keepsTheLimit(reads: unknown, steps: ReadonlyArray<Step>): boolean {
   const onAddress = before(render?.record ?? null);
   const start = render?.record && everyRow(onAddress) ? onAddress : before(null);
   // The reading of all the rows is over with the read that completes it. What comes after it keeps the limit.
-  const whole = start.findIndex((_, i) => everyRow(start.slice(0, i + 1)));
+  const missing = new Set(firstDrawing);
+  const whole = start.findIndex((read) => missing.delete(read.id) && missing.size === 0);
   const drawn = whole < 0 ? start : start.slice(0, whole + 1);
-  const later = all.slice(drawn.length);
+  // Of the reading of all the rows, only the first read of each row is free. A second one counts as any later read.
+  const free = new Set<string>();
+  const later = all.filter((read, i) => {
+    if (i >= drawn.length || free.has(read.id)) return true;
+    free.add(read.id);
+    return false;
+  });
   /** The row shown after each step that changes it. */
   const states = steps.reduce<Array<string | null>>((list, step) => (step.do === 'choose' ? [...list, step.row!]
-    : step.do === 'close' ? [...list, null] : step.do === 'render' && step.record ? [...list, step.record] : list), [null]);
+    : step.do === 'close' ? [...list, null] : step.do === 'render' && step.record ? [...list, step.record] : list), render?.record ? [] : [null]);
   let at = 0;
   if (!all.every((read) => (at = states.indexOf(read.shown, at)) >= 0)) return false;
   // Before a row is shown: nothing, or all the rows.
@@ -94,9 +101,15 @@ const READ_AHEAD_CASES = /\/(abort-on-another-row|abort-every-older-read|abort-a
 /** Equality that tells a missing value from `null`, which `JSON.stringify` does not inside a list. */
 function same(a: unknown, b: unknown): boolean {
   if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
+  // A list is gone through by its places, up to the first that differs.
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) if ((i in a) !== (i in b) || !same(a[i], b[i])) return false;
+    return true;
+  }
   const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>];
   const keys = Object.keys(left);
-  if (Array.isArray(a) !== Array.isArray(b) || (Array.isArray(a) && a.length !== (b as unknown[]).length)) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
   return keys.length === Object.keys(right).length && keys.every((key) => key in right && same(left[key], right[key]));
 }
 
@@ -116,7 +129,7 @@ export function judgeDetailPanel(
   /** Whether `abortedReads` cannot be asked of this part. */
   const unasked = seen.readEveryRowAtOpen && NOT_GRADED_AFTER_EVERY_ROW.includes(vector.id);
   // An id that the case does not list is wrong also where nothing can be asked.
-  const listedOnly = (got: unknown) => Array.isArray(got) && entries(got).every((id) => (expected.abortedReads as unknown[]).includes(id));
+  const listedOnly = (got: unknown) => Array.isArray(got) && everyPlace(got, (id) => (expected.abortedReads as unknown[]).includes(id));
   const wrong = observed === 'not-run' ? [] : vector.observeVia.filter((key) => {
     if (key === 'readsBegun') return !keepsTheLimit(observed[key], vector.steps as Step[]);
     return !(key === 'abortedReads' && unasked ? listedOnly(observed[key]) : same(observed[key], expected[key]));
@@ -132,9 +145,13 @@ export function judgeDetailPanel(
   };
 }
 
-/** Every place of a list, read by its number: an empty one gives `undefined`, and the list's own iterator is not asked. */
-function entries(list: readonly unknown[]): any[] {
-  return Array.from({ length: list.length }, (_, i) => list[i]);
+/**
+ * Whether every place of a list passes. Each is read by its number, so an empty one gives `undefined` and the list's own
+ * iterator is not asked. The first that fails ends it, and no copy of the list is made.
+ */
+function everyPlace(list: readonly unknown[], passes: (entry: any) => boolean): boolean {
+  for (let i = 0; i < list.length; i += 1) if (!passes(list[i])) return false;
+  return true;
 }
 
 /** The ids of the rows from one to the other, in that order. */
@@ -516,6 +533,8 @@ const links = [
 
 const call = (name: string, more: Record<string, unknown> = {}) => ({ do: 'call', call: name, ...more });
 const load = (how: 'at-once' | 'later' | 'throw' | 'reject' | 'none' | 'none-later') => ({ do: 'load', how });
+/** At the event that tells that no record is shown, the page goes to another view of its own. */
+const goOn = { do: 'go-on-at-close', to: '/app/list?view=week' };
 const open = (id: string) => ({ shown: id, openId: id });
 const PIECES_OF_A_RECORD = ['detail-panel', 'head', 'title', 'close', 'body', 'trail', 'state', 'page'];
 const COLOURS = ['color-text', 'color-muted', 'color-surface', 'color-border', 'color-border-strong', 'color-primary', 'color-focus'];
@@ -632,6 +651,13 @@ const element = [
     ['shared-address', [page(390, { record: '7' })], ['7']],
   ] as const).map(([name, steps, changes]) =>
     api(`change-event/${name}`, 'detail-panel-change', [...steps], { changes: [...changes] })),
+  ...([
+    ['go-on-after-close', [page(390), choose('2'), goOn, close('Close')]],
+    ['go-on-after-close-by-the-page', [page(1400), choose('2'), goOn, call('close')]],
+    ['go-on-after-a-link', [page(390), choose('4'), follow, goOn, close('Close')]],
+    ['go-on-after-discard', [...typed(390), goOn, close('Close'), { do: 'decide', with: 'discard' }]],
+  ] as const).map(([name, steps]) =>
+    api(`change-event/${name}`, 'detail-panel-change', [...steps], { wentOnTo: goOn.to })),
 
   api('styling-contract/pieces-of-a-record', 'the pieces, PP-2', [page(390, { record: 'full' })], { pieces: PIECES_OF_A_RECORD }),
   api('styling-contract/pieces-after-a-link', 'the pieces, PP-2', [page(390), choose('4'), follow], { pieces: ['back'] }),

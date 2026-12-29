@@ -9,16 +9,27 @@ import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
 
 const named = value => typeof value === 'string' && value.trim() !== '';
 
+/** A finished row may still hold a break: its second check did not end well, or it lists a confirmed finding. A row that
+ *  names no second check is judged by its count and verdict alone. PURE. */
+const heldByDetail = r => (r.recheckStatus !== undefined && r.recheckStatus !== 'ok'
+    && !(r.recheckStatus === 'not-needed' && Array.isArray(r.findings) && !r.findings.length))
+  || (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.some(f => !f || f.confirmedByRecheck === true)));
+
 /** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. Only a finished
  *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list, and a row that cannot be read,
  *  count as a break. A row whose kind, seat, pull request or repository is missing, blank or of the wrong type may be
- *  about this one. PURE. */
+ *  about this one. A `red-team-miss` row is a confirmed break by itself: the seat row beside it may have failed to
+ *  write. PURE. */
 export function redTeamBrokePr(records, pr, repo) {
+  const mayBeThisPr = r => (!(Number.isSafeInteger(r.pr) && r.pr > 0) || r.pr === Number(pr)) && (!named(r.repo) || r.repo === repo);
   return !Array.isArray(records) || records.some(r => !r || typeof r !== 'object' || Array.isArray(r)
-    || !named(r.dispatchKind) || (r.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && (!named(r.seat) || r.seat === 'red-team')
-      && (!(Number.isSafeInteger(r.pr) && r.pr > 0) || r.pr === Number(pr)) && (!named(r.repo) || r.repo === repo)
-      && !(completedRedTeamSeat(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept')));
+    || !named(r.dispatchKind) || (r.dispatchKind === RED_TEAM_MISS_DISPATCH_KIND && mayBeThisPr(r))
+    || (r.dispatchKind === REVIEW_SEAT_DISPATCH_KIND && (!named(r.seat) || r.seat === 'red-team') && mayBeThisPr(r)
+      && !(completedRedTeamSeat(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept' && !heldByDetail(r))));
 }
+
+/** The kind of the confirmed-miss rows we:scripts/operations/review-extra-seats.mjs writes. */
+export const RED_TEAM_MISS_DISPATCH_KIND = 'red-team-miss';
 
 /** Kill switch: `0` (or `off`/`false`) turns every added seat off. Unset = on. */
 export const EXTRA_SEATS_ENV = 'WE_REVIEW_EXTRA_SEATS';
@@ -85,10 +96,66 @@ export function redTeamCardOnly(read) {
 /** The recorded reason code of a red team skipped because no fault here could let somebody in. */
 export const NO_WAY_IN = 'no-way-in';
 
+/** Words that make a finding one about security. Matched on lower-cased text with `-`, `_`, `/` and `.` read as blanks,
+ *  once as written and once with camelCase taken apart. Too many hits only cost time; a miss costs security. */
+const SECURITY_WORDS = new RegExp([
+  'secur', 'withheld', 'xss', 'xsrf', 'csrf', 'ssrf', 'cross ?site', 'inject', 'auth(?!or(?!i[sz]))', 'bypass',
+  'access ?control', 'permission', 'privilege', 'secret', 'token', 'credential', 'password', 'api ?key', 'private ?key',
+  'travers', 'escap', 'sand ?box', 'redirect', 'deseriali[sz]', 'vulnerab', 'exploit', 'attack', 'malicious', 'untrusted',
+  'saniti[sz]', 'spoof', 'forg(?:e|ing)', 'tamper', 'leak', 'disclos', 'remote ?code', 'code ?execution', '\\brce\\b',
+  'prototype ?pollution', 'cookie',
+  'login', '\\blog(?:s|ged|ging)? ?ins?\\b', '\\bsign(?:s|ed|ing)? ?(?:in|out)s?\\b', 'session', 'impersonat', 'hijack', 'admin',
+  'expos', 'inner ?html', 'wrong ?origin', 'post ?message', 'click ?jack', 'sym ?link', 'allow ?list', 'signature', 'unsigned',
+  'certificate', 'another ?user', 'another ?tenant', 'who ?calls', 'authority', 'shell', 'command ?execution', 'plain ?text',
+  'clear ?text', 'unencrypt', 'denial ?of ?service', 'toctou', 'race ?condition', 'overflow', 'use ?after ?free',
+  'anyone', 'any ?visitor', 'publicly', 'arbitrary', 'user ?input', '(?:another|other) ?customer', 'unvalidated',
+  '\\beval\\b', '\\bacls?\\b', '\\bcaller\\b',
+  // Effects said in plain words, taken from reviews.
+  'another ?account',
+  'different ?user',
+  'raw ?html',
+  'without (?:an? )?approval',
+  'to every ?one',
+  'ownership',
+  'javascript ?:',
+  'fail(?:s|ed|ing)? ?open',
+  ...['cors', 'csp', 'jwt', 'sso', 'sqli', 'sql injection', 'xxe', 'idor', 'redos', 'dos', 'roles?'].map(w => `\\b${w}\\b`),
+].join('|'));
+const FINDING_TEXT = ['category', 'findingClass', 'summary', 'title', 'claim', 'detail', 'message', 'description',
+  'scenario', 'failure_scenario'];
+
+/**
+ * THE ONE SECURITY TEST of a finding, for the follow-up rule, the comment's mark and the exemption alike: its category,
+ * classes and text. Unsure is yes: no category, or anything that cannot be read. PURE.
+ */
+export function couldBeSecurity(f) {
+  if (isSecurityFinding(f)) return true;
+  if (typeof f.category !== 'string' || !f.category.trim()) return true;
+  const text = [...FINDING_TEXT.map(k => f[k]), ...(Array.isArray(f.alsoClasses) ? f.alsoClasses : [])]
+    .filter(v => typeof v === 'string').join(' \n ');
+  const apart = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  return [text, apart].some(t => SECURITY_WORDS.test(t.toLowerCase().replace(/[-_./\s]+/g, ' ')));
+}
+
+/** The sentence a review comment's `Net basis` line carries to say whether that round raised a security finding. It is
+ *  read back by we:scripts/lib/review-security-history.mjs. */
+export const SECURITY_MARKS = Object.freeze({ NONE: ' Security findings: none.', SEEN: ' Security findings: seen.' });
+
+/** The mark for one reduced verdict. Anything it cannot read is `seen`. PURE. */
+export function securityMark(verdict) {
+  const { lenses, findings, deferredAdvisory, referrals } = verdict ?? {};
+  const clean = Array.isArray(lenses) && lenses.includes('security') && [findings, deferredAdvisory, referrals].every(Array.isArray)
+    && !verdict.uncorroboratedRetirements?.length && !verdict.referrals.some(r => r?.seat === 'judgeSecurity')
+    && [...findings, ...deferredAdvisory, ...(verdict.admittedFindings ?? []), ...referrals.map(r => r?.original)]
+      .every(f => !couldBeSecurity(f));
+  return clean ? SECURITY_MARKS.NONE : SECURITY_MARKS.SEEN;
+}
+
 /**
  * May the red team be skipped because nothing in this change could let somebody in? PURE. The producer, the accept
  * effect and the settlement retry all ask here. True only when the whole net diff was read, every path (rename sources
- * included) answers no, and the review has a security answer that raised nothing: one security finding makes it a yes.
+ * included) answers no, and the review has a security answer that raised nothing: one security finding makes it a yes,
+ * in this round or any earlier one (`read.hadSecurityFinding`, which must say `false`).
  * A head whose pass was added by proof (trusted accept, operator clearance) keeps that pass.
  * @param {{repo: string, read: object, loopPayload?: object}} o - `loopPayload` (verdict and flags) of the finished review.
  */
@@ -99,8 +166,40 @@ export function redTeamNoWayIn({ repo, read, loopPayload } = {}) {
   if (!Object.values(VERDICTS).includes(verdict?.verdict) || ![verdict.lenses, verdict.findings, verdict.deferredAdvisory, verdict.referrals].every(Array.isArray)) return false;
   // The panel writes a finding's category as `<lens>` or `<lens>/<category>`; a referral is a confirmed serious claim.
   if (!verdict.lenses.includes('security') || verdict.referrals.length) return false;
-  if ([...verdict.findings, ...verdict.deferredAdvisory].some(f => typeof f?.category !== 'string' || !f.category.trim() || isSecurityFinding(f))) return false;
+  if ([...verdict.findings, ...verdict.deferredAdvisory].some(couldBeSecurity)) return false;
   return redTeamPathsNoWayIn({ repo, read });
+}
+
+/**
+ * A finding its reviewer labelled `COVERAGE:`, exactly so: a missing test and nothing else. A word in a sentence is no
+ * label, and a finding rated unrecoverable is never only a missing test. PURE.
+ */
+export const missingTestOnly = f => String(f?.summary ?? '').startsWith('COVERAGE:') && f?.impactIfUnfixed !== 'unrecoverable';
+
+/** The only categories that may become a follow-up. Any other one, and none, counts as security. */
+const HARMLESS_CATEGORIES = new Set(['coverage', 'test-coverage', 'missing-test', 'wording', 'style', 'speed', 'performance',
+  'simplification', 'layout']);
+/** A panel category is `<lens>` or `<lens>/<category>`: the last part says what the finding is. PURE. */
+const harmlessCategory = f => HARMLESS_CATEGORIES.has(String(f?.category ?? '').split('/').at(-1).trim().toLowerCase().replace(/[_\s]+/g, '-'));
+
+/**
+ * Does this finding still hold a change with no way in? A security finding, one whose category is not plainly harmless,
+ * one with no stated impact, and a broken or unrecoverable one that is more than a missing test. PURE.
+ */
+export function holdsNoWayIn(f) {
+  return couldBeSecurity(f) || !harmlessCategory(f) || !['cosmetic', 'degraded', 'broken', 'unrecoverable'].includes(f?.impactIfUnfixed)
+    || (['broken', 'unrecoverable'].includes(f.impactIfUnfixed) && !missingTestOnly(f));
+}
+
+/**
+ * Patch 2 of the ruling: may this review of a change with no way in leave findings as follow-ups? PURE. Asks
+ * {@link redTeamNoWayIn} about the review as it would be without the referrals. Never for a `review:human` head, an open
+ * operator send-back or a claim about security. Which findings still hold is {@link holdsNoWayIn}.
+ */
+export function followUpOnly({ repo, read, verdict, referrals = [] } = {}) {
+  if (read?.humanRequired === true || read?.openOperatorSendBacks?.length) return false;
+  if (!Array.isArray(referrals) || referrals.some(r => r?.seat === 'judgeSecurity' || couldBeSecurity(r?.original))) return false;
+  return redTeamNoWayIn({ repo, read, loopPayload: { verdict: { ...verdict, referrals: [] } } });
 }
 
 /** The path half alone: enough for an early pass not to start, never enough to settle a head. */
@@ -108,6 +207,10 @@ export function redTeamPathsNoWayIn({ repo, read } = {}) {
   // A serious claim was referred on this pull request: a later run leaves a repeated claim out of every list, also after its
   // ruling. A read that does not say so is no result.
   if (read?.hasReferralRecord !== false) return false;
+  // The commit that was read is not the head GitHub named: these paths are not that head's.
+  if (read.headMismatch) return false;
+  // A security finding of an earlier round is not forgotten on a clean later head. Unknown counts as yes.
+  if (read.hadSecurityFinding !== false) return false;
   if (!read || read.repo !== repo || !Array.isArray(read.netChangedFiles) || !read.netChangedFiles.length || !Array.isArray(read.netRenameSources)) return false;
   return !couldLetSomebodyIn({ repo, paths: [...read.netChangedFiles, ...read.netRenameSources],
     complete: read.degraded === false && read.netBasis?.scored === true && read.diffScored === true }).answer;
