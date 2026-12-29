@@ -9,7 +9,7 @@ import { latestAdvisory } from '../../lib/advisory-labels.mjs';
 import { buildReviewedShaMarker, buildClearedHumanMarker } from '../../lib/review-escalation.mjs';
 
 const OLD = 'a'.repeat(40), HEAD = 'b'.repeat(40);
-const author = { login: 'web-everything' };
+const author = { login: 'web-everything', type: 'Bot', id: 332649731 };
 const advisory = (head = OLD, body = `Net basis: \`${'c'.repeat(40)}..${head}\` — 1 net changed file(s) vs current main`) => ({
   author, createdAt: '2026-11-20T10:00:00Z', body: `${ADVISORY_NOTE_MARKER}\n\n**Verdict:** accept\n\nLooks fine.\n\n---\n\n${body}` });
 const own = (oid, extra = {}) => ({ oid, messageHeadline: 'fix: the thing', messageBody: '', authors: [{ login: 'chalbert' }], ...extra });
