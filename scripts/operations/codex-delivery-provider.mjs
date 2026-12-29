@@ -127,12 +127,21 @@ import { dirname, join } from 'node:path';
 
 import { spawnToCompletion } from '../lib/spawn-to-completion.mjs';
 import {
-  CODEX_EFFORT_MAP, CODEX_MODEL, assertCodexModel, resolveCodexEffort,
+  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, assertCodexModel, resolveCodexEffort, codexStartEnv,
 } from '../lib/codex-model-routing.mjs';
 import { buildNativeDenyCodexArgs } from '../lib/isolation-provider.mjs';
 import { REPO_ROOT } from './minimal-context-provider.mjs';
 import { usageReportSecretDir } from '../lib/usage-report-secret-paths.mjs';
 import { recordTokenUsage } from './telemetry-store.mjs';
+
+/**
+ * What a delivery, fix or CI-repair agent's commands read on top of the shared variable list: its working folders, its
+ * session and item, where its report goes, and the marks that say it is a dispatched worker.
+ */
+export const CODEX_DELIVERY_ENV_NAMES = Object.freeze([
+  'LANE', 'IMPL_LANE', 'DELIVERY_SESSION', 'DELIVERY_ITEM', 'ATTEMPT_TAG', 'OPERATION_DELIVERY_REPORTS_DIR',
+  'OPERATION_COMPLETIONS_DIR', 'WE_DISPATCH_KIND', 'WE_CONVEYOR_WORKER',
+]);
 
 /** The binary. Named, not inlined, for the same reason `codex-judge-spawn.mjs#CODEX_CLI` is. */
 export const CODEX_CLI = 'codex';
@@ -364,7 +373,10 @@ export function buildCodexDeliveryArgv({
   // filesystem={…}}} -c default_permissions=locked -c project_doc_max_bytes=0`, which is the whole sandbox +
   // doctrine-suppression posture this provider needs, and it already validates its input. Re-typing that
   // string here would be a second copy of a contract that has been burned into once already.
-  const sandboxArgs = buildNativeDenyCodexArgs(denyPaths, { writableRoots });
+  // The delivery agent runs without web search and connected apps. The shared list stands directly after `exec`
+  // and already holds `--strict-config`, which Codex accepts only once, so the sandbox's own copy is left out.
+  const sandboxArgs = buildNativeDenyCodexArgs(denyPaths, { writableRoots }).filter((a) => a !== '--strict-config');
+  const head = ['exec', ...CODEX_OUTSIDE_ACCESS_OFF];
   const common = [
     '--json',
     '--skip-git-repo-check',
@@ -375,8 +387,8 @@ export function buildCodexDeliveryArgv({
     ...sandboxArgs,
   ];
   return resumeThreadId
-    ? ['exec', 'resume', String(resumeThreadId), ...common, prompt]
-    : ['exec', '-C', cwd, ...common, prompt];
+    ? [...head, 'resume', String(resumeThreadId), ...common, prompt]
+    : [...head, '-C', cwd, ...common, prompt];
 }
 
 /**
@@ -452,13 +464,15 @@ export function readCodexThreadId(sessionSlug, repoRoot = REPO_ROOT) {
  * note. `killSignal: 'SIGKILL'` mirrors `dispatch-lane-io.mjs#spawnAgentToCompletion`: a wedged agent is still
  * reclaimed when the caller's `timeout` fires.
  */
-export function defaultSpawnCodexAgent(argv, opts = {}, io = {}) {
+export async function defaultSpawnCodexAgent(argv, opts = {}, io = {}) {
   return spawnToCompletion(CODEX_CLI, argv, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024,
     killSignal: 'SIGKILL',
     ...opts,
+    // Codex starts with the listed variables only, plus the ones its own commands read.
+    env: codexStartEnv(opts.env ?? process.env, CODEX_DELIVERY_ENV_NAMES),
   }, io);
 }
 

@@ -28,6 +28,7 @@ import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'no
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { CODEX_OUTSIDE_ACCESS_OFF, codexStartEnv } from'../lib/codex-model-routing.mjs';
 
 /** A throwaway strict-mode schema (all keys required, additionalProperties:false) that all three CLIs accept. */
 export const PROBE_SCHEMA = Object.freeze({
@@ -52,8 +53,8 @@ export function tryParse(text) {
 
 function sleepMs(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
-function run(cmd, args, { cwd, timeoutMs = 120000 } = {}) {
-  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
+function run(cmd, args, { cwd, env, timeoutMs = 120000 } = {}) {
+  const r = spawnSync(cmd, args, { cwd, env, encoding: 'utf8',timeout: timeoutMs, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
   if (r.error) return { ok: false, reason: r.error.code === 'ENOENT' ? `${cmd} not installed` : String(r.error.message), stdout: '', stderr: '', status: null };
   return { ok: true, status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
@@ -134,14 +135,18 @@ function probeCodex(dir) {
   const schema = join(dir, 'codex-schema.json'); writeFileSync(schema, SCHEMA_JSON);
   const out1 = join(dir, 'c1.txt'); const out2 = join(dir, 'c2.txt'); const out3 = join(dir, 'c3.txt');
   const common = ['--json', '--skip-git-repo-check', '--output-schema', schema];
-  const r = run('codex', ['exec', ...common, '-o', out1, '-s', 'read-only', PROMPT], { cwd: dir });
+  // Each probe start runs without web search and connected apps: the shared list stands directly after `exec`.
+  const head = ['exec', ...CODEX_OUTSIDE_ACCESS_OFF];
+  // ... and with the listed variables only.
+  const env = codexStartEnv(process.env);
+  const r = run('codex', [...head, ...common,'-o', out1, '-s', 'read-only', PROMPT], { cwd: dir, env });
   if (!r.ok) return [skip('codex exec', r.reason), skip('codex exec resume', r.reason)];
   if (r.status !== 0 && !existsSync(out1)) return [skip('codex exec', `exit ${r.status}, no -o file (auth or CLI problem?): ${r.stdout.slice(-160).replace(/\s+/g, ' ')}`), skip('codex exec resume', 'first call failed')];
   const tid = /"thread_id":"([^"]+)"/.exec(r.stdout)?.[1];
   const v1 = existsSync(out1) ? tryParse(readFileSync(out1, 'utf8')) : null;
   const bad = join(dir, 'codex-bad.json');
   writeFileSync(bad, JSON.stringify({ ...PROBE_SCHEMA, required: ['outcome'] }));
-  const f = run('codex', ['exec', '--json', '--skip-git-repo-check', '--output-schema', bad, '-o', out3, '-s', 'read-only', 'hi'], { cwd: dir });
+  const f = run('codex', [...head, '--json','--skip-git-repo-check', '--output-schema', bad, '-o', out3, '-s', 'read-only', 'hi'], { cwd: dir, env });
   const exec = {
     launcher: 'codex exec', honored: matchesProbeShape(v1), resultLocation: 'the `-o <file>` (last agent message) and the `agent_message` item in the --json stream; the file is the JSON text',
     failureShape: { nonStrictSchema: `exit ${f.status}; ${/invalid_json_schema/.test(f.stdout) ? '400 invalid_json_schema in a `turn.failed` event' : 'see stdout'}; -o file written: ${existsSync(out3)}` },
@@ -150,7 +155,7 @@ function probeCodex(dir) {
   let resume;
   if (!tid) resume = skip('codex exec resume', 'no thread_id in --json stream');
   else {
-    const r2 = run('codex', ['exec', 'resume', tid, ...common, '-o', out2, PROMPT2], { cwd: dir });
+    const r2 = run('codex', [...head, 'resume', tid,...common, '-o', out2, PROMPT2], { cwd: dir, env });
     const v2 = existsSync(out2) ? tryParse(readFileSync(out2, 'utf8')) : null;
     resume = { launcher: 'codex exec resume', honored: r2.ok && matchesProbeShape(v2), resultLocation: 'same: `-o <file>`', notes: '`resume` takes --output-schema and -o; the schema applies to the resumed turn.' };
   }

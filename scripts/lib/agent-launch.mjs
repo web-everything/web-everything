@@ -18,6 +18,7 @@ import { resolveOrgAwareShimDir, shimGhPath } from './gh-app-shim.mjs';
 import { GITHUB_APP_ROLES } from './github-app-identity.mjs';
 import { WORKER_MARKER_ENV, WORKER_MARKER_VALUE, markWorkerEnv } from '../operations/session-role.mjs';
 import { loadAccountMap } from './claude-account.mjs';
+import { CODEX_OUTSIDE_ACCESS_OFF, STRICT_ENV_VALUES, envValueToHandOn } from './codex-model-routing.mjs';
 
 /** Launcher-owned env keys that the agent's own shells must also receive (codex policy.set, claude --settings env). */
 export const LAUNCHER_POLICY_KEYS = Object.freeze(['PATH', 'HOME', 'SHELL', 'TMPDIR', 'BASH_ENV', 'ENV', 'ZDOTDIR', 'WE_GH_DAEMON_CALLER',
@@ -109,6 +110,19 @@ function callerEnv(env, agent) {
   const keep = new Set([...CALLER_KEYS, ...AGENT_KEYS[agent]]);
   return Object.fromEntries(Object.entries(env).filter(([key, entry]) => entry !== undefined && (keep.has(key) || LOCALE_KEYS.has(key))));
 }
+/**
+ * Names that make a tool stricter are handed on to a Codex agent. The service name is the launcher's own, never a
+ * caller value. The others are taken only with a strict value, so a caller can't use them to loosen anything.
+ */
+function stricterEnv(caller) {
+  const strict = Object.entries(STRICT_ENV_VALUES).flatMap(([key, values]) => {
+    const found = [caller[key], process.env[key]].map(entry => envValueToHandOn(key, entry)).filter(entry => entry !== undefined);
+    const value = found.find(entry => values.includes(entry)) ?? found[0];
+    return value === undefined ? [] : [[key, value]];
+  });
+  const service = process.env.XPC_SERVICE_NAME;
+  return Object.fromEntries([...strict, ...(service === undefined ? [] : [['XPC_SERVICE_NAME', service]])]);
+}
 function configValue(key, value) {
   switch (key) {
     case 'model_reasoning_effort': return choice(value, ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'], key);
@@ -141,7 +155,8 @@ function argsFrom(d, launcher) {
     if (d.prompt !== undefined) args.push('--', promptText(d.prompt));
     return args;
   }
-  args.push('exec', '--json', '-s', choice(d.sandbox, ['read-only', 'workspace-write'], 'sandbox'), '--skip-git-repo-check', '-C', d.cwd);
+  // A Codex agent runs without web search and connected apps: the shared list stands directly after `exec`.
+  args.push('exec', ...CODEX_OUTSIDE_ACCESS_OFF, '--json', '-s', choice(d.sandbox, ['read-only', 'workspace-write'], 'sandbox'), '--skip-git-repo-check', '-C', d.cwd);
   option('outputSchemaFile', '--output-schema', absolute); option('outputLastMessageFile', '-o', absolute);
   if (flag(d.ephemeral, 'ephemeral')) args.push('--ephemeral');
   if (d.addDirs !== undefined) for (const dir of paths(d.addDirs, 'addDirs')) args.push('--add-dir', dir);
@@ -303,7 +318,7 @@ export function buildAgentInvocation(descriptor, io = {}) {
   const path = [...new Set([...head, ...tail])].join(':');
   const tempRoot = d.tempRoot ?? tmpdir();
   const env = {
-    ...(d.agent === 'claude' ? claudeBase : callerEnv(caller, d.agent)),
+    ...(d.agent === 'claude' ? claudeBase : { ...callerEnv(caller, d.agent), ...stricterEnv(caller) }),
     PATH: path, HOME: home, USER: user.username, LOGNAME: user.username, SHELL: accountShell(user, io),
     TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot,
     // Non-login bash/sh can still source ENV/BASH_ENV; zsh always reads .zshenv.

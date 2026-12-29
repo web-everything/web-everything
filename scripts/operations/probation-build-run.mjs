@@ -899,8 +899,12 @@ export function probationHoldIdentityEnv({ session, runId = null, taskType = 'do
 }
 
 export function realIo({ session, runId = null, taskType = 'doc-fix', env = process.env, repoRoot = WE_ROOT } = {}) {
-  const workerEnv = { ...env, LANE_SESSION: session, ...probationHoldIdentityEnv({ session, runId, taskType }) };
-  const laneEnv = withHooksDisabled(workerEnv);
+  const identity = probationHoldIdentityEnv({ session, runId, taskType });
+  const runEnv = { ...env, LANE_SESSION: session, ...identity };
+  // A Codex start hands on a short list only; the worker's own test runs need the hold identity too.
+  const passOn = [...String(env.WE_CODEX_PASS_ENV ?? '').split(','), ...Object.keys(identity)].map((name) => name.trim()).filter(Boolean);
+  const workerEnv = { ...runEnv, ...(passOn.length ? { WE_CODEX_PASS_ENV: [...new Set(passOn)].join(',') } : {}) };
+  const laneEnv = withHooksDisabled(runEnv);
   // cwd alone is insufficient: backlog/operation tools derive their roots from import.meta.url.
   // Daemon clones are allowed as read-only launch sources; every writer uses the lane's script copy.
   const node = (script, args, opts) => trySh(process.execPath, [join(opts.cwd, script), ...args], opts);

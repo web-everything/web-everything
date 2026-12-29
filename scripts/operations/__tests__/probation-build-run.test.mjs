@@ -760,6 +760,7 @@ describe('standalone task types and workers', () => {
           : a === '--dir=/lanes/22' ? `--dir=${join(dir, 'lane')}` : a);
       execFileSync(process.execPath, argv, { stdio: 'ignore', timeout: 60_000, env: { ...process.env,
         PATH: `${join(dir, 'bin')}:${process.env.PATH}`, ARGV_OUT: join(dir, 'argv.txt'), CODEX_HOME: join(dir, 'codex-home'),
+        WE_CODEX_PASS_ENV: 'ARGV_OUT',
         WE_CODEX_USAGE_LEDGER: join(dir, 'usage.jsonl'), CONVEYOR_STATE_ROOT: join(dir, 'state') } });
       const seen = readFileSync(join(dir, 'argv.txt'), 'utf8').split('\n');
       expect(seen[seen.indexOf('-s') + 1]).toBe('read-only');
@@ -861,6 +862,46 @@ describe('test-fix build (#4551)', () => {
   });
 });
 
+
+describe('a Codex worker keeps the hold identity through the short list of its start', () => {
+  /** What a Codex start inside the worker gets of the names looked at, or why it was refused. */
+  async function startInWorker(asked, more) {
+    const dir = mkdtempSync(join(tmpdir(), 'worker-identity-'));
+    try {
+      const script = join(dir, 'start-env.mjs');
+      const routing = pathToFileURL(resolve('scripts/lib/codex-model-routing.mjs')).href;
+      const names = ['WE_HEAVY_SESSION', 'WE_HEAVY_DISPATCH_KIND', 'WE_HEAVY_RUN_ID', ...Object.keys(more)];
+      writeFileSync(script, `import { codexStartEnv } from ${JSON.stringify(routing)};
+let out;
+try {
+  const seen = codexStartEnv(process.env);
+  out = Object.fromEntries(${JSON.stringify(names)}.filter((n) => n in seen).map((n) => [n, seen[n]]));
+} catch (error) { out = { refused: error.message }; }
+console.log(JSON.stringify({ lastMessage: JSON.stringify(out) }));`);
+      const env = { PATH: process.env.PATH, ...(asked ? { WE_CODEX_PASS_ENV: asked } : {}), ...more };
+      const result = await realIo({ session: 'conveyor-4420', runId: 'r1', taskType: 'test-fix', env }).runWorker([script], dir);
+      return JSON.parse(result.lastMessage);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  const HOLD = { WE_HEAVY_SESSION: 'conveyor-4420', WE_HEAVY_DISPATCH_KIND: 'build', WE_HEAVY_RUN_ID: 'r1' };
+  const asked = (count) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`ASKED_${i}`, String(i)]));
+
+  it.each([
+    [undefined, {}],
+    ['ASKED_ONE', { ASKED_ONE: '1' }],
+    [Object.keys(asked(20)).join(','), asked(20)],
+  ])('WE_CODEX_PASS_ENV=%s', async (list, more) => {
+    expect(await startInWorker(list, more)).toEqual({ ...HOLD, ...more });
+  });
+
+  it.each([
+    ['21 caller names', Object.keys(asked(21)).join(','), /holds more than 20 names/],
+    ['a name that never passes', 'MADE_UP_TOKEN', /names MADE_UP_TOKEN, which is never passed on/],
+  ])('%s: still refused', async (_what, list, why) => {
+    expect((await startInWorker(list, {})).refused).toMatch(why);
+  });
+});
 
 describe('standalone final report capture', () => {
   it.each([
