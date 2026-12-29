@@ -8,7 +8,7 @@ import { matchesSome } from '../audit-path.mjs';
 import { GUARD_FLOOR } from '../protected-path-floor.mjs';
 import { RED_TEAM_PROBE_DEFAULTS } from '../red-team-gate.mjs';
 import { SAFE_DIRECTION } from '../settings-safe-direction.mjs';
-import { NOT_A_WAY_IN, WAYS_IN, WAY_IN_PATHS, couldLetSomebodyIn } from '../could-let-somebody-in.mjs';
+import { ACCESS_WORDS, NOT_A_WAY_IN, WAYS_IN, WAY_IDS, WAY_IN_PATHS, couldLetSomebodyIn, waysIn } from '../could-let-somebody-in.mjs';
 import { redTeamBrokePr, redTeamNoWayIn, redTeamPathsNoWayIn } from '../review-red-team-policy.mjs';
 import * as redTeamRunResult from '../red-team-run-result.mjs';
 
@@ -40,7 +40,7 @@ describe('could a fault here let somebody in', () => {
   ])('Plateau deploy build input retains the red team: %s %s', (repo, path) => {
     expect(ask(repo, path)).toMatchObject({ answer: true });
     expect(redTeamPathsNoWayIn({ repo, read: {
-      repo, degraded: false, hasReferralRecord: false, diffScored: true,
+      repo, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
       netBasis: { rev: 'a'.repeat(40), scored: true }, netChangedFiles: [path], netRenameSources: [],
     } })).toBe(false);
   });
@@ -168,6 +168,15 @@ describe('could a fault here let somebody in', () => {
       'packages/rehearse/src/index.mjs', 'packages/workspaces/src/index.mjs', 'packages/forge-github/src/index.mjs', 'packages/model-claude/src/index.mjs',
       'packages/core/src/index.mjs', 'packages/ports/src/index.mjs', 'ports/forge.json', 'scripts/release.mjs', 'conformity.policy.json',
       'packages/conformity/src/index.mjs', 'packages/confine/src/index.mjs', 'packages/security-rules/src/index.mjs'].map(path => ['longshoreai/longshore', path]),
+    ...Object.keys(WAY_IN_PATHS).flatMap(repo => ['src/oidc.ts', 'src/saml.ts', 'src/rbac.ts', 'src/authn.ts', 'src/authz.ts', 'src/signin.ts', 'src/signout.ts',
+      'src/signup.ts', 'src/sign-up.ts', 'src/apikey.ts', 'src/privatekey.ts', 'src/accesscontrol.ts',
+      '.codex/config.toml', '.agents/notes.md', '.cursor/rules/a.mdc', '.conveyor/anything.mjs'].map(path => [repo, path])),
+    ...['workbench/manifestBridge.ts', 'workbench/mount.ts', 'blocks/draft-persistence/coedit.ts', 'plugs/webrealtime/provider.ts']
+      .map(path => ['frontier-ui/frontierui', path]),
+    // Plateau files that import a sign-in or access module.
+    ...['src/plateau/open-count.ts', 'src/plateau/simulator/from-sent.ts', 'src/plateau/simulator/store.ts', 'tools/explorer/cli.ts',
+      'tools/explorer/docsSiteHarness.ts', 'tools/explorer/gateRunner.ts', 'tools/explorer/playwrightDriver.ts', 'tools/explorer/routeSweep.ts',
+      'tools/explorer/workbenchHarness.ts'].map(path => ['plateauapp/plateau-app', path]),
   ];
   it.each(KNOWN)('a known way in answers yes: %s %s', (repo, path) => {
     expect(ask(repo, path)).toMatchObject({ answer: true });
@@ -179,6 +188,27 @@ describe('could a fault here let somebody in', () => {
     const paths = KNOWN.filter(([of]) => of === repo).map(([, path]) => path);
     expect(Object.values(WAY_IN_PATHS[repo]).flat().filter(entry => !GUARD_FLOOR.includes(entry) && !paths.some(path => matchesSome(path, [entry])))).toEqual([]);
   });
+
+  // Usual names of an access check, each as its words. Kept independent of the list.
+  const USUAL = ['oidc', 'sso', 'saml', 'mfa', 'otp', 'rbac', 'authn', 'authz', 'admin', 'sign up', 'sign in', 'sign out', 'log in', 'log out',
+    'api key', 'private key', 'access control'].map(name => name.split(' '));
+  const cap = word => word[0].toUpperCase() + word.slice(1);
+  const forms = words => [...new Set([words.join('-'), words.join('_'), words[0] + words.slice(1).map(cap).join(''), words.join('')])];
+  it.each(USUAL.flatMap(forms))('a usual access name answers yes in every repository: %s', name => {
+    for (const repo of Object.keys(WAY_IN_PATHS)) {
+      for (const path of [`src/${name}.ts`, `src/${name}/check.ts`]) expect(ask(repo, path), `${repo} ${path}`).toMatchObject({ answer: true });
+    }
+  });
+
+  it.each(['src/middleWare.ts', 'src/enableSSO.ts', 'src/OIDCClient.ts', 'src/MFASetup.ts', 'src/admins.ts', 'src/administrator.ts', 'src/administration/page.ts',
+    'src/user_admin.ts', 'src/sign_in.ts'])('another spelling of an access name answers yes: %s', path => {
+    for (const repo of Object.keys(WAY_IN_PATHS)) expect(ask(repo, path), repo).toMatchObject({ answer: true });
+  });
+
+  it.each(['src/lossofocus.ts', 'src/lossOfFocus.ts', 'src/blotPlot.ts', 'src/badminton.ts', 'src/blog-outline.ts', 'src/catalog-input.ts'])(
+    'a short access name inside another word answers no: %s', path => {
+      for (const repo of Object.keys(WAY_IN_PATHS)) expect(ask(repo, path), repo).toMatchObject({ answer: false });
+    });
 
   it('every relative import and setup file of the root test config answers yes', () => {
     const config = readFileSync(new URL('../../../vitest.config.ts', import.meta.url), 'utf8');
@@ -250,10 +280,24 @@ describe('could a fault here let somebody in', () => {
     expect(writing.filter(path => !ask(WE, path).answer)).toEqual([]);
   });
 
+  it('a file of ours that checks a message origin or takes messages answers yes', () => {
+    const takes = /\b(?:event|evt|ev|e|msg|message)\??\.origin\s*[!=]==|[!=]==\s*(?:event|evt|ev|e)\??\.origin\b|addEventListener\(\s*['"`]message['"`]|\bonmessage\s*=/;
+    const plain = /^(demos|reports|conformance-vectors|docs)\//;
+    const skipped = new Set(['node_modules', '__tests__', '__fixtures__', 'tests', 'fixtures', 'dist', '_site', 'coverage', 'test-results', 'playwright-report']);
+    const all = dir => readdirSync(join(root, dir), { withFileTypes: true }).filter(e => !skipped.has(e.name) && !e.name.startsWith('.'))
+      .flatMap(e => (e.isDirectory() ? all(posix.join(dir, e.name)) : e.isFile() ? [posix.join(dir, e.name)] : []));
+    const taking = all('.').filter(path => /\.([cm]?[jt]sx?|njk|html)$/.test(path) && !/\.(test|spec)\./.test(path) && !plain.test(path))
+      .filter(path => takes.test(readFileSync(join(root, path), 'utf8')));
+    expect(taking.length).toBeGreaterThan(0);
+    expect(taking.filter(path => !ask(WE, path).answer)).toEqual([]);
+  });
+
   const walk = dir => readdirSync(join(root, dir), { withFileTypes: true }).filter(e => e.name !== 'node_modules' && e.name !== '__tests__')
     .flatMap(e => (e.isDirectory() ? walk(`${dir}/${e.name}`) : [`${dir}/${e.name}`]));
   /** Every file of this repository that `roots` load: relative imports, and quoted paths to code (bundled, read and run). */
   const loadedBy = roots => {
+    // Nothing to start from would pass every check below without looking at anything.
+    if (!roots.length) throw new Error('no entries to scan');
     const seen = new Set(), queue = [...roots];
     while (queue.length) {
       const file = queue.shift();
@@ -265,15 +309,30 @@ describe('could a fault here let somebody in', () => {
       for (const [, imported, quoted] of code.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"`](\.[^'"`$\n]*)['"`]|['"`](\/?\.\.\/[\w./-]+)['"`]/g)) {
         const at = posix.join(posix.dirname(file), imported ?? `./${quoted.replace(/^\//, '')}`);
         const hit = [at, `${at}.ts`, `${at}.tsx`, `${at}.js`, `${at}.mjs`, `${at}.cjs`, `${at}/index.ts`, `${at}/index.js`, `${at}/index.mjs`].find(candidate => isFile(candidate));
-        if (hit) queue.push(hit);
+        // Other tests write state under `.conveyor/` while this one runs; nothing there is a file of the repository.
+        if (hit && !hit.startsWith('.conveyor/')) queue.push(hit);
       }
     }
     return [...seen];
   };
 
+  const deployEntries = paths => paths.filter(path => /\.[cm]?js$/.test(path)); // Eleventy runs JavaScript only
+
+  it('empty deploy build entries fail coverage', () => {
+    expect(() => loadedBy(deployEntries(['src/page.njk']))).toThrow('no entries to scan');
+  });
+
+  it('empty build entry list fails coverage', () => {
+    expect(() => loadedBy([])).toThrow('no entries to scan');
+  });
+
+  it('an import below a line comment that holds a block-comment opener is followed', () => {
+    expect(loadedBy(['src/_data/backlog.js'])).toContain('scripts/lib/raised-by.cjs');
+  });
+
   it('everything the deploy build loads answers yes', () => {
-    const roots = ['.eleventy.js', 'worker.js', 'scripts/lib/settings-registry.mjs', 'scripts/check-site-asset-size.mjs', ...walk('eleventy'), ...walk('src/_data'),
-      ...walk('src').filter(path => /\.11ty(data)?\./.test(path))].filter(path => /\.[cm]?js$/.test(path)); // Eleventy runs JavaScript only
+    const roots = deployEntries(['.eleventy.js', 'worker.js', 'scripts/lib/settings-registry.mjs', 'scripts/check-site-asset-size.mjs', ...walk('eleventy'), ...walk('src/_data'),
+      ...walk('src').filter(path => /\.11ty(data)?\./.test(path))]);
     const loaded = loadedBy(roots);
     expect(loaded).toEqual(expect.arrayContaining(['blocks/renderers/jsx/htmlToJsx.ts', 'blocks/renderers/jsx/eventHandlerForm.ts',
       'blocks/renderers/jsx/render-strategy/crossStrategy.ts', 'scripts/lib/component-tokens.mjs', 'scripts/validation-normalize/index.mjs',
@@ -281,12 +340,14 @@ describe('could a fault here let somebody in', () => {
     expect(loaded.filter(path => !ask(WE, path).answer)).toEqual([]);
   });
 
-  it('nothing check-standards, an operation or a service loads lies in a folder left out of the list', () => {
+  // The review, repair and merge services are among the operations and conveyor scripts.
+  it('everything check-standards, an operation or a service loads answers yes', () => {
     const roots = ['scripts/check-standards.mjs', ...['scripts/operations', 'scripts/conveyor', 'scripts/readiness'].flatMap(walk)]
       .filter(path => /\.[cm]?js$/.test(path) && !NOT_A_WAY_IN[WE].some(out => path.startsWith(out)));
     const loaded = loadedBy(roots);
     expect(loaded.length).toBeGreaterThan(roots.length);
     expect(loaded.filter(path => NOT_A_WAY_IN[WE].some(out => path.startsWith(out)))).toEqual([]);
+    expect(loaded.filter(path => !ask(WE, path).answer)).toEqual([]);
   });
 
   // The drain loads the policy; with the store it loaded the daemon-rebuild modules too.
@@ -296,7 +357,8 @@ describe('could a fault here let somebody in', () => {
     const imported = start => {
       const seen = new Set([start]);
       for (const file of seen) {
-        const code = readFileSync(join(root, file), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+        // Block comments stay in here too; an import line inside one does not start with `import`.
+        const code = readFileSync(join(root, file), 'utf8');
         for (const [, spec] of code.matchAll(/^(?:import|export)\s+(?:[^'";]*?\sfrom\s+)?['"](\.[^'"]+\.[cm]?js)['"]/gm)) seen.add(posix.join(posix.dirname(file), spec));
       }
       return [...seen];
@@ -349,7 +411,7 @@ describe('the skip switches are safety keys', () => {
 });
 
 describe('may the red team be skipped', () => {
-  const read = (change = {}) => ({ repo: WE, degraded: false, hasReferralRecord: false, diffScored: true, netBasis: { rev: 'a'.repeat(40), scored: true },
+  const read = (change = {}) => ({ repo: WE, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true, netBasis: { rev: 'a'.repeat(40), scored: true },
     netChangedFiles: ['blocks/button/button.ts'], netRenameSources: [], ...change });
   const verdict = (change = {}) => ({ verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [], ...change });
   const skip = (r = read(), v = verdict(), flags = {}) => redTeamNoWayIn({ repo: WE, read: r, loopPayload: { verdict: v, ...flags } });
@@ -494,5 +556,62 @@ describe('may the red team be skipped', () => {
     expect(redTeamNoWayIn({ repo: WE, read: read() })).toBe(false);
     for (const flags of [{ trustedAcceptHead: 'a'.repeat(40) }, { operatorClearedHead: 'a'.repeat(40) }, { carriedFrom: 'b'.repeat(40) }])
       expect(skip(read(), verdict(), flags)).toBe(false);
+  });
+});
+
+describe('every way in that a change touches', () => {
+  const all = (repo, ...paths) => waysIn({ repo, paths, complete: true });
+  const none = Object.fromEntries(Object.values(WAY_IDS).map(id => [id, []]));
+
+  it('has one id for each way', () => {
+    expect(Object.keys(WAY_IDS)).toEqual([...WAYS_IN]);
+    expect(new Set(Object.values(WAY_IDS)).size).toBe(WAYS_IN.length);
+  });
+
+  it('names each way with all its paths, also a path behind several of them', () => {
+    expect(all(WE, 'src/a.css', 'package.json', '.github/workflows/secret-scan.yml', 'src/useSignIn.ts', 'scripts/a.mjs')).toEqual({
+      known: true,
+      ways: {
+        ...none,
+        'sign-in-and-access': ['src/useSignIn.ts'],
+        'keys-and-secrets': ['package.json', '.github/workflows/secret-scan.yml'],
+        'approve-or-merge': ['.github/workflows/secret-scan.yml', 'scripts/a.mjs'],
+        'guard-on-one-of-these': ['.github/workflows/secret-scan.yml'],
+      },
+    });
+  });
+
+  it('names none for a change behind none', () => {
+    expect(all(WE, 'src/a.css')).toEqual({ known: true, ways: none });
+  });
+
+  it.each([
+    ['unknown repository', { repo: 'someone/else', paths: ['a.css'], complete: true }],
+    ['unknown repository', { repo: 'constructor', paths: ['a.css'], complete: true }],
+    ['unknown repository', undefined],
+    ['file list missing or cut off', { repo: WE, paths: ['a.css'], complete: false }],
+    ['file list missing or cut off', { repo: WE, paths: ['a.css'] }],
+    ['file list missing or cut off', { repo: WE, paths: [], complete: true }],
+    ['file list missing or cut off', { repo: WE, paths: 'a.css', complete: true }],
+    ['unreadable path', { repo: WE, paths: ['a.css', ''], complete: true }],
+    ['unreadable path', { repo: WE, paths: ['scripts/a.mjs', null], complete: true }],
+  ])('cannot tell: %s %#', (why, change) => {
+    expect(waysIn(change)).toEqual({ known: false, why });
+    expect(couldLetSomebodyIn(change).answer).toBe(true);
+  });
+
+  it.each(Object.keys(WAY_IN_PATHS))('agrees with couldLetSomebodyIn on every listed path of %s', repo => {
+    const paths = [
+      ...Object.values(WAY_IN_PATHS[repo]).flat().map(sample),
+      ...(NOT_A_WAY_IN[repo] ?? []).flatMap(start => [`${start}a.mjs`, `${start}secret.mjs`, `${start}authGuard.ts`]),
+      ...ACCESS_WORDS.map(word => `src/${word}.ts`),
+      'src/accessToken.ts', 'src/designToken.ts', 'src/design-tokens.ts', 'src/tokens.css', 'src/useSignIn.ts', 'src/EscapeHtml.ts',
+      'src/a.css', 'images/a.png', 'a.txt',
+    ];
+    const different = paths.filter(path => {
+      const said = all(repo, path);
+      return couldLetSomebodyIn({ repo, paths: [path], complete: true }).answer !== (!said.known || Object.values(said.ways).some(hits => hits.length > 0));
+    });
+    expect(different).toEqual([]);
   });
 });

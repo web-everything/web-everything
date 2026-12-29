@@ -8,8 +8,10 @@ import { readRecoveryWitness, redTeamStatusDir } from './drain-red-team-evidence
 import { VERDICTS } from './jury-core.mjs';
 import { ADVISORY_OUTCOMES } from './advisory-labels.mjs';
 import { advisoryLabelOutcome } from './review-advisory-outcome.mjs';
-import { NO_WAY_IN, redTeamOwedFor } from './review-red-team-policy.mjs';
-import { redTeamForHead, redTeamMarker } from './red-team-gate.mjs';
+import { NO_WAY_IN, redTeamNoWayIn, redTeamOwedFor } from './review-red-team-policy.mjs';
+import { redTeamMayHaveBrokenPr } from './review-red-team-history.mjs';
+import { hadSecurityFinding } from './review-security-history.mjs';
+import { readRedTeamProbes, redTeamForHead, redTeamMarker } from './red-team-gate.mjs';
 import { resumeRedTeamCarry } from './red-team-carry-machine.mjs';
 
 /** Thrown values can have unreadable messages or unstringifiable JSON shapes. */
@@ -72,6 +74,19 @@ export function classifyRedTeamSkip(redTeam) {
   const policy = valid && redTeam.status === 'skipped' && !deferred && typeof redTeam.policy === 'string'
     && Object.hasOwn(RED_TEAM_SKIP_POLICIES, redTeam.policy) ? redTeam.policy : null;
   return { kind: policy ? 'policy' : 'non-policy', reason, ...(policy ? { policy } : {}) };
+}
+
+/**
+ * May a `no-way-in` clearance of this head be posted now? Asked at the first publication and by the retry, so both
+ * ask the same three things: the live setting, the stored history and the finished review of this exact head. The
+ * caller hands in that review (`loopPayload`); without it the answer is no.
+ */
+export function noWayInStillHolds({ repo, pr, head, loopPayload, env = process.env }) {
+  const read = loopPayload?.findings?.read;
+  return isRealHead(head) && read?.netBasis?.rev === head
+    && readRedTeamProbes({ env }).value.skipNoWayIn === true
+    && redTeamNoWayIn({ repo, read, loopPayload })
+    && !redTeamMayHaveBrokenPr({ pr, repo, env });
 }
 
 const STORED_NOT_OWED_RULE = 'stored-review-not-owed';
@@ -214,8 +229,15 @@ export function settleRedTeamSkip(input = {}) {
         const thread = comments ?? io.readComments({ repo, pr });
         if (!Array.isArray(thread)) throw Error('PR comments unreadable');
         if (redTeamForHead(thread, pr, head)) return { outcome: 'already' };
-        io.postComment({ repo, pr, body: `${redTeamMarker(pr, head)}\n\nRed team not required on this head: ${rule ? `not owed (stored review; rule ${rule})` : storedClear ? 'not owed (stored review)' : RED_TEAM_SKIP_POLICIES[classified.policy]}` });
-        return { outcome: 'policy-clear', ...(rule ? { rule } : {}) };
+        // The producer's answer may be stale by now (setting switched, a break recorded on another head).
+        // This thread is newer than the review's read: a break or security finding in it ends the exemption too.
+        if (classified.policy === NO_WAY_IN && (hadSecurityFinding(thread)
+          || !noWayInStillHolds({ repo, pr, head, loopPayload: input.loopPayload, env: io.env ?? process.env }))) {
+          reason = 'no-way-in no longer proven';
+        } else {
+          io.postComment({ repo, pr, body: `${redTeamMarker(pr, head)}\n\nRed team not required on this head: ${rule ? `not owed (stored review; rule ${rule})` : storedClear ? 'not owed (stored review)' : RED_TEAM_SKIP_POLICIES[classified.policy]}` });
+          return { outcome: 'policy-clear', ...(rule ? { rule } : {}) };
+        }
       } catch (error) {
         reason = `policy-clear comment failed: ${safeErrorText(error)}`;
       }

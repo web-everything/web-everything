@@ -1,5 +1,6 @@
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
-import { redTeamCardOnly, redTeamEnabled, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
+import { followUpOnly, holdsNoWayIn, missingTestOnly, securityMark, redTeamCardOnly, redTeamEnabled, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
+import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { resolveExternalJurorSettings } from '../lib/review-seat-settings.mjs';
 import { readRedTeamProbes } from '../lib/red-team-gate.mjs';
@@ -1203,9 +1204,11 @@ export function renderFullReviewAnchor(read) {
   return sha ? ` Full-review anchor: \`${sha}\`.` : '';
 }
 /** The producer's `Net basis` footer line, shared by the verdict write-up and the advisory note. */
-export function renderNetBasisLine(read) {
+export function renderNetBasisLine(read, verdict) {
   return `Net basis: \`${read.netBasis.base ?? '?'}..${read.netBasis.rev ?? '?'}\`${renderRevProvenance(read.netBasis)} — `
     + `${read.netChangedFiles.length} net changed file(s) vs current main (#2450), not \`gh pr diff\`'s three-dot list.`
+    // The round's security answer rides on the same producer line, before the anchor, which must end it.
+    + (verdict === undefined ? '' : securityMark(verdict))
     + renderFullReviewAnchor(read);
 }
 
@@ -1419,7 +1422,10 @@ export function shapeReadFinding(raw, { pr, repo, careLevel } = {}) {
     ...(referralVerified.length ? { referralVerified } : {}),
     ...(referralOpenHeads.length ? { referralOpenHeads } : {}),
     // Without a readable thread nobody knows whether a claim was referred: `undefined`, which keeps the red team.
+    // `gh pr view --json comments` pages through the whole thread itself, so an array is all of it.
     hasReferralRecord: Array.isArray(raw.comments) ? JSON.stringify(raw.comments).includes('mandatory-referrals-v1') : undefined,
+    // Any earlier round's security finding keeps the red team owed; see `redTeamNoWayIn`.
+    hadSecurityFinding: hadSecurityFinding(raw.comments),
     openOperatorSendBacks: openOperatorSendBacks({ comments: raw.comments, headRefOid: pinnedSha(net.revSha) ?? pinnedSha(net.rev) }),
     priorRounds: Number(raw?.priorRounds) || 0,
     latestFix: raw?.latestFix && typeof raw.latestFix === 'object' ? raw.latestFix : undefined,
@@ -1454,6 +1460,8 @@ export function shapeReadFinding(raw, { pr, repo, careLevel } = {}) {
     netChangedFiles,
     // The old path of every rename or copy in the net diff (the path-only list above lacks it); read by the roster check only.
     netRenameSources,
+    // Set only when the diffed commit is not the head GitHub named; it refuses the no-way-in exemption.
+    ...(raw.headMismatch ? { headMismatch: true } : {}),
     // THE BASIS IS PINNED TO COMMITS, NOT REFS. `base` is already a merge-base SHA. `rev` used to be
     // `computeNetDiffPaths`'s `candidate`, i.e. `origin/<headRefName>` — a ref that moves the moment the lane
     // pushes again, so the recorded basis stopped describing the diff that was actually judged. The io shell
@@ -2018,11 +2026,12 @@ export function renderVerdictWriteUp({ read, verdict, answer, actor, reason = ''
   const basis = read.degraded
     ? `⚠️ DEGRADED BASIS (\`${read.degradedReason}\`) — the net diff vs current main could not be resolved, so the `
       + 'file list below may be inflated by sibling-lane content this PR does not touch (#2450).'
-    : renderNetBasisLine(read);
+    : renderNetBasisLine(read, verdict);
   return [
     body,
     ...(verdict.nonClaudeSeatShortfall ? ['', verdict.nonClaudeSeatShortfall] : []),
     ...renderDeferredAdvisorySection({ read, verdict }),
+    ...(verdict.followUps?.length ? ['', `**Follow-ups, not blockers:** nothing in this change could let somebody in and nothing above breaks it for a user, so the ${verdict.followUps.length} finding(s) are repaired after the merge (review.fastUntilRelease20261226).`] : []),
     '',
     '---',
     '',
@@ -2349,7 +2358,7 @@ export function renderAdvisoryNote({ read, verdict } = {}) {
   const basis = read.degraded
     ? `⚠️ DEGRADED BASIS (\`${read.degradedReason}\`) — the net diff vs current main could not be resolved, so `
       + 'the file list above may be inflated by sibling-lane content this PR does not touch (#2450).'
-    : renderNetBasisLine(read);
+    : renderNetBasisLine(read, v);
   return [
     `${ADVISORY_NOTE_MARKER} ${reasonLine}`,
     'This PR carries `review:human`. The independent',
@@ -3159,13 +3168,36 @@ export function reviewPrOperation({
         // Held: every verdict the loop can turn into an accept by itself — a clean accept, and a prevention-outstanding one (the loop
         // files the guard, then accepts). A `changes` verdict still bounces to the fixer; the round-cards accept refuses it
         // (`roundCardsRefusal`), and `planRecordDecision` refuses any agent-addressed accept while this list is non-empty.
+        // Ruling review.fastUntilRelease20261226, patch 2 — on a change with no way in, cosmetic and degraded findings,
+        // missing tests and owed prevention are accepted now and repaired afterwards. A referral about a missing test
+        // alone, and not held, is dropped (only when the list is used: follow-ups or `changes`); any other referral goes as today.
+        const noWayIn = [VERDICTS.CHANGES, VERDICTS.ACCEPT, VERDICTS.PREVENTION_OUTSTANDING].includes(panelVerdict)
+          && readRedTeamProbes({ env: process.env }).value.skipNoWayIn === true
+          && followUpOnly({ repo: read.repo, read, referrals,
+            verdict: { verdict: panelVerdict, lenses, findings, deferredAdvisory } });
+        const referred = noWayIn ? referrals.filter((r) => !(missingTestOnly(r.original) && !holdsNoWayIn(r.original))) : referrals;
+        const basis = buildPanelFindings(verdictAdmitted);
+        const followUp = noWayIn && retiredOnOneAnswer.length === 0 && referred.length === 0
+          // A send-back that names no finding states no impact.
+          && (panelVerdict !== VERDICTS.CHANGES || basis.length > 0 || referrals.length > 0)
+          && !basis.some(holdsNoWayIn);
+        const judged = followUp ? VERDICTS.ACCEPT : panelVerdict;
+        // A dropped referral's finding may have left `findings` (a later round's card suggestion); it is still carded.
+        const cardKey = (f) => JSON.stringify([f.file, f.line, f.summary]);
+        const carded = new Set(findings.map(cardKey));
+        const followUps = [...findings];
+        for (const { seat, original } of referrals.filter((r) => !referred.includes(r))) {
+          const [f] = buildPanelFindings({ [seats.find((s) => s.step === seat).lens]: [original] });
+          if (!carded.has(cardKey(f))) { carded.add(cardKey(f)); followUps.push(f); }
+        }
         const acceptHeld = retiredOnOneAnswer.length > 0
-          && (panelVerdict === VERDICTS.ACCEPT || panelVerdict === VERDICTS.PREVENTION_OUTSTANDING);
-        const verdict = acceptHeld && panelVerdict === VERDICTS.ACCEPT ? VERDICTS.NEEDS_HUMAN : panelVerdict;
+          && (judged === VERDICTS.ACCEPT || judged === VERDICTS.PREVENTION_OUTSTANDING);
+        const verdict = acceptHeld && judged === VERDICTS.ACCEPT ? VERDICTS.NEEDS_HUMAN : judged;
         const humanRequired = read.humanRequired === true || acceptHeld;
         return {
           verdict,
-          referrals,
+          referrals: followUp || judged === VERDICTS.CHANGES ? referred : referrals,
+          ...(followUp && followUps.length ? { followUps } : {}),
           // Every lone-answer retirement on this head, held or not; `acceptHeld` says it is the only reason for `needs-human`.
           ...(retiredOnOneAnswer.length ? { uncorroboratedRetirements: retiredOnOneAnswer } : {}),
           ...(acceptHeld ? { acceptHeld: true } : {}),

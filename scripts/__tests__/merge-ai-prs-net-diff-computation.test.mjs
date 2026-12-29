@@ -1061,6 +1061,16 @@ describe('computeNetDiffText passes --no-ext-diff (#2890-review-r2 finding 2b)',
 });
 
 describe('computeNetDiffPaths (#2901/#1031 — NET changed-file list as plain paths, SAME basis as the score/text)', () => {
+  it('refuses a shared basis resolved for another remote, base or rev, and runs no diff', () => {
+    const basis = { ok: true, diffBase: 'b'.repeat(40), candidate: 'c'.repeat(40), requestedFor: { rev: 'lane/x', remote: 'origin', base: 'main' } };
+    for (const other of [{ remote: 'upstream' }, { base: 'release' }, { rev: 'lane/y' }]) {
+      const exec = vi.fn(() => 'file.txt\0');
+      expect(computeNetDiffPaths({ exec, rev: 'lane/x', basis, ...other }), JSON.stringify(other))
+        .toMatchObject({ paths: [], scored: false, reason: 'basis-mismatch' });
+      expect(exec).not.toHaveBeenCalled();
+    }
+  });
+
   const fakeExec = (script = {}) => {
     const calls = [];
     const exec = (cmd, args, opts) => {

@@ -72,8 +72,8 @@ import { appendEntry } from '../conveyor/learnings-drop.mjs';
 import {
   acceptResumeCommand, buildAcceptQueueEntry, buildPreventionFilingInput, buildPreventionQueueEntry, preventionHeadMarker,
   cardCoversGuard, isPreventionOutstandingClear, isPreventionOutstandingParked, isQueuedAcceptStop, reviewLoopAutoConfirm,
-  buildRoundCardsFilingInput, isRoundCardsParked, roundCardsAcceptReason, roundCardsDecision, roundCardsFindingsFingerprint,
-  roundCardsFindingsMarker, roundCardsHeadMarker, postAcceptAdvisoryDecision,
+  buildFollowUpQueueEntry, buildRoundCardsFilingInput, isRoundCardsParked, roundCardsAcceptReason, roundCardsDecision, roundCardsFindingsFingerprint,
+  roundCardsFindingsMarker, roundCardsHeadMarker, postAcceptAdvisoryDecision, ROUND_CARD_RULES,
 } from '../lib/review-loop-policy.mjs';
 import { resolveReviewRedTeamOnSkip } from '../lib/review-red-team-on-skip.mjs';
 import { resolvePostAcceptAdvisorySettings } from '../lib/post-accept-advisory-settings.mjs';
@@ -85,6 +85,7 @@ import { RESUME_MAX_ATTEMPTS, ciHeldRecordRetryCountersValid, findResumableParke
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { writeAllSync } from '../lib/write-all-sync.mjs';
+import { publishAttention } from './needs-you-feed.mjs';
 import { claimCodexAttempt, readCodexUsageLimitHold } from '../conveyor/run-quality-record.mjs';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -776,7 +777,7 @@ async function recordUnpublishedShadow({ runId, run: last }, { store, sinks, adv
 /** The body of {@link runReviewLoopOnce}. `driven` receives the last driven run, for the step that follows every return. */
 async function driveReviewRound({
   declaration, registry, argv, store, sinks, makeJudge, mintRunId = newReviewRunId, autoConfirm = reviewLoopAutoConfirm,
-  appendLearning = appendEntry, session = 'review-loop', fileItem = fileItemForPreventionViaLandingJob,
+  appendLearning = appendEntry, publishNeedsYou = publishAttention, session = 'review-loop', fileItem = fileItemForPreventionViaLandingJob,
   findFiledPrevention = findFiledPreventionCard, findResumableRun = () => null, now = () => new Date().toISOString(),
   findFiledRoundCards = findFiledRoundCardsCard,
   redTeamOnSkipSettings = resolveReviewRedTeamOnSkip,
@@ -1096,6 +1097,63 @@ async function driveReviewRound({
     const payload = { stopped: 'juror-timeout', runId: outcome.run.id, lens, provider, model, head, timeoutMs, wallMs,
       ...outcome.reviewError };
     return { code: 1, lines: [JSON.stringify(payload, null, 2)], run: outcome.run, ...payload };
+  }
+
+  // Patch 2 of review.fastUntilRelease20261226 — an accept on a change with no way in keeps its findings as follow-ups:
+  // one card, filed after the accept is recorded, so a refused filing never holds the merge (the PR comment has them).
+  let followUpLines = [];
+  let followUpFilingError = null;
+  if (outcome.stopped === 'complete' && outcome.run?.findings?.confirm === 'accept' && outcome.run.verdict?.followUps?.length) {
+    const { pr, repo } = outcome.run.input;
+    const read = outcome.run.findings.read ?? {};
+    const head = read.netBasis?.rev ?? null;
+    const decision = { rule: ROUND_CARD_RULES.NO_WAY_IN, round: read.reviewRound ?? null, k: null, cards: outcome.run.verdict.followUps };
+    let failed = null;
+    try {
+      const input = buildRoundCardsFilingInput({ repo, pr, head, decision });
+      const fingerprint = roundCardsFindingsFingerprint(decision.cards);
+      const nowMs = Date.parse(now());
+      // A resume of a completed run comes here again: a landed card or a kept receipt answers it, as in the round-cards path.
+      const filedBefore = findFiledRoundCards(input, { head, fingerprint })
+        ?? retainedRoundCardsReceipt(outcome.run.input?.roundCardsFiling, { head, fingerprint, nowMs })
+        ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op: declaration.name, nowMs });
+      if (!filedBefore) {
+        // A card needs a scope; the landing job refuses an empty one before it does anything.
+        // `unfiled`: a queued filing that fails later, in the landing job, is reported from there.
+        const filed = String(input.scope ?? '').trim() ? await fileItem({ ...input, unfiled: { repo, pr, head } })
+          : { code: 1, lines: ['no follow-up finding cites a file, so the card has no scope'] };
+        if (filed?.code !== 0) failed = refusalClass('filing-refused', filed?.lines);
+        else {
+          let payload = {};
+          try { payload = parseFiledPayload(filed.lines ?? []); } catch { /* filed, but its answer cannot be read */ }
+          const path = payload.verdict?.rel ?? null;
+          // Filed with no readable path: kept as queued, so a resume does not file it again while the receipt lives.
+          store.write({ ...outcome.run, input: { ...outcome.run.input, roundCardsFiling: { head, fingerprint,
+            num: payload.verdict?.num ?? null, path, queued: payload.queued === true || !path,
+            handle: payload.handle ?? null, at: now() } } });
+        }
+      }
+    } catch (e) {
+      failed = describeErrorClass('filing-failed', e);
+    }
+    if (failed) {
+      // Nobody reads the comments of merged changes: the unfiled findings also go to the learnings pool.
+      followUpFilingError = failed;
+      try {
+        appendLearning(buildFollowUpQueueEntry({ repo, pr, runId: outcome.run.id, findings: decision.cards }), { session });
+      } catch (e) {
+        followUpFilingError = `${failed}; ${describeErrorClass('pool-filing-failed', e)}`;
+        // Neither the card nor the pool holds the findings: a person is asked. The accept stays.
+        try {
+          publishNeedsYou({ repo, pr: Number(pr), head: head ?? '', kind: 'follow-up-findings-unfiled', title: '',
+            reason: `accepted, but ${decision.cards.length} follow-up finding(s) could not be filed (run ${outcome.run.id}); they are in the PR comment` });
+        } catch (publishError) {
+          followUpFilingError += `; ${describeErrorClass('needs-you-failed', publishError)}`;
+        }
+      }
+    }
+    followUpLines = [failed ? `follow-up card NOT filed (${followUpFilingError}); the findings stay in the PR comment.`
+      : `${decision.cards.length} finding(s) filed as a follow-up card.`];
   }
 
   if (outcome.stopped === 'confirm') {
@@ -1418,7 +1476,12 @@ async function driveReviewRound({
   const loopLine = (!parsed.control.json && loop && typeof loop === 'object')
     ? [`review loop: ${loop.outcome} — ${loop.why}`]
     : [];
-  return { ...rendered, lines: [...rendered.lines, ...loopLine], run: outcome.run, stopped: outcome.stopped };
+  // `--json` output stays one document. A failed follow-up filing is a field of it; the exit code stays the accept's.
+  if (parsed.control.json && followUpFilingError) {
+    const payload = { ...outcomePayload({ run: outcome.run, stopped: outcome.stopped, ownedBy: declaration.ownedBy }), followUpFilingError };
+    return { code: rendered.code, lines: [JSON.stringify(payload, null, 2)], run: outcome.run, stopped: outcome.stopped };
+  }
+  return { ...rendered, lines: [...rendered.lines, ...loopLine, ...(parsed.control.json ? [] : followUpLines)], run: outcome.run, stopped: outcome.stopped };
 }
 
 const IS_CLI = process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url));

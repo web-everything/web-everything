@@ -17,8 +17,9 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
-import { redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
+import { hadSecurityFinding } from '../lib/review-security-history.mjs';
+import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
 import { ownReviewScratch, removeReviewScratch, retainReviewScratch, REVIEW_SCRATCH_PREFIXES } from '../lib/review-scratch.mjs';
 import { openOperatorSendBacks, renderOperatorSendBackReviewBlock } from '../lib/operator-send-backs.mjs';
@@ -1327,7 +1328,7 @@ function aiSeatRoute(role, current, { env, io, available, operation, taskType, p
   return route?.provider === provider ? { ...route, model, effort } : route ?? current;
 }
 export const RED_TEAM_RUBRIC = 'review-red-team.1';
-export const RED_TEAM_MISS_DISPATCH_KIND = 'red-team-miss';
+export { RED_TEAM_MISS_DISPATCH_KIND };
 /** The red team digs deeper than an advisory lens, so it runs at the higher effort each provider offers. */
 export const RED_TEAM_MODELS = Object.freeze({
   codex: Object.freeze({ model: REVIEW_SEAT_MODELS.codex.model, effort: 'high' }),
@@ -1799,11 +1800,17 @@ export async function runRedTeam({ pr, repo, lanePath, loopPayload, env = proces
   try {
     if (!redTeamEnabled(env)) return { status: 'disabled', reason: `${RED_TEAM_ENV}=${env?.[RED_TEAM_ENV] ?? ''} ${EXTRA_SEATS_ENV}=${env?.[EXTRA_SEATS_ENV] ?? ''}`.trim() };
     if (!redTeamOwedFor(loopPayload)) return { status: 'not-owed', reason: notOwedReason(loopPayload) };
-    const read = loopPayload?.findings?.read;
+    let read = loopPayload?.findings?.read;
     let recovery;
     if (redTeamMode !== undefined) {
       recovery = redTeamRecoveryGuard({ pr, repo, head: read?.netBasis?.rev, redTeamMode, redTeamAdmission, env }, io);
       if (recovery.status) return recovery;
+      // Settlement may have seen a new break that the stored review predates. Carry the recovery
+      // guard's complete live-thread answer into the producer so it cannot repeat that policy skip.
+      if (recovery.hadSecurityFinding) {
+        read = { ...read, hadSecurityFinding: true };
+        loopPayload = { ...loopPayload, findings: { ...loopPayload.findings, read } };
+      }
     }
     const recording = record !== false && loopPayload?.replay !== true;
     const pass = await speculateRedTeam({ pr, repo, lanePath, read, loopPayload, claudeFindings: claudeFindingsFromLoop(loopPayload),
@@ -1904,7 +1911,8 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, e
       || priorComment === 'posted') return refuse('prior red-team result is not resumable');
     if (!priorRedTeamRow(records, pr, head, repo)) return refuse('no clean prior red-team row');
   }
-  return { records, ...(ruled ? { ruledResult: { id: release.id, at: release.at }, ruledFindings: release.findings } : {}) };
+  return { records, hadSecurityFinding: hadSecurityFinding(comments),
+    ...(ruled ? { ruledResult: { id: release.id, at: release.at }, ruledFindings: release.findings } : {}) };
 }
 
 /**
@@ -1959,7 +1967,7 @@ export async function speculateRedTeam({
     // Operator ruling 2026-12-26: no fault here could let somebody in. An early pass (`resume: false`) knows only the
     // paths; its skip settles nothing, and the job asks again with the finished review. Unreadable records, a ruled
     // rerun or an earlier confirmed break on this PR keep the pass.
-    if (settings.value.skipNoWayIn && !ruledResult && !redTeamMayHaveBrokenPr({ pr, repo, readRecords: () => io.readRecords({ strict: true }) })
+    if (settings.value.skipNoWayIn && !ruledResult && !redTeamMayHaveBrokenPr({ pr, repo, readRecords: () => io.readRecords({ strict: true, history: true }) })
       && (loopPayload ? redTeamNoWayIn({ repo, read, loopPayload }) : !resume && redTeamPathsNoWayIn({ repo, read }))) {
       io.log(`red team skipped: ${NO_WAY_IN}`);
       return { status: 'skipped', policy: NO_WAY_IN, reason: `red team skipped: ${NO_WAY_IN}` };
@@ -2376,7 +2384,8 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
   return {
     ...base,
     readAiRouting,
-    readRecords: ({ strict = false } = {}) => strict
+    readRecords: ({ strict = false, history = false } = {}) => history
+      ? readHistoryRecords(storePath ?? resolveScorecardStorePath(env)) : strict
       ? readStore({ path: storePath ?? resolveScorecardStorePath(env), strict: true }).records : base.readRecords(),
     readRedTeamStatus: input => readRedTeamStatus({ ...input, env }),
     readRecoveryComments: readCompleteComments,

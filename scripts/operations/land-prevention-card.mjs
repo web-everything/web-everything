@@ -110,6 +110,9 @@ import {
   remainingAfter, parseFilingItems,
 } from '../lib/card-dedupe.mjs';
 import { rulingCardTitle } from '../lib/locus-prefix-text.mjs';
+import { publishAttention } from './needs-you-feed.mjs';
+import { appendEntry } from '../conveyor/learnings-drop.mjs';
+import { buildFollowUpQueueEntry } from '../lib/review-loop-policy.mjs';
 
 import { raisedByFile, readRaisedBy, parseRaisedBy, raisedByKey } from '../lib/raised-by.mjs';
 import { removeFiledCards, salvageLaneCards } from '../lib/lane-card-salvage.mjs';
@@ -211,6 +214,8 @@ export function boundLandPreventionCardInput(input) {
   };
 }
 
+const isPrNumber = v => /^[1-9]\d*$/.test(String(v)) && Number.isSafeInteger(Number(v));
+
 /**
  * PURE. `--k=v` argv → the flat flag map this script acts on. Mirrors `deliver-item-run.mjs`'s own parser
  * (`parseDeliverItemRunArgv`) — same shape, same "throw on a missing required flag, by name" contract. The card
@@ -240,7 +245,10 @@ export function parseLandPreventionCardArgv(argv = []) {
       + 'cannot be filed with no content and no session slug',
     );
   }
-  const retractFlags = ['retract-repo', 'retract-pr', 'retract-head'].map((k) => String(flags[k] ?? '').trim());
+  if (flags['unfiled-pr'] !== undefined && !isPrNumber(flags['unfiled-pr'])) {
+    throw new TypeError('land-prevention-card: --unfiled-pr must be a positive whole number');
+  }
+  const retractFlags =['retract-repo', 'retract-pr', 'retract-head'].map((k) => String(flags[k] ?? '').trim());
   return boundLandPreventionCardInput({
     ...(flags['dry-run'] === 'true' ? { dryRun: true, root: flags.root ? resolve(flags.root) : REPO_ROOT } : {}),
     title: String(flags.title),
@@ -254,6 +262,9 @@ export function parseLandPreventionCardArgv(argv = []) {
     retract: retractFlags.every(Boolean)
       ? { repo: retractFlags[0], pr: retractFlags[1], headSha: retractFlags[2] }
       : null,
+    // A caller that reported the card as queued: if this job fails, a person has to hear of it.
+    ...(flags['unfiled-repo'] && flags['unfiled-pr']
+      ? { unfiled: { repo: flags['unfiled-repo'], pr: Number(flags['unfiled-pr']), head: flags['unfiled-head'] ?? '' } } : {}),
   });
 }
 
@@ -926,17 +937,60 @@ export async function runLandPreventionCardCli(argv = [], {
   write = (line) => process.stdout.write(line),
   writeErr = (line) => process.stderr.write(line),
   retract = (r) => postLandingRetraction(r, { write: writeErr }),
+  publishNeedsYou = publishAttention,
+  appendLearning = appendEntry,
   ...deps
 } = {}) {
+  // The findings of an accept that was told "queued": no card came, so they go to the learnings pool and a person is asked.
+  const reportUnfiled = ({ unfiled, session, digest, step }) => {
+    let pooled = true;
+    // An error's text may hold a value: only its class is printed.
+    const errorClass = e => e?.constructor?.name ?? typeof e;
+    try {
+      appendLearning(buildFollowUpQueueEntry({ repo: unfiled.repo, pr: unfiled.pr, runId: session, digest: digest ?? '' }), { session });
+    } catch (e) {
+      pooled = false;
+      writeErr(`land-prevention-card: pooling the unfiled findings failed — ${errorClass(e)}\n`);
+    }
+    try {
+      publishNeedsYou({ ...unfiled, kind:'follow-up-findings-unfiled', title: '',
+        reason: `accepted, but the follow-up card job (${session}) failed at ${step}; the findings are in the PR comment${pooled ? ' and the learnings pool' : ''}` });
+    } catch (e) {
+      writeErr(`land-prevention-card: needs-you for the unfiled findings failed — ${errorClass(e)}\n`);
+    }
+  };
   let input;
   try {
     input = parseLandPreventionCardArgv(argv);
   } catch (e) {
     writeErr(`error: ${String(e?.message ?? e)}\n`);
+    const list = Array.isArray(argv) ? argv.map(String) : [];
+    // `--name=value` or `--name value`; a bare `--name` is 'true', as the parser reads it.
+    const flag = name => {
+      const i = list.findIndex(a => a === `--${name}` || a.startsWith(`--${name}=`));
+      if (i < 0) return '';
+      if (list[i] !== `--${name}`) return list[i].slice(name.length + 3);
+      return list[i + 1] === undefined || list[i + 1].startsWith('--') ? 'true' : list[i + 1];
+    };
+    if (flag('unfiled-repo') && isPrNumber(flag('unfiled-pr')) &&['', 'false'].includes(flag('dry-run'))) {
+      reportUnfiled({ unfiled: { repo: flag('unfiled-repo'), pr: Number(flag('unfiled-pr')), head: flag('unfiled-head') },
+        session: flag('session') || 'prevention-card', digest: flag('digest'), step: 'reading its arguments' });
+    }
     return { code: 1, result: null };
   }
   write(`land-prevention-card: starting (session ${input.session}) — pid ${process.pid}\n`);
-  const result = await land(input, { ...deps, write });
+  let result;
+  try { result = await land(input, { ...deps, write }); }
+  catch {
+    // A rejected call may already have made a card or PR. Report the loss without retracting
+    // the filing marker and authorizing a duplicate. Do not print the exception's values.
+    result = { ok: false, step: 'landing', reason: 'landing call threw; inspect the job before retrying' };
+    writeErr(`land-prevention-card: did not land — ${result.reason}\n`);
+    if (!input.dryRun && input.unfiled) {
+      reportUnfiled({ unfiled: input.unfiled, session: input.session, digest: input.digest, step: result.step });
+    }
+    return { code: 1, result };
+  }
   if (!result.ok) {
     writeErr(`land-prevention-card: did not land — ${result.step}: ${result.reason}\n`);
     // The approval that spawned this job already posted its filing marker; retract it so the guard is retried on
@@ -947,6 +1001,9 @@ export async function runLandPreventionCardCli(argv = [], {
       try { retract({ ...input.retract, session: input.session, result }); } catch (e) {
         writeErr(`land-prevention-card: retraction threw (non-fatal) — ${String(e?.message || e)}\n`);
       }
+    }
+    if (!input.dryRun && input.unfiled) {
+      reportUnfiled({ unfiled: input.unfiled, session: input.session, digest: input.digest, step: result.step });
     }
     return { code: 1, result };
   }

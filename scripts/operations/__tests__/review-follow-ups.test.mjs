@@ -1,0 +1,462 @@
+// @vitest-environment node
+// Operator ruling review.fastUntilRelease20261226, patch 2: on a change with no way in, cosmetic and degraded findings, missing tests
+// and owed prevention are follow-ups. Security, broken, unrecoverable, unrated and red-team breaks hold as always.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRegistry } from '../registry.mjs';
+import { createMemoryRunStore } from '../run-store.mjs';
+import { judgeOutcome } from '../cli-adapter.mjs';
+import { REVIEW_EFFECTS, reviewPrOperation, shapeReadFinding } from '../review-pr.mjs';
+import { fileItemForPreventionViaLandingJob, runReviewLoopOnce } from '../review-loop-cli.mjs';
+import { runLandPreventionCardCli } from '../land-prevention-card.mjs';
+import { spawnPreventionLandingJob } from '../../lib/prevention-landing-job.mjs';
+import { validateEntry } from '../../conveyor/learnings-drop.mjs';
+import { applyRedTeamGate } from '../red-team-gate-apply.mjs';
+import { renderRedTeamComment } from '../review-extra-seats.mjs';
+import { buildRoundCardsFilingInput, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
+import { CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
+import { couldBeSecurity, missingTestOnly, redTeamNoWayIn } from '../../lib/review-red-team-policy.mjs';
+
+const repo = 'web-everything/web-everything', head = 'a'.repeat(40), PLAIN = 'blocks/button/button.ts';
+
+// The builder never writes a blank scope itself; one test asks for it to reach the caller's own check.
+const blankScope = vi.hoisted(() => ({ on: false }));
+vi.mock('../../lib/review-loop-policy.mjs', async importOriginal => {
+  const original = await importOriginal();
+  return { ...original, buildRoundCardsFilingInput: o => ({ ...original.buildRoundCardsFilingInput(o), ...(blankScope.on ? { scope: '   ' } : {}) }) };
+});
+
+beforeEach(() => { vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '1'); });
+afterEach(() => { blankScope.on = false; vi.unstubAllEnvs(); });
+
+const reader = ({ paths = [PLAIN], labels = ['review:pending'] } = {}) => ({ pr, repo: r }) => ({
+  state: 'OPEN', clearerId: undefined, createdAt: '', comments: [],
+  detail: { pr, repo: r, title: 'a change', url: `https://example.invalid/${pr}`, labels, humanRequired: labels.includes('review:human'),
+    reviewClass: labels.includes('review:human') ? 'human' : 'pending', disposition: { mode: 'converge', autoLand: false },
+    escalationReason: [], advisoryComment: null, humanComment: null, diffStat: paths.map(path => ({ path, additions: 1, deletions: 0 })) },
+  headRefName: 'lane/thing', body: 'd', net: { paths, base: 'abc123', rev: head, scored: true },
+  diff: { text: '--- a/x\n+++ b/x\n+one line\n', scored: true },
+});
+
+const CLEAN = { summary: 'nothing blocking', findings: [] };
+const finding = (o = {}) => ({ summary: 'the guard is inverted', file: PLAIN, line: 4, disposition: 'blocker', impactIfUnfixed: 'degraded', category: 'style', ...o });
+const BLOCKING = { summary: 'one blocker', findings: [finding()] };
+const BROKEN = { summary: 'one break', findings: [finding({ verdict: 'CONFIRMED', impactIfUnfixed: 'broken' })] };
+// A referral with no category counts as security, so a claim that may be dropped or followed up names one.
+const MISSING_TEST = finding({ summary: 'COVERAGE: no test pins the refusal', verdict: 'CONFIRMED', impactIfUnfixed: 'broken', category: 'coverage' });
+
+function reduce({ correctness = BLOCKING, security = CLEAN, ...o } = {}) {
+  const readPr = reader(o);
+  const declaration = reviewPrOperation({ readPr, minNonClaudeSeats: 0 });
+  const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+  return declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+    findings: { read, judge: correctness, judgeSecurity: security } });
+}
+
+describe('review: ordinary findings become follow-ups', () => {
+  it.each([
+    ['coverage: no test', 'broken', false],
+    ['needs COVERAGE: no test', 'broken', false],
+    ['COVERAGE: no test', 'unrecoverable', false],
+    ['COVERAGE: no test', 'broken', true],
+  ])('missingTestOnly requires an exact leading label and recoverable impact: %s / %s', (summary, impactIfUnfixed, expected) => {
+    expect(missingTestOnly(finding({ category: 'logic', summary, impactIfUnfixed }))).toBe(expected);
+  });
+
+  it.each([
+    'anyone can read every customer record', 'any visitor can read the records',
+    'the list is publicly readable', 'arbitrary file read through the name',
+    'the ACL is not asked', 'the check of the caller is skipped', 'user input reaches eval',
+    'the page shows another customer record', 'the request uses unvalidated input',
+  ])('keeps an effect-only access finding in the strict review: %s', summary => {
+    const f = finding({ category: 'correctness', summary });
+    expect(couldBeSecurity(f)).toBe(true);
+    const v = reduce({ correctness: { summary: 's', findings: [f] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.followUps).toBeUndefined();
+  });
+
+  it('a confirmed broken advisory claim beside a cosmetic correctness finding keeps its referral', () => {
+    const readPr = reader();
+    const declaration = reviewPrOperation({ readPr, codexAdvisory: true, minNonClaudeSeats: 0 });
+    const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: { summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic' })] },
+        judgeSecurity: CLEAN, judgeAdvisory: { summary: 's', findings: [finding({ category: 'logic', verdict: 'CONFIRMED', impactIfUnfixed: 'broken', line: 8 })] } } });
+    expect(v.verdict).toBe('changes');
+    expect(v.referrals).toHaveLength(1);
+    expect(v.referrals[0].original).toMatchObject({ category: 'logic', impactIfUnfixed: 'broken', line: 8 });
+    expect(v.followUps).toBeUndefined();
+  });
+  it('a changes verdict from a seat other than security becomes an accept, with text, file and line kept', () => {
+    const v = reduce();
+    expect(v.verdict).toBe('accept');
+    expect(v.followUps).toEqual([expect.objectContaining({ summary: 'the guard is inverted', file: PLAIN, line: 4 })]);
+    expect(v.loop.outcome).toBe('converged');
+  });
+
+  it('a cosmetic finding is a follow-up', () => {
+    const v = reduce({ correctness: { summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic' })] } });
+    expect(v.verdict).toBe('accept');
+    expect(v.followUps).toEqual([expect.objectContaining({ impactIfUnfixed: 'cosmetic' })]);
+  });
+
+  it('an open operator send-back with one cosmetic finding ends as changes, without follow-ups', () => {
+    const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
+    const read = { ...shapeReadFinding(reader()({ pr: 7, repo }), { pr: 7, repo }), openOperatorSendBacks: [{ id: 1 }] };
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: { summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic' })] }, judgeSecurity: CLEAN } });
+    expect(v.verdict).toBe('changes');
+    expect(v.followUps).toBeUndefined();
+  });
+
+  it('an owed guard on a degraded finding is a follow-up', () => {
+    const v = reduce({ correctness: { summary: 's', findings: [finding({ disposition: 'nit', prevention: 'a test for the branch' })] } });
+    expect(v.verdict).toBe('accept');
+    expect(v.followUps).toEqual([expect.objectContaining({ prevention: 'a test for the branch' })]);
+  });
+
+  it('a referral that is only about a missing test is dropped: it is a follow-up', () => {
+    const v = reduce({ correctness: { summary: 's', findings: [MISSING_TEST] } });
+    expect(v.verdict).toBe('accept');
+    expect(v.referrals).toEqual([]);
+    expect(v.followUps).toHaveLength(1);
+  });
+
+  const LOGIC_COVERAGE = { ...MISSING_TEST, category: 'logic' };
+  const kept = (v, summary) => {
+    expect(v.referrals.map(r => r.original.summary)).toEqual([summary]);
+    expect(v.followUps).toBeUndefined();
+    const read = shapeReadFinding(reader()({ pr: 7, repo }), { pr: 7, repo });
+    expect(redTeamNoWayIn({ repo, read: { ...read, hadSecurityFinding: false }, loopPayload: { verdict: v } })).toBe(false);
+  };
+  const advisory = (correctness, claim) => {
+    const readPr = reader();
+    const declaration = reviewPrOperation({ readPr, codexAdvisory: true, minNonClaudeSeats: 0 });
+    const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+    return declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: correctness, judgeSecurity: CLEAN, judgeAdvisory: { summary: 's', findings: [claim] } } });
+  };
+
+  it('a held COVERAGE: claim of a nit keeps its referral on an accept', () => {
+    const v = reduce({ correctness: { summary: 's', findings: [{ ...LOGIC_COVERAGE, disposition: 'nit', introduced: false, worseThanBase: false, parallelizable: true }] } });
+    expect(v.verdict).toBe('accept');
+    kept(v, MISSING_TEST.summary);
+  });
+
+  it('a harmless COVERAGE: claim keeps its referral when another finding holds the accept path', () => {
+    const nit = finding({ summary: 'the total is off', category: 'logic', disposition: 'nit', line: 9, introduced: false, worseThanBase: false, parallelizable: true });
+    const v = advisory({ summary: 's', findings: [nit] }, { ...MISSING_TEST, category: 'coverage' });
+    expect(v.verdict).toBe('accept');
+    kept(v, MISSING_TEST.summary);
+  });
+
+  it('a held COVERAGE: claim of an advisory seat keeps its referral beside a clean correctness seat', () => {
+    kept(advisory(CLEAN, LOGIC_COVERAGE), MISSING_TEST.summary);
+  });
+
+  it("a later round: an advisory seat's missing-test finding moved to the card suggestions is still carded", () => {
+    const readPr = args => ({ ...reader()(args), latestFix: { priorHead: 'b'.repeat(40), head, files: {} } });
+    const declaration = reviewPrOperation({ readPr, codexAdvisory: true, minNonClaudeSeats: 0 });
+    const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: CLEAN, judgeSecurity: CLEAN, judgeAdvisory: { summary: 's', findings: [MISSING_TEST] } } });
+    expect(v.deferredAdvisory.map(f => f.summary)).toEqual([MISSING_TEST.summary]);
+    expect(v.findings).toEqual([]);
+    expect(v.verdict).toBe('accept');
+    expect(v.referrals).toEqual([]);
+    expect(v.followUps).toEqual([expect.objectContaining({ summary: MISSING_TEST.summary, file: PLAIN, line: 4 })]);
+  });
+
+  it('beside a real break the missing-test referral is dropped and the break is still referred', () => {
+    const v = reduce({ correctness: { summary: 's', findings: [MISSING_TEST, { ...BROKEN.findings[0], category: 'logic' }] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.referrals.map(r => r.original.summary)).toEqual(['the guard is inverted']);
+    expect(v.followUps).toBeUndefined();
+  });
+
+  it.each([
+    ['a confirmed broken finding', BROKEN.findings[0], 1],
+    ['a confirmed unrecoverable finding', finding({ verdict: 'CONFIRMED', impactIfUnfixed: 'unrecoverable' }), 1],
+    ['a broken finding not confirmed', finding({ verdict: 'PLAUSIBLE', impactIfUnfixed: 'broken' }), 0],
+    ['a finding with no stated impact', finding({ impactIfUnfixed: undefined }), 0],
+    ['a missing test with no stated impact', finding({ summary: 'COVERAGE: no test', impactIfUnfixed: undefined }), 0],
+    ['a sentence that starts with the word coverage', finding({ category: 'logic', summary: "Coverage cleanup deletes the user's folder", verdict: 'CONFIRMED', impactIfUnfixed: 'broken' }), 1],
+    ['a COVERAGE: label on unrecoverable damage', finding({ category: 'logic', summary: 'COVERAGE: no test', verdict: 'CONFIRMED', impactIfUnfixed: 'unrecoverable' }), 1],
+  ])('%s holds as today', (_name, held, referrals) => {
+    const v = reduce({ correctness: { summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic', line: 9 }), held] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.referrals).toHaveLength(referrals);
+    expect(v.followUps).toBeUndefined();
+  });
+
+  it.each([
+    ['a security finding', { security: BLOCKING }],
+    ['a security claim of another seat', { correctness: { summary: 's', findings: [finding({ category: 'security', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' })] } }],
+    ['a confirmed claim of the security seat', { security: BROKEN }],
+    ['a listed path', { paths: [PLAIN, 'worker.js'] }],
+    ['a review:human head', { labels: ['review:human'] }],
+  ])('%s goes as today', (_name, o) => {
+    const v = reduce(o);
+    expect(v.verdict).not.toBe('accept');
+    expect(v.followUps).toBeUndefined();
+  });
+
+  it('setting off goes as today, referral included', () => {
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0');
+    const v = reduce({ correctness: { summary: 's', findings: [MISSING_TEST] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.referrals).toHaveLength(1);
+  });
+
+  it.each([
+    ['skipped', { summary: 'skipped', findings: [], skipped: { reason: 'provider-unresponsive' } }, /mandatory seat/],
+    ['silent', { summary: '', findings: [] }, /no summary/],
+  ])('a %s mandatory seat is still no accept', (_name, security, message) => {
+    expect(() => reduce({ security })).toThrow(message);
+  });
+});
+
+describe('review loop: the follow-up card never stands before the merge', () => {
+  async function loop(fileItem, { json = false, appendLearning = vi.fn(() => ({ path: 'pool.jsonl' })), first = BLOCKING, store = createMemoryRunStore(), resume = false } = {}) {
+    const publishNeedsYou = vi.fn();
+    const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const seen = [];
+    let calls = 0;
+    const out = await runReviewLoopOnce({ declaration, registry, argv: resume ? ['--resume=r-follow-up'] : ['--pr=1234', `--repo=${repo}`, ...(json ? ['--json'] : [])], store, appendLearning, publishNeedsYou,
+      sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async payload => { seen.push({ type, payload }); return { ok: true }; }])),
+      makeJudge: () => async () => judgeOutcome(calls++ === 0 ? first : CLEAN, {}), mintRunId: () => 'r-follow-up', fileItem,
+      findFiledRoundCards: () => null, findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
+      advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null });
+    return { out, seen, appendLearning, publishNeedsYou };
+  }
+
+  it('already-accepted findings are filed as follow-ups', async () => {
+    const findings = ['cosmetic', 'degraded'].map((impactIfUnfixed, i) => finding({
+      summary: `${impactIfUnfixed} layout issue`, line: i + 4, impactIfUnfixed,
+      disposition: 'nit', prevention: 'regression captured', preventionCaptured: true,
+      introduced: false, worseThanBase: false, parallelizable: true,
+    }));
+    const first = { summary: 'accepted with minor findings', findings };
+    expect(reduce({ correctness: first }).lensVerdicts.correctness).toBe('accept');
+    const fileItem = vi.fn(async () => ({ code: 0, lines: ['{}'] }));
+    const { out } = await loop(fileItem, { first });
+    expect(out.run.findings.confirm).toBe('accept');
+    // The panel writes the category under the seat's lens.
+    expect(out.run.findings.reduce.followUps).toEqual(findings.map(f => expect.objectContaining({ ...f, category: `correctness/${f.category}` })));
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(fileItem.mock.calls[0][0].digest).toContain(findings[0].summary);
+    expect(fileItem.mock.calls[0][0].digest).toContain(findings[1].summary);
+  });
+
+  it('a rejected landing call pools findings and requests attention', async () => {
+    let argv;
+    await loop(input => fileItemForPreventionViaLandingJob(input, { spawnJob: (card, o) => spawnPreventionLandingJob(card, { ...o,
+      spawnDetached: args => { argv = args.slice(1); return { pid: 42 }; }, logPathFor: () => 'job.log', resolveSettingsEnv: () => null }) }));
+    const publishNeedsYou = vi.fn(), appendLearning = vi.fn();
+    const { code } = await runLandPreventionCardCli(argv, {
+      land: async () => { throw new Error('token_x=madeupvalue'); }, publishNeedsYou, appendLearning, write: () => {}, writeErr: () => {},
+    });
+    expect(code).toBe(1);
+    expect(appendLearning).toHaveBeenCalledTimes(1);
+    expect(appendLearning.mock.calls[0][0].suggestion).toContain('the guard is inverted');
+    expect(validateEntry(appendLearning.mock.calls[0][0]).errors).toEqual([]);
+    expect(publishNeedsYou).toHaveBeenCalledTimes(1);
+    expect(publishNeedsYou.mock.calls[0][0]).toMatchObject({ repo, pr: 1234, head, kind: 'follow-up-findings-unfiled' });
+    expect(JSON.stringify([...appendLearning.mock.calls, ...publishNeedsYou.mock.calls])).not.toContain('madeupvalue');
+  });
+
+  it('a rejected landing call with the retract flags never calls retract', async () => {
+    const retract = vi.fn();
+    const { code } = await runLandPreventionCardCli(['--title=t', '--kind=story', '--size=2', '--digest=d', '--scope=we:a.ts', '--queue=true',
+      '--session=job-1', `--retract-repo=${repo}`, '--retract-pr=1234', `--retract-head=${head}`],
+    { land: async () => { throw new Error('the call failed'); }, retract, publishNeedsYou: vi.fn(), appendLearning: vi.fn(), write: () => {}, writeErr: () => {} });
+    expect(code).toBe(1);
+    expect(retract).not.toHaveBeenCalled();
+  });
+
+  it('asks for a person when neither the card nor the learnings pool can take the findings; the accept stays', async () => {
+    const refuse = async () => ({ code: 1, lines: ['token_x=madeupvalue'] });
+    const kept = await loop(refuse);
+    expect(kept.publishNeedsYou).not.toHaveBeenCalled();
+    const { out, seen, publishNeedsYou } = await loop(refuse, { appendLearning: () => { throw new Error('password = "made up value"'); } });
+    expect(out.run.findings.confirm).toBe('accept');
+    expect(seen.some(s => s.type === REVIEW_EFFECTS.LABEL)).toBe(true);
+    expect(publishNeedsYou).toHaveBeenCalledTimes(1);
+    expect(publishNeedsYou.mock.calls[0][0]).toMatchObject({ repo, pr: 1234, head, kind: 'follow-up-findings-unfiled' });
+    expect(JSON.stringify(publishNeedsYou.mock.calls)).not.toMatch(/made up value|madeupvalue/);
+  });
+
+  it('a queued card whose landing job fails later asks for a person; a job that lands does not', async () => {
+    let argv;
+    const queue = input => fileItemForPreventionViaLandingJob(input, { spawnJob: (card, o) => spawnPreventionLandingJob(card, { ...o,
+      spawnDetached: args => { argv = args.slice(1); return { pid: 42 }; }, logPathFor: () => 'job.log', resolveSettingsEnv: () => null }) });
+    const { publishNeedsYou: fromReview } = await loop(queue);
+    expect(fromReview).not.toHaveBeenCalled();
+    const job = async result => {
+      const publishNeedsYou = vi.fn();
+      const appendLearning = vi.fn();
+      await runLandPreventionCardCli(argv, { land: async () => result, publishNeedsYou, appendLearning, write: () => {}, writeErr: () => {} });
+      return Object.assign(publishNeedsYou, { appendLearning });
+    };
+    expect(await job({ ok: true, step: 'done' })).not.toHaveBeenCalled();
+    const failed = await job({ ok: false, step: 'acquire', reason: 'no lane free; token_x=madeupvalue' });
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(failed.mock.calls[0][0]).toMatchObject({ repo, pr: 1234, head, kind: 'follow-up-findings-unfiled' });
+    expect(JSON.stringify(failed.mock.calls)).not.toContain('madeupvalue');
+    expect(failed.appendLearning).toHaveBeenCalledTimes(1);
+    const [entry] = failed.appendLearning.mock.calls[0];
+    expect(entry.suggestion).toContain('the guard is inverted');
+    expect(validateEntry(entry).errors).toEqual([]);
+    expect(JSON.stringify(entry)).not.toContain('madeupvalue');
+  });
+
+  it('a job that dies reading its arguments still pools the findings and asks for a person', async () => {
+    const publishNeedsYou = vi.fn(), appendLearning = vi.fn(), land = vi.fn();
+    const { code } = await runLandPreventionCardCli(['--title=t', '--kind=story', '--size=2', '--digest=why\n\n1. the guard is inverted', '--scope=',
+      '--queue=true', '--session=job-1', `--unfiled-repo=${repo}`, '--unfiled-pr=1234', `--unfiled-head=${head}`],
+    { land, publishNeedsYou, appendLearning, write: () => {}, writeErr: () => {} });
+    expect(code).toBe(1);
+    expect(land).not.toHaveBeenCalled();
+    expect(publishNeedsYou.mock.calls[0][0]).toMatchObject({ repo, pr: 1234, head, kind: 'follow-up-findings-unfiled' });
+    expect(appendLearning.mock.calls[0][0].suggestion).toContain('the guard is inverted');
+  });
+
+  it('a follow-up that cites no file is not queued without a scope: it goes to the learnings pool', async () => {
+    const fileItem = vi.fn(async () => ({ code: 0, lines: ['{}'] }));
+    const { out, appendLearning } = await loop(fileItem, { first: { summary: 's', findings: [finding({ file: undefined, line: undefined })] } });
+    expect(out.run.findings.confirm).toBe('accept');
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(appendLearning).toHaveBeenCalledTimes(1);
+    expect(out.lines.join('\n')).toContain('follow-up card NOT filed');
+  });
+
+  it('a scope of blanks counts as empty', async () => {
+    blankScope.on = true;
+    const fileItem = vi.fn(async () => ({ code: 0, lines: ['{}'] }));
+    const { appendLearning } = await loop(fileItem);
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(appendLearning).toHaveBeenCalledTimes(1);
+  });
+
+  it('a filing that ended well but cannot be read is not filed again on a resume', async () => {
+    const store = createMemoryRunStore();
+    const fileItem = vi.fn(async () => ({ code: 0, lines: ['not json'] }));
+    await loop(fileItem, { store });
+    await loop(fileItem, { store, resume: true });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('the failure branch reads --name value, stays silent on a dry run, and passes no NaN and no empty list', async () => {
+    const job = async argv => {
+      const publishNeedsYou = vi.fn(), appendLearning = vi.fn(), printed = [];
+      await runLandPreventionCardCli(argv, { land: vi.fn(), publishNeedsYou, appendLearning, write: () => {}, writeErr: l => printed.push(l) });
+      return { publishNeedsYou, appendLearning, printed };
+    };
+    const spaced = await job(['--unfiled-repo', repo, '--unfiled-pr', '1234', '--digest', 'why\n\n1. the guard is inverted']);
+    expect(spaced.publishNeedsYou.mock.calls[0][0]).toMatchObject({ repo, pr: 1234 });
+    expect(spaced.appendLearning.mock.calls[0][0].suggestion).toContain('the guard is inverted');
+    for (const dry of [['--dry-run'], ['--dry-run=true'], ['--dry-run', 'true']]) {
+      const silent = await job([`--unfiled-repo=${repo}`, '--unfiled-pr=1234', ...dry]);
+      expect(silent.publishNeedsYou, dry.join(' ')).not.toHaveBeenCalled();
+      expect(silent.appendLearning, dry.join(' ')).not.toHaveBeenCalled();
+    }
+    for (const bad of ['abc', '-1', '1.5', '0', '']) {
+      const odd = await job([`--unfiled-repo=${repo}`, `--unfiled-pr=${bad}`]);
+      expect(odd.publishNeedsYou, bad).not.toHaveBeenCalled();
+      expect(odd.appendLearning, bad).not.toHaveBeenCalled();
+    }
+    const [entry] = (await job([`--unfiled-repo=${repo}`, '--unfiled-pr=1234'])).appendLearning.mock.calls[0];
+    expect(entry.suggestion).toContain("see the request's comment");
+    expect(entry.summary).not.toContain('0 follow-up');
+    expect(validateEntry(entry).errors).toEqual([]);
+  });
+
+  it('a hand-typed --unfiled-pr that is no pull request number is refused before anything runs', async () => {
+    for (const bad of ['abc', '-1', '1.5', '0', '']) {
+      const land = vi.fn(), errors = [];
+      const { code } = await runLandPreventionCardCli(['--title=t', '--kind=story', '--size=2', '--digest=d', '--scope=we:a.ts', '--queue=true',
+        '--session=job-1', `--unfiled-repo=${repo}`, `--unfiled-pr=${bad}`],
+      { land, publishNeedsYou: vi.fn(), appendLearning: vi.fn(), write: () => {}, writeErr: l => errors.push(l) });
+      expect(code, bad).toBe(1);
+      expect(land, bad).not.toHaveBeenCalled();
+      expect(errors.join(''), bad).toContain('--unfiled-pr must be a positive whole number');
+    }
+  });
+
+  it('the failure branch prints the class of its own errors, never their text', async () => {
+    const printed = [], boom = () => { throw new TypeError('token_x=madeupvalue'); };
+    await runLandPreventionCardCli([`--unfiled-repo=${repo}`, '--unfiled-pr=1234'],
+      { publishNeedsYou: boom, appendLearning: boom, write: () => {}, writeErr: l => printed.push(l) });
+    expect(printed.filter(l => l.includes('TypeError'))).toHaveLength(2);
+    expect(printed.join('')).not.toContain('madeupvalue');
+  });
+
+  it('a resume of a completed run does not queue the card again', async () => {
+    const store = createMemoryRunStore();
+    const fileItem = vi.fn(async () => ({ code: 0, lines: [JSON.stringify({ verdict: { num: null, rel: null }, queued: true, handle: 'pid:1' })] }));
+    await loop(fileItem, { store });
+    const { out } = await loop(fileItem, { store, resume: true });
+    expect(out.run.findings.confirm).toBe('accept');
+    expect(fileItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts, then files one card with the finding; the comment names the follow-ups', async () => {
+    const cards = [];
+    const { out, seen } = await loop(async input => { cards.push(input); return { code: 0, lines: ['{}'] }; });
+    expect(out.run.findings.confirm).toBe('accept');
+    expect(cards).toHaveLength(1);
+    expect(cards[0].title).toContain('no-way-in');
+    expect(cards[0].digest).toContain('the guard is inverted');
+    expect(cards[0].digest).toContain(`${PLAIN}:4`);
+    expect(JSON.stringify(seen)).toContain('Follow-ups, not blockers');
+    expect(out.lines.join('\n')).toContain('1 finding(s) filed as a follow-up card');
+  });
+
+  it('names an owed guard on the card', async () => {
+    const input = buildRoundCardsFilingInput({ repo, pr: 7, head, decision: { rule: ROUND_CARD_RULES.NO_WAY_IN, cards: [finding({ prevention: 'a test for the branch' })] } });
+    expect(input.digest).toContain('Guard owed: a test for the branch');
+  });
+
+  const FAILED_FILINGS = [
+    ['refused', async () => ({ code: 1, lines: ['password = "made up value"', 'token_x=madeupvalue\nsecond line', 'key sk-made'] })],
+    ['thrown', async () => { throw new Error('password = "made up value" token_x=madeupvalue'); }],
+  ];
+
+  it.each(FAILED_FILINGS)('a %s filing is a field of the one --json document and goes to the learnings pool', async (_name, fileItem) => {
+    const { out, appendLearning } = await loop(fileItem, { json: true });
+    expect(out.code).toBe(0);
+    const text = out.lines.join('\n');
+    expect(JSON.parse(text).followUpFilingError).toMatch(/^filing-(refused|failed):/);
+    expect(appendLearning).toHaveBeenCalledTimes(1);
+    const [entry] = appendLearning.mock.calls[0];
+    expect(entry.suggestion).toContain('the guard is inverted');
+    expect(validateEntry(entry).errors).toEqual([]);
+    expect(`${text}${JSON.stringify(entry)}`).not.toMatch(/made up value|madeupvalue/);
+  });
+
+  it.each(FAILED_FILINGS)('a %s filing does not hold the merge and prints no value', async (_name, fileItem) => {
+    const { out, seen } = await loop(fileItem);
+    expect(out.run.findings.confirm).toBe('accept');
+    expect(seen.some(s => s.type === REVIEW_EFFECTS.LABEL)).toBe(true);
+    const text = out.lines.join('\n');
+    expect(text).toContain('follow-up card NOT filed');
+    expect(text).not.toMatch(/made up value|madeupvalue/);
+  });
+});
+
+describe('red-team gate: a confirmed break on a change with no way in', () => {
+  it('is sent back as always', async () => {
+    const findings = [{ summary: 's', category: 'edge-case', impactIfUnfixed: 'broken', file: PLAIN, line: 3, confirmedByRecheck: true, recheckReason: 'real' }];
+    const comments = [{ author: { login: 'web-everything' }, createdAt: '2026-12-26T02:04:41Z',
+      body: renderRedTeamComment({ pr: 4722, rev: head, provider: 'codex', model: 'm', findings, recheckStatus: 'ok', foldedVerdict: 'changes' }) }];
+    const calls = [];
+    const io = { publishNeedsYou: () => {}, readPr: () => ({ headRefOid: head, labels: [{ name: 'review:accepted' }], comments }),
+      readHead: () => head, readSetting: () => ({ value: CONFIRMED_BREAKS_DEFAULTS }), readRound: () => 1, dequeueSentBack: () => ({}),
+      sendBack: () => { calls.push('sendBack'); return { ok: true }; }, appendSendBackEvent: async () => {},
+      fileCard: () => ({ ok: true, session: 'x' }), postComment: ({ body }) => comments.push({ author: { login: 'web-everything' }, body }), log: () => {} };
+    await applyRedTeamGate({ repo, pr: 4722 }, io);
+    expect(calls).toContain('sendBack');
+  });
+});

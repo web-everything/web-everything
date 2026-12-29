@@ -496,6 +496,26 @@ export function buildPreventionQueueEntry({ repo, pr, runId, finding } = {}) {
 }
 
 /**
+ * The learnings-pool entry for follow-up findings whose card was not filed. PURE. One entry for all of them: it is a
+ * pointer to work, so a long list is cut at the cap; the PR comment and the run record hold every finding.
+ * @param {{repo: string, pr: number|string, runId: string, findings: object[]}} o
+ * @returns {{kind: string, summary: string, area: string, suggestion: string}}
+ */
+export function buildFollowUpQueueEntry({ repo, pr, runId, findings = [], digest = null } = {}) {
+  // The landing job has no finding objects, only the card body: its list after the first blank line.
+  const listed = digest == null ? findings.map(roundCardLine).join(' ')
+    : String(digest).slice(String(digest).indexOf('\n\n') + 1).trim() || "see the request's comment";
+  const count = digest == null ? `${findings.length} ` : '';
+  return {
+    kind: 'improvement',
+    summary: sanitizeCardField(`${repo}#${pr} was accepted with ${count}follow-up finding(s) and their card was not filed.`, FIELD_CAPS.summary),
+    area: 'review-loop follow-up card not filed',
+    suggestion: sanitizeCardField(`File them as one backlog item (run ${runId}): ${listed}`,
+      FIELD_CAPS.suggestion, { keepBackticks: true }),
+  };
+}
+
+/**
  * IS THIS OUTCOME THE "PREVENTION-OUTSTANDING AUTO-CLEARED TO ACCEPT" CASE? PURE — the one fact
  * `review-loop-cli.mjs` needs to decide whether to file one {@link buildPreventionQueueEntry} per outstanding
  * guard, mirroring {@link isQueuedAcceptStop}'s role for the OTHER file-then-notify branch. (The caller does
@@ -580,7 +600,7 @@ export function isPreventionOutstandingClear(outcome) {
 // clock detail is inside a rule, so it can move into the delivery standard as-is (protocol card 5468).
 
 /** The two rules, by name (also the card title's and the journal's word for them). */
-export const ROUND_CARD_RULES = Object.freeze({ ROUND_BUDGET: 'round-budget', BINDING_PRIOR_ROUND: 'binding-prior-round' });
+export const ROUND_CARD_RULES = Object.freeze({ ROUND_BUDGET: 'round-budget', BINDING_PRIOR_ROUND: 'binding-prior-round', NO_WAY_IN: 'no-way-in' });
 
 /** The impacts a round may turn into cards. Anything else (`broken`, `unrecoverable`, or none stated) blocks. */
 const CARDABLE_IMPACTS = Object.freeze(['cosmetic', 'degraded']);
@@ -1179,12 +1199,16 @@ export function roundCardsTitle({ repo, pr, rule, round }) {
 export function buildRoundCardsFilingInput({ repo, pr, head = null, decision, queue = 'true' } = {}) {
   const cards = Array.isArray(decision?.cards) ? decision.cards : [];
   const files = [...new Set(cards.map(cleanFindingFile).filter(Boolean))];
-  const why = decision?.rule === ROUND_CARD_RULES.ROUND_BUDGET
+  const why = decision?.rule === ROUND_CARD_RULES.NO_WAY_IN
+    ? 'nothing in the change could let somebody in (ruling review.fastUntilRelease20261226)'
+    : decision?.rule === ROUND_CARD_RULES.ROUND_BUDGET
     ? `round ${decision.round} is past the round budget K=${decision.k} and no finding is broken (card 5471)`
     : `round ${decision?.round ?? '?'} raised these only on code unchanged since the last reviewed head (card 5470)`;
   const digestRaw = `Filed mechanically by the unattended review loop: ${repo}#${pr}'s review${head ? ` (${roundCardsHeadMarker(head)})` : ''} `
     + `(${roundCardsFindingsMarker(roundCardsFindingsFingerprint(cards))}) was accepted because ${why}. Each finding below was deferred to this card instead of another fix round:\n\n`
-    + cards.map(roundCardLine).join('\n');
+    // A guard the review named and nobody has captured is part of the follow-up.
+    + cards.map((f, i) => roundCardLine(f, i) + (decision?.rule === ROUND_CARD_RULES.NO_WAY_IN && f?.prevention && f.preventionCaptured !== true
+      ? ` Guard owed: ${sanitizeCardField(f.prevention, 300)}` : '')).join('\n');
   return {
     title: roundCardsTitle({ repo, pr, rule: decision?.rule, round: decision?.round }),
     kind: 'story',
