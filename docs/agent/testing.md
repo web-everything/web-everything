@@ -4597,8 +4597,18 @@ open-PR context advances persisted per-id verification (50 review records total 
 backfills are staged, never published. Indexed payloads still pass the same PR/head, ordering and
 unfinished-review checks. Missing/corrupt/unverified/overflowed hints take the original bounded scan;
 `scan-capped` still holds. Indexed payload read attempts and the fallback share one
-`runs.scan.maxParses` budget, including failed reads; cached indexed payloads count once.
-Index bounds are 512 PR keys, 32 ids per key and 1 MiB per file. Per-PR
+`runs.scan.maxParses` budget (standard default 300), including failed reads; cached indexed payloads
+count once.
+The drain and recovery find a PR's runs by name in the live runs directory. A record may be left
+unread only when those names exceed the scan budget, and only when the full backfill has read it,
+found it belongs to another PR, and its file identity (device, inode, size, change and birth time,
+modification time) is still the same. A record of this PR, and any new, changed or unverified record,
+is read. A left-out record that changes or goes away during the scan restarts it once, then holds.
+Index bounds are 512 PR keys and 32 ids per key. The index file is at most 4 MiB. The backfill
+progress file (`.backfill`) and the side files are at most 8 MiB each, and the store at most 24,000
+records. A list longer than 1,000 rows moves beside the index into `.files-open`, `.files-full` or
+`.verified`, and the index keeps its digest. Failed-append markers live in `.poison/`; more than
+1,000 of them are recorded as one digest. These files must be regular files. Per-PR
 overflow becomes an empty sentinel, forcing fallback instead of silently discarding a review.
 On a persistent backfill error or overflow, inspect omitted records manually; the index cannot clear
 unknown evidence. The scoped regressions are `review-run-index`, `drain-red-team-evidence`,

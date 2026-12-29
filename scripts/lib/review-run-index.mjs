@@ -4,7 +4,7 @@
  * Per-record lists longer than INLINE_ROWS live in digest-checked side files, so the index
  * that every record write rewrites stays small.
  */
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { isValidRunId, parseRunRecord } from '../operations/run-record.mjs';
@@ -66,9 +66,24 @@ export function readNamedCandidates(runsDir, repo, pr, { list = listRunIds, read
   } catch { return null; }
 }
 
+/** One open, so the file checked is the file read. Only a regular file, never a wait on a pipe, and the
+ * limit holds while reading. */
+function readText(path, maxBytes) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) throw Error('review index is not a regular file');
+    const chunks = [];
+    for (let total = 0, read = -1; read !== 0; total += read) {
+      const chunk = Buffer.allocUnsafe(64 * 1024);
+      read = readSync(fd, chunk, 0, chunk.length, null);
+      if (total + read > maxBytes) throw Error('review index oversized');
+      chunks.push(chunk.subarray(0, read));
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  } finally { closeSync(fd); }
+}
 function readJson(path, maxBytes = MAX_BYTES) {
-  if (statSync(path).size > maxBytes) throw Error('review index oversized');
-  return JSON.parse(readFileSync(path, 'utf8'));
+  return JSON.parse(readText(path, maxBytes));
 }
 function validEntries(index) {
   return index && typeof index === 'object' && !Array.isArray(index) && Object.keys(index).length <= MAX_KEYS
@@ -105,9 +120,7 @@ function packRows(path, name, rows) {
 }
 function unpackRows(path, name, value) {
   if (typeof value?.digest !== 'string') return value;
-  const file = `${path}.${name}`;
-  if (statSync(file).size > STATE_MAX_BYTES) throw Error('review index oversized');
-  const text = readFileSync(file, 'utf8');
+  const text = readText(`${path}.${name}`, STATE_MAX_BYTES);
   if (sha256(text) !== value.digest) throw Error('review index side file does not match');
   return JSON.parse(text);
 }

@@ -618,14 +618,14 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
             catch (error) { hardHold = error.code !== 'ENOENT'; }
             break;
           }
+          let leftOut = new Map(); // this attempt's only; reads and their budget carry over to a retry
           try {
             let ids = before.ids;
             // Only where reading every name cannot fit the budget: leave out records already verified,
-            // unchanged, as another PR's. Their identities join the after-scan change check below.
+            // unchanged, as another PR's. The after-scan change check below covers them too.
             if (ids.length > maxParses) {
-              const skip = readVerifiedOtherPrRecords(runsDir, repo, pr, ids, { stat: id => stat(join(runsDir, `${id}.json`)) });
-              for (const [id, row] of skip) indexIdentities.set(id, JSON.stringify([row.mtimeMs, ...row.identity]));
-              ids = ids.filter(id => !skip.has(id));
+              leftOut = readVerifiedOtherPrRecords(runsDir, repo, pr, ids, { stat: id => stat(join(runsDir, `${id}.json`)) });
+              ids = ids.filter(id => !leftOut.has(id));
             }
             runScan(ids, true);
           } catch { hardHold = true; scan = null; break; }
@@ -634,6 +634,9 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
           try {
             for (const [id, identity] of indexIdentities) {
               if (currentIdentity(id) !== identity) { unchanged = false; break; }
+            }
+            for (const [id, row] of leftOut) {
+              if (currentIdentity(id) !== JSON.stringify([row.mtimeMs, ...row.identity])) { unchanged = false; break; }
             }
           } catch { unchanged = false; }
           if (after !== null && before.snapshot === after.snapshot && unchanged) break;
