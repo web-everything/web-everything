@@ -1295,8 +1295,8 @@ export async function driveRun({
                 throw outwardError(probe.error);
               }
               claudeHold.answered({ askedAt: probe.startedAt, startedAs: startedAs.get(probe.request) });
-              // The answer may not have ended the hold: the others start only once none stands.
-              const still = claudeHold.gate({ peek: true })?.wait;
+              // The others start unless a hold stands that this answer says nothing about.
+              const still = claudeHold.waitAfterAnswer({ askedAt: probe.startedAt, startedAs: startedAs.get(probe.request) })?.wait;
               if (still) {
                 claudeHold.held(headOf());
                 return waitForProvider(still);
