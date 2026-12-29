@@ -14,7 +14,7 @@ import { applyRedTeamGate } from '../red-team-gate-apply.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
 import { buildRoundCardsFilingInput, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
-import { couldBeSecurity, missingTestOnly } from '../../lib/review-red-team-policy.mjs';
+import { couldBeSecurity, missingTestOnly, redTeamNoWayIn } from '../../lib/review-red-team-policy.mjs';
 
 const repo = 'web-everything/web-everything', head = 'a'.repeat(40), PLAIN = 'blocks/button/button.ts';
 
@@ -120,6 +120,38 @@ describe('review: ordinary findings become follow-ups', () => {
     expect(v.verdict).toBe('accept');
     expect(v.referrals).toEqual([]);
     expect(v.followUps).toHaveLength(1);
+  });
+
+  const LOGIC_COVERAGE = { ...MISSING_TEST, category: 'logic' };
+  const kept = (v, summary) => {
+    expect(v.referrals.map(r => r.original.summary)).toEqual([summary]);
+    expect(v.followUps).toBeUndefined();
+    const read = shapeReadFinding(reader()({ pr: 7, repo }), { pr: 7, repo });
+    expect(redTeamNoWayIn({ repo, read: { ...read, hadSecurityFinding: false }, loopPayload: { verdict: v } })).toBe(false);
+  };
+  const advisory = (correctness, claim) => {
+    const readPr = reader();
+    const declaration = reviewPrOperation({ readPr, codexAdvisory: true, minNonClaudeSeats: 0 });
+    const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+    return declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: correctness, judgeSecurity: CLEAN, judgeAdvisory: { summary: 's', findings: [claim] } } });
+  };
+
+  it('a held COVERAGE: claim of a nit keeps its referral on an accept', () => {
+    const v = reduce({ correctness: { summary: 's', findings: [{ ...LOGIC_COVERAGE, disposition: 'nit', introduced: false, worseThanBase: false, parallelizable: true }] } });
+    expect(v.verdict).toBe('accept');
+    kept(v, MISSING_TEST.summary);
+  });
+
+  it('a harmless COVERAGE: claim keeps its referral when another finding holds the accept path', () => {
+    const nit = finding({ summary: 'the total is off', category: 'logic', disposition: 'nit', line: 9, introduced: false, worseThanBase: false, parallelizable: true });
+    const v = advisory({ summary: 's', findings: [nit] }, { ...MISSING_TEST, category: 'coverage' });
+    expect(v.verdict).toBe('accept');
+    kept(v, MISSING_TEST.summary);
+  });
+
+  it('a held COVERAGE: claim of an advisory seat keeps its referral beside a clean correctness seat', () => {
+    kept(advisory(CLEAN, LOGIC_COVERAGE), MISSING_TEST.summary);
   });
 
   it("a later round: an advisory seat's missing-test finding moved to the card suggestions is still carded", () => {

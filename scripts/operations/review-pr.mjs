@@ -3170,12 +3170,12 @@ export function reviewPrOperation({
         // (`roundCardsRefusal`), and `planRecordDecision` refuses any agent-addressed accept while this list is non-empty.
         // Ruling review.fastUntilRelease20261226, patch 2 — on a change with no way in, cosmetic and degraded findings,
         // missing tests and owed prevention are accepted now and repaired afterwards. A referral about a missing test
-        // alone is dropped; any other referral, and any finding `holdsNoWayIn` names, goes as today.
+        // alone, and not held, is dropped (only when the list is used: follow-ups or `changes`); any other referral goes as today.
         const noWayIn = [VERDICTS.CHANGES, VERDICTS.ACCEPT, VERDICTS.PREVENTION_OUTSTANDING].includes(panelVerdict)
           && readRedTeamProbes({ env: process.env }).value.skipNoWayIn === true
           && followUpOnly({ repo: read.repo, read, referrals,
             verdict: { verdict: panelVerdict, lenses, findings, deferredAdvisory } });
-        const referred = noWayIn ? referrals.filter((r) => !missingTestOnly(r.original)) : referrals;
+        const referred = noWayIn ? referrals.filter((r) => !(missingTestOnly(r.original) && !holdsNoWayIn(r.original))) : referrals;
         const basis = buildPanelFindings(verdictAdmitted);
         const followUp = noWayIn && retiredOnOneAnswer.length === 0 && referred.length === 0
           // A send-back that names no finding states no impact.
@@ -3196,7 +3196,7 @@ export function reviewPrOperation({
         const humanRequired = read.humanRequired === true || acceptHeld;
         return {
           verdict,
-          referrals: referred,
+          referrals: followUp || judged === VERDICTS.CHANGES ? referred : referrals,
           ...(followUp && followUps.length ? { followUps } : {}),
           // Every lone-answer retirement on this head, held or not; `acceptHeld` says it is the only reason for `needs-human`.
           ...(retiredOnOneAnswer.length ? { uncorroboratedRetirements: retiredOnOneAnswer } : {}),
