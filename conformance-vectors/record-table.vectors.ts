@@ -126,7 +126,7 @@ export const recordTableSuite: ConformanceVectorSuite = {
 
     // Nothing dropped or invented.
     table('values/every-record-in-the-order-given', [names(['Gamma', 'Alpha', 'Gamma', 'Beta'])], {
-      rows: [['Gamma'], ['Alpha'], ['Gamma'], ['Beta']],
+      rows: [['Gamma'], ['Alpha'], ['Gamma'], ['Beta']], drawnInTurn: true,
     }),
     table('values/a-shorter-list-gives-missing-places', [
       names(['Ada', 'Ben', 'Cy']), column('hours', 'Hours', [4], {}, { format: 'number' }),
@@ -230,6 +230,9 @@ export const recordTableSuite: ConformanceVectorSuite = {
     table('tones/a-tone-is-said-and-seen', [
       column('open', 'Open', [12, 40], { tones: ['error', 'success'] }, { format: 'number' }),
     ], { toneSaid: ['error', 'success'], toneSeen: true }),
+    table('tones/the-shape-stands-in-the-state-word', [
+      column('result', 'Result', ['Failed', 'Passed'], { tones: ['error', 'success'] }, { format: 'status' }),
+    ], { rows: [['Failed'], ['Passed']], cellTones: [['error'], ['success']], piecesHeld: ['state'], markersOutside: 0 }),
     table('tones/an-unknown-word-or-a-missing-value-has-no-tone', [
       column('open', 'Open', [12, null], { tones: ['urgent', 'error'] }, { format: 'number' }),
     ], { cellTones: [[null], [null]], noText: ['urgent'] }),
@@ -271,6 +274,9 @@ export const recordTableSuite: ConformanceVectorSuite = {
       render([column('open', 'Open', [2], { trends: [[3, 4, 2]] }, { format: 'number' })]),
       { do: 'set', properties: {}, columns: { open: { trends: [[3, 4, 2, null]] } } },
     ], { markedBefore: [2], marked: [], strokes: [[0, 1, 2]] }),
+    table('trend/an-unreadable-newest-reading-passes-its-mark-to-no-other', [
+      column('open', 'Open', [2], { trends: [[3, 4, 'x']] }, { format: 'number' }),
+    ], { marked: [], strokes: [[0, 1]], gapSaid: true }),
 
     // Narrow space.
     table('narrow/values-stay-reachable-and-said-where', [
@@ -318,7 +324,7 @@ export const recordTableSuite: ConformanceVectorSuite = {
     vector('redraw/changes-in-one-turn-are-one-redraw', [
       render([names(['Ada']), column('owner', 'Owner', ['Ben'])]),
       { do: 'set', properties: {}, columns: { name: { values: ['Cy'] }, owner: { values: ['Dee'] } } },
-    ], { redraws: 1, rows: [['Cy', 'Dee']] }),
+    ], { redraws: 1, rows: [['Cy', 'Dee']], drawnInTurn: true }),
     table('redraw/a-key-is-never-shown', [names(['Ada', 'Ben'])], { nowhere: ['key-zq81', 'key-zq82'] }, {
       properties: { keys: ['key-zq81', 'key-zq82'] },
     }),

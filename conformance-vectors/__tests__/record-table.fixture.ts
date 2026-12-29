@@ -26,11 +26,14 @@ export const samples = [
   'takes the name away with the hidden caption', 'shows a caption that was to be hidden',
   'drops the headers when there is no record', 'says its own words over the empty text of the host', 'keeps an empty row as a record',
   'draws nothing when there is no column', 'lets the page scroll sideways', 'scrolls a region the keyboard cannot reach',
-  'shows a tone by colour alone', 'gives a tone to the eye only', 'passes an unknown tone word on',
+  'shows a tone by colour alone', 'gives a tone to the eye only', 'puts the shape of a tone before the state word',
+  'gives the state word no name', 'draws only in the next frame', 'draws a change only in the next frame', 'passes an unknown tone word on',
   'puts a tone on a missing value', 'rounds a duration up', 'leaves out the zero part of a duration', 'moves a date alone into the zone west of Greenwich',
   'writes times in the reader zone although a zone is named', 'uses UTC for a zone name it does not know',
   'says nothing of a zone name it does not know', 'does not say whose zone the times are in', 'draws a missing reading as zero', 'draws across a gap and names the right readings',
   'marks the last reading it can draw', 'gives the newest reading no mark',
+  'marks an older reading where the newest cannot be read', 'writes no address on a link and follows it by a script',
+  'follows a refused address by a script', 'sends the press on a link elsewhere', 'stops the press on a link',
   'says nothing of a reading it cannot draw', 'offers the trend line as an image', 'takes the hidden trend text from everybody',
   'shows trend text that was to be hidden', 'hides the words of a missing value with the trend text',
   'draws a trend line for a missing value', 'drops a column that is for wide screens', 'does not say where the values are',
@@ -505,6 +508,13 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
     });
     if (stroke.length) strokes.push(stroke);
   }
+  /** What the driver gives for a link: its `href`, or that the press went nowhere or to another address. */
+  const linkTarget = (href: string) => {
+    if (is('writes no address on a link and follows it by a script')) return '';
+    const opened = is('stops the press on a link') ? null
+      : is('sends the press on a link elsewhere') ? new URL('/elsewhere', href).href : href;
+    return opened === href ? href : 'not as pressed';
+  };
   // The mark of the last reading is for the newest reading of the line only.
   const marks = (readings: unknown[] | undefined) => {
     if (!readings || is('gives the newest reading no mark')) return [];
@@ -512,6 +522,7 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
       || (readings[i] === null && is('draws a missing reading as zero'));
     let at = readings.length - 1;
     while (is('marks the last reading it can draw') && at > 0 && !drawn(at)) at -= 1;
+    if (is('marks an older reading where the newest cannot be read') && readings[at] !== null) while (at > 0 && !drawn(at)) at -= 1;
     return at >= 0 && drawn(at) ? [at] : [];
   };
   const trendBefore = (step.columns as ColumnInput[])[0]?.properties.trends?.[0] ?? undefined;
@@ -519,6 +530,9 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
 
   const pieces = ['caption', 'table', 'header', 'records', 'row', 'cell'];
   if (cells.some((c) => c.missing)) pieces.push('absence');
+  const stated = columns.some((c) => c.attributes.format === 'status') && cells.some((c) => c.words !== null)
+    && !is('gives the state word no name');
+  if (stated) pieces.push('state');
   if (cells.some((c) => c.coverage) && !is('gives the partial count no name')) pieces.push('coverage');
   if (cells.some((c) => c.refusedNote || c.origin)) pieces.push('link-note');
 
@@ -561,7 +575,8 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
     textRead: list('textRead').filter((part) => [seenText, ...onlyRead].join(' ').includes(part)),
     noElement: list('noElement').filter((name) => !(markup && name === 'img')),
     covered: records.map((r) => r.cells.find((c) => c.coverage)?.coverage ?? null),
-    linkTargets: cells.flatMap((c) => (c.target ? [c.target] : [])),
+    linkTargets: cells.flatMap((c) => (c.target ? [linkTarget(c.target)]
+      : c.refusedNote && is('follows a refused address by a script') ? ['refused, but followed'] : [])),
     refusedSaid: records.map((r) => r.cells.some((c) => c.refusedNote)),
     originsShown: origins,
     warnsAddress: cells.some((c) => c.warns),
@@ -581,6 +596,8 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
     regionReached: !is('scrolls a region the keyboard cannot reach'),
     cellTones: records.map((r) => r.cells.map((c) => c.tone)),
     toneSaid: records.map((r) => (is('gives a tone to the eye only') ? null : r.cells[0]?.tone ?? null)),
+    markersOutside: stated && is('puts the shape of a tone before the state word') ? cells.filter((c) => c.tone).length : 0,
+    drawnInTurn: !is('draws only in the next frame') && !(steps.at(-1)!.do === 'set' && is('draws a change only in the next frame')),
     toneSeen: !is('shows a tone by colour alone'),
     times: dates,
     saysUnknownZone: !zoneKnown && !is('says nothing of a zone name it does not know'),
