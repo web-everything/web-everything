@@ -39,6 +39,64 @@ export const CODEX_OUTSIDE_ACCESS_OFF = Object.freeze([
   '--ignore-user-config', '-c', 'mcp_servers={}',
 ]);
 
+/**
+ * Names that make a tool stricter, with the only values they are handed on with. The one table for every start;
+ * read it through `envValueToHandOn`.
+ */
+export const STRICT_ENV_VALUES = Object.freeze({
+  WE_OVERLAY_NO_PR: ['refuse'], WE_GITHUB_AUTH: ['app'], WE_GH_AUTH_PERSONAL_FALLBACK: ['refuse'],
+  WE_DISPATCH_SUPERVISION_ENFORCE: ['1', 'true', 'on'],
+});
+/**
+ * PURE. The value to hand on for a name, or `undefined` to leave it behind. A name from the table is compared after
+ * trimming and lower-casing and goes as the plain strict value; any other value is left behind, so the reader falls
+ * back to its own setting. The supervision switch's reader stops on a value it does not know, so such a value goes
+ * on as it is.
+ */
+export function envValueToHandOn(name, value) {
+  if (value === undefined || !Object.hasOwn(STRICT_ENV_VALUES, name)) return value;
+  const plain = String(value).trim().toLowerCase();
+  if (STRICT_ENV_VALUES[name].includes(plain)) return plain;
+  return name === 'WE_DISPATCH_SUPERVISION_ENFORCE' && !['', '0', 'false', 'off'].includes(plain) ? value : undefined;
+}
+
+/** The variables a Codex start gets from its caller. Anything else is left behind. */
+export const CODEX_START_ENV_ALLOWLIST = Object.freeze([
+  'HOME', 'PATH', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'TERM', 'USER', 'LOGNAME', 'SHELL',
+  'CODEX_HOME', 'CODEX_JOBS_DIR', 'NODE_OPTIONS', 'DIFF_COVERAGE_BASE', 'LANE_POOL_ROOT', 'GIT_INDEX_FILE',
+  'GIT_LITERAL_PATHSPECS', 'DEVELOPER_DIR', 'WE_CODEX_SHIM_DIR', 'WE_CODEX_TRANSCRIPT_CHECK_MODE',
+  'WE_HEAVY_ADMISSION_HELD',
+  // A name that makes a tool stricter is never dropped.
+  'WE_CONVEYOR_WORKER', 'WE_GH_DAEMON_CALLER', 'XPC_SERVICE_NAME', 'WE_GH_AUTH_PERSONAL_FALLBACK', 'WE_GITHUB_APP_ROLE',
+  'WE_OVERLAY_NO_PR', 'WE_GITHUB_AUTH', 'WE_DISPATCH_SUPERVISION_ENFORCE', 'GH_CALLER',
+  'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID',
+  'CLAUDE_CONFIG_DIR', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME',
+]);
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Anywhere in the name; then as a whole part between underscores; then as the ending. The two agent variables last.
+const NEVER_PASSED = /TOKEN|SECRET|PASSWORD|CREDENTIAL|KEY|(^|_)(PASSWD|AUTH|PAT)(_|$)|_URL$|^SSH_AUTH_SOCK$|^SSH_AGENT_PID$/i;
+const PASS_ENV_MAX = 20;
+
+/**
+ * PURE. The listed variables, plus `also` (what one kind of start needs on top), plus the further names the caller puts
+ * in `WE_CODEX_PASS_ENV` (commas between them). A name that may never pass, or a list that is not one of names, refuses
+ * the start. An entry that is not a name is not repeated in the message, since it could be a value put there by mistake.
+ */
+export function codexStartEnv(env = process.env, also = []) {
+  const extra = String(env.WE_CODEX_PASS_ENV ?? '').split(',').map((name) => name.trim()).filter(Boolean);
+  const refuse = (why) => { throw new TypeError(`codex start: WE_CODEX_PASS_ENV ${why}; Codex was not started`); };
+  if (extra.length > PASS_ENV_MAX) refuse(`holds more than ${PASS_ENV_MAX} names`);
+  extra.forEach((name, i) => {
+    if (!ENV_NAME.test(name)) refuse(`entry ${i + 1} is not a variable name`);
+    if (NEVER_PASSED.test(name)) refuse(`names ${name}, which is never passed on`);
+  });
+  const names = [...CODEX_START_ENV_ALLOWLIST, ...also, ...extra.filter((name) => name !== 'WE_CODEX_PASS_ENV')];
+  // The strict table holds also when WE_CODEX_PASS_ENV asks for the name.
+  const handedOn = names.map((name) => [name, envValueToHandOn(name, env[name])]);
+  return Object.fromEntries(handedOn.filter(([, value]) => value !== undefined));
+}
+
 /** Backward-compatible caller effort rungs. Explicit effort takes precedence over tier. */
 export const CODEX_TIER_EFFORT = Object.freeze({ haiku: 'low', sonnet: 'medium', opus: 'high' });
 

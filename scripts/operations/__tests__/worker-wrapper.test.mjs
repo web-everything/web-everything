@@ -32,11 +32,19 @@ const claudeStdout = (structured, extra = {}) => JSON.stringify({ type: 'result'
 /** A child that prints `text` to stdout. */
 const printing = (text) => ['-e', `process.stdout.write(${JSON.stringify(text)})`];
 
+/** A `codex-exec` worker must begin with `exec`: a `['-e', script]` child becomes a made-up codex that runs the script. */
+function asCodex(made, dir) {
+  if (made.launcher !== 'codex-exec' || made.argv?.[0] !== '-e') return made;
+  const command = join(dir, 'made-up-codex-script');
+  writeFileSync(command, `#!${process.execPath}\neval(process.argv.at(-1));\n`, { mode: 0o755 });
+  return { ...made, command, argv: ['exec', made.argv[1]] };
+}
+
 function spec(over = {}, dir = tmp()) {
-  return {
+  return asCodex({
     role: 'build', launcher: 'claude-p', session: 'build-4001', command: process.execPath, argv: printing(claudeStdout(DONE)), model: 'sonnet', item: 4001,
     timeoutMs: 20_000, completionsDir: dir, draftsDir: join(dir, 'drafts'), postmortemMode: 'draft', ...over,
-  };
+  }, dir);
 }
 const read = (s) => tryReadCompletion(s.session, s.completionsDir);
 
@@ -70,15 +78,91 @@ describe('a Codex worker runs without web search and connected apps', () => {
     const dir = tmp();
     const { cli, resultFile, starts } = madeUpCodex(dir, 'nothing-is-refused');
     const argv = ['exec', '--json', '--strict-config', '--ignore-user-config', '-s', 'read-only', 'task'];
-    const { envelope } = await runWorker(spec({ launcher: 'codex-exec', command: cli, argv, resultFile, session: 'build-4101' }, dir));
+    const env = { PATH: '/usr/bin:/bin' };
+    const { envelope } = await runWorker(spec({ launcher: 'codex-exec', command: cli, argv, env, resultFile, session: 'build-4101' }, dir));
     expect(envelope.outcome).toBe('done');
     expect(starts()).toEqual([['exec', ...OUTSIDE_ACCESS_OFF, '--json', '-s', 'read-only', 'task']]);
+  });
+
+  it.each(['--strict-config', '--ignore-user-config'])('a prompt or a value that reads %s is left as it is', async (word) => {
+    const dir = tmp();
+    const { cli, resultFile, starts } = madeUpCodex(dir, 'nothing-is-refused');
+    const env = { PATH: '/usr/bin:/bin' };
+    const argv = ['exec', word, '--json', '-m', word, '--', word];
+    await runWorker(spec({ launcher: 'codex-exec', command: cli, argv, env, resultFile, session: 'build-4107' }, dir));
+    expect(starts()).toEqual([['exec', ...OUTSIDE_ACCESS_OFF, '--json', '-m', word, '--', word]]);
+  });
+
+  it('an `exec resume` start carries the list too', async () => {
+    const dir = tmp();
+    const { cli, resultFile, starts } = madeUpCodex(dir, 'nothing-is-refused');
+    const env = { PATH: '/usr/bin:/bin' };
+    const argv = ['exec', 'resume', 'thread-9', '--strict-config', '--json', 'next'];
+    await runWorker(spec({ launcher: 'codex-exec', command: cli, argv, env, resultFile, session: 'build-4108' }, dir));
+    expect(starts()).toEqual([['exec', ...OUTSIDE_ACCESS_OFF, 'resume', 'thread-9', '--json', 'next']]);
+  });
+
+  it('codex gets the listed variables and no other; claude gets what it got', async () => {
+    const dir = tmp();
+    const seen = join(dir, 'env.json');
+    const cli = join(dir, 'codex-env');
+    const resultFile = join(dir, 'result.json');
+    const left = { MADE_UP_TOKEN: 'made-up-1', MADE_UP_API_KEY: 'made-up-2', NOT_LISTED: 'made-up-3', CI: 'true', LANE_SESSION: 'made-up-4' };
+    const kept = { OPERATION_COMPLETIONS_DIR: join(dir, 'done'), WE_OPERATIONS_DIR: join(dir, 'records'), LANG: 'C', WE_OVERLAY_NO_PR: 'refuse', WE_GITHUB_AUTH: 'app', GH_CALLER: 'made-up-pass' };
+    const env = { PATH: '/usr/bin:/bin', ...left, ...kept, WE_CODEX_PASS_ENV: 'ASKED_ONE', ASKED_ONE: 'yes' };
+    // Only the names looked at below are written down, never the whole environment.
+    const names = [...Object.keys(env), WORKER_MARKER_ENV];
+    writeFileSync(cli, [
+      `#!${process.execPath}`,
+      "const fs = require('node:fs');",
+      `const checked = ${JSON.stringify(names)}.filter((name) => name in process.env);`,
+      `fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.fromEntries(checked.map((name) => [name, process.env[name]]))));`,
+      `fs.writeFileSync(${JSON.stringify(resultFile)}, ${JSON.stringify(JSON.stringify(DONE))});`,
+      '',
+    ].join('\n'), { mode: 0o755 });
+    const run = (launcher, session) => runWorker(spec({ launcher, command: cli, argv: ['exec'], env, resultFile, session }, dir));
+
+    await run('codex-exec', 'build-4103');
+    const codex = JSON.parse(readFileSync(seen, 'utf8'));
+    for (const name of [...Object.keys(left), 'WE_CODEX_PASS_ENV']) expect(codex, name).not.toHaveProperty(name);
+    expect(codex).toMatchObject({ ...kept, ASKED_ONE: 'yes', [WORKER_MARKER_ENV]: WORKER_MARKER_VALUE });
+
+    await run('claude-p', 'build-4104');
+    expect(JSON.parse(readFileSync(seen, 'utf8'))).toMatchObject(left);
+  });
+
+  it.each([
+    ['a flag first', ['--json', 'exec', 'task']],
+    ['the short form', ['e', '--json', 'task']],
+    ['another subcommand', ['resume', 'thread-9']],
+    ['no arguments', []],
+  ])('%s: refused, nothing started and nothing written', async (_what, argv) => {
+    const dir = tmp();
+    const { cli, resultFile, starts } = madeUpCodex(dir, 'nothing-is-refused');
+    writeFileSync(resultFile, 'from an earlier run');
+    const s = spec({ launcher: 'codex-exec', command: cli, argv, env: { PATH: '/usr/bin:/bin' }, resultFile, session: 'build-4106' }, dir);
+    await expect(runWorker(s)).rejects.toThrow(/arguments that begin with `exec`/);
+    expect(() => launchDetached(s, { specDir: join(dir, 'specs'), spawnFn: () => { throw new Error('started'); } })).toThrow(/arguments that begin with `exec`/);
+    expect(starts).toThrow();
+    expect(readFileSync(resultFile, 'utf8')).toBe('from an earlier run');
+    expect(existsSync(join(dir, 'specs'))).toBe(false);
+    expect(read(s)).toBeFalsy();
+  });
+
+  it('a worker asked to pass a name that never passes is refused before any start', async () => {
+    const dir = tmp();
+    const { cli, resultFile, starts } = madeUpCodex(dir, 'nothing-is-refused');
+    const env = { PATH: '/usr/bin:/bin', WE_CODEX_PASS_ENV: 'MADE_UP_TOKEN' };
+    await expect(runWorker(spec({ launcher: 'codex-exec', command: cli, argv: ['exec'], env, resultFile, session: 'build-4105' }, dir)))
+      .rejects.toThrow(/names MADE_UP_TOKEN, which is never passed on/);
+    expect(starts).toThrow();
   });
 
   it('an unknown setting is a failed run, started once', async () => {
     const dir = tmp();
     const { cli, resultFile, starts } = madeUpCodex(dir, 'image_generation');
-    const { envelope } = await runWorker(spec({ launcher: 'codex-exec', command: cli, argv: ['exec', '--json', 'task'], resultFile, session: 'build-4102' }, dir));
+    const env = { PATH: '/usr/bin:/bin' };
+    const { envelope } = await runWorker(spec({ launcher: 'codex-exec', command: cli, argv: ['exec', '--json', 'task'], env, resultFile, session: 'build-4102' }, dir));
     expect(envelope.outcome).not.toBe('done');
     expect(starts()).toHaveLength(1);
   });
@@ -577,14 +661,14 @@ describe('detached launch', () => {
   });
 
   it('with no draftsDir in the spec, a draft goes to the shared 114 store under WE_OPERATIONS_DIR/drafts', async () => {
-    const ops = tmp();
+    const operationsRoot = tmp();
     const prev = process.env.WE_OPERATIONS_DIR;
-    process.env.WE_OPERATIONS_DIR = ops;
+    process.env.WE_OPERATIONS_DIR = operationsRoot;
     try {
       const s = spec({ argv: printing(claudeStdout(BLOCKED('tooling-defect'))) });
       delete s.draftsDir;
       await runWorker(s);
-      expect(listDraftKeys(join(ops, 'drafts'))).toHaveLength(1);
+      expect(listDraftKeys(join(operationsRoot, 'drafts'))).toHaveLength(1);
     } finally {
       if (prev === undefined) delete process.env.WE_OPERATIONS_DIR; else process.env.WE_OPERATIONS_DIR = prev;
     }
@@ -839,6 +923,7 @@ describe('wrapped verification waits', () => {
     if (mode === 'failure') h.io.spawnToCompletionFn = async () => { throw new Error('failed'); };
     else if (mode === 'aborted') h.io.isOperatorStop = () => true;
     else h.s.launcher = mode;
+    if (mode === 'codex-exec') h.s.argv = ['exec'];
     h.io.awaitingVerify = () => { throw new Error('must not inspect await store'); };
     await runWorker(h.s, h.io);
   });

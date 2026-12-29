@@ -18,7 +18,7 @@ import { resolveOrgAwareShimDir, shimGhPath } from './gh-app-shim.mjs';
 import { GITHUB_APP_ROLES } from './github-app-identity.mjs';
 import { WORKER_MARKER_ENV, WORKER_MARKER_VALUE, markWorkerEnv } from '../operations/session-role.mjs';
 import { loadAccountMap } from './claude-account.mjs';
-import { CODEX_OUTSIDE_ACCESS_OFF } from './codex-model-routing.mjs';
+import { CODEX_OUTSIDE_ACCESS_OFF, STRICT_ENV_VALUES, envValueToHandOn } from './codex-model-routing.mjs';
 
 /** Launcher-owned env keys that the agent's own shells must also receive (codex policy.set, claude --settings env). */
 export const LAUNCHER_POLICY_KEYS = Object.freeze(['PATH', 'HOME', 'SHELL', 'TMPDIR', 'BASH_ENV', 'ENV', 'ZDOTDIR', 'WE_GH_DAEMON_CALLER',
@@ -114,10 +114,10 @@ function callerEnv(env, agent) {
  * Names that make a tool stricter are handed on to a Codex agent. The service name is the launcher's own, never a
  * caller value. The others are taken only with a strict value, so a caller can't use them to loosen anything.
  */
-const STRICT_VALUES = Object.freeze({ WE_OVERLAY_NO_PR: ['refuse'], WE_GITHUB_AUTH: ['app'], WE_DISPATCH_SUPERVISION_ENFORCE: ['1', 'true', 'on'] });
 function stricterEnv(caller) {
-  const strict = Object.entries(STRICT_VALUES).flatMap(([key, values]) => {
-    const value = [caller[key], process.env[key]].find(entry => values.includes(entry));
+  const strict = Object.entries(STRICT_ENV_VALUES).flatMap(([key, values]) => {
+    const found = [caller[key], process.env[key]].map(entry => envValueToHandOn(key, entry)).filter(entry => entry !== undefined);
+    const value = found.find(entry => values.includes(entry)) ?? found[0];
     return value === undefined ? [] : [[key, value]];
   });
   const service = process.env.XPC_SERVICE_NAME;

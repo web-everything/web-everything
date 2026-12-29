@@ -17,8 +17,11 @@ describe('the probe starts codex without web search and connected apps', () => {
     '--ignore-user-config', '-c', 'mcp_servers={}',
   ];
 
-  /** Runs the probe with a PATH that holds only a made-up codex, so the real one cannot be started. */
-  function probeWith(refuses) {
+  /**
+   * Runs the probe in an invented environment whose PATH holds only a made-up codex, so the real one cannot be started.
+   * Of each start's environment only the names in `checked` are written down.
+   */
+  function probeWith(refuses, invented = {}, checked = []) {
     const dir = mkdtempSync(join(tmpdir(), 'made-up-codex-'));
     const seen = join(dir, 'starts.jsonl');
     writeFileSync(join(dir, 'codex'), [
@@ -26,20 +29,24 @@ describe('the probe starts codex without web search and connected apps', () => {
       "const fs = require('node:fs');",
       'const argv = process.argv.slice(2);',
       `fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify(argv) + '\\n');`,
+      `const checked = ${JSON.stringify(checked)}.filter((name) => name in process.env);`,
+      `fs.appendFileSync(${JSON.stringify(join(dir, 'envs.jsonl'))}, JSON.stringify(Object.fromEntries(checked.map((name) => [name, process.env[name]]))) + '\\n');`,
       `if (argv.includes(${JSON.stringify(refuses)})) process.exit(1);`,
       "fs.writeFileSync(argv[argv.indexOf('-o') + 1], JSON.stringify({ outcome: 'done', note: 'hi' }));",
       `console.log(JSON.stringify({ type: 'thread.started', thread_id: 'thread-9' }));`,
       '',
     ].join('\n'), { mode: 0o755 });
-    vi.stubEnv('PATH', dir);
+    const real = process.env;
+    process.env = { ...invented, PATH: dir, HOME: dir, TMPDIR: tmpdir() };
     const written = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     try {
       const code = main(['--only=codex', '--json']);
       const out = JSON.parse(written.mock.calls.map((call) => call[0]).join(''));
-      return { code, out, starts: readFileSync(seen, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) };
+      const lines = (file) => readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+      return { code, out, starts: lines(seen), environments: lines(join(dir, 'envs.jsonl')) };
     } finally {
       written.mockRestore();
-      vi.unstubAllEnvs();
+      process.env = real;
       rmSync(dir, { recursive: true, force: true });
     }
   }
@@ -50,6 +57,19 @@ describe('the probe starts codex without web search and connected apps', () => {
     expect(starts).toHaveLength(3);
     for (const argv of starts) expect(argv.slice(0, OUTSIDE_ACCESS_OFF.length + 1)).toEqual(['exec', ...OUTSIDE_ACCESS_OFF]);
     expect(starts[2].slice(OUTSIDE_ACCESS_OFF.length + 1, OUTSIDE_ACCESS_OFF.length + 3)).toEqual(['resume', 'thread-9']);
+  });
+
+  it('every start gets the listed variables and no other', () => {
+    const invented = {
+      MADE_UP_TOKEN: 'made-up-1', NOT_LISTED: 'made-up-2', CI: 'true', LANE_SESSION: 'made-up-3', WE_CODEX_PASS_ENV: 'ASKED_ONE',
+      ASKED_ONE: 'yes', WE_OVERLAY_NO_PR: 'refuse', WE_GITHUB_AUTH: 'app', GH_CALLER: 'made-up-pass',
+    };
+    const { environments } = probeWith('nothing-is-refused', invented, Object.keys(invented));
+    expect(environments).toHaveLength(3);
+    for (const env of environments) {
+      for (const name of ['MADE_UP_TOKEN', 'NOT_LISTED', 'WE_CODEX_PASS_ENV', 'CI', 'LANE_SESSION']) expect(env, name).not.toHaveProperty(name);
+      expect(env).toMatchObject({ ASKED_ONE: 'yes', WE_OVERLAY_NO_PR: 'refuse', WE_GITHUB_AUTH: 'app', GH_CALLER: 'made-up-pass' });
+    }
   });
 
   it('an unknown setting is reported as not honored, after one start', () => {

@@ -127,12 +127,21 @@ import { dirname, join } from 'node:path';
 
 import { spawnToCompletion } from '../lib/spawn-to-completion.mjs';
 import {
-  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, assertCodexModel, resolveCodexEffort,
+  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, assertCodexModel, resolveCodexEffort, codexStartEnv,
 } from '../lib/codex-model-routing.mjs';
 import { buildNativeDenyCodexArgs } from '../lib/isolation-provider.mjs';
 import { REPO_ROOT } from './minimal-context-provider.mjs';
 import { usageReportSecretDir } from '../lib/usage-report-secret-paths.mjs';
 import { recordTokenUsage } from './telemetry-store.mjs';
+
+/**
+ * What a delivery, fix or CI-repair agent's commands read on top of the shared variable list: its working folders, its
+ * session and item, where its report goes, and the marks that say it is a dispatched worker.
+ */
+export const CODEX_DELIVERY_ENV_NAMES = Object.freeze([
+  'LANE', 'IMPL_LANE', 'DELIVERY_SESSION', 'DELIVERY_ITEM', 'ATTEMPT_TAG', 'OPERATION_DELIVERY_REPORTS_DIR',
+  'OPERATION_COMPLETIONS_DIR', 'WE_DISPATCH_KIND', 'WE_CONVEYOR_WORKER',
+]);
 
 /** The binary. Named, not inlined, for the same reason `codex-judge-spawn.mjs#CODEX_CLI` is. */
 export const CODEX_CLI = 'codex';
@@ -455,13 +464,15 @@ export function readCodexThreadId(sessionSlug, repoRoot = REPO_ROOT) {
  * note. `killSignal: 'SIGKILL'` mirrors `dispatch-lane-io.mjs#spawnAgentToCompletion`: a wedged agent is still
  * reclaimed when the caller's `timeout` fires.
  */
-export function defaultSpawnCodexAgent(argv, opts = {}, io = {}) {
+export async function defaultSpawnCodexAgent(argv, opts = {}, io = {}) {
   return spawnToCompletion(CODEX_CLI, argv, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 64 * 1024 * 1024,
     killSignal: 'SIGKILL',
     ...opts,
+    // Codex starts with the listed variables only, plus the ones its own commands read.
+    env: codexStartEnv(opts.env ?? process.env, CODEX_DELIVERY_ENV_NAMES),
   }, io);
 }
 

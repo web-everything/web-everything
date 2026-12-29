@@ -127,7 +127,7 @@ import { withCodexUsage } from './lib/codex-usage-ledger.mjs';
 import { admissionLockRoot } from './readiness/heavy-admission.mjs';
 
 import {
-  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, CODEX_TIER_EFFORT, assertCodexModel, resolveCodexEffort, parseRolloutUsageBucket,
+  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, CODEX_START_ENV_ALLOWLIST, codexStartEnv,CODEX_TIER_EFFORT, assertCodexModel, resolveCodexEffort, parseRolloutUsageBucket,
 } from './lib/codex-model-routing.mjs';
 import { resolveCodexTaskRoute } from './lib/codex-task-route.mjs';
 
@@ -247,39 +247,7 @@ export function assertResumeRequest({ resumeThreadId, ephemeral = false, outputS
   }
 }
 
-/** The variables a build's Codex gets from its caller. Anything else is left behind. */
-export const CODEX_BUILD_ENV_ALLOWLIST = Object.freeze([
-  'HOME', 'PATH', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'TERM', 'USER', 'LOGNAME', 'SHELL',
-  'CODEX_HOME', 'CODEX_JOBS_DIR', 'NODE_OPTIONS', 'DIFF_COVERAGE_BASE', 'LANE_POOL_ROOT', 'GIT_INDEX_FILE',
-  'GIT_LITERAL_PATHSPECS', 'DEVELOPER_DIR', 'WE_CODEX_SHIM_DIR', 'WE_CODEX_TRANSCRIPT_CHECK_MODE',
-  'WE_HEAVY_ADMISSION_HELD',
-  // A name that makes a tool stricter is never dropped.
-  'WE_CONVEYOR_WORKER', 'WE_GH_DAEMON_CALLER', 'XPC_SERVICE_NAME', 'WE_GH_AUTH_PERSONAL_FALLBACK', 'WE_GITHUB_APP_ROLE',
-  'WE_OVERLAY_NO_PR', 'WE_GITHUB_AUTH', 'WE_DISPATCH_SUPERVISION_ENFORCE', 'GH_CALLER',
-  'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID',
-  'CLAUDE_CONFIG_DIR', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME',
-]);
-
-const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const NEVER_PASSED = /TOKEN|SECRET|PASSWORD|CREDENTIAL|KEY|^SSH_AUTH_SOCK$|^SSH_AGENT_PID$/i;
-const PASS_ENV_MAX = 20;
-
-/**
- * PURE. The listed variables, plus the further names the caller puts in `WE_CODEX_PASS_ENV` (commas between them).
- * A name that may never pass, or a list that is not one of names, refuses the start. An entry that is not a name is
- * not repeated in the message, since it could be a value put there by mistake.
- */
-export function codexBuildEnv(env = process.env) {
-  const extra = String(env.WE_CODEX_PASS_ENV ?? '').split(',').map((name) => name.trim()).filter(Boolean);
-  const refuse = (why) => { throw new TypeError(`codex-direct-task: WE_CODEX_PASS_ENV ${why}; Codex was not started`); };
-  if (extra.length > PASS_ENV_MAX) refuse(`holds more than ${PASS_ENV_MAX} names`);
-  extra.forEach((name, i) => {
-    if (!ENV_NAME.test(name)) refuse(`entry ${i + 1} is not a variable name`);
-    if (NEVER_PASSED.test(name)) refuse(`names ${name}, which is never passed on`);
-  });
-  const names = [...CODEX_BUILD_ENV_ALLOWLIST, ...extra.filter((name) => name !== 'WE_CODEX_PASS_ENV')];
-  return Object.fromEntries(names.filter((name) => env[name] !== undefined).map((name) => [name, env[name]]));
-}
+export { CODEX_START_ENV_ALLOWLIST as CODEX_BUILD_ENV_ALLOWLIST, codexStartEnv as codexBuildEnv };
 
 /** R650: directory of refusing vitest/playwright/npx shims, prepended to PATH inside Codex runs only. */
 export const CODEX_SHIM_DIR = resolve(process.env.WE_CODEX_SHIM_DIR || join(dirname(new URL(import.meta.url).pathname), 'codex-shims'));
@@ -1181,7 +1149,7 @@ export async function runCodexDirectExec({
   route ??= resolveCodexTaskRoute({ kind: taskKind ?? (review ? 'review' : 'worker'), size, epic, decision, care, mandatoryLens, model, effort, env, log });
   const argv = buildCodexDirectTaskArgv({ env, route, cwd: dir, outputLastMessageFile, outputSchemaFile, model, effort, ephemeral, review, writableRoots, tempRoot, resumeThreadId });
   // Before anything is written or started, so a refused name leaves nothing behind.
-  const buildEnv = review ? undefined : codexBuildEnv(env);
+  const startEnv = codexStartEnv(env);
   const prompt = preflight ? `Run exactly this command once in the target checkout: ${SANDBOX_PREFLIGHT_COMMAND}\nDo not run any other command. Do not modify files. Return the command result through command execution.` : buildCodexPrompt(task, { review, policy, dir });
   writeFileSync(logFile, '', { flag: resumeThreadId ? 'a' : 'w' });
   // A resumed turn that emits no final file must not reuse an earlier completion report.
@@ -1190,8 +1158,8 @@ export async function runCodexDirectExec({
   return new Promise((resolvePromise, reject) => {
     let child;
     try {
-      // The build starts without variables it doesn't need: a build gets only the listed ones, a review all but two.
-      const { SSH_AUTH_SOCK, SSH_AGENT_PID, ...childEnv } = review ? env : { ...buildEnv, PATH: codexShimPath(env), ...(tempRoot ? { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot } : {}) };
+      // Codex starts without variables it doesn't need: build and review get the listed ones only.
+      const childEnv = review ? startEnv : { ...startEnv, PATH: codexShimPath(env), ...(tempRoot ? { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot } : {}) };
       child = spawnFn(cli, argv, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], detached: true, env: childEnv });
     } catch (e) {
       reject(Object.assign(new Error(`codex-direct-task: could not start \`${cli}\`: ${e.message}`, { cause: e }), { code: e.code, errno: e.errno }));
@@ -1393,6 +1361,8 @@ export function validateSandboxPreflight(run, root) {
  * @returns {Promise<object>} the full report — see the CLI's `--json` output for its exact shape.
  */
 export async function codexDirectTask(opts = {}) {
+  // First of all, so a refused name in WE_CODEX_PASS_ENV leaves no folder, clone or file behind.
+  codexStartEnv(opts.env);
   if (opts.dir) return runCodexDirectTask(opts);
   const guard = createScratchGuard({ execFn: opts.execFn });
   let report;

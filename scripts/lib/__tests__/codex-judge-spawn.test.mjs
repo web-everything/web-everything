@@ -42,6 +42,7 @@ import {
   persistCodexJudgeTranscript,
 } from '../codex-judge-spawn.mjs';
 import { JudgeTimeoutError } from '../judge-spawn.mjs';
+import { codexStartEnv } from '../codex-model-routing.mjs';
 
 const SHAPE = {
   type: 'object',
@@ -405,6 +406,40 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
 
   it.each([['as it is', {}], ['with a scratch HOME', { scratchHome: '/tmp/s' }]])('%s: names that make a tool stricter are handed on', (_way, options) => {
     expect(defaultCodexSpawnEnv(STRICTER, options)).toMatchObject(STRICTER);
+  });
+
+  it.each([
+    ['WE_GITHUB_AUTH', 'personal'], ['WE_GH_AUTH_PERSONAL_FALLBACK', 'allow'], ['WE_OVERLAY_NO_PR', 'warn'],
+    ['WE_GITHUB_AUTH', ''], ['WE_DISPATCH_SUPERVISION_ENFORCE', 'off'], ['WE_DISPATCH_SUPERVISION_ENFORCE', ' FALSE '],
+    ['WE_DISPATCH_SUPERVISION_ENFORCE', ' '],
+  ])('%s=%s is not handed on', (name, value) => {
+    expect(defaultCodexSpawnEnv({ PATH: '/usr/bin', [name]: value })).toEqual({ PATH: '/usr/bin' });
+    expect(defaultCodexSpawnEnv({ [name]: value }, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s' });
+  });
+
+  it.each([
+    ['WE_GITHUB_AUTH', ' APP ', 'app'], ['WE_GH_AUTH_PERSONAL_FALLBACK', 'Refuse', 'refuse'], ['WE_OVERLAY_NO_PR', ' refuse\n', 'refuse'],
+    ['WE_DISPATCH_SUPERVISION_ENFORCE', ' ON ', 'on'], ['WE_DISPATCH_SUPERVISION_ENFORCE', 'TRUE', 'true'],
+    ['WE_DISPATCH_SUPERVISION_ENFORCE', 'ture', 'ture'],
+  ])('%s=%s is handed on as %s', (name, value, handed) => {
+    expect(defaultCodexSpawnEnv({ [name]: value })).toEqual({ [name]: handed });
+  });
+
+  it('the judge list is this one, name for name', () => {
+    expect([...CODEX_SPAWN_ENV_ALLOWLIST]).toEqual([
+      'HOME', 'PATH', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'TERM', 'USER', 'LOGNAME', 'SHELL',
+      'WE_CONVEYOR_WORKER', 'WE_GH_DAEMON_CALLER', 'XPC_SERVICE_NAME', 'WE_GH_AUTH_PERSONAL_FALLBACK', 'WE_GITHUB_APP_ROLE',
+      'WE_OVERLAY_NO_PR', 'WE_GITHUB_AUTH', 'WE_DISPATCH_SUPERVISION_ENFORCE', 'GH_CALLER',
+      'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID',
+    ]);
+  });
+
+  it('no listed name looks like a secret, save two that only go with a strict value', () => {
+    const refused = CODEX_SPAWN_ENV_ALLOWLIST.filter((name) => {
+      try { codexStartEnv({ WE_CODEX_PASS_ENV: name }); return false; } catch { return true; }
+    });
+    expect(refused).toEqual(['WE_GH_AUTH_PERSONAL_FALLBACK', 'WE_GITHUB_AUTH']);
+    for (const name of refused) expect(defaultCodexSpawnEnv({ [name]: 'made-up-secret' }), name).toEqual({});
   });
 
   it('none of those names is made up when the source has none', () => {

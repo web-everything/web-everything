@@ -24,6 +24,7 @@ import {
   mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync,
 } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
@@ -202,7 +203,7 @@ describe('the delivery agent runs without web search and connected apps', () => 
         '',
       ].join('\n'), { mode: 0o755 });
       const argv = buildCodexDeliveryArgv({ prompt: 'P', cwd: dir, denyPaths: DENY, ...options });
-      await expect(defaultSpawnCodexAgent(argv, { cwd: dir }, { spawnFn: (_cli, args, opts) => spawn(cli, args, opts) }))
+      await expect(defaultSpawnCodexAgent(argv, { cwd: dir, env: { PATH: '/usr/bin:/bin' } }, { spawnFn: (_cli, args, opts) => spawn(cli, args, opts) }))
         .rejects.toThrow();
       const starts = readFileSync(seen, 'utf8').trim().split('\n');
       expect(starts).toHaveLength(1);
@@ -210,6 +211,48 @@ describe('the delivery agent runs without web search and connected apps', () => 
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('the delivery agent starts with the listed variables only', () => {
+  /** A made-up codex, found on the PATH it is given and really started; of its environment it writes down the names asked about. */
+  async function environmentOf(env) {
+    const dir = mkdtempSync(join(tmpdir(), 'made-up-codex-'));
+    try {
+      const seen = join(dir, 'env.json');
+      writeFileSync(join(dir, 'codex'), [
+        `#!${process.execPath}`,
+        `const checked = ${JSON.stringify(Object.keys(env))}.filter((name) => name in process.env);`,
+        `require('node:fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.fromEntries(checked.map((name) => [name, process.env[name]]))));`,
+        '',
+      ].join('\n'), { mode: 0o755 });
+      await defaultSpawnCodexAgent(['exec'], { cwd: dir, env: { ...env, PATH: `${dir}:/usr/bin:/bin` } });
+      return JSON.parse(readFileSync(seen, 'utf8'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const made = () => `made-up-${randomUUID()}`;
+
+  it('gets what its commands read, and nothing else of the caller', async () => {
+    const left = {
+      GH_TOKEN: made(), GITHUB_TOKEN: made(), [`MADE_UP_${randomBytes(4).toString('hex').toUpperCase()}_TOKEN`]: made(),
+      SSH_AUTH_SOCK: made(), NOT_LISTED: made(), CI: 'true', LANE_SESSION: made(),
+    };
+    const kept = {
+      LANE: '/made-up/lane', IMPL_LANE: '/made-up/impl', DELIVERY_SESSION: 'conveyor-1', DELIVERY_ITEM: '1',
+      ATTEMPT_TAG: 'b', OPERATION_DELIVERY_REPORTS_DIR: '/made-up/reports', OPERATION_COMPLETIONS_DIR: '/made-up/done',
+      WE_DISPATCH_KIND: 'delivery', WE_CONVEYOR_WORKER: '1', LANE_POOL_ROOT: '/made-up/pool',
+      WE_OVERLAY_NO_PR: 'refuse', WE_GITHUB_AUTH: 'app', GH_CALLER: 'made-up-pass',
+    };
+    const seen = await environmentOf({ ...left, ...kept, WE_CODEX_PASS_ENV: 'ASKED_ONE', ASKED_ONE: 'yes' });
+    for (const name of [...Object.keys(left), 'WE_CODEX_PASS_ENV']) expect(seen, name).not.toHaveProperty(name);
+    expect(seen).toMatchObject({ ...kept, ASKED_ONE: 'yes' });
+  });
+
+  it('refuses to start when asked to pass a name that never passes', async () => {
+    await expect(environmentOf({ WE_CODEX_PASS_ENV: 'MADE_UP_TOKEN' })).rejects.toThrow(/names MADE_UP_TOKEN, which is never passed on/);
   });
 });
 

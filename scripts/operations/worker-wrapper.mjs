@@ -38,7 +38,7 @@ import {
   defaultDraftsDir, defaultOperationsDir, envelopeFromLegacy, legacyOutcomeWord, resolvePostmortemMode, routeWorkerResult, settleWorkerResult,
   writeProductFixDraft,
 } from './worker-result-router.mjs';
-import { CODEX_OUTSIDE_ACCESS_OFF } from '../lib/codex-model-routing.mjs';
+import { CODEX_OUTSIDE_ACCESS_OFF, codexStartEnv } from '../lib/codex-model-routing.mjs';
 import { sanitizeSpawnEnv } from '../lib/gh-app-shim.mjs';
 import { withCodexUsage } from '../lib/codex-usage-ledger.mjs';
 import { spawnToCompletion } from '../lib/spawn-to-completion.mjs';
@@ -119,14 +119,43 @@ export const STRUCTURED_OUTPUT_SUFFIX = [
   'Everything else in the brief above (including its report commands) still applies.',
 ].join('\n');
 
+/** What a Codex worker's commands read on top of the shared variable list: the worker mark and the two record folders. */
+export const CODEX_WORKER_ENV_NAMES = Object.freeze(['WE_CONVEYOR_WORKER', 'OPERATION_COMPLETIONS_DIR', 'WE_OPERATIONS_DIR']);
+
+/** The `codex exec` options whose next argument is their value, whatever it reads. */
+const CODEX_EXEC_VALUE_OPTIONS = new Set([
+  '-c', '--config', '--enable', '--disable', '-i', '--image', '-m', '--model', '--local-provider', '-s', '--sandbox',
+  '-p', '--profile', '-C', '--cd', '--add-dir', '--output-schema', '--color', '-o', '--output-last-message',
+]);
+
+/** PURE. The arguments without the bare flags the shared list already holds. A value and all after `--` stay. */
+function withoutRepeatedFlags(args) {
+  const out = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--') return [...out, ...args.slice(i)];
+    if (args[i] === '--strict-config' || args[i] === '--ignore-user-config') continue;
+    out.push(args[i]);
+    if (CODEX_EXEC_VALUE_OPTIONS.has(args[i]) && i + 1 < args.length) out.push(args[++i]);
+  }
+  return out;
+}
+
 /**
  * A Codex worker runs without web search and connected apps: the shared list stands directly after `exec`. Codex
- * accepts its two bare flags only once, so a copy further along the argv is left out. Other argv is untouched.
+ * accepts its two bare flags only once, so a copy further along the argv is left out. Arguments that do not begin with
+ * `exec` are refused: the list has no place to stand in them.
  */
 export function codexExecArgv(argv) {
-  if (argv[0] !== 'exec') return argv;
-  const once = ['--strict-config', '--ignore-user-config'];
-  return ['exec', ...CODEX_OUTSIDE_ACCESS_OFF, ...argv.slice(1).filter((a) => !once.includes(a))];
+  if (!Array.isArray(argv) || argv[0] !== 'exec') {
+    throw new TypeError('operations: a codex-exec worker needs arguments that begin with `exec`; Codex was not started');
+  }
+  return ['exec', ...CODEX_OUTSIDE_ACCESS_OFF, ...withoutRepeatedFlags(argv.slice(1))];
+}
+
+/** The child's environment: hygiene and the worker mark for every launcher, and for Codex the listed variables only. */
+function workerEnv(spec) {
+  const env = markWorkerEnv(sanitizeSpawnEnv(spec.env ?? process.env));
+  return spec.launcher === 'codex-exec' ? codexStartEnv(env, CODEX_WORKER_ENV_NAMES) : env;
 }
 
 /** 117 S3b regression 2026-10-08: resume the same print-mode session with all launch flags intact. */
@@ -305,6 +334,9 @@ async function runWorkerOnce(spec, io, stop) {
   const resultFile = spec.resultFile ? resolve(spec.cwd ?? process.cwd(), spec.resultFile) : null;
   const timeoutMs = Number.isInteger(spec.timeoutMs) && spec.timeoutMs > 0 ? spec.timeoutMs : DEFAULT_TIMEOUT_MS;
   const base = { session: spec.session, role: spec.role, launcher: spec.launcher, model: spec.model ?? null, pr: spec.pr ?? null, item: spec.item ?? null, sessionId: spec.sessionId ?? null, cwd: spec.cwd ?? null };
+  // Arguments without `exec` first, or a further name that may not pass, refuse the worker here, before any record is
+  // written or file removed.
+  if (spec.launcher === 'codex-exec') { codexExecArgv(spec.argv); codexStartEnv(spec.env ?? process.env); }
   const headBefore = head();
 
   let started = newEnvelopeRecord({ ...base, headBefore, timeoutMs, now });
@@ -394,7 +426,7 @@ async function runWorkerOnce(spec, io, stop) {
       const launch = () => spawnToCompletionFn(spec.command, spec.launcher === 'codex-exec' ? codexExecArgv(argv) : argv, {
         // EVERY launch path gets the same env hygiene (a static GH_TOKEN stripped, the worker marker set), not just the callers that
         // happen to pass a sanitising spawn: the detached CLI and any future launcher inherit it here.
-        cwd: spec.cwd, env: markWorkerEnv(sanitizeSpawnEnv(spec.env ?? process.env)), timeout: Math.max(1, deadlineMs - clock()), killSignal: 'SIGKILL',
+        cwd: spec.cwd, env: workerEnv(spec), timeout: Math.max(1, deadlineMs - clock()), killSignal: 'SIGKILL',
         stdio: ['ignore', 'pipe', 'pipe'], // stdin closed: codex hangs on an open pipe (S0)
       }, { spawnFn: spawnWithPid });
       const out = spec.launcher === 'codex-exec' ? await withCodexUsage({ model: spec.model ?? (argv.includes('-m') ? argv[argv.indexOf('-m') + 1] : null), effort: spec.effort ?? argv.find(a => a.startsWith('model_reasoning_effort='))?.split('=')[1], taskKind: spec.taskKind ?? spec.role, caller: 'worker-wrapper.mjs', repo: spec.repo, pr: spec.pr, card: spec.item, cwd: spec.cwd }, launch, { env: spec.env ?? process.env }) : await launch();
@@ -583,6 +615,8 @@ export function preserveLegacyWords(envelope, legacy) {
 export function launchDetached(spec, { specDir, spawnFn = spawn, nodePath = process.execPath, entry = fileURLToPath(import.meta.url) } = {}) {
   if (!specDir) throw new TypeError('operations: launchDetached needs specDir');
   if (!isValidSessionSlug(spec?.session)) throw new TypeError(`operations: launchDetached: invalid session slug ${JSON.stringify(spec?.session)}`);
+  // The same two refusals as runWorker, here too: the detached wrapper's own refusal would not be seen by the caller.
+  if (spec.launcher === 'codex-exec') { codexExecArgv(spec.argv); codexStartEnv(spec.env ?? process.env); }
   mkdirSync(specDir, { recursive: true, mode: 0o700 });
   const specFile = join(specDir, `${spec.session}.spec.json`);
   // The spec file never carries `env` (it can hold tokens): the detached child inherits the launcher's environment

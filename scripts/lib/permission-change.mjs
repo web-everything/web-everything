@@ -79,6 +79,7 @@ const MAX_WORKFLOW_LINE_CHARS = 4000;
  */
 export const SANDBOX_BEARING_FILES = [
   'scripts/lib/agent-launch.mjs',
+  'scripts/operations/worker-wrapper.mjs',
   'scripts/bootstrap-session.mjs',
   'scripts/codex-direct-task.mjs',
   'scripts/conveyor/health-investigate-dispatch.mjs',

@@ -421,6 +421,15 @@ describe('a Codex agent gets the names that make a tool stricter', () => {
       WE_GH_AUTH_PERSONAL_FALLBACK: 'refuse', WE_GITHUB_APP_ROLE: 'reviewer' });
   });
 
+  it('a strict value goes as the plain one, and an unknown supervision value goes on for its reader to stop on', () => {
+    unset();
+    const spec = buildAgentInvocation(codex({ env: { PATH: binDir, WE_OVERLAY_NO_PR: ' refuse ', WE_GITHUB_AUTH: 'App', WE_DISPATCH_SUPERVISION_ENFORCE: 'ture' } }), seam());
+    expect(spec.options.env).toMatchObject({ WE_OVERLAY_NO_PR: 'refuse', WE_GITHUB_AUTH: 'app', WE_DISPATCH_SUPERVISION_ENFORCE: 'ture' });
+    vi.stubEnv('WE_DISPATCH_SUPERVISION_ENFORCE', ' On ');
+    const both = buildAgentInvocation(codex({ env: { PATH: binDir, WE_DISPATCH_SUPERVISION_ENFORCE: 'ture' } }), seam());
+    expect(both.options.env.WE_DISPATCH_SUPERVISION_ENFORCE).toBe('on');
+  });
+
   it('nothing is made up, and a value that is not the strict one is not taken from the caller', () => {
     unset();
     for (const env of [{ PATH: binDir }, { PATH: binDir, WE_OVERLAY_NO_PR: 'warn', WE_GITHUB_AUTH: 'personal', WE_DISPATCH_SUPERVISION_ENFORCE: 'off' }]) {

@@ -88,7 +88,7 @@ import {
 import { tmpdir, homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, assertCodexModel } from './codex-model-routing.mjs';
+import { CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, assertCodexModel, envValueToHandOn } from './codex-model-routing.mjs';
 import { resolveCodexTaskRoute } from './codex-task-route.mjs';
 import { resolveAiRouting, aiRoutingInputs } from './ai-routing.mjs';
 
@@ -328,7 +328,8 @@ export const CODEX_SPAWN_ENV_ALLOWLIST = Object.freeze([
 export function defaultCodexSpawnEnv(sourceEnv = process.env, { scratchHome } = {}) {
   const out = {};
   for (const key of CODEX_SPAWN_ENV_ALLOWLIST) {
-    if (sourceEnv[key] !== undefined) out[key] = sourceEnv[key];
+    const value = envValueToHandOn(key, sourceEnv[key]);
+    if (value !== undefined) out[key] = value;
   }
   if (typeof scratchHome === 'string' && scratchHome.length > 0) {
     const codexHome = sourceEnv.CODEX_HOME || (sourceEnv.HOME ? join(sourceEnv.HOME, '.codex') : undefined);
