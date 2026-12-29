@@ -3349,6 +3349,33 @@ test.describe('a view that is taken out of the document', () => {
     expect(await place(page)).toBe(900);
   });
 
+  // The guard hears of the kind of step that led to the page. A visit that goes on after a move keeps its kind.
+  for (const { what, failed, entry, kind } of [
+    { what: 'a visit under way, at its own entry, goes on as what it was', failed: false, entry: false, kind: 'replace' },
+    { what: 'a visit under way, at another entry with the same address, is a new one', failed: false, entry: true, kind: 'push' },
+    { what: 'a visit that failed is a new one', failed: true, entry: false, kind: 'push' },
+    { what: 'a visit that failed, at another entry with the same address, is a new one', failed: true, entry: true, kind: 'push' },
+  ]) {
+    test(`put back later: ${what}`, async ({ page }) => {
+      await open(page, '/app/b');
+      await shows(page, 'b');
+      await page.evaluate((fails) => {
+        const { t } = window as any;
+        t.kinds = [];
+        t.answer = (to: any) => { t.kinds.push(to.navigationType); if (fails && t.kinds.length === 1) throw new Error('no answer'); return t.wait(); };
+      }, failed);
+      await run(page, 'go', failed, '/app/asked', { history: 'replace' });
+      await poll(() => read(page, 'kinds')).toEqual(['replace']);
+      await page.evaluate(() => { const view = (window as any).view = document.querySelector('route-view')!; view.remove(); });
+      await settled(page);
+      if (entry) await page.evaluate(() => { history.pushState(null, '', location.href); });
+      await page.evaluate(() => { document.body.append((window as any).view); });
+      await poll(() => read(page, 'kinds')).toEqual(['replace', kind]);
+      await answer(page, failed ? 0 : 1, true);
+      await shows(page, 'asked');
+    });
+  }
+
   test('a failed Back after the view was moved leaves the old page in its place', async ({ page }) => {
     await open(page, '/app/asked');
     await shows(page, 'asked');

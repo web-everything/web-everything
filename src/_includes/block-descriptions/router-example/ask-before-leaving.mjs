@@ -2,6 +2,8 @@
 // pages it guards: a guard is not told which router asks. So each router gets one of its own, under its own name, and one
 // that takes the place of another gets a new one:
 //   guards.confirmUnsaved = askBeforeLeaving(showDialog, document.querySelector('route-view'));
+// A yes is to the step, not to its state, and it isn't used up: until a page is drawn or the person says no, the page's own
+// scripts can send the same step with the same info once more, also with another state, and nobody is asked.
 // Needs the Navigation API. Without it, ask with confirm() instead.
 class Agreed extends Map {} // a kind of its own: a Map that the page itself gives as info holds no yes
 export function askBeforeLeaving(ask, view) {
