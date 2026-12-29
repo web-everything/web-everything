@@ -286,6 +286,11 @@ export const CODEX_CLI = 'codex';
  */
 export const CODEX_SPAWN_ENV_ALLOWLIST = Object.freeze([
   'HOME', 'PATH', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL', 'TERM', 'USER', 'LOGNAME', 'SHELL',
+  // A name that makes a tool stricter is never dropped. None of these holds a secret.
+  'WE_CONVEYOR_WORKER', 'WE_GH_DAEMON_CALLER', 'XPC_SERVICE_NAME', 'WE_GH_AUTH_PERSONAL_FALLBACK', 'WE_GITHUB_APP_ROLE',
+  'WE_OVERLAY_NO_PR', 'WE_GITHUB_AUTH', 'WE_DISPATCH_SUPERVISION_ENFORCE', 'GH_CALLER',
+  'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID',
+  // No config-directory names here: they would undo the scratch HOME below.
 ]);
 
 /**

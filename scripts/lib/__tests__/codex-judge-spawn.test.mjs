@@ -55,6 +55,7 @@ const OUTSIDE_ACCESS_OFF = [
   '--strict-config', '-c', 'web_search="disabled"',
   '--disable', 'apps', '--disable', 'plugins', '--disable', 'browser_use', '--disable', 'browser_use_external',
   '--disable', 'in_app_browser', '--disable', 'computer_use', '--disable', 'image_generation',
+  '--ignore-user-config', '-c', 'mcp_servers={}',
 ];
 
 describe('the judge runs without web search and connected apps — a made-up codex program, really started', () => {
@@ -133,7 +134,7 @@ describe('buildCodexJudgeArgv — the argv translation, per #3371\'s table', () 
     // Every element after `exec` is accounted for as a flag or a flag's OWN value. A stray positional prompt would
     // be an element with no flag before it; there is none.
     const argv = buildCodexJudgeArgv(base);
-    const FLAGS = new Set(['--json', '--output-schema', '--output-last-message', '-s', '--skip-git-repo-check', '--ephemeral', '-C', '-m', '-c', '--strict-config', '--disable']);
+    const FLAGS = new Set(['--json', '--output-schema', '--output-last-message', '-s', '--skip-git-repo-check', '--ephemeral', '-C', '-m', '-c', '--strict-config', '--disable', '--ignore-user-config']);
     expect(argv[0]).toBe('exec');
     for (let i = 1; i < argv.length; i += 1) {
       if (FLAGS.has(argv[i])) continue;
@@ -387,6 +388,27 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
   it('drops any credential-shaped var not on the allowlist, whatever it is named', () => {
     const out = defaultCodexSpawnEnv({ AWS_SECRET_ACCESS_KEY: 'x', NPM_TOKEN: 'y', SOME_FUTURE_SECRET: 'z' });
     expect(out).toEqual({});
+  });
+
+  /** Written out here on purpose, so that a change to the module's list shows up as a red test. */
+  const STRICTER = {
+    WE_CONVEYOR_WORKER: '1', WE_GH_DAEMON_CALLER: 'made-up-service', XPC_SERVICE_NAME: 'com.we.made-up',
+    WE_GH_AUTH_PERSONAL_FALLBACK: 'refuse', WE_GITHUB_APP_ROLE: 'observer', WE_OVERLAY_NO_PR: 'refuse', WE_GITHUB_AUTH: 'app',
+    WE_DISPATCH_SUPERVISION_ENFORCE: 'on', GH_CALLER: 'made-up-caller', CLAUDECODE: '1',
+    CLAUDE_CODE_SESSION_ID: 'made-up-session', CLAUDE_SESSION_ID: 'made-up-session-2', CODEX_THREAD_ID: 'made-up-thread',
+  };
+
+  it('CI and LANE_SESSION are not handed on, nor are config-directory names to the judge', () => {
+    const source = { CI: 'true', LANE_SESSION: 'made-up-lane', CLAUDE_CONFIG_DIR: '/made-up/claude', GH_CONFIG_DIR: '/made-up/gh', XDG_CONFIG_HOME: '/made-up/config' };
+    expect(defaultCodexSpawnEnv(source)).toEqual({});
+  });
+
+  it.each([['as it is', {}], ['with a scratch HOME', { scratchHome: '/tmp/s' }]])('%s: names that make a tool stricter are handed on', (_way, options) => {
+    expect(defaultCodexSpawnEnv(STRICTER, options)).toMatchObject(STRICTER);
+  });
+
+  it('none of those names is made up when the source has none', () => {
+    expect(defaultCodexSpawnEnv({ PATH: '/usr/bin' })).toEqual({ PATH: '/usr/bin' });
   });
 
   it('never returns the source object itself', () => {

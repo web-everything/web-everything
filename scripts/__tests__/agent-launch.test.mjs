@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { URL as NodeURL } from 'node:url';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, readdirSync, symlinkSync, realpathSync, unlinkSync, rmSync } from 'node:fs';
@@ -35,6 +35,39 @@ const refuses = (d, io, re) => expect(() => buildAgentInvocation(d, io)).toThrow
 const LOCALE_CASE = 'keeps only the explicit LC_ category names and drops any other LC_ key';
 beforeEach(({ task }) => { if (task.name !== LOCALE_CASE) fixture(); });
 afterEach(() => vi.restoreAllMocks());
+
+/** Written out here on purpose, so that a change to the shared list shows up as a red test. */
+const OUTSIDE_ACCESS_OFF = [
+  '--strict-config', '-c', 'web_search="disabled"',
+  '--disable', 'apps', '--disable', 'plugins', '--disable', 'browser_use', '--disable', 'browser_use_external',
+  '--disable', 'in_app_browser', '--disable', 'computer_use', '--disable', 'image_generation',
+  '--ignore-user-config', '-c', 'mcp_servers={}',
+];
+/** The codex argv past `exec` and the list, after checking that both stand first. */
+const afterList = (args) => {
+  expect(args.slice(0, OUTSIDE_ACCESS_OFF.length + 1)).toEqual(['exec', ...OUTSIDE_ACCESS_OFF]);
+  return args.slice(OUTSIDE_ACCESS_OFF.length + 1);
+};
+
+describe('a Codex agent runs without web search and connected apps', () => {
+  // A made-up codex that is really started; the real one never is. It exits 1 on a setting it does not know.
+  it.each([['fresh', {}], ['resume', { resumeThreadId: SID }]])('%s: codex starts with the list, and an unknown setting ends it', async (_way, extra) => {
+    const seen = join(root, 'starts.jsonl');
+    put(binDir, 'codex', [
+      `#!${process.execPath}`,
+      `require('node:fs').appendFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)) + '\\n');`,
+      "process.exit(process.argv.includes('image_generation') ? 1 : 0);",
+      '',
+    ].join('\n'));
+    const child = launchAgent(codex(extra), seam({ spawn }));
+    child.stdin.end();
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    expect(code).toBe(1);
+    const starts = readFileSync(seen, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    expect(starts).toHaveLength(1);
+    afterList(starts[0]);
+  });
+});
 
 describe('prompt text stays separate from flag values', () => {
   it.each([
@@ -195,7 +228,7 @@ describe('7 codex argv carries the launcher PATH', () => {
       const i = spec.args.indexOf(`shell_environment_policy.set.PATH=${JSON.stringify(spec.options.env.PATH)}`);
       expect(i).toBeGreaterThan(0);
       expect(spec.args[i - 1]).toBe('-c');
-      expect(spec.args.slice(0, 5)).toEqual(['exec', '--json', '-s', sandbox, '--skip-git-repo-check']);
+      expect(afterList(spec.args).slice(0, 4)).toEqual(['--json', '-s', sandbox, '--skip-git-repo-check']);
     });
     it(`${sandbox}: disables login shells and snapshots that can replace the guard PATH`, () => {
       const spec = buildAgentInvocation(codex({ sandbox }), seam());
@@ -257,8 +290,8 @@ describe('7 codex argv carries the launcher PATH', () => {
   });
   it('pins literal edit argv', () => {
     const spec = buildAgentInvocation(codex({ ephemeral: true, config: { model_reasoning_effort: 'high' } }), seam());
-    expect(spec.args.slice(0, 9)).toEqual(['exec', '--json', '-s', 'workspace-write', '--skip-git-repo-check', '-C', process.cwd(), '--ephemeral', '-m']);
-    expect(spec.args.slice(9, 12)).toEqual(['gpt-5.6-sol', '-c', 'model_reasoning_effort=high']);
+    expect(afterList(spec.args).slice(0, 8)).toEqual(['--json', '-s', 'workspace-write', '--skip-git-repo-check', '-C', process.cwd(), '--ephemeral', '-m']);
+    expect(afterList(spec.args).slice(8, 11)).toEqual(['gpt-5.6-sol', '-c', 'model_reasoning_effort=high']);
   });
 });
 
@@ -292,7 +325,7 @@ describe('closed grammar', () => {
     expect(io.resolveBinary).not.toHaveBeenCalled();
   });
   it('buildAgentArgs projects argv without launcher-owned flags', () => {
-    expect(buildAgentArgs(codex({ sandbox: 'read-only' }))).toEqual(['exec', '--json', '-s', 'read-only', '--skip-git-repo-check', '-C', process.cwd(), '-m', 'gpt-5.6-sol']);
+    expect(buildAgentArgs(codex({ sandbox: 'read-only' }))).toEqual(['exec', ...OUTSIDE_ACCESS_OFF, '--json', '-s', 'read-only', '--skip-git-repo-check', '-C', process.cwd(), '-m', 'gpt-5.6-sol']);
   });
 });
 
@@ -355,6 +388,44 @@ describe('14 worker marker and one launcher-owned key list (round 3)', () => {
     }
     for (const key of ['PATH', 'WE_GITHUB_APP_ROLE', 'WE_GH_DAEMON_CALLER', 'WE_GH_AUTH_PERSONAL_FALLBACK', 'WE_CONVEYOR_WORKER', 'SHELL', 'HOME', 'TMPDIR', 'BASH_ENV', 'ENV', 'ZDOTDIR']) {
       expect(LAUNCHER_POLICY_KEYS).toContain(key);
+    }
+  });
+});
+
+describe('a Codex agent gets the names that make a tool stricter', () => {
+  const NAMES = ['XPC_SERVICE_NAME', 'WE_OVERLAY_NO_PR', 'WE_GITHUB_AUTH', 'WE_DISPATCH_SUPERVISION_ENFORCE'];
+  // Stubbed first so that the old value comes back afterwards, then removed.
+  const unset = () => { for (const name of NAMES) { vi.stubEnv(name, ''); delete process.env[name]; } };
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('the launcher\'s own service name is handed on, never a caller value', () => {
+    unset();
+    vi.stubEnv('XPC_SERVICE_NAME', 'com.we.made-up');
+    const spec = buildAgentInvocation(codex({ env: { PATH: binDir, XPC_SERVICE_NAME: 'caller-value' } }), seam());
+    expect(spec.options.env.XPC_SERVICE_NAME).toBe('com.we.made-up');
+  });
+
+  it.each([['the caller', true], ['the launcher', false]])('the strict value set by %s is handed on', (_who, byCaller) => {
+    unset();
+    const strict = { WE_OVERLAY_NO_PR: 'refuse', WE_GITHUB_AUTH: 'app', WE_DISPATCH_SUPERVISION_ENFORCE: 'on' };
+    if (!byCaller) for (const [name, value] of Object.entries(strict)) vi.stubEnv(name, value);
+    const spec = buildAgentInvocation(codex({ env: { PATH: binDir, ...(byCaller ? strict : {}) } }), seam());
+    expect(spec.options.env).toMatchObject(strict);
+  });
+
+  it('the launcher-owned names keep their own strict values whatever the caller set', () => {
+    unset();
+    const spec = buildAgentInvocation(codex({ env: { PATH: binDir, WE_CONVEYOR_WORKER: '0', WE_GH_DAEMON_CALLER: '',
+      WE_GH_AUTH_PERSONAL_FALLBACK: 'allow', WE_GITHUB_APP_ROLE: 'worker' }, githubRole: 'reviewer' }), seam());
+    expect(spec.options.env).toMatchObject({ WE_CONVEYOR_WORKER: '1', WE_GH_DAEMON_CALLER: 'agent-launch',
+      WE_GH_AUTH_PERSONAL_FALLBACK: 'refuse', WE_GITHUB_APP_ROLE: 'reviewer' });
+  });
+
+  it('nothing is made up, and a value that is not the strict one is not taken from the caller', () => {
+    unset();
+    for (const env of [{ PATH: binDir }, { PATH: binDir, WE_OVERLAY_NO_PR: 'warn', WE_GITHUB_AUTH: 'personal', WE_DISPATCH_SUPERVISION_ENFORCE: 'off' }]) {
+      const spec = buildAgentInvocation(codex({ env }), seam());
+      for (const name of NAMES) expect(spec.options.env, name).not.toHaveProperty(name);
     }
   });
 });

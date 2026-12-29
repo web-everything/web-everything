@@ -1,9 +1,63 @@
 /**
  * @file worker-result-probe.test.mjs — the pure helpers of the S0 launcher probe (live runs are the PR evidence).
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 import { PROBE_SCHEMA, matchesProbeShape, tryParse, main } from '../worker-result-probe.mjs';
+
+describe('the probe starts codex without web search and connected apps', () => {
+  /** Written out here on purpose, so that a change to the shared list shows up as a red test. */
+  const OUTSIDE_ACCESS_OFF = [
+    '--strict-config', '-c', 'web_search="disabled"',
+    '--disable', 'apps', '--disable', 'plugins', '--disable', 'browser_use', '--disable', 'browser_use_external',
+    '--disable', 'in_app_browser', '--disable', 'computer_use', '--disable', 'image_generation',
+    '--ignore-user-config', '-c', 'mcp_servers={}',
+  ];
+
+  /** Runs the probe with a PATH that holds only a made-up codex, so the real one cannot be started. */
+  function probeWith(refuses) {
+    const dir = mkdtempSync(join(tmpdir(), 'made-up-codex-'));
+    const seen = join(dir, 'starts.jsonl');
+    writeFileSync(join(dir, 'codex'), [
+      `#!${process.execPath}`,
+      "const fs = require('node:fs');",
+      'const argv = process.argv.slice(2);',
+      `fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify(argv) + '\\n');`,
+      `if (argv.includes(${JSON.stringify(refuses)})) process.exit(1);`,
+      "fs.writeFileSync(argv[argv.indexOf('-o') + 1], JSON.stringify({ outcome: 'done', note: 'hi' }));",
+      `console.log(JSON.stringify({ type: 'thread.started', thread_id: 'thread-9' }));`,
+      '',
+    ].join('\n'), { mode: 0o755 });
+    vi.stubEnv('PATH', dir);
+    const written = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    try {
+      const code = main(['--only=codex', '--json']);
+      const out = JSON.parse(written.mock.calls.map((call) => call[0]).join(''));
+      return { code, out, starts: readFileSync(seen, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) };
+    } finally {
+      written.mockRestore();
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('every start, resume included, has the list right after exec', () => {
+    const { code, starts } = probeWith('nothing-is-refused');
+    expect(code).toBe(0);
+    expect(starts).toHaveLength(3);
+    for (const argv of starts) expect(argv.slice(0, OUTSIDE_ACCESS_OFF.length + 1)).toEqual(['exec', ...OUTSIDE_ACCESS_OFF]);
+    expect(starts[2].slice(OUTSIDE_ACCESS_OFF.length + 1, OUTSIDE_ACCESS_OFF.length + 3)).toEqual(['resume', 'thread-9']);
+  });
+
+  it('an unknown setting is reported as not honored, after one start', () => {
+    const { out, starts } = probeWith('image_generation');
+    expect(starts).toHaveLength(1);
+    expect(out.results.map((r) => r.honored)).toEqual([null, null]);
+  });
+});
 
 describe('worker-result-probe pure helpers', () => {
   it('matchesProbeShape accepts exactly the probe schema shape', () => {

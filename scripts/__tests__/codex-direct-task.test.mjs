@@ -55,6 +55,7 @@ import {
   runGate,
   runCodexDirectExec,
   codexDirectTask,
+  CODEX_BUILD_ENV_ALLOWLIST,
 } from '../codex-direct-task.mjs';
 
 import * as gateBudgets from '../codex-direct-task.mjs';
@@ -1600,6 +1601,7 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
           expect(seen.argv.some((v) => /sandbox_workspace_write|shell_environment_policy/.test(v))).toBe(false);
         } else {
           const root = seen.opts.env.TMPDIR;
+          expect(Object.keys(seen.opts.env).filter((name) => !CODEX_BUILD_ENV_ALLOWLIST.includes(name))).toEqual([]);
           expect(allocated).not.toContain(root);
           allocated.push(root);
           expect(statSync(root).isDirectory()).toBe(true);

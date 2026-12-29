@@ -40,6 +40,50 @@ function spec(over = {}, dir = tmp()) {
 }
 const read = (s) => tryReadCompletion(s.session, s.completionsDir);
 
+describe('a Codex worker runs without web search and connected apps', () => {
+  /** Written out here on purpose, so that a change to the shared list shows up as a red test. */
+  const OUTSIDE_ACCESS_OFF = [
+    '--strict-config', '-c', 'web_search="disabled"',
+    '--disable', 'apps', '--disable', 'plugins', '--disable', 'browser_use', '--disable', 'browser_use_external',
+    '--disable', 'in_app_browser', '--disable', 'computer_use', '--disable', 'image_generation',
+    '--ignore-user-config', '-c', 'mcp_servers={}',
+  ];
+
+  /** A made-up codex that is really started; the real one never is. It exits 1 on a setting it does not know. */
+  function madeUpCodex(dir, refuses) {
+    const cli = join(dir, 'codex');
+    const seen = join(dir, 'starts.jsonl');
+    const resultFile = join(dir, 'result.json');
+    writeFileSync(cli, [
+      `#!${process.execPath}`,
+      "const fs = require('node:fs');",
+      'const argv = process.argv.slice(2);',
+      `fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify(argv) + '\\n');`,
+      `if (argv.includes(${JSON.stringify(refuses)})) { process.stderr.write('Error: unknown setting\\n'); process.exit(1); }`,
+      `fs.writeFileSync(${JSON.stringify(resultFile)}, ${JSON.stringify(JSON.stringify(DONE))});`,
+      '',
+    ].join('\n'), { mode: 0o755 });
+    return { cli, resultFile, starts: () => readFileSync(seen, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) };
+  }
+
+  it('starts codex with the list right after exec, --strict-config once, the rest in its order', async () => {
+    const dir = tmp();
+    const { cli, resultFile, starts } = madeUpCodex(dir, 'nothing-is-refused');
+    const argv = ['exec', '--json', '--strict-config', '--ignore-user-config', '-s', 'read-only', 'task'];
+    const { envelope } = await runWorker(spec({ launcher: 'codex-exec', command: cli, argv, resultFile, session: 'build-4101' }, dir));
+    expect(envelope.outcome).toBe('done');
+    expect(starts()).toEqual([['exec', ...OUTSIDE_ACCESS_OFF, '--json', '-s', 'read-only', 'task']]);
+  });
+
+  it('an unknown setting is a failed run, started once', async () => {
+    const dir = tmp();
+    const { cli, resultFile, starts } = madeUpCodex(dir, 'image_generation');
+    const { envelope } = await runWorker(spec({ launcher: 'codex-exec', command: cli, argv: ['exec', '--json', 'task'], resultFile, session: 'build-4102' }, dir));
+    expect(envelope.outcome).not.toBe('done');
+    expect(starts()).toHaveLength(1);
+  });
+});
+
 describe('runWorker: the job record and the result channels', () => {
   it('captures opt-in smoke stderr and first output from a real child', async () => {
     const diagnosticsDir = tmp();
