@@ -9,10 +9,10 @@ import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { claudeResetAt } from '../../lib/provider-quota-hold.mjs';
-import { claudeAccountId, claudeHoldPath, createClaudeLimitHold } from '../../lib/claude-limit-hold.mjs';
+import { CLAUDE_HEADS_MAX, claudeAccountId, claudeHoldPath, createClaudeLimitHold } from '../../lib/claude-limit-hold.mjs';
 import { CONVEYOR_STATE_ROOT_ENV } from '../../lib/daemon-last-good.mjs';
 import { SEAT_ROUTING_CORRECTNESS_ENV } from '../../lib/review-seat-routing.mjs';
-import { judgeOutcome } from '../cli-adapter.mjs';
+import { createDefaultJudge, judgeOutcome } from '../cli-adapter.mjs';
 import { CODEX_LIMIT_HOLD } from '../../lib/provider-quota-hold.mjs';
 import { appendScorecard } from '../../conveyor/run-scorecard-store.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
@@ -62,7 +62,7 @@ function world({ text = REFUSAL } = {}) {
   return w;
 }
 
-async function review(w, { claude = 'limit', parallel = true, gated = true, seatSettings, during } = {}) {
+async function review(w, { claude: claudeAnswers = 'limit', parallel = true, gated = true, seatSettings, during, onAnswer } = {}) {
   const { declaration, registry } = build(seatSettings);
   const starts = [];
   const make = () => async (request) => {
@@ -70,6 +70,13 @@ async function review(w, { claude = 'limit', parallel = true, gated = true, seat
     const provider = request.providerName ?? 'claude';
     starts.push(provider === 'claude' ? 'claude' : `codex:${request.lens}`);
     if (provider === 'claude') during?.(request);
+    // Either one answer for every Claude seat, or one per seat.
+    const claude = typeof claudeAnswers === 'function' ? claudeAnswers(request) : claudeAnswers;
+    if (provider === 'claude' && claude === 'timeout') throw Object.assign(new Error('claude seat timed out'), { timedOut: true });
+    if (provider === 'claude' && claude === 'answer' && onAnswer) {
+      await new Promise((resolve) => setImmediate(resolve));
+      onAnswer(starts);
+    }
     if (provider === 'claude' && claude === 'limit') {
       throw Object.assign(new Error('judge-spawn: the juror failed'), { quota: true, telemetry: { failureKind: 'provider-quota', failureText: w.text } });
     }
@@ -481,6 +488,10 @@ describe('what is stored, and what is read', () => {
     expect(io.reviewInfraBlock({ pr: 1234, repo: REPO })).toBe('claude usage limit hold');
   });
 
+  it.each(['Jan 0', 'Dec 32', 'Nov 58'])('reads no time from a day the month does not have (%s)', (day) => {
+    expect(claudeResetAt(`You've hit your weekly limit · resets ${day} at 3pm (America/Toronto)`, NOW)).toBeNull();
+  });
+
   it('dispatches no job for a held head', () => {
     const spawnJob = vi.fn(() => 31);
     const claudeLimit = { blockedStart: vi.fn(() => ({ reason: 'claude usage limit', retryAt: new Date(RESET).toISOString() })) };
@@ -490,5 +501,184 @@ describe('what is stored, and what is read', () => {
     expect(out).toMatchObject({ skipped: 'claude-limit-hold', jobPid: null });
     expect(claudeLimit.blockedStart).toHaveBeenCalledWith({ repo: REPO, pr: 10, head: HEAD });
     expect(spawnJob).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([true, false])('the default panel, two required Claude seats (parallel seats %s)', (parallel) => {
+  beforeEach(() => { process.env[SEAT_ROUTING_CORRECTNESS_ENV] = 'A'; });
+  const claudeStarts = (starts) => starts.filter((s) => s === 'claude').length;
+  /** A hold with no reset time, at the moment its one try is due. */
+  const due = () => {
+    const w = world({ text: NO_TIME });
+    w.hold.refused({ text: NO_TIME, repo: REPO, pr: 9, head: HEAD });
+    w.now = NOW + HOUR + 1;
+    return w;
+  };
+  const stored = () => JSON.parse(readFileSync(claudeHoldPath(), 'utf8'));
+
+  it('has two required Claude seats', async () => {
+    expect(claudeStarts((await review(world(), { parallel, claude: 'answer' })).starts)).toBe(2);
+  });
+
+  it.each(['limit', 'crash', 'timeout'])('a try that ends in %s is one call, and no other seat starts', async (claude) => {
+    const w = due();
+    const { starts } = await review(w, { parallel, claude });
+    expect(starts).toEqual(['claude']);
+    expect(w.hold.gate({ peek: true })).not.toBeNull();
+  });
+
+  it('releases the rest only after the one try has answered', async () => {
+    const before = [];
+    const { starts } = await review(due(), { parallel, claude: 'answer', onAnswer: (seen) => before.push([...seen]) });
+    expect(before[0]).toEqual(['claude']);
+    expect(claudeStarts(starts)).toBe(2);
+    expect(starts.length).toBeGreaterThan(2);
+    expect(stored().hold).toBeNull();
+  });
+
+  it('counts one start once when both seats are refused', async () => {
+    const w = world();
+    await review(w, { parallel });
+    expect(Object.values(stored().heads)).toEqual([expect.objectContaining({ failures: 1 })]);
+  });
+
+  it('never saves the provider text on the run', async () => {
+    const w = world();
+    const { run } = await review(w, { parallel });
+    expect(run.telemetry.map((row) => row.failureText).filter(Boolean)).toContain('claude usage limit');
+    expect(JSON.stringify(run)).not.toMatch(/made up|api_token|def ghi|weekly limit/);
+  });
+});
+
+describe('a later seat that is refused while an earlier seat fails', () => {
+  beforeEach(() => { process.env[SEAT_ROUTING_CORRECTNESS_ENV] = 'A'; });
+
+  it.each(['crash', 'timeout'])('is recorded when the earlier seat ends in %s', async (end) => {
+    const w = world();
+    const { run } = await review(w, { claude: (request) => (request.lens === 'security' ? 'limit' : end) });
+    expect(w.hold.gate({ peek: true })).not.toBeNull();
+    expect(JSON.stringify(run)).not.toMatch(/made up|api_token|def ghi|weekly limit/);
+    expect((await review(w)).starts).toEqual([]);
+  });
+});
+
+describe('a skipped seat', () => {
+  it('saves a limit answer in fixed words', async () => {
+    const judge = createDefaultJudge({
+      provider: async () => { throw Object.assign(new Error(`judge-spawn: the juror failed: ${REFUSAL}`), { quota: true }); },
+      checkProviderHold: async () => null, logGracefulOutcome: () => {},
+    });
+    const out = await judge({ gracefulOnUnavailable: true, lens: 'design' });
+    expect(JSON.stringify(out)).toContain('claude usage limit');
+    expect(JSON.stringify(out)).not.toMatch(/made up|api_token|weekly limit/);
+  });
+});
+
+describe('the account, the end of a hold, and what is remembered', () => {
+  const stored = () => JSON.parse(readFileSync(claudeHoldPath(), 'utf8'));
+  const refuse = (w, pr, extra = {}) => w.hold.refused({ text: NO_TIME, repo: REPO, pr, head: HEAD, ...extra });
+
+  it.each([['the current account cannot be told', null, 'account-a'], ['another account is signed in', 'account-b', 'account-b']])(
+    'a refusal from an unknown account never makes the owner unknown (%s)', (_name, current, owner) => {
+      const w = world();
+      refuse(w, 1);
+      w.account = current;
+      refuse(w, 2, { startedAs: null });
+      expect(stored().hold.account).toBe(owner);
+    });
+
+  it('an answer from an unknown account does not end a named account\'s hold', () => {
+    const w = world();
+    refuse(w, 1);
+    w.account = null;
+    refuse(w, 2);
+    w.hold.answered({ askedAt: NOW + 1 });
+    expect(stored().hold).toMatchObject({ account: 'account-a' });
+  });
+
+  it('removes an ended hold and its heads without asking for the account', () => {
+    let asked = 0;
+    let now = NOW;
+    const hold = createClaudeLimitHold({ now: () => now, account: () => { asked += 1; return 'account-a'; }, publish: null, log: () => {} });
+    hold.refused({ text: REFUSAL, repo: REPO, pr: 1, head: HEAD });
+    asked = 0;
+    now = RESET;
+    expect(hold.gate()).toBeNull();
+    expect(asked).toBe(0);
+    expect(stored()).toEqual({ hold: null, heads: {} });
+  });
+
+  it('drops the old heads when a hold is ended by an answer, or a new one starts', () => {
+    const w = world();
+    refuse(w, 1);
+    w.hold.answered({ askedAt: NOW + 1 });
+    expect(stored().heads).toEqual({});
+    refuse(w, 2);
+    w.account = 'account-b';
+    refuse(w, 3);
+    expect(Object.keys(stored().heads)).toEqual([`${REPO}#3`]);
+  });
+
+  it('keeps a fixed number of heads, the latest ones', () => {
+    const w = world();
+    refuse(w, 1);
+    for (let pr = 2; pr <= CLAUDE_HEADS_MAX + 5; pr += 1) w.hold.held({ repo: REPO, pr, head: HEAD });
+    const keys = Object.keys(stored().heads);
+    expect(keys).toHaveLength(CLAUDE_HEADS_MAX);
+    expect(keys.at(-1)).toBe(`${REPO}#${CLAUDE_HEADS_MAX + 5}`);
+    expect(keys).not.toContain(`${REPO}#1`);
+  });
+
+  it('reads the account once more when the first read at seat start fails', () => {
+    const reads = [null, 'account-a'];
+    const logs = [];
+    const hold = createClaudeLimitHold({ account: () => reads.shift() ?? null, publish: null, log: (l) => logs.push(l) });
+    expect(hold.account()).toBe('account-a');
+    expect(logs).toEqual([]);
+    expect(hold.account()).toBeNull();
+    expect(logs).toHaveLength(1);
+  });
+
+  it('cuts back stored times that lie too far ahead, once', () => {
+    const w = world();
+    const far = NOW + 400 * 24 * HOUR;
+    mkdirSync(dirname(claudeHoldPath()), { recursive: true });
+    writeFileSync(claudeHoldPath(), JSON.stringify({ hold: { account: 'account-a', since: far, refusedAt: far, tries: 1, nextAt: far, until: far }, heads: {} }));
+    w.hold.gate();
+    expect(stored().hold).toMatchObject({ until: NOW + 8 * 24 * HOUR, nextAt: NOW + 4 * HOUR, refusedAt: NOW });
+    w.now = NOW + HOUR;
+    w.hold.gate();
+    expect(stored().hold.until).toBe(NOW + 8 * 24 * HOUR);
+    w.hold.answered({ askedAt: w.now });
+    expect(stored().hold).toBeNull();
+  });
+
+  it('pauses 1, 2, then 4 hours, and gives each pause one try', () => {
+    const w = world();
+    refuse(w, 1);
+    for (const pause of [1, 2, 4, 4]) {
+      expect(stored().hold.nextAt - w.now).toBe(pause * HOUR);
+      w.now = stored().hold.nextAt;
+      expect(w.hold.gate()).toEqual({ attempt: true });
+      expect(w.hold.gate()).toMatchObject({ wait: { provider: 'claude' } });
+      w.now += 1;
+      refuse(w, 1);
+    }
+  });
+
+  it('alerts at the third failed start, and once more for a new head', () => {
+    const w = world();
+    const start = (head) => w.hold.held({ repo: REPO, pr: 1, head });
+    refuse(w, 1);
+    start(HEAD);
+    expect(w.alerts).toHaveLength(0);
+    start(HEAD);
+    start(HEAD);
+    expect(w.alerts).toHaveLength(1);
+    const next = 'e'.repeat(40);
+    expect(w.hold.blockedStart({ repo: REPO, pr: 1, head: next })).toBeNull();
+    for (let i = 0; i < 4; i += 1) start(next);
+    expect(w.hold.blockedStart({ repo: REPO, pr: 1, head: next })).not.toBeNull();
+    expect(w.alerts.map((a) => a.head)).toEqual([HEAD, next]);
   });
 });
