@@ -1462,6 +1462,7 @@ export function shapeReadFinding(raw, { pr, repo, careLevel } = {}) {
     netRenameSources,
     // Set only when the diffed commit is not the head GitHub named; it refuses the no-way-in exemption.
     ...(raw.headMismatch ? { headMismatch: true } : {}),
+    ...(raw.headUnpinned ? { headUnpinned: true } : {}),
     // THE BASIS IS PINNED TO COMMITS, NOT REFS. `base` is already a merge-base SHA. `rev` used to be
     // `computeNetDiffPaths`'s `candidate`, i.e. `origin/<headRefName>` — a ref that moves the moment the lane
     // pushes again, so the recorded basis stopped describing the diff that was actually judged. The io shell
@@ -3174,7 +3175,9 @@ export function reviewPrOperation({
         const noWayIn = [VERDICTS.CHANGES, VERDICTS.ACCEPT, VERDICTS.PREVENTION_OUTSTANDING].includes(panelVerdict)
           && readRedTeamProbes({ env: process.env }).value.skipNoWayIn === true
           && followUpOnly({ repo: read.repo, read, referrals,
-            verdict: { verdict: panelVerdict, lenses, findings, deferredAdvisory } });
+            verdict: { verdict: panelVerdict, lenses, findings, deferredAdvisory } })
+          // Only a stored history that is proven clean lets the lighter rule apply; unreadable or missing holds.
+          && !redTeamMayHaveBrokenPr({ pr: read.pr, repo: read.repo });
         const referred = noWayIn ? referrals.filter((r) => !(missingTestOnly(r.original) && !holdsNoWayIn(r.original))) : referrals;
         const basis = buildPanelFindings(verdictAdmitted);
         const followUp = noWayIn && retiredOnOneAnswer.length === 0 && referred.length === 0

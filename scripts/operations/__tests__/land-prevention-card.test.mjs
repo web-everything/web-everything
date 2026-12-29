@@ -1087,7 +1087,7 @@ describe('runLandPreventionCardCli — exit-code mapping', () => {
     expect(result.pr).toBe(9);
   });
 
-  it('exits 1 with the reason on stderr when the land did not reach a PR', async () => {
+  it('exits 1 with the step and kind on stderr when the land did not reach a PR', async () => {
     const stderrLines = [];
     const { code } = await runLandPreventionCardCli(
       ['--title=t', '--kind=story', '--size=3', '--digest=d', '--scope=we:a.mjs', '--queue=true', '--session=s'],
@@ -1097,8 +1097,7 @@ describe('runLandPreventionCardCli — exit-code mapping', () => {
       },
     );
     expect(code).toBe(1);
-    expect(stderrLines.join('')).toContain('verify');
-    expect(stderrLines.join('')).toContain('gate red');
+    expect(stderrLines.join('')).toContain('verify: check');
   });
 
   it('exits 1 on a bad argv, before any land is attempted', async () => {
@@ -1133,6 +1132,29 @@ describe('runLandPreventionCardCli — exit-code mapping', () => {
     });
     expect(code).toBe(1);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('the job log never carries the text of a failure', () => {
+  const ARGV = ['--title=t', '--kind=story', '--size=3', '--digest=d', '--scope=we:a.mjs', '--queue=true', '--session=s1',
+    '--retract-repo=o/r', '--retract-pr=7', `--retract-head=${'a'.repeat(40)}`];
+  // Made-up values only: quoted with blanks, a lowercase variable name, several lines, and a value cut short.
+  const REASONS = ['password = "made up value"', 'db_password=madeupvalue', 'first line\ntoken_x=madeupvalue\nlast', 'key: sk-madeu'];
+
+  it.each(REASONS)('logs the step and the kind, and hands the retraction no raw reason: %j', async reason => {
+    const errors = [], calls = [];
+    await runLandPreventionCardCli(ARGV, { land: async () => ({ ok: false, step: 'verify', pr: null, url: null, reason }),
+      write: () => {}, writeErr: l => errors.push(l), retract: r => calls.push(r) });
+    expect(errors.join('')).toContain('did not land — verify: unclassified');
+    expect(`${errors.join('')}${JSON.stringify(calls)}`).not.toMatch(/made up value|madeupvalue|sk-madeu/);
+  });
+
+  it.each(REASONS)('a retraction that throws is logged by kind only: %j', async reason => {
+    const errors = [];
+    await runLandPreventionCardCli(ARGV, { land: async () => ({ ok: false, step: 'verify', pr: null, url: null, reason: 'x' }),
+      write: () => {}, writeErr: l => errors.push(l), retract: () => { throw new Error(reason); } });
+    expect(errors.join('')).toContain('retraction threw (non-fatal) — unclassified');
+    expect(errors.join('')).not.toMatch(/made up value|madeupvalue|sk-madeu/);
   });
 });
 
@@ -1286,7 +1308,8 @@ describe('postLandingRetraction — a failed job retracts its own marker on the 
       { exec: () => { throw new Error('gh down'); }, write: (l) => lines.push(l) })).toBe(false);
     expect(postLandingRetraction({ repo: 'o/r', pr: '7', headSha: 'not-a-sha', session: 's', result: {} },
       { exec: () => { throw new Error('unreachable'); }, write: (l) => lines.push(l) })).toBe(false);
-    expect(lines.join('')).toMatch(/gh down/);
+    expect(lines.join('')).toContain('retraction comment failed to post on o/r#7 — unclassified');
+    expect(lines.join('')).not.toContain('gh down');
     expect(lines.join('')).toMatch(/invalid head/);
     expect(buildLandingRetractionComment({ headSha: 'zz', session: 's' })).toBe('');
   });
@@ -1436,7 +1459,7 @@ describe('prevention batch landing', () => {
     const spooled = () => (existsSync(pendingDir) ? readdirSync(pendingDir) : [])
       .map((name) => JSON.parse(readFileSync(join(pendingDir, name), 'utf8')));
 
-    it.each(['refuses', 'throws'])('spools the full text and prints the reason when the admission removes the file and %s', async (mode) => {
+    it.each(['refuses', 'throws'])('spools the full text and prints the kind of failure when the admission removes the file and %s', async (mode) => {
       const batch = vi.fn(async (entry) => {
         rmSync(join(entry.laneDir, entry.cardPath));
         if (mode === 'throws') throw new Error('admission unavailable');
@@ -1446,7 +1469,8 @@ describe('prevention batch landing', () => {
       const reason = mode === 'throws' ? 'admission failed: admission unavailable' : 'coordinator refused: batch-sealed';
       expect(result).toMatchObject({ ok: true, step: 'held', reason });
       expect(spooled()).toMatchObject([{ cardId: 'x123456', rel: REL, content: TEXT, reason }]);
-      expect(lines.join('')).toContain(`admission of ${REL} refused — ${reason}`);
+      expect(lines.join('')).toContain(`admission of ${REL} refused — ${mode === 'throws' ? 'unclassified' : 'batch-sealed'}`);
+      expect(lines.join('')).not.toContain(reason);
       expect(calls.at(-1).args).toContain('release');
     });
 
@@ -1466,7 +1490,7 @@ describe('prevention batch landing', () => {
       expect(result).toMatchObject({ ok: false, step: 'batch', rel: REL });
       expect(result.reason).toContain(REL);
       expect(result.reason).toContain('coordinator refused: batch-sealed');
-      expect(lines.join('')).toContain(`FAILED at batch — no text left for ${REL}`);
+      expect(lines.join('')).toContain('FAILED at batch — missing-text');
       expect(spooled()).toEqual([]);
       expect(calls.at(-1).args).toContain('release');
     });

@@ -303,7 +303,7 @@ export function postLandingRetraction({ repo, pr, headSha, session, result }, {
     exec('gh', ['pr', 'comment', String(pr), '--repo', String(repo), '--body', body], { encoding: 'utf8' });
     return true;
   } catch (e) {
-    write(`land-prevention-card: retraction comment failed to post on ${repo}#${pr} — ${String(e?.message || e).split('\n')[0]}\n`);
+    write(`land-prevention-card: retraction comment failed to post on ${repo}#${pr} — ${failureKind(e)}\n`);
     return false;
   }
 }
@@ -370,6 +370,13 @@ const defaultExec = (cmd, args, opts = {}) => String(execFileSync(cmd, args, {
   encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...opts,
 }));
 const errorReason = (error) => String(error?.message || error).split('\n')[0];
+/** The job log and the PR get one of these words for a failure, never its text: a reason may carry private values. */
+const FAILURE_KINDS = [['missing-text', /no text left/i], ['batch-cap', /batch-cap-/], ['batch-sealed', /batch-sealed/],
+  ['lease-held', /lease-held/], ['timeout', /timed? ?out|etimedout/i], ['network', /enotfound|econn|eai_again|network/i],
+  ['permission', /permission|denied|forbidden|unauthori[sz]ed/i], ['not-found', /enoent|not found/i],
+  ['lane', /\blane\b/i], ['check', /\bgate\b|\bcheck\b|verify|\bred\b/i]];
+export const failureKind = reason => FAILURE_KINDS.find(([, words]) => words.test(String(reason?.message ?? reason ?? '')))?.[0] ?? 'unclassified';
+const stepName = step => /^[a-z][a-z-]{0,30}$/.test(step) ? step : 'unknown';
 const pendingPreventionDir = () => join(cardBatchStateDir(), 'pending-prevention');
 
 function spoolPrevention(entry, pendingDir) {
@@ -408,7 +415,7 @@ export async function drainPendingPrevention({ lane }, {
   let entries;
   try { entries = readdirSync(pendingDir).filter(name => name.endsWith('.json')).sort(); }
   catch (error) {
-    if (error.code !== 'ENOENT') write(`land-prevention-card: pending spool read failed — ${errorReason(error)}\n`);
+    if (error.code !== 'ENOENT') write(`land-prevention-card: pending spool read failed — ${failureKind(error)}\n`);
     return;
   }
   for (const name of entries) {
@@ -434,7 +441,7 @@ export async function drainPendingPrevention({ lane }, {
       } else if (result.stopDrain) {
         stopped = /batch-cap-[\w-]+|batch-sealed|lease-held/.exec(result.reason)?.[0] ?? 'slot-refused';
       }
-    } catch (error) { write(`land-prevention-card: pending ${name} retained — ${errorReason(error)}\n`); }
+    } catch (error) { write(`land-prevention-card: pending ${name} retained — ${failureKind(error)}\n`); }
   }
   write(`land-prevention-card: pending spool drain: admitted=${admitted} pruned=${pruned} retained=${entries.length - admitted - pruned} stopped=${stopped ?? 'none'} ms=${clock() - started}\n`);
 }
@@ -470,7 +477,7 @@ export async function foldOpenSingles({ lane }, {
       reason = result.reason;
     } catch (error) { reason = errorReason(error); }
     summary.notFolded.push({ pr: pr.number, reason });
-    write(`land-prevention-card: not folded #${pr.number} — ${reason}\n`);
+    write(`land-prevention-card: not folded #${pr.number} — ${failureKind(reason)}\n`);
   }
   return summary;
 }
@@ -540,7 +547,7 @@ export async function landPreventionCard(input, {
   const handedOn = new Map(); // card path → the exact text admitted to the batch or spooled
   let durable = false;
   const fail = (step, reason, extra = {}) => {
-    write(`land-prevention-card: FAILED at ${step} — ${reason}\n`);
+    write(`land-prevention-card: FAILED at ${step} — ${failureKind(reason)}\n`);
     return { ok: false, step, num: extra.num ?? null, rel: extra.rel ?? null, pr: extra.pr ?? null, url: extra.url ?? null, reason };
   };
   // EVERYTHING runs under ONE enclosing try/catch/finally — the #4317-review fix for the "PR-body prep throws and
@@ -600,7 +607,7 @@ export async function landPreventionCard(input, {
       batchCap = { maxOpenPrs: resolved.batchMaxOpenPrs === 'off' ? null : resolved.batchMaxOpenPrs,
         maxPerDay: resolved.batchMaxPerDay === 'off' ? null : resolved.batchMaxPerDay };
     } catch (error) {
-      write(`land-prevention-card: batch-cap-unknown — ${errorReason(error)}\n`);
+      write(`land-prevention-card: batch-cap-unknown — ${failureKind(error)}\n`);
       batchCap = {}; // Invalid bounds hold new openings while allowing pushed recovery, joins and dedupes.
     }
     await drainPendingPrevention({ lane }, { pendingDir, exec, batch, write, batchOptions: { batchCap } });
@@ -616,7 +623,7 @@ export async function landPreventionCard(input, {
     try {
       plan = dedupe(input, { lane, write });
     } catch (e) {
-      write(`land-prevention-card: dedupe failed, filing as before — ${String(e?.message || e).split('\n')[0]}\n`);
+      write(`land-prevention-card: dedupe failed, filing as before — ${failureKind(e)}\n`);
     }
     const mentioned = []; // mentions appended to a card in THIS lane (landed by the PR below)
     const recorded = []; // every match now written somewhere (this lane, an open PR, or already on the card)
@@ -651,7 +658,7 @@ export async function landPreventionCard(input, {
             exec('gh', ['pr', 'comment', String(m.card.host.pr), '--repo', CONSTELLATION_REPOS.we.slug, '--body', buildPrMentionComment(m)], { cwd: lane });
             recorded.push(...asMatches);
           } catch (e) {
-            write(`land-prevention-card: mention comment on PR #${m.card.host.pr} failed, filing instead — ${String(e?.message || e).split('\n')[0]}\n`);
+            write(`land-prevention-card: mention comment on PR #${m.card.host.pr} failed, filing instead — ${failureKind(e)}\n`);
           }
         }
       }
@@ -711,7 +718,7 @@ export async function landPreventionCard(input, {
       } catch (error) { result = { batched: false, reason: `admission failed: ${errorReason(error)}` }; }
       // Said before anything below can throw, so the reason is never lost with a crash.
       if (!result?.batched && result?.disabled !== true) {
-        write(`land-prevention-card: admission of ${cardPath} refused — ${result?.reason ?? 'admission returned no result'}\n`);
+        write(`land-prevention-card: admission of ${cardPath} refused — ${failureKind(result?.reason)}\n`);
       }
       outcomes.push({ cardId, cardPath, idemKey, source, result, text });
     }
@@ -740,7 +747,7 @@ export async function landPreventionCard(input, {
           title: input.title, spooledAt: new Date().toISOString(), reason }, pendingDir);
         handedOn.set(cardPath, content);
         heldReason ??= reason;
-        write(`land-prevention-card: held ${cardPath} for the next batch window — ${reason}\n`);
+        write(`land-prevention-card: held ${cardPath} for the next batch window — ${failureKind(reason)}\n`);
       }
       // Every member is admitted or spooled above; `handedOn` holds the exact text of each. A `deduped` admission
       // matched an existing member by identity only, never by bytes, so its lane copy is left to the salvage pass.
@@ -835,7 +842,7 @@ export async function landPreventionCard(input, {
     }
     try {
       exec('gh', ['pr', 'edit', String(submit.pr), '--repo', CONSTELLATION_REPOS.we.slug, '--add-label', 'review:pending'], { cwd: lane });
-    } catch (error) { write(`land-prevention-card: review:pending label failed (non-fatal) — ${errorReason(error)}\n`); }
+    } catch (error) { write(`land-prevention-card: review:pending label failed (non-fatal) — ${failureKind(error)}\n`); }
     write(`land-prevention-card: landed — PR #${submit.pr} (${submit.url})\n`);
     durable = true;
     return {
@@ -851,10 +858,10 @@ export async function landPreventionCard(input, {
         if (removed.length) write(`land-prevention-card: removed ${removed.length} filed card copy(ies) from the lane — ${removed.join(', ')}\n`);
         const saved = salvageCards({ dir: laneDir, lane: laneNum ?? 0, isLeaseCurrent, reason: `land-prevention-card ${input.session}: card files left after ${durable ? 'a landed' : 'an unlanded'} filing` });
         if (saved.status === 'salvaged') write(`land-prevention-card: saved ${saved.removed.length} card file(s) to ${saved.outDir}, lane cleaned — ${saved.removed.join(', ')}\n`);
-        else if (saved.status === 'failed') write(`land-prevention-card: lane card salvage FAILED (lane-pool release retries it) — ${saved.reason}\n`);
-        else if (saved.status === 'unknown') write(`land-prevention-card: lane card salvage skipped (status unreadable; lane-pool release retries it) — ${saved.reason}\n`);
+        else if (saved.status === 'failed') write(`land-prevention-card: lane card salvage FAILED (lane-pool release retries it) — ${failureKind(saved.reason)}\n`);
+        else if (saved.status === 'unknown') write(`land-prevention-card: lane card salvage skipped (status unreadable; lane-pool release retries it) — ${failureKind(saved.reason)}\n`);
         else if (saved.status === 'mixed') write(`land-prevention-card: lane holds non-card changes too; card files left for release to judge — ${saved.other.join(', ')}\n`);
-      } catch (e) { write(`land-prevention-card: lane cleanup failed (non-fatal; lane-pool release retries it) — ${errorReason(e)}\n`); }
+      } catch (e) { write(`land-prevention-card: lane cleanup failed (non-fatal; lane-pool release retries it) — ${failureKind(e)}\n`); }
     }
     if (laneNum != null && laneHolder) {
       try {
@@ -863,13 +870,13 @@ export async function landPreventionCard(input, {
           cwd: REPO_ROOT, timeout: ACQUIRE_TIMEOUT_MS, env: { ...process.env, CLAUDE_CODE_SESSION_ID: '' },
         });
       } catch (e) {
-        write(`land-prevention-card: lane-${laneNum} release failed (non-fatal, will age out on its own TTL) — ${String(e?.message || e)}\n`);
+        write(`land-prevention-card: lane-${laneNum} release failed (non-fatal, will age out on its own TTL) — ${failureKind(e)}\n`);
       }
     } else if (laneNum != null) {
       write(`land-prevention-card: lane-${laneNum} release skipped (acquire returned no holder proof; lease will age out)\n`);
     }
     if (scratch) {
-      try { rmTmp(scratch); } catch (e) { write(`land-prevention-card: scratch cleanup failed (non-fatal) — ${String(e?.message || e)}\n`); }
+      try { rmTmp(scratch); } catch (e) { write(`land-prevention-card: scratch cleanup failed (non-fatal) — ${failureKind(e)}\n`); }
     }
   }
 }
@@ -992,14 +999,14 @@ export async function runLandPreventionCardCli(argv = [], {
     return { code: 1, result };
   }
   if (!result.ok) {
-    writeErr(`land-prevention-card: did not land — ${result.step}: ${result.reason}\n`);
+    writeErr(`land-prevention-card: did not land — ${stepName(result.step)}: ${failureKind(result.reason)}\n`);
     // The approval that spawned this job already posted its filing marker; retract it so the guard is retried on
     // the next approval of this head instead of being lost (#4317 advisory review, 2026-09-29).
     // Not when a PR may already exist (open-pr reported a number/url but not `opened`): retracting then would
     // trade a lost guard for a duplicate card. That ambiguous case stays with the residual card xxe5jvs.
     if (!input.dryRun && input.retract && result.pr == null && result.url == null) {
-      try { retract({ ...input.retract, session: input.session, result }); } catch (e) {
-        writeErr(`land-prevention-card: retraction threw (non-fatal) — ${String(e?.message || e)}\n`);
+      try { retract({ ...input.retract, session: input.session, result: { ...result, reason: failureKind(result.reason) } }); } catch (e) {
+        writeErr(`land-prevention-card: retraction threw (non-fatal) — ${failureKind(e)}\n`);
       }
     }
     if (!input.dryRun && input.unfiled) {

@@ -11,11 +11,15 @@ import { couldBeSecurity } from './review-red-team-policy.mjs';
 /** What a review comment looks like, with or without its mark. */
 const REVIEW_COMMENT = /^## (?:Human review verdict |.*Advisory review \(informational only\))|^### Panel verdicts\s*$|^### Findings \(\d+\)\s*$|^\*\*.*THIS IS AN ADVISORY REVIEW/m;
 
-/** How the review comments without such a heading start: a changes verdict recorded through the label tool (its body
- *  may be plain words, and a person's verdict says `human review`) and a converted advisory note. */
+/** How the review comments without such a heading start: every verdict the label tool records (its body may be plain
+ *  words, and a person's verdict says `human review`) and a converted advisory note. */
 const REVIEW_LEADS = [
   BOUNCE_PREFIX,
   BOUNCE_PREFIX.replace('review', 'human review'),
+  '✅ review — accepted',
+  '✅ human review',
+  '✅ review — `review:human` cleared',
+  '📌 review — acceptance re-stamped',
   CONVERTED_ADVISORY_NOTE_MARKER,
 ];
 

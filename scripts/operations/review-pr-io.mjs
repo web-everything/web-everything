@@ -412,7 +412,8 @@ export function readPr({
     exec: gitExec, rev: headRefName, fetchExtraRefs: headRefName ? [headRefName] : [],
   });
   // THE HEAD IS RESOLVED ONCE, after the fetch: the ref can move under a parallel fetch, so the text, the paths and
-  // `revSha` are all read from this one full commit, against one basis. Unresolvable = the ref, as before.
+  // `revSha` are all read from this one full commit, against one basis. Unresolvable = the ref is still shown to the
+  // jurors, but the read is degraded and exempts nothing.
   const headSha = basis.ok ? revParseCommit(gitExec, basis.candidate) : null;
   const readRev = headSha ?? headRefName;
   const readBasis = headSha ? resolveNetDiffBasis({ exec: gitExec, rev: headSha }) : basis;
@@ -421,8 +422,15 @@ export function readPr({
   // `rev` stays the ref's name for the record's `revRef`; the commit is `revSha`.
   if (headSha && netPaths.scored === true) netPaths = { ...netPaths, rev: basis.candidate };
 
+  // No pinned commit: text and paths may describe different commits. No second attempt to resolve it.
+  const headUnpinned = !headSha;
+  if (headUnpinned && netPaths.scored === true) {
+    netPaths = { ...netPaths, paths: [], scored: false, reason: 'head-unpinned' };
+    netText = { ...netText, scored: false };
+  }
+
   const priorRounds = priorRoundsFor(repo, pr);
-  const revSha = headSha ?? revParseCommit(gitExec, netPaths.rev);
+  const revSha = headSha;
   assertReviewSessionPin({ pr, repo, head: revSha }, env);
   // GitHub named a head in this same view and it is not the commit that was read: the review goes on, but what was
   // read cannot exempt anything (`redTeamPathsNoWayIn`).
@@ -508,6 +516,7 @@ export function readPr({
     comments: view.comments,
     net: { ...netPaths, revSha },
     ...(headMismatch ? { headMismatch } : {}),
+    ...(headUnpinned ? { headUnpinned } : {}),
     latestFix, deltaReview,
     diff: netText,
     ...(stackBase ? { stackBase } : {}),
