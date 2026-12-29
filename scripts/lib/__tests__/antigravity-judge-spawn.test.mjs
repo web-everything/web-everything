@@ -13,6 +13,8 @@ import {
 import {
   existsSync, readFileSync, mkdtempSync, rmSync,
 } from 'node:fs';
+import { spawn as nodeSpawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 // #3383 mechanical-dispatcher Gap 1 fix — `antigravityJudgeSpawn` now calls `recordAntigravityRunScorecard`
@@ -497,6 +499,84 @@ describe('antigravityJudgeSpawn — exercised over an injected spawn (real temp 
     expect(recordUsage).toHaveBeenCalledTimes(2);
     const again = await judge(fakeSpawn({ stdout: resultJsonl(OK_RESULT) }).fn, () => { throw Error('full'); });
     expect(again.value).toEqual(ok.value);
+  });
+
+  it('writes a row for a wrapped spawn that starts a real process, and none for a stand-in', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-row-test-'));
+    const ledger = join(dir, 'agy-usage.jsonl');
+    const judge = spawnFn => antigravityJudgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, spawnFn,
+      env: { ...process.env, WE_AGY_USAGE_LEDGER: ledger }, readHold: () => null, saveHold: () => {}, persistTranscript: () => null });
+    const answer = `process.stdin.resume();process.stdin.on('end',()=>console.log(${JSON.stringify(resultJsonl(OK_RESULT))}))`;
+    try {
+      await judge((...args) => Object.assign(fakeSpawn({ stdout: resultJsonl(OK_RESULT) }).fn(...args), { pid: 12345 }));
+      expect(existsSync(ledger)).toBe(false);
+      const real = await judge((cli, argv, options) => nodeSpawn(process.execPath, ['-e', answer], options));
+      expect(real.value).toEqual(OK_RESULT.structured_output);
+      expect(readFileSync(ledger, 'utf8').trim().split('\n')).toHaveLength(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['SIGINT', 'SIGTERM', 'SIGHUP'])('writes one judge usage row before re-delivering %s', async signal => {
+    const child = new EventEmitter();
+    child.pid = 12345;
+    child.stdout = new EventEmitter();
+    child.kill = vi.fn();
+    const recordUsage = vi.fn();
+    const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+    const counts = signals.map(s => process.listenerCount(s));
+    let rowsAtDelivery;
+    const kill = vi.spyOn(process, 'kill').mockImplementation((pid, delivered) => {
+      if (pid === process.pid) {
+        expect(delivered).toBe(signal);
+        rowsAtDelivery = recordUsage.mock.calls.length;
+        expect(signals.map(s => process.listenerCount(s))).toEqual(counts);
+      }
+      return true;
+    });
+    try {
+      const pending = antigravityJudgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, model: 'gemini-x-high', effort: 'low',
+        spawnFn: () => child, recordUsage, readHold: () => null, saveHold: () => {}, persistTranscript: () => null });
+      const outcome = pending.catch(error => error);
+      child.stdout.emit('data', 'partial');
+      process.emit(signal);
+      expect(rowsAtDelivery).toBe(1);
+      child.emit('close', null);
+      await outcome;
+      expect(recordUsage).toHaveBeenCalledOnce();
+      expect(recordUsage.mock.calls[0][0]).toMatchObject({ effort: 'high', exit: null, stdout: 'partial' });
+      expect(child.kill).toHaveBeenCalled();
+    } finally {
+      child.emit('close', null);
+      kill.mockRestore();
+      expect(signals.map(s => process.listenerCount(s))).toEqual(counts);
+    }
+  });
+
+  it.each(['SIGINT', 'SIGTERM', 'SIGHUP'].flatMap(signal => ['none', 'on', 'once'].map(listener => [signal, listener])))(
+    'accounts for concurrent judge launches before %s reaches the caller (%s)', async (signal, listener) => {
+    const first = new EventEmitter(), second = new EventEmitter();
+    first.kill = vi.fn(); second.kill = vi.fn();
+    const recordUsage = vi.fn(() => { throw Error('full'); });
+    const caller = vi.fn(() => expect(recordUsage).toHaveBeenCalledTimes(2));
+    const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
+    if (listener !== 'none') process[listener](signal, caller);
+    const judge = child => antigravityJudgeSpawn({ mandate: 'm', input: 'i', shape: SHAPE, spawnFn: () => child,
+      recordUsage, readHold: () => null, saveHold: () => {}, persistTranscript: () => null }).catch(error => error);
+    const pending = [judge(first), judge(second)];
+    try {
+      process.emit(signal);
+      expect(caller).toHaveBeenCalledTimes(listener === 'none' ? 0 : 1);
+      expect(recordUsage).toHaveBeenCalledTimes(2);
+      if (listener === 'none') expect(kill.mock.calls.filter(([pid]) => pid === process.pid)).toEqual([[process.pid, signal]]);
+      else expect(kill).not.toHaveBeenCalledWith(process.pid, signal);
+    } finally {
+      first.emit('close', null); second.emit('close', null);
+      await Promise.all(pending);
+      process.removeListener(signal, caller);
+      kill.mockRestore();
+    }
   });
 
   it('returns the conversation_id as sessionId, costUsd 0, and the structured_output value', async () => {

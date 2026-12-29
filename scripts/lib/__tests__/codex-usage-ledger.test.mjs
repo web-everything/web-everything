@@ -229,6 +229,76 @@ describe('Codex usage ledger', () => {
       expect(appendAgyUsage({ model: 1n }, { env: { WE_CODEX_USAGE_LEDGER: 'unused' }, mkdir: () => {}, append: () => {} })).toBeNull();
       expect(appendAgyUsage({}, { env: { WE_CODEX_USAGE_LEDGER: 'unused' }, mkdir: () => { throw Error('full'); } })).toBeNull();
     });
+    it.each([
+      ['the Codex ledger carries the agy name', root => ({ WE_CODEX_USAGE_LEDGER: join(root, 'agy-usage.jsonl') })],
+      ['the agy override names the Codex ledger', root => ({ WE_CODEX_USAGE_LEDGER: join(root, 'codex-usage.jsonl'), WE_AGY_USAGE_LEDGER: join(root, '.', 'codex-usage.jsonl') })],
+    ])('never shares a file with the Codex ledger when %s', (_name, settings) => fixture(root => {
+      const env = settings(root);
+      appendCodexUsage({}, { env });
+      expect(appendAgyUsage({ stdout: out() }, { env })).not.toBeNull();
+      expect(resolve(agyUsageLedgerPath(env))).not.toBe(resolve(codexUsageLedgerPath(env)));
+      expect(readCodexUsageReport({ env }).runs).toBe(1);
+    }));
+    it.each(['symlink', 'hard link', 'case variant', 'fallback alias', 'symlink and dot segments'])(
+      'keeps ledgers separate when configured paths alias the same file (%s)', kind => fixture(root => {
+        const dotSegments = kind === 'symlink and dot segments';
+        if (dotSegments) {
+          mkdirSync(join(root, 'actual', 'deep'), { recursive: true });
+          mkdirSync(join(root, 'dir'));
+          symlinkSync(join(root, 'actual', 'deep'), join(root, 'dir', 'link'));
+        }
+        const codex = join(root, dotSegments ? 'actual' : '', 'codex-usage.jsonl');
+        const alias = dotSegments ? `${root}/dir/link/../codex-usage.jsonl`
+          : join(root, kind === 'case variant' ? 'CODEX-usage.jsonl' : 'alias.jsonl');
+        const env = { WE_CODEX_USAGE_LEDGER: codex, WE_AGY_USAGE_LEDGER: alias };
+        appendCodexUsage({}, { env });
+        if (kind === 'hard link') fs.linkSync(codex, alias);
+        // Case-sensitive hosts use a symlink so this row exercises the alias on every filesystem.
+        else if (!fs.existsSync(alias)) symlinkSync(codex, alias);
+        if (kind === 'fallback alias') fs.linkSync(codex, `${alias}.agy`);
+        const before = readFileSync(codex, 'utf8');
+        const report = readCodexUsageReport({ env });
+        expect(appendAgyUsage({ stdout: out() }, { env })).not.toBeNull();
+        const agy = fs.statSync(agyUsageLedgerPath(env)), original = fs.statSync(codex);
+        expect([agy.dev, agy.ino]).not.toEqual([original.dev, original.ino]);
+        expect(readFileSync(codex, 'utf8')).toBe(before);
+        expect(readCodexUsageReport({ env })).toEqual(report);
+      }));
+    it.each(['symlinked parent', 'case variant', 'Unicode variant'])(
+      'separates ledgers before either file exists (%s)', kind => fixture(root => {
+        mkdirSync(join(root, 'real'));
+        symlinkSync(join(root, 'real'), join(root, 'alias'));
+        const codexName = kind === 'Unicode variant' ? 'caf\u00e9.jsonl' : 'codex.jsonl';
+        const agyName = kind === 'Unicode variant' ? 'cafe\u0301.jsonl' : kind === 'case variant' ? 'CODEX.jsonl' : codexName;
+        const env = { WE_CODEX_USAGE_LEDGER: join(root, 'real', 'nested', codexName),
+          WE_AGY_USAGE_LEDGER: join(root, kind === 'symlinked parent' ? 'alias' : 'real', 'nested', agyName) };
+        expect(appendAgyUsage({ stdout: out() }, { env })).not.toBeNull();
+        expect(appendCodexUsage({}, { env })).not.toBeNull();
+        const agy = fs.statSync(agyUsageLedgerPath(env)), codex = fs.statSync(env.WE_CODEX_USAGE_LEDGER);
+        expect([agy.dev, agy.ino]).not.toEqual([codex.dev, codex.ino]);
+        expect(readCodexUsageReport({ env }).runs).toBe(1);
+      }));
+    it('skips an agy row when all eight fallback names alias Codex', () => fixture(root => {
+      const codex = join(root, 'codex.jsonl'), alias = join(root, 'alias.jsonl');
+      const env = { WE_CODEX_USAGE_LEDGER: codex, WE_AGY_USAGE_LEDGER: alias };
+      appendCodexUsage({}, { env });
+      for (let i = 0; i < 8; i++) fs.linkSync(codex, alias + '.agy'.repeat(i));
+      const before = readFileSync(codex, 'utf8');
+      expect(appendAgyUsage({ stdout: out() }, { env })).toBeNull();
+      expect(readFileSync(codex, 'utf8')).toBe(before);
+    }));
+    it('skips an agy row when a dangling alias prevents identity verification', () => fixture(root => {
+      const codex = join(root, 'codex.jsonl'), alias = join(root, 'alias.jsonl');
+      symlinkSync(codex, alias);
+      const env = { WE_CODEX_USAGE_LEDGER: codex, WE_AGY_USAGE_LEDGER: alias };
+      expect(appendAgyUsage({ stdout: out() }, { env })).toBeNull();
+      expect(fs.existsSync(codex)).toBe(false);
+    }));
+    it('skips an agy row when missing directories exceed the identity depth bound', () => fixture(root => {
+      const env = { WE_CODEX_USAGE_LEDGER: join(root, 'codex.jsonl'), WE_AGY_USAGE_LEDGER: join(root, 'deep/'.repeat(66), 'agy.jsonl') };
+      expect(appendAgyUsage({ stdout: out() }, { env })).toBeNull();
+      expect(fs.existsSync(join(root, 'deep'))).toBe(false);
+    }));
     it('goes to a file of its own: the Codex ledger, its report and its burn rate never see an agy row', () => fixture(root => {
       const env = { WE_CODEX_USAGE_LEDGER: join(root, 'codex-usage.jsonl') };
       const now = Date.now(), window = { resetsAt: now + 3600000, lengthHours: 168, usedPercent: 50 };
