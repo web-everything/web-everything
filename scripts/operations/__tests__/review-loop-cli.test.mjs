@@ -43,7 +43,7 @@ import { REVIEW_EFFECTS, reviewPrOperation } from '../review-pr.mjs';
 import { buildPreventionFilingInput, buildRoundCardsFilingInput, roundBudgetDecision, roundCardsFindingsFingerprint, postAcceptAdvisoryShadowReport } from '../../lib/review-loop-policy.mjs';
 import {
   runReviewLoopCliOnce, createReviewPassPrReader, defaultFindResumableRun, RESUME_MAX_ATTEMPTS, applyUnattendedActorDefault, buildFileItemArgv, fileItemForPrevention, fileItemForPreventionViaLandingJob,
-  findFiledPreventionCard, findFiledRoundCardsCard, findRetainedRoundCardsReceipt, QUEUED_RECEIPT_TTL_MS, retainedRoundCardsReceipt,
+  findFiledPreventionCard, findFiledRoundCardsCard, findHeldRoundCards,findRetainedRoundCardsReceipt, QUEUED_RECEIPT_TTL_MS, retainedRoundCardsReceipt,
   runReviewLoopOnce as driveReviewLoopOnceRaw, UNATTENDED_REVIEW_ACTOR,
   writeErrorDebugLog,
 } from '../review-loop-cli.mjs';
@@ -59,7 +59,7 @@ import { buildOperatorRulingComment, mandatoryReferralReviewer, normalizeFinding
 // #5725 — ordinary orchestration cases never enumerate the checkout backlog: the filed-card lookups default to an
 // explicit miss. A case that needs a hit, a structured result, or the REAL lookup passes its own (the spread below
 // lets it win). The real lookup/idempotency tests run against tiny temporary backlogs further down.
-const LOOKUP_MISS = { findFiledPrevention: () => null, findFiledRoundCards: () => null };
+const LOOKUP_MISS = { findFiledPrevention: () => null, findFiledRoundCards: () => null, findHeldRoundFindings: () => [] };
 const driveReviewLoopOnce = options => driveReviewLoopOnceRaw({ ...LOOKUP_MISS, advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null, ...options });
 
 // Legacy filing tests exercise the explicitly disabled safety policy. New boundary tests below
@@ -1327,7 +1327,11 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
       filed.push(input.title);
       return { code: 0, lines: [JSON.stringify({ queued: true, handle: 'pid:4242' })] };
     };
-    const landedFirst = (input) => (/part 1 of/.test(input.title) ? { num: 7001, path: 'backlog/7001-part.md' } : null);
+    let landedSet = null;
+    const landedFirst = (input, o) => {
+      if (/part 1 of/.test(input.title)) landedSet ??= o.fingerprint;
+      return o.fingerprint === landedSet ? { num: 7001, path: 'backlog/7001-part.md' } : null;
+    };
     const stopped = { ...recordingSinks([]), [REVIEW_EFFECTS.LABEL]: async () => { throw new Error('gh label edit failed: network error'); } };
     const drive = (id, sinks, now) => driveReviewLoopOnce({ declaration, registry, argv: BASE_ARGV, store, sinks,
       makeJudge: cannedJudge(MANY_ANSWER), mintRunId: () => id, fileItem, findFiledRoundCards: landedFirst, ...(now ? { now } : {}),
@@ -1340,6 +1344,97 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
     await drive('review-pr-part-3', recordingSinks([]), () => new Date(Date.now() + QUEUED_RECEIPT_TTL_MS + 60_000).toISOString());
     expect(filed).toEqual([...queuedParts, ...queuedParts]);
     expect(filed.join()).not.toMatch(/part 1 of/);
+  });
+
+  // One part filed, one refused; the retry is a fresh review that words the findings shorter and in another order.
+  const refiled = async ({ words, landedWithoutReceipt = false }) => {
+    const root = mkdtempSync(join(tmpdir(), 'held-cards-'));
+    mkdirSync(join(root, 'backlog'));
+    const declaration = reviewPrOperation({ readPr: stubReader({ rev: HEAD_A, extra: { roundBudget: 3, reviewRound: 4 } }) });
+    const registry = createRegistry();
+    registry.register(declaration);
+    let store = createMemoryRunStore();
+    const filed = [];
+    let calls = 0;
+    const fileItem = async (input) => {
+      calls += 1;
+      if (calls === 2) return { code: 1, lines: ['lane pool exhausted'] };
+      filed.push(input);
+      if (landedWithoutReceipt) writeFileSync(join(root, 'backlog', `${7000 + calls}-part.md`), `---\nstatus: open\n---\n\n# ${input.title}\n\n${input.digest}\n`);
+      return { code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/${7000 + calls}-part.md` } })] };
+    };
+    const drive = (id, answer) => driveReviewLoopOnce({ declaration, registry, argv: BASE_ARGV, store, sinks: recordingSinks([]),
+      makeJudge: cannedJudge(answer), mintRunId: () => id, fileItem, findFiledRoundCards: () => null,
+      findHeldRoundFindings: (q) => findHeldRoundCards(q, { root }), readAcceptancePr: () => ({ headRefOid: HEAD_A, comments: [] }) });
+    expect((await drive('review-pr-re-1', MANY_ANSWER)).stopped).toBe('confirm');
+    if (landedWithoutReceipt) store = createMemoryRunStore();
+    const shorter = { ...MANY_ANSWER, findings: MANY_ANSWER.findings.map((f, i) => ({ ...f, summary: `late ${i} ${'y'.repeat(words)}` })).reverse() };
+    const second = await drive('review-pr-re-2', shorter);
+    expect(second.stopped).toBe('complete');
+    // Each of the two seats raises the 30 places: a finding is its place and lens, and each is carded exactly once.
+    const lines = filed.flatMap((input) => input.digest.match(/^\d+\. `[^`]+` — [a-z-]+/gm) ?? []).map((l) => l.replace(/^\d+\. /, ''));
+    expect(lines).toHaveLength(60);
+    expect(new Set(lines).size).toBe(60);
+    // The whole set is done: another retry of either wording files nothing.
+    const count = filed.length;
+    expect((await drive('review-pr-re-3', shorter)).stopped).toBe('complete');
+    expect(filed).toHaveLength(count);
+    rmSync(root, { recursive: true, force: true });
+  };
+
+  it('a retry that splits into another number of parts files only the findings still missing', async () => {
+    await refiled({ words: 150 });
+  });
+
+  it('a retry whose rest fits one card files only the findings still missing', async () => {
+    await refiled({ words: 5 });
+  });
+
+  it('a card that landed without a receipt is recognised by the findings it holds', async () => {
+    await refiled({ words: 5, landedWithoutReceipt: true });
+  });
+
+  const roundFour = (fileItem, sinks = () => recordingSinks([])) => {
+    const declaration = reviewPrOperation({ readPr: stubReader({ rev: HEAD_A, extra: { roundBudget: 3, reviewRound: 4 } }) });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const store = createMemoryRunStore();
+    return (id, findings) => driveReviewLoopOnce({ declaration, registry, argv: BASE_ARGV, store, sinks: sinks(id),
+      makeJudge: cannedJudge({ summary: 's', findings }), mintRunId: () => id, fileItem, readAcceptancePr: () => ({ headRefOid: HEAD_A, comments: [] }) });
+  };
+
+  it('two findings at one place with other text: with one carded, the other still gets its card before the accept', async () => {
+    const at = (summary) => ({ ...MANY_ANSWER.findings[0], summary });
+    const findings = [at('the first one here'), ...MANY_ANSWER.findings.slice(1), at('the second one here')];
+    const filed = [];
+    let refuse = true;
+    const drive = roundFour(async (input) => {
+      if (refuse && input.digest.includes('the second one here')) return { code: 1, lines: ['lane pool exhausted'] };
+      filed.push(input.digest);
+      return { code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/${7000 + filed.length}-part.md` } })] };
+    });
+    expect((await drive('review-pr-same-1', findings)).stopped).toBe('confirm');
+    refuse = false;
+    expect((await drive('review-pr-same-2', [...findings].reverse())).stopped).toBe('complete');
+    // Each seat raises both, under its own lens: every one of them is on a card.
+    const lines = filed.join('\n').split('\n').filter((l) => /the (first|second) one here/.test(l));
+    const held = new Set(lines.map((l) => `${/— ([a-z-]+),/.exec(l)[1]} ${/the (first|second) one/.exec(l)[1]}`));
+    expect(held.size).toBe(4);
+  });
+
+  it('after one card and a stopped accept, a review with one more finding cards only that one', async () => {
+    const [a, b, c] = MANY_ANSWER.findings.slice(0, 3).map((f, i) => ({ ...f, summary: `small ${i}` }));
+    const filed = [];
+    const stopped = { ...recordingSinks([]), [REVIEW_EFFECTS.LABEL]: async () => { throw new Error('network error'); } };
+    const drive = roundFour(async (input) => {
+      filed.push(input.digest);
+      return { code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/${7000 + filed.length}-card.md` } })] };
+    }, (id) => (id.endsWith('-1') ? stopped : recordingSinks([])));
+    await drive('review-pr-more-1', [a, b]);
+    await drive('review-pr-more-2', [a, b, c]);
+    expect(filed).toHaveLength(2);
+    expect(filed[1]).toContain('small 2');
+    expect(filed[1]).not.toContain('small 0');
   });
 
   it('--json carries roundCardsFiled', async () => {

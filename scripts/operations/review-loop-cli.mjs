@@ -73,7 +73,7 @@ import {
   acceptResumeCommand, buildAcceptQueueEntry, buildPreventionFilingInput, buildPreventionQueueEntry, preventionHeadMarker,
   cardCoversGuard, isPreventionOutstandingClear, isPreventionOutstandingParked, isQueuedAcceptStop, reviewLoopAutoConfirm,
   buildFollowUpQueueEntry, splitRoundCardsFilingInput,isRoundCardsParked, roundCardsAcceptReason, roundCardsDecision, roundCardsFindingsFingerprint,
-  roundCardsFindingsMarker, roundCardsHeadMarker, postAcceptAdvisoryDecision, ROUND_CARD_RULES,
+  roundCardsFindingsMarker, roundCardsHeadMarker, roundCardsHeldKeys,postAcceptAdvisoryDecision, ROUND_CARD_RULES,
 } from '../lib/review-loop-policy.mjs';
 import { resolveReviewRedTeamOnSkip } from '../lib/review-red-team-on-skip.mjs';
 import { resolvePostAcceptAdvisorySettings } from '../lib/post-accept-advisory-settings.mjs';
@@ -430,8 +430,8 @@ const NO_SCOPE = 'no follow-up finding cites a file, so the card has no scope';
  * filed one is receipted on the run at once, so a retry after a later part failed does not file it again.
  * @returns {Promise<{run: object, receipts: object[], reused: boolean, unfiled: object[], error: string|null}>}
  */
-async function fileRoundCardParts({ parts, run, head, store, op, repo, pr, findFiled, fileItem, now, unfiledTo }) {
-  const receipts = [];
+async function fileRoundCardParts({ parts, prior = [], run, head, store, op, repo, pr, findFiled, fileItem, now, unfiledTo }) {
+  const receipts = [...prior];
   const unfiled = [];
   let latest = run;
   let reused = true;
@@ -456,17 +456,82 @@ async function fileRoundCardParts({ parts, run, head, store, op, repo, pr, findF
       const path = payload.verdict?.rel ?? null;
       // Filed after an accept with no readable path: kept as queued, so a resume does not file it again while it lives.
       receipts.push({ head, fingerprint, num: payload.verdict?.num ?? null, path,
-        queued: payload.queued === true || (Boolean(unfiledTo) && !path), handle: payload.handle ?? null, at: now() });
-      if (parts.length > 1) {
-        latest = { ...latest, input: { ...latest.input, roundCardsParts: [...(latest.input?.roundCardsParts ?? []), receipts.at(-1)] } };
-        store.write(latest);
-      }
+        queued: payload.queued === true || (Boolean(unfiledTo) && !path), handle: payload.handle ?? null, at: now(),
+        identities: part.keys });
+      // Kept even for a single card: a later run with other findings finds these by key.
+      latest = { ...latest, input: { ...latest.input, roundCardsParts: [...(latest.input?.roundCardsParts ?? []), receipts.at(-1)] } };
+      store.write(latest);
     } catch (e) {
       error = describeErrorClass('filing-failed', e);
       unfiled.push(...part.cards);
     }
   }
   return { run: latest, receipts, reused, unfiled, error };
+}
+
+/**
+ * The open cards of this request and head that say which findings they hold, whatever their part, rule or round.
+ * @returns {Array<{num: string, path: string, queued: boolean, identities: string[]}>}
+ */
+export function findHeldRoundCards({ repo, pr, head }, { root = SCAFFOLD_ROOT } = {}) {
+  let names;
+  try { names = readdirSync(join(root, 'backlog')).filter((n) => n.endsWith('.md')); } catch { return []; }
+  if (!head) return [];
+  return names.flatMap((name) => {
+    let text;
+    try { text = readFileSync(join(root, 'backlog', name), 'utf8'); } catch { return []; }
+    const heading = /^# .+$/m.exec(text)?.[0];
+    if (!heading?.startsWith('# Review follow-ups (') || !heading.endsWith(` from ${repo}#${pr}`)) return [];
+    if (!text.includes(roundCardsHeadMarker(head))) return [];
+    if (/^status:\s*"?(?:resolved|closed|done|wontfix|superseded)\b/m.test(text)) return [];
+    const identities = roundCardsHeldKeys(text);
+    return identities.length ? [{ num: name.replace(/-.*$/, '').replace(/\.md$/, ''), path: `backlog/${name}`, queued: false, identities }] : [];
+  });
+}
+
+/** Every kept receipt of this request and head that says which findings it holds and still answers. */
+function heldReceipts({ store, run, repo, pr, head, op, nowMs }) {
+  let ids = [];
+  try { ids = store.list().filter((id) => id.startsWith(`${op}-`)); } catch { /* the run's own are still read */ }
+  const runs = [run, ...ids.map((id) => { try { return store.read(id); } catch { return null; } })
+    .filter((r) => r?.op === op && String(r.input?.repo) === String(repo) && String(r.input?.pr) === String(pr))];
+  return runs.flatMap((r) => [r?.input?.roundCardsFiling, ...(r?.input?.roundCardsParts ?? [])]).flatMap((receipt) => {
+    if (!Array.isArray(receipt?.identities)) return [];
+    const hit = retainedRoundCardsReceipt(receipt, { head, fingerprint: receipt.fingerprint, nowMs });
+    return hit ? [{ ...hit, identities: receipt.identities }] : [];
+  });
+}
+
+/**
+ * What is still to file of a round's findings. A finding counts as filed by its own key, held by a landed card or a kept
+ * receipt, whichever split made it; the rest alone is split again. When the split of this answer already accounts for
+ * everything filed, it is used as it is.
+ * @returns {{parts: object[], prior: object[]}} `prior` answers the findings the parts leave out.
+ */
+function planRoundCardParts({ repo, pr, head, decision, run, store, op, findFiled, findHeld, now }) {
+  const split = (o) => splitRoundCardsFilingInput({ repo, pr, head, decision, fits: fitsCard, ...o });
+  const parts = split();
+  const nowMs = Date.parse(now());
+  const answered = (list) => list.flatMap((part) => {
+    const { input, fingerprint, keys } = part;
+    const landed = findFiled(input, { head, fingerprint: roundCardsFindingsFingerprint(part.cards) });
+    const hit = landed ? { num: landed.num, path: landed.path, queued: false, handle: null }
+      : (runReceipt(run, { head, fingerprint, nowMs }) ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op, nowMs }));
+    return hit ? [{ ...hit, identities: keys }] : [];
+  });
+  const current = answered(parts);
+  const covered = new Set(current.flatMap((r) => r.identities));
+  const others = [...findHeld({ repo, pr, head }), ...heldReceipts({ store, run, repo, pr, head, op, nowMs })];
+  if (others.every((r) => r.identities.every((k) => covered.has(k)))) return { parts, prior: [] };
+  const done = new Set();
+  const prior = [...current, ...others].filter((r) => {
+    const adds = r.identities.some((k) => !done.has(k));
+    for (const k of r.identities) done.add(k);
+    return adds;
+  });
+  // Only keys of this set count: a card may also hold findings this answer no longer raises.
+  const left = split({ done });
+  return { parts: left, prior };
 }
 
 export const RESUME_STEP = 'mandatoryReferrals';
@@ -856,6 +921,7 @@ async function driveReviewRound({
   appendLearning = appendEntry, publishNeedsYou = publishAttention, session = 'review-loop', fileItem = fileItemForPreventionViaLandingJob,
   findFiledPrevention = findFiledPreventionCard, findResumableRun = () => null, now = () => new Date().toISOString(),
   findFiledRoundCards = findFiledRoundCardsCard,
+  findHeldRoundFindings = findHeldRoundCards,
   redTeamOnSkipSettings = resolveReviewRedTeamOnSkip,
   // `review.parallelSeats` — start every independent juror seat at once (`./parallel-judges.mjs`); `seatLanes` gives a
   // further tool-bearing seat a lane of its own. Both default to the sequential drive, so a caller that passes
@@ -1188,14 +1254,15 @@ async function driveReviewRound({
     let unfiled = decision.cards;
     let cardCount = 1;
     try {
-      const parts = splitRoundCardsFilingInput({ repo, pr, head, decision, fits: fitsCard });
-      cardCount = parts.length;
+      const { parts, prior } = planRoundCardParts({ repo, pr, head, decision, run: outcome.run, store, op: declaration.name,
+        findFiled: findFiledRoundCards, findHeld: findHeldRoundFindings, now });
+      cardCount = parts.length + prior.length;
       // A resume of a completed run comes here again: a landed card or a kept receipt answers it, as in the round-cards path.
       // `unfiledTo`: a queued filing that fails later, in the landing job, is reported from there.
       const whole = roundCardsFindingsFingerprint(decision.cards);
       const kept = retainedRoundCardsReceipt(outcome.run.input?.roundCardsFiling, { head, fingerprint: whole, nowMs: Date.parse(now()) })
         ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint: whole, op: declaration.name, nowMs: Date.parse(now()) });
-      const done = kept ? null : await fileRoundCardParts({ parts, run: outcome.run, head, store, op: declaration.name, repo, pr,
+      const done = kept ? null : await fileRoundCardParts({ parts, prior, run: outcome.run, head, store, op: declaration.name, repo, pr,
         findFiled: findFiledRoundCards, fileItem, now, unfiledTo: { repo, pr, head } });
       failed = done?.error ?? null;
       if (failed) unfiled = done.unfiled;
@@ -1357,13 +1424,14 @@ async function driveReviewRound({
     let done = null;
     let filingError = null;
     try {
-      const parts = splitRoundCardsFilingInput({ repo, pr, head, decision, fits: fitsCard });
-      const kept = parts.length > 1
+      const { parts, prior } = planRoundCardParts({ repo, pr, head, decision, run: outcome.run, store, op: declaration.name,
+        findFiled: findFiledRoundCards, findHeld: findHeldRoundFindings, now });
+      const kept = parts.length + prior.length > 1
         ? (retainedRoundCardsReceipt(outcome.run.input?.roundCardsFiling, { head, fingerprint, nowMs: Date.parse(now()) })
           ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op: declaration.name, nowMs: Date.parse(now()) }))
         : null;
       done = kept ? { run: outcome.run, receipts: [kept], reused: true, error: null }
-        : await fileRoundCardParts({ parts, run: outcome.run, head, store, op: declaration.name, repo, pr,
+        : await fileRoundCardParts({ parts, prior, run: outcome.run, head, store, op: declaration.name, repo, pr,
           findFiled: findFiledRoundCards, fileItem, now });
       filingError = done.error;
     } catch (e) {

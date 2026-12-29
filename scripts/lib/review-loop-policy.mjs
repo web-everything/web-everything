@@ -387,6 +387,9 @@ export function qualifyLocusRefs(text, files = [], locus = IN_REPO_LOCUS) {
 /** A repo prefix a juror may have written in front of a cited file. */
 const CITED_LOCUS_RE = /^(?:we|fui|plateau|webeverything|frontierui|plateau-app):/;
 
+/** The long spellings of a repository prefix. */
+const LOCUS_ALIASES = Object.freeze({ 'webeverything:': 'we:', 'frontierui:': 'fui:', 'plateau-app:': 'plateau:' });
+
 /**
  * The prefix for places in the reviewed repository. PURE. Only prefixes the card gate reads are returned; any other
  * repository (none of them is reviewed today) keeps this one's.
@@ -1203,11 +1206,36 @@ export function roundCardsFindingsFingerprint(cards = []) {
   // STABLE identity only: the retry after a failed accept is a FRESH jury that words the same finding differently, so the
   // prose is not part of it. The cited place, lens and kind identify a finding, so two kinds at one place are two; only
   // a finding that cites no file has nothing else to tell it apart, so its summary stands in.
-  const identities = (Array.isArray(cards) ? cards : []).map((f) => {
-    const { anchor, lens, kind, summary, cited } = roundCardParts(f, { uncapped: true });
-    return [anchor, lens, kind, cited ? '' : summary].join('\u001f');
-  }).sort();
+  const identities = (Array.isArray(cards) ? cards : []).map(findingIdentity).sort();
   return createHash('sha256').update(identities.join('\u001e')).digest('hex').slice(0, 16);
+}
+
+/** What makes a finding itself: the cited place, lens and kind, and its summary only when it cites no file. PURE. */
+function findingIdentity(f) {
+  const { anchor, lens, kind, summary, cited } = roundCardParts(f, { uncapped: true });
+  return [anchor, lens, kind, cited ? '' : summary].join('\u001f');
+}
+
+/**
+ * ONE KEY PER FINDING of a set, in the set's order. PURE. Whether a finding is already filed is asked by this key, never
+ * by the part it was on: another order or length of sentences splits the set differently. Findings of one identity are
+ * interchangeable and counted (`.0`, `.1`), so two of them are two.
+ * @param {Array<object>} cards
+ * @returns {string[]}
+ */
+export function roundCardsFindingKeys(cards = []) {
+  const count = new Map();
+  return (Array.isArray(cards) ? cards : []).map((f) => {
+    const id = createHash('sha256').update(findingIdentity(f)).digest('hex').slice(0, 12);
+    const n = count.get(id) ?? 0;
+    count.set(id, n + 1);
+    return `${id}.${n}`;
+  });
+}
+
+/** The keys a filed card says it holds, or none. PURE. Finding text cannot forge it: a card line carries no backtick. */
+export function roundCardsHeldKeys(cardText) {
+  return /\(finding ids `([0-9a-f.,]+)`\)/.exec(String(cardText ?? ''))?.[1].split(',') ?? [];
 }
 
 /** The text a round card carries to name the finding set it was filed for (the lookup requires it). */
@@ -1228,19 +1256,20 @@ export function roundCardsTitle({ repo, pr, rule, round, part = null }) {
  * @param {{repo: string, pr: number|string, head?: string|null, decision: object, queue?: string}} o
  * @returns {{title: string, kind: string, size: string, digest: string, scope: string, parent: string, queue: string}}
  */
-export function buildRoundCardsFilingInput({ repo, pr, head = null, decision, queue = 'true', part = null, fallbackScope = '' } = {}) {
+export function buildRoundCardsFilingInput({ repo, pr, head = null, decision, queue = 'true', part = null, fallbackScope = '', keys = null } = {}) {
   const cards = Array.isArray(decision?.cards) ? decision.cards : [];
   const locus = findingLocus(repo);
-  const places = cards.map(citedPlace).filter(Boolean);
+  // A card's scope names only the reviewed repository: a citation of another one stays on its line, never in the scope.
+  const places = cards.map(citedPlace).filter((p) => p && (!p.locus || (LOCUS_ALIASES[p.locus] ?? p.locus) === locus));
   const scope = [...new Set(places.map((p) => `${p.locus ?? locus}${p.file}`))].join(',');
-  const files = [...new Set(places.filter((p) => !p.locus || p.locus === locus).map((p) => p.file))];
+  const files = [...new Set(places.map((p) => p.file))];
   const why = decision?.rule === ROUND_CARD_RULES.NO_WAY_IN
     ? 'nothing in the change could let somebody in (ruling review.fastUntilRelease20261226)'
     : decision?.rule === ROUND_CARD_RULES.ROUND_BUDGET
     ? `round ${decision.round} is past the round budget K=${decision.k} and no finding is broken (card 5471)`
     : `round ${decision?.round ?? '?'} raised these only on code unchanged since the last reviewed head (card 5470)`;
   const digestRaw = `Filed mechanically by the unattended review loop: ${repo}#${pr}'s review${head ? ` (${roundCardsHeadMarker(head)})` : ''} `
-    + `(${roundCardsFindingsMarker(roundCardsFindingsFingerprint(cards))}) was accepted because ${why}. Each finding below was deferred to this card instead of another fix round:\n\n`
+    + `(${roundCardsFindingsMarker(roundCardsFindingsFingerprint(cards))})${keys ? ` (finding ids \`${keys.join(',')}\`)` : ''} was accepted because ${why}. Each finding below was deferred to this card instead of another fix round:\n\n`
     // A guard the review named and nobody has captured is part of the follow-up.
     + cards.map((f, i) => roundCardLine(f, i, locus) + (decision?.rule === ROUND_CARD_RULES.NO_WAY_IN && f?.prevention && f.preventionCaptured !== true
       ? ` Guard owed: ${sanitizeCardField(f.prevention, 300)}` : '')).join('\n');
@@ -1260,27 +1289,46 @@ export function buildRoundCardsFilingInput({ repo, pr, head = null, decision, qu
  * set is split before it gets there. PURE (`fits` is the filer's own limit check). Each part carries its own findings,
  * its input and the receipt key that covers exactly those. A part whose findings cite no file borrows one cited place
  * of the set, since a card without a scope cannot be built; when the whole set cites none, the scope stays empty.
+ * Every card says which findings it holds. `done` names the keys already filed: those findings are left out and only
+ * the rest is built. Findings of one identity cannot be told apart once reworded or reordered, so they stay on one part
+ * while they fit one, and when the set has one that is not in `done`, all of them are built again: a second line is
+ * better than a finding that gets no card.
  * @param {{repo: string, pr: number|string, head?: string|null, decision: object, queue?: string,
- *   fits: (input: object) => boolean}} o
- * @returns {Array<{input: object, cards: object[], fingerprint: string}>}
+ *   fits: (input: object) => boolean, done?: Set<string>}} o
+ * @returns {Array<{input: object, cards: object[], keys: string[], fingerprint: string}>}
  */
-export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, queue, fits }) {
-  const all = Array.isArray(decision?.cards) ? decision.cards : [];
-  const build = (cards, o = {}) => buildRoundCardsFilingInput({ repo, pr, head, queue, decision: { ...decision, cards }, ...o });
+export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, queue, fits, done = new Set() }) {
+  const every = Array.isArray(decision?.cards) ? decision.cards : [];
+  const everyKey = roundCardsFindingKeys(every);
+  const keyOf = new Map(every.map((f, i) => [f, everyKey[i]]));
+  const identity = (key) => key.split('.')[0];
+  const open = new Set(everyKey.filter((k) => !done.has(k)).map(identity));
+  const all = every.filter((f, i) => open.has(identity(everyKey[i])));
+  if (done.size && !all.length) return [];
+  const keys = (cards) => cards.map((f) => keyOf.get(f));
+  const build = (cards, o = {}) => buildRoundCardsFilingInput({ repo, pr, head, queue, decision: { ...decision, cards }, keys: keys(cards), ...o });
   const whole = build(all);
-  if (fits(whole)) return [{ input: whole, cards: all, fingerprint: roundCardsFindingsFingerprint(all) }];
+  if (fits(whole)) return [{ input: whole, cards: all, keys: keys(all), fingerprint: roundCardsFindingsFingerprint(all) }];
   // Findings that cite a file go first, so the parts have a scope of their own as far as possible.
   const ordered = [...all.filter((f) => citedPlace(f)), ...all.filter((f) => !citedPlace(f))];
-  const borrowed = whole.scope.split(',')[0];
+  const borrowed = build(every).scope.split(',')[0];
   const options = (i, n) => ({ part: { i, n }, fallbackScope: borrowed });
+  const fitsPart = (cards) => fits(build(cards, options(999, 999)));
   const chunks = [];
-  for (const f of ordered) {
+  const add = (group) => {
     const last = chunks.at(-1);
-    if (last && fits(build([...last, f], options(999, 999)))) last.push(f);
-    else chunks.push([f]);
+    if (last && fitsPart([...last, ...group])) last.push(...group);
+    else if (group.length > 1 && !fitsPart(group)) group.forEach((f) => add([f]));
+    else chunks.push([...group]);
+  };
+  const groups = new Map();
+  for (const f of ordered) {
+    const id = identity(keyOf.get(f));
+    groups.set(id, [...(groups.get(id) ?? []), f]);
   }
+  for (const group of groups.values()) add(group);
   return chunks.map((cards, i) => ({
-    input: build(cards, options(i + 1, chunks.length)), cards,
+    input: build(cards, options(i + 1, chunks.length)), cards, keys: keys(cards),
     fingerprint: `${roundCardsFindingsFingerprint(cards)}.${i + 1}of${chunks.length}`,
   }));
 }

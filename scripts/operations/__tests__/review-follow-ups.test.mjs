@@ -522,7 +522,11 @@ describe('review loop: the follow-up card never stands before the merge', () => 
   it('part 1 landed, the others queued: a resume after the receipts expire files only the queued parts again', async () => {
     const store = createMemoryRunStore(), filed = [];
     const fileItem = vi.fn(async input => { filed.push(input.title); return { code: 0, lines: [JSON.stringify({ queued: true, handle: 'pid:4242' })] }; });
-    const findFiledRoundCards = input => (/part 1 of/.test(input.title) ? { num: 7001, path: 'backlog/7001-part.md' } : null);
+    let landedSet = null;
+    const findFiledRoundCards = (input, o) => {
+      if (/part 1 of/.test(input.title)) landedSet ??= o.fingerprint;
+      return o.fingerprint === landedSet ? { num: 7001, path: 'backlog/7001-part.md' } : null;
+    };
     await loop(fileItem, { store, first: many, findFiledRoundCards });
     const queuedParts = [...filed];
     expect(queuedParts.length).toBeGreaterThan(0);
@@ -531,6 +535,40 @@ describe('review loop: the follow-up card never stands before the merge', () => 
     await loop(fileItem, { store, resume: true, findFiledRoundCards, now: () => new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString() });
     expect(filed).toEqual([...queuedParts, ...queuedParts]);
     expect(filed.join()).not.toMatch(/part 1 of/);
+  });
+
+  const carded = async first => {
+    const cards = [];
+    const fileItem = vi.fn(async input => { cards.push(input); return { code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/x-${cards.length}.md` } })] }; });
+    const { out } = await loop(fileItem, { first });
+    return { cards, out };
+  };
+
+  it('a part whose findings cite no file borrows a cited place, and none is lost', async () => {
+    const uncited = Array.from({ length: 30 }, (_, i) => finding({ impactIfUnfixed: 'cosmetic', summary: `uncited issue ${i} ${'x'.repeat(260)}`,
+      file: undefined, line: undefined }));
+    const { cards, out } = await carded({ summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic' }), ...uncited] });
+    expect(cards.length).toBeGreaterThan(1);
+    expect(cards.at(-1).digest).not.toContain(`${PLAIN}:4`);
+    for (const card of cards) expect(card.scope).toBe(`we:${PLAIN}`);
+    expect(cards.reduce((n, card) => n + cardLines(card.digest), 0)).toBe(out.run.findings.reduce.followUps.length);
+  });
+
+  it('a set whose scope is too long for one card is split, and the parts together hold every file', async () => {
+    const paths = Array.from({ length: 16 }, (_, i) => `blocks/${'d'.repeat(150)}/file-${i}.ts`);
+    const { cards } = await carded({ summary: 's', findings: paths.map((file, i) => finding({ impactIfUnfixed: 'cosmetic', summary: `issue ${i}`, file })) });
+    expect(cards.length).toBeGreaterThan(1);
+    for (const card of cards) expect(card.scope.length).toBeLessThanOrEqual(2000);
+    expect(cards.flatMap(card => card.scope.split(',')).sort()).toEqual(paths.map(path => `we:${path}`).sort());
+  });
+
+  // The rule: a card's scope names only the reviewed repository; another repository's place stays on its line as text.
+  it('a finding citing another repository adds nothing to the scope', async () => {
+    const { cards } = await carded({ summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic', summary: 'local one' }),
+      finding({ impactIfUnfixed: 'cosmetic', summary: 'foreign one', file: 'plateau:src/view.ts' })] });
+    expect(cards).toHaveLength(1);
+    expect(cards[0].scope).toBe(`we:${PLAIN}`);
+    expect(cards[0].digest).toContain('`plateau:src/view.ts:4`');
   });
 
   it('when one part cannot be filed, only its findings go to the pool and the filed part is not filed again', async () => {
