@@ -96,6 +96,17 @@ export const samples = [
   'announces new amounts',
   'writes numbers in the form of another language',
   'rounds a small amount to zero',
+  'shows only the first words of a long name',
+  'shows the full text only when something is left out of the box',
+  'does not say where a box without words leads',
+  'leaves the origin out of the text on hover and focus',
+  'leaves the warning out of the text on hover and focus',
+  'gives the origin of a linked box only on hover and focus',
+  'gives the warning of a linked box only on hover and focus',
+  'reads the text on hover as markup',
+  'reads the text on focus as markup',
+  'shows the key in the text on hover and focus',
+  'works out the share beside the map with the hidden amount',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -424,14 +435,41 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const wordsNow = () => Object.fromEntries(view().alone.map((item) => [item.r, wordsIn(item.r)]));
   const fullText = (r: number) => ['name', 'amount', 'share', ...(p.notes?.[r] ? ['note'] : [])];
 
+  type Way = 'hover' | 'focus' | null;
+  const tagsIn = (text: unknown) => [...String(text ?? '').matchAll(/<([a-z]+)>/g)].map((found) => found[1]);
+  const readAsMarkup = (way: Way) => (way === 'hover' && is('reads the text on hover as markup'))
+    || (way === 'focus' && is('reads the text on focus as markup'));
+
+  /** What the text on hover or focus of a record's box holds in full: for a box that leads, also where to. */
+  const tipText = (r: number, way: Way) => {
+    const now = view();
+    const item = now.alone.find((one) => one.r === r);
+    const link = item ? boxLink(now.tree, item) : null;
+    const origin = link?.saysOrigin && !is('does not say where a box leads')
+      && !is('leaves the origin out of the text on hover and focus');
+    const warning = link?.otherText && !is('says nothing of a text that names another address')
+      && !is('leaves the warning out of the text on hover and focus');
+    // A name or note that is read as markup is not seen with its signs, so not in full.
+    const lost = (part: string) => (part === 'name' && (readAsMarkup(way) || is('reads a label as markup'))
+      && tagsIn(p.labels?.[r]).length > 0) || (part === 'note' && readAsMarkup(way) && tagsIn(p.notes?.[r]).length > 0);
+    return [...fullText(r), ...(origin ? ['origin'] : []), ...(warning ? ['warning'] : [])].filter((part) => !lost(part));
+  };
+
   let pointerOn: number | null = null;
+  /** The element names that a text shown on hover or focus made from a host text. */
+  const madeByTip = () => {
+    const focused = Array.isArray(focusOn) && focusOn[0] === 'box' ? focusOn[1] as number : null;
+    return ([[pointerOn, 'hover'], [focused, 'focus']] as const).flatMap(([r, way]) => (
+      r !== null && readAsMarkup(way) ? [...tagsIn(p.labels?.[r]), ...tagsIn(p.notes?.[r])] : []));
+  };
   /** The full text that is shown because the pointer is over a box, or the focus on it. */
   const tipNow = () => {
     const focused = Array.isArray(focusOn) && focusOn[0] === 'box' ? focusOn[1] as number : null;
-    if (is('shows the full text unasked')) return Object.fromEntries(view().alone.map((item) => [item.r, fullText(item.r)]));
+    if (is('shows the full text unasked')) return Object.fromEntries(view().alone.map((item) => [item.r, tipText(item.r, null)]));
     const tips: Record<number, string[]> = {};
-    if (pointerOn !== null && !is('shows nothing more on hover')) tips[pointerOn] = fullText(pointerOn);
-    if (focused !== null && !is('shows nothing more on focus')) tips[focused] = fullText(focused);
+    const shows = (r: number) => !(is('shows the full text only when something is left out of the box') && wordsIn(r).length === 3);
+    if (pointerOn !== null && !is('shows nothing more on hover') && shows(pointerOn)) tips[pointerOn] = tipText(pointerOn, 'hover');
+    if (focused !== null && !is('shows nothing more on focus') && shows(focused)) tips[focused] = tipText(focused, 'focus');
     return tips;
   };
 
@@ -536,13 +574,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return (44 * one.n) / least;
   });
   const beside: Record<number, number | null> = {};
+  const besideBase = shareBase + (is('works out the share beside the map with the hidden amount') ? secrets : 0);
   if (!is('does not name the unassigned that is in other')) {
     for (const item of rest.filter((one) => one.unassigned)) {
-      beside[item.r] = is('names the unassigned in other without its share') ? null : Math.round((item.n! / shareBase) * 100);
+      beside[item.r] = is('names the unassigned in other without its share') ? null : Math.round((item.n! / besideBase) * 100);
     }
   }
   if (is('names the unassigned beside the map though it has its box')) {
-    for (const item of alone.filter((one) => one.unassigned)) beside[item.r] = Math.round((item.n! / shareBase) * 100);
+    for (const item of alone.filter((one) => one.unassigned)) beside[item.r] = Math.round((item.n! / besideBase) * 100);
   }
   const perBox = <T>(pick: (item: (typeof items)[number]) => T) => Object.fromEntries(alone.map((item) => [item.r, pick(item)]));
 
@@ -569,6 +608,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     (p.values ?? []).forEach((value, i) => { if (tree.own(i).why === 'hidden') extras.push(String(value)); });
   }
   if (is('writes the key on the box')) extras.push(...tree.keys.map(String));
+  if (is('shows the key in the text on hover and focus')) extras.push(...Object.keys(tipNow()).map((r) => String(tree.keys[Number(r)])));
   if (is('counts the hidden amount in the sums')) extras.push(...items.map((item) => String(item.n)));
   const addresses = [...shown.map((item) => linked(item) ?? ''), ...Object.values(boxLinks), ...Object.values(boxKeyLinks)];
   const everything = [seen, caption, ...addresses, ...extras].join(' ');
@@ -589,12 +629,22 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     boxWords: perBox((item) => wordsIn(item.r)),
     boxWordsBefore,
     boxPartWords: alone.filter((item) => (fit(item.r) === 'none' && is('ends a name with dots in its box'))
-      || ((fit(item.r) === 'name' || fit(item.r) === 'name-and-share') && is('cuts off the amount that does not fit')))
+      || ((fit(item.r) === 'name' || fit(item.r) === 'name-and-share') && is('cuts off the amount that does not fit'))
+      || (fit(item.r) === 'none' && name(item).includes(' ') && is('shows only the first words of a long name')))
       .map((item) => item.r),
     boxSays: perBox((item) => {
       if (is('gives a box only the words it shows as its name')) return wordsIn(item.r);
       if (is('gives a linked box no name') && boxLink(tree, item)) return [];
-      return fullText(item.r).filter((part) => !(part === 'note' && is('leaves the note out of the name of a box')));
+      const link = boxLink(tree, item);
+      const origin = link?.saysOrigin && !is('does not say where a box leads')
+        && !(fit(item.r) === 'none' && is('does not say where a box without words leads'))
+        && !is('gives the origin of a linked box only on hover and focus');
+      const warning = link?.otherText && !is('says nothing of a text that names another address')
+        && !is('gives the warning of a linked box only on hover and focus');
+      return [
+        ...fullText(item.r).filter((part) => !(part === 'note' && is('leaves the note out of the name of a box'))),
+        ...(origin ? ['origin'] : []), ...(warning ? ['warning'] : []),
+      ];
     }),
     tip: tipNow(),
     tipBefore,
@@ -608,7 +658,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     boxKeyLinks,
     boxLinkNames: byBox((one) => (is('gives a linked box no name') ? '' : name(one.item))),
     boxOrigins: is('does not say where a box leads') ? {} : Object.fromEntries(links
-      .filter((one) => one.link.saysOrigin).map((one) => [one.item.r, one.link.origin])),
+      .filter((one) => one.link.saysOrigin && !(fit(one.item.r) === 'none' && is('does not say where a box without words leads')))
+      .map((one) => [one.item.r, one.link.origin])),
     boxWarnings: is('says nothing of a text that names another address') ? []
       : links.filter((one) => one.link.otherText).map((one) => one.item.r).sort((a, b) => a - b),
     noHandle: !is('gives the followed page a handle'),
@@ -658,8 +709,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     warned,
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
     sameWhateverHidden: !secrets || !(is('keeps a hidden number in a tooltip') || is('counts the hidden amount in the sums')
-      || is('shares the level as if the hidden amount counted')),
-    noElement: list('noElement').filter((tag) => !(markup && tag === 'i')),
+      || is('shares the level as if the hidden amount counted')
+      || (is('works out the share beside the map with the hidden amount') && Object.values(beside).some((share) => share !== null))),
+    noElement: list('noElement').filter((tag) => !(markup && tag === 'i') && !madeByTip().includes(tag)),
     text: list('text').filter((part) => seen.includes(part) && !(markup && part.startsWith('<i>'))),
     saysSomething: emptyWords !== '' || zeroWords !== '',
     spills: is('lets a long name run out of its box') && alone.some((item) => fit(item.r) === 'none'),

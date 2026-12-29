@@ -181,6 +181,12 @@ export const popoverSuite: ConformanceVectorSuite = {
     ], {
       readings: [{ focused: 'close' }, { focused: 'note' }, { focused: 'more' }], focused: 'close', shown: true,
     }),
+    one('shift-tab-from-the-first-place-stays-in-the-sheet', [sheet(), button, tab, read('focused'), backTab], {
+      readings: [{ focused: 'close' }], focusInPanel: true, shown: true,
+    }),
+    one('shift-tab-from-the-heading-stays-in-the-sheet', [sheet(), button, read('focused'), backTab], {
+      readings: [{ focused: 'title' }], focusInPanel: true, shown: true,
+    }),
     one('long-content-scrolls-inside-the-sheet', [sheet([text, note], { textSize: 'large' }), button], {
       inSight: ['title', 'close'], reachable: ['text', 'note'], inWindow: true,
     }),
@@ -211,6 +217,13 @@ export const popoverSuite: ConformanceVectorSuite = {
     one('a-sheet-that-the-page-opens-looks-for-autofocus', [
       sheet([note, { ...more, autofocus: true }]), focus('before'), set(true),
     ], { shown: true, form: 'sheet', focused: 'more', events: [] }),
+
+    one('without-a-label-the-focus-goes-to-the-heading', [sheet([note], {}, {}), button], {
+      shown: true, form: 'sheet', heading: 'Settings', focused: 'title',
+    }),
+    one('without-a-label-a-sheet-that-the-page-opens-takes-the-focus', [
+      sheet([note], {}, {}), focus('before'), set(true),
+    ], { shown: true, form: 'sheet', heading: 'Settings', focused: 'title', events: [] }),
 
     // PO-7 Close.
     one('escape-closes-the-panel-and-not-what-it-stands-in', [
@@ -294,6 +307,11 @@ export const popoverSuite: ConformanceVectorSuite = {
       readings: [{ shown: true }], shown: false, events: [opened, closed('escape')],
     }),
 
+    one('the-event-bubbles', [panel(), button, read('shown'), escape], {
+      readings: [{ shown: true }], shown: false, events: [opened, closed('escape')],
+      bubbled: [opened, closed('escape')],
+    }),
+
     // PO-9 Shared.
     one('content-and-label-change-while-it-is-open', [
       sheet([note]), button, press('note'), type('note', 'Milk'), read('heading'), add(more),
@@ -301,6 +319,12 @@ export const popoverSuite: ConformanceVectorSuite = {
     ], {
       readings: [{ heading: 'Your settings' }], heading: 'Account', name: 'Account', reachable: ['note', 'more'],
       typed: 'Milk', focused: 'note', shown: true,
+    }),
+    one('a-label-is-never-markup', [sheet([note], {}, { label: '<i>Your</i> settings' }), button], {
+      name: '<i>Your</i> settings', heading: '<i>Your</i> settings', noElement: ['i'],
+    }),
+    one('the-buttons-words-are-never-markup', [sheet([note], {}, {}, ['<b>Settings</b>']), button], {
+      name: '<b>Settings</b>', heading: '<b>Settings</b>', noElement: ['b'],
     }),
     one('taken-out-of-the-page-while-open', [sheet(), button, read('shown', 'pointerReaches', 'pageScrolls'), removePart], {
       readings: [{ shown: true, pointerReaches: [], pageScrolls: false }], shown: false, pointerReaches: both,

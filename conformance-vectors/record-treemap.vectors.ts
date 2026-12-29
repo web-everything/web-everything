@@ -96,6 +96,23 @@ const fullText = ['name', 'amount', 'share', 'note'];
 /** Two records with a note on the first, and a unit. */
 const noted = () => flat([5, 3], { notes: ['two teams'] });
 const hours = { unit: 'h' };
+const bothFit: Fit = { 0: 'all', 1: 'all' };
+const noWords: Fit = { 0: 'none', 1: 'none' };
+/** A link to another site whose text names another address. */
+const otherName = {
+  kind: 'address', state: 'resolved', href: 'https://other.example/billing', origin: 'https://other.example',
+  flag: 'text-names-another-address',
+};
+/** A link on the page's own site whose text names another address: a warning and no origin. */
+const ownName = {
+  kind: 'record', state: 'resolved', href: '/exports/8', standard: 'export', id: '8', flag: 'text-names-another-address',
+};
+const leading = ['name', 'amount', 'share', 'origin', 'warning'];
+/** The tree with signs of markup in the name and in the note of Search. */
+const marked = () => tree({
+  labels: ['<i>Search</i>', 'Billing', 'Index', 'Rank', 'Reports', 'Tokens', 'Grams', 'Invoices'], notes: ['<b>late</b>'],
+});
+const treeKeys = ['zq-a', 'zq-b', 'zq-c', 'zq-d', 'zq-e', 'zq-f', 'zq-g', 'zq-h'];
 /** A row for each of the two records, with everything whole. */
 const wholeRows = {
   rowNames: ['Search', 'Billing'], amounts: { 0: 5, 1: 3 }, shares: { 0: 63, 1: 38 }, notes: { 0: 'two teams' },
@@ -175,6 +192,13 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     map('unassigned/too-small-is-alone-in-other', flat([600000, 400000, 1], {
       labels: ['Search', 'Billing', 'no team'], unassigned: at(2, true),
     }), { boxes: [0, 1, 'other'], otherSays: [1, 1], unassignedBeside: { 2: 0 } }),
+    map('unassigned/the-share-beside-the-map-leaves-out-what-is-hidden', flat([9, 7, 5, 73519, 1], {
+      labels: ['Search', 'Billing', 'Reports', 'Exports', 'no team'], unassigned: at(4, true),
+      absences: at(3, { reason: 'hidden' }),
+    }), {
+      boxes: [0, 1, 'other'], otherSays: [2, 6], unassignedBeside: { 4: 5 }, nowhere: hiddenNumbers,
+      sameWhateverHidden: true,
+    }, { attributes: { 'max-boxes': '3' } }),
     map('unassigned/inside-a-box', {
       keys: ['zq-a', 'zq-b', 'zq-c'], labels: ['Search', 'Index', 'no step'], parents: [null, 'zq-a', 'zq-a'],
       values: [2, 1, 6], unassigned: at(2, true),
@@ -256,6 +280,12 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       rowNames: ['Quarterlybillingrunreconciliationexceptionsandfollowupsofthewholeyear', 'Search'], spills: false,
       boxWords: { 0: [], 1: everyPart }, boxPartWords: [],
     }, { width: 240, fit: { 0: 'none', 1: 'all' } }),
+    map('words/a-long-name-of-several-words-is-never-cut', flat([5, 3], {
+      labels: ['Everything that has to do with the quarterly billing run and its exceptions', 'Search'],
+    }), {
+      rowNames: ['Everything that has to do with the quarterly billing run and its exceptions', 'Search'], spills: false,
+      boxWords: { 0: [], 1: everyPart }, boxPartWords: [],
+    }, { width: 240, fit: { 0: 'none', 1: 'all' } }),
     vector('words/the-full-text-on-hover', [
       render(noted(), { attributes: hours, fit: { 0: 'none', 1: 'all' } }), hover('box', 0),
     ], { tipBefore: {}, tip: { 0: fullText } }),
@@ -263,6 +293,44 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       render(tree({ notes: ['two teams'] }), { attributes: hours, fit: { 0: 'none', 1: 'all', 4: 'all' } }),
       focus('box', 0),
     ], { tipBefore: {}, tip: { 0: fullText }, focusOn: ['box', 0] }),
+    vector('words/the-full-text-on-hover-when-all-words-fit', [
+      render(noted(), { attributes: hours, fit: bothFit }), hover('box', 0),
+    ], { boxWords: { 0: everyPart, 1: everyPart }, tipBefore: {}, tip: { 0: fullText } }),
+    vector('words/the-full-text-on-focus-when-all-words-fit', [
+      render(tree({ notes: ['two teams'] }), { attributes: hours, fit: { 0: 'all', 1: 'all', 4: 'all' } }), focus('box', 0),
+    ], { boxWords: { 0: everyPart, 1: everyPart, 4: everyPart }, tipBefore: {}, tip: { 0: fullText }, focusOn: ['box', 0] }),
+    vector('words/where-a-box-without-words-leads-on-hover', [
+      render(flat([5, 3], { links: [null, otherName] }), { fit: noWords }), hover('box', 1),
+    ], {
+      boxWords: { 0: [], 1: [] }, boxSays: { 0: everyPart, 1: leading }, boxOrigins: { 1: 'https://other.example' },
+      boxWarnings: [1], tipBefore: {},
+      tip: { 1: leading },
+    }),
+    vector('words/where-a-box-without-words-leads-on-focus', [
+      render(flat([5, 3], { links: [null, otherName] }), { fit: noWords }), focus('box', 1),
+    ], {
+      boxWords: { 0: [], 1: [] }, boxSays: { 0: everyPart, 1: leading }, boxOrigins: { 1: 'https://other.example' },
+      boxWarnings: [1], tipBefore: {},
+      tip: { 1: leading }, focusOn: ['box', 1],
+    }),
+    vector('words/another-site-and-no-warning', [
+      render(flat([5, 3], { links: ['https://other.example/search'] }), { fit: noWords }), hover('box', 0),
+    ], {
+      boxSays: { 0: [...everyPart, 'origin'], 1: everyPart }, boxOrigins: { 0: 'https://other.example' }, boxWarnings: [],
+      tip: { 0: [...everyPart, 'origin'] },
+    }),
+    vector('words/a-warning-and-no-other-site', [
+      render(flat([5, 3], { links: [null, ownName] }), { fit: noWords }), focus('box', 1),
+    ], {
+      boxSays: { 0: everyPart, 1: [...everyPart, 'warning'] }, boxOrigins: {}, boxWarnings: [1],
+      tip: { 1: [...everyPart, 'warning'] },
+    }),
+    vector('words/the-text-on-hover-is-never-markup', [
+      render(marked(), { fit: { 0: 'none', 1: 'all', 4: 'all' } }), hover('box', 0),
+    ], { tip: { 0: fullText }, noElement: ['i', 'b'], nowhere: treeKeys }),
+    vector('words/the-text-on-focus-is-never-markup', [
+      render(marked(), { fit: { 0: 'none', 1: 'all', 4: 'all' } }), focus('box', 0),
+    ], { tip: { 0: fullText }, noElement: ['i', 'b'], nowhere: treeKeys }),
     vector('words/a-box-without-words-still-opens', [
       render(tree(), { fit: { 0: 'none', 1: 'none', 4: 'none' } }), press('box', 0),
     ], { boxWordsBefore: { 0: [], 1: [], 4: [] }, ...intoSearch }),

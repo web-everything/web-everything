@@ -40,6 +40,10 @@ export const samples = [
   'keeps the page locked after it is removed', 'stays open when the button goes', 'sends an event when the button goes',
   'leaves the focus nowhere when the button goes', 'moves although the reader asks for less',
   'hides the content without script', 'gives no part names', 'makes the Close control too small',
+  'does not let the event bubble', 'lets Shift with Tab leave the sheet from the first place',
+  'lets Shift with Tab leave the sheet from the heading', 'leaves the focus on the button in a sheet without a label',
+  'leaves the focus where it was when the page opens a sheet without a label',
+  'reads the label as markup', 'reads the words of the button as markup',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -116,11 +120,22 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let formAtOpen = false;
   const isSheet = () => (is('keeps the form when the window changes') ? formAtOpen : narrow());
   const words = () => buttons[is('lets the second button count') && buttons.length > 1 ? 1 : 0] ?? '';
+  /** What is left of a text that is read as markup: the signs and the element names are gone. */
+  const readAsMarkup = (text: string) => text.split('<')
+    .map((piece, i) => (i === 0 ? piece : piece.slice(piece.indexOf('>') + 1))).join('');
+  const labelText = (text = '') => (is('reads the label as markup') ? readAsMarkup(text) : text);
+  const buttonText = (text: string) => (is('reads the words of the button as markup') ? readAsMarkup(text) : text);
   const name = (current = label): string => {
     if (is('does not name the panel')) return '';
-    const fromButton = is('does not take the name from the button') ? '' : words();
-    if (is('takes the words of the button before the label')) return fromButton || current || '';
-    return (is('keeps the old name and heading') ? firstLabel : current) || fromButton;
+    const fromButton = is('does not take the name from the button') ? '' : buttonText(words());
+    if (is('takes the words of the button before the label')) return fromButton || labelText(current);
+    return labelText(is('keeps the old name and heading') ? firstLabel : current) || fromButton;
+  };
+  /** The element names that the part made from a host text. */
+  const made = () => {
+    const from = is('reads the label as markup') ? label
+      : is('reads the words of the button as markup') && label === undefined ? words() : undefined;
+    return [...(from ?? '').matchAll(/<([a-z]+)>/g)].map((found) => found[1]);
   };
   const focusable = () => content.filter((i) => i.kind !== 'text');
 
@@ -164,6 +179,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const auto = is('does not look for autofocus') ? undefined : content.find((i) => i.autofocus);
     if (narrow()) {
       if (is('leaves the focus on the button in the narrow form')) return;
+      if (label === undefined && is('leaves the focus on the button in a sheet without a label')) return;
       focused = auto ? auto.id : label !== undefined || buttons[0] ? 'title' : 'close';
     } else if (auto) focused = auto.id;
     else if (is('moves the focus into the wide panel')) focused = focusable()[0]?.id ?? 'button';
@@ -178,6 +194,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       focused = content.find((i) => i.autofocus)?.id ?? focused;
     } else if (to && narrow()) {
       if (is('does not move the focus into a sheet that the page opens')) return;
+      if (label === undefined && is('leaves the focus where it was when the page opens a sheet without a label')) return;
       const auto = is('does not look for autofocus') || is('looks for no autofocus in a sheet that the page opens')
         ? undefined : content.find((i) => i.autofocus);
       focused = auto?.id ?? 'title';
@@ -259,6 +276,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const tab = (step: 1 | -1) => {
     const list = tabOrder();
     const at = list.indexOf(focused ?? '');
+    if (step === -1 && open && isSheet()
+      && ((at === 0 && is('lets Shift with Tab leave the sheet from the first place'))
+        || (focused === 'title' && is('lets Shift with Tab leave the sheet from the heading')))) {
+      focused = 'button';
+      return;
+    }
     focused = list[at < 0 ? (step === 1 ? 0 : list.length - 1) : (at + step + list.length) % list.length];
     if (!open || isSheet() || is('stays open when the focus goes on')) return;
     if (focused !== 'button' && !content.some((i) => i.id === focused)) close('focus');
@@ -296,7 +319,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       : is('shows the name in the wide form') ? name() : '')),
     closeSeen: () => whenShown(() => isSheet() && !is('shows no Close control')),
     focused: () => focused,
+    noElement: () => (((vector.expect as Record<string, unknown>).noElement ?? []) as string[])
+      .filter((tag) => !made().includes(tag)),
     events: () => [...events],
+    bubbled: () => (is('does not let the event bubble') ? [] : [...events]),
+    focusInPanel: () => whenShown(() => focused === 'title' || focused === 'close' || focused === 'inner'
+      || content.some((i) => i.id === focused)),
     openAtEvent: () => [...openAtEvent],
     pointerReaches: reaches,
     readerReaches: reaches,

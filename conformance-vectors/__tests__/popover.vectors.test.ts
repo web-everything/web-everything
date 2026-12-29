@@ -33,7 +33,7 @@ const lines = section('## Faulty samples')
 describe('popover on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(popoverSuite)).not.toThrow();
-    expect(cases).toHaveLength(68);
+    expect(cases).toHaveLength(75);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
