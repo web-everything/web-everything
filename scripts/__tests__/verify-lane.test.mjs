@@ -1336,6 +1336,23 @@ describe('verify-lane request/verify — a cache hit on an UNCHANGED working tre
     expect(readFileSync(marker(), 'utf8')).toBe(beforeOnDisk); // byte-identical — never rewritten to `running`
   });
 
+  it('with a nested repository held, a change inside it is run again and no tree hash is recorded', () => {
+    const held = join(dir, 'held');
+    mkdirSync(held, { recursive: true });
+    const inner = (args) => execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: held, stdio: 'ignore' });
+    inner(['init', '-q']);
+    writeFileSync(join(held, 'inner.txt'), 'one\n');
+    inner(['add', 'inner.txt']);
+    inner(['commit', '-qm', 'inner']);
+    execFileSync('git', ['add', 'held'], { cwd: dir, stdio: 'ignore' });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'holds one'], { cwd: dir, stdio: 'ignore' });
+
+    expect(runVerify('true').json.status).toBe('green');
+    expect(JSON.parse(readFileSync(marker(), 'utf8')).treeHash ?? null).toBeNull();
+    writeFileSync(join(held, 'inner.txt'), 'changed\n');
+    expect(runRequest('true').json.status).toBe('requested');
+  });
+
   it('a legacy green without the executed command requires a fresh run', () => {
     expect(runVerify('true').json.status).toBe('green');
     const legacy = JSON.parse(readFileSync(marker(), 'utf8'));

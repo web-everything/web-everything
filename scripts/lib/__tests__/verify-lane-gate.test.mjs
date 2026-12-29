@@ -11,7 +11,8 @@
  *   being correct can never silently drift from what ships.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { execSync, spawnSync } from 'node:child_process';
+import { execSync, spawnSync, execFileSync } from 'node:child_process';
+import { hardenLaneGitArgs } from '../lane-git-hardening.mjs';
 import { LANE_RELEASE_LITTER_ALLOWLIST } from '../lane-litter.mjs';
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync, existsSync } from 'node:fs';
 import { dirname, resolve, join } from 'node:path';
@@ -2027,5 +2028,34 @@ describe('related gate routing in a sibling checkout without the WE admission wr
       expect(run.status).toBe(0);
       expect(readFileSync(join(dir, 'wrapper-args'), 'utf8')).toBe('run -- npx vitest run src/a.test.ts --passWithNoTests');
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('a checkout that holds a nested repository', () => {
+  it('has no tree hash and no changed list, so nothing is answered from an earlier run', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-nested-'));
+    try {
+      const at = (cwd) => (args) => execFileSync('git', ['-c', 'user.email=t@t.com', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      const top = at(root);
+      top(['init', '--quiet']);
+      top(['commit', '--quiet', '--allow-empty', '-m', 'one']);
+      top(['branch', 'origin/main']);
+      const runGit = (args) => execFileSync('git', hardenLaneGitArgs(args), { cwd: root, encoding: 'utf8' });
+      const fileMode = () => 0o100644;
+      expect(computeWorkingTreeHash({ runGit, fileMode })).toEqual(expect.any(String));
+      expect(localChangedSet({ runGit })).not.toBeNull();
+
+      const held = join(root, 'held');
+      mkdirSync(held);
+      at(held)(['init', '--quiet']);
+      writeFileSync(join(held, 'inner.txt'), 'one\n');
+      at(held)(['add', 'inner.txt']);
+      at(held)(['commit', '--quiet', '-m', 'inner']);
+      top(['add', 'held']);
+      top(['commit', '--quiet', '-m', 'holds one']);
+      writeFileSync(join(held, 'inner.txt'), 'changed\n');
+      expect(computeWorkingTreeHash({ runGit, fileMode })).toBeNull();
+      expect(localChangedSet({ runGit })).toBeNull();
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

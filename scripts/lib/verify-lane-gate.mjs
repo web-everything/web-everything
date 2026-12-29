@@ -70,10 +70,10 @@ import { resolveBuildPolicy } from './build-policy.mjs';
 
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { laneGitHardeningEnv, hardenLaneGitArgs } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, hardenLaneGitArgs, nestedRepositoryState } from './lane-git-hardening.mjs';
 import { SIBLING_PATHS } from '../readiness/forge-exec-siblings.mjs';
 import { readFileSync, opendirSync, openSync, fstatSync, readSync, closeSync, constants, realpathSync, lstatSync } from 'node:fs';
-import { relative, sep, join, dirname } from 'node:path';
+import { relative, sep, join, dirname, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 // Absolute path of the wrapper beside this module: a daemon verifies a lane checkout that may not contain it yet.
 const SHARD_RUN_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), 'verify-shard-run.mjs');
@@ -857,8 +857,21 @@ export function capExplicitRelatedGate({ gate, uncapped = false, runGit, readRep
 }
 
 /**
+ * A `status` or `diff` here does not go into the files of a repository held inside the checkout, so with one there, or
+ * when that cannot be told, what git lists is not all there is. Only the checkout's own index is read.
+ */
+function holdsUnlistedFiles(runGit) {
+  let top;
+  // Where git cannot name a checkout, the calls that follow have none to list either.
+  try { top = String(runGit(['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, ''); } catch { return false; }
+  // Git answers with a full path; anything else is a stand-in with no checkout behind it.
+  return isAbsolute(top) && nestedRepositoryState(top, process.env) !== null;
+}
+
+/**
  * The working-tree changed set against the pinned merge-base: `{changedFiles, deletedFiles, untrackedFiles}`, or `null` when git
- * cannot answer (the caller then runs the full suite). Pure given `runGit`.
+ * cannot answer or the checkout holds a nested repository (the caller then runs the full suite). Pure given `runGit`,
+ * apart from reading the index of the checkout `runGit` names.
  * @param {{base: string, runGit: (args: string[]) => string}} args
  * @returns {{changedFiles: string[], deletedFiles: string[], untrackedFiles: string[]}|null}
  */
@@ -869,6 +882,7 @@ export function localChangedSet({ base = 'origin/main', runGit }) {
   // PR 7008: decode Git's C-quoted form so callers (the privacy producer's lstat/read) get the real filename.
   const lines = (out) => gitPathLines(out);
   try {
+    if (holdsUnlistedFiles(runGit)) return null;
     const tracked = lines(runGit(['diff', '--name-only', mergeBase]));
     const deletedFiles = lines(runGit(['diff', '--name-only', '--diff-filter=D', mergeBase]));
     const untracked = lines(runGit(['ls-files', '--others', '--exclude-standard']));
@@ -908,6 +922,8 @@ export function computeWorkingTreeHash({ base = 'origin/main', runGit, fileMode 
   const mergeBase = pinnedMergeBase({ base, runGit });
   if (!mergeBase) return null;
   try {
+    // With files the diff cannot show, two equal hashes would not mean the same work: unknown.
+    if (holdsUnlistedFiles(runGit)) return null;
     // The tracked diff (staged + unstaged) against the merge-base — the same shape `localChangedSet`'s
     // `tracked` derives, but the full patch text (content), not just names.
     const trackedDiff = runGit(['diff', '--ignore-submodules=dirty', mergeBase, '--']);

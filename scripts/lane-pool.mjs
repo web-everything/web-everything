@@ -823,6 +823,14 @@ function ensureOneSibling(repo, name, { force = false } = {}) {
     log(`  ${name} sibling: SKIPPED reset (${notBrought(branch)})`);
     return;
   }
+  // The settings are read again right before the checkout: they may have changed since the fetch.
+  try {
+    scrubClaimedLaneConfig(dest, 'before sibling reset', { refuse: refuseLane, hidden: !force });
+  } catch (e) {
+    if (!e?.laneLocalRefusal) throw e;
+    log(`  ${name} sibling: SKIPPED reset (${e.message})`);
+    return;
+  }
   tryGit(['checkout', '--quiet', '-B', branch, `refs/remotes/origin/${branch}`], dest);
   // journal-exempt: a pool-root constellation SIBLING clone, not a `lane-N` (the journal is per lane).
   tryGit(['reset', '--hard', `refs/remotes/origin/${branch}`, '--quiet'], dest);
@@ -1837,6 +1845,14 @@ function refreshLane(repo, n, { force = false } = {}) {
   if (!broughtByFetch(dir, repo.branch)) {
     log(`  lane-${n}: SKIPPED (${notBrought(repo.branch)})`);
     return { skipped: true };
+  }
+  // The lane's settings are read again right before the reset: the fetch above takes long enough for them to change.
+  try {
+    scrubClaimedLaneConfig(dir, 'before refresh reset', { refuse: refuseLane, hidden: !force });
+  } catch (e) {
+    if (!e?.laneLocalRefusal) throw e;
+    log(`  lane-${n}: SKIPPED (${e.message})`);
+    return { skipped: true, dirty: false, uncommitted: 0, ahead: 0 };
   }
   git(['reset', '--hard', `refs/remotes/origin/${repo.branch}`, '--quiet'], dir);
   git(['clean', '-fd', '--quiet'], dir); // remove untracked, KEEP ignored (node_modules) — no -x
@@ -2981,6 +2997,8 @@ function provisionClaimedLane(repo, chosen, targetWasReserved, { beforeDestructi
     acquireResetSnapshots.set(chosen, before);
     if (reclaimAhead) logReclaimedAheadCommits(dir, repo.branch, chosen);
     beforeDestructiveStep();
+    // The lane's settings are read again right before the checkout: they may have changed since the fetch.
+    scrubClaimedLaneConfig(dir, 'before acquire reset', { refuse: refuseLane, hidden: !flags.force });
     // A pinned acquisition never authorizes discarding ignored local configuration,
     // including when the preparatory integration-branch checkout tracks that path.
     git(['checkout', '-B', repo.branch, baseRef, '--quiet', flags.at !== undefined ? '--no-overwrite-ignore' : '--force'], dir);
@@ -3644,6 +3662,7 @@ async function cmdAcquire(repo) {
         throw new Error(`pinned target push guard differs from origin/${repo.branch} (${PINNED_PUSH_GUARD_PATHS.join(', ')}); merge ${repo.branch} into ${flags.branch} and retry`);
       }
       if (!sameLease(readLease(dir), pinnedClaim)) throw new Error('pinned claim changed before checkout; inspect the current holder');
+      scrubClaimedLaneConfig(dir, 'before pinned checkout', { refuse: refuseLane, hidden: !flags.force });
       git(['checkout', '--no-overwrite-ignore', '--detach', flags.at, '--quiet'], dir);
       // Do not execute branch-controlled install/lifecycle scripts in the acquirer's
       // context. Dependencies for a pinned checkout must be prepared during verification.
@@ -3652,6 +3671,8 @@ async function cmdAcquire(repo) {
       // All target checks precede checkout; restore main even if checkout partially failed,
       // but refuse recovery if it would overwrite ignored local configuration.
       if (!sameLease(readLease(dir), pinnedClaim)) throw new Error('pinned rollback lease changed; inspect the current holder');
+      // A refusal here keeps the pinned lease: the lane is not written to.
+      scrubClaimedLaneConfig(dir, 'before pinned rollback', { refuse: refuseLane, hidden: !flags.force });
       git(['checkout', '--no-overwrite-ignore', '-B', repo.branch, `refs/remotes/origin/${repo.branch}`, '--quiet'], dir);
       journalLaneEvent(dir, { action: 'acquire-rollback', headAfter: laneHead(dir), reason: 'pinned target refused' });
       // Keep the pinned lease if recovery throws: an off-main lane is not free.
@@ -4283,6 +4304,7 @@ function resetPinnedLaneForRelease(repo, dir, lease, { discard = !!flags.discard
     if (dirty && !discard) throw new Error('pinned lane has new work; inspect it or release with --discard');
     if (!repo?.branch) throw new Error('integration branch unresolved; inspect the pool before release');
     if (!sameLease(readLease(dir), lease)) throw new Error('lease changed before pinned checkout; inspect the current holder');
+    scrubClaimedLaneConfig(dir, 'before pinned release reset', { refuse: refuseLane, hidden: !discard });
     git(['checkout', '--no-overwrite-ignore', '-B', repo.branch, `refs/remotes/origin/${repo.branch}`, '--quiet'], dir);
     journalLaneEvent(dir, { action: 'release-reset', headAfter: laneHead(dir), reason: 'return pinned lease to integration branch' });
     return false;
@@ -6529,7 +6551,9 @@ function cmdReclaim(repo) {
       return;
     }
   }
-  stays = notPartOfFetch(repo, dir);
+  // The lane's settings are read again here: the fetch and the looks above take long enough for them to change.
+  scrubClaimedLaneConfig(dir, 'before reclaim reset', { refuse: (_dir, why) => { stays = why; } });
+  if (!stays) stays = notPartOfFetch(repo, dir);
   if (stays) { keepLane(!reproof.preserved); return; }
   execFileSync('git', ['reset', '--hard', `refs/remotes/origin/${repo.branch}`], { cwd: dir, stdio: 'ignore', ...defaultGitTimeoutOpt(), env: laneGitHardeningEnv(LANE_GIT_ENV) });
   execFileSync('git', ['clean', '-fd'], { cwd: dir, stdio: 'ignore', ...defaultGitTimeoutOpt(), env: laneGitHardeningEnv(LANE_GIT_ENV) });
