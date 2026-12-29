@@ -57,6 +57,13 @@ describe('picture pair on the model', () => {
     }
   });
 
+  it('rejects not settled also where the case expects just that', () => {
+    const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
+    const asks = { ...v, expect: { ...v.expect, unseenAfterHold: 'not settled' } };
+    expect(judgePicturePair(asks, { ...runVector(v), unseenAfterHold: 'not settled' }))
+      .toMatchObject({ passed: false, wrong: ['unseenAfterHold'], notSettled: ['unseenAfterHold'] });
+  });
+
   it('ends at the first place of a long empty list of keys to take out', () => {
     const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
     const long: 'modal'[] = [];

@@ -257,6 +257,6 @@ Also not graded, so a driver's passing run says nothing about them:
 The implementation writes one binding: `render` writes the source for its tag and `observe` returns the values above.
 A runner drives each case of the suite and judges it with `judgePicturePair` of `picture-pair.vectors.ts`, never by a word of the driver's own: a
 case passes only when every key in `observeVia` is as expected (the web-only keys aside, where they are taken out),
-and a run is green only when every case passed. A JavaScript implementation imports `picturePairSuite` from
+and a run is green only when every case passed. The judge reads each key once and copies it before the next. A value that is no plain data (a function, a date, a list with an empty place, one that throws when it is read) is wrong. A JavaScript implementation imports `picturePairSuite` from
 `@webeverything/conformance-vectors`. A runner with a simulated DOM cannot measure sizes or load files; grade these
 cases in a real browser.

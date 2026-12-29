@@ -54,6 +54,12 @@ export const samples = [
   'keeps a handler that opens a refused address',
   'draws a button where the address is refused',
   'makes a switch of a button that gets open true',
+  'gives a refused address the role menuitem',
+  'gives a refused address the role switch',
+  'gives a refused address the role tab',
+  'gives a refused address the role checkbox',
+  'gives a refused address the role radio',
+  'gives a refused address the role option',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -235,8 +241,10 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
     return attributes.type;
   };
 
+  const roleAtRefused = seen && kind() === 'refused' && fault?.startsWith('gives a refused address the role ')
+    ? fault.split(' ').at(-1)! : null;
   const buttonAtRefused = seen && kind() === 'refused' && fault === 'draws a button where the address is refused';
-  const hasRole = (one: unknown): boolean => role === one
+  const hasRole = (one: unknown): boolean => role === one || (roleAtRefused !== null && roleAtRefused === one)
     || (one === 'button' && (buttonAtRefused || (role === 'link' && fault === 'puts a button inside the link')));
 
   const read = (key: string, expected: unknown): unknown => {
@@ -249,7 +257,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
       case 'role': return hasRole(expected) ? expected : null;
       case 'noRole': return hasRole(expected) ? null : expected;
       case 'noRoles': return list.filter((entry) => !hasRole(entry));
-      case 'anyRole': return role ?? (buttonAtRefused ? 'button' : null);
+      case 'anyRole': return role ?? roleAtRefused ?? (buttonAtRefused ? 'button' : null);
       case 'name': return name;
       case 'drawn': return seen;
       case 'partWords': return visibleText.replace(words(), '').trim() !== '';

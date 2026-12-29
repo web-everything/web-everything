@@ -1,6 +1,7 @@
 /**
  * Behavioral conformance vectors for Picture Pair. Steps and keys: `picture-pair-harness-contract.md`.
  */
+import { same, takeOver } from './observed.js';
 import type { ConformanceVectorSuite } from './schema.js';
 
 const contract = '@webeverything/picture-pair';
@@ -84,13 +85,13 @@ export function judgePicturePair(
   }
   const expected = vector.expect as Readonly<Record<string, unknown>>;
   const keys = vector.observeVia.filter((key) => !(omitted as readonly string[]).includes(key));
-  /** Each observation, read once; every check below looks at this one value. */
-  const got = new Map(keys.map((key) => [key, Object.prototype.hasOwnProperty.call(observed, key) ? observed[key] : undefined]));
+  /** Each observation that is given, read once and copied before the next; every check below looks at these. */
+  const got = takeOver(observed, keys.filter((key) => Object.prototype.hasOwnProperty.call(observed, key)));
   /** Keys that the observation does not give itself: left out, `undefined`, or only inherited. */
   const incomplete = keys.filter((key) => got.get(key) === undefined);
   const notSettled = keys.filter((key) => got.get(key) === 'not settled');
   const wrong = keys.filter((key) => incomplete.includes(key) || notSettled.includes(key)
-    || JSON.stringify(got.get(key)) !== JSON.stringify(expected[key]));
+    || !same(got.get(key), expected[key]));
   return {
     id: vector.id, passed: wrong.length === 0, wrong, notSettled, takenOut: omitted,
     ...(incomplete.length ? { incomplete } : {}),

@@ -2,6 +2,7 @@
  * Behavioral conformance vectors for the detail panel (rules DP-1 to DP-12 on the master-detail block page).
  * Steps, keys and the faulty samples: `detail-panel-harness-contract.md`.
  */
+import { same, takeOver } from './observed.js';
 import type { ConformanceVectorSuite } from './schema.js';
 
 const contract = '@webeverything/detail-panel';
@@ -104,22 +105,6 @@ function keepsTheLimit(reads: unknown, steps: ReadonlyArray<Step>): boolean {
 /** The cases whose wrong keys below are what a part that reads farther ahead gets wrong. */
 const READ_AHEAD_CASES = /\/(abort-on-another-row|abort-every-older-read|abort-after-a-row-beside(-upward)?)$/;
 
-/** Equality that tells a missing value from `null`, which `JSON.stringify` does not inside a list. */
-function same(a: unknown, b: unknown): boolean {
-  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
-  // A list is gone through by its places, up to the first that differs.
-  if (Array.isArray(a) && Array.isArray(b)) {
-    const { length } = a;
-    if (length !== b.length) return false;
-    for (let i = 0; i < length; i += 1) if ((i in a) !== (i in b) || !same(a[i], b[i])) return false;
-    return true;
-  }
-  const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>];
-  const keys = Object.keys(left);
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  return keys.length === Object.keys(right).length && keys.every((key) => key in right && same(left[key], right[key]));
-}
-
 /**
  * The judgement of one case from what a driver observed, or `'not-run'` for a case that has not been run. A case that
  * is not graded has not passed, so the run is not green; a wrong `failed` or other key is reported before that.
@@ -135,19 +120,22 @@ export function judgeDetailPanel(
   const expected = vector.expect as Readonly<Record<string, unknown>>;
   /** Whether `abortedReads` cannot be asked of this part. */
   const unasked = seen.readEveryRowAtOpen && NOT_GRADED_AFTER_EVERY_ROW.includes(vector.id);
+  /** Every key and `failed`, each read once and copied before the next; all below looks at these. */
+  const got = observed === 'not-run' ? null : takeOver(observed, [...vector.observeVia, 'failed']);
   // An id that the case does not list is wrong also where nothing can be asked.
-  const listedOnly = (got: unknown) => Array.isArray(got) && everyPlace(got, (id) => (expected.abortedReads as unknown[]).includes(id));
-  const wrong = observed === 'not-run' ? [] : vector.observeVia.filter((key) => {
-    if (key === 'readsBegun') return !keepsTheLimit(observed[key], vector.steps as Step[]);
-    return !(key === 'abortedReads' && unasked ? listedOnly(observed[key]) : same(observed[key], expected[key]));
+  const listedOnly = (list: unknown) => Array.isArray(list) && everyPlace(list, (id) => (expected.abortedReads as unknown[]).includes(id));
+  const wrong = got === null ? [] : vector.observeVia.filter((key) => {
+    if (key === 'readsBegun') return !keepsTheLimit(got.get(key), vector.steps as Step[]);
+    return !(key === 'abortedReads' && unasked ? listedOnly(got.get(key)) : same(got.get(key), expected[key]));
   });
-  if (observed !== 'not-run' && observed.failed === true) wrong.unshift('failed');
+  // Only a `failed` that is left out or `false` says that nothing failed; one that cannot be read does not.
+  if (got !== null && got.get('failed') !== undefined && got.get('failed') !== false) wrong.unshift('failed');
   const notGraded = unasked && wrong.length === 0;
-  const unlike = notGraded && observed !== 'not-run'
-    ? vector.observeVia.filter((key) => key !== 'readsBegun' && !same(observed[key], expected[key])) : [];
+  const unlike = notGraded && got !== null
+    ? vector.observeVia.filter((key) => key !== 'readsBegun' && !same(got.get(key), expected[key])) : [];
   const tooFar = wrong.includes('readsBegun') || (wrong.includes('abortedReads') && READ_AHEAD_CASES.test(vector.id));
   return {
-    id: vector.id, passed: observed !== 'not-run' && !unasked && wrong.length === 0, wrong, notGraded,
+    id: vector.id, passed: got !== null && !unasked && wrong.length === 0, wrong, notGraded,
     ...(tooFar ? { message: READ_AHEAD_RULE } : {}), ...(unlike.length ? { unlike } : {}),
   };
 }
