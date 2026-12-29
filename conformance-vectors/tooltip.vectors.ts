@@ -85,7 +85,7 @@ export const tooltipSuite: ConformanceVectorSuite = {
       readings: [{ seen: ['Saves the draft'] }], seen: ['Saves the draft'], focused: 'after',
     }),
     one('closes-when-both-have-left', [
-      render(), hover('save'), rest, read('seen'), away, read('seen'), tab, read('seen'), tab,
+      render(), hover('save'), rest, read('seen'), away, wait, read('seen'), tab, read('seen'), tab, wait,
     ], { readings: [{ seen: ['Saves the draft'] }, { seen: [] }, { seen: ['Saves the draft'] }], seen: [] }),
     one('escape-closes-only-the-tooltip', [
       render([saves], [save], { around: 'closes-on-escape' }), tab, read('seen', 'aroundOpen'), escape,

@@ -43,6 +43,7 @@ export const samples = [
   'does not let the event bubble', 'lets Shift with Tab leave the sheet from the first place',
   'lets Shift with Tab leave the sheet from the heading', 'leaves the focus on the button in a sheet without a label',
   'leaves the focus where it was when the page opens a sheet without a label',
+  'leaves a focus elsewhere on the page behind the sheet when the form changes', 'reads a changed label as markup',
   'reads the label as markup', 'reads the words of the button as markup',
 ] as const;
 export type Sample = (typeof samples)[number];
@@ -123,7 +124,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /** What is left of a text that is read as markup: the signs and the element names are gone. */
   const readAsMarkup = (text: string) => text.split('<')
     .map((piece, i) => (i === 0 ? piece : piece.slice(piece.indexOf('>') + 1))).join('');
-  const labelText = (text = '') => (is('reads the label as markup') ? readAsMarkup(text) : text);
+  let labelChanged = false;
+  const labelIsMarkup = () => is('reads the label as markup') || (labelChanged && is('reads a changed label as markup'));
+  const labelText = (text = '') => (labelIsMarkup() ? readAsMarkup(text) : text);
   const buttonText = (text: string) => (is('reads the words of the button as markup') ? readAsMarkup(text) : text);
   const name = (current = label): string => {
     if (is('does not name the panel')) return '';
@@ -133,7 +136,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
   /** The element names that the part made from a host text. */
   const made = () => {
-    const from = is('reads the label as markup') ? label
+    const from = labelIsMarkup() ? label
       : is('reads the words of the button as markup') && label === undefined ? words() : undefined;
     return [...(from ?? '').matchAll(/<([a-z]+)>/g)].map((found) => found[1]);
   };
@@ -397,6 +400,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       }
       if ('label' in next) {
         label = next.label as string;
+        labelChanged = true;
         if (is('moves the focus when content changes')) focused = 'title';
       }
     } else if (s.do === 'width') {
@@ -408,7 +412,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (is('loses what was typed when the form changes')) typed = '';
       if (is('loses the scroll place when the form changes')) scrollPlace = '';
       if (open && !is('leaves the focus out of reach when the form changes')) {
-        if (isSheet() && focused === 'button') focused = 'title';
+        const inside = focused === 'title' || focused === 'close' || focused === 'inner' || content.some((i) => i.id === focused);
+        const stays = focused !== 'button' && is('leaves a focus elsewhere on the page behind the sheet when the form changes');
+        if (isSheet() && !inside && !stays) focused = 'title';
         else if (!isSheet() && (focused === 'title' || focused === 'close')) focused = 'button';
       }
       if (is('moves the focus when the form changes')) focused = isSheet() ? 'close' : 'after';

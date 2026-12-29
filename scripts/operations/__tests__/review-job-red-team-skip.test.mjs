@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
 import { publishAttention, replay } from '../needs-you-feed.mjs';
 import { join } from 'node:path';
@@ -12,7 +12,7 @@ import { newRunRecord, writeRun } from '../run-store.mjs';
 import { redTeamOwedOnHead } from '../../lib/review-red-team-policy.mjs';
 import { planRedTeamStatusLabels } from '../../lib/red-team-status-labels.mjs';
 import { redTeamMarker } from '../../lib/red-team-gate.mjs';
-import { speculateRedTeam, runRedTeam } from '../review-extra-seats.mjs';
+import { speculateRedTeam, runRedTeam, renderRedTeamComment } from '../review-extra-seats.mjs';
 
 const repo = 'web-everything/web-everything', pr = 5872, head = 'a'.repeat(40);
 const skipped = { status: 'skipped', policy: 'card-only', reason: 'red team skipped: card-only' };
@@ -98,6 +98,50 @@ function fixture(redTeam = skipped) {
 }
 
 describe('review-job red-team skip settlement', () => {
+  it.each(['confirmed break', 'unmarked review'])('settle, plan and producer start the owed pass after a live-thread %s', async kind => {
+    const root = mkdtempSync(join(tmpdir(), 'skip-live-thread-'));
+    const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), CONVEYOR_STATE_ROOT: root, WE_RED_TEAM_SKIP_NO_WAY_IN: '1',
+      WE_RED_TEAM_STATUS_LABELS: '0', WE_REVIEW_RED_TEAM: '1', WE_REVIEW_EXTRA_SEATS: '1' };
+    const key = { repo, pr, head, env };
+    const comments = [{ author: { login: 'web-everything' }, body: kind === 'unmarked review' ? '### Findings (1)\nA concern' : renderRedTeamComment({
+      pr, rev: 'b'.repeat(40), provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
+      findings: [{ summary: 'the button loses edits', category: 'logic', impactIfUnfixed: 'broken', confirmedByRecheck: true, recheckReason: 'confirmed' }],
+    }) }];
+    const f = fixture({ status: 'skipped', policy: 'no-way-in' });
+    Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [] });
+    Object.assign(f.loopPayload.findings.read, { repo, degraded: false, diffScored: true, hasReferralRecord: false, hadSecurityFinding: false,
+      diffText: 'diff --git a/blocks/button/button.ts b/blocks/button/button.ts\n+x\n', netChangedFiles: ['blocks/button/button.ts'], netBasis: { rev: head, scored: true } });
+    const readWitness = () => readRecoveryWitness({ ...key, readScorecards: () => [] });
+    const production = createReviewJobIo({ env, readWitness, readSeatRecords: () => [] });
+    f.io.redTeamStatus = production.redTeamStatus;
+    const postComment = vi.fn();
+    f.io.settleRedTeamSkip = input => settleRedTeamSkip({ ...input, comments,
+      io: { env, log: () => {}, publishNeedsYou: () => {}, postComment } });
+    try {
+      mkdirSync(join(root, '.conveyor'));
+      writeFileSync(join(root, '.conveyor', 'run-scorecards.json'), '{"version":1,"records":[]}');
+      writeRun({ ...newRunRecord({ id: f.loopPayload.runId, op: 'review-pr', input: { repo, pr } }), ...f.loopPayload }, env.WE_SHARED_RUNS_DIR);
+      expect(runReviewJob({ repo, pr }, f.io).redTeam.outcome).toBe('non-policy');
+      expect(postComment).not.toHaveBeenCalled();
+      const [plan] = planRedTeamOnSkip({ repo, env, refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
+        rawPrs: [{ number: pr, headRefOid: head, comments }], readWitness,
+        readEvidence: () => readDrainRedTeamEvidence({ ...key, list: () => [], readScorecards: () => [] }),
+        readStatus: () => readRedTeamStatus(key),
+        setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map() });
+      expect(plan, JSON.stringify(plan)).toMatchObject({ action: 'dispatch', mode: 'fresh' });
+      const { loopPayload } = production.readRedTeamOnlyPayload({ repo, pr, head });
+      const { redTeamAdmission } = production.redTeamStatus({ repo, pr, loopPayload, status: 'queued', redTeamMode: plan.mode });
+      const cliAvailable = vi.fn(() => { throw Error('provider reached'); });
+      const result = await runRedTeam({ repo, pr, loopPayload, env, redTeamMode: plan.mode, redTeamAdmission }, {
+        now: () => 1000, log: () => {}, readRecords: () => [], readRedTeamStatus: () => readRedTeamStatus(key),
+        readRecoveryComments: () => comments, cliAvailable,
+      });
+      expect(cliAvailable).toHaveBeenCalled();
+      expect(result).toEqual({ status: 'error', reason: 'provider reached' });
+      expect(loopPayload.findings.read.hadSecurityFinding).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it.each([
     [{ status: 'skipped', policy: 'card-only' }, { status: 'skipped', policy: 'card-only' }],
     [{ status: 'skipped', reason: 'quota exhausted' }, { status: 'skipped' }],
@@ -119,15 +163,39 @@ describe('review-job red-team skip settlement', () => {
     expect(f.io.settleRedTeamSkip).toHaveBeenCalledTimes(1);
   });
 
+  it('a no-way-in skip is settled for real from the review the job hands in: policy-clear and one comment', () => {
+    const root = mkdtempSync(join(tmpdir(), 'no-way-in-job-settle-'));
+    mkdirSync(join(root, '.conveyor'));
+    writeFileSync(join(root, '.conveyor', 'run-scorecards.json'), JSON.stringify({ version: 1, records: [] }));
+    const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), CONVEYOR_STATE_ROOT: root, WE_RED_TEAM_SKIP_NO_WAY_IN: '1' };
+    const posted = [];
+    const f = fixture({ status: 'skipped', policy: 'no-way-in', reason: 'red team skipped: no-way-in' });
+    Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [] });
+    Object.assign(f.loopPayload.findings.read, { repo, degraded: false, diffScored: true, hasReferralRecord: false, hadSecurityFinding: false,
+      diffText: 'diff --git a/blocks/button/button.ts b/blocks/button/button.ts\n+x\n', netChangedFiles: ['blocks/button/button.ts'],
+      netBasis: { rev: head, scored: true } });
+    f.io.settleRedTeamSkip = input => settleRedTeamSkip({ ...input, io: { env, log: () => {}, publishNeedsYou: () => {},
+      readComments: () => [], postComment: comment => posted.push(comment) } });
+    try {
+      const out = runReviewJob({ repo, pr }, f.io);
+      expect(out.redTeam).toMatchObject({ outcome: 'policy-clear' });
+      expect(posted).toHaveLength(1);
+      expect(posted[0].body).toContain('no-way-in');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('the job stores the no-way-in reason code and the settlement retry accepts that stored status', () => {
     const root = mkdtempSync(join(tmpdir(), 'skip-no-way-in-'));
+    // An empty red-team history: a missing one would count as a possible break.
+    mkdirSync(join(root, '.conveyor'));
+    writeFileSync(join(root, '.conveyor', 'run-scorecards.json'), '{"version":1,"records":[]}');
     const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), CONVEYOR_STATE_ROOT: root, WE_RED_TEAM_SKIP_NO_WAY_IN: '1', WE_RED_TEAM_STATUS_LABELS: '0' };
     const key = { repo, pr, head, env };
     const readEvidence = () => readDrainRedTeamEvidence({ ...key, list: () => [], readScorecards: () => [] });
     const production = createReviewJobIo({ env, readEvidence, readSeatRecords: () => [], readWitness: k => readRecoveryWitness({ ...k, env, readScorecards: () => [] }) });
     const f = fixture({ status: 'skipped', policy: 'no-way-in', reason: 'red team skipped: no-way-in' });
     Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [] });
-    Object.assign(f.loopPayload.findings.read, { repo, degraded: false, hasReferralRecord: false, diffScored: true,
+    Object.assign(f.loopPayload.findings.read, { repo, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
       netChangedFiles: ['blocks/button/button.ts'], netBasis: { rev: head, scored: true } });
     f.io.redTeamStatus = production.redTeamStatus;
     try {
@@ -162,6 +230,21 @@ describe('review-job red-team skip settlement', () => {
       expect(admission.redTeamAdmission.prior).toEqual(cardOnly ? null : {
         repo, pr, head, status: 'finished', result: { status: 'skipped' },
       });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  for (const setting of ['0', '1']) it(`a stored no-way-in skip is admitted for a fresh pass whatever the setting says now (${setting})`, () => {
+    const root = mkdtempSync(join(tmpdir(), 'skip-switched-off-'));
+    const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_SKIP_NO_WAY_IN: setting, WE_RED_TEAM_STATUS_LABELS: '0' };
+    const key = { repo, pr, head, env };
+    const readEvidence = () => readDrainRedTeamEvidence({ ...key, list: () => [], readScorecards: () => [] });
+    const production = createReviewJobIo({ env, readEvidence, readSeatRecords: () => [], readWitness: k => readRecoveryWitness({ ...k, env, readScorecards: () => [] }) });
+    const loopPayload = payload();
+    try {
+      writeRun({ ...newRunRecord({ id: 'review-pr-skip', op: 'review-pr', input: { repo, pr } }), ...loopPayload }, env.WE_SHARED_RUNS_DIR);
+      production.redTeamStatus({ repo, pr, loopPayload, status: 'finished', result: { status: 'skipped', policy: 'no-way-in' } });
+      const admission = production.redTeamStatus({ repo, pr, loopPayload, status: 'queued', redTeamMode: 'fresh' });
+      expect(admission.redTeamAdmission.prior).toBeNull();
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

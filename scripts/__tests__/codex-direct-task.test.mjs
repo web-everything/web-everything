@@ -74,7 +74,8 @@ function weCheckout(dir) {
 }
 
 function flagValue(argv, flag) {
-  const i = argv.indexOf(flag);
+  // The settings before `--json` are the same on every start; `-c` here means the run's own settings after it.
+  const i = argv.indexOf(flag, flag === '-c' ? argv.indexOf('--json') : 0);
   return i === -1 ? undefined : argv[i + 1];
 }
 
@@ -1593,7 +1594,8 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
         const { fn: spawnFn, seen } = fakeSpawn('{}\n');
         await codexDirectTask({ dir, task: 't', review, env, execFn, spawnFn, stream: false });
         if (review) {
-          expect(seen.opts.env).toBe(env);
+          const { SSH_AUTH_SOCK, SSH_AGENT_PID, ...passedOn } = env;
+          expect(seen.opts.env).toEqual(passedOn);
           expect(flagValue(seen.argv, '-s')).toBe('read-only');
           expect(seen.argv.some((v) => /sandbox_workspace_write|shell_environment_policy/.test(v))).toBe(false);
         } else {

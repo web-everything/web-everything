@@ -64,7 +64,18 @@
   "implementedBy": "@frontierui/blocks/background-task-surface/index.ts",
   "exports": [
     "BackgroundTasksElement",
-    "registerBackgroundTasks"
+    "registerBackgroundTasks",
+    "withBatchAggregation",
+    "withStickyEntries",
+    "withNavigationGuard",
+    "withCompletionToast",
+    "withPerTaskRetry",
+    "withReloadDurability",
+    "isBackgroundFetchAvailable",
+    "registerDurableTransfer",
+    "rehydrateDurableTasks",
+    "DEFAULT_CONFIG",
+    "FEEDBACK_TOAST_EVENT"
   ],
   "implementsIntent": "background-task",
   "composesIntents": [

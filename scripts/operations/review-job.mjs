@@ -100,7 +100,7 @@ import { laterReviewHold, latestAcceptRecord, isLaterVerdictBody } from '../lib/
 import { isPublishableRedTeamResult, liveResultGateState, parseRedTeamComment, readRedTeamProbes, redTeamForHead, redTeamGateMarker, redTeamMarker, redTeamResultId } from '../lib/red-team-gate.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 
-import { planRedTeamRecovery, trustedAcceptProof, staleNotOwedWitness, noRedTeamStateRefusal, trustedAcceptFailedSource, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipNeedsSettlement, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews, operatorClearanceOwesRedTeam, withoutOperatorClearedHead, clearedPassStateRefusal, clearedNewestReview } from '../lib/review-red-team-on-skip.mjs';
+import { planRedTeamRecovery, trustedAcceptProof, staleNotOwedWitness, noRedTeamStateRefusal, trustedAcceptFailedSource, assertTrustedAcceptAdmission, recoveryProbe as defaultRecoveryProbe, staleRunDeadlineMs, normalizeRedTeamResult, redTeamSkipMayRestart, cardOnlyHeadMoveCandidate, cardOnlySkipSettlementCandidate, readCompletePrReviews, operatorClearanceOwesRedTeam, withoutOperatorClearedHead, clearedPassStateRefusal, clearedNewestReview } from '../lib/review-red-team-on-skip.mjs';
 import { failedRedTeamRetry, redTeamStatusWithoutRun, reviewOnlyRedTeamResult, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate } from '../lib/red-team-run-result.mjs';
 import { sealedFromStatus } from '../lib/red-team-sealed-status.mjs';
 import { readRedTeamRecoveryFact, resolveWeAppId } from '../lib/red-team-check-run.mjs';
@@ -132,6 +132,7 @@ import { rateAndRecordReviewJob } from '../conveyor/run-rating.mjs';
 import { recorderFor, setActiveRecorder } from './telemetry-store.mjs';
 import { ACTOR_ENV } from '../lib/review-independence.mjs';
 import { providerQuotaHold } from '../lib/provider-quota-hold.mjs';
+import { createClaudeLimitHold } from '../lib/claude-limit-hold.mjs';
 import { readCodexUsageLimitHold } from '../conveyor/run-quality-record.mjs';
 import { REVIEW_SEAT_PROVIDERS } from '../lib/provider-routing.mjs';
 import { resolveLiveQueueBaseline } from '../readiness/heavy-admission.mjs';
@@ -646,7 +647,7 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
           if (input.redTeamMode === 'fresh'
             && (admissionPrior?.retryCount === undefined || admissionPrior.retryCount === 0)
             && !retry
-            && (redTeamSkipNeedsSettlement(admissionPrior)
+            && (redTeamSkipMayRestart(admissionPrior)
             || redTeamStatusWithoutRun(admissionPrior, { originalStatus: prior }))) admissionPrior = null;
           if (['ran', 'resumed'].includes(normalizeRedTeamResult(admissionPrior?.result).priorResult)) priorResult = admissionPrior.result;
           input = { ...input, result: priorResult, admissionId, ...(retry ? { retryCount: 1 } : {}) };
@@ -945,6 +946,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       if (!Array.isArray(records)) throw new Error('seat quota evidence unreadable');
       const reviewHold = providerQuotaHold(records, 'claude', now);
       if (reviewHold) return reviewHold;
+      // The required seat's own limit hold: no added seat starts before that one can answer.
+      if (createClaudeLimitHold({ env }).gate({ peek: true })) return 'claude usage limit hold';
       const available = REVIEW_SEAT_PROVIDERS.filter(p => seatAvailable(p) && resolveProviderCap(p, env) > 0);
       if (available.length && available.every(p => quotaHoldOrProbe(records, p, now, env) || callsUsedTodayForProvider(records, now, p) >= resolveProviderCap(p, env))) return 'all available red-team seats are quota-held';
       const baseline = queueBaseline();
@@ -1444,7 +1447,7 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
         // answers not-owed for it must reach a person, never settle from that review as a policy-clear.
         const passOwed = Boolean(seatsBox.input.loopPayload?.operatorClearedHead || seatsBox.input.loopPayload?.trustedAcceptHead);
         const settled = io.settleRedTeamSkip({ redTeam: settlementOutcome, repo: out.repo, pr: out.pr,
-          head, readHead, runId: out.runId, ...(passOwed ? { passOwed } : {}) });
+          head, readHead, runId: out.runId, loopPayload: seatsBox.input.loopPayload, ...(passOwed ? { passOwed } : {}) });
         out.redTeam = { ...out.redTeam, ...settled };
       } catch (error) {
         try { io.log(`review-job ${out.sessionSlug}: red-team skip settlement failed (${tail(error?.message ?? error, 300)})`); }
@@ -2102,6 +2105,7 @@ export function dispatchReviewJob({
   resolveSettingsEnv = () => resolveGhShimSettingsEnv(undefined, { env }),
   isAlive = pidAlive,
   checkoutExists = existsSync, home = homedir(), expectedHead, ruledRerun, io = createReviewJobIo({ root, env }),
+  claudeLimit = createClaudeLimitHold({ env, now: () => now }),
   ...unsupported
 } = {}) {
   if (Object.keys(unsupported).length) throw Error(`unsupported review job option: ${Object.keys(unsupported).join(', ')}`);
@@ -2127,6 +2131,9 @@ export function dispatchReviewJob({
   if (laneCooloffActive(readCompletion(slug), now)) {
     return { ...base, jobPid: null, skipped: 'lane-cooloff' };
   }
+  // A head already stopped by the Claude limit hold gets no job, so no seat starts and no label moves.
+  const limited = redTeamOnly || carryOnly ? null : claudeLimit.blockedStart({ repo: planned.repo, pr: planned.pr, head: expectedHead });
+  if (limited) return { ...base, jobPid: null, skipped: 'claude-limit-hold', ...limited };
 
   const policy = resolveTimingPolicy({ env }).review;
   const ci = redTeamOnly ? { allowed: true } : ciGate({ repo: planned.repo, pr: planned.pr, policy });

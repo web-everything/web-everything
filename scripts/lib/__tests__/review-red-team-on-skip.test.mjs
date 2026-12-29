@@ -2349,6 +2349,28 @@ describe('planRedTeamOnSkip — heal a previously skipped card-only head', () =>
         .toMatchObject({ action: 'dispatch', mode: 'fresh' });
     });
 
+  // The clearance post failed, then the exemption stopped applying: the skip ran no pass, so one is still owed.
+  /** A stored review that does prove no-way-in, so that only the case's own change stops the clearance. */
+  const provenPayload = () => ({ verdict: { verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [] },
+    findings: { read: { repo, title: 't', body: '', diffText: 'diff --git a/x b/x\n+x\n', degraded: false, hasReferralRecord: false,
+      hadSecurityFinding: false, diffScored: true, netChangedFiles: ['blocks/button/button.ts'], netRenameSources: [], netBasis: { rev: head, scored: true } } } });
+
+  it.each([
+    ['the setting was switched off', { WE_RED_TEAM_SKIP_NO_WAY_IN: '0' }, provenPayload],
+    ['the stored review no longer proves it', {}, cardPayload],
+  ])('a no-way-in skip that can no longer be cleared dispatches fresh: %s', (_name, over, stored) => {
+    const root = mkdtempSync(join(tmpdir(), 'no-way-in-retry-'));
+    mkdirSync(join(root, '.conveyor'));
+    writeFileSync(join(root, '.conveyor', 'run-scorecards.json'), JSON.stringify({ version: 1, records: [] }));
+    try {
+      const on = { WE_RED_TEAM_SKIP_NO_WAY_IN: '1', CONVEYOR_STATE_ROOT: root }, env = { ...on, ...over };
+      const status = { repo, pr, status: 'finished', head, result: { status: 'skipped', policy: 'no-way-in' }, loopPayload: stored() };
+      expect(trustedRecovery.redTeamSkipNeedsSettlement({ ...status, loopPayload: provenPayload() }, { env: on })).toBe(true);
+      expect(trustedRecovery.redTeamSkipNeedsSettlement(status, { env })).toBe(false);
+      expect(decide(heal({ env, readStatus: () => status }))).toMatchObject({ action: 'dispatch', mode: 'fresh' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it.each([1, 2])('card-only settlement cannot restore a spent retry count of %i', retryCount => {
     const status = { ...heal().readStatus(), retryCount };
     expect(decide(heal({ readStatus: () => status })))

@@ -1,6 +1,6 @@
 # Record List, note lines and the action of a row: how to grade an implementation
 
-Suite: `record-list.vectors.ts`, rules RL-10 to RL-14 of the Record List page, and of the Record Table page RV-16 for what
+Suite: `record-list.vectors.ts`, rules RL-5 and RL-10 to RL-14 of the Record List page, and of the Record Table page RV-16 for what
 is set on a row after it is drawn and RV-18 for the page's own elements. It does not grade the other rules of the
 page. A case asks only for what a reader or a page can observe, and for the `data-piece` names that the pages give. It
 never asks for class names or a markup shape.
@@ -19,6 +19,12 @@ never asks for class names or a markup shape.
   only how a case and a driver name it. A press on a link of the page is followed as on any page.
 - `reword`: the page sets the `words` of the element `element` to these, and waits until the row is drawn.
 - `unmark`: the page takes the mark of decoration off the element `element`, and waits until the row is drawn.
+- `render-list`: build one `list` with `attributes`, holding this many `records` before it is connected, and wait until it is
+  drawn: `list` (`we-record-list`), `tiles` (`we-record-tiles`), `group` (`we-record-group`) or `items` (`we-record-items`).
+  A record is a row with a title, or in `tiles` a tile with a label and a value, or in `items` a text. The language and the
+  styles are as for `render`.
+- `records`: the page takes records away from the end, or adds new ones there, until the list holds this many, and waits
+  until it is drawn. It calls nothing of the list. In `items` it sets `items` anew.
 - `take-out`: the page takes the element `element` out of the row again, and waits until it is drawn.
 
 An element's `kind` says what the driver builds:
@@ -74,6 +80,10 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `elementsClear` | whether every point inside each of the page's links and buttons leads to that element |
 | `warned` | whether the developer was given a warning about this row |
 | `saysMissing` | whether visible words say, in the place of an element of the page, that a value is missing there |
+| `emptyTimes` | how many times the text of `empty` is in sight in the list |
+| `saysNothingThere` | whether the list shows words of its own or of `empty` beside its name and its records |
+| `toldAs` | `list` or `group`: as what assistive technology gets the list or the tile set |
+| `toldName` | the name it gets for it |
 
 **Web only:** `lines`, `lineCount`, `unreadableLines`, `noElement`, `actionWords`, `actionPieces`, `nested`, `elementsKept`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
@@ -86,6 +96,15 @@ a button that leads nowhere.
 
 | Faulty sample | Cases | Keys |
 |---|---|---|
+| says nothing of a list with no record | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/empty-without-words` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` `list/a-group-empty-from-the-start` `list/a-group-emptied-later` `list/texts-empty-from-the-start` `list/texts-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing once the last record goes | `list/emptied-later` `list/emptied-twice` `list/tiles-emptied-later` `list/a-group-emptied-later` `list/texts-emptied-later` | `emptyTimes` `saysNothingThere` |
+| keeps the words for nothing beside a record | `list/filled-again` | `emptyTimes` `saysNothingThere` |
+| says the words for nothing once more each time | `list/emptied-twice` | `emptyTimes` |
+| says words of its own although the page gives some | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` `list/a-group-empty-from-the-start` `list/a-group-emptied-later` `list/texts-empty-from-the-start` `list/texts-emptied-later` | `emptyTimes` |
+| calls a list with no record a list | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/empty-without-words` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` | `toldAs` |
+| stays a list once the last record goes | `list/emptied-later` `list/emptied-twice` `list/tiles-emptied-later` | `toldAs` |
+| is no list again once a record comes | `list/filled-again` | `toldAs` |
+| leaves a list with no record without its name | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/empty-without-words` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` | `toldName` |
 | joins the note lines into one | `more-note-lines-in-order` | `lines` |
 | draws the note lines last first | `more-note-lines-in-order` | `lines` `textInOrder` |
 | draws a line for an empty entry | `empty-note-lines-draw-nothing` | `lines` |
@@ -170,12 +189,13 @@ a button that leads nowhere.
 | says nothing at the place of a hidden element | `a-hidden-title-shows-no-element` | `saysHidden` |
 | does not see that an element was taken out | `an-element-taken-out-gives-the-text-back` | `elementsShown` `noText` `tabStops` |
 
-The case names are short for `record-list/row/<name>`.
+The case names are short for `record-list/row/<name>`, and `list/<name>` for `record-list/list/<name>`.
 
 ## Not graded
 
 Whether the words for an unreadable line and a refused action mean the right thing: a person reads them. Also not
-graded: the size of the title's link (RL-13), the name of the action on a row without a title, a link flagged
+graded: the size of the title's link (RL-13), as what a group and a list of texts with no record is told (RL-5 names the list and
+the tile set), the name of the action on a row without a title, a link flagged
 `text-names-another-address`, the origin beside a link object of kind `address` on the page's own site, an address with
 a user name or a password, what the followed page is told about this one, and that a search leaves the action out.
 

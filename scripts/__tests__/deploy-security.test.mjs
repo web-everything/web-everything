@@ -250,7 +250,8 @@ function lineIndex(text) {
   const named = new Map();
   const naming = [];
   lines.forEach((line, n) => {
-    const code = line.replace(/(^|\s)#.*$/, '');
+    // A quoted value stays whole, also with a `#` in it; only a `#` outside quotes starts a comment.
+    const code = line.replace(/(?<=^|[\s[{,:])("(?:\\.|[^"\\])*"|'(?:''|[^'])*')|(^|\s)#.*$/g, (_, quoted) => quoted ?? '');
     if (!/(?:uses|image|container)["']?\s*:/i.test(code)) return;
     naming.push([code, n + 1]);
     for (const word of new Set(code.split(/[\s"',{}[\]]+/))) {
@@ -1099,6 +1100,12 @@ describe('workflows and local actions: outside actions are pinned', () => {
     const text = `# uses: ${value}\nuses: ${value}\nrun: ${value}\nuses: ${value}\n`;
     expect(lineIndex(text)(value)).toEqual([2, 4]);
     expect(lineIndex(`run: ${value}\n`)(value)).toEqual([1]);
+  });
+
+  it.each(['"', "'"])('keeps the line of a value quoted with %s that has a blank and a # in it', (quote) => {
+    const value = 'acme/act@v1 #2';
+    const text = `# uses: ${quote}${value}${quote}\nuses: ${quote}${value}${quote} # v1\n`;
+    expect(lineIndex(text)(value)).toEqual([2]);
   });
 
   it('reads a file once and says each place once, however many steps are alike', () => {

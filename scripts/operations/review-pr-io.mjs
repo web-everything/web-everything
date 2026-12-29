@@ -273,7 +273,9 @@ const execFileIn = (cwd) => (cmd, args, opts) => execFileSync(cmd, args, { ...op
 export function ghPrView({ pr, repo, cwd = REPO_ROOT } = {}) {
   try {
     return JSON.parse(execFileSync('gh', [
-      'pr', 'view', String(pr), '--repo', repo, '--json', PR_VIEW_FIELDS.join(','),
+      // `headRefOid` is asked for here only: the read compares it with the commit it diffed. A staged view carries it
+      // already (`TRANSPORT_VIEW_FIELDS`).
+      'pr', 'view', String(pr), '--repo', repo, '--json', [...PR_VIEW_FIELDS, 'headRefOid'].join(','),
     ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, cwd }));
   } catch (e) {
     const msg = String((e && (e.stderr || e.message)) || e).split('\n').filter(Boolean).pop() || 'gh pr view failed';
@@ -409,14 +411,23 @@ export function readPr({
   const basis = resolveNetDiffBasis({
     exec: gitExec, rev: headRefName, fetchExtraRefs: headRefName ? [headRefName] : [],
   });
-  let netText = computeNetDiffText({ exec: gitExec, rev: headRefName, fetchExtraRefs: [], basis });
-  // `computeNetDiffPaths` resolves its own basis (it takes no `basis` param); the fetch above has already put
-  // the head ref in this clone, so the second resolution is a local probe, not a second network round trip.
-  let netPaths = computeNetDiffPaths({ exec: gitExec, rev: headRefName, fetchExtraRefs: [] });
+  // THE HEAD IS RESOLVED ONCE, after the fetch: the ref can move under a parallel fetch, so the text, the paths and
+  // `revSha` are all read from this one full commit, against one basis. Unresolvable = the ref, as before.
+  const headSha = basis.ok ? revParseCommit(gitExec, basis.candidate) : null;
+  const readRev = headSha ?? headRefName;
+  const readBasis = headSha ? resolveNetDiffBasis({ exec: gitExec, rev: headSha }) : basis;
+  let netText = computeNetDiffText({ exec: gitExec, rev: readRev, fetchExtraRefs: [], basis: readBasis });
+  let netPaths = computeNetDiffPaths({ exec: gitExec, rev: readRev, fetchExtraRefs: [], basis: readBasis });
+  // `rev` stays the ref's name for the record's `revRef`; the commit is `revSha`.
+  if (headSha && netPaths.scored === true) netPaths = { ...netPaths, rev: basis.candidate };
 
   const priorRounds = priorRoundsFor(repo, pr);
-  const revSha = revParseCommit(gitExec, netPaths.rev);
+  const revSha = headSha ?? revParseCommit(gitExec, netPaths.rev);
   assertReviewSessionPin({ pr, repo, head: revSha }, env);
+  // GitHub named a head in this same view and it is not the commit that was read: the review goes on, but what was
+  // read cannot exempt anything (`redTeamPathsNoWayIn`).
+  const viewHead = typeof view.headRefOid === 'string' ? view.headRefOid.trim().toLowerCase() : '';
+  const headMismatch = viewHead !== '' && viewHead !== revSha;
 
   // Held item 177 — A STACKED TOP IS JUDGED AGAINST ITS STACK BASE. Only when the stack was detected on the SAME
   // head this clone diffed (`revSha`); any mismatch or failed read keeps the main basis (today's behaviour).
@@ -496,6 +507,7 @@ export function readPr({
     // recording it would pin the basis to a tree that was never read.
     comments: view.comments,
     net: { ...netPaths, revSha },
+    ...(headMismatch ? { headMismatch } : {}),
     latestFix, deltaReview,
     diff: netText,
     ...(stackBase ? { stackBase } : {}),

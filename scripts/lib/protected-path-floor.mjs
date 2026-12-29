@@ -75,6 +75,7 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   'scripts/lib/review-labels.mjs', 'scripts/lib/reasonless-bounce.mjs', 'scripts/lib/red-team-status-label-meta.mjs',
   'scripts/lib/red-team-status-labels.mjs', 'scripts/lib/human-review-surfaces.mjs', 'scripts/lib/direction-aware-human.mjs',
   'scripts/lib/false-finding-causes.mjs', 'scripts/lib/mandate-fence.mjs', 'scripts/lib/fixer-escalation-policy.mjs',
+  'scripts/lib/review-security-history.mjs',
   'scripts/lib/operator-send-backs.mjs', 'scripts/lib/restack-equivalence.mjs', 'scripts/lib/fix-handoff.mjs',
   'scripts/lib/main-staleness.mjs', 'scripts/lib/pr-liveness.mjs', 'scripts/lib/prevention-landing-job.mjs',
   'scripts/lib/advisory-labels.mjs', 'scripts/lib/codex-judge-spawn.mjs', 'scripts/lib/judge-spawn.mjs',
@@ -293,6 +294,8 @@ export const LOCK_USERS = Object.freeze([
   // Remote discovery imports the remote-exec lock holder for its execution adapter.
   'scripts/readiness/remote-target.mjs',
   'scripts/operations/ruled-weakened-prune.mjs',
+  // The Claude usage-limit hold serializes its stored state with withFileLock.
+  'scripts/lib/claude-limit-hold.mjs',
   'scripts/lib/mq-failure-ledger.mjs', 'scripts/lib/operator-override-store.mjs', 'scripts/lib/review-run-index.mjs',
   // Callers of a `with…Lock` helper (withAddGuardLock, withDaemonCloneLock, …) and of a lock user's lock API through a
   // destructured dynamic import.

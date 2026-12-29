@@ -8,6 +8,7 @@ import type { ConformanceVector } from '../schema.js';
 export const samples = [
   'does not tell the button as a button', 'does not tell that the button opens a menu',
   'does not tell whether the menu is open', 'keeps saying open after it has closed',
+  'tells no state while the menu is closed',
   'gives the button no name', 'names the button with what is seen on it', 'gives the menu no name',
   'shows the label although the page gave what is seen', 'does not warn about a missing label',
   'warns although there is a label', 'does not tell the items as menu items', 'does not tell the words of an item',
@@ -270,13 +271,19 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const shown = () => open && (items().length > 0 || is('shows an empty list'));
   const listed = () => (shown() ? items() : []);
   const many = () => listed().map((e) => e.id);
+  /** What is told as a menu item. */
+  const told = () => {
+    if (is('does not tell the items as menu items')) return [];
+    return is('tells a separator as an item') && shown() ? entries.filter((e) => e.as !== 'other') : listed();
+  };
 
   const observe = (): Record<string, () => unknown> => ({
     buttonTold: () => !is('does not tell the button as a button')
       && !(items().length === 0 && is('takes the button away when no item is left')),
     opensMenu: () => !is('does not tell that the button opens a menu'),
     expanded: () => {
-      if (is('does not tell whether the menu is open')) return false;
+      if (is('does not tell whether the menu is open')) return null;
+      if (!open && is('tells no state while the menu is closed')) return null;
       return is('keeps saying open after it has closed') ? saidOpen : open;
     },
     buttonName: () => {
@@ -295,12 +302,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     openProperty: () => open && !is('does not read as open in the property'),
     openAttribute: () => openAttribute,
     focused: () => focused,
-    items: () => {
-      if (is('does not tell the items as menu items')) return [];
-      const told = is('tells a separator as an item') && shown() ? entries.filter((e) => e.as !== 'other') : listed();
-      return told.map((e) => e.id);
-    },
-    itemNames: () => listed().map((e) => (is('does not tell the words of an item') ? '' : e.words)),
+    items: () => told().map((e) => e.id),
+    itemNames: () => told().map((e) => (is('does not tell the words of an item') ? '' : e.words ?? '')),
     separators: () => {
       if (!shown() || is('tells a separator as an item')) return 0;
       return entries.filter((e) => e.as === 'separator').length;

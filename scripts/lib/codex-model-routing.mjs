@@ -27,6 +27,16 @@ export const CODEX_EFFORT_MAP = Object.freeze({
 /** Registry/probation/dispatch identity and explicit strong rung; no longer every launch's default. */
 export const CODEX_MODEL = 'gpt-6-astra';
 
+/**
+ * A Codex start that takes these runs without web search and connected apps. They go right after `exec`.
+ * `--strict-config` makes Codex stop, with a failed exit, on a setting it does not know.
+ */
+export const CODEX_OUTSIDE_ACCESS_OFF = Object.freeze([
+  '--strict-config', '-c', 'web_search="disabled"',
+  ...['apps', 'plugins', 'browser_use', 'browser_use_external', 'in_app_browser', 'computer_use', 'image_generation']
+    .flatMap((feature) => ['--disable', feature]),
+]);
+
 /** Backward-compatible caller effort rungs. Explicit effort takes precedence over tier. */
 export const CODEX_TIER_EFFORT = Object.freeze({ haiku: 'low', sonnet: 'medium', opus: 'high' });
 

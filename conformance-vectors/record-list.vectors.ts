@@ -1,6 +1,7 @@
 /**
  * Behavioral conformance vectors for the note lines and the action of a Record List row (RL-10 to RL-13), and for what
- * is set on a row after it is drawn (RV-16), and for the page's own elements in a row (RL-14, RV-18).
+ * is set on a row after it is drawn (RV-16), and for the page's own elements in a row (RL-14, RV-18). And for what a list
+ * with no record says (RL-5).
  * Steps and keys: `record-list-harness-contract.md`.
  */
 import type { ConformanceVectorSuite } from './schema.js';
@@ -57,6 +58,23 @@ const withElements = (
     observeVia: Object.keys(expect),
   };
 };
+
+/** A list, tile set, group or list of texts, and how many records it holds after each step. */
+const holding = (id: string, list: 'list' | 'tiles' | 'group' | 'items', counts: number[], expect: Record<string, unknown>, words = true) => ({
+  id: `record-list/list/${id}`,
+  contract,
+  steps: [
+    {
+      do: 'render-list', width: 800, list, records: counts[0],
+      attributes: { [list === 'group' ? 'heading' : 'label']: 'Open tasks', ...(words ? { empty: 'No open tasks' } : {}) },
+    },
+    ...counts.slice(1).map((records) => ({ do: 'records', records })),
+  ],
+  expect,
+  observeVia: Object.keys(expect),
+});
+const nothingThere = { emptyTimes: 1, saysNothingThere: true };
+const emptyGroup = { ...nothingThere, toldAs: 'group', toldName: 'Open tasks' };
 
 const places = ['Price rounding', 'Waiting 2 days', 'New', '3 days'];
 const texts = { title: 'Title text', note: 'Note text', state: 'State text', end: 'End text' };
@@ -241,5 +259,16 @@ export const recordListSuite: ConformanceVectorSuite = {
     ], {
       elementsShown: [], text: [title], noText: ['From the page'], tabStops: [own],
     }, [{ do: 'take-out', element: 't' }]),
+    holding('empty-from-the-start', 'list', [0], emptyGroup),
+    holding('emptied-later', 'list', [2, 0], emptyGroup),
+    holding('filled-again', 'list', [2, 0, 1], { emptyTimes: 0, saysNothingThere: false, toldAs: 'list' }),
+    holding('emptied-twice', 'list', [2, 0, 1, 0], emptyGroup),
+    holding('empty-without-words', 'list', [0], { saysNothingThere: true, toldAs: 'group', toldName: 'Open tasks' }, false),
+    holding('tiles-empty-from-the-start', 'tiles', [0], emptyGroup),
+    holding('tiles-emptied-later', 'tiles', [2, 0], emptyGroup),
+    holding('a-group-empty-from-the-start', 'group', [0], nothingThere),
+    holding('a-group-emptied-later', 'group', [2, 0], nothingThere),
+    holding('texts-empty-from-the-start', 'items', [0], nothingThere),
+    holding('texts-emptied-later', 'items', [2, 0], nothingThere),
   ],
 };

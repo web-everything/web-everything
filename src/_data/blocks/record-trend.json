@@ -15,7 +15,7 @@
     { "name": "max", "type": "string", "description": "Fixes the upper end of the range." },
     { "name": "min", "type": "string", "description": "Fixes the lower end of the range." },
     { "name": "max-readings", "type": "string", "description": "How many of the last readings are drawn." },
-    { "name": "text-hidden", "type": "boolean", "description": "Hides the text beside the line from sight only, never a missing or hidden last reading." },
+    { "name": "text-hidden", "type": "boolean", "description": "Hides the text beside the line from sight only, never a missing, hidden or unreadable last reading." },
     { "name": "empty", "type": "string", "description": "What to say when there is no reading. Without it the part uses its own words." }
   ],
   "properties": [

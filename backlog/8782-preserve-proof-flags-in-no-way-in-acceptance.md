@@ -26,3 +26,7 @@ PR #8106 now implements this behavior and covers both acceptance items in `we:sc
 ## Edge cases
 
 Check all acceptance publication branches and resumed review state. Missing review evidence remains fail-closed. The tests use local injected IO; no network, real publication or mutable shared store is required.
+
+## Left (2026-12-27)
+
+- [A3] The ordinary review run has no proof flags when it publishes an acceptance: the red-team job and dead-owner recovery add them to the stored review afterwards. So a real acceptance cannot pass them on yet; only the "pending" notice is concerned, the job itself asks the policy with the flags.

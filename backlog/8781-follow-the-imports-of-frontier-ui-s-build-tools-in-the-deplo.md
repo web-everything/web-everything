@@ -44,6 +44,16 @@ One line per class: either the handling, or `n/a: <why>`.
 6. **State over time** — the entries are read from Frontier UI's own build command, so a new tool is followed without a change here.
 7. **Who wrote it** — n/a: no author is judged.
 
+## Built in part 2a, and what stays
+
+All in `we:scripts/lib/__tests__/could-let-somebody-in.test.mjs` unless said otherwise. The card stays open.
+
+- **Built.** The list counts more usual names, in every spelling, and the three further agent folders.
+- **Built.** The scan of what check-standards, the operations and the services load now asks the list about every loaded file. An empty entry list fails ("empty deploy build entries fail coverage", "empty build entry list fails coverage").
+- **Part of A8.** web-everything's own files that check a message origin or take messages are scanned. The Frontier UI files of that kind are named in the list by path. Stays: the test that reads the Frontier UI and Plateau checkouts, and the importers of markup, link and attribute checks.
+- **Part of A3.** Today's direct Plateau importers of a sign-in or access module are named in the list by path. Stays: the test, transitive importers, the recipients of an access decision such as an admin flag, and the checked exceptions.
+- **Stays.** A1, A2, A4, A5, A6 and A7.
+
 ## Prevention coverage recorded for PR #8106
 
 The following prevention requests from the 2026-12-26 review are regression coverage delivered in this PR. The import traces and acceptance-validation guard in A1–A8 remain planned work:

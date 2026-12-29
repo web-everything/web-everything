@@ -75,7 +75,8 @@
       { "text": "Opening that address shows the list and the record.", "cases": ["address/shared-record-opens/pane", "address/shared-record-opens/sheet"] },
       { "text": "The record stands in the fragment of the address: a prefix that the page chooses, then the id.", "notGraded": "DP-3", "cases": [
         "address/default-and-custom-prefix/default", "address/default-and-custom-prefix/default-shared", "address/default-and-custom-prefix/custom",
-        "address/default-and-custom-prefix/custom-shared", "address/default-and-custom-prefix/custom-link", "address/default-and-custom-prefix/custom-close"] }
+        "address/default-and-custom-prefix/custom-shared", "address/default-and-custom-prefix/custom-link", "address/default-and-custom-prefix/custom-close"] },
+      { "text": "A page with addresses of its own, for its views or a filter, MUST keep them in the path or the query: the fragment is the panel's.", "notAPromise": "a duty of the page, not of the part" }
     ] },
     { "block": "dp-4", "promises": [
       { "text": "DP-4 History. Opening a record from the list adds one step.", "cases": [
@@ -274,7 +275,9 @@
     ] },
     { "block": "parts-intro", "promises": [
       { "text": "The tag is we-detail-panel.", "notTested": "no case reads the tag's name; a driver writes it to run any case" },
-      { "text": "The page puts it and the list in one container, whose room picks the form (DP-1).", "see": ["dp-1"] }
+      { "text": "The page puts it and the list in one container, whose room picks the form (DP-1).", "see": ["dp-1"] },
+      { "text": "The page lays that container out, for example with display: flex; gap: 1rem and a list that grows.", "notAPromise": "the page's own layout" },
+      { "text": "A pane then stands beside the list with a width of its own; the other forms take no room there.", "see": ["dp-1"] }
     ] },
     { "block": "parts-1", "promises": [
       { "text": "Attributes. for is the id of the list, in the same tree.", "cases": ["api/binding-and-reflected-state/list-in-the-same-tree"] },
@@ -362,7 +365,10 @@
       { "text": "Event. detail-panel-change bubbles when another record is shown, or none;", "cases": [
         "api/change-event/another-row", "api/change-event/back", "api/change-event/closed", "api/change-event/same-row-again",
         "api/change-event/change-of-size", "api/change-event/shared-address"] },
-      { "text": "its detail is { id }, with null for none.", "cases": ["api/change-event/another-row", "api/change-event/closed"] }
+      { "text": "its detail is { id }, with null for none.", "cases": ["api/change-event/another-row", "api/change-event/closed"] },
+      { "text": "close() may first ask the reader (DP-7), so a page that goes on after a close waits for this event.", "see": ["dp-7"] },
+      { "text": "The event with null comes once the address is right (DP-5), so where the page goes in its listener is not undone.", "cases": [
+        "api/change-event/go-on-after-close", "api/change-event/go-on-after-close-by-the-page", "api/change-event/go-on-after-a-link", "api/change-event/go-on-after-discard"] }
     ] },
     { "block": "parts-6", "promises": [
       { "text": "Styling. Pieces: detail-panel,", "cases": ["api/styling-contract/pieces-of-a-record"] },

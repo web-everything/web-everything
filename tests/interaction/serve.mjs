@@ -8,12 +8,19 @@
 //
 // Port: WE_INTERACTION_PORT (default 3137) — deliberately off the dev ports (Vite :3000, 11ty :8080).
 import { createServer } from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { extname, join, normalize, sep } from 'node:path';
+import { extname, isAbsolute, join, normalize, relative, sep } from 'node:path';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url)); // repo root
 const PORT = Number(process.env.WE_INTERACTION_PORT) || 3137;
+const REAL_ROOT = await realpath(ROOT);
+
+/** Is this path under the root, with no name on the way that starts with a dot? */
+const allowed = (path, root) => {
+  const under = relative(root, path);
+  return !isAbsolute(under) && !under.split(sep).some((part) => part.startsWith('.'));
+};
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -36,7 +43,14 @@ const server = createServer(async (req, res) => {
       res.writeHead(403).end('Forbidden');
       return;
     }
-    const body = await readFile(filePath);
+    // A link has a harmless name and another target: the file that would be read answers to the same rule. No test
+    // page loads anything through a link that leaves the root (node_modules included), so none is let through.
+    const real = await realpath(filePath);
+    if (!allowed(real, REAL_ROOT)) {
+      res.writeHead(403).end('Forbidden');
+      return;
+    }
+    const body = await readFile(real);
     res.writeHead(200, { 'Content-Type': TYPES[extname(filePath)] || 'application/octet-stream' });
     res.end(body);
   } catch {

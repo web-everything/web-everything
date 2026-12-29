@@ -17,16 +17,18 @@ export const WAYS_IN = Object.freeze(['sign-in and access', 'reachable from outs
 
 /** The same in every repository. */
 const EVERYWHERE = {
-  'sign-in and access': ['**sign-in**', '**sign-out**', '**signed-out**', '**login**', '**logout**', '**oauth**', '**session-role**'],
+  'sign-in and access': ['**sign-in**', '**sign-out**', '**signed-out**', '**login**', '**logout**', '**oauth**', '**session-role**',
+    // also inside a longer word (`usersignin`); this counts `designing` too, which only costs a reading
+    '**signin**', '**signout**', '**signup**', '**sign-up**', '**oidc**', '**saml**', '**rbac**', '**authn**', '**authz**', '**accesscontrol**'],
   // the files a test config loads run like the config itself, guard tests included
   'reachable from outside': ['**wrangler.*', 'worker.js', 'functions/', '**_headers', '**_redirects', '**vite*.config.*', '**vitest.setup.*', '**vitest.shared.*', '**vitest.globalSetup.*'],
   // .gitignore is what keeps the .env files out of the repository
-  'keys and secrets': ['**.gitignore', '**.env*', '**.dev.vars*', '**secret**', '**credential**', '**password**', '**api-key**', '**private-key**', '**scrub**', '**redact**',
+  'keys and secrets': ['**.gitignore', '**.env*', '**.dev.vars*', '**secret**', '**credential**', '**password**', '**api-key**', '**apikey**', '**private-key**', '**privatekey**', '**scrub**', '**redact**',
     // installed packages run beside the keys
     '**package.json', '**package-lock.json', '**npm-shrinkwrap.json', '**pnpm-lock.yaml', '**pnpm-workspace.yaml', '**.npmrc', '**.pnpmfile.cjs', 'patches/'],
   'who may approve or merge': ['.github/', '**release-please*'],
   // the second line is what every agent with push and merge rights is told; the rest are the usual names of a guard
-  'guards on these': ['.githooks/', '.husky/', '.claude/', '.gitmodules', '**.gitattributes', '**could-let-somebody-in**',
+  'guards on these': ['.githooks/', '.husky/', '.claude/', '.codex/', '.agents/', '.cursor/', '.conveyor/', '.gitmodules', '**.gitattributes', '**could-let-somebody-in**',
     '**CLAUDE.md', '**AGENTS.md', '**GEMINI.md', '**.mcp.json', 'docs/agent/', 'agent-memory-src/',
     '**sanitiz**', '**sanitis**', '**escapemarkup**', '**escape-markup**', '**escapehtml**', '**escape-html**', '**htmlescape**', '**html-escape**',
     '**trusted-html**', '**trustedhtml**', '**trusted-type**', '**trustedtype**', '**permission**', '**authoriz**', '**authentic**',
@@ -65,7 +67,11 @@ export const WAY_IN_PATHS = Object.freeze({
       // it writes the stored sign-in state that the pages read
       'src/plateau/older.ts',
       // the admin gate of the paid Build-now action; the view documents that hide redacted fields
-      'src/backlog-view/backlog-view.ts', 'src/backlog-view/queue-view.ts', 'src/plateau/view-docs/'],
+      'src/backlog-view/backlog-view.ts', 'src/backlog-view/queue-view.ts', 'src/plateau/view-docs/',
+      // they import a sign-in or access module
+      'src/plateau/open-count.ts', 'src/plateau/simulator/from-sent.ts', 'src/plateau/simulator/store.ts', 'tools/explorer/cli.ts',
+      'tools/explorer/docsSiteHarness.ts', 'tools/explorer/gateRunner.ts', 'tools/explorer/playwrightDriver.ts', 'tools/explorer/routeSweep.ts',
+      'tools/explorer/workbenchHarness.ts'],
     'reachable from outside': ['live-hosted.js', 'wip-relay.js', 'tools/local/', 'src/mock-server/', 'dev/', 'tools/dev-panel/', 'packages/dev-browser/', 'packages/extensions/',
       // The production Vite config loads these before later steps receive secrets on the same runner.
       'src/build-runner/', 'src/explorer-runs/', 'src/backlog-view/', 'tests/fixtures/board-seeds.ts', 'packages/saas/src/web-docs/',
@@ -88,7 +94,9 @@ export const WAY_IN_PATHS = Object.freeze({
       // what the web-everything deploy job builds or bundles from here before the token step: both build:tools
       // entries and the two webtheme folders its token scripts transpile
       'blocks/badge/', 'blocks/card/', 'blocks/tag/', 'blocks/light-leaf/', 'blocks/renderers/component-render/', 'blocks/renderers/data-table/',
-      'blocks/renderers/serializeMarkup.ts', 'tools/data-table-build/', 'webtheme/', 'plugs/webtheme/', '**tsconfig*.json', '**.nvmrc'],
+      'blocks/renderers/serializeMarkup.ts', 'tools/data-table-build/', 'webtheme/', 'plugs/webtheme/', '**tsconfig*.json', '**.nvmrc',
+      // they take messages from another window, worker or server
+      'workbench/manifestBridge.ts', 'workbench/mount.ts', 'blocks/draft-persistence/coedit.ts', 'plugs/webrealtime/provider.ts'],
     // reads the keys of the model providers
     'keys and secrets': ['blocks/renderers/upgrader/analyzers/'],
     'who may approve or merge': ['scripts/', 'web-everything.commit', 'packages/auto-update-orchestrator/'],
@@ -123,16 +131,24 @@ export const NOT_A_WAY_IN = {
 
 /**
  * The plain names of an access check, in every repository: a file or folder name that holds one as a whole word
- * (`auth.ts`, `session/`, `api-token.mjs`, `authGuard.ts`), including plurals. Only explicitly named design tokens
+ * (`auth.ts`, `session/`, `api-token.mjs`, `authGuard.ts`), including plurals. The short names count only as a whole part
+ * (`sso` is not found in `lossofocus`). `_` counts as `-`, and the uncut name is tried too (`middleWare.ts`). Only explicitly named design tokens
  * and `tokens.css` are colour/size exceptions; a generic `tokens.ts` or `sessions/` retains the pass.
  */
 export const ACCESS_WORDS = Object.freeze(['auth', 'session', 'token', 'middleware',
-  'jwt', 'cookie', 'cors', 'csp', 'acl', 'role', 'passkey', 'webauthn']);
-// A design token is a colour or a size, not a key.
-const ACCESS_WORD = new RegExp(`(^|[/._-])(${ACCESS_WORDS.map(word => word === 'token'
-  ? '(?<!design[_-])(?!tokens\\.css$)tokens?' : `${word}s?`).join('|')})([/._-]|$)`, 'i');
+  'jwt', 'cookie', 'cors', 'csp', 'acl', 'role', 'passkey', 'webauthn',
+  'sso', 'mfa', 'otp', 'admin', 'log-in', 'log-out']);
+const SPECIAL = {
+  // A design token is a colour or a size, not a key.
+  token: '(?<!design[_-])(?!tokens\\.css$)tokens?',
+  admin: 'admin(?:s|istrators?|istration)?',
+};
+const ACCESS_WORD = new RegExp(`(^|[/._-])(${ACCESS_WORDS.map(word => SPECIAL[word] ?? `${word}s?`).join('|')})([/._-]|$)`, 'i');
 // `accessToken.ts` reads as `access-token.ts`, `useSignIn.ts` as `use-sign-in.ts`.
 const splitWords = path => path.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/([A-Z])([A-Z][a-z])/g, '$1-$2');
+
+// The path as written and cut into words, each also with `_` read as `-`.
+const spellings = path => [...new Set([path, splitWords(path)].flatMap(form => [form, form.replaceAll('_', '-')]))];
 
 const yes = reason => ({ answer: true, reason });
 
@@ -150,10 +166,40 @@ export function couldLetSomebodyIn({ repo, paths, complete } = {}) {
     if (matchesSome(path, [])) return yes('unreadable path');
     const way = WAYS_IN.find(w => matchesSome(path, listed[w]) && !(w === 'who may approve or merge' && out.some(start => path.startsWith(start))));
     if (way) return yes(`${way}: ${path}`);
-    const split = splitWords(path);
-    if (ACCESS_WORD.test(split)) return yes(`sign-in and access: ${path}`);
-    const joined = split !== path && WAYS_IN.find(w => matchesSome(split, EVERYWHERE[w] ?? []));
-    if (joined) return yes(`${joined}: ${path}`);
+    const forms = spellings(path);
+    if (forms.some(form => ACCESS_WORD.test(form))) return yes(`sign-in and access: ${path}`);
+    const respelled = WAYS_IN.find(w => forms.slice(1).some(form => matchesSome(form, EVERYWHERE[w])));
+    if (respelled) return yes(`${respelled}: ${path}`);
   }
   return { answer: false, reason: 'no path is behind one of the five ways in' };
+}
+
+/** A fixed id for each way in, for a record or a policy that names them. */
+export const WAY_IDS = Object.freeze({
+  'sign-in and access': 'sign-in-and-access',
+  'reachable from outside': 'reachable-from-outside',
+  'keys and secrets': 'keys-and-secrets',
+  'who may approve or merge': 'approve-or-merge',
+  'guards on these': 'guard-on-one-of-these',
+});
+
+/**
+ * The same question, answered for a record: every way that the change touches, each with all its paths, in the order
+ * given. `couldLetSomebodyIn` stops at the first and stays the one that decides. Where it says yes because it cannot
+ * tell, `known` is false, `why` says so and no way is named; a reader takes that as yes.
+ *
+ * @param {{repo: string, paths: string[], complete: boolean}} change - as for `couldLetSomebodyIn`
+ * @returns {{known: true, ways: Record<string, string[]>} | {known: false, why: string}}
+ */
+export function waysIn({ repo, paths, complete } = {}) {
+  if (typeof repo !== 'string' || !Object.hasOwn(WAY_IN_PATHS, repo)) return { known: false, why: 'unknown repository' };
+  if (complete !== true || !Array.isArray(paths) || !paths.length) return { known: false, why: 'file list missing or cut off' };
+  if (paths.some(path => matchesSome(path, []))) return { known: false, why: 'unreadable path' };
+  const listed = WAY_IN_PATHS[repo], out = NOT_A_WAY_IN[repo] ?? [];
+  const touches = (way, path) => {
+    if (matchesSome(path, listed[way]) && !(way === 'who may approve or merge' && out.some(start => path.startsWith(start)))) return true;
+    const forms = spellings(path);
+    return (way === 'sign-in and access' && forms.some(form => ACCESS_WORD.test(form))) || forms.slice(1).some(form => matchesSome(form, EVERYWHERE[way]));
+  };
+  return { known: true, ways: Object.fromEntries(WAYS_IN.map(way => [WAY_IDS[way], paths.filter(path => touches(way, path))])) };
 }

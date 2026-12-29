@@ -130,6 +130,12 @@ export const popoverSuite: ConformanceVectorSuite = {
     one('narrow-the-focus-goes-from-the-button-to-the-heading', [
       panel(), button, read('form', 'focused'), width(320),
     ], { readings: [{ form: 'beside', focused: 'button' }], form: 'sheet', focused: 'title', events: [opened] }),
+    one('narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading', [
+      panel(), focus('before'), set(true), read('shown', 'form', 'focused'), width(320),
+    ], {
+      readings: [{ shown: true, form: 'beside', focused: 'before' }], form: 'sheet', focused: 'title', focusInPanel: true,
+      events: [],
+    }),
     one('wide-the-focus-goes-from-the-heading-to-the-button', [
       sheet(), button, read('form', 'focused'), width(1024),
     ], { readings: [{ form: 'sheet', focused: 'title' }], form: 'beside', focused: 'button', events: [opened] }),
@@ -319,6 +325,12 @@ export const popoverSuite: ConformanceVectorSuite = {
     ], {
       readings: [{ heading: 'Your settings' }], heading: 'Account', name: 'Account', reachable: ['note', 'more'],
       typed: 'Milk', focused: 'note', shown: true,
+    }),
+    one('a-label-changed-later-is-never-markup', [
+      sheet([note]), button, read('heading'), change({ label: '<i>My</i> account' }),
+    ], {
+      readings: [{ heading: 'Your settings' }], name: '<i>My</i> account', heading: '<i>My</i> account', noElement: ['i'],
+      shown: true,
     }),
     one('a-label-is-never-markup', [sheet([note], {}, { label: '<i>Your</i> settings' }), button], {
       name: '<i>Your</i> settings', heading: '<i>Your</i> settings', noElement: ['i'],

@@ -98,14 +98,14 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | gives an older value as the latest | `name/newest-missing-is-said` | `nameTimes` |
 | writes its own number over the host's wording | `name/host-wording` | `nameHas` `nameLacks` |
 | leaves the limit out of the name | `limit/drawn-and-named` | `nameHas` |
-| names a limit that is not drawn | `limit/above-three-times-is-said` | `nameLacks` |
+| names a limit that is not drawn | `limit/above-three-times-is-said` `limit/below-the-start-under-a-domain-max-is-said` | `nameLacks` |
 | hides its words from assistive technology | `limit/above-three-times-is-said` `scale/from-lowest-and-said` `gap/long-silence-breaks` | `wordsRead` |
 | writes its words over the line | `gap/long-silence-breaks` | `wordsBelow` |
 | takes a silence of zero as none | `input/silence-of-zero` | `noRole` `visibleWords` |
 | never draws the limit | `limit/drawn-and-named` `limit/three-times-is-drawn` `limit/negative-values-three-times-from-zero` | `limitDrawn` |
 | measures three times from the highest value | `limit/negative-values-three-times-from-zero` | `limitDrawn` |
-| always draws the limit | `limit/above-three-times-is-said` `limit/below-a-raised-start-is-said` `limit/unreadable-is-said` | `limitDrawn` |
-| drops a limit without a word | `limit/above-three-times-is-said` `limit/below-a-raised-start-is-said` `limit/unreadable-is-said` | `text` `visibleWords` |
+| always draws the limit | `limit/above-three-times-is-said` `limit/below-a-raised-start-is-said` `limit/unreadable-is-said` `limit/below-the-start-under-a-domain-max-is-said` | `limitDrawn` |
+| drops a limit without a word | `limit/above-three-times-is-said` `limit/below-a-raised-start-is-said` `limit/unreadable-is-said` `limit/below-the-start-under-a-domain-max-is-said` | `text` `visibleWords` |
 | draws the limit like the readings | `limit/drawn-and-named` `limit/three-times-is-drawn` | `limitDiffers` |
 | draws nothing when the limit cannot be read | `limit/unreadable-is-said` | `strokes` |
 | starts the scale at the lowest value unasked | `scale/from-zero` | `lowOverHigh` |
@@ -134,13 +134,14 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | draws two series as one line | `series/more-than-one-draws-no-line` | `noRole` `visibleWords` |
 | reads an empty limit as zero | `limit/empty-is-no-limit` | `limitDrawn` |
 | calls an empty limit unreadable | `limit/empty-is-no-limit` | `visibleWords` |
-| ignores domain-max | `scale/a-domain-max-fixes-the-top` | `highUnderLow` |
+| ignores domain-max | `scale/a-domain-max-fixes-the-top` `limit/below-the-start-under-a-domain-max-is-said` | `highUnderLow` `limitDrawn` `text` `nameLacks` `visibleWords` |
 | measures three times also under a domain-max | `limit/far-from-the-readings-under-a-domain-max` | `limitDrawn` |
 | takes in zero above a domain-max below zero | `scale/a-domain-max-below-zero-leaves-zero-out` | `highUnderLow` |
 | does not say that a domain-max below zero leaves zero out | `scale/a-domain-max-below-zero-leaves-zero-out` | `text` `visibleWords` `wordsRead` |
 | draws a value above domain-max outside the drawing | `scale/above-a-domain-max-is-drawn-at-the-edge-and-said` | `lowOverHigh` `highUnderLow` |
 | says nothing of values above domain-max | `scale/above-a-domain-max-is-drawn-at-the-edge-and-said` | `aboveCount` `visibleWords` `wordsRead` |
 | draws a limit above domain-max | `limit/above-a-domain-max-is-said` | `limitDrawn` `text` `nameLacks` `visibleWords` |
+| draws a limit below the start under a domain-max | `limit/below-the-start-under-a-domain-max-is-said` | `limitDrawn` `text` `nameLacks` `visibleWords` |
 | draws nothing when domain-max cannot be read | `scale/a-domain-max-that-cannot-be-read-is-not-used` | `strokes` |
 | takes a domain-max it cannot read as zero | `scale/a-domain-max-that-cannot-be-read-is-not-used` | `lowOverHigh` `aboveCount` |
 | uses a domain-max that is not above the start | `scale/a-domain-max-not-above-the-start-is-not-used` | `warned` `aboveCount` |
