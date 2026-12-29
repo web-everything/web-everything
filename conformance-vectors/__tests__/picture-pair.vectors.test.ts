@@ -57,6 +57,28 @@ describe('picture pair on the model', () => {
     }
   });
 
+  it('rejects a wrong drawn array even when controls repairs the returned array', () => {
+    const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
+    const got = runVector(v);
+    let drawn: boolean[] | undefined;
+    let reads = 0;
+    let repaired = false;
+    Object.defineProperty(got, 'drawn', {
+      enumerable: true, get: () => { reads += 1; drawn = [false, false]; return drawn; },
+    });
+    Object.defineProperty(got, 'controls', {
+      enumerable: true, get: () => {
+        if (drawn) { drawn[0] = true; repaired = true; }
+        return 1;
+      },
+    });
+
+    expect(judgePicturePair(v, got)).toMatchObject({ passed: false, wrong: ['drawn'] });
+    expect(reads).toBe(1);
+    expect(repaired).toBe(true);
+    expect(drawn).toEqual([true, false]);
+  });
+
   it('rejects not settled also where the case expects just that', () => {
     const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
     const asks = { ...v, expect: { ...v.expect, unseenAfterHold: 'not settled' } };

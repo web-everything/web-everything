@@ -94,6 +94,18 @@ describe('what a judge takes over', () => {
     expect([taken.get('two'), taken.get('three')]).toEqual(['text', undefined]);
   });
 
+  it('copies nested lists and objects before a later observation mutates them', () => {
+    const nested = { state: 'wrong' };
+    const given = {
+      one: [{ nested: [nested] }],
+      get two() { nested.state = 'right'; return true; },
+    };
+    const taken = takeOver(given, ['one', 'two']);
+    expect(taken.get('one')).toEqual([{ nested: [{ state: 'wrong' }] }]);
+    expect(given.one).toEqual([{ nested: [{ state: 'right' }] }]);
+    expect(taken.get('two')).toBe(true);
+  });
+
   it('is like the expected value only when it is the same data', () => {
     for (const [a, b] of [[[null], [undefined]], [[1], [1, 2]], [{ a: 1 }, { b: 1 }], [{}, []], [NaN, null], [{ toString: 1 }, { a: 1 }]]) {
       expect(same(a, b)).toBe(false);
