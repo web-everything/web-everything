@@ -992,16 +992,20 @@ export async function runFixCli(argv = [], {
     // answers only the review that repair was started for, and a CI repair, a merge of the base or an operator
     // send-back is not an advisory repair. 'newer' = a later review asks for changes; 'failed' = still owed.
     const markAdvisoryRepair = (comments, labels, debt) => {
-      if (debt.repairKind === 'ci-heal') return 'done';
+      // `earlier` = the unpaid charge of a push whose record this one replaced.
+      const earlier = debt.earlier && Date.now() - debt.earlier.at < PENDING_REARM_MAX_AGE_MS ? debt.earlier : null;
+      if (debt.repairKind === 'ci-heal' && !earlier) return 'done';
       const { note, key } = newestAdvisory(comments);
-      if (key !== debt.review && note?.outcome === ADVISORY_OUTCOMES.CHANGES) {
+      if (debt.repairKind !== 'ci-heal' && key !== debt.review && note?.outcome === ADVISORY_OUTCOMES.CHANGES) {
         writeErr(`fix-run: PR #${pr} no fix-end: a newer review asks for changes than the one this repair was started for\n`);
         return 'newer';
       }
-      const found = key === debt.review && (labels.includes('advisory:changes') || note?.outcome === ADVISORY_OUTCOMES.CHANGES);
       // The fixer may have posted the mark itself; with no note to answer, only the count tells.
-      if (debt.merge || debt.sendBack || debt.marked || !found || isLatestAdvisoryFindingAddressed(comments)
-        || markCount(comments) > (debt.marks ?? Infinity)) return 'done';
+      const owed = charge => key === charge.review
+        && (labels.includes('advisory:changes') || note?.outcome === ADVISORY_OUTCOMES.CHANGES)
+        && !isLatestAdvisoryFindingAddressed(comments) && !(markCount(comments) > (charge.marks ?? Infinity));
+      const own = !(debt.repairKind === 'ci-heal' || debt.merge || debt.sendBack || debt.marked) && owed(debt);
+      if (!own && !(earlier && owed(earlier))) return 'done';
       try {
         postComment(buildAdvisoryFixComment({ actor: launch.sessionSlug }));
       } catch {
@@ -1009,6 +1013,7 @@ export async function runFixCli(argv = [], {
         return 'failed';
       }
       debt.marked = true;
+      delete debt.earlier; // one mark answers the review, so both charges are paid
       return 'done';
     };
     // The planner orders the review of a pushed repair only from a trusted fix-end naming the current head. Only a
@@ -1508,6 +1513,12 @@ export async function runFixCli(argv = [], {
       }
       const pushedAt = Date.now();
       const debt = { previous: before, review: sessionReview, repairKind: launch.repairKind ?? null, merge: Boolean(launch.mergeOnto), sendBack: sessionSendBack, ...sessionThread };
+      // At most one unpaid advisory charge is carried over, and it still expires 24 hours after its own push.
+      // `rearmed` is written only after a push landed.
+      const prior = pendingRearm.read(launch.repo, pr);
+      const unpaid = prior?.rearmed && prior.merge === false && !prior.sendBack && !prior.marked && prior.repairKind !== 'ci-heal'
+        ? { review: prior.review, marks: prior.marks, at: prior.at } : prior?.earlier;
+      if (unpaid && pushedAt - unpaid.at < PENDING_REARM_MAX_AGE_MS) debt.earlier = unpaid;
       try { pendingRearm.write(launch.repo, pr, after, pushedAt, 'push', debt); } catch (e) { writeErr(`fix-run: could not record the pending re-arm: ${String(e?.message ?? e)}\n`); }
       assertLaneLease({ lanePath, holder, readLease, phase: 'push' });
       run('git', [...HARDENED_GIT_ARGS, 'push', '--no-verify', 'origin', `HEAD:refs/heads/${ref}`], { cwd: lanePath, env: gitEnv }); // never --force

@@ -86,6 +86,13 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
 }
 
 const fixEndLines = stderr => stderr.filter(line => line.includes('fix-end'));
+const rearmCalls = calls => calls.filter(c => String(c[1]).endsWith('rearm-review.mjs'));
+const plan = (head, comments, cap) => planReconcile({
+  prs: [{ number: 7, state: 'OPEN', headRefName: 'lane/7-x', headRefOid: head, rowsComplete: true, rowsHead: head,
+    labels: [{ name: 'review:human' }, { name: 'advisory:changes' }], mergeStateStatus: 'CLEAN',
+    statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'success' }], commits: [], comments }],
+  agents: [], requiredChecks: ['gate'], reviewTiming: { startAfter: 'ci-green' }, now: Date.parse('2026-11-20T20:00:00Z'),
+  advisoryReviewOnHumanHandoff: 'on', ...(cap ? { advisoryFixCap: cap } : {}) });
 // What a run records with its pending re-arm, for the run that finishes it.
 const earlierRun = async () => {
   const fixture = borrowedRepair();
@@ -103,6 +110,8 @@ describe('the debt of a borrowed repair', () => {
   const push = async (options = {}) => {
     const fixture = borrowedRepair({ store, ...options });
     expect((await fixture.run()).code).toBe(0);
+    // Control for `next`: the same filter does find the re-arm of a push.
+    expect(rearmCalls(fixture.calls)).toHaveLength(fixture.pushes());
     return fixture;
   };
   // The next run finds the branch already at the pushed head. With nothing new: no agent, no push, no second re-arm.
@@ -113,7 +122,7 @@ describe('the debt of a borrowed repair', () => {
     const fixture = borrowedRepair({ store, heads: moved, shown: moved, ...options, thread });
     expect((await fixture.run()).code).toBe(0);
     expect(fixture.pushes()).toBe(repairs ? 1 : 0);
-    if (!repairs) expect(fixture.calls.filter(c => String(c[2]).endsWith('rearm-review.mjs'))).toEqual([]);
+    if (!repairs) expect(rearmCalls(fixture.calls)).toEqual([]);
     return fixture;
   };
   const counts = fixture => [marks(fixture.posted).length, fixEnds(fixture.posted).length];
@@ -173,6 +182,51 @@ describe('the debt of a borrowed repair', () => {
     const second = await next(first, { repairKind: 'ci-heal', readFails: true });
     expect(second.outcomes).toEqual(['no-change']);
     expect(owedNow()).toMatchObject({ sha: NEW });
+  });
+
+  it('holds a merge of the base back while the debt cannot be paid', async () => {
+    const first = await push({ readFails: true });
+    const record = owedNow();
+    const second = await next(first, { mergeOnto: 'main', readFails: true });
+    expect(second.spawn).not.toHaveBeenCalled();
+    expect(second.pushes()).toBe(0);
+    expect(owedNow()).toEqual(record);
+  });
+
+  it('preserves requests arriving during a CI repair for recovery', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(11)));
+    try {
+      const late = { ...review, createdAt: at(12) };
+      const first = await push({ repairKind: 'ci-heal', readFails: true, during: [late] });
+      await next(first, { thread: [verdict(OLD, 10), late] }, { repairs: true });
+    } finally { clock.mockRestore(); }
+  });
+
+  it('preserves the advisory charge when a send-back replaces unpaid completion debt', async () => {
+    const down = { failOn: ADVISORY_FIX_COMMENT_MARKER, postFails: 'HTTP 502' };
+    const thread = [verdict(OLD, 10), sendBack(12)];
+    const first = await push(down);
+    const second = await next(first, { thread, ...down }, { repairs: true });
+    expect(second.posted).toEqual([]);
+    const paid = await next(second, { thread, heads: [THIRD], shown: [THIRD] });
+    expect(counts(paid)).toEqual([1, 1]);
+    expect(owedNow()).toBeNull();
+    const after = [...thread, ...asComments(paid.posted), verdict(THIRD, 14)];
+    expect(countCompletedAdvisoryEpisodes(after)).toBe(1);
+    // The send-back has its own route in the planner; taken as answered, only the advisory limit decides.
+    const result = plan(THIRD, after.filter(c => c.id !== 'sb-1'), 1);
+    expect(result.dispatch).toEqual([]);
+    expect(result.refusals.map(r => r.kind)).toEqual(['cap-exhausted']);
+  });
+
+  it('drops a carried advisory charge 24 hours after its own push', async () => {
+    const down = { failOn: ADVISORY_FIX_COMMENT_MARKER, postFails: 'HTTP 502' };
+    const thread = [verdict(OLD, 10), sendBack(12)];
+    const second = await next(await push(down), { thread, ...down }, { repairs: true });
+    const { sha, at: pushedAt, kind, ...facts } = owedNow();
+    store.write('fixture/example', '7', sha, pushedAt, kind, { ...facts, earlier: { ...facts.earlier, at: pushedAt - 25 * 3_600_000 } });
+    const paid = await next(second, { thread, heads: [THIRD], shown: [THIRD] });
+    expect(counts(paid)).toEqual([0, 1]);
   });
 
   it('takes no new job from an unknown login', async () => {
@@ -451,12 +505,6 @@ describe('the fix-end of a borrowed repair', () => {
 });
 
 describe('through both ends', () => {
-  const plan = (head, comments, cap) => planReconcile({
-    prs: [{ number: 7, state: 'OPEN', headRefName: 'lane/7-x', headRefOid: head, rowsComplete: true, rowsHead: head,
-      labels: [{ name: 'review:human' }, { name: 'advisory:changes' }], mergeStateStatus: 'CLEAN',
-      statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'success' }], commits: [], comments }],
-    agents: [], requiredChecks: ['gate'], reviewTiming: { startAfter: 'ci-green' }, now: Date.parse('2026-11-20T20:00:00Z'),
-    advisoryReviewOnHumanHandoff: 'on', ...(cap ? { advisoryFixCap: cap } : {}) });
   // One finished borrowed repair from `from` to `to`; returns the thread with what it posted.
   const repair = async (thread, from, to, hour, options = {}) => {
     const fixture = borrowedRepair({ heads: [from, to], shown: [to], thread, ...options });
