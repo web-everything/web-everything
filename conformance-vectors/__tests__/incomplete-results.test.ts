@@ -39,4 +39,25 @@ describe('a case that a driver cannot read in full', () => {
       });
     }
   });
+
+  it('is reported as incomplete by the published judge of picture pair, and fails the case', () => {
+    for (const v of published.picturePairSuite.vectors) {
+      const right = Object.fromEntries(v.observeVia.map((key) => [key, v.expect[key]]));
+      expect(published.judgePicturePair(v, right), v.id).toEqual(
+        { id: v.id, passed: true, wrong: [], notSettled: [], takenOut: [] },
+      );
+      for (const key of v.observeVia) {
+        const { [key]: _, ...rest } = right;
+        const observations = {
+          'left out': rest,
+          undefined: { ...right, [key]: undefined },
+          inherited: Object.assign(Object.create({ [key]: right[key] }), rest) as Record<string, unknown>,
+        };
+        for (const [how, observed] of Object.entries(observations)) {
+          expect(published.judgePicturePair(v, observed), `${v.id}: ${key} ${how}`)
+            .toMatchObject({ passed: false, incomplete: [key], wrong: [key] });
+        }
+      }
+    }
+  });
 });

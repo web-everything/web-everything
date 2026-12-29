@@ -9,7 +9,7 @@ const contract = '@webeverything/record-treemap';
 type Lists = Record<string, unknown>;
 type Fit = Record<number, 'all' | 'name-and-share' | 'name' | 'none'>;
 type Extra = {
-  lang?: string; width?: number; window?: number; fit?: Fit; textSize?: number; direction?: 'rtl'; motion?: 'reduce';
+  lang?: string; width?: number; window?: number; fit?: Fit; size?: Record<number, [number, number]>; textSize?: number; direction?: 'rtl'; motion?: 'reduce';
   attributes?: Record<string, string>;
 };
 
@@ -18,6 +18,7 @@ const render = (properties: Lists, extra: Extra = {}) => ({
   width: extra.width ?? 800,
   ...(extra.window ? { window: extra.window } : {}),
   ...(extra.fit ? { fit: extra.fit } : {}),
+  ...(extra.size ? { size: extra.size } : {}),
   ...(extra.textSize ? { textSize: extra.textSize } : {}),
   ...(extra.lang ? { lang: extra.lang } : {}),
   ...(extra.direction ? { direction: extra.direction } : {}),
@@ -158,6 +159,18 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       boxes: [6], areas: [10], aside: { 5: 'hidden' }, amounts: { 5: null, 6: 1 }, nowhere: hiddenNumbers,
       sameWhateverHidden: true,
     }, { attributes: { level: 'zq-c' } }),
+    vector('hidden/the-text-on-hover-gives-no-hidden-number', [
+      render(withHidden(), { fit: { 0: 'none', 1: 'all', 4: 'all' } }), hover('box', 0),
+    ], { hiddenSaid: [0], tipBefore: {}, tip: { 0: everyPart }, nowhere: hiddenNumbers, sameWhateverHidden: true }),
+    vector('hidden/the-text-on-focus-gives-no-hidden-number', [
+      render(withHidden(), { fit: { 0: 'none', 1: 'all', 4: 'all' } }), focus('box', 0),
+    ], { hiddenSaid: [0], tipBefore: {}, tip: { 0: everyPart }, nowhere: hiddenNumbers, sameWhateverHidden: true }),
+    map('hidden/a-hidden-amount-shows-no-partial-count', flat([5, 73519], {
+      absences: [null, { reason: 'hidden' }], coverage: [{ used: 2, of: 3, missing: 1 }, { used: 37, of: 58, missing: 21 }],
+    }), { covered: { 0: [2, 3] }, amounts: { 0: 5, 1: null }, nowhere: ['37', '58', '21'] }),
+    map('amounts/the-open-box-says-what-it-lacks', tree({ absences: at(2, { reason: 'unknown' }) }), {
+      boxes: [5, 6], aside: { 2: 'unknown' }, asideRecords: [2], amounts: { 2: null, 5: 4, 6: 1 },
+    }, { attributes: { level: 'zq-c' } }),
 
     // Areas and order.
     map('areas/largest-first', flat([2, 9, 4, 7]), { boxes: [1, 3, 2, 0], areas: [4, 3, 2, 1], rowOrder: [1, 3, 2, 0] }),
@@ -172,7 +185,15 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     }, { attributes: { 'max-boxes': 'many' } }),
     vector('areas/other-is-opened-and-the-level-stays', [
       render(five(), { attributes: { level: 'zq-p', 'max-boxes': '3' } }), press('other'),
-    ], { boxes: [3, 4, 5], areas: [6, 3, 1], events: [], level: 'zq-p' }),
+    ], {
+      boxes: [3, 4, 5], areas: [6, 3, 1], events: [], level: 'zq-p', rowOrder: [3, 4, 5], shares: { 3: 56, 4: 33, 5: 11 },
+    }),
+    vector('areas/the-way-back-from-other', [
+      render(five(), { attributes: { level: 'zq-p', 'max-boxes': '3' } }), press('other'), press('trail', 'Work'),
+    ], {
+      boxesBefore: [3, 4, 5], boxes: [1, 2, 'other'], areas: [4, 3, 4], rowOrder: [1, 2, 3, 4, 5], events: [],
+      focusOn: ['box', 'other'],
+    }),
 
     // Unassigned.
     map('unassigned/comes-last-and-looks-neutral', flat([3, 9, 2], {
@@ -233,6 +254,13 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     map('open/an-unknown-level-shows-the-whole', tree(), { boxes: [0, 1, 4], events: [], warned: true }, {
       attributes: { level: 'zq-z' },
     }),
+    vector('open/a-box-with-nothing-in-it-does-nothing', [render(tree()), press('box', 4), press('box', 0)], {
+      ...intoSearch,
+    }),
+
+    vector('open/the-part-writes-no-level', [render(tree(), { attributes: { level: 'zq-a' } }), press('box', 2)], {
+      boxes: [5, 6], events: [['zq-a', 'zq-c']], level: 'zq-a',
+    }),
 
     // Back.
     vector('back/to-the-box-one-came-from', [render(tree()), press('box', 1), press('trail', 'All work')], {
@@ -260,6 +288,15 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       }),
       press('row', 1),
     ], { trail: ['All work', 'Tiny'], boxes: [2], events: [[null, 'zq-b']], focusOn: 'rows' }),
+    map('rows/the-way-in-from-a-row-is-large-enough', tree(), {
+      smallBoxes: [0, 4], rowOpens: [0, 1], rowControlsTooSmall: [],
+    }, { size: { 0: [23, 40], 1: [24, 24], 4: [40, 23] } }),
+    vector('rows/a-box-just-under-24-is-opened-from-its-row', [
+      render(tree(), { size: { 0: [23, 23] } }), press('row', 0),
+    ], { smallBoxesBefore: [0], ...intoSearch }),
+    vector('rows/a-box-of-24-is-opened-by-a-press', [render(tree(), { size: { 1: [24, 24] } }), press('box', 1)], {
+      smallBoxesBefore: [], trail: ['All work', 'Billing'], boxes: [7, 1], events: [[null, 'zq-b']],
+    }),
 
     // Words in a box.
     map('words/all-fit', noted(), {
@@ -526,7 +563,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     }), { boxes: [0], aside: { 1: 'unknown' }, linkTargets: { 1: search } }),
 
     // One entry of several, and how a number is written.
-    map('hidden/one-of-several-entries-says-so', flat([5, 73519], {
+    map('hidden/one-of-several-entries-says-so', flat([50000, 73519], {
       absences: [null, [{ reason: 'unknown' }, { reason: 'hidden' }]],
     }), { boxes: [0], areas: [10], aside: { 1: 'hidden' }, nowhere: hiddenNumbers, sameWhateverHidden: true }),
     map('text/the-empty-text-is-never-markup', {}, { noElement: ['i'], text: ['<i>None</i>'] }, {

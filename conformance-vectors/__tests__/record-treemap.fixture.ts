@@ -88,6 +88,9 @@ export const samples = [
   'makes a box of a column as low as its share',
   'gives every box of a column the same height',
   'makes the box for others the lowest of a column',
+  'writes the partial count of a hidden amount', 'keeps the partial count of a hidden amount in a tooltip',
+  'does not say what the open box lacks', 'opens a box with nothing in it', 'sends an event for a box with nothing in it',
+  'makes the way in from a row too small to press', 'draws a box smaller than the room it is given',
   'says nothing of a refused link in the row',
   'does not say where the link of a row leads',
   'says nothing in the row of a text that names another address',
@@ -103,10 +106,16 @@ export const samples = [
   'leaves the warning out of the text on hover and focus',
   'gives the origin of a linked box only on hover and focus',
   'gives the warning of a linked box only on hover and focus',
+  'gives a hidden amount in the text on hover and focus',
   'reads the text on hover as markup',
   'reads the text on focus as markup',
   'shows the key in the text on hover and focus',
   'works out the share beside the map with the hidden amount',
+  'writes the key into level',
+  'keeps all the rows when other is opened',
+  'keeps the total of the level when other is opened',
+  'does not lead back from other',
+  'sends an event on the way back from other',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -121,7 +130,7 @@ type LinkObject = {
 };
 type Step = {
   do: string; lang?: string; on?: unknown[]; key?: string; width?: number; window?: number; textSize?: number; direction?: string;
-  motion?: string; fit?: Record<string, string>;
+  motion?: string; fit?: Record<string, string>; size?: Record<string, [number, number]>;
   attributes?: Record<string, string | null>; properties?: Lists;
 };
 
@@ -292,7 +301,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
   };
 
+  /** The key that the part itself has put into its level attribute. */
+  let ownKey: string | null = null;
   const send = (left: string | null) => {
+    if (is('writes the key into level')) {
+      ownKey = level;
+      if (level === null) delete attributes.level;
+      else attributes.level = level;
+    }
     if (is('sends the event before it draws')) eventsAfterChange = false;
     const told: [string | null, string | null] = is('tells the new level as the one left') ? [level, level] : [left, level];
     events.push(told);
@@ -301,7 +317,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   const open = (r: number, from: 'box' | 'rows') => {
     const tree = read();
-    if (!tree.childrenOf(r).length) return;
+    if (!tree.childrenOf(r).length && !is('opens a box with nothing in it')) {
+      if (is('sends an event for a box with nothing in it')) send(level);
+      return;
+    }
     const left = level;
     level = tree.keys[r] as string;
     otherOpen = false;
@@ -321,6 +340,19 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (name === 'All work' && is('ignores root-label')) at = 0;
     if (at < 0) return;
     if (is('steps back one level only')) at = trail.keys.length - 2;
+    // The name of the level that holds "other" leads out of it; the level is the same, so nothing is sent.
+    if (otherOpen && at === trail.keys.length - 1) {
+      if (is('does not lead back from other')) return;
+      otherOpen = false;
+      if (is('sends an event on the way back from other')) send(level);
+      const now = view();
+      const opening = now.alone.find((item) => item.opens);
+      if (is('focuses the first box after going back')) focusOn = opening ? ['box', opening.r] : 'drawing';
+      else focusOn = now.rest.length ? ['box', 'other'] : 'drawing';
+      return;
+    }
+    if (at === trail.keys.length - 1) return; // the level that is shown leads nowhere
+    otherOpen = false;
     const came = trail.keys[at + 1] as string;
     const left = level;
     level = trail.keys[at];
@@ -339,12 +371,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (on[0] === 'box') {
       const now = view();
       const item = now.alone.find((one) => one.r === on[1]);
-      if (!(item && item.opens && boxLink(now.tree, item))) open(on[1] as number, 'box');
+      if (item && !(item.opens && boxLink(now.tree, item))) open(on[1] as number, 'box');
     }
     else if (on[0] === 'row') {
       if (!is('does not open from a row') && !is('gives no way in from a row')) open(on[1] as number, 'rows');
     } else if (on[0] === 'trail') back(on[1]);
-    else if (on[0] === 'other' && !is('does not open other')) {
+    else if (on[0] === 'other' && is('does not open other')) focusOn = ['box', 'other']; // pressed, so it has the focus
+    else if (on[0] === 'other') {
       otherOpen = true;
       if (is('sends an event when other is opened')) send(level);
     }
@@ -403,7 +436,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const { items, ordered, rest } = now;
     const listed = [...ordered, ...items.filter((item) => !ordered.includes(item) && !(item.unassigned && is('spreads the unassigned over the others')))];
     const rows = listed.filter((item) => !(item.why === 'unreadable' && is('drops an unreadable amount without a word')));
-    const shown = !tableOff ? rows : rows.filter((item) => is('keeps a row for what is too small to press') && rest.includes(item));
+    // With "other" open, the rows are those of the boxes that it held.
+    const held = otherOpen && !is('keeps all the rows when other is opened') ? rows.filter((item) => ordered.includes(item)) : rows;
+    const shown = !tableOff ? held : held.filter((item) => is('keeps a row for what is too small to press') && rest.includes(item));
     return { ...now, rows, shown };
   };
   let rowsBefore: number[] = [];
@@ -473,15 +508,30 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return tips;
   };
 
+  /** Of the boxes that were given a size, those under 24 CSS pixels in either direction. */
+  const smallNow = () => view().alone.filter((item) => {
+    const size = first.size?.[item.r];
+    const less = is('draws a box smaller than the room it is given') ? 2 : 0;
+    return size !== undefined && (size[0] - less < 24 || size[1] - less < 24);
+  }).map((item) => item.r).sort((a, b) => a - b);
+
   setLevel(attributes.level);
+  let smallBoxesBefore: number[] = [];
   let redraws = 0;
   let wasColumn = column();
   let stackedBefore: boolean | null = null;
   let tipBefore: Record<string, string[]> = {};
+  const boxesNow = () => {
+    const now = view();
+    return [...now.alone.map((item) => item.r as number | string), ...(now.rest.length ? ['other'] : [])];
+  };
+  let boxesBefore: (number | string)[] = [];
   let boxWordsBefore: Record<string, string[]> = {};
   for (const step of steps.slice(1)) {
     tipBefore = tipNow();
+    boxesBefore = boxesNow();
     boxWordsBefore = wordsNow();
+    smallBoxesBefore = smallNow();
     if (step.do === 'hover') pointerOn = step.on![1] as number;
     else if (step.do === 'press') act(step.on!, 'press');
     else if (step.do === 'focus') {
@@ -545,7 +595,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const zeroBoxes = is('draws boxes for a sum of zero') && !total ? items.filter((item) => item.n === 0).map((item) => item.r) : [];
   const areas = sizes.map((n) => Math.round((is('gives every box the same area') ? 1 / sizes.length : n / total) * 10));
   const secrets = items.reduce((t, item) => t + item.secret, 0);
-  const shareBase = total + (is('shares the level as if the hidden amount counted') ? secrets : 0);
+  const levelTotal = otherOpen && is('keeps the total of the level when other is opened')
+    ? items.reduce((t, item) => t + (item.n ?? 0), 0) : total;
+  const shareBase = levelTotal + (is('shares the level as if the hidden amount counted') ? secrets : 0);
 
   const wordsGone = tableOff && is('leaves out the words beside the map with the table');
   const ownLabel = is('ignores own-label') ? 'itself' : attributes['own-label'] ?? 'itself';
@@ -585,7 +637,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   }
   const perBox = <T>(pick: (item: (typeof items)[number]) => T) => Object.fromEntries(alone.map((item) => [item.r, pick(item)]));
 
-  const missing = wordsGone ? [] : all.filter((item) => item.why !== null);
+  const missing = wordsGone ? [] : all.filter((item) => item.why !== null && !(item.itself && is('does not say what the open box lacks')));
   const unplaced = !wordsGone && level === null && !is('drops a box whose parent is not there')
     ? tree.unplaced.map((i) => [i, p.values?.[i]]) : [];
   const trail = trailOf().names;
@@ -607,9 +659,26 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   if (is('keeps a hidden number in a tooltip')) {
     (p.values ?? []).forEach((value, i) => { if (tree.own(i).why === 'hidden') extras.push(String(value)); });
   }
+  /** The records whose text on hover or focus is shown and whose sum holds a hidden amount. */
+  const givenAway = !is('gives a hidden amount in the text on hover and focus') ? []
+    : items.filter((item) => item.secret && item.r in tipNow());
+  extras.push(...givenAway.map((item) => String(item.secret)));
   if (is('writes the key on the box')) extras.push(...tree.keys.map(String));
   if (is('shows the key in the text on hover and focus')) extras.push(...Object.keys(tipNow()).map((r) => String(tree.keys[Number(r)])));
+  if (ownKey !== null) extras.push(ownKey);
   if (is('counts the hidden amount in the sums')) extras.push(...items.map((item) => String(item.n)));
+  const covered = is('ignores coverage') ? {} : byRecord((item) => {
+    const c = p.coverage?.[item.r];
+    const told = item.why !== 'hidden' || is('writes the partial count of a hidden amount');
+    return c && c.missing > 0 && !item.itself && told ? [c.used, c.of] : undefined;
+  });
+  extras.push(...Object.values(covered).flat().map(String));
+  if (is('keeps the partial count of a hidden amount in a tooltip')) {
+    shown.filter((item) => item.why === 'hidden').forEach((item) => {
+      const c = p.coverage?.[item.r];
+      if (c) extras.push(String(c.used), String(c.of), String(c.missing));
+    });
+  }
   const addresses = [...shown.map((item) => linked(item) ?? ''), ...Object.values(boxLinks), ...Object.values(boxKeyLinks)];
   const everything = [seen, caption, ...addresses, ...extras].join(' ');
 
@@ -624,6 +693,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const focusNow = focusOn;
   return {
     boxes: [...boxes, ...zeroBoxes],
+    boxesBefore,
     areas,
     boxNames: alone.map(name),
     boxWords: perBox((item) => wordsIn(item.r)),
@@ -692,10 +762,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     asideRecords: missing.map((item) => item.r),
     atLeast: is('says no sum is partial') ? [] : records((item) => item.partial),
     hiddenSaid: is('says nothing above of what is hidden') ? [] : records((item) => item.hidden),
-    covered: is('ignores coverage') ? {} : byRecord((item) => {
-      const c = p.coverage?.[item.r];
-      return c && c.missing > 0 && !item.itself && item.why !== 'hidden' ? [c.used, c.of] : undefined;
-    }),
+    covered,
+    smallBoxes: smallNow(),
+    smallBoxesBefore,
+    rowControlsTooSmall: is('makes the way in from a row too small to press') && !is('gives no way in from a row')
+      ? records((item) => item.opens) : [],
     unplaced,
     otherSays: rest.length ? [rest.length, is('says how many are in other and not how much') ? null : inOther] : null,
     unassignedBeside: beside,
@@ -708,7 +779,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     focusName: focusNow === 'drawing' && !is('gives the drawing no name') ? levelName(tree) : '',
     warned,
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
-    sameWhateverHidden: !secrets || !(is('keeps a hidden number in a tooltip') || is('counts the hidden amount in the sums')
+    sameWhateverHidden: !secrets || !(is('keeps a hidden number in a tooltip') || givenAway.length > 0 || is('counts the hidden amount in the sums')
       || is('shares the level as if the hidden amount counted')
       || (is('works out the share beside the map with the hidden amount') && Object.values(beside).some((share) => share !== null))),
     noElement: list('noElement').filter((tag) => !(markup && tag === 'i') && !madeByTip().includes(tag)),

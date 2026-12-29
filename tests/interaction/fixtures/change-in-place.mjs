@@ -123,7 +123,8 @@ function waitForRouters() {
 
 function anew() {
   watch.abort();
-  document.body.replaceChildren();
+  document.documentElement.style.display = 'none'; // hidden until the new document is there: the parser may still go on
+  document.body?.replaceChildren(); // a change may come before there is a body
   document.title = ''; // last: a component may set it as it is taken out
   location.replace(app.current.account ? '/' : '/login'); // the server names the account in it, whatever it overtakes
 }

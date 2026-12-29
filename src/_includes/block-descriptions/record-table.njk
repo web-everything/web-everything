@@ -48,6 +48,8 @@
       <li>What it says is its words as a reader sees them, each once, else its name for assistive technology. With neither, the words for a missing value (<a href="#rv-1">RV-1</a>) MUST stand there too, and the developer MUST be warned. This also holds where the part finds no words because it cannot look into the element (a shadow root of its own, a tag that is not defined yet), so the page MUST give such an element a name for assistive technology, for example with a role and <code>aria-label</code>. When the words or the name come later, the part follows.</li>
       <li>An element that the page itself marks as decoration (on the web <code>aria-hidden="true"</code> on that element, or an image with an empty <code>alt</code>) gets no such words and no warning. This doesn't hold where the element names the record: a row's title, the first cell of a table's row, a fold's summary. Where the page gives a reason for the missing value of that place, its words MUST stand there also beside a decoration. When the mark goes, the part follows.</li>
       <li>Hidden wins (<a href="#rv-1">RV-1</a>): where the entry says hidden, the element is neither shown nor told, and the developer is warned, because what is hidden does not belong in the page at all.</li>
+      <li>A part&rsquo;s own styles MUST stop at an element that the page gave: nothing inside it changes its look because it stands in the part, apart from what CSS inherits anyway. Names such as <code>data-piece="cell"</code> occur in both.</li>
+      <li>For the page: a rule for <code>[data-piece="cell"]</code> below a table also reaches a strip in a cell, while <code>[data-piece="cell"][data-column]</code> reaches only the table&rsquo;s own.</li>
       <li>The page answers for what it puts in: its addresses, names, sizes and colours. The part does not check an address inside an element. Where such an address comes from data and not from the page's own code, the page MUST itself keep to <a href="#rv-6">RV-6</a>, <a href="#rv-7">RV-7</a> and <a href="#rv-8">RV-8</a> for it before it gives the element.</li>
       <li>The part MUST NOT put a link of its own around it. Where an address is given for that place, it is not used, and the developer is warned: the page puts its link into its element.</li>
       <li>A refused link MUST NOT come back through an element. Where the link for that place is refused, the part says so as it does beside a text. An element there that is a link, holds one (also an area of an image map, a link in a drawing or a formula, or one in a slot), or cannot be looked into MUST NOT be shown: what it says, or else its name, stands there as a text, with neither the place is unreadable (<a href="#rv-3">RV-3</a>), and the developer MUST be warned. This also holds when the refusal or the link comes later. An element that is kept out MAY stay out as long as the link is refused, also when its link goes.</li>
@@ -89,10 +91,19 @@
 </ul>
 
 <h3 id="record-host">What a host must do</h3>
-<p>For all five parts.</p>
+<p>For all record parts.</p>
 <ul>
-  <li>Record Table, Chart, Heat and Lanes take lists before or after the element is connected, also before it is defined (RV-16).</li>
-  <li>In Record List, set the link, absence and coverage of a row, tile or group before it is connected when you have them by then. Set later, it draws again in place; a page that replaces it instead keeps the reader's place (RV-16). A short text list draws again when <code>items</code> is set. A list, tile set or group that was empty when connected keeps its empty text when rows or tiles are added, so replace it.</li>
+  <li>Every record part that takes lists takes them before or after the element is connected, also before it is defined (RV-16).</li>
+  <li>A part may stand in a view that is hidden. When it is shown, the part fits its drawing to the room that it then has, and the page need not tell it.</li>
+  <li>A <a href="/blocks/record-strip/">Record Strip</a> or <a href="/blocks/record-trend/">Record Trend</a> in a cell or a row is the page's own element (<a href="#rv-18">RV-18</a>). Once it is defined it brings its name, so the page gives it a <code>label</code> and no role or <code>aria-label</code> of its own. For example, one strip for each record:
+<pre><code>column.values = runs.map((run) =&gt; {
+  const strip = document.createElement('we-record-strip');
+  strip.setAttribute('label', 'Last runs');
+  strip.texts = run.texts;
+  strip.tones = run.tones;
+  return strip;
+});</code></pre></li>
+  <li>In Record List, set the link, absence and coverage of a row, tile or group before it is connected when you have them by then. Set later, it draws again in place; a page that replaces it instead keeps the reader's place (RV-16). A short text list draws again when <code>items</code> is set. A list, tile set or group that was empty when connected keeps its empty text when rows or tiles are added, so replace it. Replace it also when its last row or tile goes, so that it says that it is empty (RL-5). While at least one stays, rows and tiles can be taken out and put back.</li>
   <li>Define the elements after the page is parsed.</li>
   <li>Order, filter, count and cut to the time window before handing over.</li>
   <li>Give <code>texts</code> that state the same number as <code>values</code>. Give durations in seconds.</li>

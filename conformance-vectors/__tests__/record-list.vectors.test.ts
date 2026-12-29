@@ -6,7 +6,7 @@ import { recordListSuite } from '../record-list.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
 import { elementSamples, limits, rightKinds, runVector, samples, type Sample } from './record-list.fixture.js';
 
-const short = (id: string) => id.replace('record-list/row/', '');
+const short = (id: string) => id.replace('record-list/row/', '').replace('record-list/', '');
 const cases = recordListSuite.vectors;
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -30,7 +30,7 @@ const lines = contract
 describe('note lines and the action of a record list row on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordListSuite)).not.toThrow();
-    expect(cases).toHaveLength(54);
+    expect(cases).toHaveLength(65);
   });
 
   it.each(elementSamples)("a fault in the page's elements fails the cases of its line and no other: %s", (words) => {

@@ -51,7 +51,12 @@ export const recordTrendSuite: ConformanceVectorSuite = {
       nameRange: [4, 10], nameHas: ['Calls'],
     }, { attributes: { unit: 'ms' } }),
     trend('name/a-summary-stands-for-the-readings', { values: [4, null, 10, 6] }, {
-      nameHas: ['Calls', 'Held steady all week'], nameLast: null, nameRange: null, nameCounts: { missing: 1 },
+      nameHas: ['Calls', 'Held steady all week'], nameOrder: ['label', 'summary', 'last'], nameLast: 6, lastUnit: true,
+      nameRange: null, nameCounts: { missing: 1 },
+    }, { attributes: { summary: 'Held steady all week', unit: 'ms' } }),
+    trend('name/a-summary-keeps-a-hidden-last-reading-hidden', { values: [4, 10, 73519], absences: hiddenAt(2) }, {
+      nameOrder: ['label', 'summary', 'last'], nameLast: 'hidden', nameRange: null, nameCounts: { hidden: 1 },
+      nowhere: hiddenNumbers,
     }, { attributes: { summary: 'Held steady all week' } }),
 
     // The last reading.
@@ -66,6 +71,9 @@ export const recordTrendSuite: ConformanceVectorSuite = {
     }, { attributes: { 'text-hidden': '' } }),
     trend('last/text-hidden-never-hides-a-hidden-one', { values: [4, 10, 73519], absences: hiddenAt(2) }, {
       textSaid: 'hidden', nameLast: 'hidden', marked: [], nowhere: hiddenNumbers,
+    }, { attributes: { 'text-hidden': '' } }),
+    trend('last/text-hidden-never-hides-an-unreadable-one', { values: [4, 10, 'many'] }, {
+      textSaid: 'unreadable', nameLast: 'unreadable', marked: [], strokes: [[0, 1]],
     }, { attributes: { 'text-hidden': '' } }),
 
     trend('last/not-known-is-said', { values: [4, 10, null], absences: only(2, { reason: 'unknown' }) }, {
@@ -99,6 +107,11 @@ export const recordTrendSuite: ConformanceVectorSuite = {
     trend('hidden/one-of-several-entries-says-so', {
       values: [3, 73519, 10], absences: [null, [{ reason: 'unknown' }, { reason: 'hidden' }]],
     }, {
+      strokes: [[0], [2]], heights: { 0: 3, 2: 10 }, nameRange: [3, 10], nameCounts: { hidden: 1 }, nowhere: hiddenNumbers,
+      sameWhateverHidden: true,
+    }),
+
+    trend('hidden/an-entry-can-say-hidden-true', { values: [3, 73519, 10], absences: only(1, { hidden: true }) }, {
       strokes: [[0], [2]], heights: { 0: 3, 2: 10 }, nameRange: [3, 10], nameCounts: { hidden: 1 }, nowhere: hiddenNumbers,
       sameWhateverHidden: true,
     }),
@@ -173,7 +186,7 @@ export const recordTrendSuite: ConformanceVectorSuite = {
     trend('text/host-text-is-never-markup', { values: [4, 10] }, {
       noElement: ['u', 'i', 's'], nameHas: ['<u>Calls</u>', '<i>steady</i>'], text: ['<s>ms</s>'],
     }, { attributes: { label: '<u>Calls</u>', unit: '<s>ms</s>', summary: '<i>steady</i>' } }),
-    trend('text/the-empty-text-is-never-markup', { values: [] }, { noElement: ['u'], text: ['<s>None yet</s>'] }, {
+    trend('text/the-empty-text-is-never-markup', { values: [] }, { noElement: ['s'], text: ['<s>None yet</s>'] }, {
       attributes: { empty: '<s>None yet</s>' },
     }),
     trend('text/numbers-in-the-language-of-the-page', { values: [1, 1234.5] }, {

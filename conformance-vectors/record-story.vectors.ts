@@ -85,6 +85,13 @@ export const recordStorySuite: ConformanceVectorSuite = {
       when: { e1: '2026-03-02 09:00', e2: '2026-03-02 10:00' },
     }),
 
+    story('a-hidden-title-is-given-away-nowhere', [
+      row('e1', { at: at('09:00') }, { absence: hidden }),
+      row('e2', { at: at('10:00'), href: '/tries/2', action: 'Review', 'action-href': '/reviews/2' }, { absence: hidden }),
+    ], {
+      hiddenTitles: ['e1', 'e2'], noText: ['Try 1', 'Try 2'], text: ['Review'], nowhere: ['Try 1', 'Try 2'],
+    }),
+
     // RO-2: time.
     story('a-time-with-an-offset-is-written-in-the-parts-zone', [
       row('e1', { at: '2026-03-02T09:00:00+02:00' }),
@@ -209,6 +216,12 @@ export const recordStorySuite: ConformanceVectorSuite = {
       headings: [{ day: '2026-03-02', level: 3 }, { day: '2026-03-03', level: 3 }], lists: [['e1', 'e2'], ['e3']],
       when: { e1: '09:00', e2: 'none', e3: '10:00' },
     }),
+    story('a-first-entry-without-a-readable-time-stands-under-the-first-day', [
+      row('e1', { at: 'soon' }), row('e2', { at: at('09:00') }), row('e3', { at: at('10:00', 3) }),
+    ], {
+      headings: [{ day: '2026-03-02', level: 3 }, { day: '2026-03-03', level: 3 }], lists: [['e1', 'e2'], ['e3']],
+      when: { e1: 'unreadable', e2: '09:00', e3: '10:00' },
+    }),
     story('a-date-alone-under-its-day', [
       row('e1', { at: '2026-03-02' }), row('e2', { at: at('10:00', 3) }),
     ], {
@@ -251,6 +264,17 @@ export const recordStorySuite: ConformanceVectorSuite = {
     ], {
       gaps: [{ before: 'e4', seconds: 14400 }],
     }, { attributes: { 'gap-over': '3600' } }),
+    story('no-gap-after-an-end-that-cannot-be-read', [
+      row('e1', { at: at('09:00'), until: 'later' }), row('e2', { at: at('15:00') }), row('e3', { at: at('19:00') }),
+    ], {
+      gaps: [{ before: 'e3', seconds: 14400 }], ends: { e1: 'unreadable' },
+    }, { attributes: { 'gap-over': '3600' } }),
+    story('no-gap-until-the-day-of-an-end-is-over', [
+      row('e1', { at: at('09:00'), until: '2026-03-04' }), row('e2', { at: at('09:00', 3) }),
+      row('e3', { at: at('20:00', 3) }), row('e4', { at: at('09:00', 5) }), row('e5', { at: at('20:00', 5) }),
+    ], {
+      gaps: [{ before: 'e5', seconds: 39600 }],
+    }, { attributes: { 'gap-over': '3600' } }),
     story('no-gap-beside-a-date-alone', [
       row('e1', { at: at('09:00') }), row('e2', { at: '2026-03-03' }), row('e3', { at: at('09:00', 3) }),
       row('e4', { at: at('13:00', 3) }),
@@ -292,6 +316,17 @@ export const recordStorySuite: ConformanceVectorSuite = {
       who: { e1: 'hidden' }, whoBeforeTitle: ['e1'], nowhere: ['Ada Kerr'], when: { e1: '2026-03-02 09:00' },
     }),
 
+    // RV-1: `hidden: true` hides as much as the reason does.
+    story('hidden-said-by-a-flag-hides-too', [
+      row('e1', { at: at('09:00') }, { absence: { hidden: true } }),
+      row('e2', { at: '2026-03-07T04:05:00Z' }, { absence: { at: { hidden: true } } }),
+      row('e3', { at: at('12:00'), until: at('13:17'), who: 'Ada Kerr' }, { absence: { until: { hidden: true }, who: { hidden: true } } }),
+    ], {
+      hiddenTitles: ['e1'], noText: ['Try 1'], when: { e1: '2026-03-02 09:00', e2: 'hidden', e3: '2026-03-02 12:00' },
+      ends: { e3: 'hidden' }, took: {}, who: { e3: 'hidden' }, headings: [],
+      nowhere: ['2026-03-07', '04:05', 'March 7', 'Mar 7', '13:17', 'Ada Kerr'],
+    }),
+
     // RO-9: empty and changes.
     story('empty-says-the-pages-words', [], {
       emptySaid: 'No tries yet', lists: [],
@@ -299,6 +334,9 @@ export const recordStorySuite: ConformanceVectorSuite = {
     story('empty-without-words-says-that-nothing-is-recorded', [], {
       emptySaid: 'own', lists: [],
     }),
+    story('the-words-for-empty-with-markup-stay-words', [], {
+      emptySaid: '<s>No tries yet</s>', noElement: ['s'],
+    }, { attributes: { empty: '<s>No tries yet</s>' } }),
     story('entries-added-keep-the-focus-and-the-place', linked, {
       lists: [['e1', 'e2', 'e3']], focused: 'e2', placeKept: true, announced: [], emptySaid: null,
     }, { then: [{ do: 'focus', row: 'e2' }, { do: 'add', at: 'end', rows: [row('e3', { at: at('11:00') })] }] }),
@@ -311,6 +349,12 @@ export const recordStorySuite: ConformanceVectorSuite = {
     }),
 
     // RO-10: shared.
+    story('words-with-markup-in-them-stay-words', [
+      row('e1', { at: at('09:00'), who: '<i>Ada</i>', title: '<b>Packed</b>' }),
+    ], {
+      listNames: ['<u>Tries</u>'], who: { e1: '<i>Ada</i>' }, text: ['<i>Ada</i>', '<b>Packed</b>'],
+      noElement: ['u', 'i', 'b'],
+    }, { attributes: { label: '<u>Tries</u>' } }),
     story('a-narrow-window', [
       row('e1', { at: at('09:00'), title: 'price_rounding_for_checkout_totals_and_refunds_second_try', who: 'Ada Kerr', state: 'Failed' }),
       row('e2', { at: at('12:00') }),

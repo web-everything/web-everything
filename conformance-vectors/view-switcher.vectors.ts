@@ -62,6 +62,8 @@ const setOpen = (to: boolean): ConformanceStep => ({ do: 'set', property: 'open'
 const callFocus: ConformanceStep = { do: 'call', method: 'focus' };
 const callFocusInPlace: ConformanceStep = { do: 'call', method: 'focus', options: { preventScroll: true } };
 const clear: ConformanceStep = { do: 'clear' };
+const takeOut: ConformanceStep = { do: 'take-out' };
+const putBack: ConformanceStep = { do: 'put-back' };
 
 /** An `open-change`, as its `open` and `reason`. */
 type Reason = 'button' | 'escape' | 'outside' | 'focus' | 'link' | 'room';
@@ -172,6 +174,22 @@ export const viewSwitcherSuite: ConformanceVectorSuite = {
       form: 'button', nameWhole: true, inPlace: true,
     }),
 
+    one('words-with-markup-in-them-stay-words', [
+      switcher(
+        [current({ ...activity, words: '<u>Activity</u>' }), { ...errors, notice: '<i>2</i> new' }],
+        { room: 'small' }, { label: '<b>Views</b>' },
+      ),
+      read('buttonShows', 'buttonSays', 'noticeShown', 'noticeSaid', 'noElement'), mark(null), press('button'),
+    ], {
+      readings: [{
+        buttonShows: { views: ['activity', 'errors'], numbers: [1, 2] },
+        buttonSays: { views: ['activity', 'errors'], numbers: [1, 2] },
+        noticeShown: ['errors'], noticeSaid: ['errors'], noElement: ['u', 'i', 'b'],
+      }],
+      shown: true, labelOnButton: { shown: true, said: true }, linkNames: ['<u>Activity</u>', 'Errors <i>2</i> new'],
+      noElement: ['u', 'i', 'b'],
+    }),
+
     // VS-5 List.
     one('the-list-has-every-view', [folded(), tab, read('shown'), press('button')], {
       readings: [{ shown: false }], shown: true, links: ids(six), currentTold: ['errors'], currentMarked: ['errors'],
@@ -248,7 +266,21 @@ export const viewSwitcherSuite: ConformanceVectorSuite = {
     ], { form: 'button', noticeShown: [], noticeSaid: [] }),
     one('notices-on-two-views', [
       folded([current(overview), { ...activity, notice: '3 late' }, { ...errors, notice: '2 new' }]),
-    ], { noticeSum: { shown: { named: 1, more: 1 }, said: { named: 1, more: 1 } } }),
+    ], {
+      noticeSum: { shown: { named: 1, more: 1 }, said: { named: 1, more: 1 } },
+      noticeShown: ['activity'], noticeSaid: ['activity'],
+    }),
+    one('a-notice-on-a-view-that-the-page-hides', [
+      folded([current(overview), { ...activity, notice: '3 late' }, { ...errors, notice: '2 new' }]),
+      read('noticeShown', 'noticeSaid', 'noticeSum'), hide('activity', true),
+    ], {
+      readings: [{
+        noticeShown: ['activity'], noticeSaid: ['activity'],
+        noticeSum: { shown: { named: 1, more: 1 }, said: { named: 1, more: 1 } },
+      }],
+      noticeShown: ['errors'], noticeSaid: ['errors'],
+      noticeSum: { shown: { named: 1, more: 0 }, said: { named: 1, more: 0 } },
+    }),
     one('a-notice-that-goes-again', [
       folded([current(overview), activity, { ...errors, notice: '2 new' }]), read('noticeShown', 'noticeSaid'),
       notice('errors', null),
@@ -407,6 +439,15 @@ export const viewSwitcherSuite: ConformanceVectorSuite = {
     }),
     one('focus-goes-to-the-first-link-without-a-current-view', [switcher(plain), read('focused'), callFocus], {
       readings: [{ focused: 'before' }], form: 'row', focused: 'overview',
+    }),
+    one('focus-with-no-view-does-nothing', [switcher([]), press('field'), read('form', 'focused'), callFocus], {
+      readings: [{ form: 'none', focused: 'field' }], focused: 'field', threw: [false], events: [],
+    }),
+    one('taken-out-of-the-page-while-open', [
+      folded(), press('button'), read('shown', 'open', 'expanded'), takeOut, putBack,
+    ], {
+      readings: [{ shown: true, open: true, expanded: true }], form: 'button', shown: false, open: false,
+      expanded: false, events: [opened],
     }),
     one('focus-brings-the-part-into-sight', [folded(six, { outOfSight: true }), callFocus], {
       focused: 'button', pageScrolled: true,

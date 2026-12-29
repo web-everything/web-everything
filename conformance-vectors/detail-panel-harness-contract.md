@@ -63,7 +63,8 @@ The driver's author declares these before the run, and reports them with the res
   chosen, or while another record was shown. The abort cases choose rows that are
   not next to each other, so that a part that reads ahead the records beside the one shown is run on them.
   A part reads ahead at most five rows on each side of the row shown, or it has read all the rows of the list when the
-  list is first drawn, before a row is chosen. While no row is shown, it reads nothing else ahead. So
+  list is first drawn, before a row is chosen. While no row is shown, it reads nothing else ahead. In that
+  first reading only the first read of each row is free: a second one counts like any later read. So
   the driver needs no word from the part on how far it reads: `abort-on-another-row` and `abort-every-older-read` go
   between rows `1` and `24`, and `abort-after-a-row-beside` and `abort-after-a-row-beside-upward` go one row at a time
   down and up all `24` rows. Their lists name only rows more than five from the row chosen last.
@@ -204,6 +205,8 @@ a line.
 - `call`: the page tells the part that the text is saved (`call`: `saved`; on the web `saved()`), asks it to read the
   record again (`reload`; `reload()`), to show the record `id` (`open`; `open(id)`), to close (`close`; `close()`), or
   says that its list is drawn anew (`markRow`; `markRow()`).
+- `go-on-at-close`: from now on the page listens on the panel for `detail-panel-change`. At the first one whose `detail.id`
+  is `null` it goes, in that same turn, to its own address `to`, which adds one entry (on the web `history.pushState()`).
 - `reading`: from now on, reads of records are answered at once (`with`: `normal`), held until an `answer-read` step
   (`held`), or fail at once with an ordinary failure (`failing`). A read already held stays held until an `answer-read`
   step, whatever is set after it.
@@ -401,12 +404,13 @@ the declared defaults `{ pane: 960, drawer: 959.5 }` and `{ pane: 700.5, drawer:
 | `originShown` | the list: an entry holds when the panel's visible text contains that origin |
 | `dataForm` | the value of the attribute `data-form` on the panel, read from the page |
 | `formProperty`, `openId` | what the element's properties `form` and `openId` give when the page's script reads them |
-| `readsBegun` | every read that the page was asked to make, from the first drawing of the list, in the order begun, none left out: for each, `id` (the record), `shown` (the row chosen last, counted as chosen from the moment the driver begins to choose it; on a page opened on a record's address, that row from the start; `null` before the first choice and after a closing) and `running` (when the keys are read, it has neither its answer nor an aborted signal). The driver judges nothing and cuts nothing: `judgeDetailPanel` counts. A list without a read of each chosen row fails |
+| `readsBegun` | every read that the page was asked to make, from the first drawing of the list, in the order begun, none left out: for each, `id` (the record), `shown` (the row chosen last, counted as chosen from the moment the driver begins to choose it; on a page opened on a record's address, that row from the start, so there `null` only after a closing; else `null` before the first choice and after a closing) and `running` (when the keys are read, it has neither its answer nor an aborted signal). The driver judges nothing and cuts nothing: `judgeDetailPanel` counts. A list without a read of each chosen row fails |
 | `nodeKept` | the page keeps a reference to the node it gave as content; whether that very node (not a copy, not its text) is inside the panel |
 | `readsSince` | the ids of the records that the page was asked to read from the step `note-reads` on, each once, in the order first asked |
 | `abortedReads`, `liveReads` | the page keeps the signal given with each read, and whether it has given that read its answer. A read that has its answer is under way no more and is left out: there is nothing left to stop. The list: an entry of `abortedReads` holds when that record was read and `aborted` is true on the signal of every read of it that is still under way; an entry of `liveReads` when a read of it is under way, `aborted` is false on the signal of the last such read and true on that of every earlier one |
 | `readAnew` | the list: an entry holds when the page was asked to read that record after the start of the last step that asks for it (the last `choose` of its row, or, for the record then shown, a later `call` with `reload`). For a `choose` it holds also when a read of the record that was under way at that start, its signal not aborted, still is under way and not aborted: the part shares that read, whichever step began it. After `reload` only a read begun after the call counts: one begun before it may bring what was there before. A read that had its answer before the step does not count |
 | `changes` | the driver listens for `detail-panel-change` on the window in the capture phase, from before the panel is on the page, so that it also hears an event that does not bubble, and one sent on the document or the window itself; the whole list of the ids in `detail.id` of the events heard there, in order, `null` for none. An event that does not bubble, or whose target is not the panel (from a shadow tree: whose path does not hold the panel), is returned as `not from the panel` in its place. A second listener on the document, not in the capture phase, checks apart that each other event comes up to it: one that does not is returned as `did not reach the document` in its place. Unlike the other lists, this one is all that was heard |
+| `wentOnTo` | the path and the query of the page's address, read once `shownWithin` has passed after the last step, when the page went on at `go-on-at-close` and the address is still the one it went to; `null` when the page never went on, or its address is another one by then |
 | `pieces` | the list: an entry holds when an element of the panel has that name in `data-piece` and is what the name says (see the pieces above) |
 | `takesColour` | whether the colour of the `colour` step is drawn: found in a picture of the panel and what it draws behind itself, or as a computed value on something that shows it (text with letters; a background with a size; a border or outline with a width and a style). A listed property for which the author can declare no state gives `false` |
 | `wordsHeard` | whether the words the panel says (for a refused link, for a missing value) are there, in sight (the element that holds them has a size, is not hidden and is not clipped away) and in the browser's accessibility tree; `false` when there are no such words |
@@ -758,6 +762,8 @@ As above.
 | `open()` does nothing | `api/load-lifecycle/read-ahead-for-a-record-not-in-the-list` | `readsSince` |
 | on a page opened on an address the part counts from the first row, not from that record | `api/load-lifecycle/read-ahead-on-a-record-address` | `readsBegun` |
 | on a page opened on an address the part reads all the rows, and then a far one once more | `api/load-lifecycle/read-ahead-on-a-record-address` | `readsBegun` |
+| on a page opened on an address the part reads all the rows, and names no row as shown for them | `api/load-lifecycle/read-ahead-on-a-record-address` | `readsBegun` |
+| on a page opened on an address the part reads all the rows, and a far one twice before it has them all | `api/load-lifecycle/read-ahead-on-a-record-address` | `readsBegun` |
 | on a page opened on an address the part reads the row before that record, and not the record | `api/load-lifecycle/read-ahead-on-a-record-address` | `readsBegun` |
 | the part reads eight rows ahead on each side | `api/load-lifecycle/read-ahead-on-a-record-address` | `readsBegun` |
 | the part reads the first eight rows when the list is first drawn | `api/load-lifecycle/read-ahead-on-a-record-address` | `readsBegun` |
@@ -781,6 +787,7 @@ As above.
 | only the first record is told | `api/change-event/another-row`, `api/change-event/back` | `changes` |
 | closing is not told | `api/change-event/closed` | `changes` |
 | closing is told with no id | `api/change-event/closed` | `changes` |
+| closing is told before the address is right | `api/change-event/go-on-after-close`, `api/change-event/go-on-after-close-by-the-page`, `api/change-event/go-on-after-a-link`, `api/change-event/go-on-after-discard` | `wentOnTo` |
 | the event does not bubble | `api/change-event/another-row`, `api/change-event/back`, `api/change-event/closed`, `api/change-event/same-row-again`, `api/change-event/change-of-size`, `api/change-event/shared-address` | `changes` |
 | the event is sent again when nothing changes | `api/change-event/same-row-again`, `api/change-event/change-of-size` | `changes` |
 | a record opened by its address is not told | `api/change-event/shared-address` | `changes` |
@@ -1004,7 +1011,7 @@ case tests its clause, and that a part not graded is marked, was judged by readi
 web's address, history and tabs, `currentRow` from a web
 attribute, and `form` names the web's three forms. `noElementFromText`, `unsafeLinks`, `linkAddresses`,
 `unlinkedWords`, `openerAtTarget`, `referrerBeyondOrigin`, `requestsToAddress`, `dataForm`, `formProperty`, `openId`,
-`changes`, `pieces`, `takesColour`, `nodeKept`, `abortedReads`, `liveReads`, `widthAsSet`, `sameAsUnset`, `panelRole`, `modal`, `currentRows`, `currentValue`
+`changes`, `wentOnTo`, `pieces`, `takesColour`, `nodeKept`, `abortedReads`, `liveReads`, `widthAsSet`, `sameAsUnset`, `panelRole`, `modal`, `currentRows`, `currentValue`
 and `animated` read the web's elements, requests, signals and style properties. A driver
 elsewhere leaves them out, and its own back stands for `back`. A Close after `follow` on a page of its own is not
 graded. A vector with no key left is not graded. A result with keys left out does not say that the part passes the
