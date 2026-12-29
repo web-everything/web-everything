@@ -13,7 +13,7 @@ export function createReferralGhProvider({
     readComments(repo, pr) {
       return parseJsonLines(exec(['api', '--paginate', '--method', 'GET', '-F', 'per_page=100',
         `repos/${repo}/issues/${pr}/comments`, '--jq',
-        '.[] | {id: .node_id, url: .html_url, author: {login: .user.login}, body, createdAt: .created_at}'],
+        '.[] | {id: .node_id, url: .html_url, author: {login: .user.login, type: .user.type, id: .user.id}, body, createdAt: .created_at}'],
       { maxBuffer: 64 * 1024 * 1024 }));
     },
 

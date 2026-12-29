@@ -14,7 +14,7 @@ describe('referral comment updates', () => {
     expect(provider.readComments('o/n', 9)).toEqual([comment, comment]);
     expect(calls[0].argv).toEqual(['api', '--paginate', '--method', 'GET', '-F', 'per_page=100',
       'repos/o/n/issues/9/comments', '--jq',
-      '.[] | {id: .node_id, url: .html_url, author: {login: .user.login}, body, createdAt: .created_at}']);
+      '.[] | {id: .node_id, url: .html_url, author: {login: .user.login, type: .user.type, id: .user.id}, body, createdAt: .created_at}']);
     expect(calls[0].opts.maxBuffer).toBe(64 * 1024 * 1024);
     expect(provider.postComment).toBeTypeOf('function');
     expect(provider.setLabels).toBeTypeOf('function');

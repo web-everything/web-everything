@@ -33,7 +33,8 @@ function fixture({ head = prHead, owner = holder, lanePath = '/lanes/lane-10' } 
   const spawn = vi.fn(async () => { state.spawnHead = state.head; });
   const recordOutcome = vi.fn(), appendLoopRow = vi.fn(), releaseClaim = vi.fn(async () => ({}));
   const io = { run, readLease, readPrompt: () => 'brief', removePrompt: () => {},
-    readComments: async () => [{ body: '🔁 review — changes requested\nrepair' }],
+    readComments: async () => [{ author: { login: 'web-everything', type: 'Bot', id: 332649731 }, body:'🔁 review — changes requested\nrepair' }],
+    readPrText: async () => ({ title: 'T', body: 'B', comments: [{ body: '🔁 review — changes requested\nrepair' }] }),
     resolveProvider: () => ({ spawn }), pendingRearm: { read: () => null, write: () => {}, clear: () => {} },
     recordOutcome, recordRouted: () => ({}), appendLoopRow, releaseClaim,
     recordPush: () => {}, write: () => {}, writeErr: () => {}, weRoot: '/we' };

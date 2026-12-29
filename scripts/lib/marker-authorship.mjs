@@ -57,7 +57,8 @@
  * `plateau-reviewer[bot]`), with `WE_AUTOMATION_LOGINS` still winning when set.
  */
 import { cascadePolicy, readPlatformPreferences } from './policy-cascade.mjs';
-import { readBotLogins } from './github-app-identity.mjs';
+import { OUR_ACCOUNTS, readBotLogins } from './github-app-identity.mjs';
+import { accountFacts, ourAccount } from './our-account.mjs';
 
 /**
  * we:scripts/lib/marker-authorship.mjs#AUTOMATION_LOGINS — the GitHub login(s) this repo's own conveyor
@@ -117,21 +118,47 @@ const loginOf = (c) => {
 export function isAutomationAuthored(c) {
   if (typeof c !== 'object' || c === null) return false;
   if (c.viewerDidAuthor === true) return true;
+  return isListed(c, 'Bot', AUTOMATION_LOGINS);
+}
+
+const noNumberSaid = new Set();
+
+/** A listed login with no number in `OUR_ACCOUNTS` is refused where the number decides; say so once per run. */
+function sayNoNumber(login, logins) {
+  const bare = login.replace(/\[bot\]$/, '');
+  if (!logins.includes(login) || noNumberSaid.has(bare) || OUR_ACCOUNTS.some((a) => a.login === bare)) return;
+  noNumberSaid.add(bare);
+  console.error(`marker-authorship: "${login}" is a listed login, but its account number is not on record, so its `
+    + 'comments are not counted. The number belongs in OUR_ACCOUNTS in scripts/lib/github-app-identity.mjs.');
+}
+
+/**
+ * Is the writer of `c` a listed account of this `type`? A read that carries the account's number is decided by
+ * number and type (`we:scripts/lib/our-account.mjs`); the list then only narrows which of our accounts count. A read
+ * without the number is matched by login, and a type it does carry must be the right one.
+ */
+function isListed(c, type, logins) {
+  const facts = accountFacts(c);
+  if (facts?.id !== undefined) {
+    const ours = ourAccount(facts);
+    if (!ours) sayNoNumber(loginOf(c), logins);
+    return ours?.type === type && (logins.includes(ours.login) || logins.includes(`${ours.login}[bot]`));
+  }
+  if (facts && facts.type !== type) return false;
   const login = loginOf(c);
-  return login.length > 0 && AUTOMATION_LOGINS.includes(login);
+  return login.length > 0 && logins.includes(login);
 }
 
 /**
  * we:scripts/lib/marker-authorship.mjs#isOperatorAuthored — did the repo OPERATOR write this comment (by hand,
- * or a daemon that fell back to the operator's own credential)? `author.login` / `user.login` against {@link OPERATOR_LOGINS}
+ * or a daemon that fell back to the operator's own credential)? The account against {@link OPERATOR_LOGINS}
  * only — the operator's read credential is never assumed to make `viewerDidAuthor` meaningful here, since the
  * usual reader is the automation's own credential, not the operator's.
  * @param {{author?:{login?:string}, user?:{login?:string}}|string|null|undefined} c
  * @returns {boolean}
  */
 export function isOperatorAuthored(c) {
-  const login = loginOf(c);
-  return login.length > 0 && OPERATOR_LOGINS.includes(login);
+  return isListed(c, 'User', OPERATOR_LOGINS);
 }
 
 /**
@@ -226,5 +253,5 @@ export function assertJudgeAuthority(read, input) {
   if (supersedes.trim()) throw new Error('judge cannot supersede rulings; operator-only');
 }
 export function isJudgeAuthored(c) {
-  return AUTOMATION_LOGINS.includes(loginOf(c));
+  return isListed(c, 'Bot', AUTOMATION_LOGINS);
 }

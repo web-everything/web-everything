@@ -120,7 +120,8 @@ const REPLAY = `async function replay() {
         \`--prompt-file=\${join(root, 'brief.md')}\`, '--provider=codex', '--claim-repo=we',
         '--repo=fixture/fixture'], {
         run, weRoot: root, readPrompt: () => 'Repair the fixture finding.', removePrompt: () => {},
-        readComments: async () => [{ body: '🔁 review — changes requested\\nRepair the fixture.' }],
+        readPrText: async () => ({ title: 'Fixture repair', body: 'Fixture', comments: [] }),
+        readComments: async () => [{ author: { login: 'web-everything', type: 'Bot', id: 332649731 }, body: '🔁 review — changes requested\\nRepair the fixture.' }],
         readNoCodeSnapshot: unexpected('no-code read'), loadFixItem: unexpected('item read'),
         timingPolicy: { pushAfterCi: false }, clock: () => now, sleep: unexpected('CI wait'),
         readRequired: unexpected('required check read'), readChecks: unexpected('check read'),

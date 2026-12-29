@@ -55,7 +55,7 @@ export function inspectBriefPath(root = REPO_ROOT) {
 
 /** The `{{PLACEHOLDER}}` tokens the inspection brief declares. */
 export const INSPECT_BRIEF_PLACEHOLDERS = Object.freeze([
-  'PR', 'REPO', 'SESSION_SLUG', 'STAGE', 'MINUTES_SINCE', 'THRESHOLD_MINUTES',
+  'PR', 'REPO', 'SESSION_SLUG', 'STAGE', 'MINUTES_SINCE', 'THRESHOLD_MINUTES', 'WE_ROOT',
 ]);
 
 /** Any run of separators a placeholder name might be typo'd with, canonicalized — same shape as
@@ -281,6 +281,8 @@ export function dispatchInspection({
       STAGE: stage,
       MINUTES_SINCE: Math.round(Number(minutesSince)),
       THRESHOLD_MINUTES: thresholdMinutes,
+      // The session starts in a scratch folder, so the brief names scripts by the checkout's full path.
+      WE_ROOT: root,
     });
     const sessionId = String(mintSessionId());
     // #4174 — THE FIX: this session's cwd is a scratch directory outside `root`, never `root` itself. This
