@@ -132,6 +132,7 @@ import { rateAndRecordReviewJob } from '../conveyor/run-rating.mjs';
 import { recorderFor, setActiveRecorder } from './telemetry-store.mjs';
 import { ACTOR_ENV } from '../lib/review-independence.mjs';
 import { providerQuotaHold } from '../lib/provider-quota-hold.mjs';
+import { createClaudeLimitHold } from '../lib/claude-limit-hold.mjs';
 import { readCodexUsageLimitHold } from '../conveyor/run-quality-record.mjs';
 import { REVIEW_SEAT_PROVIDERS } from '../lib/provider-routing.mjs';
 import { resolveLiveQueueBaseline } from '../readiness/heavy-admission.mjs';
@@ -945,6 +946,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       if (!Array.isArray(records)) throw new Error('seat quota evidence unreadable');
       const reviewHold = providerQuotaHold(records, 'claude', now);
       if (reviewHold) return reviewHold;
+      // The required seat's own limit hold: no added seat starts before that one can answer.
+      if (createClaudeLimitHold({ env }).gate({ peek: true })) return 'claude usage limit hold';
       const available = REVIEW_SEAT_PROVIDERS.filter(p => seatAvailable(p) && resolveProviderCap(p, env) > 0);
       if (available.length && available.every(p => quotaHoldOrProbe(records, p, now, env) || callsUsedTodayForProvider(records, now, p) >= resolveProviderCap(p, env))) return 'all available red-team seats are quota-held';
       const baseline = queueBaseline();
@@ -2102,6 +2105,7 @@ export function dispatchReviewJob({
   resolveSettingsEnv = () => resolveGhShimSettingsEnv(undefined, { env }),
   isAlive = pidAlive,
   checkoutExists = existsSync, home = homedir(), expectedHead, ruledRerun, io = createReviewJobIo({ root, env }),
+  claudeLimit = createClaudeLimitHold({ env, now: () => now }),
   ...unsupported
 } = {}) {
   if (Object.keys(unsupported).length) throw Error(`unsupported review job option: ${Object.keys(unsupported).join(', ')}`);
@@ -2127,6 +2131,9 @@ export function dispatchReviewJob({
   if (laneCooloffActive(readCompletion(slug), now)) {
     return { ...base, jobPid: null, skipped: 'lane-cooloff' };
   }
+  // A head already stopped by the Claude limit hold gets no job, so no seat starts and no label moves.
+  const limited = redTeamOnly || carryOnly ? null : claudeLimit.blockedStart({ repo: planned.repo, pr: planned.pr, head: expectedHead });
+  if (limited) return { ...base, jobPid: null, skipped: 'claude-limit-hold', ...limited };
 
   const policy = resolveTimingPolicy({ env }).review;
   const ci = redTeamOnly ? { allowed: true } : ciGate({ repo: planned.repo, pr: planned.pr, policy });
