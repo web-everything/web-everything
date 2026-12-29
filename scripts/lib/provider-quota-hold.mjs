@@ -129,6 +129,8 @@ export function claudeResetAt(text, now) {
       return wall - (wallInZone(first, zone) - first);
     };
     const year = m[3] ? Number(m[3]) : today.getUTCFullYear();
+    // A day the month does not have (`Feb 30`, `Jan 0`) would roll over to another date: that is no time.
+    if (m[2] && new Date(Date.UTC(year, month, Number(m[2]))).getUTCDate() !== Number(m[2])) return null;
     let at = toEpoch(Date.UTC(year, month, m[2] ? Number(m[2]) : today.getUTCDate(), hour, minute));
     if (at <= now && !m[3]) {
       // No date: tomorrow. No year: next year (a December answer naming January).

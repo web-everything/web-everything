@@ -933,7 +933,8 @@ export function createDefaultJudge({
           logGracefulOutcome(`judge seat skipped — ${spawnProviderName}: ${e.message}`);
           return skipOutcome(e.message, { provider: spawnProviderName });
         }
-        const reason = `spawn failed — ${String(e?.message ?? e).slice(0, 500)}`;
+        // A limit answer is the provider's own text: the saved skip says it in fixed words.
+        const reason = `spawn failed — ${e?.quota === true ? 'claude usage limit' : String(e?.message ?? e).slice(0, 500)}`;
         logGracefulOutcome(`judge seat crashed, recorded as skipped — ${spawnProviderName}: ${reason}`);
         return e?.telemetry
           ? judgeOutcome({ summary: `skipped: ${reason}`, findings: [], skipped: { provider: spawnProviderName, reason: e.telemetry.quotaState === 'provider-unresponsive' ? 'provider-unresponsive' : reason } }, judgeTelemetryFrom(e.telemetry, effective))
@@ -1041,6 +1042,12 @@ export function dropSkippedSavedSeats(run) {
 }
 
 /**
+ * What is kept of a failed seat's telemetry. `failureText` is the provider's own words about a limit: the hold reads
+ * the reset time from the error itself, and the saved run gets fixed words instead. PURE.
+ */
+const keptFailure = (telemetry) => (telemetry?.failureText ? { ...telemetry, failureText: 'claude usage limit' } : telemetry);
+
+/**
  * DRIVE A RUN to its next stop. The whole adapter, in one loop.
  *
  * @param {object} o
@@ -1135,7 +1142,7 @@ export async function driveRun({
     if (seat.telemetryRecorded) return rec;
     const telemetry = seat.ok ? unwrapJudgeOutcome(seat.value).telemetry : seat.error?.telemetry;
     if (!telemetry) return rec;
-    return { ...rec, telemetry: [...(rec.telemetry ?? []), normalizeJudgeTelemetry({ step: seat.step, stepIndex: seat.stepIndex, telemetry: { ...telemetry, lens: seat.request?.lens, model: telemetry.servedModel || telemetry.model || seat.request?.model, effort: telemetry.effort ?? seat.request?.effort } })] };
+    return { ...rec, telemetry: [...(rec.telemetry ?? []), normalizeJudgeTelemetry({ step: seat.step, stepIndex: seat.stepIndex, telemetry: { ...keptFailure(telemetry), lens: seat.request?.lens, model: telemetry.servedModel || telemetry.model || seat.request?.model, effort: telemetry.effort ?? seat.request?.effort } })] };
   };
   // An earlier seat failed: every seat still waiting has its spend recorded (the run's cost is the cost of every spawn
   // that happened), and each one that ANSWERED is saved on the run so a resume can commit it (held item 223). Before
@@ -1187,10 +1194,26 @@ export async function driveRun({
     if (error?.usageLimit === true && isRequiredCodexSeat(request)) return 'codex';
     return claudeHold && error?.quota === true && isRequiredClaudeSeat(request) ? 'claude' : null;
   };
+  // Each Claude refusal is recorded once, and the whole drive counts as one failed start.
+  const recorded = new WeakMap();
+  let startCounted = false;
+  const recordClaudeRefusal = (error, request) => {
+    if (!recorded.has(error)) {
+      recorded.set(error, claudeHold.refused({ ...headOf(), text: error.telemetry?.failureText ?? '',
+        startedAs: startedAs.get(request), countStart: !startCounted }));
+      startCounted = true;
+    }
+    return recorded.get(error);
+  };
+  // A batch seat's refusal is recorded as it arrives: an earlier seat may end the run before the engine reads it.
+  const settleSeat = (seat) => {
+    if (seat.ok === false && refusedByLimit(seat.error, seat.request) === 'claude') recordClaudeRefusal(seat.error, seat.request);
+    recordSeat(seat);
+  };
   // Only a hold that stands may make a wait. Without one (null here) the caller takes the old error path.
   const waitAfterRefusal = (provider, error, request) => {
     if (provider === 'claude') {
-      const unsaved = claudeHold.refused({ ...headOf(), text: error.telemetry?.failureText ?? '', startedAs: startedAs.get(request) });
+      const unsaved = recordClaudeRefusal(error, request);
       if (unsaved?.wait) return waitForProvider(unsaved.wait);
     }
     const wait = seatGate({ provider })?.wait;
@@ -1253,12 +1276,22 @@ export async function driveRun({
           }
           if (gate?.attempt) {
             log(`provider hold: run ${current.id} trying ${provider} once before any other seat starts`);
-            for (const seat of await runJudgeBatch({ batch: required, judge: askSeat, clock, seatLanes, log, onSeat: recordSeat })) prefilled.set(seat.step, seat);
-            const refused = required.map((s) => prefilled.get(s.step)).find((s) => !s.ok && refusedByLimit(s.error, s.request) === provider);
+            // One Claude try is one seat: the others start only after it has answered.
+            const tried = provider === 'claude' ? required.slice(0, 1) : required;
+            for (const seat of await runJudgeBatch({ batch: tried, judge: askSeat, clock, seatLanes, log, onSeat: settleSeat })) prefilled.set(seat.step, seat);
+            const refused = tried.map((s) => prefilled.get(s.step)).find((s) => !s.ok && refusedByLimit(s.error, s.request) === provider);
             const waiting = refused && waitAfterRefusal(provider, refused.error, refused.request);
             if (waiting) return waiting;
-            if (provider === 'claude' && required.every((s) => prefilled.get(s.step).ok)) {
-              for (const s of required) claudeHold.answered({ askedAt: prefilled.get(s.step).startedAt, startedAs: startedAs.get(s.request) });
+            if (provider === 'claude') {
+              const probe = prefilled.get(tried[0].step);
+              // A try that failed some other way has not answered: the hold stands, so no other seat starts.
+              if (!probe.ok) {
+                current = saveRemainingSeats(current);
+                store.write(current);
+                if (probe.error?.timedOut === true) return { run: current, stopped: 'juror-timeout', error: probe.error, applied };
+                throw probe.error;
+              }
+              claudeHold.answered({ askedAt: probe.startedAt, startedAs: startedAs.get(probe.request) });
             }
             attempted = true;
             gatePassed = true;
@@ -1270,7 +1303,7 @@ export async function driveRun({
         const batch = planJudgeBatch(current, { registry }).filter((s) => !prefilled.has(s.step));
         if (batch.length > 1) {
           log(`parallel seats: run ${current.id} starting ${batch.length} seats together (${batch.map((s) => s.step).join(', ')})`);
-          for (const seat of await runJudgeBatch({ batch, judge: askSeat, clock, seatLanes, log, onSeat: recordSeat })) prefilled.set(seat.step, seat);
+          for (const seat of await runJudgeBatch({ batch, judge: askSeat, clock, seatLanes, log, onSeat: settleSeat })) prefilled.set(seat.step, seat);
         }
       }
       const pre = prefilled.get(stepName);
@@ -1285,7 +1318,7 @@ export async function driveRun({
         if (!pre.ok) {
           const e = pre.error;
           if (e?.telemetry) {
-            current = { ...current, telemetry: [...(current.telemetry ?? []), normalizeJudgeTelemetry({ step: stepName, stepIndex, telemetry: { ...e.telemetry, model: e.telemetry.servedModel, lens: current.pending.request?.lens } })] };
+            current = { ...current, telemetry: [...(current.telemetry ?? []), normalizeJudgeTelemetry({ step: stepName, stepIndex, telemetry: { ...keptFailure(e.telemetry), model: e.telemetry.servedModel, lens: current.pending.request?.lens } })] };
           }
           const limited = refusedByLimit(e, pre.request);
           const waiting = limited && waitAfterRefusal(limited, e, pre.request);
@@ -1316,7 +1349,7 @@ export async function driveRun({
           if (observation) recordSeat({ ...observation, ok: false, finishedAt: clock() });
           recordTimeout(stepName, current.pending.request, e);
           if (e?.telemetry) {
-            current = { ...current, telemetry: [...(current.telemetry ?? []), normalizeJudgeTelemetry({ step: current.pending.step, stepIndex, telemetry: { ...e.telemetry, model: e.telemetry.servedModel, lens: current.pending.request?.lens } })] };
+            current = { ...current, telemetry: [...(current.telemetry ?? []), normalizeJudgeTelemetry({ step: current.pending.step, stepIndex, telemetry: { ...keptFailure(e.telemetry), model: e.telemetry.servedModel, lens: current.pending.request?.lens } })] };
             store.write(current);
           }
           const limited = refusedByLimit(e, current.pending.request);
