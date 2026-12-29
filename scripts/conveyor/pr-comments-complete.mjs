@@ -137,12 +137,12 @@ export function enrichPrsWithCompleteComments(prs, {
   // A listed thread carries only logins. `accounts` (a parsed `gh` call) adds the account GitHub names, in as few
   // requests as the whole list needs; a PR whose accounts stay unreadable is held (left out of this tick).
   if (accounts) {
-    try { withCommentAccounts(prs.flatMap(pr => (Array.isArray(pr?.comments) ? pr.comments : [])), { gh: accounts }); }
+    try { withCommentAccounts(prs.flatMap(pr => (Array.isArray(pr?.comments) ? pr.comments : [])), { gh: accounts, repo }); }
     catch { /* each PR asks again below and is held on its own failure */ }
   }
   const numbered = pr => {
     if (!accounts) return pr;
-    const comments = withCommentAccounts(pr?.comments, { gh: accounts });
+    const comments = withCommentAccounts(pr?.comments, { gh: accounts, repo });
     return comments === pr?.comments ? pr : { ...pr, comments };
   };
   for (const pr of prs) {

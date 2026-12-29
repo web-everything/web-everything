@@ -383,7 +383,7 @@ describe('reverify discovery reads the complete comment thread', () => {
   it('sees a hold that sits past the first 100 comments (live #4017)', async () => {
     const { buildLoadFlakeHoldComment } = await import('../stand-down.mjs');
     const filler = Array.from({ length: 100 }, (_, i) => ({ body: `noise ${i}`, createdAt: '2026-10-06T10:00:00Z' }));
-    const hold = { body: buildLoadFlakeHoldComment({ alt: 'lane/x-alt', altSha: 'bbb2222' }), createdAt: '2026-10-06T19:51:00Z', author: { login: 'web-everything' } };
+    const hold = { body: buildLoadFlakeHoldComment({ alt: 'lane/x-alt', altSha: 'bbb2222' }), createdAt: '2026-10-06T19:51:00Z', author: { login: 'web-everything', type: 'Bot', id: 332649731 } };
     const listed = [{ number: 4017, headRefName: 'lane/x', headRefOid: 'aaa1111', comments: filler }];
     const io = defaultReverifyIo({ run: () => JSON.stringify(listed), readComments: () => [...filler, hold] });
     const prs = await io.listPrs('web-everything/web-everything');

@@ -614,7 +614,7 @@ if (IS_CLI) {
       'pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,comments,labels',
     ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: resolveChildTimeoutMs() });
     prState = JSON.parse(raw);
-    prState.comments = withCommentAccounts(prState.comments, { gh: args => JSON.parse(execFileSync('gh', args,
+    prState.comments = withCommentAccounts(prState.comments, { repo, gh: args => JSON.parse(execFileSync('gh', args,
       { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: resolveChildTimeoutMs(), maxBuffer: 16 * 1024 * 1024 })) });
   } catch (e) {
     fail(`could not read PR #${pr} (${repo}):${String(e.message || e).split('\n')[0]}`);
