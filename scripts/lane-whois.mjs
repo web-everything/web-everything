@@ -476,7 +476,7 @@ export function whoisForLane({
   const liveWorker = agentsInLane(agents, dir, leaseSessionIds(lease))
     .some((a) => isRunningAgent(a, nowMs));
 
-  const { trackedModifiedPaths, untrackedPaths } = gitStatusSummary(dir);
+  const { trackedModifiedPaths, untrackedPaths, unread: statusUnread } = gitStatusSummary(dir);
   const dirtyPaths = [...trackedModifiedPaths, ...untrackedPaths];
   const branch = tryGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) || null;
   const headSubject = tryGit(dir, ['log', '-1', '--format=%s']) || '';
@@ -521,6 +521,9 @@ export function whoisForLane({
   const provenFile = lanePreservedFileChecker(dir, branchRef, dirtyPaths);
   const unpreservedFiles = dirtyPaths.filter((p) => !provenFile(p));
   const unpreservedCommits = commits.filter((c) => !commitPreserved.get(c.sha));
+  // An empty list from a read that failed says nothing about the lane, so nothing in it counts as safe.
+  const unread = [statusUnread && 'status', commits.unread && 'commits'].filter(Boolean);
+  for (const what of unread) unpreservedFiles.push(`(the ${what} of the lane cannot be read)`);
   const preserved = unpreservedFiles.length === 0 && unpreservedCommits.length === 0;
 
   let { verdict, reason } = classifyLaneVerdict({
@@ -531,6 +534,10 @@ export function whoisForLane({
     prStates: allPrStates,
     preserved,
   });
+  if (!holderAlive && unread.length) {
+    verdict = 'finished-needs-review';
+    reason = `the ${unread.join(' and the ')} of the lane cannot be read: what it holds is not known`;
+  }
   // A save cannot carry unmerged entries, so such a lane is kept until a person looks at it.
   if (!holderAlive && tryGit(dir, ['ls-files', '-u'])) {
     verdict = 'finished-needs-review';
@@ -572,8 +579,9 @@ export function whoisForLane({
     // `keptInfo` carries the marker's own record (reason/keptAt/keptBy) when `kept` is true, purely for the
     // human-facing report — `laneReclaimQueue` (`we:scripts/operations/operator-queue.mjs`) filters on `kept`
     // alone.
-    kept,
-    keptInfo: kept ? { reason: keepMarker.reason ?? null, keptAt: keepMarker.keptAt ?? null, keptBy: keepMarker.keptBy ?? null } : null,
+    // A keep decision was about content that was read; it cannot speak for a lane that could not be.
+    kept: kept && !unread.length,
+    keptInfo: kept && !unread.length ?{ reason: keepMarker.reason ?? null, keptAt: keepMarker.keptAt ?? null, keptBy: keepMarker.keptBy ?? null } : null,
   };
 }
 

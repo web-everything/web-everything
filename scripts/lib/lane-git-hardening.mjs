@@ -457,6 +457,9 @@ export function laneEnvWithoutOwnFilters(dir, env) {
 const WORK_TREE_READS = new Set(['status', 'diff', 'diff-index', 'diff-files']);
 const GIT_OPTIONS_WITH_VALUE = new Set(['-c', '-C', '--git-dir', '--work-tree', '--namespace']);
 
+/** Switches of `status` and `diff` that are whole in one word: no value of theirs can follow as a word of its own. */
+const VALUELESS_SWITCH_RE = /^(--[\w-]+=.*|--(porcelain|cached|staged|name-only|name-status|quiet|exit-code|stat|numstat|shortstat|raw|binary|text|short|full-index|no-ext-diff|no-textconv|no-renames|no-color|verbose|stage)|-[zpqr])$/s;
+
 /**
  * The arguments of a git call in a lane, with the switch that keeps a `status` or `diff` from going into the files of a
  * repository nested in the lane, so that nothing that repository names is run. `dirty` still reports a nested entry that
@@ -471,8 +474,9 @@ export function laneReadArgs(args) {
   const end = args.indexOf('--', at + 1);
   const tail = end < 0 ? [] : args.slice(end);
   const rest = args.slice(at + 1, end < 0 ? args.length : end).filter((word) => !String(word).startsWith('--ignore-submodules'));
-  // After the options that stand first, so that the call reads as before; ahead of any revision or path.
-  let first = rest.findIndex((word) => !String(word).startsWith('-'));
+  // After the leading switches that take no separate value, so that the call reads as before. Any other word, an
+  // option with its value, `--end-of-options`, a revision or a path, stays behind the switch.
+  let first = rest.findIndex((word) => !VALUELESS_SWITCH_RE.test(String(word)));
   if (first < 0) first = rest.length;
   return [...args.slice(0, at + 1), ...rest.slice(0, first), '--ignore-submodules=dirty', ...rest.slice(first), ...tail];
 }
@@ -522,7 +526,7 @@ const FETCH_STEERING_KEY_RE = /^((filter|hook)\..+|core\.gitproxy|gc\.recentobje
 
 /** What a lane's own settings may hold: what git writes when it clones and what the pool tools write, with a commit
  *  identity, branch tracking, submodule addresses and the lane's other remotes. */
-const LANE_OWN_KEY_RE = /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath|commitgraph|sparsecheckout|sparsecheckoutcone)|index\.sparse|extensions\.(objectformat|worktreeconfig|refstorage)|gc\.auto|(fetch|transfer)\.unpacklimit|(user|branch)\..+|submodule\..+\.(url|active)|remote\.(?!origin\.).+|remote\.origin\.(url|fetch|tagopt|prune|promisor|partialclonefilter|followremotehead|gh-resolved))$/is;
+const LANE_OWN_KEY_RE = /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath|commitgraph|sparsecheckout|sparsecheckoutcone)|index\.sparse|extensions\.(objectformat|worktreeconfig|refstorage)|gc\.auto|(fetch|transfer)\.unpacklimit|(user|branch)\..+|submodule\..+\.(url|active)|remote\.(?!origin\.).+\.[^.]+|remote\.origin\.(url|fetch|tagopt|prune|promisor|partialclonefilter|followremotehead|gh-resolved))$/is;
 /** Settings that {@link hidingLaneSettings} judges. They stay in place, so that the lane keeps being refused. */
 const LANE_HIDING_KEY_RE = /^(core\.(worktree|excludesfile)|diff\.ignoresubmodules|submodule\..+\.ignore)$/is;
 
