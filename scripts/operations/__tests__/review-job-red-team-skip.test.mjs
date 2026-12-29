@@ -119,6 +119,27 @@ describe('review-job red-team skip settlement', () => {
     expect(f.io.settleRedTeamSkip).toHaveBeenCalledTimes(1);
   });
 
+  it('a no-way-in skip is settled for real from the review the job hands in: policy-clear and one comment', () => {
+    const root = mkdtempSync(join(tmpdir(), 'no-way-in-job-settle-'));
+    mkdirSync(join(root, '.conveyor'));
+    writeFileSync(join(root, '.conveyor', 'run-scorecards.json'), JSON.stringify({ version: 1, records: [] }));
+    const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), CONVEYOR_STATE_ROOT: root, WE_RED_TEAM_SKIP_NO_WAY_IN: '1' };
+    const posted = [];
+    const f = fixture({ status: 'skipped', policy: 'no-way-in', reason: 'red team skipped: no-way-in' });
+    Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [] });
+    Object.assign(f.loopPayload.findings.read, { repo, degraded: false, diffScored: true, hasReferralRecord: false, hadSecurityFinding: false,
+      diffText: 'diff --git a/blocks/button/button.ts b/blocks/button/button.ts\n+x\n', netChangedFiles: ['blocks/button/button.ts'],
+      netBasis: { rev: head, scored: true } });
+    f.io.settleRedTeamSkip = input => settleRedTeamSkip({ ...input, io: { env, log: () => {}, publishNeedsYou: () => {},
+      readComments: () => [], postComment: comment => posted.push(comment) } });
+    try {
+      const out = runReviewJob({ repo, pr }, f.io);
+      expect(out.redTeam).toMatchObject({ outcome: 'policy-clear' });
+      expect(posted).toHaveLength(1);
+      expect(posted[0].body).toContain('no-way-in');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('the job stores the no-way-in reason code and the settlement retry accepts that stored status', () => {
     const root = mkdtempSync(join(tmpdir(), 'skip-no-way-in-'));
     // An empty red-team history: a missing one would count as a possible break.
@@ -168,9 +189,9 @@ describe('review-job red-team skip settlement', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it('a stored no-way-in skip is admitted for a fresh pass once the setting is off', () => {
+  for (const setting of ['0', '1']) it(`a stored no-way-in skip is admitted for a fresh pass whatever the setting says now (${setting})`, () => {
     const root = mkdtempSync(join(tmpdir(), 'skip-switched-off-'));
-    const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_SKIP_NO_WAY_IN: '0', WE_RED_TEAM_STATUS_LABELS: '0' };
+    const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_SKIP_NO_WAY_IN: setting, WE_RED_TEAM_STATUS_LABELS: '0' };
     const key = { repo, pr, head, env };
     const readEvidence = () => readDrainRedTeamEvidence({ ...key, list: () => [], readScorecards: () => [] });
     const production = createReviewJobIo({ env, readEvidence, readSeatRecords: () => [], readWitness: k => readRecoveryWitness({ ...k, env, readScorecards: () => [] }) });

@@ -10,6 +10,7 @@ import { ADVISORY_OUTCOMES } from './advisory-labels.mjs';
 import { advisoryLabelOutcome } from './review-advisory-outcome.mjs';
 import { NO_WAY_IN, redTeamNoWayIn, redTeamOwedFor } from './review-red-team-policy.mjs';
 import { redTeamMayHaveBrokenPr } from './review-red-team-history.mjs';
+import { hadSecurityFinding } from './review-security-history.mjs';
 import { readRedTeamProbes, redTeamForHead, redTeamMarker } from './red-team-gate.mjs';
 import { resumeRedTeamCarry } from './red-team-carry-machine.mjs';
 
@@ -229,8 +230,9 @@ export function settleRedTeamSkip(input = {}) {
         if (!Array.isArray(thread)) throw Error('PR comments unreadable');
         if (redTeamForHead(thread, pr, head)) return { outcome: 'already' };
         // The producer's answer may be stale by now (setting switched, a break recorded on another head).
-        if (classified.policy === NO_WAY_IN
-          && !noWayInStillHolds({ repo, pr, head, loopPayload: input.loopPayload, env: io.env ?? process.env })) {
+        // This thread is newer than the review's read: a break or security finding in it ends the exemption too.
+        if (classified.policy === NO_WAY_IN && (hadSecurityFinding(thread)
+          || !noWayInStillHolds({ repo, pr, head, loopPayload: input.loopPayload, env: io.env ?? process.env }))) {
           reason = 'no-way-in no longer proven';
         } else {
           io.postComment({ repo, pr, body: `${redTeamMarker(pr, head)}\n\nRed team not required on this head: ${rule ? `not owed (stored review; rule ${rule})` : storedClear ? 'not owed (stored review)' : RED_TEAM_SKIP_POLICIES[classified.policy]}` });

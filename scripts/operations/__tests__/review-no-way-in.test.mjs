@@ -335,6 +335,25 @@ describe('a security finding and a possible break are remembered', () => {
     recheckStatus: 'ok', foldedVerdict: findings.some(f => f.confirmedByRecheck) ? 'changes' : 'accept' }) });
   const BREAK = { summary: 's', category: 'edge-case', impactIfUnfixed: 'broken', file: 'a.ts', line: 1, confirmedByRecheck: true };
 
+  // Both record writes failed and the break's comment came after the review's snapshot: only the thread knows.
+  it('a break or security finding the settlement finds on the thread posts no clearance, first time and again', () => {
+    const settle = thread => {
+      const posted = [];
+      const settled = settleRedTeamSkip({ redTeam: noWayIn, repo, pr, head, readHead: head, loopPayload: review(),
+        io: { env: { ...ON, WE_SHARED_RUNS_DIR: join(root, 'runs'), CONVEYOR_STATE_ROOT: root }, log: () => {}, publishNeedsYou: () => {},
+          readComments: () => thread, postComment: c => posted.push(c) } });
+      return { outcome: settled.outcome, posted: posted.length };
+    };
+    const root = emptyHistory();
+    try {
+      for (const comment of [redTeam([BREAK]), writeUp(SEEN)]) {
+        expect(settle([comment])).toEqual({ outcome: 'non-policy', posted: 0 });
+        expect(settle([writeUp(CLEAN), comment])).toEqual({ outcome: 'non-policy', posted: 0 });
+      }
+      expect(settle([writeUp(CLEAN), note(CLEAN), redTeam([])])).toEqual({ outcome: 'policy-clear', posted: 1 });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('a security finding of an earlier round keeps the pass on a clean later head', async () => {
     for (const comment of [writeUp(SEEN), note(SEEN)]) expect(await later([comment, writeUp(CLEAN)])).toEqual(REACHED);
   });
@@ -350,6 +369,13 @@ describe('a security finding and a possible break are remembered', () => {
       expect(reviewedHeadsOf(comment)).toContain(head);
       expect(fullReviewAnchor([comment], head)).toBe(head);
     }
+  });
+
+  it('a verdict with an uncorroborated retirement is marked as seen, not none', () => {
+    const retired = { ...CLEAN, uncorroboratedRetirements: [{ key: 'k' }] };
+    expect(securityMark(CLEAN)).toBe(SECURITY_MARKS.NONE);
+    expect(securityMark(retired)).toBe(SECURITY_MARKS.SEEN);
+    expect(hadSecurityFinding([writeUp(retired)])).toBe(true);
   });
 
   it('text of a reviewer that copies the marked line changes nothing', () => {

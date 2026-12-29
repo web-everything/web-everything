@@ -6,7 +6,9 @@ import { createRegistry } from '../registry.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
 import { judgeOutcome } from '../cli-adapter.mjs';
 import { REVIEW_EFFECTS, reviewPrOperation, shapeReadFinding } from '../review-pr.mjs';
-import { runReviewLoopOnce } from '../review-loop-cli.mjs';
+import { fileItemForPreventionViaLandingJob, runReviewLoopOnce } from '../review-loop-cli.mjs';
+import { runLandPreventionCardCli } from '../land-prevention-card.mjs';
+import { spawnPreventionLandingJob } from '../../lib/prevention-landing-job.mjs';
 import { validateEntry } from '../../conveyor/learnings-drop.mjs';
 import { applyRedTeamGate } from '../red-team-gate-apply.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
@@ -50,7 +52,18 @@ describe('review: ordinary findings become follow-ups', () => {
   });
 
   it('a cosmetic finding is a follow-up', () => {
-    expect(reduce({ correctness: { summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic' })] } }).verdict).toBe('accept');
+    const v = reduce({ correctness: { summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic' })] } });
+    expect(v.verdict).toBe('accept');
+    expect(v.followUps).toEqual([expect.objectContaining({ impactIfUnfixed: 'cosmetic' })]);
+  });
+
+  it('an open operator send-back with one cosmetic finding ends as changes, without follow-ups', () => {
+    const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
+    const read = { ...shapeReadFinding(reader()({ pr: 7, repo }), { pr: 7, repo }), openOperatorSendBacks: [{ id: 1 }] };
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: { summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic' })] }, judgeSecurity: CLEAN } });
+    expect(v.verdict).toBe('changes');
+    expect(v.followUps).toBeUndefined();
   });
 
   it('an owed guard on a degraded finding is a follow-up', () => {
@@ -129,20 +142,50 @@ describe('review: ordinary findings become follow-ups', () => {
 });
 
 describe('review loop: the follow-up card never stands before the merge', () => {
-  async function loop(fileItem, { json = false } = {}) {
-    const appendLearning = vi.fn(() => ({ path: 'pool.jsonl' }));
+  async function loop(fileItem, { json = false, appendLearning = vi.fn(() => ({ path: 'pool.jsonl' })) } = {}) {
+    const publishNeedsYou = vi.fn();
     const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
     const registry = createRegistry();
     registry.register(declaration);
     const seen = [];
     let calls = 0;
-    const out = await runReviewLoopOnce({ declaration, registry, argv: ['--pr=1234', `--repo=${repo}`, ...(json ? ['--json'] : [])], store: createMemoryRunStore(), appendLearning,
+    const out = await runReviewLoopOnce({ declaration, registry, argv: ['--pr=1234', `--repo=${repo}`, ...(json ? ['--json'] : [])], store: createMemoryRunStore(), appendLearning, publishNeedsYou,
       sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async payload => { seen.push({ type, payload }); return { ok: true }; }])),
       makeJudge: () => async () => judgeOutcome(calls++ === 0 ? BLOCKING : CLEAN, {}), mintRunId: () => 'r-follow-up', fileItem,
       findFiledRoundCards: () => null, findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
       advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null });
-    return { out, seen, appendLearning };
+    return { out, seen, appendLearning, publishNeedsYou };
   }
+
+  it('asks for a person when neither the card nor the learnings pool can take the findings; the accept stays', async () => {
+    const refuse = async () => ({ code: 1, lines: ['token_x=madeupvalue'] });
+    const kept = await loop(refuse);
+    expect(kept.publishNeedsYou).not.toHaveBeenCalled();
+    const { out, seen, publishNeedsYou } = await loop(refuse, { appendLearning: () => { throw new Error('password = "made up value"'); } });
+    expect(out.run.findings.confirm).toBe('accept');
+    expect(seen.some(s => s.type === REVIEW_EFFECTS.LABEL)).toBe(true);
+    expect(publishNeedsYou).toHaveBeenCalledTimes(1);
+    expect(publishNeedsYou.mock.calls[0][0]).toMatchObject({ repo, pr: 1234, head, kind: 'follow-up-findings-unfiled' });
+    expect(JSON.stringify(publishNeedsYou.mock.calls)).not.toMatch(/made up value|madeupvalue/);
+  });
+
+  it('a queued card whose landing job fails later asks for a person; a job that lands does not', async () => {
+    let argv;
+    const queue = input => fileItemForPreventionViaLandingJob(input, { spawnJob: (card, o) => spawnPreventionLandingJob(card, { ...o,
+      spawnDetached: args => { argv = args.slice(1); return { pid: 42 }; }, logPathFor: () => 'job.log', resolveSettingsEnv: () => null }) });
+    const { publishNeedsYou: fromReview } = await loop(queue);
+    expect(fromReview).not.toHaveBeenCalled();
+    const job = async result => {
+      const publishNeedsYou = vi.fn();
+      await runLandPreventionCardCli(argv, { land: async () => result, publishNeedsYou, write: () => {}, writeErr: () => {} });
+      return publishNeedsYou;
+    };
+    expect(await job({ ok: true, step: 'done' })).not.toHaveBeenCalled();
+    const failed = await job({ ok: false, step: 'acquire', reason: 'no lane free; token_x=madeupvalue' });
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(failed.mock.calls[0][0]).toMatchObject({ repo, pr: 1234, head, kind: 'follow-up-findings-unfiled' });
+    expect(JSON.stringify(failed.mock.calls)).not.toContain('madeupvalue');
+  });
 
   it('accepts, then files one card with the finding; the comment names the follow-ups', async () => {
     const cards = [];

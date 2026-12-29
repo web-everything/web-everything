@@ -110,6 +110,7 @@ import {
   remainingAfter, parseFilingItems,
 } from '../lib/card-dedupe.mjs';
 import { rulingCardTitle } from '../lib/locus-prefix-text.mjs';
+import { publishAttention } from './needs-you-feed.mjs';
 
 import { raisedByFile, readRaisedBy, parseRaisedBy, raisedByKey } from '../lib/raised-by.mjs';
 import { removeFiledCards, salvageLaneCards } from '../lib/lane-card-salvage.mjs';
@@ -254,6 +255,9 @@ export function parseLandPreventionCardArgv(argv = []) {
     retract: retractFlags.every(Boolean)
       ? { repo: retractFlags[0], pr: retractFlags[1], headSha: retractFlags[2] }
       : null,
+    // A caller that reported the card as queued: if this job fails, a person has to hear of it.
+    ...(flags['unfiled-repo'] && flags['unfiled-pr']
+      ? { unfiled: { repo: flags['unfiled-repo'], pr: Number(flags['unfiled-pr']), head: flags['unfiled-head'] ?? '' } } : {}),
   });
 }
 
@@ -926,6 +930,7 @@ export async function runLandPreventionCardCli(argv = [], {
   write = (line) => process.stdout.write(line),
   writeErr = (line) => process.stderr.write(line),
   retract = (r) => postLandingRetraction(r, { write: writeErr }),
+  publishNeedsYou = publishAttention,
   ...deps
 } = {}) {
   let input;
@@ -946,6 +951,14 @@ export async function runLandPreventionCardCli(argv = [], {
     if (!input.dryRun && input.retract && result.pr == null && result.url == null) {
       try { retract({ ...input.retract, session: input.session, result }); } catch (e) {
         writeErr(`land-prevention-card: retraction threw (non-fatal) — ${String(e?.message || e)}\n`);
+      }
+    }
+    if (!input.dryRun && input.unfiled) {
+      try {
+        publishNeedsYou({ ...input.unfiled, kind: 'follow-up-findings-unfiled', title: '',
+          reason: `accepted, but the follow-up card job (${input.session}) failed at ${result.step}; the findings are in the PR comment` });
+      } catch (e) {
+        writeErr(`land-prevention-card: needs-you for the unfiled findings failed — ${String(e?.message || e)}\n`);
       }
     }
     return { code: 1, result };

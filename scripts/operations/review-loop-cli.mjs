@@ -85,6 +85,7 @@ import { RESUME_MAX_ATTEMPTS, ciHeldRecordRetryCountersValid, findResumableParke
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { writeAllSync } from '../lib/write-all-sync.mjs';
+import { publishAttention } from './needs-you-feed.mjs';
 import { claimCodexAttempt, readCodexUsageLimitHold } from '../conveyor/run-quality-record.mjs';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -776,7 +777,7 @@ async function recordUnpublishedShadow({ runId, run: last }, { store, sinks, adv
 /** The body of {@link runReviewLoopOnce}. `driven` receives the last driven run, for the step that follows every return. */
 async function driveReviewRound({
   declaration, registry, argv, store, sinks, makeJudge, mintRunId = newReviewRunId, autoConfirm = reviewLoopAutoConfirm,
-  appendLearning = appendEntry, session = 'review-loop', fileItem = fileItemForPreventionViaLandingJob,
+  appendLearning = appendEntry, publishNeedsYou = publishAttention, session = 'review-loop', fileItem = fileItemForPreventionViaLandingJob,
   findFiledPrevention = findFiledPreventionCard, findResumableRun = () => null, now = () => new Date().toISOString(),
   findFiledRoundCards = findFiledRoundCardsCard,
   redTeamOnSkipSettings = resolveReviewRedTeamOnSkip,
@@ -1111,7 +1112,8 @@ async function driveReviewRound({
     try {
       const input = buildRoundCardsFilingInput({ repo, pr, head, decision });
       if (!findFiledRoundCards(input, { head, fingerprint: roundCardsFindingsFingerprint(decision.cards) })) {
-        const filed = await fileItem(input);
+        // `unfiled`: a queued filing that fails later, in the landing job, is reported from there.
+        const filed = await fileItem({ ...input, unfiled: { repo, pr, head } });
         if (filed?.code !== 0) failed = refusalClass('filing-refused', filed?.lines);
       }
     } catch (e) {
@@ -1124,6 +1126,13 @@ async function driveReviewRound({
         appendLearning(buildFollowUpQueueEntry({ repo, pr, runId: outcome.run.id, findings: decision.cards }), { session });
       } catch (e) {
         followUpFilingError = `${failed}; ${describeErrorClass('pool-filing-failed', e)}`;
+        // Neither the card nor the pool holds the findings: a person is asked. The accept stays.
+        try {
+          publishNeedsYou({ repo, pr: Number(pr), head: head ?? '', kind: 'follow-up-findings-unfiled', title: '',
+            reason: `accepted, but ${decision.cards.length} follow-up finding(s) could not be filed (run ${outcome.run.id}); they are in the PR comment` });
+        } catch (publishError) {
+          followUpFilingError += `; ${describeErrorClass('needs-you-failed', publishError)}`;
+        }
       }
     }
     followUpLines = [failed ? `follow-up card NOT filed (${followUpFilingError}); the findings stay in the PR comment.`
