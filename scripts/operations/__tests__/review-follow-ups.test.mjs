@@ -235,6 +235,15 @@ describe('review loop: the follow-up card never stands before the merge', () => 
     expect(JSON.stringify([...appendLearning.mock.calls, ...publishNeedsYou.mock.calls])).not.toContain('madeupvalue');
   });
 
+  it('a rejected landing call with the retract flags never calls retract', async () => {
+    const retract = vi.fn();
+    const { code } = await runLandPreventionCardCli(['--title=t', '--kind=story', '--size=2', '--digest=d', '--scope=we:a.ts', '--queue=true',
+      '--session=job-1', `--retract-repo=${repo}`, '--retract-pr=1234', `--retract-head=${head}`],
+    { land: async () => { throw new Error('the call failed'); }, retract, publishNeedsYou: vi.fn(), appendLearning: vi.fn(), write: () => {}, writeErr: () => {} });
+    expect(code).toBe(1);
+    expect(retract).not.toHaveBeenCalled();
+  });
+
   it('asks for a person when neither the card nor the learnings pool can take the findings; the accept stays', async () => {
     const refuse = async () => ({ code: 1, lines: ['token_x=madeupvalue'] });
     const kept = await loop(refuse);

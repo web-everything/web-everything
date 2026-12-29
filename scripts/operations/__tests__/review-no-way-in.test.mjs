@@ -14,6 +14,9 @@ import { classifyRedTeamSkip, settleRedTeamSkip } from '../../lib/red-team-skip-
 import { redTeamSkipNeedsSettlement } from '../../lib/review-red-team-on-skip.mjs';
 import { resolveRedTeamProbes } from '../../lib/red-team-gate.mjs';
 import { buildVerdictComment } from '../../review-set-label.mjs';
+import { buildFixBeginComment, buildFixEndComment } from '../../conveyor/fix-procedure.mjs';
+import { buildApprovalPreventionMarker } from '../../lib/approval-prevention-notice.mjs';
+import { renderConvertedAdvisoryNote } from '../../lib/review-escalation.mjs';
 import { reviewedHeadsOf } from '../../conveyor/mechanical-round-cap.mjs';
 import { fullReviewAnchor } from '../review-pr-io.mjs';
 import { AUTOMATION_LOGINS } from '../../lib/marker-authorship.mjs';
@@ -388,6 +391,37 @@ describe('a security finding and a possible break are remembered', () => {
     for (const summary of ['an arbitrary order is kept', 'it takes user input']) {
       expect(couldBeSecurity({ category: 'correctness/style', summary }), summary).toBe(true);
     }
+  });
+
+  it('the effects a review names in plain words count, under a style category too', () => {
+    for (const summary of ['another account\'s orders are listed', 'raw HTML from the name is written to the page',
+      'it merges without an approval', 'the note is visible to everyone', 'it returns data of a different user',
+      'ownership is not checked', 'a javascript: link is followed', 'the gate is fail-open']) {
+      for (const category of ['correctness', 'style']) {
+        expect(couldBeSecurity({ category, summary }), `${category}: ${summary}`).toBe(true);
+      }
+    }
+  });
+
+  it('a verdict comment of every producer without the mark counts; our own ordinary comments do not', () => {
+    const unmarked = body => body.replace(/ Security findings: (?:none|seen)\./g, '');
+    const read = shaped([]);
+    const producers = {
+      'changes verdict with a plain body': buildVerdictComment({ to: 'changes', actor: 'agent', headSha: head, body: 'please fix the total' }),
+      'changes verdict of a person': '🔁 human review — changes requested\n\nplease fix the total',
+      'converted advisory note':renderConvertedAdvisoryNote({ repo, pr, headSha: head, acceptComment: { body: 'ok' },
+        escalation: { kind: 'size', reasonText: 'large' }, targetedCheckAnswer: { verdict: 'accept' } }),
+      'verdict write-up': renderVerdictWriteUp({ read, verdict: CLEAN, answer: 'changes', actor: 'agent' }),
+      'advisory note': renderAdvisoryNote({ read, verdict: CLEAN }),
+    };
+    for (const [name, body] of Object.entries(producers)) expect(hadSecurityFinding([ours(unmarked(body))]), name).toBe(true);
+    const ordinary = {
+      'fix evidence': `## Fix evidence\n\nHead: \`${head}\`\nThe total is now rounded once.`,
+      'fix begin': buildFixBeginComment({ who: 'fix-1', why: 'repair', branch: 'lane/thing', headSha: head }),
+      'fix end': buildFixEndComment({ who: 'fix-1', headSha: head }),
+      'filing note': `${buildApprovalPreventionMarker({ headSha: head })}\nFiled the prevention guard(s) owed by this PR's independent review, mechanically, on approval (operator rule, 2026-09-27) — backlog/x.md (#1).`,
+    };
+    for (const [name, body] of Object.entries(ordinary)) expect(hadSecurityFinding([ours(body)]), name).toBe(false);
   });
 
   it('one test of category, class and text says what is about security; unsure is yes', () => {

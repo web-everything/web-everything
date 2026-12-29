@@ -110,6 +110,15 @@ const SECURITY_WORDS = new RegExp([
   'clear ?text', 'unencrypt', 'denial ?of ?service', 'toctou', 'race ?condition', 'overflow', 'use ?after ?free',
   'anyone', 'any ?visitor', 'publicly', 'arbitrary', 'user ?input', '(?:another|other) ?customer', 'unvalidated',
   '\\beval\\b', '\\bacls?\\b', '\\bcaller\\b',
+  // Effects said in plain words, taken from reviews.
+  'another ?account',
+  'different ?user',
+  'raw ?html',
+  'without (?:an? )?approval',
+  'to every ?one',
+  'ownership',
+  'javascript ?:',
+  'fail(?:s|ed|ing)? ?open',
   ...['cors', 'csp', 'jwt', 'sso', 'sqli', 'sql injection', 'xxe', 'idor', 'redos', 'dos', 'roles?'].map(w => `\\b${w}\\b`),
 ].join('|'));
 const FINDING_TEXT = ['category', 'findingClass', 'summary', 'title', 'claim', 'detail', 'message', 'description',

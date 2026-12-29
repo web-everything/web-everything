@@ -41,6 +41,7 @@ function read({ moveOn = () => false, viewHead = first => first } = {}) {
 
 describe('the head is resolved once and everything is read from that commit', () => {
   it.each([
+    ['the head was resolved, before the text diff', args => args.includes('rev-parse') && args.some(a => String(a).includes('origin/lane/test'))],
     ['the text diff', args => args.includes('diff') && !args.includes('--numstat') && !args.includes('--name-only')],
     ['the path list', args => args.includes('--name-only')],
   ])('the ref moving right after %s changes nothing that was read', (_name, moveOn) => {
