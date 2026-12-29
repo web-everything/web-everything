@@ -126,7 +126,7 @@ export const recordTableSuite: ConformanceVectorSuite = {
 
     // Nothing dropped or invented.
     table('values/every-record-in-the-order-given', [names(['Gamma', 'Alpha', 'Gamma', 'Beta'])], {
-      rows: [['Gamma'], ['Alpha'], ['Gamma'], ['Beta']],
+      rows: [['Gamma'], ['Alpha'], ['Gamma'], ['Beta']], drawnInTurn: true,
     }),
     table('values/a-shorter-list-gives-missing-places', [
       names(['Ada', 'Ben', 'Cy']), column('hours', 'Hours', [4], {}, { format: 'number' }),
@@ -230,6 +230,9 @@ export const recordTableSuite: ConformanceVectorSuite = {
     table('tones/a-tone-is-said-and-seen', [
       column('open', 'Open', [12, 40], { tones: ['error', 'success'] }, { format: 'number' }),
     ], { toneSaid: ['error', 'success'], toneSeen: true }),
+    table('tones/the-shape-stands-in-the-state-word', [
+      column('result', 'Result', ['Failed', 'Passed'], { tones: ['error', 'success'] }, { format: 'status' }),
+    ], { rows: [['Failed'], ['Passed']], cellTones: [['error'], ['success']], piecesHeld: ['state'], markersOutside: 0 }),
     table('tones/an-unknown-word-or-a-missing-value-has-no-tone', [
       column('open', 'Open', [12, null], { tones: ['urgent', 'error'] }, { format: 'number' }),
     ], { cellTones: [[null], [null]], noText: ['urgent'] }),
@@ -318,7 +321,7 @@ export const recordTableSuite: ConformanceVectorSuite = {
     vector('redraw/changes-in-one-turn-are-one-redraw', [
       render([names(['Ada']), column('owner', 'Owner', ['Ben'])]),
       { do: 'set', properties: {}, columns: { name: { values: ['Cy'] }, owner: { values: ['Dee'] } } },
-    ], { redraws: 1, rows: [['Cy', 'Dee']] }),
+    ], { redraws: 1, rows: [['Cy', 'Dee']], drawnInTurn: true }),
     table('redraw/a-key-is-never-shown', [names(['Ada', 'Ben'])], { nowhere: ['key-zq81', 'key-zq82'] }, {
       properties: { keys: ['key-zq81', 'key-zq82'] },
     }),

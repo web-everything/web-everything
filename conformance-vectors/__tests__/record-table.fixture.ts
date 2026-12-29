@@ -26,7 +26,8 @@ export const samples = [
   'takes the name away with the hidden caption', 'shows a caption that was to be hidden',
   'drops the headers when there is no record', 'says its own words over the empty text of the host', 'keeps an empty row as a record',
   'draws nothing when there is no column', 'lets the page scroll sideways', 'scrolls a region the keyboard cannot reach',
-  'shows a tone by colour alone', 'gives a tone to the eye only', 'passes an unknown tone word on',
+  'shows a tone by colour alone', 'gives a tone to the eye only', 'puts the shape of a tone before the state word',
+  'gives the state word no name', 'draws only in the next frame', 'draws a change only in the next frame', 'passes an unknown tone word on',
   'puts a tone on a missing value', 'rounds a duration up', 'leaves out the zero part of a duration', 'moves a date alone into the zone west of Greenwich',
   'writes times in the reader zone although a zone is named', 'uses UTC for a zone name it does not know',
   'says nothing of a zone name it does not know', 'does not say whose zone the times are in', 'draws a missing reading as zero', 'draws across a gap and names the right readings',
@@ -519,6 +520,9 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
 
   const pieces = ['caption', 'table', 'header', 'records', 'row', 'cell'];
   if (cells.some((c) => c.missing)) pieces.push('absence');
+  const stated = columns.some((c) => c.attributes.format === 'status') && cells.some((c) => c.words !== null)
+    && !is('gives the state word no name');
+  if (stated) pieces.push('state');
   if (cells.some((c) => c.coverage) && !is('gives the partial count no name')) pieces.push('coverage');
   if (cells.some((c) => c.refusedNote || c.origin)) pieces.push('link-note');
 
@@ -581,6 +585,8 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
     regionReached: !is('scrolls a region the keyboard cannot reach'),
     cellTones: records.map((r) => r.cells.map((c) => c.tone)),
     toneSaid: records.map((r) => (is('gives a tone to the eye only') ? null : r.cells[0]?.tone ?? null)),
+    markersOutside: stated && is('puts the shape of a tone before the state word') ? cells.filter((c) => c.tone).length : 0,
+    drawnInTurn: !is('draws only in the next frame') && !(steps.at(-1)!.do === 'set' && is('draws a change only in the next frame')),
     toneSeen: !is('shows a tone by colour alone'),
     times: dates,
     saysUnknownZone: !zoneKnown && !is('says nothing of a zone name it does not know'),

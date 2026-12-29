@@ -82,6 +82,7 @@ by column.
 | `cellTones` | per record, the `data-tone` of each cell, `null` where a cell has none |
 | `toneSaid` | per record, the tone of its first cell when assistive technology gets words that say it with that cell (the tone word, or the implementation's wording for it), else `null` |
 | `toneSeen` | whether each cell with a tone shows a sighted reader a word or a shape for it, and two different tones do not share one |
+| `markersOutside` | in the cells that hold a `state` piece, how many `marker` pieces stand outside of it; 0 also where the tone has no shape |
 | `times` | each date or time written, in order: a date alone as `YYYY-MM-DD`, a time as `YYYY-MM-DD HH:MM`; written text in any usual form counts |
 | `saysUnknownZone` | whether visible words say that the part does not know the zone name |
 | `saysReaderZone` | whether visible words say that its times are in the reader's zone |
@@ -103,6 +104,7 @@ by column.
 | `rowStays` | whether the row that holds the focus stands at the same height in the window as the row that held it before the last `set`, within 1 CSS pixel. The window is at most 600 CSS pixels high, so that the page scrolls. After `focus`, wait until the page has stopped scrolling |
 | `scrollKept` | whether what scrolls sideways stands where it stood before the last `set` |
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
+| `drawnInTurn` | whether the rows and values of the last `render` or `set` stood in the part when the microtasks of that turn had run: read once in the next task (on the web, a message to oneself or a timeout of 0), before any other wait, and compared with what is drawn at the end |
 | `elementsIn` | per element that a reader sees in a cell, `[record, column, id]`, record by record and in a record column by column; an element that the case did not give has the id `built` |
 | `elementsKept` | of those, the `id` of each that is the very element the driver built, not a copy or a rebuilt one, unchanged by the table |
 | `insideLooks` | for each element inside an element of the page that a reader sees in a cell, in order, `[id, piece, same]`: the `id` of the page's element, the part name of the inner one, and which of `size`, `padding`, `border` and `background` (computed, in that order) are the same as for the same page element drawn outside any table |
@@ -110,7 +112,7 @@ by column.
 | `typed` | the text in the field where the reader typed |
 | `warned` | whether the developer was given a warning about this table |
 
-**Web only:** `noElement`, `cellTones`, `places`, `recordsHold`, `piecesHeld`, `foreignPieces`, `columnsMarked`,
+**Web only:** `noElement`, `cellTones`, `markersOutside`, `drawnInTurn`, `places`, `recordsHold`, `piecesHeld`, `foreignPieces`, `columnsMarked`,
 `missingOn`, `noHandle`, `originOnly`, `elementsKept`, `insideLooks`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
@@ -141,14 +143,14 @@ pass every case for which it has no line.
 | calls an unreadable value no value | `values/unreadable-is-said-and-not-called-missing` | `whyNot` `reasonsSaid` |
 | calls an unreadable value no value | `element/a-described-element-and-one-in-another-format-are-unreadable` | `whyNot` |
 | calls an unreadable value no value | `element/one-element-given-for-two-cells-stands-once` | `whyNot` |
-| writes an object as it comes | `values/unreadable-is-said-and-not-called-missing` | `rows` `noText` `whyNot` |
+| writes an object as it comes | `values/unreadable-is-said-and-not-called-missing` | `rows` `whyNot` `reasonsSaid` `noText` |
 | writes an object as it comes | `element/a-described-element-and-one-in-another-format-are-unreadable` | `whyNot` |
 | writes an object as it comes | `element/one-element-given-for-two-cells-stands-once` | `whyNot` |
-| moves a date that does not exist to the next one | `values/unreadable-is-said-and-not-called-missing` | `rows` |
+| moves a date that does not exist to the next one | `values/unreadable-is-said-and-not-called-missing` | `rows` `whyNot` `reasonsSaid` |
 | writes the partial count of the first record only | `values/a-partial-figure-says-how-many-of-how-many` | `covered` |
 | writes the partial count when nothing is missing | `values/no-partial-count-when-nothing-is-missing` | `covered` `noText` |
 | leaves out a column whose values are all hidden | `values/a-column-of-hidden-values-stays` | `columnHeaders` |
-| leaves out a column whose values are all hidden | `element/hidden-wins` | `whyNot` |
+| leaves out a column whose values are all hidden | `element/hidden-wins` | `whyNot` `warned` |
 | blocks script addresses only | `links/only-a-plain-web-address-is-linked` | `linkTargets` `refusedSaid` |
 | blocks script addresses only | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `refusedSaid` |
 | compares the scheme letter for letter | `links/only-a-plain-web-address-is-linked` | `linkTargets` `refusedSaid` |
@@ -158,7 +160,7 @@ pass every case for which it has no line.
 | drops the text with the address it will not link | `element/a-refused-address-does-not-come-back-in-an-element` | `textRead` |
 | drops the text with the address it will not link | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `textRead` |
 | takes false for no link given | `links/a-refused-link-keeps-its-text-and-says-so` | `refusedSaid` |
-| takes false for no link given | `element/a-refused-link-does-not-come-back-in-an-element` | `refusedSaid` |
+| takes false for no link given | `element/a-refused-link-does-not-come-back-in-an-element` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
 | takes false for no link given | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` |
 | drops a refused link without a word | `links/only-a-plain-web-address-is-linked` | `refusedSaid` |
 | says nothing of an address it will not link | `links/only-a-plain-web-address-is-linked` | `refusedSaid` |
@@ -201,6 +203,11 @@ pass every case for which it has no line.
 | scrolls a region the keyboard cannot reach | `structure/a-wide-table-scrolls-in-a-reachable-region` | `regionReached` |
 | shows a tone by colour alone | `tones/a-tone-is-said-and-seen` | `toneSeen` |
 | gives a tone to the eye only | `tones/a-tone-is-said-and-seen` | `toneSaid` |
+| puts the shape of a tone before the state word | `tones/the-shape-stands-in-the-state-word` | `markersOutside` |
+| gives the state word no name | `tones/the-shape-stands-in-the-state-word` | `piecesHeld` |
+| draws only in the next frame | `values/every-record-in-the-order-given` | `drawnInTurn` |
+| draws only in the next frame | `redraw/changes-in-one-turn-are-one-redraw` | `drawnInTurn` |
+| draws a change only in the next frame | `redraw/changes-in-one-turn-are-one-redraw` | `drawnInTurn` |
 | passes an unknown tone word on | `tones/an-unknown-word-or-a-missing-value-has-no-tone` | `cellTones` `noText` |
 | puts a tone on a missing value | `tones/an-unknown-word-or-a-missing-value-has-no-tone` | `cellTones` |
 | rounds a duration up | `figures/a-duration-is-cut-never-rounded-up` | `rows` |
@@ -238,15 +245,15 @@ pass every case for which it has no line.
 | loses the focus whenever there are no keys | `redraw/without-keys-link-and-name-find-the-record` | `focusOn` |
 | draws after each change | `redraw/changes-in-one-turn-are-one-redraw` | `redraws` |
 | writes the key on the row | `redraw/a-key-is-never-shown` | `nowhere` |
-| takes an element without visible words for no value | `element/a-drawing-with-a-name-is-read` | `whyNot` |
+| takes an element without visible words for no value | `element/a-drawing-with-a-name-is-read` | `whyNot` `cellTones` |
 | takes an element without visible words for no value | `element/a-decoration-needs-no-words` | `whyNot` |
 | takes an element without visible words for no value | `element/an-image-with-an-empty-alt-is-decoration` | `whyNot` |
 | drops the note beside an element | `element/a-drawing-with-a-name-is-read` | `textRead` |
 | puts a copy of a button into the cell | `element/a-button-works` | `pressed` |
 | keeps a button out of the keyboard order | `element/a-button-works` | `tabStops` |
-| builds an element from an object that describes one | `element/a-described-element-and-one-in-another-format-are-unreadable` | `elementsIn` `whyNot` |
+| builds an element from an object that describes one | `element/a-described-element-and-one-in-another-format-are-unreadable` | `elementsIn` `tabStops` `whyNot` |
 | puts an element into a column of any format | `element/a-described-element-and-one-in-another-format-are-unreadable` | `elementsIn` `whyNot` |
-| shows an element beside a hidden entry | `element/hidden-wins` | `elementsIn` |
+| shows an element beside a hidden entry | `element/hidden-wins` | `elementsIn` `nowhere` |
 | says nothing to the developer about a hidden element | `element/hidden-wins` | `warned` |
 | leaves a row headed by an element without a name | `element/the-first-columns-element-names-the-row` | `rowHeaders` |
 | uses the link given for an element | `element/the-first-columns-element-names-the-row` | `linkTargets` |
@@ -254,7 +261,7 @@ pass every case for which it has no line.
 | does not warn about a link given for an element | `element/the-first-columns-element-names-the-row` | `warned` |
 | takes an element out of its place in a redraw | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `focusOn` |
 | builds a given element anew in a redraw | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `elementsKept` `typed` |
-| leaves the elements at their old places | `element/records-in-another-order-move-the-element` | `elementsIn` |
+| leaves the elements at their old places | `element/records-in-another-order-move-the-element` | `elementsIn` `focusOn` |
 | leaves the elements at their old places | `element/an-element-that-goes-leaves-the-focus-on-the-part` | `elementsIn` `focusOn` |
 | loses the focus of an element that moves | `element/records-in-another-order-move-the-element` | `focusOn` |
 | clears what was typed when an element moves | `element/records-in-another-order-move-the-element` | `typed` |
@@ -262,7 +269,7 @@ pass every case for which it has no line.
 | leaves the other cells as they were while the elements keep their places | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `textRead` |
 | leaves the other cells as they were while the elements keep their places | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
 | leaves the other cells as they were while the elements keep their places | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
-| shows an element with a link where the link is refused | `element/a-refused-link-does-not-come-back-in-an-element` | `elementsIn` `linkTargets` |
+| shows an element with a link where the link is refused | `element/a-refused-link-does-not-come-back-in-an-element` | `elementsIn` `linkTargets` `warned` |
 | shows an element with a link where the link is refused | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `warned` |
 | shows an element with a link where the link is refused | `element/a-refused-address-does-not-come-back-in-an-element` | `elementsIn` `linkTargets` `warned` |
 | shows an element with a link where the link is refused | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `warned` |
@@ -320,7 +327,7 @@ reads them. Each rule below says what has no case.
 | RV-16 | `redraw/*` | folds that a reader opened, focus on a region or a button, an attribute or column changed, and that a redraw is not announced |
 | RV-17 | | a warning to a developer is nothing a reader or a page observes, and it is a SHOULD |
 | RV-18 | `element/*` | words that change later, an element that cannot be looked into outside a refusal, and markup as a text (a row's cases in the Record List suite hold these); that the page may style its element |
-| RS-1 | `names/what-is-drawn-carries-its-name` | the names of a part that a case does not draw |
+| RS-1 | `names/what-is-drawn-carries-its-name`, `tones/the-shape-stands-in-the-state-word` | the names of a part that a case does not draw |
 | RS-2 | `names/*`, `tones/an-unknown-word-or-a-missing-value-has-no-tone`, `hidden/*` | |
 | RS-3 | | asked of the page that styles the part |
 | RS-4 | | asked of the page that styles the part; the part's own option is graded under RT-2 |
@@ -328,8 +335,8 @@ reads them. Each rule below says what has no case.
 | RT-2 | `structure/a-table-with-column-and-row-headers`, `structure/a-hidden-caption-still-names-the-table` | a table without `caption`, which the host must give |
 | RT-3 | `structure/a-wide-table-scrolls-in-a-reachable-region` | |
 | RT-4 | `values/every-record-in-the-order-given`, `values/a-shorter-list-gives-missing-places` | |
-| RT-5 | every case gives its input this way | that no other input is read |
-| RT-6 | `values/*`, `figures/*` | a `status` column, an unknown `format` word, ready text in a number column |
+| RT-5 | every case gives its input this way; `values/every-record-in-the-order-given` and `redraw/changes-in-one-turn-are-one-redraw` for when it is drawn | that no other input is read |
+| RT-6 | `values/*`, `figures/*`, `tones/the-shape-stands-in-the-state-word` | an unknown `format` word, ready text in a number column |
 | RT-7 | `structure/empty-keeps-the-headers`, `structure/empty-with-no-column` | `empty-hidden`, and the part's own words without `empty` |
 | RT-8 | `narrow/values-stay-reachable-and-said-where` | a row that opens, which a part MAY draw |
 | RT-9 | `trend/the-line-is-decoration-beside-its-text`, `trend/hidden-trend-text-never-hides-a-missing-value` | hidden trend text beside a link or a state word |
