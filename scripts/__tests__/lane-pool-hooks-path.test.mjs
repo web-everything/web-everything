@@ -187,8 +187,8 @@ describe('provision --no-install sets core.hooksPath in the lane (real git)', ()
       expect(git(['config', '--get', 'core.hooksPath'], lane)).toBe('.githooks');
       expect(git(['rev-parse', 'origin/main'], lane)).toBe(git(['rev-parse', 'main'], originDir));
     } finally {
-      git(['config', '--local', '--unset', 'core.fsmonitor'], lane);
-      git(['config', '--local', '--unset', 'core.alternateRefsCommand'], lane);
+      // The re-provision removes both, so there may be nothing left to unset.
+      for (const key of ['core.fsmonitor', 'core.alternateRefsCommand']) spawnSync('git', ['config', '--local', '--unset', key], { cwd: lane });
     }
   });
 
@@ -256,7 +256,7 @@ describe('provision --no-install sets core.hooksPath in the lane (real git)', ()
       expect(() => git(['config', '--local', '--get', 'protocol.ext.allow'], lane)).toThrow();
       expect(() => git(['config', '--local', '--get', 'credential.helper'], lane)).toThrow();
     } finally {
-      git(['config', '--local', '--unset-all', 'remote.origin.uploadpack'], lane);
+      spawnSync('git', ['config', '--local', '--unset-all', 'remote.origin.uploadpack'], { cwd: lane });
     }
   });
 

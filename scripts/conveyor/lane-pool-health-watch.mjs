@@ -48,6 +48,7 @@ import { CONSTELLATION_REPOS, repoKeyForSlug } from '../lib/constellation-repos.
 // `we:scripts/lane-pool.mjs` itself calls). See `defaultIsLeasedNow` below.
 import { LEASE_FILENAME, isLeaseStale } from '../lib/lane-lease.mjs';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
+import { laneGitHardeningEnv, laneEnvWithoutOwnFilters, scrubGitLocationEnv } from '../lib/lane-git-hardening.mjs';
 // #4122 — publish the FREE-LANE LIST this pass already has the ingredients for (see {@link writeFreeLaneListForTick}
 // below): `we:scripts/lane-pool.mjs acquire` reads it as a fast pre-filter instead of paying for its own
 // full-pool scan on the common path (live incident, 2026-09-25: acquire measured 240s / list 66s under load,
@@ -298,10 +299,16 @@ export const REREAD_CLEAN_PORCELAIN_ENV = 'WE_HEALTH_WATCH_REREAD_CLEAN_PORCELAI
 
 export function defaultReadPorcelain(dir, exec = execFileSync) {
   try {
+    // The pins, and the lane's own filter programs off. A folder that is there but is no clone gives no answer.
+    let env = laneGitHardeningEnv(scrubGitLocationEnv(process.env));
+    if (existsSync(dir)) {
+      if (!existsSync(join(dir, '.git'))) return null;
+      env = laneEnvWithoutOwnFilters(dir, env);
+    }
     // #x5n4zn3 — was bare (no timeout); called per-lane, so a single stuck lane must not stall the whole sweep.
     // GIT_OPTIONAL_LOCKS=0 (#xn432dz, as lane-pool.mjs's own read-only git): a read must never rewrite
     // `.git/index` — that write per lane per pass also invalidated lane-status-cache's index signature.
-    return exec('git', ['status', '--porcelain'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL', env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } });
+    return exec('git', ['status', '--porcelain', '--ignore-submodules=dirty'], { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL', env: { ...env, GIT_OPTIONAL_LOCKS: '0' } });
   } catch {
     return null;
   }

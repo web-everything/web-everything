@@ -64,10 +64,35 @@ it.each([false, true])('sibling clone disables automatic gc (existing=%s)', (exi
     scrubClaimedLaneConfig: scrub,
   })({ poolDir: '/pool' }, 'fui');
   expect([...gitQuiet.mock.calls, ...tryGit.mock.calls]).toContainEqual([['config', '--local', 'gc.auto', '0'], '/pool/fui']);
-  expect(scrub).toHaveBeenCalledWith('/pool/fui', 'before sibling fetch', { refuse: refuseLane, hidden: true });
+  expect(scrub).toHaveBeenCalledWith('/pool/fui', 'before sibling fetch', { refuse: refuseLane, hidden: true, origin: 'origin/main' });
   const fetchIndex = tryGit.mock.calls.findIndex(([args]) => args[0] === 'fetch');
   expect(fetchIndex).toBeGreaterThanOrEqual(0);
   expect(scrub.mock.invocationCallOrder[0]).toBeLessThan(tryGit.mock.invocationCallOrder[fetchIndex]);
+});
+
+it('a sibling clone is neither reset nor built when its fetch fails', () => {
+  const tryGit = vi.fn((args) => (args[0] === 'fetch' ? null : 'origin/main'));
+  const buildSibling = vi.fn(); const broughtByFetch = vi.fn(() => true);
+  poolFunction('ensureOneSibling', {
+    refuseLane: () => {}, join, primarySiblingPath: () => '/primary/fui', lstatSync: () => ({ isSymbolicLink: () => false }),
+    existsSync: () => true, tryGit, gitQuiet: vi.fn(), cloneReferenceArgs: () => [], log: () => {},
+    NETWORK_GIT_TIMEOUT_MS: 1, laneDirtyOrAhead: () => ({ dirty: false, ahead: 0 }),
+    scrubClaimedLaneConfig: () => {}, broughtByFetch, notBrought: () => '', buildSibling,
+  })({ poolDir: '/pool' }, 'fui');
+  expect(tryGit.mock.calls.map(([args]) => args[0])).not.toContain('reset');
+  expect(buildSibling).not.toHaveBeenCalled();
+});
+
+it('a sibling clone is not reset to a ref that this fetch did not bring', () => {
+  const tryGit = vi.fn(() => 'origin/main'); const buildSibling = vi.fn();
+  poolFunction('ensureOneSibling', {
+    refuseLane: () => {}, join, primarySiblingPath: () => '/primary/fui', lstatSync: () => ({ isSymbolicLink: () => false }),
+    existsSync: () => true, tryGit, gitQuiet: vi.fn(), cloneReferenceArgs: () => [], log: () => {},
+    NETWORK_GIT_TIMEOUT_MS: 1, laneDirtyOrAhead: () => ({ dirty: false, ahead: 0 }),
+    scrubClaimedLaneConfig: () => {}, broughtByFetch: () => false, notBrought: () => '', buildSibling,
+  })({ poolDir: '/pool' }, 'fui');
+  expect(tryGit.mock.calls.map(([args]) => args[0])).not.toContain('reset');
+  expect(buildSibling).not.toHaveBeenCalled();
 });
 
 it('gc command runs one pass and watch re-resolves policy with interactive bypass disabled', async () => {

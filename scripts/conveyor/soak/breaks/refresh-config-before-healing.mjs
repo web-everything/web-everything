@@ -55,6 +55,8 @@ export default {
           } });
         },
         log: () => {}, journalLaneEvent: () => {},
+        foreignGitDir: () => false, // the lane's .git is its own folder in this scenario
+        nestedRepositoryState: () => null, nestedRepositoryReason: () => null, LANE_GIT_ENV: {},
         laneConfigListing, namesLanePrograms, hidingLaneSettings, PROGRAM_SETTING: text('PROGRAM_SETTING'), HIDING_SETTING: text('HIDING_SETTING'),
       });
       const recloneLane = () => { broken = false; };
@@ -73,8 +75,7 @@ export default {
           configured.push(dir);
         },
         // No lease; the hold stand-in lets a damaged lane be cloned again and stops a sound one before the reset.
-        liveLease: () => null, readLease: () => null, isLeaseStale: () => false, ttlMsFromFlags: () => 0, recloneLane,
-        leaseAllowsRefresh: () => true,
+        leaseAllowsRefresh: () => true, liveLease: () => null, readLease: () => null, isLeaseStale: () => false, ttlMsFromFlags: () => 0, recloneLane,
         laneHoldRefuses: (dir) => !(broken && dir.endsWith('lane-1')),
       });
       try { for (const n of [1, 2]) refresh({}, n); }

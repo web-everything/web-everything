@@ -284,13 +284,13 @@ describe('branch probe through the production Git wrappers', () => {
     const probe = /function liveRemoteBranchProbe\([^]*?\n\}/.exec(source)?.[0];
     return new Function('readGit', 'execRead', 'laneTransportArgs', 'defaultGitTimeoutOpt', 'readOnlyGitEnv',
       'scanTimeoutOpt', 'BOUNDED_NETWORK_GIT', 'boundedGitCommand', 'BOUNDED_GIT_GRACE_MS',
-      'mkdtempSync', 'tmpdir', 'join', 'dirname', 'rmSync', 'laneGitHardeningEnv', 'process', 'resolve', 'scrubGitRepoEnv', 'isAbsolute',
+      'mkdtempSync', 'tmpdir', 'join', 'dirname', 'rmSync', 'laneGitHardeningEnv', 'process', 'resolve', 'scrubGitRepoEnv', 'isAbsolute', 'refuseForeignGitDir', 'laneReadArgs',
       `${wrappers}\n${probe}\nreturn { git, probe: liveRemoteBranchProbe };`)(
       () => output, (_file, args) => args.includes('--get-url') ? args.at(-1) + '\n' : output,
       args => args, () => ({ timeout: 5000 }), () => ({}), () => ({}),
       new Set(['ls-remote']), args => ({ file: 'fixture-git', args }), 1000,
       () => '/fixture/probe', () => '/fixture', join, dirname, () => {}, laneGitHardeningEnv,
-      { env: {} }, resolve, scrubGitRepoEnv, isAbsolute,
+      { env: {} }, resolve, scrubGitRepoEnv, isAbsolute, () => {}, args => args,
     );
   }
   it.each(whitespace)('preserves valid trailing Unicode whitespace %j through tryGit and the remote probe', suffix => {

@@ -81,7 +81,7 @@
  */
 
 import { readGit } from '../lib/proc-read.mjs';
-import { laneGitHardeningEnv } from '../lib/lane-git-hardening.mjs';
+import { laneGitHardeningEnv, laneEnvWithoutOwnFilters } from '../lib/lane-git-hardening.mjs';
 
 // A lane's `.git/config` is agent-writable, so every git this file runs INSIDE a lane runs with the lane-config pins
 // (`core.fsmonitor` would otherwise run on each `git status`). Read per call: the base env can change under test.
@@ -378,9 +378,9 @@ export function laneBranchItemNum(dir, { git = defaultGitSymbolicRef } = {}) {
  *  failure (unreadable dir) — the caller then treats "can't confirm clean" as unknown, never as clean. */
 function defaultGitStatusPorcelain(dir) {
   try {
-    return readGit(['status', '--porcelain'], {
+    return readGit(['status', '--porcelain', '--ignore-submodules=dirty'], {
       cwd: dir,
-      env: laneGitEnv(),
+      env: laneEnvWithoutOwnFilters(dir, laneGitEnv()),
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
       timeout: resolveChildTimeoutMs(),

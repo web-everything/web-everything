@@ -910,7 +910,7 @@ export function computeWorkingTreeHash({ base = 'origin/main', runGit, fileMode 
   try {
     // The tracked diff (staged + unstaged) against the merge-base — the same shape `localChangedSet`'s
     // `tracked` derives, but the full patch text (content), not just names.
-    const trackedDiff = runGit(['diff', mergeBase, '--']);
+    const trackedDiff = runGit(['diff', '--ignore-submodules=dirty', mergeBase, '--']);
     // `-z`: NUL-separated and never C-quoted, so a non-ASCII / newline-bearing path reaches `hash-object` as the
     // real filename instead of a quoted string it cannot find (which used to fail the whole hash closed).
     const untracked = String(runGit(['ls-files', '-z', '--others', '--exclude-standard']))

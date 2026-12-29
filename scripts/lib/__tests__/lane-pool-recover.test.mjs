@@ -512,7 +512,7 @@ describe('real recovery backup Git hardening', () => {
       expect(backup).toMatchObject({ ok: true, stashes: 1 });
       expect(runGit.mock.calls.map(([, args]) => args)).toEqual([
         [...LANE_CONFIG_LIST_ARGS],
-        ['status', '--porcelain', '--untracked-files=all', '-z'],
+        ['status', '--porcelain', '--untracked-files=all', '-z', '--ignore-submodules=dirty'],
         [...LANE_CONFIG_LIST_ARGS], ['stash', 'list', '--format=%gd'],
         [...LANE_CONFIG_LIST_ARGS], ['stash', 'show', '--no-ext-diff', '--no-textconv', '-p', 'stash@{0}'],
         [...LANE_CONFIG_LIST_ARGS], ['rev-parse', '--verify', 'stash@{0}^{commit}'],
