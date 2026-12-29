@@ -138,14 +138,14 @@ export const GH_ARGV = Object.freeze({
   // that argv for every caller and cannot be shown to page); one JSON object per line so `--paginate` pages
   // concatenate, `--method GET` for the same reason as `readPrFiles`.
   readPrReviews: (repo, pr) => ['api', '--paginate', '--method', 'GET', '-F', 'per_page=100', `repos/${repo}/pulls/${pr}/reviews`,
-    '--jq', '.[] | {state, submitted_at, user: {login: .user.login}}'],
+    '--jq', '.[] | {state, submitted_at, user: {login: .user.login, type: .user.type, id: .user.id}}'],
   // The COMPLETE comment thread, in the shape `gh pr view --json comments` returns (`author.login`, `body`, `createdAt`).
   // `gh pr view --json comments` stops at one page (100): on a long thread a hold or the clear-human past comment 100 is
   // invisible, which the carry rule must never read as "nothing stands against it" (PR #4631 round 3, truncated-read row).
   readComments: (repo, pr) => ['api', '--paginate', '--method', 'GET', '-F', 'per_page=100', `repos/${repo}/issues/${pr}/comments`,
     // `id` is the node id (what GitHub's edit-history read returns): grant readers bind a grant to it (PR #5758). `url`
     // rides along so a reader that links a comment never builds an anchor from the node id (review-pr-io's sources).
-    '--jq', '.[] | {id: .node_id, url: .html_url, author: {login: .user.login}, body, createdAt: .created_at}'],
+    '--jq', '.[] | {id: .node_id, url: .html_url, author: {login: .user.login, type: .user.type, id: .user.id}, body, createdAt: .created_at}'],
   // Independently prove that the paginated REST read contains the entire issue-comment thread.
   readCommentsTotalCount: (repo, pr) => {
     const match = typeof repo === 'string' && /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)\/([A-Za-z0-9_.-]+)$/.exec(repo);

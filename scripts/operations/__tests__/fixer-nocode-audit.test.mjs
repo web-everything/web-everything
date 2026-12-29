@@ -78,7 +78,9 @@ function launcher({ comments = [verdict], message = 'Unable to repair the reques
     if (cmd === 'git' && args.includes('rev-parse')) return args.includes('--git-path') ? 'absent-merge-head' : HEAD;
     throw Error(`unexpected fixture command: ${cmd} ${args.join(' ')}`);
   };
-  const io = { run, weRoot: root, readComments: async () => comments, readPrompt: () => 'Repair the fixture defect.',
+  // The complete read carries each account's type and number.
+  const numbered = c => c.author?.login === 'web-everything' ? { ...c, author: { ...c.author, type: 'Bot', id: 332649731 } } : c;
+  const io = { run, weRoot: root, readComments: async () => comments.map(numbered),readPrText: async () => ({ title: 'T', body: 'B', comments }),readPrompt: () => 'Repair the fixture defect.',
     readNoCodeSnapshot: ({ repo, pr, cwd }) => {
       expect({ repo, pr, cwd }).toEqual({ repo: binding.repo, pr: '7', cwd: root });
       if (readError) throw readError;

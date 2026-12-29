@@ -27,7 +27,7 @@ const HEAD = 'a'.repeat(40);
 const RUN = 'd69c8366-cc58-4312-b080-2e7189fdc399';
 const binding = { repo: 'fixture/example', pr: 7, head: HEAD, runId: RUN, claimId: 'fixture-lease-unique' };
 const reason = 'The requested repair is already present';
-const trusted = body => ({ id: 'fixture-comment', author: { login: 'web-everything' }, body });
+const trusted = body => ({ id: 'fixture-comment', author: { login: 'web-everything', type: 'Bot', id: 332649731 }, body });
 const claim = id => ({ ...trusted(`🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/fixture\` at \`${HEAD}\``), id });
 const authorizedComments = () => [
   trusted(`🔁 review — changes requested\nAlready repaired\n<!-- reviewed-sha: ${HEAD} -->`),
@@ -64,6 +64,7 @@ function noChangeExit({ moved = false, reasonText = reason } = {}) {
   });
   const io = { run, weRoot: root, readPrompt: () => 'Apply the fixture review finding.', removePrompt: () => {},
     readComments: async () => authorizedComments(),
+    readPrText: async () => ({ title: 'T', body: 'B', comments: authorizedComments() }),
     readNoCodeSnapshot: () => ({ headRefOid: HEAD, labels: [{ name: 'review:changes' }], reviews: [] }),
     resolveProvider: async () => ({ spawn: async () => { completed = true; return { finalMessage: reasonText }; } }),
     readLease: () => ({ holder: binding.claimId }), renewLease: () => { throw Error('unexpected heartbeat'); },

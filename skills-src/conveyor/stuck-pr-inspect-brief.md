@@ -21,6 +21,7 @@
 | `{{STAGE}}` | which tracked stage the watch caught this PR in — `review` / `fix` / `approved` / `conflict` |
 | `{{MINUTES_SINCE}}` | roughly how many minutes of no progress the watch measured |
 | `{{THRESHOLD_MINUTES}}` | that stage's own threshold, for context |
+| `{{WE_ROOT}}` | the full path of the WE checkout you were dispatched from |
 
 > **Two kinds of placeholder.** `{{LIKE_THIS}}` are **dispatcher-injected** — substituted before you are spawned
 > (the table above). `<like-this>` are **agent-runtime values** you produce as you work.
@@ -64,7 +65,7 @@ mostly sensitive, describe it in your own words ("the tick at 14:02 threw an aut
 Work through these, in whatever order the evidence leads you — this is not a fixed checklist to complete
 mechanically, it is where the evidence tends to live:
 
-1. **The PR itself.** `gh pr view {{PR}} --repo {{REPO}} --json number,labels,mergeable,mergeStateStatus,headRefName,headRefOid,statusCheckRollup,isDraft` — confirm it is still genuinely stuck (labels, CI state, mergeability). Then read its title, body and comment thread with `node scripts/conveyor/trusted-pr-text.mjs {{PR}} --repo={{REPO}}` for context (a stand-down marker, a prior bounce, an existing dispatch marker from this same watch). It prints comments by our own accounts only, and text left out is never fetched another way (exit 3 means title and body were withheld: go on without them).
+1. **The PR itself.** `gh pr view {{PR}} --repo {{REPO}} --json number,labels,mergeable,mergeStateStatus,headRefName,headRefOid,statusCheckRollup,isDraft` — confirm it is still genuinely stuck (labels, CI state, mergeability). Then read its title, body and comment thread with `node "{{WE_ROOT}}/scripts/conveyor/trusted-pr-text.mjs" {{PR}} --repo={{REPO}}` for context (a stand-down marker, a prior bounce, an existing dispatch marker from this same watch). It prints comments by our own accounts only, and text left out is never fetched another way (exit 3 means title and body were withheld: go on without them).
 2. **The PR's timeline.** `node scripts/conveyor/stuck-pr-watch.mjs timeline --pr={{PR}} --repo={{REPO}}` (a fixed, GET-only read — raw gh api calls are denied to you, because they reach every GitHub write) — the authoritative record of every label/comment/commit/review event and WHEN it happened. This is where "nothing happened for {{MINUTES_SINCE}}m" either holds up or doesn't.
 3. **Live agent sessions.** `claude agents --json --all` — is a `review-{{PR}}` / `fix-{{PR}}` (or the sibling-repo tagged form) session present at all? If present: what `state`/`status` does it carry — genuinely working, `done` but never reaped, or `waiting` on a permission prompt nobody is there to answer (a real, previously-observed failure mode — see `we:scripts/conveyor/reconcile-core.mjs#assessLiveness`'s own docblock)? If ABSENT: nothing ever dispatched for this PR, or a dispatched session already exited.
 4. **Completion records.** `node scripts/operations/completion-cli.mjs show --session=review-{{PR}} --json` and the `fix-` equivalent (adjust the session-slug tag for a sibling repo, e.g. `review-pa-{{PR}}`) — did a review/fix agent ever report `started` or `done` for this PR? A `started` record with no matching `done` and no live session is a crashed dispatch.

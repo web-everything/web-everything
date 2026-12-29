@@ -46,7 +46,8 @@ function fixture({ heads = [HEAD, MOVED], laneHead = HEAD, unreadable = false } 
   const args = ['--pr=7770', '--session=fix-7770', '--ref=lane/580-repair', `--prompt-file=${join(root, 'brief.md')}`,
     '--provider=codex', '--claim-repo=we', '--repo=web-everything/web-everything'];
   const io = { run, weRoot: root, readPrompt: () => 'Repair the fixture finding.', removePrompt: vi.fn(),
-    readComments: async () => [{ body: '🔁 review — changes requested\nRepair the fixture.' }],
+    readComments: async () => [{ author: { login: 'web-everything', type: 'Bot', id: 332649731 }, body:'🔁 review — changes requested\nRepair the fixture.' }],
+    readPrText: async () => ({ title: 'T', body: 'B', comments: [{ body: '🔁 review — changes requested\nRepair the fixture.' }] }),
     readCiHeal: () => ({ checks: [{ name: 'unit', conclusion: 'FAILURE' }] }),
     readLease: () => ({ holder: HOLDER }), renewLease: () => {}, heartbeatMs: 0,
     resolveProvider: () => ({ spawn }), pendingRearm: { read: () => null, write: vi.fn(), clear: vi.fn() },

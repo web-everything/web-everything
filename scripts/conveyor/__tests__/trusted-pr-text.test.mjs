@@ -10,8 +10,8 @@ import { isTrustedAccount, main, readTrustedPrText, selectTrustedPrText, WITHHEL
 
 const REPO = 'web-everything/web-everything';
 const HEADING = '🔁 review — changes requested';
-const APP = { login: 'web-everything[bot]', type: 'Bot' };
-const OPERATOR = { login: 'chalbert', type: 'User' };
+const APP = { login: 'web-everything[bot]', type: 'Bot', id: 332649731 };
+const OPERATOR = { login: 'chalbert', type: 'User', id: 760299 };
 const STRANGER = { login: 'stranger-x', type: 'User' };
 const LISTED_USER = { login: 'web-everything', type: 'User' };
 
@@ -38,6 +38,8 @@ describe('comments', () => {
     ['the operator login with type Bot', { login: 'chalbert', type: 'Bot' }],
     ['a Bot login without its suffix', { login: 'web-everything', type: 'Bot' }],
     ['an App login with no type', { login: 'web-everything[bot]' }],
+    ['an App login with another number', { login: 'web-everything[bot]', type: 'Bot', id: 5 }],
+    ['an App login with no number', { login: 'web-everything[bot]', type: 'Bot' }],
   ])('leaves out %s', (_label, user) => {
     const { code, stdout } = run(pull(), [comment(user, `${HEADING}\nLEFT-OUT-TEXT`), comment(APP, 'ours')]);
     const result = JSON.parse(stdout);
@@ -61,6 +63,8 @@ describe('comments', () => {
     readTrustedPrText({ pr: 7, repo: REPO, exec });
     expect(calls.find((a) => a.some((x) => x.endsWith('/comments')))).toContain('--paginate');
     for (const args of calls) expect(args.slice(0, 3)).toEqual(['api', '-X', 'GET']);
+    // The account type must come through the projection: without it every comment of ours would be dropped.
+    expect(calls.flat().join(' ')).toContain('type: .user.type');
   });
 });
 
@@ -110,14 +114,67 @@ describe('failed reads', () => {
   });
 });
 
+/** The commands in a brief that would read a request's title, body or comments without the script. */
+function directReads(source) {
+  // A command runs to its closing backtick or the end of its line; `\` continuations are joined first.
+  const commands = source.replace(/\\\n\s*/g, ' ').match(/\bgh\s+(?:pr|issue|api)\b[^`\n]*/g) ?? [];
+  return commands.filter((command) => {
+    if (/^gh\s+api\b/.test(command)) return /\/(?:pulls|issues)\//.test(command);
+    const read = /^gh\s+(?:pr|issue)\s+(view|list)\b(.*)$/.exec(command);
+    if (!read) return false;
+    const rest = read[2].trim();
+    if (rest === '') return false; // prose naming the command
+    if (/(?:^|\s)(?:--comments|-c)(?=\s|=|$)/.test(rest) && read[1] === 'view') return true;
+    const fields = [...rest.matchAll(/(?:--json)(?:\s+|=)["']?([A-Za-z,]+)/g)].flatMap((m) => m[1].split(','));
+    // With no --json list, `view` prints the title and body.
+    if (fields.length === 0) return read[1] === 'view';
+    return fields.some((f) => ['title', 'body', 'comments', 'reviews', 'latestReviews'].includes(f));
+  });
+}
+
+describe('the guard against direct reads', () => {
+  it.each([
+    'gh pr view 7 --json comments',
+    'gh pr view {{PR_NUM}} --comments',
+    'gh pr view {{PR_NUM}} --repo {{REPO}} -c',
+    'gh pr view 7 --json=comments',
+    'gh pr view 7 --json title,body',
+    'gh pr view 7 --json comments,title',
+    'gh pr view 7 --repo o/r --json number,labels,body',
+    'gh pr view 7 --json "reviews"',
+    'gh pr view 7 --json labels \\\n  --json comments',
+    'gh pr view 7',
+    'gh issue view 7 --json body',
+    'gh pr list --json number,title',
+    'gh api repos/o/r/issues/7/comments',
+    'BODY=$(gh pr view 7 --json body --jq .body)',
+  ])('refuses %s', (line) => {
+    expect(directReads(`\`${line}\``)).not.toEqual([]);
+  });
+  it.each([
+    'gh pr view {{PR_NUM}} --json labels --repo {{REPO}}',
+    'gh pr view 7 --json baseRefName --jq .baseRefName',
+    'gh pr view 7 --repo o/r --json number,labels,mergeable,headRefOid,statusCheckRollup,isDraft',
+    'gh pr view',
+    'gh pr checks 7 --repo o/r',
+    'gh pr comment 7 --repo o/r --body-file <file>',
+    'gh pr edit --add-label x',
+  ])('allows %s', (line) => {
+    expect(directReads(`\`${line}\``)).toEqual([]);
+  });
+});
+
 describe('the two briefs read through this script', () => {
   const brief = (name) => readFileSync(
     join(dirname(fileURLToPath(import.meta.url)), '../../../skills-src/conveyor', name), 'utf8',
   );
+  it('sends each exit code of the fixer\'s read to its own route', () => {
+    expect(brief('fix-agent-brief.md')).toMatch(/Exit 3 [^.]*withheld: stand down[\s\S]{0,200}failed read[^.]*\n`--outcome=blocked-on-infra`/);
+  });
   it.each([['fix-agent-brief.md', 2], ['stuck-pr-inspect-brief.md', 1]])('%s', (name, uses) => {
     const source = brief(name);
     expect(source.match(/node [^\n`]*trusted-pr-text\.mjs"? \{\{/g)).toHaveLength(uses);
-    expect(source).not.toMatch(/gh pr view[^\n`]*--json [A-Za-z,]*\b(comments|title|body)\b[^\n`]*comments/);
+    expect(directReads(source)).toEqual([]);
     expect(source).toMatch(/never fetch(ed)? (it )?another way/i);
   });
 });

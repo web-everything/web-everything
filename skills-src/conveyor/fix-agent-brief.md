@@ -148,8 +148,9 @@ The `/review` changes-verdict posts a durable PR comment (header `🔁 human rev
 node "{{WE_ROOT}}/scripts/conveyor/trusted-pr-text.mjs" {{PR_NUM}} --repo={{REPO}}
 ```
 
-It prints comments by our own accounts only, and text left out is never fetched another way. A non-zero exit means
-you do not have the request's text: stand down as below and say so.
+It prints comments by our own accounts only, and text left out is never fetched another way. Exit 3 means the title
+and body were withheld: stand down as below and say so. Any other non-zero exit is a failed read: report
+`--outcome=blocked-on-infra` with the `completion-cli.mjs report` and `fix-end` commands (no `--denied`), and exit.
 
 Take the **latest** changes-requested comment as the authoritative ask.
 

@@ -29,7 +29,8 @@ function fixture({ head = prHead, owner = holder, lanePath = '/lanes/lane-10' } 
   const spawn = vi.fn(async () => { state.spawnHead = state.head; });
   const recordOutcome = vi.fn(), appendLoopRow = vi.fn(), releaseClaim = vi.fn(async () => ({}));
   const io = { run, readLease, readPrompt: () => 'brief', removePrompt: () => {},
-    readComments: async () => [{ body: '🔁 review — changes requested\nrepair' }],
+    readComments: async () => [{ author: { login: 'web-everything', type: 'Bot', id: 332649731 }, body:'🔁 review — changes requested\nrepair' }],
+    readPrText: async () => ({ title: 'T', body: 'B', comments: [{ body: '🔁 review — changes requested\nrepair' }] }),
     resolveProvider: () => ({ spawn }), pendingRearm: { read: () => null, write: () => {}, clear: () => {} },
     recordOutcome, recordRouted: () => ({}), appendLoopRow, releaseClaim,
     recordPush: () => {}, write: () => {}, writeErr: () => {}, weRoot: '/we' };
@@ -171,7 +172,7 @@ describe('ownership loss before post-agent staging', () => {
 function resetFixture({ drift } = {}) {
   const f = fixture();
   const baseline = 'b'.repeat(40), main = 'c'.repeat(40), base = 'd'.repeat(40), tree = 'e'.repeat(40);
-  const finding = { author: { login: 'web-everything' }, body: '🔁 review — changes requested\n'
+  const finding = { author: { login: 'web-everything', type: 'Bot', id: 332649731 }, body: '🔁 review — changes requested\n'
     + '### Findings (1)\n**correctness/bug** (1)\n- `a.mjs:10` — same bug' };
   const io = { ...f.io,
     readComments: async () => [

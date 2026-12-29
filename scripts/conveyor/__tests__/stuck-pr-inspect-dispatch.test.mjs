@@ -5,7 +5,9 @@
  *   and the plan→fill→spawn composition with every IO point injected.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -41,9 +43,40 @@ describe('planInspectDispatch', () => {
   });
 });
 
+describe('the filled brief\'s reader command', () => {
+  it('runs from an empty folder (stubbed gh)', () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+    const brief = readFileSync(join(root, 'skills-src/conveyor/stuck-pr-inspect-brief.md'), 'utf8');
+    const { prompt } = fillInspectBrief(brief, {
+      PR: 7, REPO: 'web-everything/web-everything', SESSION_SLUG: 'inspect-7', STAGE: 'review',
+      MINUTES_SINCE: 90, THRESHOLD_MINUTES: 45, WE_ROOT: root,
+    });
+    const command = /`(node [^`\n]*trusted-pr-text\.mjs[^`\n]*)`/.exec(prompt)[1];
+    const dir = mkdtempSync(join(tmpdir(), 'inspect-cmd-'));
+    try {
+      const bin = join(dir, 'bin');
+      const empty = join(dir, 'empty');
+      mkdirSync(bin);
+      mkdirSync(empty);
+      const pull = JSON.stringify({
+        title: 'T', body: 'B', user: { login: 'chalbert', type: 'User', id: 760299 },
+        head: { repo: { full_name: 'o/r' } }, base: { repo: { full_name: 'o/r' } },
+      });
+      writeFileSync(join(bin, 'gh'), `#!/bin/sh\ncase "$*" in */comments*) ;; *) echo '${pull}' ;; esac\n`);
+      chmodSync(join(bin, 'gh'), 0o755);
+      const out = execSync(command, {
+        cwd: empty, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      });
+      expect(JSON.parse(out)).toMatchObject({ title: 'T', leftOut: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('fillInspectBrief', () => {
   const template = 'PR {{PR}} in {{REPO}} as {{SESSION_SLUG}} — stage {{STAGE}}, {{MINUTES_SINCE}}m over {{THRESHOLD_MINUTES}}m.';
-  const values = { PR: 2505, REPO: 'web-everything/web-everything', SESSION_SLUG: 'inspect-2505', STAGE: 'conflict', MINUTES_SINCE: 390, THRESHOLD_MINUTES: 45 };
+  const values = { PR: 2505, REPO: 'web-everything/web-everything', SESSION_SLUG: 'inspect-2505', STAGE: 'conflict', MINUTES_SINCE: 390, THRESHOLD_MINUTES: 45, WE_ROOT: '/srv/we' };
 
   it('substitutes every declared placeholder', () => {
     const { prompt, unknownTokens } = fillInspectBrief(template, values);

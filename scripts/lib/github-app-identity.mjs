@@ -41,6 +41,8 @@
  *   also trusted in its bare form `x` (the GraphQL comment shape) — `app/x` (PR author shape) is handled by callers.
  *   Env override: `WE_DELIVERY_BOT_LOGINS` (comma-separated). Reviewer INDEPENDENCE does not rest on logins: it is
  *   the harness session id (`we:scripts/lib/review-independence.mjs`), so a reviewer App never weakens it.
+ *   A listed login also needs its account number in `OUR_ACCOUNTS` below: on a read that carries numbers the number
+ *   decides, and a listed login without one is not counted (said once per run in the log).
  *
  * Pure apart from {@link readDeliveryIdentity}/{@link readBotLogins} (settings files + env). Never throws.
  */
@@ -58,6 +60,20 @@ export const BOT_LOGINS_ENV = 'WE_DELIVERY_BOT_LOGINS';
 export const KEY_DIR_ENV = 'WE_GITHUB_APP_KEY_DIR';
 export const IDENTITY_PIN_NONE = 'none';
 export const LEGACY_BOT_LOGINS = Object.freeze(['web-everything', 'web-everything[bot]']);
+
+/**
+ * Our own accounts, by the number GitHub gives each one (`user.id` in REST, `databaseId` in GraphQL), with its login.
+ * Source only: no setting or environment value adds a number. A new App gets its line here.
+ */
+export const OUR_ACCOUNTS = Object.freeze([
+  ['web-everything', 'Bot', 332649731],
+  ['plateau-worker', 'Bot', 340758171],
+  ['plateau-reviewer', 'Bot', 340758665],
+  ['plateau-ledger', 'Bot', 340758943],
+  ['plateau-observer', 'Bot', 340759712],
+  ['plateau-merger', 'Bot', 340757546],
+  ['chalbert', 'User', 760299],
+].map(([login, type, id]) => Object.freeze({ login, type, id })));
 
 /**
  * Caller → role. Exact caller name, else a `prefix*` pattern, else the script part before `:`. Anything unlisted is
