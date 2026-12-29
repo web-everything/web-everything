@@ -264,6 +264,13 @@ export const recordStorySuite: ConformanceVectorSuite = {
     ], {
       gaps: [{ before: 'e4', seconds: 14400 }],
     }, { attributes: { 'gap-over': '3600' } }),
+    story('an-end-counts-though-its-start-is-missing', [
+      row('e1', { until: at('20:00') }), row('e2', { at: at('09:00') }), row('e3', { at: at('18:00') }),
+      row('e4', { at: at('23:00') }), row('e5', { at: at('23:10'), until: at('02:00', 3) }, { absence: { at: hidden } }),
+      row('e6', { at: at('23:30') }), row('e7', { at: at('05:00', 3) }),
+    ], {
+      gaps: [{ before: 'e4', seconds: 10800 }, { before: 'e7', seconds: 10800 }],
+    }, { attributes: { 'gap-over': '3600' } }),
     story('no-gap-after-an-end-that-cannot-be-read', [
       row('e1', { at: at('09:00'), until: 'later' }), row('e2', { at: at('15:00') }), row('e3', { at: at('19:00') }),
     ], {

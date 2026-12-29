@@ -30,7 +30,7 @@ const lines = contract
 describe('record story on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordStorySuite)).not.toThrow();
-    expect(cases).toHaveLength(60);
+    expect(cases).toHaveLength(61);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

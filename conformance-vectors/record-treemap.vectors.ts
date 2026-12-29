@@ -476,6 +476,7 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       links: ['/search', 'https://other.example/billing'],
     }), {
       boxLinks: { 0: search, 1: 'https://other.example/billing' }, boxLinkNames: { 0: 'Search', 1: 'Billing' },
+      boxSays: { 0: everyPart, 1: [...everyPart, 'origin'], 2: everyPart },
       boxOrigins: { 1: 'https://other.example' }, rowOrigins: { 1: 'https://other.example' }, boxStops: [0, 1], opens: [], noHandle: true, originOnly: true,
       askedFor: false,
     }),
