@@ -127,7 +127,7 @@ import { dirname, join } from 'node:path';
 
 import { spawnToCompletion } from '../lib/spawn-to-completion.mjs';
 import {
-  CODEX_EFFORT_MAP, CODEX_MODEL, assertCodexModel, resolveCodexEffort,
+  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, assertCodexModel, resolveCodexEffort,
 } from '../lib/codex-model-routing.mjs';
 import { buildNativeDenyCodexArgs } from '../lib/isolation-provider.mjs';
 import { REPO_ROOT } from './minimal-context-provider.mjs';
@@ -364,7 +364,10 @@ export function buildCodexDeliveryArgv({
   // filesystem={…}}} -c default_permissions=locked -c project_doc_max_bytes=0`, which is the whole sandbox +
   // doctrine-suppression posture this provider needs, and it already validates its input. Re-typing that
   // string here would be a second copy of a contract that has been burned into once already.
-  const sandboxArgs = buildNativeDenyCodexArgs(denyPaths, { writableRoots });
+  // The delivery agent runs without web search and connected apps. The shared list stands directly after `exec`
+  // and already holds `--strict-config`, which Codex accepts only once, so the sandbox's own copy is left out.
+  const sandboxArgs = buildNativeDenyCodexArgs(denyPaths, { writableRoots }).filter((a) => a !== '--strict-config');
+  const head = ['exec', ...CODEX_OUTSIDE_ACCESS_OFF];
   const common = [
     '--json',
     '--skip-git-repo-check',
@@ -375,8 +378,8 @@ export function buildCodexDeliveryArgv({
     ...sandboxArgs,
   ];
   return resumeThreadId
-    ? ['exec', 'resume', String(resumeThreadId), ...common, prompt]
-    : ['exec', '-C', cwd, ...common, prompt];
+    ? [...head, 'resume', String(resumeThreadId), ...common, prompt]
+    : [...head, '-C', cwd, ...common, prompt];
 }
 
 /**

@@ -4,16 +4,20 @@
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { spawn } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { codexDirectTask, runCodexDirectExec, cliExitCode } from '../codex-direct-task.mjs';
+import { codexDirectTask, runCodexDirectExec, cliExitCode, codexBuildEnv } from '../codex-direct-task.mjs';
+import { classifySession } from '../operations/session-role.mjs';
+import { isDaemonCaller } from '../lib/github-auth-policy.mjs';
 
 /** Written out here on purpose, so that a change to the module's list shows up as a red test. */
 const OUTSIDE_ACCESS_OFF = [
   '--strict-config', '-c', 'web_search="disabled"',
   '--disable', 'apps', '--disable', 'plugins', '--disable', 'browser_use', '--disable', 'browser_use_external',
   '--disable', 'in_app_browser', '--disable', 'computer_use', '--disable', 'image_generation',
+  '--ignore-user-config', '-c', 'mcp_servers={}',
 ];
 
 const WAYS = [
@@ -74,16 +78,107 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     expect(starts()).toHaveLength(1);
   });
 
-  it.each(WAYS)('%s: codex starts without variables it does not need, the rest as it was', async (_way, options) => {
+  const BUILDS = WAYS.filter(([way]) => way !== 'review');
+
+  it('review: codex starts without the two agent variables, the rest as it was', async () => {
     const { cli, environment } = madeUpCodex('nothing-is-refused');
     const env = { PATH: '/usr/bin:/bin', SSH_AUTH_SOCK: '/made-up/agent.sock', SSH_AGENT_PID: '4242', KEPT: 'yes' };
     const before = { ...env };
-    expect((await run(cli, { ...options, env })).code).toBe(0);
+    expect((await run(cli, { review: true, env })).code).toBe(0);
     const seenEnv = environment();
     expect(seenEnv).not.toHaveProperty('SSH_AUTH_SOCK');
     expect(seenEnv).not.toHaveProperty('SSH_AGENT_PID');
     expect(seenEnv.KEPT).toBe('yes');
     expect(env).toEqual(before);
+  });
+
+  it.each(BUILDS)('%s: codex gets the listed variables and no other', async (_way, options) => {
+    const { cli, environment } = madeUpCodex('nothing-is-refused');
+    const made = () => `made-up-${randomUUID()}`;
+    const left = {
+      GH_TOKEN: made(), GITHUB_TOKEN: made(), [`MADE_UP_${randomBytes(4).toString('hex').toUpperCase()}_API_KEY`]: made(),
+      SSH_AUTH_SOCK: made(), SSH_AGENT_PID: made(), NOT_LISTED: made(),
+    };
+    const kept = { LANG: 'C', GIT_INDEX_FILE: join(dir, 'index'), DEVELOPER_DIR: join(dir, 'developer'),WE_HEAVY_ADMISSION_HELD: '1', NODE_OPTIONS: '--no-deprecation' };
+    const env = { PATH: '/usr/bin:/bin', ...left, ...kept };
+    const before = { ...env };
+    expect((await run(cli, { ...options, env })).code).toBe(0);
+    const seenEnv = environment();
+    for (const name of Object.keys(left)) expect(seenEnv, name).not.toHaveProperty(name);
+    expect(seenEnv).toMatchObject(kept);
+    expect(env).toEqual(before);
+  });
+
+  /** Written out here on purpose, so that a change to the module's list shows up as a red test. */
+  const STRICTER = {
+    WE_CONVEYOR_WORKER: '1', WE_GH_DAEMON_CALLER: 'made-up-service', XPC_SERVICE_NAME: 'com.we.made-up',
+    WE_GH_AUTH_PERSONAL_FALLBACK: 'refuse', WE_GITHUB_APP_ROLE: 'observer', WE_OVERLAY_NO_PR: 'refuse', WE_GITHUB_AUTH: 'app',
+    WE_DISPATCH_SUPERVISION_ENFORCE: 'on', GH_CALLER: 'made-up-caller', CLAUDECODE: '1',
+    CLAUDE_CODE_SESSION_ID: 'made-up-session', CLAUDE_SESSION_ID: 'made-up-session-2', CODEX_THREAD_ID: 'made-up-thread',
+    CLAUDE_CONFIG_DIR: '/made-up/claude', GH_CONFIG_DIR: '/made-up/gh', XDG_CONFIG_HOME: '/made-up/config',
+  };
+
+  it.each(BUILDS)('%s: names that make a tool stricter are handed on, unchanged', async (_way, options) => {
+    const { cli, environment } = madeUpCodex('nothing-is-refused');
+    expect((await run(cli, { ...options, env: { PATH: '/usr/bin:/bin', ...STRICTER } })).code).toBe(0);
+    const seenEnv = environment();
+    expect(seenEnv).toMatchObject(STRICTER);
+    expect(classifySession(seenEnv).role).toBe('worker');
+    expect(isDaemonCaller(seenEnv)).toBe(true);
+  });
+
+  it.each(BUILDS)('%s: CI and LANE_SESSION are not handed on', async (_way, options) => {
+    const { cli, environment } = madeUpCodex('nothing-is-refused');
+    const env = { PATH: '/usr/bin:/bin', CI: 'true', LANE_SESSION: 'made-up-lane' };
+    expect((await run(cli, { ...options, env })).code).toBe(0);
+    const seenEnv = environment();
+    expect(seenEnv).not.toHaveProperty('CI');
+    expect(seenEnv).not.toHaveProperty('LANE_SESSION');
+  });
+
+  it.each(BUILDS)('%s: an empty or unknown value is handed on as it is', async (_way, options) => {
+    const { cli, environment } = madeUpCodex('nothing-is-refused');
+    const env = { PATH: '/usr/bin:/bin', WE_CONVEYOR_WORKER: '0', WE_GITHUB_APP_ROLE: '' };
+    expect((await run(cli, { ...options, env })).code).toBe(0);
+    expect(environment()).toMatchObject({ WE_CONVEYOR_WORKER: '0', WE_GITHUB_APP_ROLE: '' });
+  });
+
+  it.each(BUILDS)('%s: none of those names is made up when the caller has none', async (_way, options) => {
+    const { cli, environment } = madeUpCodex('nothing-is-refused');
+    expect((await run(cli, { ...options, env: { PATH: '/usr/bin:/bin' } })).code).toBe(0);
+    const seenEnv = environment();
+    // XPC_SERVICE_NAME is left out: macOS itself may give a started program one.
+    for (const name of Object.keys(STRICTER).filter((n) => n !== 'XPC_SERVICE_NAME')) expect(seenEnv, name).not.toHaveProperty(name);
+    expect(codexBuildEnv({ PATH: '/usr/bin:/bin' })).toEqual({ PATH: '/usr/bin:/bin' });
+  });
+
+  it.each(BUILDS)('%s: WE_CODEX_PASS_ENV passes further names on, and is not passed on itself', async (_way, options) => {
+    const { cli, environment } = madeUpCodex('nothing-is-refused');
+    const env = { PATH: '/usr/bin:/bin', WE_CODEX_PASS_ENV: ' ASKED_ONE, ASKED_TWO,,NOT_SET ', ASKED_ONE: '1', ASKED_TWO: '2', NOT_ASKED: '3' };
+    expect((await run(cli, { ...options, env })).code).toBe(0);
+    const seenEnv = environment();
+    expect(seenEnv).toMatchObject({ ASKED_ONE: '1', ASKED_TWO: '2' });
+    for (const name of ['NOT_ASKED', 'NOT_SET', 'WE_CODEX_PASS_ENV']) expect(seenEnv).not.toHaveProperty(name);
+  });
+
+  it.each([
+    'GH_TOKEN', 'Client_Secret', 'DB_PASSWORD', 'AWS_CREDENTIALS', 'MADE_UP_API_KEY', 'SSH_AUTH_SOCK', 'SSH_AGENT_PID',
+  ])('a build refuses to start when asked to pass %s, naming it', async (name) => {
+    const { cli } = madeUpCodex('nothing-is-refused');
+    const env = { PATH: '/usr/bin:/bin', WE_CODEX_PASS_ENV: `FINE,${name}` };
+    await expect(run(cli, { env })).rejects.toThrow(new RegExp(`names ${name}, which is never passed on`));
+    expect(() => readFileSync(join(dir, 'starts.jsonl'))).toThrow();
+  });
+
+  it.each([
+    ['an entry that is not a name, which is not repeated', 'FINE,made-up=value', /entry 2 is not a variable name/],
+    ['more than 20 names', Array.from({ length: 21 }, (_, i) => `N${i}`).join(','), /more than 20 names/],
+  ])('a build refuses to start on %s', async (_what, list, why) => {
+    const { cli } = madeUpCodex('nothing-is-refused');
+    const error = await run(cli, { env: { PATH: '/usr/bin:/bin', WE_CODEX_PASS_ENV: list } }).catch((e) => e);
+    expect(error.message).toMatch(why);
+    expect(error.message).not.toContain('made-up=value');
+    expect(() => readFileSync(join(dir, 'starts.jsonl'))).toThrow();
   });
 
   it('the whole review task reports that failure, never an empty good result', async () => {

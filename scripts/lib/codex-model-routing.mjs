@@ -29,12 +29,14 @@ export const CODEX_MODEL = 'gpt-6-astra';
 
 /**
  * A Codex start that takes these runs without web search and connected apps. They go right after `exec`.
- * `--strict-config` makes Codex stop, with a failed exit, on a setting it does not know.
+ * `--strict-config` makes Codex stop, with a failed exit, on a setting it does not know. The last entries keep a run
+ * to what its own arguments set; sign-in still works.
  */
 export const CODEX_OUTSIDE_ACCESS_OFF = Object.freeze([
   '--strict-config', '-c', 'web_search="disabled"',
   ...['apps', 'plugins', 'browser_use', 'browser_use_external', 'in_app_browser', 'computer_use', 'image_generation']
     .flatMap((feature) => ['--disable', feature]),
+  '--ignore-user-config', '-c', 'mcp_servers={}',
 ]);
 
 /** Backward-compatible caller effort rungs. Explicit effort takes precedence over tier. */

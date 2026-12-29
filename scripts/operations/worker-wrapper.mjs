@@ -38,6 +38,7 @@ import {
   defaultDraftsDir, defaultOperationsDir, envelopeFromLegacy, legacyOutcomeWord, resolvePostmortemMode, routeWorkerResult, settleWorkerResult,
   writeProductFixDraft,
 } from './worker-result-router.mjs';
+import { CODEX_OUTSIDE_ACCESS_OFF } from '../lib/codex-model-routing.mjs';
 import { sanitizeSpawnEnv } from '../lib/gh-app-shim.mjs';
 import { withCodexUsage } from '../lib/codex-usage-ledger.mjs';
 import { spawnToCompletion } from '../lib/spawn-to-completion.mjs';
@@ -117,6 +118,16 @@ export const STRUCTURED_OUTPUT_SUFFIX = [
   'Use outcome "blocked" with a blocker (kind, component, evidence, retryable) when you cannot finish; put a product or tooling bug in blocker.kind "tooling-defect" or "permission-wall", and use "needs-ruling" only for a real taste or policy call with 2 or more options.',
   'Everything else in the brief above (including its report commands) still applies.',
 ].join('\n');
+
+/**
+ * A Codex worker runs without web search and connected apps: the shared list stands directly after `exec`. Codex
+ * accepts its two bare flags only once, so a copy further along the argv is left out. Other argv is untouched.
+ */
+export function codexExecArgv(argv) {
+  if (argv[0] !== 'exec') return argv;
+  const once = ['--strict-config', '--ignore-user-config'];
+  return ['exec', ...CODEX_OUTSIDE_ACCESS_OFF, ...argv.slice(1).filter((a) => !once.includes(a))];
+}
 
 /** 117 S3b regression 2026-10-08: resume the same print-mode session with all launch flags intact. */
 export function resumeArgvFrom(argv, { sessionId, prompt }) {
@@ -380,7 +391,7 @@ async function runWorkerOnce(spec, io, stop) {
   let resourceUsage = null;
   const run = async (argv) => {
     try {
-      const launch = () => spawnToCompletionFn(spec.command, argv, {
+      const launch = () => spawnToCompletionFn(spec.command, spec.launcher === 'codex-exec' ? codexExecArgv(argv) : argv, {
         // EVERY launch path gets the same env hygiene (a static GH_TOKEN stripped, the worker marker set), not just the callers that
         // happen to pass a sanitising spawn: the detached CLI and any future launcher inherit it here.
         cwd: spec.cwd, env: markWorkerEnv(sanitizeSpawnEnv(spec.env ?? process.env)), timeout: Math.max(1, deadlineMs - clock()), killSignal: 'SIGKILL',

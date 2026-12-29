@@ -23,7 +23,7 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
@@ -41,6 +41,14 @@ import { createMemoryTelemetryStore, createTelemetryRecorder, setActiveRecorder 
 
 const LANE = '/Users/x/workspace/.lanes/web-everything/lane-7';
 const DENY = ['/Users/x/workspace/webeverything/**'];
+
+/** Written out here on purpose, so that a change to the shared list shows up as a red test. */
+const OUTSIDE_ACCESS_OFF = [
+  '--strict-config', '-c', 'web_search="disabled"',
+  '--disable', 'apps', '--disable', 'plugins', '--disable', 'browser_use', '--disable', 'browser_use_external',
+  '--disable', 'in_app_browser', '--disable', 'computer_use', '--disable', 'image_generation',
+  '--ignore-user-config', '-c', 'mcp_servers={}',
+];
 
 /**
  * #3383 mechanical-dispatcher follow-up — `defaultSpawnCodexAgent` is now ASYNC, built on
@@ -71,12 +79,12 @@ describe('buildCodexDeliveryArgv — the fresh-spawn shape', () => {
   it('is the exact argv a real `codex exec` run was verified against', () => {
     expect(buildCodexDeliveryArgv({ prompt: 'BUILD', cwd: LANE, denyPaths: DENY })).toEqual([
       'exec',
+      ...OUTSIDE_ACCESS_OFF,
       '-C', LANE,
       '--json',
       '--skip-git-repo-check',
       '-m', CODEX_DELIVERY_MODEL,
       '-c', `model_reasoning_effort=${CODEX_DELIVERY_EFFORT}`,
-      '--strict-config',
       '-c', 'permissions={locked={extends=":workspace",filesystem={"/Users/x/workspace/webeverything/**"="deny"}}}',
       '-c', 'default_permissions=locked',
       '-c', 'project_doc_max_bytes=0',
@@ -134,12 +142,11 @@ describe('buildCodexDeliveryArgv — the resume shape', () => {
     expect(buildCodexDeliveryArgv({
       prompt: 'FIX THE GATE', cwd: LANE, denyPaths: DENY, resumeThreadId: '01a09890-c29f-7ce1-ab81-3d3a6ea6c68d',
     })).toEqual([
-      'exec', 'resume', '01a09890-c29f-7ce1-ab81-3d3a6ea6c68d',
+      'exec', ...OUTSIDE_ACCESS_OFF, 'resume', '01a09890-c29f-7ce1-ab81-3d3a6ea6c68d',
       '--json',
       '--skip-git-repo-check',
       '-m', CODEX_DELIVERY_MODEL,
       '-c', `model_reasoning_effort=${CODEX_DELIVERY_EFFORT}`,
-      '--strict-config',
       '-c', 'permissions={locked={extends=":workspace",filesystem={"/Users/x/workspace/webeverything/**"="deny"}}}',
       '-c', 'default_permissions=locked',
       '-c', 'project_doc_max_bytes=0',
@@ -152,7 +159,7 @@ describe('buildCodexDeliveryArgv — the resume shape', () => {
     const fresh = buildCodexDeliveryArgv(o);
     const resumed = buildCodexDeliveryArgv({ ...o, resumeThreadId: 'tid' });
     expect(fresh).toContain('permissions={locked={extends=":workspace",filesystem={"/Users/x/workspace/webeverything/**"="deny","/Users/x/we-lane"="write"}}}');
-    expect(fresh.slice(3)).toEqual(resumed.slice(3));
+    expect(fresh.slice(OUTSIDE_ACCESS_OFF.length + 3)).toEqual(resumed.slice(OUTSIDE_ACCESS_OFF.length + 3));
     expect(fresh).not.toContain('-s');
     expect(resumed).not.toContain('--add-dir');
   });
@@ -168,7 +175,41 @@ describe('buildCodexDeliveryArgv — the resume shape', () => {
   it('keeps the two branches identical apart from the head and the missing `-C`', () => {
     const fresh = buildCodexDeliveryArgv({ prompt: 'P', cwd: LANE, denyPaths: DENY });
     const resumed = buildCodexDeliveryArgv({ prompt: 'P', cwd: LANE, denyPaths: DENY, resumeThreadId: 'tid' });
-    expect(fresh.slice(3)).toEqual(resumed.slice(3));
+    expect(fresh.slice(OUTSIDE_ACCESS_OFF.length + 3)).toEqual(resumed.slice(OUTSIDE_ACCESS_OFF.length + 3));
+  });
+});
+
+describe('the delivery agent runs without web search and connected apps', () => {
+  const BRANCHES = [['fresh', {}], ['resume', { resumeThreadId: 'thread-9' }]];
+
+  it.each(BRANCHES)('%s: the list stands directly after exec, --strict-config once', (_branch, options) => {
+    const argv = buildCodexDeliveryArgv({ prompt: 'P', cwd: LANE, denyPaths: DENY, ...options });
+    expect(argv.slice(0, OUTSIDE_ACCESS_OFF.length + 1)).toEqual(['exec', ...OUTSIDE_ACCESS_OFF]);
+    expect(argv.filter((a) => a === '--strict-config')).toHaveLength(1);
+  });
+
+  // A made-up codex that is really started; the real one never is. It refuses a setting it does not know.
+  it.each(BRANCHES)('%s: an unknown setting is a failed run, started once', async (_branch, options) => {
+    const dir = mkdtempSync(join(tmpdir(), 'made-up-codex-'));
+    try {
+      const cli = join(dir, 'codex');
+      const seen = join(dir, 'starts.jsonl');
+      writeFileSync(cli, [
+        `#!${process.execPath}`,
+        "const fs = require('node:fs');",
+        `fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(2)) + '\\n');`,
+        "process.exit(process.argv.includes('image_generation') ? 1 : 0);",
+        '',
+      ].join('\n'), { mode: 0o755 });
+      const argv = buildCodexDeliveryArgv({ prompt: 'P', cwd: dir, denyPaths: DENY, ...options });
+      await expect(defaultSpawnCodexAgent(argv, { cwd: dir }, { spawnFn: (_cli, args, opts) => spawn(cli, args, opts) }))
+        .rejects.toThrow();
+      const starts = readFileSync(seen, 'utf8').trim().split('\n');
+      expect(starts).toHaveLength(1);
+      expect(JSON.parse(starts[0])).toEqual(argv);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

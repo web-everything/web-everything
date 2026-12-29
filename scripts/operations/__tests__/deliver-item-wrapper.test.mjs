@@ -21,6 +21,19 @@ import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+/** Written out here on purpose, so that a change to the shared list shows up as a red test. */
+const OUTSIDE_ACCESS_OFF = [
+  '--strict-config', '-c', 'web_search="disabled"',
+  '--disable', 'apps', '--disable', 'plugins', '--disable', 'browser_use', '--disable', 'browser_use_external',
+  '--disable', 'in_app_browser', '--disable', 'computer_use', '--disable', 'image_generation',
+  '--ignore-user-config', '-c', 'mcp_servers={}',
+];
+/** `exec` and the two arguments that follow the list, after checking that the list stands right after `exec`. */
+const headOf = (argv) => {
+  expect(argv.slice(0, OUTSIDE_ACCESS_OFF.length + 1)).toEqual(['exec', ...OUTSIDE_ACCESS_OFF]);
+  return ['exec', ...argv.slice(OUTSIDE_ACCESS_OFF.length + 1, OUTSIDE_ACCESS_OFF.length + 3)];
+};
+
 // ================================================================================================
 // #3627 bug 13/14 — `deliverItem` itself has NO injection points for its own internal calls (acquireLane,
 // claimItem, runAgentToCompletion, runGateWithOneRetry, runConverge, openPr, … all use this file's own
@@ -292,7 +305,7 @@ describe('CODEX_PROVIDER.spawn (#3580 — the real second provider)', () => {
     await DELIVERY_AGENT_PROVIDERS.codex.spawn(REQ, o);
     expect(o.resolveLane).toHaveBeenCalledWith(9, { run: o.run });
     const [argv, opts] = o.spawnAgent.mock.calls[0];
-    expect(argv.slice(0, 3)).toEqual(['exec', '-C', LANE_PATH]);
+    expect(headOf(argv)).toEqual(['exec', '-C', LANE_PATH]);
     expect(opts.cwd).toBe(LANE_PATH);
   });
 
@@ -348,7 +361,7 @@ describe('CODEX_PROVIDER.spawn (#3580 — the real second provider)', () => {
     await DELIVERY_AGENT_PROVIDERS.codex.spawn({ ...REQ, resumeSessionId: 'claude-uuid' }, o);
     expect(o.readThreadId).toHaveBeenCalledWith('sess-9');
     const argv = o.spawnAgent.mock.calls[0][0];
-    expect(argv.slice(0, 3)).toEqual(['exec', 'resume', 'recorded-tid']);
+    expect(headOf(argv)).toEqual(['exec', 'resume', 'recorded-tid']);
     expect(argv).not.toContain('claude-uuid');
     // A resume re-announces the same id, so re-recording it would be noise.
     expect(o.writeThreadId).not.toHaveBeenCalled();
@@ -397,7 +410,7 @@ describe('CODEX_PROVIDER.spawn (#3580 — the real second provider)', () => {
       await DELIVERY_AGENT_PROVIDERS.codex.spawn({ ...REQ, lanePathOverride: IMPL_LANE_PATH }, o);
       expect(o.resolveLane).toHaveBeenCalledWith(9, { run: o.run });
       const [argv, opts] = o.spawnAgent.mock.calls[0];
-      expect(argv.slice(0, 3)).toEqual(['exec', '-C', IMPL_LANE_PATH]);
+      expect(headOf(argv)).toEqual(['exec', '-C', IMPL_LANE_PATH]);
       expect(opts.cwd).toBe(IMPL_LANE_PATH);
     });
 
@@ -771,7 +784,7 @@ describe('cross-locus delivery reaches BOTH lanes (#4348)', () => {
     await DELIVERY_AGENT_PROVIDERS.codex.spawn({ ...REQ, lanePathOverride: P2 }, o);
     const [argv, opts] = o.spawnAgent.mock.calls[0];
     expect(opts.cwd).toBe(P2);
-    expect(argv.slice(0, 3)).toEqual(['exec', '-C', P2]);
+    expect(headOf(argv)).toEqual(['exec', '-C', P2]);
     expect(opts.env).toMatchObject({ LANE: L7, IMPL_LANE: P2 });
     expect(permissionsOf(argv)).toContain(`"${L7}"="write"`);
     // the gate/report side stays on the impl lane — no behaviour change there.
@@ -799,7 +812,7 @@ describe('cross-locus delivery reaches BOTH lanes (#4348)', () => {
     const o = codexIo();
     await DELIVERY_AGENT_PROVIDERS.codex.spawn({ ...REQ, lanePathOverride: P2, resumeSessionId: REQ.sessionId }, o);
     const [argv, opts] = o.spawnAgent.mock.calls[0];
-    expect(argv.slice(0, 3)).toEqual(['exec', 'resume', 'tid-4348']);
+    expect(headOf(argv)).toEqual(['exec', 'resume', 'tid-4348']);
     expect(permissionsOf(argv)).toContain(`"${L7}"="write"`);
     expect(opts.env).toMatchObject({ LANE: L7, IMPL_LANE: P2 });
   });
