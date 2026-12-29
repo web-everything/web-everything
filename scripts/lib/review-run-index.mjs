@@ -1,6 +1,8 @@
 /** Bounded discovery hint, never review evidence. Lives beside the shared runs folder.
  * Overflow/corruption/missing records fall back to the ordinary scan and its HOLD.
  * Backfill stages a complete pass over review ids, at most 50 payloads per drain tick.
+ * Per-record lists longer than INLINE_ROWS live in digest-checked side files, so the index
+ * that every record write rewrites stays small.
  */
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -30,6 +32,9 @@ export function assertReviewRunEvidence(run) {
 const FULL_VALIDATION_VERSION = 1; // Older full snapshots did not validate verdict evidence.
 const MAX_KEYS = 512, MAX_IDS = 32, MAX_BYTES = 1024 * 1024;
 const FULL_MAX_BYTES = 4 * MAX_BYTES; // open/full snapshots plus a bounded staged pass
+// Per-record files (pass progress, long snapshots): about 200 bytes a record.
+const STATE_MAX_BYTES = 8 * MAX_BYTES, MAX_RECORDS = 24_000, INLINE_ROWS = 1000;
+const sha256 = text => createHash('sha256').update(text).digest('hex');
 const reviewId = id => isValidRunId(id) && id.startsWith('review-pr-');
 const keyOf = (repo, pr) => typeof repo === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repo)
   && Number.isSafeInteger(Number(pr)) && Number(pr) > 0 ? `${repo}#${Number(pr)}` : null;
@@ -86,11 +91,29 @@ function load(path) {
   if (validEntries(index)) return { version: 2, entries: index }; // legacy hints have no completeness proof
   throw Error('invalid review index');
 }
-function writeBounded(path, value) {
-  const maxBytes = value.fullReviewRuns ? FULL_MAX_BYTES : MAX_BYTES;
-  if (Buffer.byteLength(`${JSON.stringify(value, null, 2)}\n`) > maxBytes) throw Error('review index oversized; inspect omitted runs manually');
-  writeJsonAtomic(path, value);
+function writeBounded(path, value, maxBytes = FULL_MAX_BYTES) {
+  const text = `${JSON.stringify(value)}\n`;
+  if (Buffer.byteLength(text) > maxBytes) throw Error('review index oversized; inspect omitted runs manually');
+  // Same atomic temp-and-rename, without indentation.
+  writeJsonAtomic(path, value, { writeFileSyncFn: (tmp, _indented, options) => writeFileSync(tmp, text, options) });
 }
+/** A long list is stored once in `<index>.<name>`; the index keeps only its digest. */
+function packRows(path, name, rows) {
+  if (rows.length <= INLINE_ROWS) return rows;
+  writeBounded(`${path}.${name}`, rows, STATE_MAX_BYTES);
+  return { digest: sha256(`${JSON.stringify(rows)}\n`) };
+}
+function unpackRows(path, name, value) {
+  if (typeof value?.digest !== 'string') return value;
+  const file = `${path}.${name}`;
+  if (statSync(file).size > STATE_MAX_BYTES) throw Error('review index oversized');
+  const text = readFileSync(file, 'utf8');
+  if (sha256(text) !== value.digest) throw Error('review index side file does not match');
+  return JSON.parse(text);
+}
+/** Poison markers are never removed, so a long list is kept as its digest only. */
+const packPoisons = names => names.length <= INLINE_ROWS ? names : { digest: sha256(JSON.stringify(names)) };
+const samePoisons = (stored, names) => JSON.stringify(stored) === JSON.stringify(packPoisons(names));
 const listReviewIds = dir => readdirSync(dir).filter(name => name.endsWith('.json')).map(name => name.slice(0, -5)).filter(reviewId);
 function poisonNames(path) {
   try { return readdirSync(`${path}.poison`).sort(); }
@@ -138,10 +161,10 @@ function readIndexedRuns(runsDir, repo, pr, full, {
       || (Object.hasOwn(index.entries, key) && rows.length === 0))) return null;
     if (!proof || !Number.isFinite(proof.completeThroughMtimeMs)
       || (!full && (!Array.isArray(proof.keys) || proof.keys.length > MAX_KEYS || !proof.keys.includes(key)))
-      || !Array.isArray(proof.files) || !proof.files.every(row => reviewId(row?.id) && Number.isFinite(row.mtimeMs))
-      || !Array.isArray(proof.poisons)
-      || JSON.stringify(proof.poisons) !== JSON.stringify(poisonNames(path))) return null;
-    const seen = new Map(proof.files.map(row => [row.id, JSON.stringify(row)]));
+      || !samePoisons(proof.poisons, poisonNames(path))) return null;
+    const files = unpackRows(path, full ? 'files-full' : 'files-open', proof.files);
+    if (!Array.isArray(files) || !files.every(row => reviewId(row?.id) && Number.isFinite(row.mtimeMs))) return null;
+    const seen = new Map(files.map(row => [row.id, JSON.stringify(row)]));
     const indexed = new Map(rows.map(row => [row.id, row.mtimeMs]));
     let unknownReads = 0;
     for (const row of listing(runsDir, list, stat)) {
@@ -152,7 +175,7 @@ function readIndexedRuns(runsDir, repo, pr, full, {
       if (recordKey(read(row.id), row.id) === key) return null;
       if (JSON.stringify(row) !== JSON.stringify(listing(runsDir, () => [row.id], stat)[0])) return null;
     }
-    if (JSON.stringify(proof.poisons) !== JSON.stringify(poisonNames(path))) return null;
+    if (!samePoisons(proof.poisons, poisonNames(path))) return null;
     return rows.map(row => row.id);
   } catch { return null; }
 }
@@ -164,6 +187,38 @@ export function readReviewRunIndex(runsDir, repo, pr, options) {
 /** A negative proof needs a full-store watermark; null means use the bounded scan. */
 export function readCompleteReviewRunsForPr(runsDir, repo, pr, options) {
   return readIndexedRuns(runsDir, repo, pr, true, options);
+}
+/**
+ * Which of these records may a name scan leave unread? Only those the full backfill read and validated at the
+ * exact current file identity and found to belong to another PR. It never says anything about this PR's own
+ * records: those, and every new, changed or unverified record, are still read. Any doubt returns no record.
+ * Returns id -> the verified `{ id, mtimeMs, identity }`.
+ */
+export function readVerifiedOtherPrRecords(runsDir, repo, pr, ids, {
+  stat = id => statSync(join(runsDir, `${id}.json`)),
+} = {}) {
+  const skip = new Map();
+  try {
+    const path = reviewRunIndexPath(runsDir), wanted = keyOf(repo, pr)?.toLowerCase();
+    const state = load(path).fullReviewRuns?.backfill;
+    if (!wanted || state?.version !== 3 || state.validationVersion !== FULL_VALIDATION_VERSION) return skip;
+    const verified = unpackRows(path, 'verified', state.verified);
+    if (!Array.isArray(verified) || sha256(JSON.stringify(verified)) !== state.verifiedDigest) return skip;
+    const byId = new Map(verified.map(row => [row.id, row]));
+    for (const id of ids) {
+      if (!byId.has(id)) continue;
+      const { key: owner, ...row } = byId.get(id);
+      const [ownerRepo, ownerPr] = String(owner).split('#');
+      const other = keyOf(ownerRepo, ownerPr)?.toLowerCase();
+      // A filename that names a PR must agree with the payload; a disagreement is read, and holds.
+      const named = NAME_RE.exec(id);
+      if (!other || other === wanted
+        || (named && (Number(named[1]) === Number(pr) || Number(named[1]) !== Number(ownerPr)))) continue;
+      const current = listing(runsDir, () => [id], stat)[0];
+      if (current?.identity.every(Number.isFinite) && JSON.stringify(current) === JSON.stringify(row)) skip.set(id, current);
+    }
+  } catch { return new Map(); }
+  return skip;
 }
 
 function add(index, key, row) {
@@ -212,8 +267,12 @@ export function appendReviewRunIndex(record, runsDir, mtimeMs) {
       if (index.fullReviewRuns) {
         const full = index.fullReviewRuns;
         if (!validEntries(full.entries) || !Array.isArray(full.evicted)) throw Error('invalid full review index');
+        const proven = full.completeness?.validationVersion === FULL_VALIDATION_VERSION && hasFullEntriesProof(full);
         const evicted = add(full.entries, key, { id: record.id, mtimeMs });
         if (evicted && !full.evicted.includes(evicted)) full.evicted.push(evicted);
+        // Withdraw a sound proof this write outdates. A proof that was already broken stays, so that
+        // the backfill sees it and verifies every record again.
+        if (proven && !hasFullEntriesProof(full)) delete full.completeness;
       }
       writeBounded(path, index);
       return true;
@@ -224,12 +283,14 @@ export function appendReviewRunIndex(record, runsDir, mtimeMs) {
 // A bad unchanged file cools down while other candidates continue making progress.
 function stageReviewRuns(state, { path, runsDir, files, read, stat, now, warn, maxParses }) {
   if (state?.version !== 3 || state.validationVersion !== FULL_VALIDATION_VERSION || !Array.isArray(state.verified) || !state.blocked
-    || typeof state.blocked !== 'object' || Array.isArray(state.blocked) || !Array.isArray(state.poisons)
+    || typeof state.blocked !== 'object' || Array.isArray(state.blocked)
+    || !(Array.isArray(state.poisons) || typeof state.poisons?.digest === 'string')
     || new Set(state.verified.map(row => row?.id)).size !== state.verified.length
     || !state.verified.every(row => reviewId(row?.id) && Number.isFinite(row.mtimeMs)
       && Array.isArray(row.identity) && row.identity.length === 5 && keyOf(...String(row.key).split('#')))) {
-    state = { version: 3, validationVersion: FULL_VALIDATION_VERSION, verified: [], blocked: {}, poisons: poisonNames(path) };
+    state = { version: 3, validationVersion: FULL_VALIDATION_VERSION, verified: [], blocked: {}, poisons: packPoisons(poisonNames(path)) };
   }
+  if (Array.isArray(state.poisons)) state.poisons = packPoisons(state.poisons);
   const snapshots = new Map(files.map(row => [row.id, JSON.stringify(row)]));
   state.verified = state.verified.filter(({ key, ...row }) => snapshots.get(row.id) === JSON.stringify(row));
   for (const [id, blocked] of Object.entries(state.blocked)) {
@@ -276,15 +337,15 @@ export function backfillReviewRunIndex({ runsDir, repo, openPrs, maxParses = 50,
     mkdirSync(dirname(path), { recursive: true });
     return withFileLock(`${path}.lock`, () => {
       let state;
-      try { state = readJson(statePath); } catch { /* start a pass */ }
+      try { state = readJson(statePath, STATE_MAX_BYTES); } catch { /* start a pass */ }
       const files = listing(runsDir, list, stat);
-      if (Buffer.byteLength(JSON.stringify(files)) > MAX_BYTES) throw Error('review index snapshot oversized; inspect omitted runs manually');
+      if (files.length > MAX_RECORDS) throw Error('review index snapshot oversized; inspect omitted runs manually');
       const staged = stageReviewRuns(state, { path, runsDir, files, read: countedRead, stat, now, warn, maxParses });
       state = staged.state;
       const { complete } = staged;
       if (complete) {
         if (JSON.stringify(files) !== JSON.stringify(listing(runsDir, list, stat))) {
-          writeBounded(statePath, state);
+          writeBounded(statePath, state, STATE_MAX_BYTES);
           throw Error('review listing changed during backfill');
         }
         // Replace, rather than merge, every rebuilt key. Only this complete pass clears poison.
@@ -297,10 +358,10 @@ export function backfillReviewRunIndex({ runsDir, repo, openPrs, maxParses = 50,
         try { previous = load(path); } catch { /* hints can be rebuilt */ }
         writeBounded(path, { version: 2, entries,
           ...(previous?.fullReviewRuns ? { fullReviewRuns: previous.fullReviewRuns } : {}),
-          completeness: { keys, files, completeThroughMtimeMs, poisons: state.poisons } });
+          completeness: { keys, files: packRows(path, 'files-open', files), completeThroughMtimeMs, poisons: state.poisons } });
         state = {};
       }
-      writeBounded(statePath, state);
+      writeBounded(statePath, state, STATE_MAX_BYTES);
       return { complete, parsed };
     }, { timeoutMs: 0 });
   } catch (error) {
@@ -329,21 +390,39 @@ export function backfillAllReviewRuns({ runsDir, maxParsesPerCall = 50,
       let index;
       try { index = load(path); } catch { index = { version: 2, entries: {} }; }
       const files = listing(runsDir, list, stat), poisons = poisonNames(path);
-      const full = index.fullReviewRuns;
-      if (validEntries(full?.entries) && hasFullEntriesProof(full) && Array.isArray(full.evicted) && full.completeness?.all === true
-        && full.completeness.validationVersion === FULL_VALIDATION_VERSION
-        && Number.isFinite(full.completeness.completeThroughMtimeMs)
-        && JSON.stringify(full.completeness.files) === JSON.stringify(files)
-        && JSON.stringify(full.completeness.poisons) === JSON.stringify(poisons)) return { complete: true, parsed };
-      const staged = stageReviewRuns(full?.backfill, {
+      if (files.length > MAX_RECORDS) throw Error('review index snapshot oversized; inspect omitted runs manually');
+      const full = index.fullReviewRuns, proof = full?.completeness;
+      const sound = validEntries(full?.entries) && hasFullEntriesProof(full) && Array.isArray(full.evicted) && proof?.all === true
+        && proof.validationVersion === FULL_VALIDATION_VERSION && Number.isFinite(proof.completeThroughMtimeMs);
+      const published = () => {
+        try { return JSON.stringify(unpackRows(path, 'files-full', proof.files)) === JSON.stringify(files); }
+        catch { return false; }
+      };
+      if (sound && samePoisons(proof.poisons, poisons) && published()) return { complete: true, parsed };
+      // What was verified is kept across passes. A published proof that no longer checks out, or a table without
+      // its matching digest, is dropped: every record is then verified again.
+      let prior;
+      if (full?.backfill && (!proof || sound)) {
+        try {
+          const verified = unpackRows(path, 'verified', full.backfill.verified);
+          if (sha256(JSON.stringify(verified)) === full.backfill.verifiedDigest) {
+            prior = { ...full.backfill, verified };
+          }
+        } catch { /* verify again */ }
+      }
+      // After a finished pass this is a new one: it answers for the markers present now.
+      if (prior?.done) { delete prior.done; prior.poisons = packPoisons(poisons); }
+      const staged = stageReviewRuns(prior, {
         path, runsDir, files, read: countedRead, stat, now, warn, maxParses: maxParsesPerCall,
       });
       const { state, complete } = staged;
       // Keep the cursor as diagnostic metadata; verified identities drive resumption.
       state.after = state.verified.at(-1)?.id ?? '';
+      const kept = () => ({ ...state, verified: packRows(path, 'verified', state.verified),
+        verifiedDigest: sha256(JSON.stringify(state.verified)) });
       if (complete) {
         if (JSON.stringify(files) !== JSON.stringify(listing(runsDir, list, stat))) {
-          index.fullReviewRuns = { entries: full?.entries ?? {}, evicted: full?.evicted ?? [], backfill: state };
+          index.fullReviewRuns = { entries: full?.entries ?? {}, evicted: full?.evicted ?? [], backfill: kept() };
           writeBounded(path, index);
           throw Error('review listing changed during backfill');
         }
@@ -352,12 +431,15 @@ export function backfillAllReviewRuns({ runsDir, maxParsesPerCall = 50,
           const lost = add(entries, key, { id, mtimeMs });
           if (lost && !evicted.includes(lost)) evicted.push(lost);
         }
+        state.done = true;
         index.fullReviewRuns = { entries, evicted,
-          completeness: { validationVersion: FULL_VALIDATION_VERSION, all: true, files, poisons: state.poisons,
+          completeness: { validationVersion: FULL_VALIDATION_VERSION, all: true,
+            files: packRows(path, 'files-full', files), poisons: state.poisons,
             entriesDigest: fullEntriesDigest({ entries, evicted }),
-            completeThroughMtimeMs: files.reduce((max, row) => Math.max(max, row.mtimeMs), 0) } };
+            completeThroughMtimeMs: files.reduce((max, row) => Math.max(max, row.mtimeMs), 0) },
+          backfill: kept() };
       } else {
-        index.fullReviewRuns = { entries: full?.entries ?? {}, evicted: full?.evicted ?? [], backfill: state };
+        index.fullReviewRuns = { entries: full?.entries ?? {}, evicted: full?.evicted ?? [], backfill: kept() };
       }
       writeBounded(path, index);
       return { complete, parsed };
