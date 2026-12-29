@@ -86,6 +86,7 @@ import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { writeAllSync } from '../lib/write-all-sync.mjs';
 import { claimCodexAttempt, readCodexUsageLimitHold } from '../conveyor/run-quality-record.mjs';
+import { createClaudeLimitHold } from '../lib/claude-limit-hold.mjs';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { DEFAULT_LENS, REVIEW_EFFECTS, SECURITY_SEAT_STEP, scopedRereviewFacts, seatSecurityForTouchSet, securitySeatFromRun } from './review-pr.mjs';
@@ -603,14 +604,17 @@ export function classifyErrorClass(error) {
  * The wait gate of the required Codex seat: null while there is no usage-limit hold, `{attempt:true}` for the one
  * caller that claims this hour's try, else `{wait}`. Every input comes off the shared scorecard store.
  */
-export function createSeatGate({ read, claim = claimCodexAttempt, now = Date.now } = {}) {
-  return () => {
+export function createSeatGate({ read, claim = claimCodexAttempt, now = Date.now, claude = createClaudeLimitHold({ now }) } = {}) {
+  const gate = ({ provider = 'codex' } = {}) => {
+    if (provider === 'claude') return claude?.gate() ?? null;
     const at = now();
     const hold = readCodexUsageLimitHold(at, read ? { read } : undefined);
     if (!hold) return null;
     if (hold.attemptDue && claim(hold, at)) return { attempt: true };
     return { wait: { provider: 'codex', reason: hold.reason, retryAt: new Date(hold.nextAttemptAt).toISOString() } };
   };
+  gate.claude = claude;
+  return gate;
 }
 
 export function errorDebugLogPath(env = process.env) {

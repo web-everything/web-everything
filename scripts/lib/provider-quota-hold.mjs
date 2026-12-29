@@ -90,6 +90,55 @@ export function codexUsageLimitHold(records, now) {
   };
 }
 
+// ── Claude's account limit, for the REQUIRED review seat ────────────────────────────────────────────────────────
+// Its own small state (`./claude-limit-hold.mjs`), not a scorecard row: a row there would also steer build routing.
+export const CLAUDE_LIMIT_MAX_HOLD_MS = CODEX_MAX_HOLD_MS;
+export const CLAUDE_PAUSE_MAX_MS = 4 * QUOTA_COOLOFF_MS;
+
+/** The pause after the Nth refusal that named no reset time: 1 h, 2 h, then 4 h. Never under an hour. */
+export function claudePauseMs(tries) {
+  return Math.min(QUOTA_COOLOFF_MS * 2 ** Math.max(0, tries - 1), CLAUDE_PAUSE_MAX_MS);
+}
+
+/** Wall-clock parts of `at` in `zone`, as if they were UTC. */
+function wallInZone(at, zone) {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+    .formatToParts(new Date(at)).map((p) => [p.type, p.value]));
+  return Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute));
+}
+
+/**
+ * The reset time a Claude limit answer names (epoch ms), e.g. `resets Jan 1, 2027 at 3pm (America/Toronto)`,
+ * `resets Jan 1 at 3:30pm (…)` or `resets 3pm (…)`. Unreadable, past or more than eight days away: `null`.
+ */
+export function claudeResetAt(text, now) {
+  if (!isQuotaError(text)) return null;
+  const m = /· resets (?:([A-Z][a-z]{2}) (\d{1,2})(?:, (\d{4}))?(?:,| at) )?(\d{1,2})(?::(\d{2}))?\s?([ap])m(?: \(([A-Za-z_+\-/0-9]{1,60})\))?/.exec(text);
+  if (!m) return null;
+  const hour = (Number(m[4]) % 12) + (m[6] === 'p' ? 12 : 0);
+  const minute = Number(m[5] ?? 0);
+  if (Number(m[4]) < 1 || Number(m[4]) > 12 || minute > 59) return null;
+  try {
+    const zone = m[7] ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const today = new Date(wallInZone(now, zone));
+    const month = m[1] ? MONTHS.indexOf(m[1]) : today.getUTCMonth();
+    if (month < 0) return null;
+    const toEpoch = (wall) => {
+      const first = wall - (wallInZone(wall, zone) - wall);
+      return wall - (wallInZone(first, zone) - first);
+    };
+    const year = m[3] ? Number(m[3]) : today.getUTCFullYear();
+    let at = toEpoch(Date.UTC(year, month, m[2] ? Number(m[2]) : today.getUTCDate(), hour, minute));
+    if (at <= now && !m[3]) {
+      // No date: tomorrow. No year: next year (a December answer naming January).
+      at = m[1] ? toEpoch(Date.UTC(year + 1, month, Number(m[2]), hour, minute))
+        : toEpoch(Date.UTC(year, month, today.getUTCDate() + 1, hour, minute));
+    }
+    return at > now && at - now <= CLAUDE_LIMIT_MAX_HOLD_MS ? at : null;
+  } catch { return null; }
+}
+
 export function providerQuotaHold(records, provider, now) {
   if (provider === 'codex') {
     const limit = codexUsageLimitHold(records, now);

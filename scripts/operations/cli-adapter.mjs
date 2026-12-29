@@ -1157,8 +1157,22 @@ export async function driveRun({
   };
 
   // A required seat never skips and never moves provider: it has no graceful path and no answer of its own yet.
-  const isRequiredCodexSeat = (request) => request?.providerName === 'codex' && request.gracefulOnUnavailable !== true
-    && !request.skipSpawn && request.seatProvider == null;
+  const isRequiredSeat = (request, provider) => request != null && request.gracefulOnUnavailable !== true
+    && !request.skipSpawn
+    // A shadow seat's answer still comes from Claude, so it is as required as a plain Claude seat.
+    && (request.seatProvider == null || (provider === 'claude' && request.seatProvider.mode === 'shadow'))
+    && (provider === 'codex' ? request.providerName === 'codex' : (request.providerName ?? judge.providerName ?? 'claude') === 'claude');
+  const isRequiredCodexSeat = (request) => isRequiredSeat(request, 'codex');
+  const isRequiredClaudeSeat = (request) => isRequiredSeat(request, 'claude');
+  // The Claude limit hold (`createSeatGate`). Without it (another caller, a test stub) Claude behaves as before.
+  const claudeHold = seatGate?.claude ?? null;
+  // The account a required Claude seat was asked under: read once as it starts, and it goes with that seat's result.
+  const startedAs = new WeakMap();
+  const askSeat = (request, ...rest) => {
+    if (claudeHold && isRequiredClaudeSeat(request)) startedAs.set(request, claudeHold.account());
+    return judge(request, ...rest);
+  };
+  const headOf = () => ({ repo: current.input?.repo, pr: current.input?.pr, head: current.findings?.read?.netBasis?.rev ?? null });
   let gatePassed = false;
   /** Stop without a failure: keep what answered, and say who is awaited and until when. */
   const waitForProvider = (wait) => {
@@ -1167,10 +1181,19 @@ export async function driveRun({
     store.write(current);
     return { run: current, stopped: 'waiting-provider', error: null, applied, wait: current.providerWait };
   };
-  const refusedByLimit = (error, request) => seatGate != null && error?.usageLimit === true && isRequiredCodexSeat(request);
+  // The provider whose limit refused this required seat, or null.
+  const refusedByLimit = (error, request) => {
+    if (seatGate == null) return null;
+    if (error?.usageLimit === true && isRequiredCodexSeat(request)) return 'codex';
+    return claudeHold && error?.quota === true && isRequiredClaudeSeat(request) ? 'claude' : null;
+  };
   // Only a hold that stands may make a wait. Without one (null here) the caller takes the old error path.
-  const waitAfterRefusal = () => {
-    const wait = seatGate({ provider: 'codex' })?.wait;
+  const waitAfterRefusal = (provider, error, request) => {
+    if (provider === 'claude') {
+      const unsaved = claudeHold.refused({ ...headOf(), text: error.telemetry?.failureText ?? '', startedAs: startedAs.get(request) });
+      if (unsaved?.wait) return waitForProvider(unsaved.wait);
+    }
+    const wait = seatGate({ provider })?.wait;
     return wait ? waitForProvider(wait) : null;
   };
 
@@ -1220,18 +1243,26 @@ export async function driveRun({
       // resume as a sequential spawn, so the record differs only in its step timings (which show the real overlap).
       let attempted = false;
       if (seatGate && !gatePassed) {
-        const required = planJudgeBatch(current, { registry })
-          .filter((s) => !prefilled.has(s.step) && isRequiredCodexSeat(s.request));
-        const gate = required.length ? seatGate({ provider: 'codex' }) : null;
-        if (gate?.wait) return waitForProvider(gate.wait);
-        if (gate?.attempt) {
-          log(`provider hold: run ${current.id} trying codex once before any other seat starts`);
-          for (const seat of await runJudgeBatch({ batch: required, judge, clock, seatLanes, log, onSeat: recordSeat })) prefilled.set(seat.step, seat);
-          const refused = required.map((s) => prefilled.get(s.step)).find((s) => !s.ok && s.error?.usageLimit === true);
-          const waiting = refused && waitAfterRefusal();
-          if (waiting) return waiting;
-          attempted = true;
-          gatePassed = true;
+        for (const provider of claudeHold ? ['claude', 'codex'] : ['codex']) {
+          const required = planJudgeBatch(current, { registry })
+            .filter((s) => !prefilled.has(s.step) && isRequiredSeat(s.request, provider));
+          const gate = required.length ? seatGate({ provider }) : null;
+          if (gate?.wait) {
+            if (provider === 'claude') claudeHold.held(headOf());
+            return waitForProvider(gate.wait);
+          }
+          if (gate?.attempt) {
+            log(`provider hold: run ${current.id} trying ${provider} once before any other seat starts`);
+            for (const seat of await runJudgeBatch({ batch: required, judge: askSeat, clock, seatLanes, log, onSeat: recordSeat })) prefilled.set(seat.step, seat);
+            const refused = required.map((s) => prefilled.get(s.step)).find((s) => !s.ok && refusedByLimit(s.error, s.request) === provider);
+            const waiting = refused && waitAfterRefusal(provider, refused.error, refused.request);
+            if (waiting) return waiting;
+            if (provider === 'claude' && required.every((s) => prefilled.get(s.step).ok)) {
+              for (const s of required) claudeHold.answered({ askedAt: prefilled.get(s.step).startedAt, startedAs: startedAs.get(s.request) });
+            }
+            attempted = true;
+            gatePassed = true;
+          }
         }
       }
       if (parallelJudges && (attempted || !prefilled.has(stepName))) {
@@ -1239,13 +1270,14 @@ export async function driveRun({
         const batch = planJudgeBatch(current, { registry }).filter((s) => !prefilled.has(s.step));
         if (batch.length > 1) {
           log(`parallel seats: run ${current.id} starting ${batch.length} seats together (${batch.map((s) => s.step).join(', ')})`);
-          for (const seat of await runJudgeBatch({ batch, judge, clock, seatLanes, log, onSeat: recordSeat })) prefilled.set(seat.step, seat);
+          for (const seat of await runJudgeBatch({ batch, judge: askSeat, clock, seatLanes, log, onSeat: recordSeat })) prefilled.set(seat.step, seat);
         }
       }
       const pre = prefilled.get(stepName);
       prefilled.delete(stepName);
       let returned;
       let finishedAt = null;
+      let askedAt = pre?.startedAt;
       if (pre && sameJudgeRequest(pre.request, current.pending.request)) {
         // The seat really started when the batch launched it, not when the engine reached it.
         current = restampStepStart(current, stepIndex, new Date(pre.startedAt).toISOString());
@@ -1255,7 +1287,8 @@ export async function driveRun({
           if (e?.telemetry) {
             current = { ...current, telemetry: [...(current.telemetry ?? []), normalizeJudgeTelemetry({ step: stepName, stepIndex, telemetry: { ...e.telemetry, model: e.telemetry.servedModel, lens: current.pending.request?.lens } })] };
           }
-          const waiting = refusedByLimit(e, pre.request) && waitAfterRefusal();
+          const limited = refusedByLimit(e, pre.request);
+          const waiting = limited && waitAfterRefusal(limited, e, pre.request);
           if (waiting) return waiting;
           current = saveRemainingSeats(current);
           store.write(current);
@@ -1276,7 +1309,8 @@ export async function driveRun({
           ? { step: stepName, request: current.pending.request, startedAt: clock(), finishedAt: null } : null;
         if (observation) recordSeat(observation);
         try {
-          returned = await judge(current.pending.request);
+          if (claudeHold) askedAt = clock();
+          returned = await askSeat(current.pending.request);
           if (observation) recordSeat({ ...observation, ok: true, value: returned, finishedAt: clock() });
         } catch (e) {
           if (observation) recordSeat({ ...observation, ok: false, finishedAt: clock() });
@@ -1285,13 +1319,15 @@ export async function driveRun({
             current = { ...current, telemetry: [...(current.telemetry ?? []), normalizeJudgeTelemetry({ step: current.pending.step, stepIndex, telemetry: { ...e.telemetry, model: e.telemetry.servedModel, lens: current.pending.request?.lens } })] };
             store.write(current);
           }
-          const waiting = refusedByLimit(e, current.pending.request) && waitAfterRefusal();
+          const limited = refusedByLimit(e, current.pending.request);
+          const waiting = limited && waitAfterRefusal(limited, e, current.pending.request);
           if (waiting) return waiting;
           if (e?.timedOut === true) return { run: current, stopped: 'juror-timeout', error: e, applied };
           throw e;
         }
       }
       const { value, telemetry } = unwrapJudgeOutcome(returned);
+      if (claudeHold && !pre?.telemetryRecorded && isRequiredClaudeSeat(current.pending.request)) claudeHold.answered({ askedAt, startedAs: startedAs.get(pre?.request ?? current.pending.request) });
       current = advance(current, {
         registry,
         resume: { step: current.pending.step, value, ...(telemetry ? { telemetry } : {}) },
