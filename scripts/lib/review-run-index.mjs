@@ -113,7 +113,8 @@ function unpackRows(path, name, value) {
 }
 /** Poison markers are never removed, so a long list is kept as its digest only. */
 const packPoisons = names => names.length <= INLINE_ROWS ? names : { digest: sha256(JSON.stringify(names)) };
-const samePoisons = (stored, names) => JSON.stringify(stored) === JSON.stringify(packPoisons(names));
+// An older index lists every name; that still answers when the lists are equal.
+const samePoisons = (stored, names) => JSON.stringify(stored) === JSON.stringify(Array.isArray(stored) ? names : packPoisons(names));
 const listReviewIds = dir => readdirSync(dir).filter(name => name.endsWith('.json')).map(name => name.slice(0, -5)).filter(reviewId);
 function poisonNames(path) {
   try { return readdirSync(`${path}.poison`).sort(); }
@@ -398,7 +399,18 @@ export function backfillAllReviewRuns({ runsDir, maxParsesPerCall = 50,
         try { return JSON.stringify(unpackRows(path, 'files-full', proof.files)) === JSON.stringify(files); }
         catch { return false; }
       };
-      if (sound && samePoisons(proof.poisons, poisons) && published()) return { complete: true, parsed };
+      // A pass is complete only with the table the name scan can use. An older index has the proof without it.
+      const tabled = () => {
+        const table = full.backfill;
+        if (table?.done !== true || table.version !== 3 || table.validationVersion !== FULL_VALIDATION_VERSION) return false;
+        try {
+          const rows = unpackRows(path, 'verified', table.verified);
+          return rows.length === files.length && sha256(JSON.stringify(rows)) === table.verifiedDigest;
+        } catch { return false; }
+      };
+      if (sound && samePoisons(proof.poisons, poisons) && published() && tabled()) return { complete: true, parsed };
+      // While the table is rebuilt a sound proof stays; readers still compare it with every current file.
+      const held = sound ? { completeness: proof } : {};
       // What was verified is kept across passes. A published proof that no longer checks out, or a table without
       // its matching digest, is dropped: every record is then verified again.
       let prior;
@@ -422,7 +434,7 @@ export function backfillAllReviewRuns({ runsDir, maxParsesPerCall = 50,
         verifiedDigest: sha256(JSON.stringify(state.verified)) });
       if (complete) {
         if (JSON.stringify(files) !== JSON.stringify(listing(runsDir, list, stat))) {
-          index.fullReviewRuns = { entries: full?.entries ?? {}, evicted: full?.evicted ?? [], backfill: kept() };
+          index.fullReviewRuns = { entries: full?.entries ?? {}, evicted: full?.evicted ?? [], ...held, backfill: kept() };
           writeBounded(path, index);
           throw Error('review listing changed during backfill');
         }
@@ -439,7 +451,7 @@ export function backfillAllReviewRuns({ runsDir, maxParsesPerCall = 50,
             completeThroughMtimeMs: files.reduce((max, row) => Math.max(max, row.mtimeMs), 0) },
           backfill: kept() };
       } else {
-        index.fullReviewRuns = { entries: full?.entries ?? {}, evicted: full?.evicted ?? [], backfill: kept() };
+        index.fullReviewRuns = { entries: full?.entries ?? {}, evicted: full?.evicted ?? [], ...held, backfill: kept() };
       }
       writeBounded(path, index);
       return { complete, parsed };

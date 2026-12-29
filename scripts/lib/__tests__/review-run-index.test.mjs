@@ -1106,6 +1106,102 @@ it('an append that loses the lock during the full build-up does not stop it fini
   expect(readCompleteReviewRunsForPr(s.f.runsDir, s.f.repo, s.f.pr)).toEqual([s.f.run.id]);
 });
 
+// The completed index main writes: inline rows and marker names, no verified table, indented.
+function writeMainIndex(f, ids, stat, poisons) {
+  const files = [...ids].sort().map(id => {
+    const s = stat(id);
+    return { id, mtimeMs: s.mtimeMs, identity: [s.dev, s.ino, s.size, s.ctimeMs, s.birthtimeMs] };
+  });
+  const entries = { [`${f.repo}#${f.pr}`]: [{ id: f.run.id, mtimeMs: 2000 }] }, evicted = [];
+  writeFileSync(reviewRunIndexPath(f.runsDir), `${JSON.stringify({ version: 2, entries: {}, fullReviewRuns: { entries, evicted,
+    completeness: { validationVersion: 1, all: true, files, poisons,
+      entriesDigest: createHash('sha256').update(JSON.stringify([entries, evicted])).digest('hex'),
+      completeThroughMtimeMs: 2000 } } }, null, 2)}\n`);
+}
+it.each([0, 1200])('a completed index from main gets its verified table, and answers meanwhile (%i poison markers)', markers => {
+  const { f, ids, io } = manyRecords(6021), path = reviewRunIndexPath(f.runsDir);
+  ids.push(f.run.id);
+  const read = id => id === f.run.id ? f.run : io.read(id);
+  const names = Array.from({ length: markers }, (_, i) => `marker-${String(i).padStart(4, '0')}`);
+  if (markers) { mkdirSync(`${path}.poison`); for (const name of names) writeFileSync(join(`${path}.poison`, name), ''); }
+  writeMainIndex(f, ids, io.stat, names);
+  const answer = () => readCompleteReviewRunsForPr(f.runsDir, f.repo, f.pr, io);
+  expect(answer()).toEqual([f.run.id]);
+  const args = { ...f, ...io, read, maxParsesPerCall: 300 };
+  let calls = 0, result;
+  do {
+    result = backfillAllReviewRuns(args);
+    expect(result.parsed).toBeLessThanOrEqual(300);
+    expect(answer()).toEqual([f.run.id]);
+  } while (!result.complete && ++calls < 30);
+  expect(result.complete).toBe(true);
+  expect(readVerifiedOtherPrRecords(f.runsDir, f.repo, f.pr, ids, { stat: io.stat }).size).toBe(6021);
+  expect(backfillAllReviewRuns(args)).toEqual({ complete: true, parsed: 0 });
+});
+it.each([
+  ['removed', (full, side) => { delete full.backfill; rmSync(side); }],
+  ['damaged', (_full, side) => writeFileSync(side, '[]\n')],
+  ['of an older validation version', full => { full.backfill.validationVersion = 0; }],
+])('a finished pass whose verified table is %s is built again, not reported complete', (_kind, change) => {
+  const { f, ids, io } = manyRecords(1200), path = reviewRunIndexPath(f.runsDir);
+  const args = { ...f, ...io, maxParsesPerCall: 300 };
+  while (!backfillAllReviewRuns(args).complete);
+  const index = JSON.parse(readFileSync(path, 'utf8'));
+  change(index.fullReviewRuns, `${path}.verified`);
+  writeFileSync(path, JSON.stringify(index));
+  const skipped = () => readVerifiedOtherPrRecords(f.runsDir, f.repo, f.pr, ids, { stat: io.stat }).size;
+  expect(skipped()).toBe(0);
+  for (let call = 0; call < 3; call++) {
+    expect(backfillAllReviewRuns(args)).toEqual({ complete: false, parsed: 300 });
+    expect(readCompleteReviewRunsForPr(f.runsDir, f.repo, f.pr, io)).toEqual([]);
+  }
+  expect(backfillAllReviewRuns(args)).toEqual({ complete: true, parsed: 300 });
+  expect(skipped()).toBe(1200);
+});
+it('a skipped record rewritten during the scan into a rejection of this request is read', () => {
+  const s = cappedStore(); s.fill();
+  let rewritten = false;
+  const result = readDrainRedTeamEvidence({ ...s.args, read: id => {
+    const run = s.args.read(id);
+    if (!rewritten) {
+      rewritten = true;
+      s.put({ ...s.others[0], input: s.f.run.input, verdict: { verdict: 'changes' },
+        stepTimings: [{ step: 'read', stepIndex: 0, startedAt: new Date(50_000).toISOString() }] });
+    }
+    return run;
+  } });
+  expect(rewritten).toBe(true);
+  expect(result.loopPayload.verdict).toEqual({ verdict: 'changes' });
+});
+it('a store within the budget has every record read, even with a verified table', () => {
+  const s = cappedStore(); s.fill();
+  readDrainRedTeamEvidence({ ...s.args, scanSettings: { file: { runs: { scan: { maxParses: 21 } } }, platform: {}, env: {} } });
+  expect([...s.reads].sort()).toEqual([s.f.run.id, ...s.others.map(run => run.id)].sort());
+});
+it.each(['files-full', 'verified'])('a valid %s side file over 8 MiB is refused', name => {
+  const { f, ids, io } = manyRecords(1200), path = reviewRunIndexPath(f.runsDir);
+  while (!backfillAllReviewRuns({ ...f, ...io, maxParsesPerCall: 300 }).complete);
+  const rows = readFileSync(`${path}.${name}`, 'utf8');
+  const answer = () => name === 'verified'
+    ? readVerifiedOtherPrRecords(f.runsDir, f.repo, f.pr, ids, { stat: io.stat }).size
+    : readCompleteReviewRunsForPr(f.runsDir, f.repo, f.pr, io);
+  // Padding keeps the JSON and, with the digest updated, leaves size as the only reason to refuse.
+  for (const [bytes, expected] of [[8 * 1024 * 1024, name === 'verified' ? 1200 : []], [8 * 1024 * 1024 + 1, name === 'verified' ? 0 : null]]) {
+    const text = rows + ' '.repeat(bytes - Buffer.byteLength(rows));
+    writeFileSync(`${path}.${name}`, text);
+    const index = JSON.parse(readFileSync(path, 'utf8')), full = index.fullReviewRuns;
+    const ref = name === 'verified' ? full.backfill.verified : full.completeness.files;
+    ref.digest = createHash('sha256').update(text).digest('hex');
+    writeFileSync(path, JSON.stringify(index));
+    expect(answer()).toEqual(expected);
+  }
+});
+it.each([backfillReviewRunIndex, backfillAllReviewRuns])('24,001 records are refused (%#)', backfill => {
+  const { f, io } = manyRecords(24_001), warnings = [];
+  expect(backfill({ ...f, ...io, openPrs: new Set([f.pr]), warn: message => warnings.push(message) })).toEqual({ complete: false, parsed: 0 });
+  expect(warnings.join(' ')).toMatch(/snapshot oversized.*inspect omitted runs/);
+});
+
 describe('oversized or legacy incomplete index cannot prove absence', () => {
   const fullMaxBytes = 4 * 1024 * 1024;
   const now = () => 10_000;
