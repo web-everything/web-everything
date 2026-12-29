@@ -501,12 +501,16 @@ export function buildPreventionQueueEntry({ repo, pr, runId, finding } = {}) {
  * @param {{repo: string, pr: number|string, runId: string, findings: object[]}} o
  * @returns {{kind: string, summary: string, area: string, suggestion: string}}
  */
-export function buildFollowUpQueueEntry({ repo, pr, runId, findings = [] } = {}) {
+export function buildFollowUpQueueEntry({ repo, pr, runId, findings = [], digest = null } = {}) {
+  // The landing job has no finding objects, only the card body: its list after the first blank line.
+  const listed = digest == null ? findings.map(roundCardLine).join(' ')
+    : String(digest).slice(String(digest).indexOf('\n\n') + 1).trim() || "see the request's comment";
+  const count = digest == null ? `${findings.length} ` : '';
   return {
     kind: 'improvement',
-    summary: sanitizeCardField(`${repo}#${pr} was accepted with ${findings.length} follow-up finding(s) and their card was not filed.`, FIELD_CAPS.summary),
+    summary: sanitizeCardField(`${repo}#${pr} was accepted with ${count}follow-up finding(s) and their card was not filed.`, FIELD_CAPS.summary),
     area: 'review-loop follow-up card not filed',
-    suggestion: sanitizeCardField(`File them as one backlog item (run ${runId}): ${findings.map(roundCardLine).join(' ')}`,
+    suggestion: sanitizeCardField(`File them as one backlog item (run ${runId}): ${listed}`,
       FIELD_CAPS.suggestion, { keepBackticks: true }),
   };
 }

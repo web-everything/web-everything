@@ -17,8 +17,15 @@ import { CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
 
 const repo = 'web-everything/web-everything', head = 'a'.repeat(40), PLAIN = 'blocks/button/button.ts';
 
+// The builder never writes a blank scope itself; one test asks for it to reach the caller's own check.
+const blankScope = vi.hoisted(() => ({ on: false }));
+vi.mock('../../lib/review-loop-policy.mjs', async importOriginal => {
+  const original = await importOriginal();
+  return { ...original, buildRoundCardsFilingInput: o => ({ ...original.buildRoundCardsFilingInput(o), ...(blankScope.on ? { scope: '   ' } : {}) }) };
+});
+
 beforeEach(() => { vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '1'); });
-afterEach(() => { vi.unstubAllEnvs(); });
+afterEach(() => { blankScope.on = false; vi.unstubAllEnvs(); });
 
 const reader = ({ paths = [PLAIN], labels = ['review:pending'] } = {}) => ({ pr, repo: r }) => ({
   state: 'OPEN', clearerId: undefined, createdAt: '', comments: [],
@@ -33,7 +40,8 @@ const CLEAN = { summary: 'nothing blocking', findings: [] };
 const finding = (o = {}) => ({ summary: 'the guard is inverted', file: PLAIN, line: 4, disposition: 'blocker', impactIfUnfixed: 'degraded', ...o });
 const BLOCKING = { summary: 'one blocker', findings: [finding()] };
 const BROKEN = { summary: 'one break', findings: [finding({ verdict: 'CONFIRMED', impactIfUnfixed: 'broken' })] };
-const MISSING_TEST = finding({ summary: 'COVERAGE: no test pins the refusal', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' });
+// A referral with no category counts as security, so a claim that may be dropped or followed up names one.
+const MISSING_TEST = finding({ summary: 'COVERAGE: no test pins the refusal', verdict: 'CONFIRMED', impactIfUnfixed: 'broken', category: 'coverage' });
 
 function reduce({ correctness = BLOCKING, security = CLEAN, ...o } = {}) {
   const readPr = reader(o);
@@ -93,7 +101,7 @@ describe('review: ordinary findings become follow-ups', () => {
   });
 
   it('beside a real break the missing-test referral is dropped and the break is still referred', () => {
-    const v = reduce({ correctness: { summary: 's', findings: [MISSING_TEST, ...BROKEN.findings] } });
+    const v = reduce({ correctness: { summary: 's', findings: [MISSING_TEST, { ...BROKEN.findings[0], category: 'logic' }] } });
     expect(v.verdict).toBe('changes');
     expect(v.referrals.map(r => r.original.summary)).toEqual(['the guard is inverted']);
     expect(v.followUps).toBeUndefined();
@@ -142,16 +150,16 @@ describe('review: ordinary findings become follow-ups', () => {
 });
 
 describe('review loop: the follow-up card never stands before the merge', () => {
-  async function loop(fileItem, { json = false, appendLearning = vi.fn(() => ({ path: 'pool.jsonl' })) } = {}) {
+  async function loop(fileItem, { json = false, appendLearning = vi.fn(() => ({ path: 'pool.jsonl' })), first = BLOCKING, store = createMemoryRunStore(), resume = false } = {}) {
     const publishNeedsYou = vi.fn();
     const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
     const registry = createRegistry();
     registry.register(declaration);
     const seen = [];
     let calls = 0;
-    const out = await runReviewLoopOnce({ declaration, registry, argv: ['--pr=1234', `--repo=${repo}`, ...(json ? ['--json'] : [])], store: createMemoryRunStore(), appendLearning, publishNeedsYou,
+    const out = await runReviewLoopOnce({ declaration, registry, argv: resume ? ['--resume=r-follow-up'] : ['--pr=1234', `--repo=${repo}`, ...(json ? ['--json'] : [])], store, appendLearning, publishNeedsYou,
       sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async payload => { seen.push({ type, payload }); return { ok: true }; }])),
-      makeJudge: () => async () => judgeOutcome(calls++ === 0 ? BLOCKING : CLEAN, {}), mintRunId: () => 'r-follow-up', fileItem,
+      makeJudge: () => async () => judgeOutcome(calls++ === 0 ? first : CLEAN, {}), mintRunId: () => 'r-follow-up', fileItem,
       findFiledRoundCards: () => null, findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
       advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null });
     return { out, seen, appendLearning, publishNeedsYou };
@@ -177,14 +185,98 @@ describe('review loop: the follow-up card never stands before the merge', () => 
     expect(fromReview).not.toHaveBeenCalled();
     const job = async result => {
       const publishNeedsYou = vi.fn();
-      await runLandPreventionCardCli(argv, { land: async () => result, publishNeedsYou, write: () => {}, writeErr: () => {} });
-      return publishNeedsYou;
+      const appendLearning = vi.fn();
+      await runLandPreventionCardCli(argv, { land: async () => result, publishNeedsYou, appendLearning, write: () => {}, writeErr: () => {} });
+      return Object.assign(publishNeedsYou, { appendLearning });
     };
     expect(await job({ ok: true, step: 'done' })).not.toHaveBeenCalled();
     const failed = await job({ ok: false, step: 'acquire', reason: 'no lane free; token_x=madeupvalue' });
     expect(failed).toHaveBeenCalledTimes(1);
     expect(failed.mock.calls[0][0]).toMatchObject({ repo, pr: 1234, head, kind: 'follow-up-findings-unfiled' });
     expect(JSON.stringify(failed.mock.calls)).not.toContain('madeupvalue');
+    expect(failed.appendLearning).toHaveBeenCalledTimes(1);
+    const [entry] = failed.appendLearning.mock.calls[0];
+    expect(entry.suggestion).toContain('the guard is inverted');
+    expect(validateEntry(entry).errors).toEqual([]);
+    expect(JSON.stringify(entry)).not.toContain('madeupvalue');
+  });
+
+  it('a job that dies reading its arguments still pools the findings and asks for a person', async () => {
+    const publishNeedsYou = vi.fn(), appendLearning = vi.fn(), land = vi.fn();
+    const { code } = await runLandPreventionCardCli(['--title=t', '--kind=story', '--size=2', '--digest=why\n\n1. the guard is inverted', '--scope=',
+      '--queue=true', '--session=job-1', `--unfiled-repo=${repo}`, '--unfiled-pr=1234', `--unfiled-head=${head}`],
+    { land, publishNeedsYou, appendLearning, write: () => {}, writeErr: () => {} });
+    expect(code).toBe(1);
+    expect(land).not.toHaveBeenCalled();
+    expect(publishNeedsYou.mock.calls[0][0]).toMatchObject({ repo, pr: 1234, head, kind: 'follow-up-findings-unfiled' });
+    expect(appendLearning.mock.calls[0][0].suggestion).toContain('the guard is inverted');
+  });
+
+  it('a follow-up that cites no file is not queued without a scope: it goes to the learnings pool', async () => {
+    const fileItem = vi.fn(async () => ({ code: 0, lines: ['{}'] }));
+    const { out, appendLearning } = await loop(fileItem, { first: { summary: 's', findings: [finding({ file: undefined, line: undefined })] } });
+    expect(out.run.findings.confirm).toBe('accept');
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(appendLearning).toHaveBeenCalledTimes(1);
+    expect(out.lines.join('\n')).toContain('follow-up card NOT filed');
+  });
+
+  it('a scope of blanks counts as empty', async () => {
+    blankScope.on = true;
+    const fileItem = vi.fn(async () => ({ code: 0, lines: ['{}'] }));
+    const { appendLearning } = await loop(fileItem);
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(appendLearning).toHaveBeenCalledTimes(1);
+  });
+
+  it('a filing that ended well but cannot be read is not filed again on a resume', async () => {
+    const store = createMemoryRunStore();
+    const fileItem = vi.fn(async () => ({ code: 0, lines: ['not json'] }));
+    await loop(fileItem, { store });
+    await loop(fileItem, { store, resume: true });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('the failure branch reads --name value, stays silent on a dry run, and passes no NaN and no empty list', async () => {
+    const job = async argv => {
+      const publishNeedsYou = vi.fn(), appendLearning = vi.fn(), printed = [];
+      await runLandPreventionCardCli(argv, { land: vi.fn(), publishNeedsYou, appendLearning, write: () => {}, writeErr: l => printed.push(l) });
+      return { publishNeedsYou, appendLearning, printed };
+    };
+    const spaced = await job(['--unfiled-repo', repo, '--unfiled-pr', '1234', '--digest', 'why\n\n1. the guard is inverted']);
+    expect(spaced.publishNeedsYou.mock.calls[0][0]).toMatchObject({ repo, pr: 1234 });
+    expect(spaced.appendLearning.mock.calls[0][0].suggestion).toContain('the guard is inverted');
+    for (const dry of [['--dry-run'], ['--dry-run=true'], ['--dry-run', 'true']]) {
+      const silent = await job([`--unfiled-repo=${repo}`, '--unfiled-pr=1234', ...dry]);
+      expect(silent.publishNeedsYou, dry.join(' ')).not.toHaveBeenCalled();
+      expect(silent.appendLearning, dry.join(' ')).not.toHaveBeenCalled();
+    }
+    for (const bad of ['abc', '-1', '1.5']) {
+      const odd = await job([`--unfiled-repo=${repo}`, `--unfiled-pr=${bad}`]);
+      expect(odd.publishNeedsYou.mock.calls[0][0].pr, bad).toBeNull();
+      expect(JSON.stringify(odd.appendLearning.mock.calls), bad).not.toContain('NaN');
+    }
+    const [entry] = (await job([`--unfiled-repo=${repo}`, '--unfiled-pr=1234'])).appendLearning.mock.calls[0];
+    expect(entry.suggestion).toContain("see the request's comment");
+    expect(entry.summary).not.toContain('0 follow-up');
+    expect(validateEntry(entry).errors).toEqual([]);
+  });
+
+  it('the failure branch prints the class of its own errors, never their text', async () => {
+    const printed = [], boom = () => { throw new TypeError('token_x=madeupvalue'); };
+    await runLandPreventionCardCli([`--unfiled-repo=${repo}`, '--unfiled-pr=1234'],
+      { publishNeedsYou: boom, appendLearning: boom, write: () => {}, writeErr: l => printed.push(l) });
+    expect(printed.filter(l => l.includes('TypeError'))).toHaveLength(2);
+    expect(printed.join('')).not.toContain('madeupvalue');
+  });
+
+  it('a resume of a completed run does not queue the card again', async () => {
+    const store = createMemoryRunStore();
+    const fileItem = vi.fn(async () => ({ code: 0, lines: [JSON.stringify({ verdict: { num: null, rel: null }, queued: true, handle: 'pid:1' })] }));
+    await loop(fileItem, { store });
+    const { out } = await loop(fileItem, { store, resume: true });
+    expect(out.run.findings.confirm).toBe('accept');
+    expect(fileItem).toHaveBeenCalledTimes(1);
   });
 
   it('accepts, then files one card with the finding; the comment names the follow-ups', async () => {

@@ -18,7 +18,9 @@ import { reviewedHeadsOf } from '../../conveyor/mechanical-round-cap.mjs';
 import { fullReviewAnchor } from '../review-pr-io.mjs';
 import { AUTOMATION_LOGINS } from '../../lib/marker-authorship.mjs';
 import { hadSecurityFinding } from '../../lib/review-security-history.mjs';
-import { SECURITY_MARKS, redTeamBrokePr, securityMark } from '../../lib/review-red-team-policy.mjs';
+import { SECURITY_MARKS, couldBeSecurity, followUpOnly, holdsNoWayIn, redTeamBrokePr, redTeamNoWayIn, securityMark } from '../../lib/review-red-team-policy.mjs';
+import { redTeamMarker } from '../../lib/red-team-gate.mjs';
+import { REVIEW_SEAT_DISPATCH_KIND } from '../../lib/provider-routing.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
 import { redTeamMayHaveBrokenPr } from '../../lib/review-red-team-history.mjs';
 import { buildMissRows, createRedTeamIo, runRedTeam, speculateRedTeam } from '../review-extra-seats.mjs';
@@ -368,6 +370,83 @@ describe('a security finding and a possible break are remembered', () => {
       expect(hadSecurityFinding([comment])).toBe(true);
       expect(reviewedHeadsOf(comment)).toContain(head);
       expect(fullReviewAnchor([comment], head)).toBe(head);
+    }
+  });
+
+  it('one test of category, class and text says what is about security; unsure is yes', () => {
+    const plain = { category: 'correctness', summary: 'the loop is wrong', impactIfUnfixed: 'cosmetic' };
+    const words = ['XSS', 'injection', 'auth', 'authentication', 'unauthorized', 'OAuth', 'bypass', 'access control', 'access-control',
+      'access_control', 'permission', 'secret', 'token', 'credential', 'CSRF', 'SSRF', 'path traversal', 'escaping', 'sandbox',
+      'sand-box', 'open redirect', 'deserialization', 'withheld', 'security', 'insecure', 'api_key', 'remote code execution'];
+    for (const word of words) {
+      for (const f of [{ ...plain, category: `correctness/${word}` }, { ...plain, summary: `a ${word} problem` },
+        { ...plain, findingClass: word }, { ...plain, alsoClasses: [word] }]) {
+        expect(couldBeSecurity(f), JSON.stringify(f)).toBe(true);
+        expect(holdsNoWayIn(f), JSON.stringify(f)).toBe(true);
+        expect(securityMark({ ...CLEAN, findings: [f] }), JSON.stringify(f)).toBe(SECURITY_MARKS.SEEN);
+        expect(redTeamNoWayIn({ repo, read: review().findings.read, loopPayload: { verdict: { ...CLEAN, findings: [f] } } }), JSON.stringify(f)).toBe(false);
+      }
+    }
+    for (const word of ['naming', 'layout', 'performance', 'docs', 'the author notes it', 'no test for the branch']) {
+      const f = { ...plain, summary: word };
+      expect(couldBeSecurity(f), word).toBe(false);
+      expect(holdsNoWayIn(f), word).toBe(false);
+      expect(securityMark({ ...CLEAN, findings: [f] }), word).toBe(SECURITY_MARKS.NONE);
+      expect(redTeamNoWayIn({ repo, read: review().findings.read, loopPayload: { verdict: { ...CLEAN, findings: [f] } } }), word).toBe(true);
+    }
+    for (const f of [{ ...plain, category: '' }, { ...plain, category: ' ' }, { summary: 'x', impactIfUnfixed: 'cosmetic' }, undefined, null]) {
+      expect(couldBeSecurity(f), JSON.stringify(f)).toBe(true);
+    }
+  });
+
+  it('the word test also knows the wider list, joined, camelCase and with / or . as blanks', () => {
+    const words = ['login', 'log in', 'logged in', 'sign in', 'signin', 'sign out', 'session', 'CORS', 'CSP', 'JWT', 'SSO', 'SQLi',
+      'sql injection', 'XXE', 'IDOR', 'impersonation', 'hijack', 'admin', 'exposed', 'innerHTML', 'wrong origin', 'postMessage',
+      'clickjacking', 'symlink', 'allowlist', 'signature', 'unsigned', 'certificate', 'another user', 'another tenant', 'who calls',
+      'authority', 'forges', 'shell', 'command execution', 'plaintext', 'cleartext', 'unencrypted', 'ReDoS', 'DoS',
+      'denial of service', 'TOCTOU', 'race condition', 'overflow', 'use after free', 'role', 'remoteCodeExecution',
+      'remotecodeexecution', 'prototypePollution', 'cross/site', 'access.control', 'sql.injection', 'jwtCheck', 'userRole'];
+    for (const word of words) {
+      expect(couldBeSecurity({ category: 'correctness', summary: `about ${word} here` }), word).toBe(true);
+    }
+    for (const word of ['the backlog in this list', 'a design in progress', 'it does that', 'rolled back', 'the scorer', 'naming', 'layout']) {
+      expect(couldBeSecurity({ category: 'correctness', summary: word }), word).toBe(false);
+    }
+  });
+
+  it('a referral counts as security when its claim has no category or is no object', () => {
+    const read = review().findings.read;
+    const ask = original => followUpOnly({ repo, read, verdict: CLEAN, referrals: [{ seat: 'judge', original }] });
+    expect(ask({ category: 'coverage', summary: 'no test' })).toBe(true);
+    for (const original of [{ summary: 'no test' }, { category: ' ', summary: 'no test' }, 'security', 'x', ['x'], 7, null, undefined]) {
+      expect(ask(original), JSON.stringify(original)).toBe(false);
+    }
+  });
+
+  it('each re-check state says the same through the stored row and the rendered comment', () => {
+    const row = over => ({ dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: 'red-team', repo, pr, status: 'ok',
+      confirmedMissCount: 0, foldedVerdict: 'accept', ...over });
+    const { confirmedByRecheck: _c, ...unchecked } = BREAK;
+    const states = [
+      ['confirmed', { ...unchecked, confirmedByRecheck: true }, 'ok', true],
+      ['not confirmed', { ...unchecked, confirmedByRecheck: false, filesRead: ['a.ts'], recheckReason: 'did not happen' }, 'ok', false],
+      ['unverifiable', { ...unchecked, unverifiable: true }, 'error', true],
+      ['nothing found', null, 'not-needed', false],
+    ];
+    for (const [name, finding, recheckStatus, counts] of states) {
+      const findings = finding ? [finding] : [];
+      const comment = { body: renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'm', findings, recheckStatus,
+        foldedVerdict: counts ? 'changes' : 'accept' }) };
+      expect(hadSecurityFinding([comment]), name).toBe(counts);
+      expect(redTeamBrokePr([row({ recheckStatus, findings, confirmedMissCount: finding?.confirmedByRecheck ? 1 : 0 })], pr, repo), name).toBe(counts);
+    }
+  });
+
+  it('a comment that never finished, an unconfirmed security finding and one without a category count', () => {
+    expect(hadSecurityFinding([{ body: redTeamMarker(pr, head) }])).toBe(true);
+    const { confirmedByRecheck: _c, ...unchecked } = BREAK;
+    for (const over of [{ category: 'security' }, { category: 'edge-case', summary: 'the token is logged' }, { category: undefined }]) {
+      expect(hadSecurityFinding([redTeam([{ ...unchecked, confirmedByRecheck: false, ...over }])]), JSON.stringify(over)).toBe(true);
     }
   });
 

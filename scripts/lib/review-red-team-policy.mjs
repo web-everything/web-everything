@@ -96,6 +96,36 @@ export function redTeamCardOnly(read) {
 /** The recorded reason code of a red team skipped because no fault here could let somebody in. */
 export const NO_WAY_IN = 'no-way-in';
 
+/** Words that make a finding one about security. Matched on lower-cased text with `-`, `_`, `/` and `.` read as blanks,
+ *  once as written and once with camelCase taken apart. Too many hits only cost time; a miss costs security. */
+const SECURITY_WORDS = new RegExp([
+  'secur', 'withheld', 'xss', 'xsrf', 'csrf', 'ssrf', 'cross ?site', 'inject', 'auth(?!or(?!i[sz]))', 'bypass',
+  'access ?control', 'permission', 'privilege', 'secret', 'token', 'credential', 'password', 'api ?key', 'private ?key',
+  'travers', 'escap', 'sand ?box', 'redirect', 'deseriali[sz]', 'vulnerab', 'exploit', 'attack', 'malicious', 'untrusted',
+  'saniti[sz]', 'spoof', 'forg(?:e|ing)', 'tamper', 'leak', 'disclos', 'remote ?code', 'code ?execution', '\\brce\\b',
+  'prototype ?pollution', 'cookie',
+  'login', '\\blog(?:s|ged|ging)? ?ins?\\b', '\\bsign(?:s|ed|ing)? ?(?:in|out)s?\\b', 'session', 'impersonat', 'hijack', 'admin',
+  'expos', 'inner ?html', 'wrong ?origin', 'post ?message', 'click ?jack', 'sym ?link', 'allow ?list', 'signature', 'unsigned',
+  'certificate', 'another ?user', 'another ?tenant', 'who ?calls', 'authority', 'shell', 'command ?execution', 'plain ?text',
+  'clear ?text', 'unencrypt', 'denial ?of ?service', 'toctou', 'race ?condition', 'overflow', 'use ?after ?free',
+  ...['cors', 'csp', 'jwt', 'sso', 'sqli', 'sql injection', 'xxe', 'idor', 'redos', 'dos', 'roles?'].map(w => `\\b${w}\\b`),
+].join('|'));
+const FINDING_TEXT = ['category', 'findingClass', 'summary', 'title', 'claim', 'detail', 'message', 'description',
+  'scenario', 'failure_scenario'];
+
+/**
+ * THE ONE SECURITY TEST of a finding, for the follow-up rule, the comment's mark and the exemption alike: its category,
+ * classes and text. Unsure is yes: no category, or anything that cannot be read. PURE.
+ */
+export function couldBeSecurity(f) {
+  if (isSecurityFinding(f)) return true;
+  if (typeof f.category !== 'string' || !f.category.trim()) return true;
+  const text = [...FINDING_TEXT.map(k => f[k]), ...(Array.isArray(f.alsoClasses) ? f.alsoClasses : [])]
+    .filter(v => typeof v === 'string').join(' \n ');
+  const apart = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  return [text, apart].some(t => SECURITY_WORDS.test(t.toLowerCase().replace(/[-_./\s]+/g, ' ')));
+}
+
 /** The sentence a review comment's `Net basis` line carries to say whether that round raised a security finding. It is
  *  read back by we:scripts/lib/review-security-history.mjs. */
 export const SECURITY_MARKS = Object.freeze({ NONE: ' Security findings: none.', SEEN: ' Security findings: seen.' });
@@ -106,7 +136,7 @@ export function securityMark(verdict) {
   const clean = Array.isArray(lenses) && lenses.includes('security') && [findings, deferredAdvisory, referrals].every(Array.isArray)
     && !verdict.uncorroboratedRetirements?.length && !verdict.referrals.some(r => r?.seat === 'judgeSecurity')
     && [...findings, ...deferredAdvisory, ...(verdict.admittedFindings ?? []), ...referrals.map(r => r?.original)]
-      .every(f => typeof f?.category === 'string' && f.category.trim() !== '' && !isSecurityFinding(f));
+      .every(f => !couldBeSecurity(f));
   return clean ? SECURITY_MARKS.NONE : SECURITY_MARKS.SEEN;
 }
 
@@ -125,7 +155,7 @@ export function redTeamNoWayIn({ repo, read, loopPayload } = {}) {
   if (!Object.values(VERDICTS).includes(verdict?.verdict) || ![verdict.lenses, verdict.findings, verdict.deferredAdvisory, verdict.referrals].every(Array.isArray)) return false;
   // The panel writes a finding's category as `<lens>` or `<lens>/<category>`; a referral is a confirmed serious claim.
   if (!verdict.lenses.includes('security') || verdict.referrals.length) return false;
-  if ([...verdict.findings, ...verdict.deferredAdvisory].some(f => typeof f?.category !== 'string' || !f.category.trim() || isSecurityFinding(f))) return false;
+  if ([...verdict.findings, ...verdict.deferredAdvisory].some(couldBeSecurity)) return false;
   return redTeamPathsNoWayIn({ repo, read });
 }
 
@@ -140,7 +170,7 @@ export const missingTestOnly = f => String(f?.summary ?? '').startsWith('COVERAG
  * unrecoverable one that is more than a missing test. PURE.
  */
 export function holdsNoWayIn(f) {
-  return isSecurityFinding(f) || !['cosmetic', 'degraded', 'broken', 'unrecoverable'].includes(f?.impactIfUnfixed)
+  return couldBeSecurity(f) || !['cosmetic', 'degraded', 'broken', 'unrecoverable'].includes(f?.impactIfUnfixed)
     || (['broken', 'unrecoverable'].includes(f.impactIfUnfixed) && !missingTestOnly(f));
 }
 
@@ -151,7 +181,7 @@ export function holdsNoWayIn(f) {
  */
 export function followUpOnly({ repo, read, verdict, referrals = [] } = {}) {
   if (read?.humanRequired === true || read?.openOperatorSendBacks?.length) return false;
-  if (!Array.isArray(referrals) || referrals.some(r => r?.seat === 'judgeSecurity' || isSecurityFinding(r?.original))) return false;
+  if (!Array.isArray(referrals) || referrals.some(r => r?.seat === 'judgeSecurity' || couldBeSecurity(r?.original))) return false;
   return redTeamNoWayIn({ repo, read, loopPayload: { verdict: { ...verdict, referrals: [] } } });
 }
 

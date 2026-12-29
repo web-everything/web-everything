@@ -5,7 +5,7 @@
 import { basisLineOf } from '../conveyor/mechanical-round-cap.mjs';
 import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
 import { parseRedTeamComment } from './red-team-gate.mjs';
-import { isSecurityFinding } from './red-team-run-result.mjs';
+import { couldBeSecurity } from './review-red-team-policy.mjs';
 
 /** What a review comment looks like, with or without its mark. */
 const REVIEW_COMMENT = /^## (?:Human review verdict |.*Advisory review \(informational only\))|^### Panel verdicts\s*$|^### Findings \(\d+\)\s*$|^\*\*.*THIS IS AN ADVISORY REVIEW/m;
@@ -13,9 +13,10 @@ const REVIEW_COMMENT = /^## (?:Human review verdict |.*Advisory review \(informa
 /** The mark at the end of a `Net basis` line; only the full-review anchor may follow it. */
 const MARK = / Security findings: (none|seen)\.(?: Full-review anchor: `[0-9a-f]{40}`\.)?$/;
 
-/** A red-team comment counts when it is not a finished result, or holds a confirmed, unrated or security finding. */
+/** A red-team comment counts when it is not a finished result, or holds a confirmed, unverifiable, unrated or security
+ *  finding. A re-check that could not run is a possible break, as the stored row with `recheckStatus: 'error'` is. */
 const redTeamCommentCounts = p => Boolean(p.shapedLines.length) || !(p.completedReview || p.policyClear)
-  || p.findings.some(f => f.confirmed || f.category === 'uncategorised' || isSecurityFinding(f));
+  || p.findings.some(f => f.confirmed || f.recheckOutcome === 'unverifiable' || f.category === 'uncategorised' || couldBeSecurity(f));
 
 /**
  * Did ANY earlier round of this pull request raise a security finding, or does its thread show a confirmed red-team

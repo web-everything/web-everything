@@ -1111,10 +1111,27 @@ async function driveReviewRound({
     let failed = null;
     try {
       const input = buildRoundCardsFilingInput({ repo, pr, head, decision });
-      if (!findFiledRoundCards(input, { head, fingerprint: roundCardsFindingsFingerprint(decision.cards) })) {
+      const fingerprint = roundCardsFindingsFingerprint(decision.cards);
+      const nowMs = Date.parse(now());
+      // A resume of a completed run comes here again: a landed card or a kept receipt answers it, as in the round-cards path.
+      const filedBefore = findFiledRoundCards(input, { head, fingerprint })
+        ?? retainedRoundCardsReceipt(outcome.run.input?.roundCardsFiling, { head, fingerprint, nowMs })
+        ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op: declaration.name, nowMs });
+      if (!filedBefore) {
+        // A card needs a scope; the landing job refuses an empty one before it does anything.
         // `unfiled`: a queued filing that fails later, in the landing job, is reported from there.
-        const filed = await fileItem({ ...input, unfiled: { repo, pr, head } });
+        const filed = String(input.scope ?? '').trim() ? await fileItem({ ...input, unfiled: { repo, pr, head } })
+          : { code: 1, lines: ['no follow-up finding cites a file, so the card has no scope'] };
         if (filed?.code !== 0) failed = refusalClass('filing-refused', filed?.lines);
+        else {
+          let payload = {};
+          try { payload = parseFiledPayload(filed.lines ?? []); } catch { /* filed, but its answer cannot be read */ }
+          const path = payload.verdict?.rel ?? null;
+          // Filed with no readable path: kept as queued, so a resume does not file it again while the receipt lives.
+          store.write({ ...outcome.run, input: { ...outcome.run.input, roundCardsFiling: { head, fingerprint,
+            num: payload.verdict?.num ?? null, path, queued: payload.queued === true || !path,
+            handle: payload.handle ?? null, at: now() } } });
+        }
       }
     } catch (e) {
       failed = describeErrorClass('filing-failed', e);

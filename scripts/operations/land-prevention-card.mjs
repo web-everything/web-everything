@@ -111,6 +111,8 @@ import {
 } from '../lib/card-dedupe.mjs';
 import { rulingCardTitle } from '../lib/locus-prefix-text.mjs';
 import { publishAttention } from './needs-you-feed.mjs';
+import { appendEntry } from '../conveyor/learnings-drop.mjs';
+import { buildFollowUpQueueEntry } from '../lib/review-loop-policy.mjs';
 
 import { raisedByFile, readRaisedBy, parseRaisedBy, raisedByKey } from '../lib/raised-by.mjs';
 import { removeFiledCards, salvageLaneCards } from '../lib/lane-card-salvage.mjs';
@@ -931,13 +933,45 @@ export async function runLandPreventionCardCli(argv = [], {
   writeErr = (line) => process.stderr.write(line),
   retract = (r) => postLandingRetraction(r, { write: writeErr }),
   publishNeedsYou = publishAttention,
+  appendLearning = appendEntry,
   ...deps
 } = {}) {
+  // The findings of an accept that was told "queued": no card came, so they go to the learnings pool and a person is asked.
+  const reportUnfiled = ({ unfiled, session, digest, step }) => {
+    let pooled = true;
+    const pr = Number.isSafeInteger(unfiled.pr) && unfiled.pr > 0 ? unfiled.pr : null;
+    // An error's text may hold a value: only its class is printed.
+    const errorClass = e => e?.constructor?.name ?? typeof e;
+    try {
+      appendLearning(buildFollowUpQueueEntry({ repo: unfiled.repo, pr: pr ?? '?', runId: session, digest: digest ?? '' }), { session });
+    } catch (e) {
+      pooled = false;
+      writeErr(`land-prevention-card: pooling the unfiled findings failed — ${errorClass(e)}\n`);
+    }
+    try {
+      publishNeedsYou({ ...unfiled, pr, kind: 'follow-up-findings-unfiled', title: '',
+        reason: `accepted, but the follow-up card job (${session}) failed at ${step}; the findings are in the PR comment${pooled ? ' and the learnings pool' : ''}` });
+    } catch (e) {
+      writeErr(`land-prevention-card: needs-you for the unfiled findings failed — ${errorClass(e)}\n`);
+    }
+  };
   let input;
   try {
     input = parseLandPreventionCardArgv(argv);
   } catch (e) {
     writeErr(`error: ${String(e?.message ?? e)}\n`);
+    const list = Array.isArray(argv) ? argv.map(String) : [];
+    // `--name=value` or `--name value`; a bare `--name` is 'true', as the parser reads it.
+    const flag = name => {
+      const i = list.findIndex(a => a === `--${name}` || a.startsWith(`--${name}=`));
+      if (i < 0) return '';
+      if (list[i] !== `--${name}`) return list[i].slice(name.length + 3);
+      return list[i + 1] === undefined || list[i + 1].startsWith('--') ? 'true' : list[i + 1];
+    };
+    if (flag('unfiled-repo') && flag('unfiled-pr') && ['', 'false'].includes(flag('dry-run'))) {
+      reportUnfiled({ unfiled: { repo: flag('unfiled-repo'), pr: Number(flag('unfiled-pr')), head: flag('unfiled-head') },
+        session: flag('session') || 'prevention-card', digest: flag('digest'), step: 'reading its arguments' });
+    }
     return { code: 1, result: null };
   }
   write(`land-prevention-card: starting (session ${input.session}) — pid ${process.pid}\n`);
@@ -954,12 +988,7 @@ export async function runLandPreventionCardCli(argv = [], {
       }
     }
     if (!input.dryRun && input.unfiled) {
-      try {
-        publishNeedsYou({ ...input.unfiled, kind: 'follow-up-findings-unfiled', title: '',
-          reason: `accepted, but the follow-up card job (${input.session}) failed at ${result.step}; the findings are in the PR comment` });
-      } catch (e) {
-        writeErr(`land-prevention-card: needs-you for the unfiled findings failed — ${String(e?.message || e)}\n`);
-      }
+      reportUnfiled({ unfiled: input.unfiled, session: input.session, digest: input.digest, step: result.step });
     }
     return { code: 1, result };
   }
