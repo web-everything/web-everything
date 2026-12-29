@@ -45,8 +45,8 @@ import { CARD_REF_RE } from './referral-card-readable.mjs';
 import { deriveSessionId, sessionSeed } from './judge-spawn.mjs';
 import { decideClearerIndependence, INDEPENDENCE, parseAuthorActorId } from './review-independence.mjs';
 import { CARE_LEVELS } from './review-escalation.mjs';
-import { AUTOMATION_LOGINS, OPERATOR_LOGINS, JUDGE_ACTOR, JUDGE_ATTRIBUTION, JUDGE_RESERVED_TOKEN_RE, isTrustedMarkerAuthor,
-  readJudgeActorPolicy } from './marker-authorship.mjs';
+import { OPERATOR_LOGINS, JUDGE_ACTOR, JUDGE_ATTRIBUTION, JUDGE_RESERVED_TOKEN_RE, isTrustedMarkerAuthor,
+  isJudgeAuthored, readJudgeActorPolicy } from './marker-authorship.mjs';
 // #2438's labelled data fence (#2967 moved it to a leaf so this module can reach it — `review-core.mjs`,
 // where it used to live, imports THIS module, so importing back would be a cycle).
 import { FENCED_DATA_RULE, fenceUntrusted } from './mandate-fence.mjs';
@@ -3945,13 +3945,15 @@ export function parseOperatorRulingComment(comment) {
   const body = typeof comment === 'string' ? comment : comment?.body ?? '';
   if (typeof body !== 'string' || !OPERATOR_RULING_OPENER.test(body)) return null;
   const login = typeof comment === 'object' && comment ? String(comment.author?.login ?? '').toLowerCase() : '';
-  const trusted = login && [...AUTOMATION_LOGINS, ...OPERATOR_LOGINS].includes(login);
+  // The shared answer (number and type where the read carries them); `viewerDidAuthor` alone is never enough here.
+  const author = typeof comment === 'object' && comment ? { ...comment, viewerDidAuthor: false } : null;
+  const trusted = isTrustedMarkerAuthor(author);
   const normalized = body.replace(/\r\n/g, '\n').trimEnd();
   const match = new RegExp(`\\n<!-- ${OPERATOR_RULING_MARKER}: ([A-Za-z0-9+/=]+) -->$`).exec(normalized);
   let record = null;
   try { record = match ? JSON.parse(Buffer.from(match[1], 'base64').toString('utf8')) : null; } catch { record = null; }
   const head = typeof record?.head === 'string' && /^[a-f0-9]{40}$/.test(record.head) ? record.head : undefined;
-  if (record?.actor === JUDGE_ACTOR && (!AUTOMATION_LOGINS.includes(login)
+  if (record?.actor === JUDGE_ACTOR && (!isJudgeAuthored(author)
     || !Array.isArray(record.rulings) || record.rulings.some(x => x?.result !== 'block'))) return null;
   if (!trusted || !record || !validateOperatorRuling(record)) return { malformed: true, head };
   try { if (buildOperatorRulingComment(record) !== normalized) return { malformed: true, head }; }

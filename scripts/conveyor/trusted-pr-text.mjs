@@ -57,8 +57,11 @@ export function selectTrustedPrText(pull, comments) {
   };
 }
 
-/** IO: read the request and every page of its comments, GET only. Throws on any failed or unreadable read. */
-export function readTrustedPrText({ pr, repo, exec = execFileSync } = {}) {
+/**
+ * IO: read the request and every page of its comments, GET only. Throws on any failed or unreadable read.
+ * `withComments: false` is for a caller that reads the thread itself.
+ */
+export function readTrustedPrText({ pr, repo, exec = execFileSync, withComments = true } = {}) {
   const num = Number(pr);
   if (!Number.isInteger(num) || num <= 0) throw new Error('--pr must be a positive integer');
   if (repoKeyForSlug(String(repo ?? '')) === null) throw new Error('--repo is not a constellation repo');
@@ -68,7 +71,7 @@ export function readTrustedPrText({ pr, repo, exec = execFileSync } = {}) {
   // The underlying error is dropped on purpose: it can quote a response or a credential.
   try {
     const pull = JSON.parse(gh([`repos/${repo}/pulls/${num}`]));
-    const lines = gh(['--paginate', '-F', 'per_page=100', `repos/${repo}/issues/${num}/comments`,
+    const lines = !withComments ? '' : gh(['--paginate', '-F', 'per_page=100', `repos/${repo}/issues/${num}/comments`,
       '--jq', '.[] | {body, created_at, user: {login: .user.login, type: .user.type, id: .user.id}} | @json']);
     const comments = lines.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
     return selectTrustedPrText(pull, comments);

@@ -407,7 +407,7 @@ function withMessageFile(message, action) {
 }
 
 /** The title, body and comments a repair session may see, read through `we:scripts/conveyor/trusted-pr-text.mjs`. */
-const readOwnPrText = async ({ pr, repo, exec }) => (await import('../conveyor/trusted-pr-text.mjs')).readTrustedPrText({ pr, repo, exec });
+const readOwnPrText = async ({ pr, repo, exec, withComments }) => (await import('../conveyor/trusted-pr-text.mjs')).readTrustedPrText({ pr, repo, exec, withComments });
 /** The complete comment read, narrowed by the same choice to our own accounts, in the shape `renderPrContext` takes. */
 const ownComments = async (comments) => (await import('../conveyor/trusted-pr-text.mjs')).selectTrustedPrText(null,
   comments.map((c) => ({ user: c?.author, created_at: c?.createdAt, body: c?.body }))).comments;
@@ -827,14 +827,18 @@ export async function runFixCli(argv = [], {
     let openSendBacks = [];
     let repeatPlan = { action: 'patch' };
     // Everything the session reads of the request's own words comes from here; `prHead` only gives head and base.
-    const text = await readPrText({ pr, repo: launch.repo ?? ghRepoSlug('we'), exec: (cmd, args, opts) => run(cmd, args, { cwd: weRoot, ...opts }) });
+    // A failed read happens before any agent runs: the `fix-run:` prefix keeps it out of the repair budget. The
+    // cause is left out, as the reader does. Comments are read once, below.
+    const readFailed = () => { throw new LauncherError(`fix-run: could not read the request for PR #${pr}`); };
+    const text = await readPrText({ pr, repo: launch.repo ?? ghRepoSlug('we'), withComments: false, exec: (cmd, args, opts) => run(cmd, args, { cwd: weRoot, ...opts }) }).catch(readFailed);
     if (text.titleAndBodyWithheld) throw new LauncherError(`not-ours: PR #${pr} is not from one of our accounts and our own branch`);
     if (launch.repairKind === 'ci-heal') {
       const inputs = await readCiHeal({ repo: launch.repo, pr, run: (cmd, args, opts) => run(cmd, args, { cwd: weRoot, ...opts }) });
       if (!inputs.checks?.length) throw new LauncherError(`no-ci-failure: PR #${pr} has no failing check to heal`);
       prContext = renderCiHealContext({ ...inputs, title: text.title, body: text.body }, { head: prHeadSha });
     } else {
-      const comments = await readComments(pr, { repo: launch.repo });
+      // `async` so a reader that throws at once is caught too.
+      const comments = await (async () => readComments(pr, { repo: launch.repo }))().catch(readFailed);
       openSendBacks = openOperatorSendBacks({ comments, headRefOid: prHeadSha });
       const safety = resolveFixSafety();
       for (const k of ['alertAtRoundCap', 'resetOnRepeatedFinding']) write(`policy · fix.${k}=${safety.value[k]} (${safety.sources[k]})\n`);

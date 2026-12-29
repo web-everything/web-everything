@@ -90,7 +90,8 @@ export function repeatedFindingPlan(comments, { enabled = true } = {}) {
   const seen = new Map(); let fix = 0, baseline = null, repeated = false;
   for (const raw of comments ?? []) {
     const c = normalizeComment(raw);
-    if (!isTrustedMarkerAuthor({ author: { login: c.login } })) continue;
+    // The read as it came, so the account number and type decide where it carries them.
+    if (!raw || typeof raw !== 'object' || !isTrustedMarkerAuthor({ ...raw, viewerDidAuthor: false })) continue;
     if (c.operator) {
       const marker = c.body.match(/^(?:<!--\s*)?scope-baseline:\s*([0-9a-f]{40})(?:\s*-->)?\s*$/m);
       if (marker) baseline = marker[1];

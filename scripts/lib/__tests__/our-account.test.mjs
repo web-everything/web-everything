@@ -7,6 +7,10 @@ import { accountFacts, ourAccount } from '../our-account.mjs';
 import { OUR_ACCOUNTS } from '../github-app-identity.mjs';
 import { isAutomationAuthored, isJudgeAuthored, isOperatorAuthored, isTrustedMarkerAuthor } from '../marker-authorship.mjs';
 import { defaultListPrComments } from '../../conveyor/pr-comments-list.mjs';
+import { isSelfAuthored } from '../../conveyor/stand-down.mjs';
+import { buildOperatorAnswer, parseOperatorAnswer } from '../../conveyor/stand-down-answer-core.mjs';
+import { repeatedFindingPlan } from '../../conveyor/repeated-finding-reset.mjs';
+import { buildOperatorRulingComment, parseOperatorRulingComment } from '../jury-core.mjs';
 
 const BOT_NUMBER = 332649731;
 const OPERATOR_ID = 760299;
@@ -75,6 +79,19 @@ describe('our own account', () => {
     }
   });
 
+  it('a login taken off the list no longer counts, though the number is ours', async () => {
+    vi.resetModules();
+    vi.stubEnv('WE_AUTOMATION_LOGINS', 'web-everything[bot]');
+    try {
+      const fresh = await import('../marker-authorship.mjs');
+      expect(fresh.isTrustedMarkerAuthor(rest('web-everything[bot]', 'Bot', BOT_NUMBER))).toBe(true);
+      expect(fresh.isTrustedMarkerAuthor(rest('plateau-worker[bot]', 'Bot', 340758171))).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
   it('knows each account once', () => {
     expect(new Set(OUR_ACCOUNTS.map((a) => a.id)).size).toBe(OUR_ACCOUNTS.length);
     expect(ourAccount({ type: 'Bot', id: BOT_NUMBER })?.login).toBe('web-everything');
@@ -90,5 +107,42 @@ describe('our own account', () => {
     const exec = () => `${line(String(BOT_NUMBER), 'Bot')}\n${line('5', 'User')}`;
     const rows = defaultListPrComments({ number: 7, repo: 'o/r', exec });
     expect(rows.map(isTrustedMarkerAuthor)).toEqual([true, false]);
+  });
+});
+
+describe('the readers that act on who wrote a comment ask the same question', () => {
+  const app = (number, body) => ({ ...graph('web-everything', 'Bot', number), body });
+  const operator = (number, body) => ({ ...graph('chalbert', 'User', number), body });
+
+  it('stand-down: our own App counts, another number under its name does not', () => {
+    expect(isSelfAuthored(app(BOT_NUMBER, ''))).toBe(true);
+    expect(isSelfAuthored(app(5, ''))).toBe(false);
+  });
+
+  it('operator answer', () => {
+    const body = buildOperatorAnswer({ standDownId: 'IC_1', reason: 'go on', actor: 'chalbert', channel: 'test' });
+    expect(parseOperatorAnswer(operator(OPERATOR_ID, body))).toMatchObject({ standDownId: 'IC_1' });
+    expect(parseOperatorAnswer(app(BOT_NUMBER, body))).toMatchObject({ standDownId: 'IC_1' });
+    expect(parseOperatorAnswer(operator(5, body))).toBeNull();
+    expect(parseOperatorAnswer(app(5, body))).toBeNull();
+    expect(parseOperatorAnswer({ author: { login: 'chalbert' }, body })).toMatchObject({ standDownId: 'IC_1' });
+  });
+
+  it('operator ruling', () => {
+    const body = buildOperatorRulingComment({ version: 1, repo: 'web-everything/web-everything', pr: 7, head: 'a'.repeat(40),
+      actor: 'chalbert', channel: 'test', reason: 'checked', at: '2026-11-01T20:00:00Z', clearerId: 'x',
+      rulings: [{ runId: 'review-pr-A', key: 'k', result: 'block' }] });
+    expect(parseOperatorRulingComment(operator(OPERATOR_ID, body))?.record).toBeDefined();
+    expect(parseOperatorRulingComment(operator(5, body))).toMatchObject({ malformed: true });
+    expect(parseOperatorRulingComment({ author: { login: 'chalbert' }, body })?.record).toBeDefined();
+  });
+
+  it('repeated finding', () => {
+    const thread = (number) => {
+      const finding = app(number, '🔁 review — changes requested\n### Findings (1)\n**correctness/bug** (1)\n- `a.mjs:10` — same bug');
+      return [finding, app(number, '🔓 conveyor fix-end'), finding];
+    };
+    expect(repeatedFindingPlan(thread(BOT_NUMBER)).action).toBe('stand-down');
+    expect(repeatedFindingPlan(thread(5)).action).toBe('patch');
   });
 });

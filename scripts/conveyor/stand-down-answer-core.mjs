@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { readStoredRedTeamStatus, sealedStatusPath } from '../lib/red-team-sealed-status.mjs';
-import { AUTOMATION_LOGINS, OPERATOR_LOGINS, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
+import { OPERATOR_LOGINS, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { standDownComments, standDownHead, isStandDownSuperseded, isLoadFlakeStandDown } from './stand-down.mjs';
 import { rearmWindow, REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER } from './rearm-review.mjs';
 import { isAdvisoryMechanismStandDownSuperseded } from './advisory-fix-mark.mjs';
@@ -116,8 +116,7 @@ export function buildOperatorAnswer({ standDownId, reason, actor, channel, dispo
 
 export function parseOperatorAnswer(comment) {
   // Require the actual posting principal, never a body assertion or viewerDidAuthor alone.
-  const login = String(comment?.author?.login ?? '').toLowerCase();
-  if (![...AUTOMATION_LOGINS, ...OPERATOR_LOGINS].includes(login)) return null;
+  if (!comment || typeof comment !== 'object' || !isTrustedMarkerAuthor({ ...comment, viewerDidAuthor: false })) return null;
   const body = comment?.body;
   if (typeof body !== 'string' || !body.startsWith(`${OPERATOR_ANSWER_MARKER}\n`)) return null;
   const match = body.match(/\n<!-- conveyor-stand-down-answer-record:([A-Za-z0-9+/=]+) -->$/);
@@ -361,7 +360,7 @@ export function noCodeRearmPlan({ comments, labels, headRefOid, redTeamStatus } 
     const candidate = parseOperatorAnswer(comments[i]);
     if (candidate && answersEarlierStandDown(comments, i, candidate)) { answerAt = i; answer = candidate; break; }
   }
-  if (!answer && comments.some(c => isNoCodeRearmAnswer(parseOperatorAnswer({ ...c, author: { login: OPERATOR_LOGINS[0] } })))) {
+  if (!answer && comments.some(c => isNoCodeRearmAnswer(parseOperatorAnswer({ body: c.body, author: { login: OPERATOR_LOGINS[0] } })))) {
     return result('held', 'poster is not an operator or trusted relay');
   }
   if (!isNoCodeRearmAnswer(answer)) return result('none', 'no no-code ruling');

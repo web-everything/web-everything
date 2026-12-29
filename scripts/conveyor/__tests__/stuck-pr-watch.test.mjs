@@ -84,6 +84,7 @@ describe('defaultReadFullTimeline — the inspection agent\'s GET-only replaceme
     const events = defaultReadFullTimeline({ number: 42, repo: 'web-everything/web-everything', exec });
     expect(events.map((e) => e.body)).toEqual([null, null, null, 'ours']);
     expect(exec.mock.calls[0][1].at(-1)).toContain('actorType: ((.actor // .user // {}).type // null)');
+    expect(exec.mock.calls[0][1].at(-1)).toContain('actorId: ((.actor // .user // {}).id // null)');
   });
   it('refuses a non-integer PR or a non-constellation repo before ever calling gh', () => {
     const exec = vi.fn();

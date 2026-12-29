@@ -17,14 +17,16 @@ const PULL = { title: 'REST-TITLE', body: 'REST-BODY', user: APP, head: { repo: 
 
 const completeRead = (rows) => async () => rows.map((c) => ({ author: c.user, body: c.body, createdAt: c.created_at }));
 
-const launch = async (pull, readComments = completeRead(COMMENTS)) => {
+const launch = async (pull, readComments = completeRead(COMMENTS), { apiFails = false } = {}) => {
   const spawn = vi.fn(async () => {});
   const calls = [];
   const recordOutcome = vi.fn();
+  const appendLoopRow = vi.fn();
   const heads = ['aaa'];
   const run = (cmd, args) => {
     calls.push([cmd, ...args].join(' '));
     if (cmd === 'gh' && args[0] === 'api') {
+      if (apiFails) throw new Error('HTTP 503');
       return args.some((a) => a.endsWith('/comments')) ? COMMENTS.map((c) => JSON.stringify(c)).join('\n') : JSON.stringify(pull);
     }
     if (cmd === 'gh') return JSON.stringify({ title: 'VIEW-TITLE', body: 'VIEW-BODY', headRefOid: 'aaa' });
@@ -36,10 +38,10 @@ const launch = async (pull, readComments = completeRead(COMMENTS)) => {
     run, recordOutcome,
     readLease: () => ({ holder: 'test-holder' }), readPrompt: () => 'BRIEF', removePrompt: () => {},
     readComments,
-    resolveProvider: () => ({ spawn }), releaseClaim: async () => ({}), appendLoopRow: () => {}, recordRouted: () => ({}),
+    resolveProvider: () => ({ spawn }), releaseClaim: async () => ({}), appendLoopRow, recordRouted: () => ({}),
     pendingRearm: { read: () => null, write: () => {}, clear: () => {} }, write: () => {}, writeErr: () => {},
   });
-  return { out, spawn, calls, recordOutcome };
+  return { out, spawn, calls, recordOutcome, appendLoopRow };
 };
 
 describe('what the repair session is handed', () => {
@@ -72,6 +74,25 @@ describe('what the repair session is handed', () => {
   });
 
   it.each([
+    ['the request', completeRead(COMMENTS), { apiFails: true }],
+    ['the comments', async () => { throw new Error('HTTP 503'); }, {}],
+  ])('keeps a failed read of %s out of the repair budget', async (_label, readComments, opts) => {
+    const { out, spawn, appendLoopRow } = await launch(PULL, readComments, opts);
+    expect(out.code).toBe(1);
+    expect(spawn).not.toHaveBeenCalled();
+    expect(appendLoopRow).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed', infra: true,
+      reason: 'fix-run: could not read the request for PR #7' }));
+  });
+
+  it('loads the comment thread once before the session starts', async () => {
+    const readComments = vi.fn(completeRead(COMMENTS));
+    const { calls, spawn } = await launch(PULL, readComments);
+    const startedAt = spawn.mock.invocationCallOrder[0];
+    expect(readComments.mock.invocationCallOrder.filter((n) => n < startedAt)).toHaveLength(1);
+    expect(calls.filter((c) => c.includes('/issues/7/comments'))).toEqual([]);
+  });
+
+  it.each([
     ['another account',{ user: STRANGER }],
     ['an ordinary account with the App name', { user: { login: 'web-everything', type: 'User', id: 5 } }],
     ['a fork', { head: { repo: { full_name: 'stranger-x/web-everything' } } }],
@@ -81,5 +102,10 @@ describe('what the repair session is handed', () => {
     expect(spawn).not.toHaveBeenCalled();
     expect(calls.some((c) => c.includes('acquire'))).toBe(false);
     expect(recordOutcome).toHaveBeenCalledWith(expect.objectContaining({ reason: expect.stringMatching(/^not-ours:/) }));
+  });
+
+  it('keeps counting a refusal because the request is not ours', async () => {
+    const { appendLoopRow } = await launch({ ...PULL, user: STRANGER });
+    expect(appendLoopRow).toHaveBeenCalledWith(expect.objectContaining({ infra: false }));
   });
 });
