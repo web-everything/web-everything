@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -90,6 +90,27 @@ describe.each(Object.keys(readers))('the %s reader over the scan budget', reader
     expect(gone).toBe(true);
     expect(answer).toMatchObject({ ok: true, verdict: 'accept' });
   });
+
+  it.each([['reads', BUDGET, { ok: true, verdict: 'reject' }], ['holds for want of budget on', 1, { ok: false }]])(
+    '%s a left-out record rewritten during the scan with its old time put back', (_name, budget, expected) => {
+      const f = fixture(), old = new Date(100_000);
+      const others = Array.from({ length: 20 }, (_, i) => place(f, record(f, { id: `review-pr-other-${i + 10}`, pr: 100 + i })));
+      for (const other of others) utimesSync(pathOf(f, other.id), old, old);
+      place(f, record(f, { id: 'review-pr-own', startedAt: Date.now() }));
+      expect(index.backfillAllReviewRuns({ runsDir: f.runsDir }).complete).toBe(true);
+      let rewritten = false;
+      const answer = readers[reader](f, { scanSettings: scanSettings(budget), read: (id, dir) => {
+        const run = read(f, id, dir);
+        if (!rewritten) {
+          rewritten = true;
+          place(f, record(f, { id: others[0].id, verdict: 'reject', startedAt: Date.now() + 60_000 }));
+          utimesSync(pathOf(f, others[0].id), old, old);
+        }
+        return run;
+      } });
+      expect(rewritten).toBe(true);
+      expect(answer).toMatchObject(expected);
+    });
 });
 
 /** Run one reader in a child, so that a read that waits on a pipe fails the test instead of hanging it. */
