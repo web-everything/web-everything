@@ -2,6 +2,7 @@
  * Behavioral conformance vectors for the detail panel (rules DP-1 to DP-12 on the master-detail block page).
  * Steps, keys and the faulty samples: `detail-panel-harness-contract.md`.
  */
+import { same, takeOver } from './observed.js';
 import type { ConformanceVectorSuite } from './schema.js';
 
 const contract = '@webeverything/detail-panel';
@@ -52,9 +53,15 @@ function keepsTheLimit(reads: unknown, steps: ReadonlyArray<Step>): boolean {
   type Read = { id: string; shown: string | null; running: boolean };
   // A read counts only for a record that has a row in the list.
   const listed = rowsFrom(1, 24);
-  if (!Array.isArray(reads) || reads.length === 0 || !everyPlace(reads, (read: Partial<Read> | null | undefined) => typeof read?.id === 'string'
-    && listed.includes(read.id) && (read.shown === null || typeof read.shown === 'string') && typeof read.running === 'boolean')) return false;
-  const all = reads as Read[];
+  // Each read is taken over once, by its place, into a list of our own: what is checked is what is judged, and no method of
+  // the driver's list is asked.
+  const all: Read[] = [];
+  if (!Array.isArray(reads) || !everyPlace(reads, (read: Partial<Read> | null | undefined) => {
+    const [id, shown, running] = [read?.id, read?.shown, read?.running];
+    if (typeof id !== 'string' || !listed.includes(id) || !(shown === null || typeof shown === 'string') || typeof running !== 'boolean') return false;
+    all.push({ id, shown, running });
+    return true;
+  }) || all.length === 0) return false;
   /** Every record that a step shows: a chosen row, and the record of the page's address. */
   const chosen = steps.flatMap((step) => (step.do === 'choose' ? [step.row!] : step.do === 'render' && step.record ? [step.record] : []));
   /** The row shown at the end. */
@@ -98,21 +105,6 @@ function keepsTheLimit(reads: unknown, steps: ReadonlyArray<Step>): boolean {
 /** The cases whose wrong keys below are what a part that reads farther ahead gets wrong. */
 const READ_AHEAD_CASES = /\/(abort-on-another-row|abort-every-older-read|abort-after-a-row-beside(-upward)?)$/;
 
-/** Equality that tells a missing value from `null`, which `JSON.stringify` does not inside a list. */
-function same(a: unknown, b: unknown): boolean {
-  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
-  // A list is gone through by its places, up to the first that differs.
-  if (Array.isArray(a) && Array.isArray(b)) {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i += 1) if ((i in a) !== (i in b) || !same(a[i], b[i])) return false;
-    return true;
-  }
-  const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>];
-  const keys = Object.keys(left);
-  if (Array.isArray(a) !== Array.isArray(b)) return false;
-  return keys.length === Object.keys(right).length && keys.every((key) => key in right && same(left[key], right[key]));
-}
-
 /**
  * The judgement of one case from what a driver observed, or `'not-run'` for a case that has not been run. A case that
  * is not graded has not passed, so the run is not green; a wrong `failed` or other key is reported before that.
@@ -121,36 +113,55 @@ function same(a: unknown, b: unknown): boolean {
  * rule on reading ahead where a wrong key is one that a part reading too far gets wrong.
  */
 export function judgeDetailPanel(
-  vector: ConformanceVectorSuite['vectors'][number],
+  given: ConformanceVectorSuite['vectors'][number],
   observed: Readonly<Record<string, unknown>> | 'not-run',
   seen: { readonly readEveryRowAtOpen: boolean },
 ) {
+  const vector = structuredClone(given); // before anything of the driver's is asked
   const expected = vector.expect as Readonly<Record<string, unknown>>;
   /** Whether `abortedReads` cannot be asked of this part. */
   const unasked = seen.readEveryRowAtOpen && NOT_GRADED_AFTER_EVERY_ROW.includes(vector.id);
+  // Each key is read once and copied before the next; all below looks at these.
+  const got = observed === 'not-run' ? null : new Map<string, unknown>();
+  // `failed` alone is asked again and again: before the first key and after each one. One answer that says so is enough, so
+  // it is not missed where a key sets it late, and no key takes it back. It counts also where it is inherited. Only a
+  // `failed` that is left out or `false` says that nothing failed; one that cannot be read does not.
+  let failed = false;
+  if (observed !== 'not-run' && got !== null) {
+    const ask = () => {
+      const word = takeOver(observed, ['failed'], ['failed']).get('failed');
+      if (word !== undefined && word !== false) failed = true;
+    };
+    ask();
+    for (const key of vector.observeVia) {
+      if (!got.has(key)) got.set(key, takeOver(observed, [key]).get(key));
+      ask();
+    }
+  }
   // An id that the case does not list is wrong also where nothing can be asked.
-  const listedOnly = (got: unknown) => Array.isArray(got) && everyPlace(got, (id) => (expected.abortedReads as unknown[]).includes(id));
-  const wrong = observed === 'not-run' ? [] : vector.observeVia.filter((key) => {
-    if (key === 'readsBegun') return !keepsTheLimit(observed[key], vector.steps as Step[]);
-    return !(key === 'abortedReads' && unasked ? listedOnly(observed[key]) : same(observed[key], expected[key]));
+  const listedOnly = (list: unknown) => Array.isArray(list) && everyPlace(list, (id) => (expected.abortedReads as unknown[]).includes(id));
+  const wrong = got === null ? [] : vector.observeVia.filter((key) => {
+    if (key === 'readsBegun') return !keepsTheLimit(got.get(key), vector.steps as Step[]);
+    return !(key === 'abortedReads' && unasked ? listedOnly(got.get(key)) : same(got.get(key), expected[key]));
   });
-  if (observed !== 'not-run' && observed.failed === true) wrong.unshift('failed');
+  if (failed) wrong.unshift('failed');
   const notGraded = unasked && wrong.length === 0;
-  const unlike = notGraded && observed !== 'not-run'
-    ? vector.observeVia.filter((key) => key !== 'readsBegun' && !same(observed[key], expected[key])) : [];
+  const unlike = notGraded && got !== null
+    ? vector.observeVia.filter((key) => key !== 'readsBegun' && !same(got.get(key), expected[key])) : [];
   const tooFar = wrong.includes('readsBegun') || (wrong.includes('abortedReads') && READ_AHEAD_CASES.test(vector.id));
   return {
-    id: vector.id, passed: observed !== 'not-run' && !unasked && wrong.length === 0, wrong, notGraded,
+    id: vector.id, passed: got !== null && !unasked && wrong.length === 0, wrong, notGraded,
     ...(tooFar ? { message: READ_AHEAD_RULE } : {}), ...(unlike.length ? { unlike } : {}),
   };
 }
 
 /**
  * Whether every place of a list passes. Each is read by its number, so an empty one gives `undefined` and the list's own
- * iterator is not asked. The first that fails ends it, and no copy of the list is made.
+ * iterator is not asked. The length is read once, and the first that fails ends it.
  */
 function everyPlace(list: readonly unknown[], passes: (entry: any) => boolean): boolean {
-  for (let i = 0; i < list.length; i += 1) if (!passes(list[i])) return false;
+  const { length } = list;
+  for (let i = 0; i < length; i += 1) if (!passes(list[i])) return false;
   return true;
 }
 

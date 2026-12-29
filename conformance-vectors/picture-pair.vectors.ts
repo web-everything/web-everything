@@ -1,6 +1,7 @@
 /**
  * Behavioral conformance vectors for Picture Pair. Steps and keys: `picture-pair-harness-contract.md`.
  */
+import { same, takeOver } from './observed.js';
 import type { ConformanceVectorSuite } from './schema.js';
 
 const contract = '@webeverything/picture-pair';
@@ -69,21 +70,29 @@ const one = (
  * never a pass. `takenOut`: the web-only keys that a driver on another platform reports and does not grade.
  */
 export function judgePicturePair(
-  vector: ConformanceVectorSuite['vectors'][number],
+  given: ConformanceVectorSuite['vectors'][number],
   observed: Readonly<Record<string, unknown>>,
   takenOut: readonly ('pinch' | 'modal')[] = [],
 ) {
-  // The list is read once, by its places; what is checked here is what is left out and what is reported.
-  const omitted = Array.from({ length: takenOut.length }, (_, i) => takenOut[i]);
-  for (const key of omitted) {
+  const vector = structuredClone(given); // before anything of the driver's is asked
+  // The list is read once, by its places, and ends at the first wrong one; what is checked here is what is left out and
+  // what is reported.
+  const omitted: ('pinch' | 'modal')[] = [];
+  const { length } = takenOut;
+  for (let i = 0; i < length; i += 1) {
+    const key = takenOut[i];
     if (key !== 'pinch' && key !== 'modal') throw new Error(`${String(key)} is not a web-only key`);
+    if (!omitted.includes(key)) omitted.push(key);
   }
   const expected = vector.expect as Readonly<Record<string, unknown>>;
   const keys = vector.observeVia.filter((key) => !(omitted as readonly string[]).includes(key));
+  /** Each observation, read once and copied before the next; every check below looks at these. */
+  const got = takeOver(observed, keys);
   /** Keys that the observation does not give itself: left out, `undefined`, or only inherited. */
-  const incomplete = keys.filter((key) => !Object.prototype.hasOwnProperty.call(observed, key) || observed[key] === undefined);
-  const notSettled = keys.filter((key) => !incomplete.includes(key) && observed[key] === 'not settled');
-  const wrong = keys.filter((key) => incomplete.includes(key) || JSON.stringify(observed[key]) !== JSON.stringify(expected[key]));
+  const incomplete = keys.filter((key) => got.get(key) === undefined);
+  const notSettled = keys.filter((key) => got.get(key) === 'not settled');
+  const wrong = keys.filter((key) => incomplete.includes(key) || notSettled.includes(key)
+    || !same(got.get(key), expected[key]));
   return {
     id: vector.id, passed: wrong.length === 0, wrong, notSettled, takenOut: omitted,
     ...(incomplete.length ? { incomplete } : {}),

@@ -382,3 +382,39 @@ pass every case for which it has no line. The names of the cases are those under
 | draws a button where the address is refused | `address/unknown-scheme-is-refused` | `noRoles` |
 | draws a button where the address is refused | `address/set-later-is-checked-too` | `noRoles` |
 | makes a switch of a button that gets open true | `switch/open-true-makes-no-switch` | `pressedState` `pressedProperty` `told` |
+| gives a refused address the role menuitem | `address/javascript-is-refused` | `noRoles` |
+| gives a refused address the role menuitem | `address/disguised-javascript-is-refused` | `noRoles` |
+| gives a refused address the role menuitem | `address/data-is-refused` | `noRoles` |
+| gives a refused address the role menuitem | `address/vbscript-is-refused` | `noRoles` |
+| gives a refused address the role menuitem | `address/unknown-scheme-is-refused` | `noRoles` |
+| gives a refused address the role menuitem | `address/set-later-is-checked-too` | `noRoles` |
+| gives a refused address the role switch | `address/javascript-is-refused` | `noRoles` |
+| gives a refused address the role switch | `address/disguised-javascript-is-refused` | `noRoles` |
+| gives a refused address the role switch | `address/data-is-refused` | `noRoles` |
+| gives a refused address the role switch | `address/vbscript-is-refused` | `noRoles` |
+| gives a refused address the role switch | `address/unknown-scheme-is-refused` | `noRoles` |
+| gives a refused address the role switch | `address/set-later-is-checked-too` | `noRoles` |
+| gives a refused address the role tab | `address/javascript-is-refused` | `noRoles` |
+| gives a refused address the role tab | `address/disguised-javascript-is-refused` | `noRoles` |
+| gives a refused address the role tab | `address/data-is-refused` | `noRoles` |
+| gives a refused address the role tab | `address/vbscript-is-refused` | `noRoles` |
+| gives a refused address the role tab | `address/unknown-scheme-is-refused` | `noRoles` |
+| gives a refused address the role tab | `address/set-later-is-checked-too` | `noRoles` |
+| gives a refused address the role checkbox | `address/javascript-is-refused` | `noRoles` |
+| gives a refused address the role checkbox | `address/disguised-javascript-is-refused` | `noRoles` |
+| gives a refused address the role checkbox | `address/data-is-refused` | `noRoles` |
+| gives a refused address the role checkbox | `address/vbscript-is-refused` | `noRoles` |
+| gives a refused address the role checkbox | `address/unknown-scheme-is-refused` | `noRoles` |
+| gives a refused address the role checkbox | `address/set-later-is-checked-too` | `noRoles` |
+| gives a refused address the role radio | `address/javascript-is-refused` | `noRoles` |
+| gives a refused address the role radio | `address/disguised-javascript-is-refused` | `noRoles` |
+| gives a refused address the role radio | `address/data-is-refused` | `noRoles` |
+| gives a refused address the role radio | `address/vbscript-is-refused` | `noRoles` |
+| gives a refused address the role radio | `address/unknown-scheme-is-refused` | `noRoles` |
+| gives a refused address the role radio | `address/set-later-is-checked-too` | `noRoles` |
+| gives a refused address the role option | `address/javascript-is-refused` | `noRoles` |
+| gives a refused address the role option | `address/disguised-javascript-is-refused` | `noRoles` |
+| gives a refused address the role option | `address/data-is-refused` | `noRoles` |
+| gives a refused address the role option | `address/vbscript-is-refused` | `noRoles` |
+| gives a refused address the role option | `address/unknown-scheme-is-refused` | `noRoles` |
+| gives a refused address the role option | `address/set-later-is-checked-too` | `noRoles` |

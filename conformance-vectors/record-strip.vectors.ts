@@ -60,7 +60,9 @@ export const recordStripSuite: ConformanceVectorSuite = {
     vector('name/without-a-label', [{ do: 'render', width: 800, attributes: {}, properties: { texts: ['yes', 'no'] } }], {
       images: 1, nameStart: null, nameItems: [[null, 'yes', 1], [null, 'no', 1]],
     }),
-    strip('name/many-groups-are-all-accounted-for', { texts: steps(14) }, { listComplete: true }),
+    strip('name/many-groups-are-all-accounted-for', { texts: steps(14) }, {
+      listComplete: true, firstItems: steps(12).map((text) => [null, text, 1]),
+    }),
 
     strip('name/twelve-groups-are-said-before-the-list-may-end', { texts: steps(12) }, {
       nameItems: steps(12).map((text) => [null, text, 1]),

@@ -103,7 +103,7 @@
   strip.tones = run.tones;
   return strip;
 });</code></pre></li>
-  <li>In Record List, set the link, absence and coverage of a row, tile or group before it is connected when you have them by then. Set later, it draws again in place; a page that replaces it instead keeps the reader's place (RV-16). A short text list draws again when <code>items</code> is set. A list, tile set or group that was empty when connected keeps its empty text when rows or tiles are added, so replace it. Replace it also when its last row or tile goes, so that it says that it is empty (RL-5). While at least one stays, rows and tiles can be taken out and put back.</li>
+  <li>In Record List, set the link, absence and coverage of a row, tile or group before it is connected when you have them by then. Set later, it draws again in place; a page that replaces it instead keeps the reader's place (RV-16). A short text list draws again when <code>items</code> is set. In a list, tile set or group, rows and tiles can be added, taken out and put back in place. The part itself says that it is empty when the last one goes, and stops saying so when one comes (RL-5), so it need not be replaced.</li>
   <li>Define the elements after the page is parsed.</li>
   <li>Order, filter, count and cut to the time window before handing over.</li>
   <li>Give <code>texts</code> that state the same number as <code>values</code>. Give durations in seconds.</li>

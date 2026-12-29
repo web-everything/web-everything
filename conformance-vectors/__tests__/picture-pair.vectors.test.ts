@@ -45,6 +45,55 @@ describe('picture pair on the model', () => {
     expect(judgePicturePair(v, runVector(v)).passed).toBe(true);
   });
 
+  it('reads each observation once, so a second answer changes nothing', () => {
+    const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
+    const right = runVector(v);
+    const answers = (...given: unknown[]) => Object.defineProperty({ ...right }, 'unseenAfterHold', {
+      enumerable: true, get: () => (given.length > 1 ? given.shift() : given[0]),
+    });
+    for (const first of [undefined, 'not settled', 'wrong']) {
+      expect(judgePicturePair(v, answers(first, 'not settled', right.unseenAfterHold))).toMatchObject({ passed: false, wrong: ['unseenAfterHold'] });
+      expect(judgePicturePair(v, answers(first, right.unseenAfterHold)).passed).toBe(false);
+    }
+  });
+
+  it('rejects a wrong drawn array even when controls repairs the returned array', () => {
+    const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
+    const got = runVector(v);
+    let drawn: boolean[] | undefined;
+    let reads = 0;
+    let repaired = false;
+    Object.defineProperty(got, 'drawn', {
+      enumerable: true, get: () => { reads += 1; drawn = [false, false]; return drawn; },
+    });
+    Object.defineProperty(got, 'controls', {
+      enumerable: true, get: () => {
+        if (drawn) { drawn[0] = true; repaired = true; }
+        return 1;
+      },
+    });
+
+    expect(judgePicturePair(v, got)).toMatchObject({ passed: false, wrong: ['drawn'] });
+    expect(reads).toBe(1);
+    expect(repaired).toBe(true);
+    expect(drawn).toEqual([true, false]);
+  });
+
+  it('rejects not settled also where the case expects just that', () => {
+    const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
+    const asks = { ...v, expect: { ...v.expect, unseenAfterHold: 'not settled' } };
+    expect(judgePicturePair(asks, { ...runVector(v), unseenAfterHold: 'not settled' }))
+      .toMatchObject({ passed: false, wrong: ['unseenAfterHold'], notSettled: ['unseenAfterHold'] });
+  });
+
+  it('ends at the first place of a long empty list of keys to take out', () => {
+    const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
+    const long: 'modal'[] = [];
+    long.length = 2 ** 32 - 1;
+    expect(() => judgePicturePair(v, runVector(v), long)).toThrow('undefined is not a web-only key');
+    expect(judgePicturePair(v, runVector(v), ['modal', 'modal']).takenOut).toEqual(['modal']);
+  });
+
   it('takes out the web-only keys and no other', () => {
     const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
     expect(() => judgePicturePair(v, runVector(v), ['pinch', 'modal'])).not.toThrow();
