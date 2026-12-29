@@ -6134,6 +6134,34 @@
                 "text": "string"
               },
               "description": "On we-record-row. What the action acts on, for its name. Without it, the title."
+            },
+            {
+              "name": "at",
+              "type": {
+                "text": "string"
+              },
+              "description": "In a story only. When it happened: a date and time with an offset, or a date alone."
+            },
+            {
+              "name": "until",
+              "type": {
+                "text": "string"
+              },
+              "description": "In a story only. When it ended, for something that lasted; written as at."
+            },
+            {
+              "name": "goes-on",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "In a story only. In place of until: it still goes on."
+            },
+            {
+              "name": "who",
+              "type": {
+                "text": "string"
+              },
+              "description": "In a story only. Whose entry it is, said before the title."
             }
           ],
           "members": [
@@ -6655,6 +6683,124 @@
           "declaration": {
             "name": "registerRecordSeries",
             "module": "@frontierui/blocks/record-series/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-story/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordStory",
+          "description": "A record list whose entries have a time: what happened to one thing, in the order the page gives, under day headings, with long stretches without an entry said in words. The entries are the rows of a Record List.",
+          "customElement": true,
+          "tagName": "we-record-story",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the story. Required."
+            },
+            {
+              "name": "order",
+              "type": {
+                "text": "string"
+              },
+              "description": "oldest-first (also when not given) or newest-first: the order in which the page gives the entries."
+            },
+            {
+              "name": "days",
+              "type": {
+                "text": "string"
+              },
+              "description": "off: no day headings."
+            },
+            {
+              "name": "heading-level",
+              "type": {
+                "text": "number"
+              },
+              "description": "Level of the day headings, 2 to 6, default 3."
+            },
+            {
+              "name": "gap-over",
+              "type": {
+                "text": "number"
+              },
+              "description": "Seconds. A longer stretch without an entry is said."
+            },
+            {
+              "name": "before",
+              "type": {
+                "text": "number"
+              },
+              "description": "How many entries are left out at the older end."
+            },
+            {
+              "name": "after",
+              "type": {
+                "text": "number"
+              },
+              "description": "How many entries are left out at the newer end."
+            },
+            {
+              "name": "zone",
+              "type": {
+                "text": "string"
+              },
+              "description": "Time zone of written times and days."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "What to say when there is no entry."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The rows (we-record-row), one for each entry."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "namesAndDescriptions": {
+                "status": "W3C WAI-ARIA APG",
+                "pattern": "A list takes a name where it helps; list items are not named",
+                "usage": "The story is an ordered list named by label, or one list for each day, named by its heading, in a group named by label",
+                "reference": "https://www.w3.org/WAI/ARIA/apg/practices/names-and-descriptions/"
+              },
+              "timeElement": {
+                "status": "HTML Living Standard",
+                "pattern": "The time element with datetime",
+                "usage": "Each time that is written is there for machines too",
+                "reference": "https://html.spec.whatwg.org/multipage/text-level-semantics.html#the-time-element"
+              },
+              "wcag22": {
+                "status": "W3C Recommendation",
+                "pattern": "1.3.1 Info and Relationships, 1.4.1 Use of Color, 1.4.10 Reflow",
+                "usage": "Native ordered lists and headings, state said in a word, no sideways scrolling in a narrow window",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordStory",
+          "declaration": {
+            "name": "RecordStory",
+            "module": "@frontierui/blocks/record-story/index.ts"
           }
         }
       ]
@@ -10045,6 +10191,97 @@
           "declaration": {
             "name": "ViewSwitchDirective",
             "module": "@frontierui/blocks/view/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/view-switcher/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "ViewSwitcher",
+          "description": "The page's own links to the views of one thing, in one row, or behind one button when the row does not fit. The links stay links: the current one is the page's to mark, and following one is the browser's.",
+          "customElement": true,
+          "tagName": "we-view-switcher",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the navigation landmark, and what the button says when no view is current."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "open",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Reads and sets whether the list is open; in a row, or with no view, it stays false."
+            },
+            {
+              "kind": "method",
+              "name": "focus",
+              "privacy": "public",
+              "description": "Moves the focus to the button, or in a row to the current view's link, or the first, with the options that it is given."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The views: the page's own links, each with an address, the current one marked with aria-current=\"page\"."
+            }
+          ],
+          "events": [
+            {
+              "name": "open-change",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The list was opened or closed, not by the page; `detail.open` is the new state and `detail.reason` is `button`, `escape`, `outside`, `focus`, `link` or `room`. It can't be stopped."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "row",
+              "description": "The row of links."
+            },
+            {
+              "name": "button",
+              "description": "The button that opens the list when the row does not fit."
+            },
+            {
+              "name": "list",
+              "description": "The list that opens."
+            }
+          ],
+          "x-webeverything": {
+            "implementsIntent": "navigation",
+            "webStandards": {
+              "ariaCurrent": {
+                "status": "W3C Recommendation",
+                "pattern": "aria-current=\"page\" on a link in a navigation landmark",
+                "usage": "The page marks the current view; the part reads the mark and does not change it",
+                "reference": "https://www.w3.org/TR/wai-aria-1.2/#aria-current"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "ViewSwitcher",
+          "declaration": {
+            "name": "ViewSwitcher",
+            "module": "@frontierui/blocks/view-switcher/index.ts"
           }
         }
       ]
