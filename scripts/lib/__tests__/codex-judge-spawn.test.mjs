@@ -50,6 +50,58 @@ const SHAPE = {
   additionalProperties: false,
 };
 
+/** Written out here on purpose, so that a change to the module's list shows up as a red test. */
+const OUTSIDE_ACCESS_OFF = [
+  '--strict-config', '-c', 'web_search="disabled"',
+  '--disable', 'apps', '--disable', 'plugins', '--disable', 'browser_use', '--disable', 'browser_use_external',
+  '--disable', 'in_app_browser', '--disable', 'computer_use', '--disable', 'image_generation',
+];
+
+describe('the judge runs without web search and connected apps — a made-up codex program, really started', () => {
+  /** `refuses`: an argument this made-up codex no longer knows. Like the real one under strict config it then exits 1. */
+  async function withMadeUpCodex(refuses, run) {
+    const dir = mkdtempSync(join(tmpdir(), 'made-up-codex-'));
+    const cli = join(dir, 'codex');
+    const seen = join(dir, 'starts.jsonl');
+    writeFileSync(cli, [
+      `#!${process.execPath}`,
+      "const fs = require('node:fs');",
+      'const argv = process.argv.slice(2);',
+      `fs.appendFileSync(${JSON.stringify(seen)}, JSON.stringify(argv) + '\\n');`,
+      `if (argv.includes(${JSON.stringify(refuses)})) { process.stderr.write('Error: unknown setting\\n'); process.exit(1); }`,
+      "fs.writeFileSync(argv[argv.indexOf('--output-last-message') + 1], JSON.stringify({ verdict: 'accept', finding: '' }));",
+      "console.log(JSON.stringify({ type: 'thread.started', thread_id: 'made-up' }));",
+      "console.log(JSON.stringify({ type: 'turn.completed', usage: {} }));",
+      '',
+    ].join('\n'), { mode: 0o755 });
+    const starts = () => readFileSync(seen, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const judge = () => codexJudgeSpawn({
+      mandate: 'judge', input: 'material', shape: SHAPE, cli, env: { PATH: '/usr/bin:/bin' }, log: false,
+      transcriptDir: join(dir, 'transcripts'),
+    });
+    try { await run({ judge, starts }); } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  it('starts codex with the list right after exec, and still names its model and effort', async () => {
+    await withMadeUpCodex('nothing-is-refused', async ({ judge, starts }) => {
+      await judge();
+      const [argv] = starts();
+      expect(argv.slice(0, OUTSIDE_ACCESS_OFF.length + 2)).toEqual(['exec', ...OUTSIDE_ACCESS_OFF, '--json']);
+      expect(argv.slice(-4)).toEqual(['-m', expect.any(String), '-c', expect.stringMatching(/^model_reasoning_effort=/)]);
+    });
+  });
+
+  it.each([
+    ['a renamed feature', 'image_generation'],
+    ['an unknown setting', 'web_search="disabled"'],
+  ])('%s fails the run: no answer, no findings list, no second start without it', async (_what, refuses) => {
+    await withMadeUpCodex(refuses, async ({ judge, starts }) => {
+      await expect(judge()).rejects.toThrow(/no terminal .*[\s\S]*unknown setting/);
+      expect(starts()).toHaveLength(1);
+    });
+  });
+});
+
 describe('CODEX_CLI', () => {
   it('is the codex binary — named once, exactly like judge-spawn.mjs#JUDGE_CLI', () => {
     expect(CODEX_CLI).toBe('codex');
@@ -62,7 +114,7 @@ describe('buildCodexJudgeArgv — the argv translation, per #3371\'s table', () 
   it('translates exec --json --output-schema <file>, never the Claude flags', () => {
     const argv = buildCodexJudgeArgv(base);
     expect(argv).toEqual([
-      'exec', '--json',
+      'exec', ...OUTSIDE_ACCESS_OFF, '--json',
       '--output-schema', '/tmp/schema.json',
       '--output-last-message', '/tmp/last.txt',
       '-s', 'read-only',
@@ -78,11 +130,10 @@ describe('buildCodexJudgeArgv — the argv translation, per #3371\'s table', () 
   });
 
   it('has NO POSITIONAL PROMPT — probe 0\'s deadlock trap is avoided by never supplying one', () => {
-    // The whole argv is a fixed, EVEN number of (flag, value) pairs plus the leading `exec`/`--json` pair —
-    // every element is accounted for as a flag or a flag's OWN value. A stray positional prompt would be an
-    // odd element out with no flag before it; there is none.
+    // Every element after `exec` is accounted for as a flag or a flag's OWN value. A stray positional prompt would
+    // be an element with no flag before it; there is none.
     const argv = buildCodexJudgeArgv(base);
-    const FLAGS = new Set(['--json', '--output-schema', '--output-last-message', '-s', '--skip-git-repo-check', '--ephemeral', '-C', '-m', '-c']);
+    const FLAGS = new Set(['--json', '--output-schema', '--output-last-message', '-s', '--skip-git-repo-check', '--ephemeral', '-C', '-m', '-c', '--strict-config', '--disable']);
     expect(argv[0]).toBe('exec');
     for (let i = 1; i < argv.length; i += 1) {
       if (FLAGS.has(argv[i])) continue;
