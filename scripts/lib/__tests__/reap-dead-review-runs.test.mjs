@@ -8,6 +8,8 @@ import { writeRun, tryReadRun, runPath, isRunRecordTerminal, resolveRunsDir, mig
 import { writeJobRecord } from '../../operations/review-job-store.mjs';
 import { abandonedPath, isRunAbandoned, isRunTerminalOrAbandoned, markRunAbandoned } from '../run-abandoned.mjs';
 import { reapDeadReviewRuns } from '../reap-dead-review-runs.mjs';
+// The session reaper's import graph is large. It loads with the file, so its load time counts against no one test.
+import { runSessionReaperCli } from '../../conveyor/session-reaper.mjs';
 
 // Pass-through spies: they observe whether the migrating resolver is reached, without changing behaviour.
 vi.mock('../../operations/run-store.mjs', async importOriginal => {
@@ -271,8 +273,7 @@ it.each([
   record(); delete probes[probe]; probes.execFileSync = () => JSON.stringify(listing);
   expect(sweep().reaped).toEqual(['review-dead']);
 });
-it('session-reaper flag opts in to a dry-run and adds deadReviewRuns to JSON', async () => {
-  const { runSessionReaperCli } = await import('../../conveyor/session-reaper.mjs');
+it('session-reaper flag opts in to a dry-run and adds deadReviewRuns to JSON', () => {
   for (const [key, value] of Object.entries({ ...env, OPERATION_RUNS_DIR: dir, WE_CLAUDE_AGENTS_CACHE_TTL_MS: '0' })) vi.stubEnv(key, value);
   // Young work exercises the real sweep without invoking host lease/session probes.
   record(); utimesSync(runPath('review-dead', dir), new Date(), new Date());
@@ -438,8 +439,7 @@ it('preserves the original record when the sidecar write fails', () => {
 
 it.each([
   [[], false], [['--apply'], true], [['--dry-run'], false], [['--apply', '--dry-run'], false],
-])('session-reaper abandonment requires explicit apply: %j', async (flags, apply) => {
-  const { runSessionReaperCli } = await import('../../conveyor/session-reaper.mjs');
+])('session-reaper abandonment requires explicit apply: %j', (flags, apply) => {
   const reap = vi.fn(() => ({ scanned: 0, reaped: [], wouldReap: [] }));
   runSessionReaperCli(['--reap-dead-review-runs', '--no-run-rating', '--no-ground-truth',
     '--no-completion-record', '--no-hung-detection', '--no-auth-expired-detection',

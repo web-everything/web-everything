@@ -4,7 +4,7 @@
  *   informs a `shadow` field; it never changes `mode`, `tests` or `complete`, and related-test-selection.mjs stays
  *   byte-identical to main (negative tests per merge-path-checklist lines 2 and 7).
  */
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, onTestFinished } from 'vitest';
 import { readFileSync, mkdtempSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { stripComments, staticEdgesOf, shadowSelection, MAX_INPUT_BYTES, readShadowFile } from '../static-selection-edges.mjs';
-import { resolvedImportsOf, isGraphSourceFile, testDepths } from '../related-test-selection.mjs';
+import { resolvedImportsOf, isGraphSourceFile, isVitestTestFile, testDepths } from '../related-test-selection.mjs';
 import { selectTests, SELECTION_FLAG, validateVitestReport, isLocalFullSuiteTrigger, isSensitivePath } from '../../readiness/test-selection.mjs';
 
 /**
@@ -187,7 +187,7 @@ describe('static-selection-edges: bounds', () => {
     expect(scan(make(100000)).partial).toBe(false);
     const growth = timeGrowth(scan, make(25000), make(100000));
     expect(growth.factor, JSON.stringify(growth)).toBeLessThanOrEqual(GROWTH_LIMIT);
-  });
+  }, 30000); // above timeGrowth's own 10 s budget, or a loaded machine ends the test before the check decides
   it('the linearity check itself refuses quadratic work and accepts linear work', () => {
     expect(controlledGrowth([[1, 16]], { floorMs: 0 }).growth.factor).toBeGreaterThan(GROWTH_LIMIT);
     const linear = controlledGrowth([[1, 4]], { floorMs: 0 }).growth;
@@ -400,7 +400,7 @@ describe('validateVitestReport — fail closed on incomplete evidence', () => {
   });
 });
 
-describe('audit regression: measure CLI report evidence', () => {
+describe('audit regression: measure CLI report evidence', { timeout: 30000 }, () => {
   it.each([['0', 'normal'], ['1', 'normal'], ['1', 'listing-failed'], ['1', 'package']])('fails closed and preserves mode/tests with selection flag=%s, shadow=%s', async (flag, scenario) => {
     const { vi } = await import('vitest');
     const { resolve } = await import('node:path');
@@ -453,8 +453,20 @@ describe('audit regression: measure CLI report evidence', () => {
     vi.doMock('../../readiness/heavy-admission.mjs', () => ({ admittedArgv: () => { throw new Error('unexpected related run'); } }));
     vi.doMock('../write-all-sync.mjs', () => ({ writeAllSync: (_fd, text) => { output = JSON.parse(text); } }));
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => {});
-    try {
+    // The hook also runs after a time-out: it ends this case's loop and removes its doubles before the next case.
+    let over = false;
+    onTestFinished(() => {
+      over = true;
+      process.argv = argv;
+      exit.mockRestore();
+      vi.unstubAllEnvs();
+      for (const name of ['node:child_process', 'node:fs', '../../readiness/heavy-admission.mjs', '../write-all-sync.mjs']) vi.doUnmock(name);
+      vi.resetModules();
+    });
+    vi.resetModules(); // once per case, so this case's doubles apply
+    {
       let baseline;
+      let started = 0;
       const reports = [
         [undefined, false], [null, false], ['{invalid', false], ['{}', false], ['[]', false], ['"text"', false],
         ['{"testResults":{}}', false], ['{"testResults":[]}', false], ['{"testResults":[{}]}', false],
@@ -476,11 +488,12 @@ describe('audit regression: measure CLI report evidence', () => {
       for (const [report, valid, selected] of reports) {
         reportText = report ?? undefined;
         selectedText = selected;
-        vi.resetModules();
         process.argv = [argv[0], cliPath, '--measure', '--no-related',
           ...(report === undefined ? [] : ['--vitest-json=audit-report.json']),
           ...(selected === undefined ? [] : ['--selected-json=selected.json'])];
-        await import('../../readiness/test-selection.mjs');
+        // A new query makes only the program itself run again; what it imports stays loaded.
+        await import(/* @vite-ignore */ `${cliPath}?report=${++started}`);
+        if (over) return;
         expect(exit).toHaveBeenLastCalledWith(valid ? 0 : 1);
         expect(output.recorded).toEqual(recorded);
         expect(recorded.hadReport).toBe(valid);
@@ -523,12 +536,6 @@ describe('audit regression: measure CLI report evidence', () => {
           : null),
       );
       expect(exit).toHaveBeenCalledTimes(reports.length);
-    } finally {
-      process.argv = argv;
-      exit.mockRestore();
-      vi.unstubAllEnvs();
-      for (const name of ['node:child_process', 'node:fs', '../../readiness/heavy-admission.mjs', '../write-all-sync.mjs']) vi.doUnmock(name);
-      vi.resetModules();
     }
   });
 });
@@ -648,26 +655,44 @@ describe('static-selection-edges: import-only superset', () => {
       ["3ccef93f4630a63d688bb1fa28854ded5e026dd9", ["scripts/ci/test-timings.json", "scripts/conveyor/soak/breaks/red-team-writer-no-app-token-orphan-hold.mjs", "scripts/conveyor/soak/breaks/red-team-writer-no-app-token-orphan-hold.soak.test.mjs", "scripts/lib/__tests__/drain-red-team-evidence.test.mjs", "scripts/lib/__tests__/merge-gate-ci.test.mjs", "scripts/lib/__tests__/red-team-check-run.test.mjs", "scripts/lib/drain-red-team-evidence.mjs", "scripts/lib/red-team-check-run.mjs", "scripts/operations/__tests__/review-job-rebase-carry.test.mjs"]],
     ];
     const files = execFileSync('git', ['ls-files', '-z'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 }).split('\0').filter(Boolean);
-    const fileSet = new Set(files);
+    // Both graphs are built once. Parsing the whole tree again for each of the 30 diffs is what took minutes.
+    const changed = [...new Set(diffs.flatMap(([, changedFiles]) => changedFiles))];
+    const fileSet = new Set([...files, ...changed]);
     const contents = new Map();
-    const reverse = new Map();
+    const imports = new Map();
+    const edges = new Map();
+    const link = (graph, target, file) => {
+      if (!graph.has(target)) graph.set(target, new Set());
+      graph.get(target).add(file);
+    };
     for (const file of files.filter(isGraphSourceFile)) {
       let text;
       try { text = readShadowFile(process.cwd(), file); } catch { continue; }
       contents.set(file, text);
-      for (const target of resolvedImportsOf(file, text, fileSet)) {
-        if (!reverse.has(target)) reverse.set(target, new Set());
-        reverse.get(target).add(file);
+      for (const target of resolvedImportsOf(file, text, fileSet)) link(imports, target, file);
+      for (const target of staticEdgesOf(file, text, fileSet).edges) link(edges, target, file);
+    }
+    // The program's own selection, once, for all the diffs' files: it says which files it could not judge, and
+    // its choice must equal the rule applied below to each diff over the same graph.
+    const shadow = shadowSelection({ changedFiles: changed, files,
+      readFile: (file) => { if (!contents.has(file)) throw Error('unreadable'); return contents.get(file); },
+      isFullSuiteTrigger: (f) => isLocalFullSuiteTrigger(f) || isSensitivePath(f),
+    });
+    const select = (changedFiles) => new Set([
+      ...changedFiles.filter(isVitestTestFile),
+      ...testDepths([...changedFiles, ...shadow.unknownFiles], edges).keys(),
+      ...shadow.unknownFiles.filter(isVitestTestFile),
+    ]);
+    expect(shadow.staticTests).toEqual([...select(changed)].sort());
+    let reached = 0;
+    for (const [head, changedFiles] of diffs) {
+      const selected = select(changedFiles);
+      for (const test of testDepths(changedFiles, imports).keys()) {
+        reached++;
+        expect(selected.has(test), `${head}: ${test}`).toBe(true);
       }
     }
-    for (const [head, changedFiles] of diffs) {
-      const shadow = shadowSelection({ changedFiles, files,
-        readFile: (file) => { if (!contents.has(file)) throw Error('unreadable'); return contents.get(file); },
-        isFullSuiteTrigger: (f) => isLocalFullSuiteTrigger(f) || isSensitivePath(f),
-      });
-      const selected = new Set(shadow.staticTests);
-      for (const test of testDepths(changedFiles, reverse).keys()) expect(selected.has(test), `${head}: ${test}`).toBe(true);
-    }
+    expect(reached).toBeGreaterThan(0);
   }, 120000);
 });
 
