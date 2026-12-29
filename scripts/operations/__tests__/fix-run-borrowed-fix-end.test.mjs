@@ -59,20 +59,21 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
     return '';
   };
   const sleep = vi.fn(async () => {});
+  const spawn = vi.fn(async () => { live.push(...during); });
   const io = { run, sleep, weRoot: '/fixture/we', readPrompt: () => 'BRIEF', removePrompt: () => {},
     readCiHeal: async () => ({ title: 'CI red', body: 'B', checks: [{ name: 'unit', detailsUrl: 'https://example.invalid/job/1' }], jobs: [] }),
     readChecks: () => [], readRequired: () => ({ checks: [] }),
     readComments: async () => {
       if (threadFails && reads++ > 0) throw new Error('HTTP 502');
       return [launchFinding, ...live];
-    }, resolveProvider: () => ({ spawn: async () => { live.push(...during); } }), readLease: () => ({ holder: 'fixture-lease' }),
+    }, resolveProvider: () => ({ spawn }), readLease: () => ({ holder: 'fixture-lease' }),
     pendingRearm: store ?? { read: () => owed, write: (...args) => saved.push(structuredClone(args)), clear: () => {} }, recordPush: () => {},
     timingPolicy: { pushAfterCi: false }, persistEvidence: () => {}, releaseClaim: async () => ({ released: [] }),
     recordOutcome: ({ outcome }) => outcomes.push(outcome), recordRouted: () => ({}), appendLoopRow: () => {}, write: () => {},
     writeErr: line => stderr.push(line) };
   const pushes = () => calls.filter(c => c[0] === 'git' && c.includes('push')).length;
   const extra = [...(repairKind ? [`--repair-kind=${repairKind}`] : []), ...(mergeOnto ? [`--merge-onto=${mergeOnto}`] : [])];
-  return { run: () => runFixCli([...argv, ...extra], io), calls, posted, stderr, saved, outcomes, sleep, pushes };
+  return { run: () => runFixCli([...argv, ...extra], io), calls, posted, stderr, saved, outcomes, sleep, pushes, spawn };
 }
 
 const fixEndLines = stderr => stderr.filter(line => line.includes('fix-end'));
@@ -203,6 +204,49 @@ describe('the debt of a borrowed repair', () => {
     expect(owedNow()).not.toBeNull();
     const second = await next(first);
     expect([marks(second.posted).length, fixEnds(second.posted).length]).toEqual([1, 1]);
+    expect(owedNow()).toBeNull();
+  });
+
+  it('retains completion debt while GitHub remains at the previous head across retries', async () => {
+    const first = await push({ shown: [OLD] });
+    const record = owedNow();
+    expect(record).not.toBeNull();
+    const second = await next(first, { shown: [OLD] });
+    expect(second.posted).toEqual([]);
+    expect(second.spawn).not.toHaveBeenCalled();
+    expect(owedNow()).toEqual(record);
+    const third = await next(second, { shown: [OLD] });
+    expect(third.posted).toEqual([]);
+    expect(third.spawn).not.toHaveBeenCalled();
+    expect(owedNow()).toEqual(record);
+    expect(record).toMatchObject({ sha: NEW, previous: OLD });
+    const paid = await next(third);
+    expect(counts(paid)).toEqual([1, 1]);
+    expect(paid.spawn).not.toHaveBeenCalled();
+    expect(owedNow()).toBeNull();
+    const repeated = await next(paid, { heads: [NEW, NEW] });
+    expect(repeated.posted).toEqual([]);
+  });
+
+  it.each([OLD, OTHER])('retains old completion debt without a previous head while GitHub shows %s', async head => {
+    const first = await push({ readFails: true });
+    const { sha, at, kind, previous, ...facts } = owedNow();
+    store.write('fixture/example', '7', sha, at, kind, facts);
+    const record = owedNow();
+    const second = await next(first, { shown: [head] });
+    expect(second.posted).toEqual([]);
+    expect(second.spawn).not.toHaveBeenCalled();
+    expect(owedNow()).toEqual(record);
+    const paid = await next(second);
+    expect(counts(paid)).toEqual([1, 1]);
+    expect(owedNow()).toBeNull();
+  });
+
+  it('drops completion debt on recovery when somebody else pushed', async () => {
+    const first = await push({ shown: [OLD] });
+    const second = await next(first, { shown: [OTHER] });
+    expect(second.posted).toEqual([]);
+    expect(second.spawn).not.toHaveBeenCalled();
     expect(owedNow()).toBeNull();
   });
 

@@ -1036,7 +1036,8 @@ export async function runFixCli(argv = [], {
       // The head is judged first: the mark alone already lets the planner order a review.
       if (head !== pushed) {
         writeErr(`fix-run: PR #${pr} no fix-end: the head on GitHub is not the pushed head\n`);
-        return head !== previous;
+        // Older records lack the previous head: a mismatch cannot prove somebody else pushed. Keep the debt.
+        return previous != null && head !== previous;
       }
       let comments;
       try { comments = await readComments(pr, { repo: launch.repo }); }
@@ -1088,7 +1089,7 @@ export async function runFixCli(argv = [], {
           pendingRearm.clear(launch.repo, pr);
         } else {
           debt.rearmed = true;
-          settled = await postFixEnd(before, before, debt);
+          settled = await postFixEnd(before, debt.previous, debt);
           settlePending(settled, before, at, debt);
         }
       }
@@ -1506,7 +1507,7 @@ export async function runFixCli(argv = [], {
         } catch { /* left unknown */ }
       }
       const pushedAt = Date.now();
-      const debt = { review: sessionReview, repairKind: launch.repairKind ?? null, merge: Boolean(launch.mergeOnto), sendBack: sessionSendBack, ...sessionThread };
+      const debt = { previous: before, review: sessionReview, repairKind: launch.repairKind ?? null, merge: Boolean(launch.mergeOnto), sendBack: sessionSendBack, ...sessionThread };
       try { pendingRearm.write(launch.repo, pr, after, pushedAt, 'push', debt); } catch (e) { writeErr(`fix-run: could not record the pending re-arm: ${String(e?.message ?? e)}\n`); }
       assertLaneLease({ lanePath, holder, readLease, phase: 'push' });
       run('git', [...HARDENED_GIT_ARGS, 'push', '--no-verify', 'origin', `HEAD:refs/heads/${ref}`], { cwd: lanePath, env: gitEnv }); // never --force
