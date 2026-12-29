@@ -1009,6 +1009,103 @@ it.each([['finished', 300], ['unfinished', 5]])('a %s table without its digest i
   expect([...skipped().keys()]).toEqual([]);
 });
 
+// More than 1,000 real records, so every long list goes into its side file.
+function sideStore() {
+  const f = fixture();
+  const file = id => join(f.runsDir, `${id}.json`);
+  const put = run => { writeFileSync(file(run.id), JSON.stringify(run)); utimesSync(file(run.id), 2, 2); };
+  put(f.run);
+  const others = Array.from({ length: 1199 }, (_, i) => ({ ...f.run, id: `review-pr-side-${i}`, input: { repo: f.repo, pr: 100 + i % 50 } }));
+  others.forEach(put);
+  const path = reviewRunIndexPath(f.runsDir);
+  const fill = () => {
+    for (const [pass, args] of [[backfillAllReviewRuns, { maxParsesPerCall: 300 }],
+      [backfillReviewRunIndex, { openPrs: new Set([f.pr]), maxParses: 300 }]]) {
+      let calls = 1;
+      while (!pass({ ...f, ...args }).complete) expect(++calls).toBeLessThan(10);
+    }
+  };
+  const args = { ...f, warn: () => {}, scanSettings: { file: { runs: { scan: { maxParses: 5 } } }, platform: {}, env: {} } };
+  const row = id => {
+    const s = statSync(file(id));
+    return { id, mtimeMs: s.mtimeMs, identity: [s.dev, s.ino, s.size, s.ctimeMs, s.birthtimeMs] };
+  };
+  return { f, file, put, others, path, fill, args, row };
+}
+// Cut short, then removed; the caller's changed row (valid JSON) comes last because it stays.
+function damaged(side, change, check) {
+  const bytes = readFileSync(side, 'utf8');
+  writeFileSync(side, bytes.slice(0, Math.floor(bytes.length / 2))); check('cut short');
+  rmSync(side); check('removed');
+  const rows = JSON.parse(bytes);
+  change(rows);
+  writeFileSync(side, `${JSON.stringify(rows)}\n`); check('one row changed');
+}
+function damagedProof(name, reader, none) {
+  const s = sideStore(); s.fill();
+  const read = () => reader(s.f.runsDir, s.f.repo, s.f.pr);
+  expect(read()).toEqual([s.f.run.id]); // control: the intact list is what answers
+  damaged(`${s.path}.${name}`, rows => {
+    // A record becomes a rejection of this PR, and its row is edited to match the new file.
+    const id = s.others[0].id;
+    s.put({ ...s.others[0], input: s.f.run.input, verdict: { verdict: 'changes' } });
+    rows[rows.findIndex(row => row.id === id)] = s.row(id);
+  }, kind => expect(read(), `${name} ${kind}`).toEqual(none));
+}
+it('a damaged files-full list gives no proof of absence', () => {
+  damagedProof('files-full', readCompleteReviewRunsForPr, null);
+});
+it('a damaged files-open list gives no proof of absence', () => {
+  damagedProof('files-open', readReviewRunIndex, []);
+});
+it('a damaged verified list leaves the red-team readers holding as scan-capped', () => {
+  const s = sideStore(); s.fill();
+  const args = { ...s.args, head: 'c'.repeat(40) };
+  const readers = [readDrainRedTeamEvidence, readRecoveryWitness];
+  for (const reader of readers) expect(reader(args).ok).not.toBe(false);
+  damaged(`${s.path}.verified`, rows => { rows.find(row => row.id === s.f.run.id).key = 'o/r#8'; }, kind => {
+    for (const reader of readers) expect(reader(args), `${reader.name} ${kind}`).toMatchObject({ ok: false, reason: 'scan-capped' });
+  });
+});
+it('a record replaced at the same size and time but another inode is not trusted', () => {
+  const s = sideStore();
+  const target = { ...s.others[0], input: { repo: s.f.repo, pr: 8 } };
+  s.put(target); s.fill();
+  const file = s.file(target.id), before = statSync(file);
+  const skipped = options => [...readVerifiedOtherPrRecords(s.f.runsDir, s.f.repo, s.f.pr, [target.id], options).keys()];
+  expect(skipped()).toEqual([target.id]);
+  // Only the inode differs.
+  expect(skipped({ stat: () => {
+    const { dev, ino, size, mtimeMs, ctimeMs, birthtimeMs } = before;
+    return { dev, ino: ino + 1, size, mtimeMs, ctimeMs, birthtimeMs };
+  } })).toEqual([]);
+  writeFileSync(`${file}.tmp`, JSON.stringify({ ...target, input: s.f.run.input }));
+  utimesSync(`${file}.tmp`, 2, 2);
+  renameSync(`${file}.tmp`, file);
+  const after = statSync(file);
+  expect([after.size, after.mtimeMs]).toEqual([before.size, before.mtimeMs]);
+  expect(after.ino).not.toBe(before.ino);
+  expect(skipped()).toEqual([]);
+  expect(readCompleteReviewRunsForPr(s.f.runsDir, s.f.repo, s.f.pr)).toBeNull();
+  expect(readReviewRunIndex(s.f.runsDir, s.f.repo, s.f.pr)).toEqual([]);
+});
+it('an append that loses the lock during the full build-up does not stop it finishing', () => {
+  const s = sideStore();
+  const fill = () => backfillAllReviewRuns({ ...s.f, maxParsesPerCall: 300 });
+  expect(fill()).toEqual({ complete: false, parsed: 300 });
+  const late = { ...s.others[0], id: 'review-pr-side-late' };
+  s.put(late);
+  writeFileSync(`${s.path}.lock`, `${process.pid}\n`);
+  expect(appendReviewRunIndex(late, s.f.runsDir)).toBe(false);
+  rmSync(`${s.path}.lock`);
+  expect([fill(), fill(), fill(), fill()]).toEqual([
+    { complete: false, parsed: 300 }, { complete: false, parsed: 300 }, { complete: false, parsed: 300 }, { complete: true, parsed: 1 }]);
+  // The pass that saw the lost append does not vouch for it; the next one does, without reading anything again.
+  expect(readCompleteReviewRunsForPr(s.f.runsDir, s.f.repo, s.f.pr)).toBeNull();
+  expect(fill()).toEqual({ complete: true, parsed: 0 });
+  expect(readCompleteReviewRunsForPr(s.f.runsDir, s.f.repo, s.f.pr)).toEqual([s.f.run.id]);
+});
+
 describe('oversized or legacy incomplete index cannot prove absence', () => {
   const fullMaxBytes = 4 * 1024 * 1024;
   const now = () => 10_000;
