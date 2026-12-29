@@ -10,6 +10,9 @@ import { planReconcile } from '../../conveyor/reconcile-core.mjs';
 import { ADVISORY_NOTE_MARKER } from '../../conveyor/advisory-round-count.mjs';
 import { buildAdvisoryFixComment, countCompletedAdvisoryEpisodes, ADVISORY_FIX_COMMENT_MARKER } from '../../conveyor/advisory-fix-mark.mjs';
 
+// CI lifecycle labels have their own suite; this fixture checks completion publication's GitHub calls.
+vi.mock('../../conveyor/fix-push-ci.mjs', () => ({ markFixPushAwaitingCi: vi.fn() }));
+
 const OLD = 'a'.repeat(40), NEW = 'b'.repeat(40), OTHER = 'c'.repeat(40), THIRD = 'e'.repeat(40), FOURTH = 'f'.repeat(40);
 const author = { login: 'web-everything' };
 const argv = ['--pr=7', '--session=fixture-fixer', '--ref=lane/7-x', '--prompt-file=/fixture/prompt.md',
@@ -73,7 +76,13 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
     writeErr: line => stderr.push(line) };
   const pushes = () => calls.filter(c => c[0] === 'git' && c.includes('push')).length;
   const extra = [...(repairKind ? [`--repair-kind=${repairKind}`] : []), ...(mergeOnto ? [`--merge-onto=${mergeOnto}`] : [])];
-  return { run: () => runFixCli([...argv, ...extra], io), calls, posted, stderr, saved, outcomes, sleep, pushes, spawn };
+  return { run: async () => {
+    const result = await runFixCli([...argv, ...extra], io);
+    // Check outside the double: best-effort publication can catch a thrown forbidden write.
+    expect(calls.filter(([cmd, resource, verb]) => cmd === 'gh'
+      && (resource !== 'pr' || !['view', 'comment'].includes(verb)))).toEqual([]);
+    return result;
+  }, calls, posted, stderr, saved, outcomes, sleep, pushes, spawn };
 }
 
 const fixEndLines = stderr => stderr.filter(line => line.includes('fix-end'));
@@ -322,6 +331,7 @@ describe('the debt of a borrowed repair', () => {
   it.each([
     ['review note', verdict(OLD, 11)],
     ['ending comment', { createdAt: at(11), body: buildFixEndComment({ who: 'other', headSha: NEW }) }],
+    ['advisory-fix mark', { createdAt: at(11), body: buildAdvisoryFixComment({ actor: 'other' }) }],
   ])('a look-alike %s by an unknown login changes nothing', async (_name, comment) => {
     const fixture = await push({ during: [{ ...comment, author: { login: 'fixture-stranger' } }] });
     expect([marks(fixture.posted).length, fixEnds(fixture.posted).length]).toEqual([1, 1]);
@@ -338,6 +348,15 @@ describe('the fix-end of a borrowed repair', () => {
     expect(index(c => c.includes('comment'))).toBeGreaterThan(index(c => c[0] === 'git' && c.includes('push')));
   });
 
+  it('keeps the human clearance gate and only views or comments on GitHub after the push', async () => {
+    const fixture = borrowedRepair();
+    expect((await fixture.run()).code).toBe(0);
+    const pushedAt = fixture.calls.findIndex(c => c[0] === 'git' && c.includes('push'));
+    expect(pushedAt).toBeGreaterThanOrEqual(0);
+    expect(fixture.calls.slice(pushedAt + 1).filter(c => c[0] === 'gh').map(c => c.slice(1, 3)))
+      .toEqual([['pr', 'view'], ['pr', 'comment'], ['pr', 'comment']]);
+  });
+
   it('waits while GitHub still shows the old head', async () => {
     const fixture = borrowedRepair({ shown: [OLD, NEW] });
     await fixture.run();
@@ -349,6 +368,7 @@ describe('the fix-end of a borrowed repair', () => {
     const fixture = borrowedRepair({ heads: [NEW], shown: [NEW], owed: await earlierRun() });
     expect((await fixture.run()).code).toBe(0);
     expect(fixture.pushes()).toBe(0);
+    expect(fixture.spawn).not.toHaveBeenCalled();
     expect(marks(fixture.posted)).toHaveLength(1);
     expect(fixEnds(fixture.posted)).toHaveLength(1);
   });
