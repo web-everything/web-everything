@@ -1180,6 +1180,62 @@ for (const kind of ['push', 'replace', 'reload', 'traverse'] as const) {
   });
 }
 
+for (const what of ['an earlier listener cancels it', 'it is a download'] as const) {
+  test(`a step ends the visit under way and comes to nothing, because ${what}: the visit starts again`, async ({ page }) => {
+    // The listener stands before the one of the view, so the view finds the step cancelled.
+    await open(page, '/app/a', { first: () => { (window as any).navigation.addEventListener('navigate', (event: Event) => { if ((window as any).cancel) event.preventDefault(); }); } });
+    await shows(page, 'a');
+    await set(page, 'answer', 't.wait');
+    await start(page, '/app/asked');
+    await waiting(page, 1);
+    if (what === 'it is a download') {
+      await page.evaluate(() => { const a = Object.assign(document.createElement('a'), { href: 'data:text/plain,x', download: 'x.txt' }); document.body.append(a); a.href = '/app/file'; a.click(); a.remove(); });
+    } else {
+      await page.evaluate(() => { (window as any).cancel = true; });
+      await start(page, '/app/b');
+      await page.evaluate(() => { (window as any).cancel = false; });
+    }
+    await waiting(page, 2);
+    await answer(page, 1, true);
+    await shows(page, 'asked');
+    expect(await path(page)).toBe('/app/asked');
+  });
+}
+
+test('one listener takes the view out, a later one puts it back, and the step is cancelled: the page is drawn again', async ({ page }) => {
+  await open(page, '/app/a');
+  await shows(page, 'a');
+  await page.evaluate(() => {
+    const { navigation } = window as any;
+    const view = document.querySelector('route-view')!;
+    navigation.addEventListener('navigate', () => { view.remove(); }, { once: true });
+    navigation.addEventListener('navigate', (event: Event) => { (window as any).empty = !view.querySelector('h1'); document.body.append(view); event.preventDefault(); }, { once: true });
+    document.body.append(Object.assign(document.createElement('a'), { href: '/app/b', id: 'press', textContent: 'press' }));
+  });
+  await page.click('#press'); // a press of the person: what waits runs between two listeners
+  await poll(() => page.evaluate(() => (window as any).empty)).toBe(true);
+  await shows(page, 'a');
+  expect(await path(page)).toBe('/app/a');
+});
+
+test('a no while another visit is under way ends that visit: a later step that is cancelled does not start it again', async ({ page }) => {
+  await open(page, '/app/leave');
+  await shows(page, 'leave');
+  await page.evaluate(() => { document.querySelector('route-view h1')!.id = 'edited'; });
+  await set(page, 'answer', 't.wait');
+  await start(page, '/app/asked');
+  await waiting(page, 1);
+  await set(page, 'leave', '() => false');
+  await start(page, '/app/b');
+  await settled(page);
+  await set(page, 'leave', '() => true');
+  await page.evaluate(() => { (window as any).navigation.addEventListener('navigate', (event: Event) => event.preventDefault(), { once: true }); });
+  await start(page, '/app/b');
+  await settled(page);
+  expect((await read(page, 'asked')).length).toBe(1);
+  expect(await page.evaluate(() => !!document.getElementById('edited'))).toBe(true);
+});
+
 test.describe('the place on the page', () => {
   test('a new page starts at the top or at the part named, before route-change', async ({ page }) => {
     await open(page);
