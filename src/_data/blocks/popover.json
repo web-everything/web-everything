@@ -1,0 +1,30 @@
+{
+  "id": "popover",
+  "name": "Popover",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A small panel with any content that a button of the page opens: beside the button, over the page, in a wide window, and a sheet from the lower edge in a narrow one, where it is a dialog by the dialog's rules.",
+  "tagName": "we-popover",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "The name of the panel, and its heading in the narrow form; without it the button's words name the panel." },
+    { "name": "open", "type": "boolean", "default": false, "fieldName": "open", "description": "Whether the panel is shown." },
+    { "name": "narrow-below", "type": "number", "default": 600, "description": "The width of the window, in CSS pixels, below which the panel is a sheet." }
+  ],
+  "properties": [
+    { "name": "open", "type": "boolean", "reflects": true, "attribute": "open", "description": "Reads and sets whether the panel is shown." }
+  ],
+  "slots": [
+    { "name": "button", "description": "The page's own native button, which opens and closes the panel." },
+    { "name": "", "description": "The content of the panel (default slot)." }
+  ],
+  "cssParts": [
+    { "name": "panel", "description": "The panel that holds the content." },
+    { "name": "title", "description": "The heading of the narrow form." },
+    { "name": "close", "description": "The control named Close." }
+  ],
+  "events": [
+    { "name": "open-change", "class": "CustomEvent", "description": "The panel was opened or closed by the reader; `detail.open` is the new state and `detail.reason` is `button`, `escape`, `outside`, `focus`, `link` or `close`. It can't be stopped." }
+  ]
+}

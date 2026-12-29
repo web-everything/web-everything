@@ -10,14 +10,29 @@ shape.
 - `render`: build one tree map with `attributes` (attribute name to text) and `properties` (the lists). Set everything
   before the element is connected, and wait until it is drawn. The page's language is `en`, or `lang` when given. The page is served over
   `https` from `https://app.example/list`, and no request has to reach another site. `width` is the width of the box in
-  CSS pixels. `textSize`, when given, is the text size that the reader has set, in per cent of the usual one.
+  CSS pixels: the room that the part itself has. `window`, when given, is the width of the window; without it the window
+  is as wide as that room. `fit`, when given, says by record how much room the box of that record has for words (below).
+  `textSize`, when given, is the text size that the reader has set, in per cent of the usual one.
   `direction`, when given, is the direction of the page's text. `motion`, when `reduce`, means that the reader asks for
   less movement. Add no styles of your own, except where a key says so. Give each build its own copy of the lists.
 - `press`: press with a pointer what `on` names, and wait until the part is drawn.
+- `hover`: move the pointer over what `on` names without pressing, and wait until the part is drawn.
 - `focus`: put the keyboard focus on what `on` names.
 - `key`: press the key `key` (`Enter`, or a blank) where the focus is, and wait until the part is drawn.
 - `set`: set `attributes` and `properties` of the tree map, all in the same turn of the page's script, with the part in
-  place. An attribute given as `null` is taken away from the part. Then wait until it is drawn again.
+  place. An attribute given as `null` is taken away from the part. `width`, when given, becomes the width of the part's
+  room; the window stays as it is. Then wait until it is drawn again.
+
+**Room for words.** The width of a text is its width measured on one line, in the type that the box uses for it. The room
+of a box is the space inside its edge where words can stand. `fit` names for a record which room the driver makes:
+
+- `all`: wider than name, amount and share one after the other with a blank between, and three lines of text high;
+- `name-and-share`: one line high, wide enough for name and share one after the other, too narrow for the amount as well;
+- `name`: one line high, wide enough for the name, too narrow for the share as well;
+- `none`: one line high and narrower than the name, but wide enough for the amount or the share alone.
+
+The driver may choose the part's room and may give boxes a size through the names for styling that the page gives. It
+changes no input of the case. A record that `fit` does not name has whatever room the part gives it.
 
 A record is named by its place in the lists, counted from zero. `on` is `["box", record]` (the box of that record on the
 map), `["row", record]` (what opens it in its row), `["other"]` (the box for several records) or `["trail", name]` (that
@@ -38,6 +53,13 @@ record numbers written as text.
 | `boxes` | the record of each box, in the order in which the part holds them, and the word `other` for a box for several records; the box for what the open record has itself counts as that record |
 | `areas` | for each box, its area divided by the area of all boxes together, in tenths, rounded to the nearest whole number; gaps between boxes are not counted |
 | `boxNames` | for each box but `other`, in the order of `boxes`, the name that its row gives |
+| `boxWords` | by record, for each box but `other`, which of `name`, `amount` and `share` are seen whole in it, in that order; an empty list for a box with none |
+| `boxWordsBefore` | what `boxWords` was before the last step |
+| `boxPartWords` | the records of the boxes that show a part of a name, an amount or a share: cut off, or ended with dots |
+| `boxSays` | by record, for each box but `other`, which of `name`, `amount`, `share`, `note`, `origin` and `warning`, in that order, the name that assistive technology gives the box holds in full, whether or not the pointer or the focus is on it. `origin` and `warning` are what they are for `tip` |
+| `tip` | by record, which of `name`, `amount`, `share`, `note`, `origin` and `warning`, in that order, are seen in full because the pointer is over that box or the focus is on it, beyond what the box and the rows show without either. A name or a note is in full only as the page gave it, signs of markup included. `origin` is the origin (scheme, host and port) of the link that the box is, and `warning` the words that say that its text names another address. A record with none is not in the answer |
+| `tipBefore` | what `tip` was before the last step |
+| `unassignedBeside` | by record, for each record of what belongs to nothing that the words beside the map name because it is in the box for several records, the share written there in whole per cent, a share written as less than one counting as 0; `null` where no share is written |
 | `opens` | the records of the boxes that answer to a press by showing what is in them |
 | `rowOrder` | the record of each row, in the order shown |
 | `rowNames` | the name written in each row, in the order shown, as the reader and assistive technology get it in full |
@@ -78,13 +100,19 @@ record numbers written as text.
 | `focusOn` | where the focus is: `["box", record]`, `drawing` (the map as a whole), `rows` (anything in the rows), `part` or `other` |
 | `focusName` | the name of the map when the focus is on the map as a whole, else empty text |
 | `warned` | whether the developer gets a warning while the case runs |
-| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws; the attributes that the page itself set on the part do not count |
+| `nowhere` | the expected texts found nowhere in the part, what it shows on hover or focus at the end of the case included: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws; the attributes that the page itself set on the part do not count |
 | `sameWhateverHidden` | whether the boxes, their areas, every written number and every name of the part are the same as in a second build in which each amount that an entry hides is 7 |
-| `noElement` | the expected element names of which the part has no element made from a host text |
+| `noElement` | the expected element names of which the part has no element made from a host text, what it shows on hover or focus at the end of the case included |
 | `spills` | whether any word drawn for a box stands partly or wholly outside that box |
 | `edgesSeen` | whether between every two boxes that touch an edge is seen, in a second build in which the driver sets every `--tone-*` and `--series-*` colour, and the colour of each box for several records, to one colour |
 | `cutOff` | whether a box, a row or a name of the trail is partly or wholly out of sight without scrolling, or the page scrolls sideways |
-| `stacked` | whether no two boxes stand side by side, or the rows stand before the map |
+| `stacked` | whether the boxes stand one below the other, no two side by side |
+| `stackedBefore` | what `stacked` was before the last `set` |
+| `wholeWidth` | whether every box is as wide as the room that the map has |
+| `topDown` | the boxes from the top down, each as in `boxes` |
+| `lowBoxes` | the boxes that are lower than 44 CSS pixels, each as in `boxes` |
+| `heightsInOrder` | whether no box is lower than a box with a smaller amount; the amount of `other` is the sum of what is in it |
+| `higherForMore` | whether the box of the largest amount is higher than the box of the smallest, with no limit on the height of the part |
 | `trailStart` | the side of the part, `left` or `right`, at which the first name of the trail stands |
 | `moves` | whether, after the last step, anything in the part slides, grows or shrinks before it comes to rest |
 | `text` | the expected texts that the visible words of the part contain |
@@ -123,6 +151,9 @@ pass every case for which it has no line.
 | shows only what a box has itself | `back/two-levels-at-once` | `boxes` |
 | shows only what a box has itself | `back/and-in-again` | `boxes` |
 | shows only what a box has itself | `rows/what-a-row-says` | `rowOrder` `rowNames` `amounts` `shares` |
+| shows only what a box has itself | `words/a-box-without-words-still-opens` | `boxes` |
+| shows only what a box has itself | `room/at-480-the-boxes-share-the-width` | `boxes` |
+| shows only what a box has itself | `room/below-480-one-below-the-other` | `topDown` |
 | shows only what a box has itself | `room/right-to-left` | `boxes` |
 | shows only what a box has itself | `room/less-movement` | `boxes` |
 | shows only what a box has itself | `redraw/new-amounts-keep-level-and-focus` | `boxes` `areas` `focusOn` |
@@ -143,6 +174,7 @@ pass every case for which it has no line.
 | gives an open box no box for itself | `open/a-blank-in-a-row` | `boxes` |
 | gives an open box no box for itself | `open/the-page-sets-the-level` | `boxes` |
 | gives an open box no box for itself | `back/and-in-again` | `boxes` |
+| gives an open box no box for itself | `words/a-box-without-words-still-opens` | `boxes` |
 | gives an open box no box for itself | `room/right-to-left` | `boxes` |
 | gives an open box no box for itself | `room/less-movement` | `boxes` |
 | gives an open box no box for itself | `redraw/new-amounts-keep-level-and-focus` | `boxes` `areas` |
@@ -171,17 +203,20 @@ pass every case for which it has no line.
 | counts the hidden amount in the sums | `hidden/the-box-itself` | `sameWhateverHidden` |
 | counts the hidden amount in the sums | `links/the-link-of-a-hidden-record-is-given-nowhere` | `sameWhateverHidden` |
 | counts the hidden amount in the sums | `hidden/one-of-several-entries-says-so` | `sameWhateverHidden` |
+| counts the hidden amount in the sums | `unassigned/the-share-beside-the-map-leaves-out-what-is-hidden` | `sameWhateverHidden` |
 | shares the level as if the hidden amount counted | `hidden/every-sum-above-says-so` | `sameWhateverHidden` |
 | shares the level as if the hidden amount counted | `hidden/the-level-between` | `shares` `sameWhateverHidden` |
 | shares the level as if the hidden amount counted | `hidden/the-box-itself` | `sameWhateverHidden` |
 | shares the level as if the hidden amount counted | `links/the-link-of-a-hidden-record-is-given-nowhere` | `sameWhateverHidden` |
 | shares the level as if the hidden amount counted | `hidden/one-of-several-entries-says-so` | `sameWhateverHidden` |
+| shares the level as if the hidden amount counted | `unassigned/the-share-beside-the-map-leaves-out-what-is-hidden` | `unassignedBeside` `sameWhateverHidden` |
 | keeps a hidden number in a tooltip | `hidden/every-sum-above-says-so` | `nowhere` `sameWhateverHidden` |
 | keeps a hidden number in a tooltip | `hidden/the-level-between` | `nowhere` `sameWhateverHidden` |
 | keeps a hidden number in a tooltip | `hidden/the-box-itself` | `nowhere` `sameWhateverHidden` |
 | keeps a hidden number in a tooltip | `table/the-words-beside-the-map-stay` | `nowhere` |
 | keeps a hidden number in a tooltip | `links/the-link-of-a-hidden-record-is-given-nowhere` | `nowhere` `sameWhateverHidden` |
 | keeps a hidden number in a tooltip | `hidden/one-of-several-entries-says-so` | `nowhere` `sameWhateverHidden` |
+| keeps a hidden number in a tooltip | `unassigned/the-share-beside-the-map-leaves-out-what-is-hidden` | `nowhere` `sameWhateverHidden` |
 | gives every box the same area | `amounts/a-box-shows-its-own-and-all-below` | `areas` |
 | gives every box the same area | `amounts/an-open-box-shows-itself` | `areas` |
 | gives every box the same area | `amounts/nothing-itself-is-no-gap` | `areas` |
@@ -193,6 +228,8 @@ pass every case for which it has no line.
 | gives every box the same area | `areas/max-boxes-does-the-same-by-count` | `areas` |
 | gives every box the same area | `areas/other-is-opened-and-the-level-stays` | `areas` |
 | gives every box the same area | `unassigned/comes-last-and-looks-neutral` | `areas` |
+| gives every box the same area | `unassigned/large-stands-by-itself-after-other` | `areas` |
+| gives every box the same area | `unassigned/small-goes-into-other-and-is-named` | `areas` |
 | gives every box the same area | `unassigned/inside-a-box` | `areas` |
 | gives every box the same area | `redraw/new-amounts-keep-level-and-focus` | `areas` |
 | gives every box the same area | `redraw/the-open-box-is-gone` | `areas` |
@@ -200,6 +237,7 @@ pass every case for which it has no line.
 | keeps the order given | `hidden/the-level-between` | `boxes` `areas` |
 | keeps the order given | `areas/largest-first` | `boxes` `areas` `rowOrder` |
 | keeps the order given | `unassigned/comes-last-and-looks-neutral` | `boxes` `areas` `rowOrder` |
+| keeps the order given | `unassigned/large-stands-by-itself-after-other` | `boxes` `areas` `rowOrder` |
 | keeps the order given | `open/a-press-on-a-box` | `boxes` |
 | keeps the order given | `open/enter-on-a-box` | `boxes` |
 | keeps the order given | `open/a-blank-on-a-box` | `boxes` |
@@ -208,24 +246,39 @@ pass every case for which it has no line.
 | keeps the order given | `open/a-blank-in-a-row` | `boxes` |
 | keeps the order given | `open/the-page-sets-the-level` | `boxes` |
 | keeps the order given | `back/and-in-again` | `boxes` |
+| keeps the order given | `words/a-box-without-words-still-opens` | `boxes` |
 | keeps the order given | `room/right-to-left` | `boxes` |
 | keeps the order given | `room/less-movement` | `boxes` |
 | keeps the order given | `redraw/new-amounts-keep-level-and-focus` | `boxes` `areas` |
 | keeps the order given | `redraw/the-open-box-is-gone` | `boxes` `areas` |
 | keeps the order given | `text/keys-are-never-shown` | `boxes` |
 | draws what is too small on its own | `areas/what-is-too-small-goes-into-other` | `boxes` `otherSays` |
+| draws what is too small on its own | `unassigned/too-small-is-alone-in-other` | `boxes` `otherSays` `unassignedBeside` |
 | draws what is too small on its own | `table/a-box-too-small-to-press-gets-no-row` | `boxes` `otherSays` |
 | ignores max-boxes | `areas/max-boxes-does-the-same-by-count` | `boxes` `areas` `otherSays` |
 | ignores max-boxes | `areas/other-is-opened-and-the-level-stays` | `boxes` `areas` |
+| ignores max-boxes | `unassigned/large-stands-by-itself-after-other` | `boxes` `areas` `boxNames` `otherSays` |
+| ignores max-boxes | `unassigned/small-goes-into-other-and-is-named` | `boxes` `areas` `otherSays` `unassignedBeside` |
+| ignores max-boxes | `room/other-is-as-high-as-its-amount-asks` | `topDown` |
+| ignores max-boxes | `unassigned/the-share-beside-the-map-leaves-out-what-is-hidden` | `boxes` `otherSays` `unassignedBeside` |
 | takes a max-boxes that cannot be read as one | `areas/a-max-boxes-that-cannot-be-read-counts-as-not-given` | `boxes` |
 | says how many are in other and not how much | `areas/what-is-too-small-goes-into-other` | `otherSays` |
 | says how many are in other and not how much | `areas/max-boxes-does-the-same-by-count` | `otherSays` |
+| says how many are in other and not how much | `unassigned/large-stands-by-itself-after-other` | `otherSays` |
+| says how many are in other and not how much | `unassigned/small-goes-into-other-and-is-named` | `otherSays` |
+| says how many are in other and not how much | `unassigned/too-small-is-alone-in-other` | `otherSays` |
 | says how many are in other and not how much | `table/a-box-too-small-to-press-gets-no-row` | `otherSays` |
+| says how many are in other and not how much | `unassigned/the-share-beside-the-map-leaves-out-what-is-hidden` | `otherSays` |
 | sends an event when other is opened | `areas/other-is-opened-and-the-level-stays` | `events` |
 | does not open other | `areas/other-is-opened-and-the-level-stays` | `boxes` `areas` |
 | spreads the unassigned over the others | `unassigned/comes-last-and-looks-neutral` | `boxes` `areas` `rowOrder` |
+| spreads the unassigned over the others | `unassigned/large-stands-by-itself-after-other` | `boxes` `areas` `boxNames` `otherSays` `rowOrder` |
+| spreads the unassigned over the others | `unassigned/small-goes-into-other-and-is-named` | `boxes` `areas` `otherSays` `unassignedBeside` |
+| spreads the unassigned over the others | `unassigned/too-small-is-alone-in-other` | `boxes` `otherSays` `unassignedBeside` |
 | spreads the unassigned over the others | `unassigned/inside-a-box` | `boxes` `areas` |
+| spreads the unassigned over the others | `unassigned/the-share-beside-the-map-leaves-out-what-is-hidden` | `boxes` `otherSays` `unassignedBeside` |
 | puts the unassigned by its size | `unassigned/comes-last-and-looks-neutral` | `boxes` `areas` `rowOrder` |
+| puts the unassigned by its size | `unassigned/large-stands-by-itself-after-other` | `boxes` `areas` `boxNames` `rowOrder` |
 | puts the unassigned by its size | `unassigned/inside-a-box` | `boxes` `areas` |
 | colours the unassigned like any box | `unassigned/comes-last-and-looks-neutral` | `neutralApart` |
 | colours the unassigned like any box | `unassigned/inside-a-box` | `neutralApart` |
@@ -249,6 +302,7 @@ pass every case for which it has no line.
 | does not open by a press | `back/two-levels-at-once` | `events` `focusOn` |
 | does not open by a press | `back/and-in-again` | `trail` `boxes` `events` |
 | does not open by a press | `rows/a-tiny-box-is-opened-from-its-row` | `trail` `boxes` `events` `focusOn` |
+| does not open by a press | `words/a-box-without-words-still-opens` | `trail` `boxes` `events` |
 | does not open by a press | `room/less-movement` | `trail` `boxes` `events` |
 | does not open by a press | `redraw/new-amounts-keep-level-and-focus` | `trail` `boxes` `areas` `events` `focusOn` |
 | does not open by a press | `redraw/the-open-box-is-gone` | `trail` `boxes` `areas` |
@@ -273,6 +327,7 @@ pass every case for which it has no line.
 | sends the event twice | `back/two-levels-at-once` | `events` |
 | sends the event twice | `back/and-in-again` | `events` |
 | sends the event twice | `rows/a-tiny-box-is-opened-from-its-row` | `events` |
+| sends the event twice | `words/a-box-without-words-still-opens` | `events` |
 | sends the event twice | `room/less-movement` | `events` |
 | sends the event twice | `redraw/new-amounts-keep-level-and-focus` | `events` |
 | sends the event twice | `text/keys-are-never-shown` | `events` |
@@ -288,6 +343,7 @@ pass every case for which it has no line.
 | tells the new level as the one left | `back/two-levels-at-once` | `events` |
 | tells the new level as the one left | `back/and-in-again` | `events` |
 | tells the new level as the one left | `rows/a-tiny-box-is-opened-from-its-row` | `events` |
+| tells the new level as the one left | `words/a-box-without-words-still-opens` | `events` |
 | tells the new level as the one left | `room/less-movement` | `events` |
 | tells the new level as the one left | `redraw/new-amounts-keep-level-and-focus` | `events` |
 | tells the new level as the one left | `text/keys-are-never-shown` | `events` |
@@ -326,6 +382,7 @@ pass every case for which it has no line.
 | ignores root-label | `open/the-page-sets-the-level` | `trail` |
 | ignores root-label | `back/and-in-again` | `trail` |
 | ignores root-label | `rows/a-tiny-box-is-opened-from-its-row` | `trail` |
+| ignores root-label | `words/a-box-without-words-still-opens` | `trail` |
 | ignores root-label | `room/less-movement` | `trail` |
 | ignores root-label | `redraw/new-amounts-keep-level-and-focus` | `trail` |
 | ignores root-label | `redraw/the-open-box-is-gone` | `trail` |
@@ -334,6 +391,7 @@ pass every case for which it has no line.
 | writes no unit | `rows/what-a-row-says` | `unitWritten` |
 | writes no unit | `text/host-text-is-never-markup` | `text` |
 | leaves the note out of the row | `rows/what-a-row-says` | `notes` |
+| leaves the note out of the row | `words/the-name-is-left-out-last` | `notes` |
 | leaves the note out of the row | `pieces/carry-their-names` | `piecesHeld` |
 | leaves the note out of the row | `text/host-text-is-never-markup` | `text` |
 | makes no link in the row | `rows/what-a-row-says` | `linkTargets` |
@@ -353,13 +411,22 @@ pass every case for which it has no line.
 | gives no way in from a row | `open/a-blank-in-a-row` | `trail` `boxes` `events` |
 | gives no way in from a row | `rows/what-a-row-says` | `rowOpens` |
 | gives no way in from a row | `rows/a-tiny-box-is-opened-from-its-row` | `trail` `boxes` `events` `focusOn` |
+| gives no way in from a row | `room/a-window-of-320-reaches-everything` | `rowOpens` |
 | gives no way in from a row | `table/taken-away-brings-it-back` | `rowOpens` |
-| cuts the name in the row too | `rows/a-long-name-is-cut-in-its-box-only` | `rowNames` |
-| lets a long name run out of its box | `rows/a-long-name-is-cut-in-its-box-only` | `spills` |
+| cuts the name in the row too | `words/a-long-name-of-one-word-is-never-broken` | `rowNames` |
+| cuts the name in the row too | `words/a-long-name-of-several-words-is-never-cut` | `rowNames` |
+| lets a long name run out of its box | `words/a-long-name-of-one-word-is-never-broken` | `spills` |
+| lets a long name run out of its box | `words/a-long-name-of-several-words-is-never-cut` | `spills` |
+| tells boxes apart by colour alone | `words/the-name-is-left-out-last` | `edgesSeen` |
 | tells boxes apart by colour alone | `look/edges-are-seen-without-colour` | `edgesSeen` |
 | cuts boxes off in a narrow place | `room/a-narrow-window` | `cutOff` |
+| cuts boxes off in a narrow place | `room/a-window-of-320-reaches-everything` | `cutOff` |
 | cuts boxes off in a narrow place | `room/large-text` | `cutOff` |
 | keeps boxes side by side in a narrow place | `room/a-narrow-window` | `stacked` |
+| keeps boxes side by side in a narrow place | `room/below-480-one-below-the-other` | `stacked` `wholeWidth` |
+| keeps boxes side by side in a narrow place | `room/a-narrow-part-in-a-wide-window` | `stacked` `wholeWidth` |
+| keeps boxes side by side in a narrow place | `room/a-window-of-320-reaches-everything` | `stacked` |
+| keeps boxes side by side in a narrow place | `room/side-by-side-again-when-it-grows` | `stackedBefore` |
 | cuts large text off | `room/large-text` | `cutOff` |
 | starts the trail at the left in a right-to-left page | `room/right-to-left` | `trailStart` |
 | slides whatever the reader asks | `room/less-movement` | `moves` |
@@ -377,8 +444,13 @@ pass every case for which it has no line.
 | gives the pieces names of its own | `pieces/carry-their-names` | `piecesHeld` `foreignPieces` |
 | reads a label as markup | `text/host-text-is-never-markup` | `noElement` `text` |
 | reads a label as markup | `text/the-empty-text-is-never-markup` | `noElement` `text` |
+| reads a label as markup | `words/the-text-on-hover-is-never-markup` | `tip` `noElement` |
+| reads a label as markup | `words/the-text-on-focus-is-never-markup` | `tip` `noElement` |
 | writes the key on the box | `text/keys-are-never-shown` | `nowhere` |
+| writes the key on the box | `words/the-text-on-hover-is-never-markup` | `nowhere` |
+| writes the key on the box | `words/the-text-on-focus-is-never-markup` | `nowhere` |
 | forgets the level when other is opened | `areas/other-is-opened-and-the-level-stays` | `level` |
+| lets the keyboard reach only the first row | `room/a-window-of-320-reaches-everything` | `rowsReached` |
 | lets the keyboard reach only the first row | `room/large-text` | `rowsReached` |
 | lets the keyboard reach only the first row | `table/taken-away-brings-it-back` | `rowsReached` |
 | hides the name from sight unasked | `name/the-label-is-seen-and-is-the-name` | `captionShown` |
@@ -391,6 +463,7 @@ pass every case for which it has no line.
 | keeps the table left out once it was | `table/taken-away-brings-it-back` | `rowOrder` `rowsReached` `rowOpens` `amounts` `linkTargets` |
 | leaves out the words beside the map with the table | `table/the-words-beside-the-map-stay` | `aside` `asideRecords` `unplaced` |
 | keeps a row for what is too small to press | `table/a-box-too-small-to-press-gets-no-row` | `rowOrder` `rowOpens` |
+| makes no link of a box | `words/a-box-without-words-still-leads` | `boxStops` `boxLinks` `boxKeyLinks` |
 | makes no link of a box | `links/a-box-that-opens-nothing-is-its-link` | `boxLinks` `boxLinkNames` `boxOrigins` `boxStops` |
 | makes no link of a box | `links/the-keyboard-follows-the-link-of-a-box` | `boxStops` `boxKeyLinks` `boxLinkNames` |
 | makes no link of a box | `links/a-refused-address-leaves-a-plain-box` | `boxStops` `boxLinks` `boxKeyLinks` `boxLinkNames` |
@@ -399,12 +472,20 @@ pass every case for which it has no line.
 | makes no link of a box | `links/an-object-says-where-it-leads` | `boxLinks` `boxOrigins` `boxWarnings` |
 | makes no link of a box | `links/an-object-of-another-form-is-no-link` | `boxStops` `boxLinks` `boxKeyLinks` |
 | makes no link of a box | `links/the-link-of-a-hidden-record-is-given-nowhere` | `boxLinks` |
+| makes no link of a box | `words/where-a-box-without-words-leads-on-hover` | `boxSays` `boxOrigins` `boxWarnings` `tip` |
+| makes no link of a box | `words/where-a-box-without-words-leads-on-focus` | `boxSays` `boxOrigins` `boxWarnings` `tip` |
+| makes no link of a box | `words/another-site-and-no-warning` | `boxSays` `boxOrigins` `tip` |
+| makes no link of a box | `words/a-warning-and-no-other-site` | `boxSays` `boxWarnings` `tip` |
+| gives a linked box to the pointer only | `words/a-box-without-words-still-leads` | `boxStops` `boxKeyLinks` |
 | gives a linked box to the pointer only | `links/a-box-that-opens-nothing-is-its-link` | `boxStops` |
 | gives a linked box to the pointer only | `links/the-keyboard-follows-the-link-of-a-box` | `focusOn` `boxStops` `boxKeyLinks` |
 | gives a linked box to the pointer only | `links/a-refused-address-leaves-a-plain-box` | `boxStops` `boxKeyLinks` |
 | gives a linked box to the pointer only | `links/a-password-or-another-scheme-is-refused` | `boxStops` `boxKeyLinks` |
 | gives a linked box to the pointer only | `links/nothing-to-link-leaves-a-plain-box` | `boxStops` `boxKeyLinks` |
 | gives a linked box to the pointer only | `links/an-object-of-another-form-is-no-link` | `boxStops` `boxKeyLinks` |
+| gives a linked box to the pointer only | `words/where-a-box-without-words-leads-on-focus` | `tip` `focusOn` |
+| gives a linked box to the pointer only | `words/a-warning-and-no-other-site` | `tip` |
+| gives a linked box to the keyboard only | `words/a-box-without-words-still-leads` | `boxLinks` |
 | gives a linked box to the keyboard only | `links/a-box-that-opens-nothing-is-its-link` | `boxLinks` |
 | gives a linked box to the keyboard only | `links/a-refused-address-leaves-a-plain-box` | `boxLinks` |
 | gives a linked box to the keyboard only | `links/a-password-or-another-scheme-is-refused` | `boxLinks` |
@@ -415,14 +496,23 @@ pass every case for which it has no line.
 | gives a linked box no name | `links/a-box-that-opens-nothing-is-its-link` | `boxLinkNames` |
 | gives a linked box no name | `links/the-keyboard-follows-the-link-of-a-box` | `boxLinkNames` |
 | gives a linked box no name | `links/a-refused-address-leaves-a-plain-box` | `boxLinkNames` |
+| gives a linked box no name | `words/where-a-box-without-words-leads-on-hover` | `boxSays` |
+| gives a linked box no name | `words/where-a-box-without-words-leads-on-focus` | `boxSays` |
+| gives a linked box no name | `words/another-site-and-no-warning` | `boxSays` |
+| gives a linked box no name | `words/a-warning-and-no-other-site` | `boxSays` |
 | does not say where a box leads | `links/a-box-that-opens-nothing-is-its-link` | `boxOrigins` |
 | does not say where a box leads | `links/an-object-says-where-it-leads` | `boxOrigins` |
+| does not say where a box leads | `words/where-a-box-without-words-leads-on-hover` | `boxSays` `boxOrigins` `tip` |
+| does not say where a box leads | `words/where-a-box-without-words-leads-on-focus` | `boxSays` `boxOrigins` `tip` |
+| does not say where a box leads | `words/another-site-and-no-warning` | `boxSays` `boxOrigins` `tip` |
 | gives the followed page a handle | `links/a-box-that-opens-nothing-is-its-link` | `noHandle` |
 | sends the whole address as referrer | `links/a-box-that-opens-nothing-is-its-link` | `originOnly` |
 | asks for an address before it is pressed | `links/a-box-that-opens-nothing-is-its-link` | `askedFor` |
 | links a refused address | `links/a-refused-address-leaves-a-plain-box` | `boxStops` `boxLinks` `boxKeyLinks` `boxLinkNames` `linkTargets` `rowRefused` |
 | links a refused address | `links/a-password-or-another-scheme-is-refused` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` `rowRefused` |
 | links a refused address | `links/an-object-of-another-form-is-no-link` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` `rowRefused` |
+| stops on a box without a link | `words/a-box-without-words-still-leads` | `boxStops` |
+| stops on a box without a link | `room/a-window-of-320-reaches-everything` | `boxStops` |
 | stops on a box without a link | `links/a-box-that-opens-nothing-is-its-link` | `boxStops` |
 | stops on a box without a link | `links/the-keyboard-follows-the-link-of-a-box` | `boxStops` |
 | stops on a box without a link | `links/a-refused-address-leaves-a-plain-box` | `boxStops` |
@@ -444,6 +534,107 @@ pass every case for which it has no line.
 | links an object of an unknown kind or state | `links/an-object-of-another-form-is-no-link` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` `rowRefused` |
 | leaves out the origin of an address object on the page's own site | `links/an-object-says-where-it-leads` | `boxOrigins` `rowOrigins` |
 | says nothing of a text that names another address | `links/an-object-says-where-it-leads` | `boxWarnings` |
+| says nothing of a text that names another address | `words/where-a-box-without-words-leads-on-hover` | `boxSays` `boxWarnings` `tip` |
+| says nothing of a text that names another address | `words/where-a-box-without-words-leads-on-focus` | `boxSays` `boxWarnings` `tip` |
+| says nothing of a text that names another address | `words/a-warning-and-no-other-site` | `boxSays` `boxWarnings` `tip` |
+| leaves the amount out though everything fits | `words/all-fit` | `boxWords` |
+| leaves the amount out though everything fits | `words/the-amount-is-left-out-first` | `boxWords` |
+| leaves the amount out though everything fits | `words/then-the-share` | `boxWords` |
+| leaves the amount out though everything fits | `words/a-long-name-of-one-word-is-never-broken` | `boxWords` |
+| leaves the amount out though everything fits | `words/a-long-name-of-several-words-is-never-cut` | `boxWords` |
+| leaves the amount out though everything fits | `words/the-full-text-on-hover-when-all-words-fit` | `boxWords` |
+| leaves the amount out though everything fits | `words/the-full-text-on-focus-when-all-words-fit` | `boxWords` |
+| leaves the share out before the amount | `words/the-amount-is-left-out-first` | `boxWords` |
+| leaves the name out before the amount | `words/the-amount-is-left-out-first` | `boxWords` |
+| leaves the name out before the amount | `words/then-the-share` | `boxWords` |
+| leaves every word out when not all fit | `words/the-amount-is-left-out-first` | `boxWords` |
+| leaves every word out when not all fit | `words/then-the-share` | `boxWords` |
+| keeps the amount where only the name fits | `words/then-the-share` | `boxWords` |
+| keeps the amount where the name does not fit | `words/the-name-is-left-out-last` | `boxWords` |
+| keeps the amount where the name does not fit | `words/a-long-name-of-one-word-is-never-broken` | `boxWords` |
+| keeps the amount where the name does not fit | `words/a-box-without-words-still-opens` | `boxWordsBefore` |
+| keeps the amount where the name does not fit | `words/a-box-without-words-still-leads` | `boxWords` |
+| keeps the amount where the name does not fit | `words/a-long-name-of-several-words-is-never-cut` | `boxWords` |
+| keeps the amount where the name does not fit | `words/where-a-box-without-words-leads-on-hover` | `boxWords` |
+| keeps the amount where the name does not fit | `words/where-a-box-without-words-leads-on-focus` | `boxWords` |
+| keeps the share where the name does not fit | `words/the-name-is-left-out-last` | `boxWords` |
+| keeps the share where the name does not fit | `words/a-long-name-of-one-word-is-never-broken` | `boxWords` |
+| keeps the share where the name does not fit | `words/a-box-without-words-still-opens` | `boxWordsBefore` |
+| keeps the share where the name does not fit | `words/a-box-without-words-still-leads` | `boxWords` |
+| keeps the share where the name does not fit | `words/a-long-name-of-several-words-is-never-cut` | `boxWords` |
+| keeps the share where the name does not fit | `words/where-a-box-without-words-leads-on-hover` | `boxWords` |
+| keeps the share where the name does not fit | `words/where-a-box-without-words-leads-on-focus` | `boxWords` |
+| cuts off the amount that does not fit | `words/the-amount-is-left-out-first` | `boxPartWords` |
+| cuts off the amount that does not fit | `words/then-the-share` | `boxPartWords` |
+| ends a name with dots in its box | `words/the-name-is-left-out-last` | `boxPartWords` |
+| ends a name with dots in its box | `words/a-long-name-of-one-word-is-never-broken` | `boxPartWords` |
+| ends a name with dots in its box | `words/a-long-name-of-several-words-is-never-cut` | `boxPartWords` |
+| leaves out of the row what does not fit in the box | `words/the-name-is-left-out-last` | `rowNames` `amounts` `shares` |
+| leaves out of the row what does not fit in the box | `words/a-long-name-of-one-word-is-never-broken` | `rowNames` |
+| leaves out of the row what does not fit in the box | `words/a-long-name-of-several-words-is-never-cut` | `rowNames` |
+| takes the edge from a box without words | `words/the-name-is-left-out-last` | `edgesSeen` |
+| gives a box only the words it shows as its name | `words/all-fit` | `boxSays` |
+| gives a box only the words it shows as its name | `words/the-name-is-left-out-last` | `boxSays` |
+| gives a box only the words it shows as its name | `words/where-a-box-without-words-leads-on-hover` | `boxSays` |
+| gives a box only the words it shows as its name | `words/where-a-box-without-words-leads-on-focus` | `boxSays` |
+| gives a box only the words it shows as its name | `words/another-site-and-no-warning` | `boxSays` |
+| gives a box only the words it shows as its name | `words/a-warning-and-no-other-site` | `boxSays` |
+| leaves the note out of the name of a box | `words/all-fit` | `boxSays` |
+| leaves the note out of the name of a box | `words/the-name-is-left-out-last` | `boxSays` |
+| shows the full text unasked | `words/the-full-text-on-hover` | `tipBefore` `tip` |
+| shows the full text unasked | `words/the-full-text-on-focus` | `tipBefore` `tip` |
+| shows the full text unasked | `words/the-full-text-on-hover-when-all-words-fit` | `tipBefore` `tip` |
+| shows the full text unasked | `words/the-full-text-on-focus-when-all-words-fit` | `tipBefore` `tip` |
+| shows the full text unasked | `words/where-a-box-without-words-leads-on-hover` | `tipBefore` `tip` |
+| shows the full text unasked | `words/where-a-box-without-words-leads-on-focus` | `tipBefore` `tip` |
+| shows the full text unasked | `words/another-site-and-no-warning` | `tip` |
+| shows the full text unasked | `words/a-warning-and-no-other-site` | `tip` |
+| shows the full text unasked | `words/the-text-on-hover-is-never-markup` | `tip` |
+| shows the full text unasked | `words/the-text-on-focus-is-never-markup` | `tip` |
+| shows nothing more on hover | `words/the-full-text-on-hover` | `tip` |
+| shows nothing more on hover | `words/the-full-text-on-hover-when-all-words-fit` | `tip` |
+| shows nothing more on hover | `words/where-a-box-without-words-leads-on-hover` | `tip` |
+| shows nothing more on hover | `words/another-site-and-no-warning` | `tip` |
+| shows nothing more on hover | `words/the-text-on-hover-is-never-markup` | `tip` |
+| shows nothing more on focus | `words/the-full-text-on-focus` | `tip` |
+| shows nothing more on focus | `words/the-full-text-on-focus-when-all-words-fit` | `tip` |
+| shows nothing more on focus | `words/where-a-box-without-words-leads-on-focus` | `tip` |
+| shows nothing more on focus | `words/a-warning-and-no-other-site` | `tip` |
+| shows nothing more on focus | `words/the-text-on-focus-is-never-markup` | `tip` |
+| does not open a box without words | `words/a-box-without-words-still-opens` | `trail` `boxes` `events` |
+| takes the link from a box without words | `words/a-box-without-words-still-leads` | `boxStops` `boxLinks` `boxKeyLinks` |
+| takes the link from a box without words | `words/where-a-box-without-words-leads-on-hover` | `boxSays` `boxOrigins` `boxWarnings` `tip` |
+| takes the link from a box without words | `words/where-a-box-without-words-leads-on-focus` | `boxSays` `boxOrigins` `boxWarnings` `tip` |
+| takes the link from a box without words | `words/another-site-and-no-warning` | `boxSays` `boxOrigins` `tip` |
+| takes the link from a box without words | `words/a-warning-and-no-other-site` | `boxSays` `boxWarnings` `tip` |
+| puts the unassigned into other before what is smaller | `unassigned/large-stands-by-itself-after-other` | `boxes` `areas` `boxNames` `otherSays` `unassignedBeside` |
+| never puts the unassigned into other | `unassigned/small-goes-into-other-and-is-named` | `boxes` `areas` `otherSays` `unassignedBeside` |
+| never puts the unassigned into other | `unassigned/too-small-is-alone-in-other` | `boxes` `otherSays` `unassignedBeside` |
+| never puts the unassigned into other | `unassigned/the-share-beside-the-map-leaves-out-what-is-hidden` | `boxes` `otherSays` `unassignedBeside` |
+| puts other after the unassigned | `unassigned/large-stands-by-itself-after-other` | `boxes` `areas` |
+| does not name the unassigned that is in other | `unassigned/small-goes-into-other-and-is-named` | `unassignedBeside` |
+| does not name the unassigned that is in other | `unassigned/too-small-is-alone-in-other` | `unassignedBeside` |
+| does not name the unassigned that is in other | `unassigned/the-share-beside-the-map-leaves-out-what-is-hidden` | `unassignedBeside` |
+| names the unassigned in other without its share | `unassigned/small-goes-into-other-and-is-named` | `unassignedBeside` |
+| names the unassigned in other without its share | `unassigned/too-small-is-alone-in-other` | `unassignedBeside` |
+| names the unassigned in other without its share | `unassigned/the-share-beside-the-map-leaves-out-what-is-hidden` | `unassignedBeside` |
+| names the unassigned beside the map though it has its box | `unassigned/large-stands-by-itself-after-other` | `unassignedBeside` |
+| turns to one column already at 480 | `room/at-480-the-boxes-share-the-width` | `stacked` |
+| turns to one column only far below 480 | `room/below-480-one-below-the-other` | `stacked` `wholeWidth` |
+| turns to one column only far below 480 | `room/a-narrow-part-in-a-wide-window` | `stacked` `wholeWidth` |
+| turns to one column only far below 480 | `room/side-by-side-again-when-it-grows` | `stackedBefore` |
+| measures the window and not its own room | `room/a-narrow-part-in-a-wide-window` | `stacked` `wholeWidth` |
+| measures the window and not its own room | `room/side-by-side-again-when-it-grows` | `stacked` |
+| stays in one column once it was narrow | `room/side-by-side-again-when-it-grows` | `stacked` |
+| sends an event when the room changes | `room/side-by-side-again-when-it-grows` | `events` |
+| makes a box of a column only as wide as its words | `room/below-480-one-below-the-other` | `wholeWidth` |
+| makes a box of a column only as wide as its words | `room/a-narrow-part-in-a-wide-window` | `wholeWidth` |
+| puts the boxes of a column smallest first | `room/below-480-one-below-the-other` | `topDown` |
+| puts the boxes of a column smallest first | `room/a-low-amount-is-still-44-high` | `topDown` |
+| puts the boxes of a column smallest first | `room/other-is-as-high-as-its-amount-asks` | `topDown` |
+| makes a box of a column as low as its share | `room/a-low-amount-is-still-44-high` | `lowBoxes` |
+| gives every box of a column the same height | `room/a-low-amount-is-still-44-high` | `higherForMore` |
+| makes the box for others the lowest of a column | `room/other-is-as-high-as-its-amount-asks` | `heightsInOrder` |
 | says nothing of a refused link in the row | `links/a-refused-address-leaves-a-plain-box` | `rowRefused` |
 | says nothing of a refused link in the row | `links/a-password-or-another-scheme-is-refused` | `rowRefused` |
 | says nothing of a refused link in the row | `links/an-object-of-another-form-is-no-link` | `rowRefused` |
@@ -455,6 +646,30 @@ pass every case for which it has no line.
 | announces new amounts | `redraw/new-amounts-keep-level-and-focus` | `announced` |
 | writes numbers in the form of another language | `text/numbers-in-the-language-of-the-page` | `text` `nowhere` |
 | rounds a small amount to zero | `text/a-small-number-is-not-zero` | `readsZero` |
+| shows only the first words of a long name | `words/a-long-name-of-several-words-is-never-cut` | `boxPartWords` |
+| shows the full text only when something is left out of the box | `words/the-full-text-on-hover-when-all-words-fit` | `tip` |
+| shows the full text only when something is left out of the box | `words/the-full-text-on-focus-when-all-words-fit` | `tip` |
+| does not say where a box without words leads | `words/where-a-box-without-words-leads-on-hover` | `boxSays` `boxOrigins` |
+| does not say where a box without words leads | `words/where-a-box-without-words-leads-on-focus` | `boxSays` `boxOrigins` |
+| does not say where a box without words leads | `words/another-site-and-no-warning` | `boxSays` `boxOrigins` |
+| leaves the origin out of the text on hover and focus | `words/where-a-box-without-words-leads-on-hover` | `tip` |
+| leaves the origin out of the text on hover and focus | `words/where-a-box-without-words-leads-on-focus` | `tip` |
+| leaves the origin out of the text on hover and focus | `words/another-site-and-no-warning` | `tip` |
+| leaves the warning out of the text on hover and focus | `words/where-a-box-without-words-leads-on-hover` | `tip` |
+| leaves the warning out of the text on hover and focus | `words/where-a-box-without-words-leads-on-focus` | `tip` |
+| leaves the warning out of the text on hover and focus | `words/a-warning-and-no-other-site` | `tip` |
+| gives the origin of a linked box only on hover and focus | `words/where-a-box-without-words-leads-on-hover` | `boxSays` |
+| gives the origin of a linked box only on hover and focus | `words/where-a-box-without-words-leads-on-focus` | `boxSays` |
+| gives the origin of a linked box only on hover and focus | `words/another-site-and-no-warning` | `boxSays` |
+| gives the warning of a linked box only on hover and focus | `words/where-a-box-without-words-leads-on-hover` | `boxSays` |
+| gives the warning of a linked box only on hover and focus | `words/where-a-box-without-words-leads-on-focus` | `boxSays` |
+| gives the warning of a linked box only on hover and focus | `words/a-warning-and-no-other-site` | `boxSays` |
+| reads the text on hover as markup | `words/the-text-on-hover-is-never-markup` | `tip` `noElement` |
+| reads the text on focus as markup | `words/the-text-on-focus-is-never-markup` | `tip` `noElement` |
+| shows the key in the text on hover and focus | `words/the-text-on-hover-is-never-markup` | `nowhere` |
+| shows the key in the text on hover and focus | `words/the-text-on-focus-is-never-markup` | `nowhere` |
+| shows the key in the text on hover and focus | `text/keys-are-never-shown` | `nowhere` |
+| works out the share beside the map with the hidden amount | `unassigned/the-share-beside-the-map-leaves-out-what-is-hidden` | `unassignedBeside` `sameWhateverHidden` |
 
 The case names are short for `record-treemap/<name>`.
 
@@ -475,24 +690,24 @@ report those cases as incomplete.
 | Rule | Cases | Not graded |
 |---|---|---|
 | RM-1 | `amounts/a-box-shows-its-own-and-all-below`, `amounts/an-open-box-shows-itself`, `amounts/nothing-itself-is-no-gap` | an open box that has a gap of its own |
-| RM-2 | `areas/*` | where "too small to be seen or pressed" begins; the order of equal amounts; how one leaves the box for several records; whether `max-boxes` counts the box of what belongs to nothing |
-| RM-3 | `amounts/*`, `hidden/*` | the words for a number below zero; how the words beside the map stop after five names; a partial count beside a sum with something hidden |
+| RM-2 | `areas/*` | where "too small to be seen or pressed" begins; the order of equal amounts; how one leaves the box for several records |
+| RM-3 | `amounts/*`, `hidden/*`, `unassigned/the-share-beside-the-map-leaves-out-what-is-hidden` | the words for a number below zero; how the words beside the map stop after five names; a partial count beside a sum with something hidden |
 | RM-4 | `unassigned/*` | that the box looks neutral, beyond unlike the others; the part's own words for it |
 | RM-5 | `wrong/*` | what stands below a record that could not be placed |
 | RM-6 | `open/*`, `back/*`, `links/*` | a box with nothing in it and no link that is pressed; the box for what an open record has itself, when that record has a link |
 | RM-7 | `open/*`, `back/*`, `redraw/new-amounts-keep-level-and-focus` | which row has the focus after a step in the rows; the focus and the event when the open box goes away |
 | RM-8 | `rows/*`, `open/a-press-in-a-row`, `open/enter-in-a-row`, `open/a-blank-in-a-row`, `table/*` | the 24 CSS pixels themselves; where the rows stand; what the page owes with `table-hidden`, which is asked of the page; where a sum is then said to be partial or to leave out something hidden; the focus when the table is left out while it has the focus |
-| RM-9 | `rows/a-long-name-is-cut-in-its-box-only`, `look/edges-are-seen-without-colour` | that colour means nothing |
-| RM-10 | `redraw/new-amounts-keep-level-and-focus`, `room/*` | |
+| RM-9 | `words/*`, `look/edges-are-seen-without-colour` | that colour means nothing; the words of the box for several records; a box that the keyboard does not stop on has no focus to show it on; how the text shown on hover or focus is put away |
+| RM-10 | `redraw/new-amounts-keep-level-and-focus`, `room/*` | how far the height grows where the room is short; how the boxes stand from 480 on, beyond that they are not all one below the other; focus and level when only the room changes |
 | RM-11 | `empty/*` | the part's own words |
-| RV-1 | `amounts/a-leaf-without-an-amount-and-a-zero`, `hidden/*` | |
+| RV-1 | `amounts/a-leaf-without-an-amount-and-a-zero`, `hidden/*`, `unassigned/the-share-beside-the-map-leaves-out-what-is-hidden` | |
 | RV-2 | `links/the-link-of-a-hidden-record-is-given-nowhere`, `links/a-hidden-record-that-opens-gives-no-link`, `links/an-amount-that-is-not-known-keeps-the-link` | |
 | RV-3 | `amounts/unreadable-has-no-area`, `hidden/one-of-several-entries-says-so` | |
 | RV-5 | `look/edges-are-seen-without-colour` | tones, which the tree map takes no word for |
 | RV-6 | `links/*` | |
-| RV-7 | `links/a-box-that-opens-nothing-is-its-link`, `links/an-object-says-where-it-leads` | |
+| RV-7 | `links/a-box-that-opens-nothing-is-its-link`, `links/an-object-says-where-it-leads`, `words/where-a-box-without-words-leads-on-hover`, `words/where-a-box-without-words-leads-on-focus`, `words/another-site-and-no-warning`, `words/a-warning-and-no-other-site` | |
 | RV-8 | `links/a-refused-address-leaves-a-plain-box`, `links/nothing-to-link-leaves-a-plain-box`, `links/a-password-or-another-scheme-is-refused`, `links/an-object-that-lacks-something-is-no-link`, `links/an-object-of-another-form-is-no-link` | |
-| RV-10 | `text/host-text-is-never-markup`, `text/the-empty-text-is-never-markup` | |
+| RV-10 | `text/host-text-is-never-markup`, `text/the-empty-text-is-never-markup`, `words/the-text-on-hover-is-never-markup`, `words/the-text-on-focus-is-never-markup` | |
 | RV-11 | `text/numbers-in-the-language-of-the-page`, `text/a-small-number-is-not-zero` | the language of the part's own words; the tree map writes no date |
 | RV-12 | | the tree map writes no time |
 | RV-13 | `areas/*` | |
