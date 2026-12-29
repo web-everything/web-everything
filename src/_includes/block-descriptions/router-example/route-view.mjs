@@ -90,10 +90,11 @@ export class RouteViewElement extends HTMLElement {
       // Put back, the person stays in place. If it was moved while a visit was under way, that visit goes on to its place.
       // Either way it is a restart of that visit, as long as nothing was drawn.
       // One that has failed is over, and one that belongs to another history entry is another visit.
-      const again = this.#where?.href === location.href && !this.#where.failed && this.#where.entry === navigation.currentEntry;
+      const same = this.#where?.href === location.href;
+      const again = same && !this.#where.failed && this.#where.entry === navigation.currentEntry;
       const visit = again ? this.#where.visit : new Visit();
       const where = again && (this.#restart || this.#where.drawing) ? this.#where : { stays: this.#drawn };
-      if (again) visit.count += 1;
+      if (same) visit.count = this.#where.visit.count + 1; // a new visit to the same address counts on: a page that puts the view back each time comes to an end
       if (again && to) to.target.navigationType = this.#where.type; // a guard hears of the same kind of step as before
       if (!to) this.#clear();
       else if (visit.count <= limit) this.#visit(event, to, visit, where).finally(() => { if (this.#latest === event) this.#stay(); }).catch(reportError);
