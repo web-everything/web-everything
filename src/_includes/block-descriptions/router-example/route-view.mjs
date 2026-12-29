@@ -89,7 +89,8 @@ export class RouteViewElement extends HTMLElement {
       const to = this.#match(event);
       // Put back, the person stays in place. If it was moved while a visit was under way, that visit goes on to its place.
       // Either way it is a restart of that visit, as long as nothing was drawn.
-      const again = this.#where?.href === location.href;
+      // One that has failed is over, and one that belongs to another history entry is another visit.
+      const again = this.#where?.href === location.href && !this.#where.failed && this.#where.entry === navigation.currentEntry;
       const visit = again ? this.#where.visit : new Visit();
       const where = again && (this.#restart || this.#where.drawing) ? this.#where : { stays: this.#drawn };
       if (again) visit.count += 1;
@@ -242,7 +243,7 @@ export class RouteViewElement extends HTMLElement {
     return new Promise((resolve, reject) => {
       const ends = AbortSignal.any([event.signal, this.#off.signal]); // a newer visit, or the view is taken out
       if (ends.aborted) { resolve(); return; }
-      this.#where = { ...where, visit, href: to.target.url.href, type: to.target.navigationType, drawing: false, drawn: false, failed: false };
+      this.#where = { ...where, visit, href: to.target.url.href, entry: navigation.currentEntry, type: to.target.navigationType, drawing: false, drawn: false, failed: false };
       ends.addEventListener('abort', resolve);
       const former = this.#stop;
       this.#stop = () => { run.abort(); resolve(); };
