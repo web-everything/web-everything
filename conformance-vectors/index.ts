@@ -38,6 +38,7 @@ export { tooltipSuite } from './tooltip.vectors.js';
 export { checkboxSuite } from './checkbox.vectors.js';
 export { segmentedControlSuite } from './segmented-control.vectors.js';
 export { menuSuite } from './menu.vectors.js';
+export { viewSwitcherSuite } from './view-switcher.vectors.js';
 export { detailPanelSuite } from './detail-panel.vectors.js';
 export { queryRefreshSuite } from './query-refresh.vectors.js';
 export { judgePicturePair } from './picture-pair.vectors.js';
@@ -46,6 +47,7 @@ export { recordLanesSuite } from './record-lanes.vectors.js';
 export { recordSeriesSuite } from './record-series.vectors.js';
 export { recordChartSuite } from './record-chart.vectors.js';
 export { recordListSuite } from './record-list.vectors.js';
+export { recordStorySuite } from './record-story.vectors.js';
 export { recordTableSuite } from './record-table.vectors.js';
 export { recordStripSuite } from './record-strip.vectors.js';
 export { recordTreemapSuite } from './record-treemap.vectors.js';
@@ -101,6 +103,7 @@ import { tooltipSuite } from './tooltip.vectors.js';
 import { checkboxSuite } from './checkbox.vectors.js';
 import { segmentedControlSuite } from './segmented-control.vectors.js';
 import { menuSuite } from './menu.vectors.js';
+import { viewSwitcherSuite } from './view-switcher.vectors.js';
 import { detailPanelSuite } from './detail-panel.vectors.js';
 import { queryRefreshSuite } from './query-refresh.vectors.js';
 import { recordHeatSuite } from './record-heat.vectors.js';
@@ -108,6 +111,7 @@ import { recordLanesSuite } from './record-lanes.vectors.js';
 import { recordSeriesSuite } from './record-series.vectors.js';
 import { recordChartSuite } from './record-chart.vectors.js';
 import { recordListSuite } from './record-list.vectors.js';
+import { recordStorySuite } from './record-story.vectors.js';
 import { recordTableSuite } from './record-table.vectors.js';
 import { recordStripSuite } from './record-strip.vectors.js';
 import { recordTreemapSuite } from './record-treemap.vectors.js';
@@ -148,6 +152,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   checkboxSuite,
   segmentedControlSuite,
   menuSuite,
+  viewSwitcherSuite,
   detailPanelSuite,
   queryRefreshSuite,
   recordHeatSuite,
@@ -155,6 +160,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   recordSeriesSuite,
   recordChartSuite,
   recordListSuite,
+  recordStorySuite,
   recordTableSuite,
   recordStripSuite,
   recordTreemapSuite,
