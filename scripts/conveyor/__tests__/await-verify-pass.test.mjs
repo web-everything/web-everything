@@ -838,8 +838,8 @@ describe('lane-git-hardening (#5137 review)', () => {
     expect(laneGitHardeningEnv({}).GIT_CONFIG_COUNT).toBe(String(LANE_GIT_CONFIG_PINS.length));
   });
   it('rewrites a diff to never run diff.external / textconv and a hash-object to never run a clean filter', () => {
-    expect(hardenLaneGitArgs(['diff', '--name-only', 'HEAD'])).toEqual(['diff', '--no-ext-diff', '--no-textconv', '--name-only', 'HEAD']);
-    expect(hardenLaneGitArgs(['diff', '--no-ext-diff', '--name-only'])).toEqual(['diff', '--no-textconv', '--no-ext-diff', '--name-only']);
+    expect(hardenLaneGitArgs(['diff', '--name-only', 'HEAD'])).toEqual(['diff', '--no-ext-diff', '--no-textconv', '--name-only', '--ignore-submodules=dirty', 'HEAD']);
+    expect(hardenLaneGitArgs(['diff', '--no-ext-diff', '--name-only'])).toEqual(['diff', '--no-textconv', '--no-ext-diff', '--name-only', '--ignore-submodules=dirty']);
     expect(hardenLaneGitArgs(['hash-object', 'f'])).toEqual(['hash-object', '--no-filters', 'f']);
     expect(hardenLaneGitArgs(['hash-object', '--no-filters', 'f'])).toEqual(['hash-object', '--no-filters', 'f']);
     expect(hardenLaneGitArgs(['rev-parse', 'HEAD'])).toEqual(['rev-parse', 'HEAD']);

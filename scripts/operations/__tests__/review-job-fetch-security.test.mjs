@@ -142,7 +142,7 @@ describe.each(['prepareLane', 'fetchRedTeamHead'])('%s fetch command isolation',
     const transport = ['-c', 'protocol.file.allow=always', '-c',
       `url.${pathToFileURL(source).href}.insteadOf=git@github.com:${repo}.git`];
     // Keep the production transport pins: only the recursion guards are absent in this control.
-    expect(() => git(control, [...transport, '-c', 'protocol.ext.allow=never', 'fetch',
+    expect(() => git(control, [...transport, '-c', 'protocol.ext.allow=never', '-c', 'submodule.recurse=true', 'fetch',
       '--upload-pack=git-upload-pack', '--no-tags', `git@github.com:${repo}.git`, `refs/pull/${pr}/head`])).toThrow();
     expect(existsSync(marker)).toBe(true); rmSync(marker);
     const exec = (file, args, options) => {

@@ -37,14 +37,14 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, renameSync, rmSync, readFileSync, writeFileSync, statSync, lstatSync, copyFileSync, cpSync, realpathSync } from 'node:fs';
 import { join, basename, dirname, resolve } from 'node:path';
 import { inspectCloneLock, defaultOwner } from './daemon-clone-lock.mjs';
-import { laneGitHardeningEnv, scrubGitRepoEnv } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, scrubGitRepoEnv, laneReadArgs } from './lane-git-hardening.mjs';
 import { journalLaneEvent } from './lane-history.mjs';
 
 const GIT_TIMEOUT_MS = 60_000;
 
 // The lane's `.git/config` is agent-writable: no repair call may run a lane-set `core.fsmonitor` / hook (PR #5775).
 function runGit(args, cwd, input) {
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', input, timeout: GIT_TIMEOUT_MS, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, env: laneGitHardeningEnv(process.env) });
+  const r = spawnSync('git', laneReadArgs(args), { cwd, encoding: 'utf8', input, timeout: GIT_TIMEOUT_MS, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, env: laneGitHardeningEnv(process.env) });
   return { code: r.status ?? 1, out: String(r.stdout || ''), err: String(r.stderr || ''), failed: Boolean(r.error) };
 }
 
@@ -86,7 +86,7 @@ export function looksLikeIncompleteHistory(message) {
  *  so a caller's GIT_DIR or GIT_OBJECT_DIRECTORY can never aim a probe or a delete at another repository. */
 function runIsolatedGit(args, cwd, input) {
   const env = laneGitHardeningEnv({ ...scrubGitRepoEnv(process.env), GIT_OPTIONAL_LOCKS: '0' });
-  const r = spawnSync('git', args, { cwd, encoding: 'utf8', input, timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, env });
+  const r = spawnSync('git', laneReadArgs(args), { cwd, encoding: 'utf8', input, timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024, env });
   return { ok: r.status === 0 && !r.error, out: String(r.stdout || ''), err: String(r.stderr || '') };
 }
 

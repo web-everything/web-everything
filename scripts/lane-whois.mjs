@@ -48,7 +48,7 @@ import { join, basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { guardedPoolRoot } from './lib/lane-pool-paths.mjs';
-import { laneGitHardeningEnv, laneEnvWithoutOwnFilters } from './lib/lane-git-hardening.mjs';
+import { laneGitHardeningEnv, laneEnvWithoutOwnFilters, laneReadArgs } from './lib/lane-git-hardening.mjs';
 import { LEASE_FILENAME, isLeaseStale, describeLease, laneHolderSlug, DEFAULT_LEASE_TTL_MINUTES } from './lib/lane-lease.mjs';
 import { readLaneHistory, lastLaneHistoryEntry, readLaneJournal } from './lib/lane-history.mjs';
 import { claudeProjectsRoot, summarizeLaneTouches } from './lib/lane-transcript-attribution.mjs';
@@ -111,7 +111,7 @@ const PR_CACHE_TTL_MS = Number(process.env.WE_LANE_WHOIS_PR_CACHE_TTL_MS) || 60_
 function tryGit(dir, args, opts = {}) {
   try {
     const env = laneGitHardeningEnv({ ...process.env, GIT_OPTIONAL_LOCKS: '0' });
-    return execFileSync('git', args, {
+    return execFileSync('git', laneReadArgs(args), {
       cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'],
       timeout: GIT_TIMEOUT_MS, killSignal: 'SIGKILL', env: args[0] === 'status' ? laneEnvWithoutOwnFilters(dir, env) : env, ...opts,
     }).replace(/\n+$/, '');

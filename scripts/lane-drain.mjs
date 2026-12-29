@@ -773,7 +773,7 @@ export function numberPendingHashes(CWD, { dryRun = false, minNext = 1, execFile
   const requestedSource = process.env.WE_JIT_READ_SOURCE || 'auto';
   let headContents = null;
   if (requestedSource !== 'worktree' && (requestedSource === 'head' ||
-      quietGit(CWD, ['diff-index', '--quiet', 'HEAD', '--']) != null)) {
+      quietGit(CWD, ['diff-index', '--quiet', '--ignore-submodules=dirty', 'HEAD', '--']) != null)) {
     const trackedPaths = [
       ...stems.filter((stem) => trackedStems.has(stem)).map((stem) => `backlog/${stem}.md`),
       ...docsPaths, ...memoryPaths, ...flowsPaths, ...breakPaths,

@@ -9,7 +9,7 @@ import { OPERATIONS } from '../run.mjs';
 import * as policyCascade from '../../lib/policy-cascade.mjs';
 import * as settingsFiles from '../../lib/settings-files.mjs';
 import { DIRTY_PROBE_ARGS, laneGitEnv, worktreeGitEnv } from '../../lib/git-transport-branch.mjs';
-import { LANE_CONFIG_LIST_ARGS, LANE_GIT_CONFIG_PINS, configKeyCandidates, laneFilterDrivers, riskyLaneConfig, scrubInheritedGitEnv } from '../../lib/lane-git-hardening.mjs';
+import { LANE_CONFIG_LIST_ARGS, LANE_GIT_CONFIG_PINS, configKeyCandidates, laneFilterDrivers, riskyLaneConfig, scrubInheritedGitEnv, laneReadArgs } from '../../lib/lane-git-hardening.mjs';
 
 // Mock at the module boundary so default-parameter imports see these functions.
 // Post-import namespace spies do not replace those bindings in this test setup.
@@ -353,7 +353,7 @@ describe('fresh per-lane safety check before any destructive action', () => {
   const commands = [
     ['git', [...LANE_CONFIG_LIST_ARGS]],
     ['git', ['ls-files', '--stage', '-z']],
-    ['git', ['status', '--porcelain', '--untracked-files=all', '--ignored=traditional', '--ignore-submodules=none']],
+    ['git', ['status', '--porcelain', '--untracked-files=all', '--ignored=traditional', '--ignore-submodules=dirty']],
     ['git', ['ls-files', '-v']],
     ['git', ['stash', 'list', '--no-show-signature']],
     ['git', ['rev-parse', '--git-path', 'info/grafts']],
@@ -408,7 +408,7 @@ describe('fresh per-lane safety check before any destructive action', () => {
     expect(exec.mock.calls.map(([bin, argv]) => [bin, argv])).toEqual([
       ['git', [...LANE_CONFIG_LIST_ARGS]],
       ['git', ['ls-files', '--stage', '-z']],
-      ['git', ['status', '--porcelain', '--untracked-files=all', '--ignored=traditional', '--ignore-submodules=none']],
+      ['git', ['status', '--porcelain', '--untracked-files=all', '--ignored=traditional', '--ignore-submodules=dirty']],
       ['git', ['ls-files', '-v']],
       ['git', ['stash', 'list', '--no-show-signature']],
       ['git', ['rev-parse', '--git-path', 'info/grafts']],
@@ -418,7 +418,7 @@ describe('fresh per-lane safety check before any destructive action', () => {
       expect(options).toMatchObject({ cwd: '/l', encoding: 'utf8', timeout: 30_000 });
       expect(options.env.GIT_OPTIONAL_LOCKS).toBe('0');
     }
-    expect(exec.mock.calls[2][1]).toEqual([...DIRTY_PROBE_ARGS]);
+    expect(exec.mock.calls[2][1]).toEqual(laneReadArgs([...DIRTY_PROBE_ARGS]));
   });
   it.each(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY'])(
     'ignores inherited %s so a clean foreign repository cannot authorize a dirty lane', variable => {
@@ -469,7 +469,7 @@ describe('fresh per-lane safety check before any destructive action', () => {
     const exec = vi.fn((bin, argv) => {
       if (argv[0] === 'config') return '';
       const command = JSON.stringify([bin, argv]);
-      if (command === JSON.stringify(['git', ['status', '--porcelain', '--untracked-files=all', '--ignored=traditional', '--ignore-submodules=none']])) return status;
+      if (command === JSON.stringify(['git', ['status', '--porcelain', '--untracked-files=all', '--ignored=traditional', '--ignore-submodules=dirty']])) return status;
       if (command === JSON.stringify(['git', ['ls-files', '-v']])) return 'H tracked.txt\n';
       if (command === JSON.stringify(['git', ['stash', 'list', '--no-show-signature']])) return '';
       if (command === JSON.stringify(['git', ['rev-list', '--count', '--all', 'HEAD', '--not', PUBLISHED_TIP]])) return count;
@@ -484,7 +484,7 @@ describe('fresh per-lane safety check before any destructive action', () => {
     // The fallback is clean (not an error), so omission must fail by authorizing the action.
     const exec = vi.fn((bin, argv) => {
       if (argv[0] === 'config') return '';
-      if (argv[0] === 'status') return argv.includes('--ignore-submodules=none') ? ' M child\n' : '';
+      if (argv[0] === 'status') return argv.includes('--ignore-submodules=dirty') ? ' M child\n' : '';
       if (argv[0] === 'ls-files') return argv[1] === '--stage' ? '' : 'H child\n';
       if (argv[0] === 'stash') return '';
       if (argv[0] === 'rev-parse') return '.git/info/grafts\n';
@@ -576,7 +576,7 @@ describe('untrusted lane Git configuration', () => {
     const exec = vi.fn((bin, argv) => argv[0] === 'rev-list' ? '0\n' : argv[0] === 'rev-parse' ? '.git/info/grafts\n' : '');
     expect(freshLaneSafety({ path: '/fixture/lane', exec }).hasUnsafeWork).toBe(false);
     expect(exec.mock.calls.map(([, argv]) => argv)).toEqual([
-      [...LANE_CONFIG_LIST_ARGS], ['ls-files', '--stage', '-z'], [...DIRTY_PROBE_ARGS], ['ls-files', '-v'], ['stash', 'list', '--no-show-signature'],
+      [...LANE_CONFIG_LIST_ARGS], ['ls-files', '--stage', '-z'], laneReadArgs([...DIRTY_PROBE_ARGS]), ['ls-files', '-v'], ['stash', 'list', '--no-show-signature'],
       ['rev-parse', '--git-path', 'info/grafts'],
       ['rev-list', '--count', '--all', 'HEAD', '--not', PUBLISHED_TIP],
     ]);

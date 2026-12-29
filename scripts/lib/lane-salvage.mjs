@@ -57,7 +57,7 @@ import { createHash } from 'node:crypto';
 import { tmpdir, homedir } from 'node:os';
 import { join, resolve, sep, dirname, relative, basename } from 'node:path';
 import { LEASE_FILENAME } from './lane-lease.mjs';
-import { laneGitHardeningEnv, hardenLaneGitArgs, laneEnvWithoutOwnFilters, laneFilterDrivers,riskyLaneConfig, scrubGitLocationEnv, hidingLaneSettings } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, hardenLaneGitArgs, laneEnvWithoutOwnFilters, laneFilterDrivers,riskyLaneConfig, scrubGitLocationEnv, hidingLaneSettings, isRepositoryMode } from './lane-git-hardening.mjs';
 import { journalLaneEvent, readLaneJournalTail, laneOfDir, LANE_JOURNAL_MAX_BYTES } from './lane-history.mjs';
 
 /** Env override for where salvage lands; default `~/.claude/lane-salvage` (the operator's manual location). */
@@ -214,7 +214,7 @@ const readWithoutOwnFilters = (dir, extra) => {
  *  `carried` is a nested repository the save copies whole. */
 function refuseGitlinks(dir, listing, carried = []) {
   for (const entry of listing.split('\0')) {
-    if (!entry.startsWith('160000 ')) continue;
+    if (!isRepositoryMode(parseInt(entry, 8))) continue;
     const path = entry.slice(entry.indexOf('\t') + 1);
     if (carried.includes(path)) continue;
     let inside = [];
@@ -222,6 +222,10 @@ function refuseGitlinks(dir, listing, carried = []) {
     if (inside.length) throw kept(dir, 'a nested repository is held as a gitlink, which a save does not carry, in the work tree');
   }
 }
+
+/** The paths of the nested repositories among listed entries (`<mode> … \t<path>`). */
+const nestedPaths = (listing) =>listing.split('\0').filter((entry) => isRepositoryMode(parseInt(entry, 8)))
+  .map((entry) => entry.slice(entry.indexOf('\t') + 1));
 
 /** Throw when `dir` cannot be saved whole: its settings (local or worktree scope, includes followed) name a filter or
  *  hook program, its work tree is another folder, or its index holds a gitlink. Messages carry no setting name or
@@ -279,7 +283,7 @@ function notAsIndexed(dir, entries, { throughLinks = false } = {}) {
 
 /** The paths whose staged content is not on disk. Read from the index and HEAD, not from the status letters. */
 function indexOnlyPaths(dir) {
-  const fields = execFileSync('git', ['diff-index', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', '--ita-invisible-in-index', '--diff-filter=du', 'HEAD'],
+  const fields = execFileSync('git', ['diff-index', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', '--ita-invisible-in-index', '--diff-filter=du', '--ignore-submodules=dirty', 'HEAD'],
     { ...readIn(dir), maxBuffer: READ_MAX }).split('\0');
   const staged = [];
   for (let i = 0; i + 1 < fields.length; i += 2) {
@@ -380,7 +384,7 @@ function stagedInGitDir(dir, data, branchRef) {
   const env = laneGitHardeningEnv({ ...scrubGitLocationEnv(process.env), GIT_DIR: data });
   const read = readIn(dir, { env });
   try {
-    return execFileSync('git', ['diff-index', '--cached', '--name-only', '-z', '--diff-filter=d', 'HEAD'], { ...read, maxBuffer: READ_MAX }) !== '';
+    return execFileSync('git', ['diff-index', '--cached', '--name-only', '-z', '--diff-filter=d', '--ignore-submodules=dirty', 'HEAD'], { ...read, maxBuffer: READ_MAX }) !== '';
   } catch {
     const held = execFileSync('git', ['rev-list', '--no-walk', '--objects', '--stdin'], { ...readIn(dir, { env, input: `${originRef(branchRef)}\n` }), maxBuffer: READ_MAX });
     const known = new Set(held.split('\n').map((line) => line.split(' ')[0]));
@@ -521,7 +525,7 @@ function savedElsewhere(dir, folder, onOrigin) {
   refuseHiddenEdits(folder);
   const there = readIn(folder);
   if (wholeCount(execFileSync('git', ['rev-list', '--count', '--stdin'], { ...readIn(folder, { input: `HEAD\n${onOrigin}` }), maxBuffer: READ_MAX }))) return false;
-  return execFileSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching', '--no-renames'], { ...there, maxBuffer: READ_MAX })
+  return execFileSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching', '--no-renames', '--ignore-submodules=dirty'], { ...there, maxBuffer: READ_MAX })
     .split('\0').filter(Boolean)
     .every((entry) => /^( D|D ) /.test(entry) || (entry.startsWith('!! ') && entry.slice(3).replace(/\/$/, '').split('/').pop() === 'node_modules'));
 }
@@ -609,7 +613,7 @@ export function readLiveCwds({ exec = execFileSync } = {}) {
 
 /** Porcelain entries (NUL-safe), `-uall`: tracked-changed and untracked, worktree litter excluded. */
 function statusEntries(dir) {
-  const raw = execFileSync('git', ['status', '--porcelain=v1', '-z', '-uall'], { ...readWithoutOwnFilters(dir), maxBuffer: 256 * 1024 * 1024 });
+  const raw = execFileSync('git', ['status', '--porcelain=v1', '-z', '-uall', '--ignore-submodules=dirty'], { ...readWithoutOwnFilters(dir), maxBuffer: 256 * 1024 * 1024 });
   const entries = raw.split('\0').filter(Boolean);
   const out = [];
   for (let i = 0; i < entries.length; i++) {
@@ -869,23 +873,41 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
       const listed = () => execFileSync('git', ['ls-files', '--stage', '-z'], { ...temporary, maxBuffer: READ_MAX });
       git(dir, ['read-tree', 'HEAD'], { env });
       refuseGitlinks(dir, listed(), nestedRepos);
+      // No `add` goes near a nested repository that an index names: its folder can be filled again after the look at it.
+      // A folder in `nestedRepos` is left out of the add already and is copied whole, so it is not looked at here.
+      const others = (listing) => nestedPaths(listing).filter((p) => !nestedRepos.includes(p));
+      const committed = others(listed());
+      const own = () => execFileSync('git', ['ls-files', '--stage', '-z'], { ...readIn(dir), maxBuffer: READ_MAX });
+      const links = [...new Set([...committed, ...others(own())])];
+      if (links.some((p) => p.includes('\uFFFD'))) throw kept(dir, 'a nested repository is held under a name that cannot be read, in the work tree');
+      const without = links.map((p) => `:(exclude,literal)${p}`);
       // A changed file outside a sparse checkout is only added when named. Only files that are on disk are named:
       // `--sparse` over the whole tree would take out every file the checkout leaves out.
-      const present = entries.filter((e) => onDisk(dir, e.path)?.isDirectory() === false && !behindLink(dir, e.path));
+      const present = entries.filter((e) => !links.includes(e.path) && onDisk(dir, e.path)?.isDirectory() === false && !behindLink(dir, e.path));
       if (present.length) {
         execFileSync('git', ['add', '--sparse', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'],
-          { ...temporary, input: present.map((e) => `:(literal)${e.path}`).join('\0'), maxBuffer: READ_MAX });
+          { ...temporary, input: [...present.map((e) => `:(literal)${e.path}`), ...without].join('\0'), maxBuffer: READ_MAX });
       }
+      // A changed file can have become a folder of its own since the list above: that add puts it into the save's index.
+      if (others(listed()).some((p) => !links.includes(p))) throw kept(dir, 'a nested repository took the place of a file, in the work tree');
       git(dir, ['add', '-A', '--', '.', `:(exclude)${WORKTREE_LITTER_PREFIX.slice(0, -1)}`,
-        ...nestedRepos.map((p) => `:(exclude,literal)${p}`)], { env });
+        ...nestedRepos.map((p) => `:(exclude,literal)${p}`), ...without], { env });
+      // What was left out is looked at here instead: the lane is kept when such an entry holds anything, has moved to
+      // another commit, is gone, or is something else now.
       refuseGitlinks(dir, listed(), nestedRepos);
+      refuseGitlinks(dir, own(), nestedRepos);
+      const moved = committed.length ? execFileSync('git', ['diff-index', '--name-only', '--no-renames', '-z', '--ignore-submodules=dirty', 'HEAD'],
+        { ...readWithoutOwnFilters(dir), maxBuffer: READ_MAX }).split('\0') : [];
+      if (committed.some((p) => moved.includes(p)) || links.some((p) => onDisk(dir, p)?.isDirectory() === false)) {
+        throw kept(dir, 'the patch would name a nested repository commit instead of its files, in the work tree');
+      }
       // A file added by hand although it is ignored is not picked up above.
       const held = new Set(execFileSync('git', ['ls-files', '-z'], { ...temporary, maxBuffer: READ_MAX }).split('\0'));
-      const forced = execFileSync('git', ['diff-index', '--cached', '--name-only', '--no-renames', '--diff-filter=A', '-z', 'HEAD'], { ...readIn(dir), maxBuffer: READ_MAX })
-        .split('\0').filter((p) => p && !held.has(p) && !isWorktreeLitterPath(p) && lstatSync(join(dir, p), { throwIfNoEntry: false })?.isDirectory() === false);
+      const forced = execFileSync('git', ['diff-index', '--cached', '--name-only', '--no-renames', '--diff-filter=A', '-z', '--ignore-submodules=dirty', 'HEAD'], { ...readIn(dir), maxBuffer: READ_MAX })
+        .split('\0').filter((p) => p && !held.has(p) && !links.includes(p) && !isWorktreeLitterPath(p) && lstatSync(join(dir, p), { throwIfNoEntry: false })?.isDirectory() === false);
       if (forced.length) {
         execFileSync('git', ['add', '-f', '--pathspec-from-file=-', '--pathspec-file-nul'],
-          { ...temporary, input: forced.map((p) => `:(literal)${p}`).join('\0'), maxBuffer: READ_MAX });
+          { ...temporary, input: [...forced.map((p) => `:(literal)${p}`), ...without].join('\0'), maxBuffer: READ_MAX });
         // `add -f` can end well and still leave a path out, so look again.
         const after = execFileSync('git', ['ls-files', '-z'], { ...temporary, maxBuffer: READ_MAX }).split('\0');
         const names = new Set(after);
@@ -895,7 +917,7 @@ export function snapshotWorkTree(dir, { refs, branchRef }) {
         if (forced.some((p) => !names.has(p) && !respelled(p))) throw kept(dir, 'a file added by hand cannot be put into the save, in the work tree');
       }
       // Any gitlink that differs from HEAD would be a "Subproject commit" line in the patch: never a success.
-      const changes = execFileSync('git', ['diff-index', '--cached', '--raw', '--no-renames', '--ignore-submodules=none', 'HEAD'], { ...temporary, maxBuffer: READ_MAX });
+      const changes = execFileSync('git', ['diff-index', '--cached', '--raw', '--no-renames', '--ignore-submodules=dirty', 'HEAD'], { ...temporary, maxBuffer: READ_MAX });
       if (/^:(160000 \d{6}|\d{6} 160000) /m.test(changes)) throw kept(dir, 'the patch would name a nested repository commit instead of its files, in the work tree');
       wipTree = git(dir, ['write-tree'], { env }).trim();
       const commit = (tree, parents, message) => git(dir, ['-c', 'user.name=lane-salvage', '-c', 'user.email=lane-salvage@noreply.local',
@@ -1406,7 +1428,7 @@ function refuseUnaccounted(dir, { snapshots, bundled, refs, onOrigin }) {
     if (!existsSync(s.dir)) continue;
     const unmerged = execFileSync('git', ['ls-files', '-u', '-z'], { ...readIn(s.dir), maxBuffer: READ_MAX });
     if (unmerged) throw kept(dir, 'unmerged entries in an index, which a save cannot carry,');
-    const fields = execFileSync('git', ['diff-index', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', '--ita-invisible-in-index', '--diff-filter=d', 'HEAD'],
+    const fields = execFileSync('git', ['diff-index', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', '--ita-invisible-in-index', '--diff-filter=d', '--ignore-submodules=dirty', 'HEAD'],
       { ...readIn(s.dir), maxBuffer: READ_MAX }).split('\0');
     const staged = [];
     for (let i = 0; i + 1 < fields.length; i += 2) {

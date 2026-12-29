@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { isUnderTest } from './under-test.mjs';
 import { handoffHome } from './handoff-path.mjs';
 import { workspaceFor } from './lane-pool-paths.mjs';
-import { laneFilterDrivers, laneGitHardeningEnv, LANE_CONFIG_LIST_ARGS, scrubGitRepoEnv } from './lane-git-hardening.mjs';
+import { laneFilterDrivers, laneGitHardeningEnv, LANE_CONFIG_LIST_ARGS, scrubGitRepoEnv, laneReadArgs, workTreeElsewhere } from './lane-git-hardening.mjs';
 import { realSalvageIo, salvagePushLane } from './lane-pool-salvage-push.mjs';
 
 const clean = (value, max = 2000) => String(value).replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, ' ').slice(0, max);
@@ -37,8 +37,8 @@ export function verifyRecoveryBackup({ laneDir, proof, manifestPath }) {
     // additions, deletions and mode changes, both after backup and under reclaim's lease.
     // This compares trees without reading worktree content or invoking clean filters.
     try {
-      execFileSync('git', ['diff', '--cached', '--quiet', '--no-ext-diff', '--no-textconv',
-        '--ignore-submodules=none', 'HEAD', '--'], { ...processOptions, stdio: 'ignore', cwd: laneDir,
+      execFileSync('git', ['diff', '--cached', '--quiet', '--no-ext-diff', '--no-textconv', '--ignore-submodules=dirty',
+        'HEAD', '--'], { ...processOptions, stdio: 'ignore', cwd: laneDir,
         env: laneGitHardeningEnv({ ...scrubGitRepoEnv(process.env), GIT_OPTIONAL_LOCKS: '0',
           GIT_NO_REPLACE_OBJECTS: '1', GIT_GRAFT_FILE: '/dev/null', GIT_SHALLOW_FILE: '/dev/null' }) });
     } catch (e) {
@@ -238,13 +238,15 @@ export function realRecoverIo({ repo, lanePoolPath, backupRoot = process.env.WE_
     const options = { ...processOptions, cwd: dir, env: gitEnv };
     // Config reads execute no drivers. Check before EVERY content read, following includes
     // and worktree config; env pins cannot neutralize an arbitrary filter name.
-    const drivers = laneFilterDrivers(runGit('git', [...LANE_CONFIG_LIST_ARGS], options));
+    const listing = runGit('git', [...LANE_CONFIG_LIST_ARGS], options);
+    if (workTreeElsewhere(dir, listing)) throw new Error(`${basename(dir)}: backup refused, its work tree is another folder; inspect the lane manually`);
+    const drivers = laneFilterDrivers(listing);
     if (drivers.length) {
       const warning = `${basename(dir)}: backup refused unsafe Git filter drivers (${drivers.map(key => clean(key)).join(', ')}); inspect the lane manually`;
       console.error(`lane-pool recovery: WARNING ${warning}`);
       throw new Error(warning);
     }
-    return runGit('git', args, { ...options, ...extraOptions });
+    return runGit('git', laneReadArgs(args), { ...options, ...extraOptions });
   };
   const backupIo = {
     untracked: dir => {

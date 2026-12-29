@@ -30,7 +30,7 @@
  *     "dirty" set (#2267's data-loss guard), it never widens what counts as safe to discard.
  */
 import { readGit } from './proc-read.mjs';
-import { laneGitHardeningEnv } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, laneEnvWithoutOwnFilters, laneReadArgs } from './lane-git-hardening.mjs';
 
 /**
  * The exact live-observed set of scratch files a delivery agent's own arc (`delivery-agent-brief.md`) writes
@@ -203,7 +203,11 @@ export function planLitterCleanup(porcelain, allowlist = LANE_RELEASE_LITTER_ALL
 // The lane's `.git/config` is agent-writable: `status` / `clean` must run no lane-set `core.fsmonitor` (PR #5775).
 const tryGit = (args, cwd) => {
   try {
-    return readGit(args, { cwd, stdio: ['ignore', 'pipe', 'pipe'], env: laneGitHardeningEnv(process.env) }).trim();
+    // A status reads work tree files: with the lane's own filter programs off, and not at all in a lane that is kept.
+    const env = args[0] === 'status' ? laneEnvWithoutOwnFilters(cwd, laneGitHardeningEnv(process.env)) : laneGitHardeningEnv(process.env);
+    // A clean deletes work tree files: it is told which folder, so no lane setting moves it elsewhere.
+    if (args[0] === 'clean') env.GIT_WORK_TREE = cwd;
+    return readGit(laneReadArgs(args), { cwd, stdio: ['ignore', 'pipe', 'pipe'], env }).trim();
   } catch {
     return null;
   }
