@@ -1,6 +1,6 @@
 // REPAIR-OLD-VERDICT: a borrowed repair's push posts the fix-end the planner reads. Made-up data; nothing asks GitHub.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,7 +28,7 @@ const marks = posted => posted.filter(body => body.startsWith(ADVISORY_FIX_COMME
 
 function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:human', 'advisory:changes'], pushFails = false,
   postFails = null, failOn = '', readFails = false, owed = null, thread = [verdict(OLD, 10)], repairKind = null, during = [], mergeOnto = null,
-  state = 'OPEN', threadFails = false, lands = false, store = null } = {}) {
+  state = 'OPEN', threadFails = false, launchThreadFails = false, lands = false, store = null } = {}) {
   let reads = 0; // the first read of the thread is the one at the start
   const queue = [...heads];
   const initialHead = queue.shift();
@@ -67,7 +67,8 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
     readCiHeal: async () => ({ title: 'CI red', body: 'B', checks: [{ name: 'unit', detailsUrl: 'https://example.invalid/job/1' }], jobs: [] }),
     readChecks: () => [], readRequired: () => ({ checks: [] }),
     readComments: async () => {
-      if (threadFails && reads++ > 0) throw new Error('HTTP 502');
+      const reading = reads++;
+      if ((threadFails && reading > 0) || (launchThreadFails && reading === 0)) throw new Error('HTTP 502');
       return [launchFinding, ...live];
     }, resolveProvider: () => ({ spawn }), readLease: () => ({ holder: 'fixture-lease' }),
     pendingRearm: store ?? { read: () => owed, write: (...args) => saved.push(structuredClone(args)), clear: () => {} }, recordPush: () => {},
@@ -157,7 +158,7 @@ describe('the debt of a borrowed repair', () => {
     expect(owedNow()).toBeNull();
   });
 
-  it('knows what came in after a CI repair, which reads the thread only at its push', async () => {
+  it('knows what came in after a CI repair captured its launch requests', async () => {
     const first = await push({ repairKind: 'ci-heal', readFails: true });
     await next(first, { thread: [verdict(OLD, 10), review] }, { repairs: true });
   });
@@ -202,6 +203,51 @@ describe('the debt of a borrowed repair', () => {
     } finally { clock.mockRestore(); }
   });
 
+  it('preserves requests arriving in the CI repair start second', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(11)) + 250);
+    try {
+      // Arrives in spawn, after launch at .250; GitHub reports only the whole second.
+      const late = { ...sendBack(11), id: 'same-second' };
+      const first = await push({ repairKind: 'ci-heal', readFails: true, during: [late] });
+      await next(first, { thread: [verdict(OLD, 10), late] }, { repairs: true });
+    } finally { clock.mockRestore(); }
+  });
+
+  it('does not repeat a request already present when a CI repair starts', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(11)) + 250);
+    try {
+      const thread = [verdict(OLD, 10), sendBack(11)];
+      const first = await push({ repairKind: 'ci-heal', readFails: true, thread });
+      const second = await next(first, { thread });
+      expect(second.spawn).not.toHaveBeenCalled();
+    } finally { clock.mockRestore(); }
+  });
+
+  it('treats requests as new when the CI launch snapshot cannot be read', async () => {
+    const late = sendBack(12);
+    const first = await push({ repairKind: 'ci-heal', readFails: true, launchThreadFails: true, during: [late] });
+    expect(first.stderr.join('')).toContain('could not snapshot requests before the CI repair');
+    await next(first, { thread: [verdict(OLD, 10), late] }, { repairs: true });
+  });
+
+  it('distinguishes identical requests posted in the same second during a CI repair', async () => {
+    const known = sendBack(11);
+    const late = { ...known, id: 'different-comment' };
+    const thread = [verdict(OLD, 10), known];
+    const first = await push({ repairKind: 'ci-heal', readFails: true, thread, during: [late] });
+    await next(first, { thread: [...thread, late] }, { repairs: true });
+  });
+
+  it('recovers a legacy request snapshot without repeating its known request', async () => {
+    const thread = [verdict(OLD, 10), sendBack(11)];
+    const first = await push({ repairKind: 'ci-heal', readFails: true, thread });
+    const { sha, at: pushedAt, kind, asksVersion, ...facts } = owedNow();
+    const asks = [launchFinding, ...thread].map(c => createHash('sha256').update(`${c.createdAt}\n${c.body}`).digest('hex'));
+    store.write('fixture/example', '7', sha, pushedAt, kind, { ...facts, asks });
+    const second = await next(first, { thread });
+    expect(second.spawn).not.toHaveBeenCalled();
+  });
+
   it('preserves the advisory charge when a send-back replaces unpaid completion debt', async () => {
     const down = { failOn: ADVISORY_FIX_COMMENT_MARKER, postFails: 'HTTP 502' };
     const thread = [verdict(OLD, 10), sendBack(12)];
@@ -219,14 +265,17 @@ describe('the debt of a borrowed repair', () => {
     expect(result.refusals.map(r => r.kind)).toEqual(['cap-exhausted']);
   });
 
-  it('drops a carried advisory charge 24 hours after its own push', async () => {
+  it.each([
+    ['retains', 2, 1],
+    ['expires', 8, 0],
+  ])('%s a carried advisory charge after %i days from its own push', async (_name, days, marked) => {
     const down = { failOn: ADVISORY_FIX_COMMENT_MARKER, postFails: 'HTTP 502' };
     const thread = [verdict(OLD, 10), sendBack(12)];
     const second = await next(await push(down), { thread, ...down }, { repairs: true });
     const { sha, at: pushedAt, kind, ...facts } = owedNow();
-    store.write('fixture/example', '7', sha, pushedAt, kind, { ...facts, earlier: { ...facts.earlier, at: pushedAt - 25 * 3_600_000 } });
+    store.write('fixture/example', '7', sha, pushedAt, kind, { ...facts, earlier: { ...facts.earlier, at: pushedAt - days * 24 * 3_600_000 } });
     const paid = await next(second, { thread, heads: [THIRD], shown: [THIRD] });
-    expect(counts(paid)).toEqual([0, 1]);
+    expect(counts(paid)).toEqual([marked, 1]);
   });
 
   it('takes no new job from an unknown login', async () => {
@@ -244,9 +293,24 @@ describe('the debt of a borrowed repair', () => {
     await next({ posted: [] }, {}, { repairs: true });
   });
 
-  it('forgets a debt after 24 hours', () => {
-    store.write('fixture/example', '7', NEW, Date.now() - 25 * 3_600_000);
-    expect(owedNow()).toBeNull();
+  it.each(['push', 'evidence'])('retains a %s recovery record for seven days', kind => {
+    const pushedAt = Date.now();
+    store.write('fixture/example', '7', NEW, pushedAt, kind);
+    expect(store.read('fixture/example', '7', pushedAt + 2 * 24 * 3_600_000)).toMatchObject({ sha: NEW, kind });
+    expect(store.read('fixture/example', '7', pushedAt + 7 * 24 * 3_600_000 - 1)).toMatchObject({ sha: NEW, kind });
+    expect(store.read('fixture/example', '7', pushedAt + 7 * 24 * 3_600_000)).toBeNull();
+  });
+
+  it('pays completion debt after two days without repeating the repair', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(11)));
+    try {
+      const first = await push({ readFails: true });
+      clock.mockReturnValue(Date.parse(at(11)) + 2 * 24 * 3_600_000);
+      const paid = await next(first);
+      expect(paid.spawn).not.toHaveBeenCalled();
+      expect(counts(paid)).toEqual([1, 1]);
+      expect(owedNow()).toBeNull();
+    } finally { clock.mockRestore(); }
   });
 
   it('saves what the pushing run was started for, and keeps the time of the push', async () => {

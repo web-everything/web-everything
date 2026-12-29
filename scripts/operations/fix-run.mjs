@@ -83,7 +83,7 @@ export const HARDENED_GIT_ARGS = Object.freeze(laneGitConfigArgs());
 
 export { riskyLaneConfig } from '../lib/lane-git-hardening.mjs';
 
-const PENDING_REARM_MAX_AGE_MS = 24 * 3_600_000;
+const PENDING_REARM_MAX_AGE_MS = 7 * 24 * 3_600_000;
 const pendingRearmDir = () => join(homedir(), '.claude', 'conveyor', 'fix-run-pending');
 const pendingKey = (repo, pr) => `${String(repo ?? 'we').replace(/[^\w.-]/g, '_')}-${String(pr).replace(/[^\w.-]/g, '_')}.json`;
 
@@ -425,12 +425,12 @@ function newestAdvisory(comments) {
 }
 
 /** PURE. One key per trusted comment that asks for changes: an advisory note, a review, or an operator send-back. */
-function askKeys(comments) {
+function askKeys(comments, withIds = false) {
   return comments.filter(c => {
     if (!isTrustedMarkerAuthor(c)) return false;
     const note = latestAdvisory([c]);
     return note ? note.outcome === ADVISORY_OUTCOMES.CHANGES : /changes requested/i.test(String(c?.body ?? '').trimStart().split('\n')[0]);
-  }).map(c => createHash('sha256').update(`${c.createdAt}\n${c.body}`).digest('hex'));
+  }).map(c => createHash('sha256').update(`${withIds ? `${c.id ?? ''}\n` : ''}${c.createdAt}\n${c.body}`).digest('hex'));
 }
 
 /** PURE. How many trusted advisory repair marks the thread holds. */
@@ -853,13 +853,21 @@ export async function runFixCli(argv = [], {
     let sessionReview = null; // the advisory note
     let sessionSendBack = false; // an operator send-back newer than that note
     let sessionThread = {}; // the requests for changes and the marks already there
-    const startedAt = Date.now();
-    const threadFacts = comments => ({ asks: askKeys(comments), marks: markCount(comments) });
+    // Keep old persisted snapshots readable while new snapshots distinguish equal text in the same second.
+    const threadFacts = comments => ({ asksVersion: 2, asks: askKeys(comments, true), marks: markCount(comments) });
     let repeatPlan = { action: 'patch' };
     if (launch.repairKind === 'ci-heal') {
       const inputs = await readCiHeal({ repo: launch.repo, pr, run: (cmd, args, opts) => run(cmd, args, { cwd: weRoot, ...opts }) });
       if (!inputs.checks?.length) throw new LauncherError(`no-ci-failure: PR #${pr} has no failing check to heal`);
       prContext = renderCiHealContext(inputs, { head: prHeadSha });
+      // Snapshot identities before the worker starts: GitHub timestamps have only second precision.
+      // This is recovery bookkeeping, not review authorization or part of the CI repair prompt.
+      try { sessionThread = threadFacts(await readComments(pr, { repo: launch.repo })); }
+      catch {
+        // Unknown launch evidence cannot make a later trusted request count as already handled.
+        sessionThread = { asksVersion: 2, asks: [] };
+        writeErr(`fix-run: PR #${pr} could not snapshot requests before the CI repair; recovery treats requests as new\n`);
+      }
     } else {
       const comments = await readComments(pr, { repo: launch.repo });
       sessionThread = threadFacts(comments);
@@ -1080,7 +1088,7 @@ export async function runFixCli(argv = [], {
       // What came in while the debt was open is this start's own job: a request for changes the pushing run did not
       // see, a CI repair or a merge of the base. Finishing the earlier push must not stand in for it.
       const askedSince = Array.isArray(pending.asks)
-        && askKeys(await readComments(pr, { repo: launch.repo })).some(key => !pending.asks.includes(key));
+        && askKeys(await readComments(pr, { repo: launch.repo }), pending.asksVersion === 2).some(key => !pending.asks.includes(key));
       const newJob = askedSince || launch.repairKind === 'ci-heal' || Boolean(mergeOnto);
       let settled = true;
       if (pendingEvidence) { rearmReview(); pendingRearm.clear(launch.repo, pr); }
@@ -1505,15 +1513,9 @@ export async function runFixCli(argv = [], {
         throw new LauncherError('lane git config changed while the agent ran; refusing to push');
       }
       // Record the owed re-arm BEFORE the push (best effort): a crash anywhere after the push must not lose it.
-      // A CI repair reads the thread only now, for the record: what was there before it started. Unread = unknown.
-      if (launch.repairKind === 'ci-heal') {
-        try {
-          sessionThread = threadFacts((await readComments(pr, { repo: launch.repo })).filter(c => Date.parse(c.createdAt) < startedAt));
-        } catch { /* left unknown */ }
-      }
       const pushedAt = Date.now();
       const debt = { previous: before, review: sessionReview, repairKind: launch.repairKind ?? null, merge: Boolean(launch.mergeOnto), sendBack: sessionSendBack, ...sessionThread };
-      // At most one unpaid advisory charge is carried over, and it still expires 24 hours after its own push.
+      // At most one unpaid advisory charge is carried over; its seven-day lifetime starts at its own push.
       // `rearmed` is written only after a push landed.
       const prior = pendingRearm.read(launch.repo, pr);
       const unpaid = prior?.rearmed && prior.merge === false && !prior.sendBack && !prior.marked && prior.repairKind !== 'ci-heal'
