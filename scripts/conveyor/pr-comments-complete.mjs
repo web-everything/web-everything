@@ -15,6 +15,7 @@ import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { annotateLapsedStandDowns, standDownComments, standDownHead, standDownHeadChangeAt, resolveStandDownHoldsAcrossHeads, STAND_DOWN_MARKER } from './stand-down.mjs';
 import { readHeadCommitDate } from './head-commit-date.mjs';
 import { asText } from '../lib/strict-read.mjs';
+import { withCommentAccounts } from '../lib/comment-accounts.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { defaultListPrComments } from './pr-comments-list.mjs'; // the leaf — parked-pr-conflict-watch would close an import cycle via rearm-review
 import { GH_ARGV, assertCompletePrComments } from '../lib/review-label-provider.mjs';
@@ -53,7 +54,7 @@ export function createOpenPrCommentReader({ exec = execRead, env = process.env, 
       throw Error('incomplete PR/comment listing; operator must inspect discovery before resolving alerts');
     }
     return enrichPrsWithCompleteComments(prs, {
-      repo, annotate: pr => pr,
+      repo, annotate: pr => pr, accounts: gh,
       readComments: number => readCompletePrComments(number, { repo, gh, maxPages }),
       onError: (pr, error) => { throw Error(`PR #${pr.number}: ${error.message}; operator must inspect full thread before resolving alerts`); },
     });
@@ -117,6 +118,7 @@ export function enrichStandDownHeadChange(pr, { repo = null, exec = execRead, no
  */
 export function enrichPrsWithCompleteComments(prs, {
   repo = null, readComments = readCompletePrComments, annotate = null, readRows = readFixLoopRows, readConfig = fixLoopConfig,
+  accounts = null,
   onError = (pr, e) => console.error(`pr-comments-complete: PR #${pr?.number} comments unreadable, skipped this tick: ${String(e?.message ?? e).split('\n')[0]}`),
 } = {}) {
   if (!Array.isArray(prs)) return prs;
@@ -132,8 +134,24 @@ export function enrichPrsWithCompleteComments(prs, {
     } : {});
   });
   const out = [];
+  // A listed thread carries only logins. `accounts` (a parsed `gh` call) adds the account GitHub names, in as few
+  // requests as the whole list needs; a PR whose accounts stay unreadable is held (left out of this tick).
+  if (accounts) {
+    try { withCommentAccounts(prs.flatMap(pr => (Array.isArray(pr?.comments) ? pr.comments : [])), { gh: accounts }); }
+    catch { /* each PR asks again below and is held on its own failure */ }
+  }
+  const numbered = pr => {
+    if (!accounts) return pr;
+    const comments = withCommentAccounts(pr?.comments, { gh: accounts });
+    return comments === pr?.comments ? pr : { ...pr, comments };
+  };
   for (const pr of prs) {
-    if (!Array.isArray(pr?.comments) || pr.comments.length < LIST_COMMENTS_PAGE_SIZE) { out.push(annotatePr(pr)); continue; }
+    if (!Array.isArray(pr?.comments) || pr.comments.length < LIST_COMMENTS_PAGE_SIZE) {
+      let row;
+      try { row = numbered(pr); } catch (e) { onError(pr, e); continue; }
+      out.push(annotatePr(row));
+      continue;
+    }
     try {
       const comments = readComments(pr.number, { repo });
       if (!Array.isArray(comments)) throw new Error('comments read returned no array');
@@ -151,7 +169,7 @@ export function enrichPrsWithCompleteComments(prs, {
       if (!covered) throw new Error('complete comments read did not cover the listed page');
       // The reader proves completeness against GraphQL totalCount, including an exactly full first page. The planner trusts
       // `commentsComplete` before counting markers (`takeover-budget.mjs#threadMayBeTruncated`).
-      out.push(annotatePr({ ...pr, comments, commentsComplete: true }));
+      out.push(annotatePr(numbered({ ...pr, comments, commentsComplete: true })));
     } catch (e) { onError(pr, e); }
   }
   // R242: consumers deciding whether discovery is empty must distinguish an empty

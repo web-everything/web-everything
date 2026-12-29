@@ -66,7 +66,7 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   'scripts/lib/hold-reasons.mjs',
   'scripts/lib/pr-comment-policy.mjs', 'scripts/conveyor/reconcile-note-comment.mjs',
   'scripts/conveyor/exhausted-retry-recovered-comment.mjs',
-  'scripts/lib/github-app-identity.mjs', 'scripts/lib/our-account.mjs', 'scripts/lib/approval-prevention-notice.mjs', 'scripts/lib/review-verdict-carried-marker.mjs',
+  'scripts/lib/github-app-identity.mjs', 'scripts/lib/our-account.mjs', 'scripts/lib/comment-accounts.mjs','scripts/lib/approval-prevention-notice.mjs', 'scripts/lib/review-verdict-carried-marker.mjs',
   'scripts/lib/rebase-drop-manifest.mjs', 'scripts/lib/settings-files.mjs', 'scripts/lib/review-label-provider.mjs',
   'scripts/backlog/id.mjs', 'scripts/lib/review-seat-settings.mjs',
   // PR #6381 self-review: the imports of review-set-label, jury-core, the ledgers, record-verdict and review-escalation.

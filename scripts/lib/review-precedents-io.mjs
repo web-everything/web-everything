@@ -22,6 +22,7 @@ import { claudeSpawnAlias } from './dispatch-routing-policy.mjs';
 import { markWorkerEnv } from '../operations/session-role.mjs';
 import { fenceUntrusted, FENCED_DATA_RULE } from './mandate-fence.mjs';
 import { OPERATOR_LOGINS, AUTOMATION_LOGINS, isAutomationAuthored } from './marker-authorship.mjs';
+import { accountFacts, ourAccount } from './our-account.mjs';
 import { parseOperatorRulingComment } from './jury-core.mjs';
 import { parseChangesVerdictProse, parseClearedHumanProse, parseReviewedShaMarker } from './review-escalation.mjs';
 import { judgedHead } from '../conveyor/advisory-round-count.mjs';
@@ -196,6 +197,8 @@ export async function capturePrecedents({ repo, pr, info, existing = new Map(), 
   const drafts = [], skipped = [], invalid = [];
   const seen = new Set(existing.keys());
   for (const comment of info.comments ?? []) {
+    // A precedent is taken only from our own account, by the number GitHub names; the login lists below only narrow that.
+    if (!ourAccount(accountFacts(comment))) continue;
     for (const raw of captureFromComment(comment, { operatorLogins: OPERATOR_LOGINS, automationLogins: AUTOMATION_LOGINS,
       parseRuling: parseOperatorRulingComment, parseChangesVerdict: parseChangesVerdictProse, parseClearance: parseClearedHumanProse })) {
       const capture = { ...raw, head: raw.head || info.headRefOid,

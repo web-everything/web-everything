@@ -22,7 +22,10 @@ The post-accept red team confirmed two broken edge cases on this head. Both corr
 
 1. **\`scripts/operations/close-items.mjs:70\`: closing a duplicate's survivor invalidates the \`closedInto\` pointers already aimed at it.** Fix: refuse to close a card while any closed duplicate points to it.`;
 const options = { repo: REPO, pr: 5184, operatorLogins: ['chalbert'], automationLogins: ['review-bot'], parseChangesVerdict: escalation.parseChangesVerdictProse };
-const comment = (body, login = 'chalbert') => ({ author: { login }, body, url: 'https://example.test/comment', createdAt: at });
+// The account GitHub names for each login; any other login is another account.
+const account = (login) => ({ chalbert: { type: 'User', id: 760299 }, 'web-everything': { type: 'Bot', id: 332649731 },
+  'review-bot': { type: 'Bot', id: 332649731 } }[login.toLowerCase().replace(/\[bot\]$/, '')] ?? { type: 'User', id: 1 });
+const comment = (body, login = 'chalbert') => ({ author: { login, ...account(login) }, body, url: 'https://example.test/comment', createdAt: at });
 const SHA = 'abcdef1234567890abcdef1234567890abcdef12';
 const clearOptions = { ...options, parseClearance: escalation.parseClearedHumanProse };
 

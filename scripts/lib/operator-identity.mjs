@@ -13,7 +13,7 @@
  *     itself (follow-up hook in `red-team-gate.mjs`); this module's callers apply it today.
  */
 import { spawnSync } from 'node:child_process';
-import { OPERATOR_LOGINS, JUDGE_ACTOR, JUDGE_ATTRIBUTION, JUDGE_RESERVED_TOKEN_RE, isJudgeAuthored, readJudgeActorPolicy } from './marker-authorship.mjs';
+import { OPERATOR_LOGINS, JUDGE_ACTOR, JUDGE_ATTRIBUTION, JUDGE_RESERVED_TOKEN_RE, isJudgeAuthored, isOperatorAuthored, readJudgeActorPolicy } from './marker-authorship.mjs';
 import { parseRedTeamGateMarker } from './red-team-gate.mjs';
 
 /** Gate-record outcomes only an operator may write. */
@@ -53,7 +53,8 @@ export function isHumanOperatorComment(c) {
     || /^Cleared by judge:r10\b/m.test(String(c?.body ?? ''))) return false;
   const login = String((typeof c === 'string' ? '' : (c?.author?.login ?? c?.user?.login)) ?? '').toLowerCase();
   const a = typeof c === 'string' ? null : (c?.author ?? c?.user);
-  return isHuman(login, String(a?.type ?? '')) && a?.is_bot !== true && OPERATOR_LOGINS.includes(login);
+  // Where the read carries the account number, `isOperatorAuthored` decides by it and the login plays no part.
+  return isHuman(login, String(a?.type ?? '')) && a?.is_bot !== true && OPERATOR_LOGINS.includes(login) && isOperatorAuthored(c);
 }
 
 /** Drop every `operator-*` gate record that a human operator did not author. All other comments pass. PURE. */

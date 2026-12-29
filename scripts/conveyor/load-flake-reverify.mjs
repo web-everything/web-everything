@@ -330,11 +330,11 @@ export function defaultReverifyIo({ run = execFileSync, runVerification = runBou
     // complete thread) kept refusing the PR as `load-flake-hold` (live #4017, 286 comments). Same complete reader as fix-dispatch.
     listPrs: (slug) => enrichPrsWithCompleteComments(
       gh(['pr', 'list', '--repo', slug, '--state', 'open', '--limit', '1000', '--json', 'number,headRefName,headRefOid,baseRefName,labels,comments']),
-      { repo: slug, ...(readComments ? { readComments } : {}) }),
+      { repo: slug, accounts: gh, ...(readComments ? { readComments } : {}) }),
     // Complete thread, same as listPrs: a capped read could miss a later re-arm or verdict and re-arm twice.
     readPr: (slug, pr) => {
       const view = { number: pr, ...gh(['pr', 'view', String(pr), '--repo', slug, '--json', 'state,headRefName,headRefOid,labels,comments']) };
-      const [complete] = enrichPrsWithCompleteComments([view], { repo: slug, ...(readComments ? { readComments } : {}), onError: (_pr, e) => { throw e; } });
+      const [complete] = enrichPrsWithCompleteComments([view], { repo: slug, accounts: gh, ...(readComments ? { readComments } : {}), onError: (_pr, e) => { throw e; } });
       return complete;
     },
     // The one sanctioned label swap for a finished fix round: review:changes → re-armed (never accepted, never drops review:human).

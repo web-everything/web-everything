@@ -9,6 +9,8 @@
  * This core performs no IO and never reads a clock or process environment.
  * Callers supply configured operator logins; the pure default is the repository operator.
  */
+import { accountFacts, ourAccount } from './our-account.mjs';
+
 export const PRECEDENT_DECISIONS = Object.freeze(['changes', 'not-real', 'card', 'block', 'accept-ok']);
 export const CITATION_VERDICTS = Object.freeze(['', 'accept', 'changes', 'block', 'not-real', 'card', 'accept-ok', 'advisory']);
 export const PRECEDENT_STATUSES = Object.freeze(['draft', 'active', 'superseded']);
@@ -349,7 +351,9 @@ function clearHumanNotes(rest) {
 
 export function captureFromComment(comment, { operatorLogins = [], automationLogins = [], parseRuling, parseChangesVerdict, parseClearance } = {}) {
   const body = typeof comment?.body === 'string' ? comment.body : '';
-  const trusted = (login, list) => typeof login === 'string' && list.some((l) => l.toLowerCase() === login.toLowerCase());
+  // A precedent steers later reviews, so its writer is one of our accounts by number and type, never by login alone.
+  if (!ourAccount(accountFacts(comment))) return [];
+  const trusted =(login, list) => typeof login === 'string' && list.some((l) => l.toLowerCase() === login.toLowerCase());
   const author = comment?.author?.login;
   const base = { url: comment?.url, date: (comment?.createdAt ?? '').slice(0, 10) };
   // Both verdict shapes are the producer's own (`parseChangesVerdict` / `parseClearance` are injected, normally

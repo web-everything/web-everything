@@ -35,7 +35,7 @@ const RULING_ID = `${WE}#6000`;
 const note = { kind: 'round-cap-exhausted', prNumber: 5654, attempts: 8, cap: 7, capKind: 'review', text: 'PR #5654: review auto-repair rounds exhausted (8/7) — a person must take it over' };
 const ON = { enabled: true, maxPerPr: 3, repos: [WE], sources: {} };
 const rulingBody = buildStandingRulingBody({ repos: [WE], ruledAt: '2026-10-19', confirmedAt: '2026-10-20', words: 'automate, capped at 3 per PR' });
-const rulingIssue = (over = {}) => ({ number: 6000, state: 'OPEN', body: rulingBody, author: { login: 'chalbert' }, lastEditedAt: null, editor: null, ...over });
+const rulingIssue = (over = {}) => ({ number: 6000, state: 'OPEN', body: rulingBody, author: { login: 'chalbert', __typename: 'User', databaseId: 760299 }, lastEditedAt: null, editor: null, ...over });
 const RULING = { ok: true, id: RULING_ID, author: 'chalbert', by: 1, maxPerPr: 3, repos: [WE] };
 let ids = 0;
 const scope = (heads = { [HEAD]: true }, over = {}) => ({ ...RULING, cardOnlyHeads: heads, uneditedComments: [...Array(10000).keys()].map((i) => `IC_${i}`), ...over });
@@ -131,7 +131,7 @@ describe('the operator ruling record', () => {
     expect(verifyStandingRuling(rulingIssue(over), { repo: WE }).ok).toBe(false);
   });
   it('an operator edit keeps it valid; the newest valid ruling wins', () => {
-    expect(verifyStandingRuling(rulingIssue({ lastEditedAt: 'x', editor: { login: 'chalbert' } }), { repo: WE }).ok).toBe(true);
+    expect(verifyStandingRuling(rulingIssue({ lastEditedAt: 'x', editor: { login: 'chalbert', __typename: 'User', databaseId: 760299 } }), { repo: WE }).ok).toBe(true);
     expect(pickStandingRuling([rulingIssue(), rulingIssue({ number: 6100 }), rulingIssue({ number: 6200, state: 'CLOSED' })], { repo: WE }).id).toBe(`${WE}#6100`);
   });
 });

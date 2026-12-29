@@ -49,6 +49,7 @@ import {
 } from '../lib/review-escalation.mjs';
 import { planAdvisoryLabels, ADVISORY_LABELS } from '../lib/advisory-labels.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
+import { withCommentAccounts } from '../lib/comment-accounts.mjs';
 import { judgeSpawn } from '../lib/judge-spawn.mjs';
 import { resolveNetDiffBasis } from '../merge-ai-prs.mjs';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
@@ -613,8 +614,10 @@ if (IS_CLI) {
       'pr', 'view', String(pr), '--repo', repo, '--json', 'headRefOid,comments,labels',
     ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: resolveChildTimeoutMs() });
     prState = JSON.parse(raw);
+    prState.comments = withCommentAccounts(prState.comments, { gh: args => JSON.parse(execFileSync('gh', args,
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: resolveChildTimeoutMs(), maxBuffer: 16 * 1024 * 1024 })) });
   } catch (e) {
-    fail(`could not read PR #${pr} (${repo}): ${String(e.message || e).split('\n')[0]}`);
+    fail(`could not read PR #${pr} (${repo}):${String(e.message || e).split('\n')[0]}`);
   }
   const headSha = String(prState.headRefOid || '').toLowerCase();
   const conversion = planConvertSupersededVerdict({ headSha, reviewedSha: headSha, comments: prState.comments });

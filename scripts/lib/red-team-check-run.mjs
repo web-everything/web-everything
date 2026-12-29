@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { withFileLock } from './atomic-json-file.mjs';
 import { createHash } from 'node:crypto';
 import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
+import { accountFacts } from './our-account.mjs';
 import { LEGACY_ROLE, ROLE_ENV } from './github-app-identity.mjs';
 import { resolveCascade, platformPreference, formatCascadeSourcesLine } from './policy-cascade.mjs';
 import { isPublishableRedTeamResult, readRedTeamDisposition, redTeamForHead, redTeamResultId, redTeamResultRecordTimes } from './red-team-gate.mjs';
@@ -607,7 +608,7 @@ export function postRedTeamPublicationHold({ repo, pr, headSha, held, reason = '
  * wins, ordered by id. Absent = no hold. An unreadable read, or a full page with no decision, holds.
  * `combined` is the per-context latest summary; `statuses` the full newest-first list, read only when the context
  * exists. */
-export function evaluateRedTeamPublicationHold({ pr, combined, statuses, historyComplete, isTrusted = isTrustedMarkerAuthor, strictSummary = false } = {}) {
+export function evaluateRedTeamPublicationHold({ pr, combined, statuses, historyComplete, isTrusted = releasingAuthor, strictSummary = false } = {}) {
   const context = redTeamPublicationContext(pr);
   if (!context) return failure('red-team publication hold PR number missing or invalid');
   const latest = combined?.statuses;
@@ -630,11 +631,16 @@ export function evaluateRedTeamPublicationHold({ pr, combined, statuses, history
   for (const status of ordered) {
     if (status.state !== 'success')
       return failure(`red-team round not confirmed published (GitHub-visible hold, ${message(status.state)}); retry check publication before enqueue`);
-    if (isTrusted({ user: { login: String(status.creator?.login ?? '') } })) return { ok: true, reason: 'red-team publication hold cleared on head' };
+    if (isTrusted({ user: status.creator ?? null })) return { ok: true, reason: 'red-team publication hold cleared on head' };
   }
   if (!complete) return failure(`red-team publication hold history incomplete at the ${paged ? `${STATUS_PAGE_CAP}-page` : '100-status'} bound; operator must inspect commit statuses`);
   if (!ordered.length) return failure('red-team publication hold history lacks the summarized hold; operator must inspect commit statuses');
   return { ok: true, reason: 'no trusted red-team publication hold on head' };
+}
+
+/** A success that releases a hold counts only by the account GitHub names (its number), never by the login alone. */
+function releasingAuthor(entry) {
+  return accountFacts(entry)?.id !== undefined && isTrustedMarkerAuthor(entry);
 }
 
 /** Page bound for the two commit-status reads (100 items a page). Past it a read is incomplete: the gate holds with an
@@ -708,12 +714,12 @@ const isPolicyClearHoldDescription = description => description === `held: ${POL
  * only when every hold on this PR's context above the newest trusted success is that helper's own (its description,
  * from a trusted author). Any other hold there (a round writer's) is its owner's to clear, so nothing is posted
  * (`cleared:false`, still ok). An unreadable history or a failed clear is not ok: the caller keeps its retry marker. */
-export function clearLivePublicationHold({ repo, pr, headSha, gh = runGhSync, env = process.env, isTrusted = isTrustedMarkerAuthor,
+export function clearLivePublicationHold({ repo, pr, headSha, gh = runGhSync, env = process.env, isTrusted = releasingAuthor,
   ownsHold = isLiveHoldDescription } = {}) {
   const context = redTeamPublicationContext(pr);
   if (!validHead(headSha) || !/^[\w.-]+\/[\w.-]+$/.test(repo ?? '') || !context)
     return failure('invalid red-team publication hold identity (repo, PR number and head required)');
-  const trusted = status => isTrusted({ user: { login: String(status?.creator?.login ?? '') } });
+  const trusted = status => isTrusted({ user: status?.creator ?? null });
   // A trusted success clears EVERY hold beneath it (the gate walks newest first and stops there), so the clear is
   // posted only when every hold above the newest trusted success is the live helper's own. Any other hold in that
   // range (a round writer's unconfirmed publication) is its owner's to clear: leave all of them.
@@ -751,10 +757,10 @@ export function readRedTeamPublicationHoldFact({ repo, pr, headSha, gh = runGhSy
   try {
     const combined = readCombinedStatus({ repo, headSha, gh });
     const present = Array.isArray(combined?.statuses) && combined.statuses.some(status => status?.context === context);
-    const trusted = isTrusted ?? isTrustedMarkerAuthor;
+    const trusted = isTrusted ?? releasingAuthor;
     // Decisive for the gate: the newest hold, or the newest trusted success (the evaluator stops at either).
     const history = present ? readStatusHistory({ repo, headSha, gh, context,
-      decisive: status => status.state !== 'success' || trusted({ user: { login: String(status.creator?.login ?? '') } }) }) : undefined;
+      decisive: status => status.state !== 'success' || trusted({ user: status.creator ?? null }) }) : undefined;
     return evaluateRedTeamPublicationHold({ pr, combined, statuses: history?.statuses, historyComplete: history?.complete,
       strictSummary, ...(isTrusted ? { isTrusted } : {}) });
   } catch (error) { return failure(`red-team publication hold unreadable: ${message(error)}`); }

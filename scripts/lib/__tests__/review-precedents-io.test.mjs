@@ -24,7 +24,8 @@ Operator decision (human review ceremony), 2026-10-13 ~17:25 ET, on head 6c580af
 The post-accept red team confirmed two broken edge cases on this head. Both corrupt backlog links, and this tool is about to close about 580 cards in bulk, so both must be fixed before approval.
 
 1. **\`scripts/operations/close-items.mjs:70\`: closing a duplicate's survivor invalidates the \`closedInto\` pointers already aimed at it.** Fix: refuse to close a card while any closed duplicate points to it.`;
-const comment = (body, login = 'chalbert') => ({ body, author: { login }, createdAt: at });
+const account = (login) => ({ chalbert: { type: 'User', id: 760299 }, 'web-everything': { type: 'Bot', id: 332649731 } }[login] ?? { type: 'User', id: 1 });
+const comment = (body, login = 'chalbert') => ({ body, author: { login, ...account(login) }, createdAt: at });
 const info = { headRefOid: 'abcdef123', comments: [comment(sendBack), comment(sendBack, 'stranger'), comment('ADVISORY REVIEW', AUTOMATION_LOGINS[0])] };
 
 describe('transport IO', () => {
@@ -211,7 +212,7 @@ describe('settings and drafting', () => {
   });
   it('withdraws a comment whose citations were removed or which was deleted, restoring the older attribution', () => {
     const cite = (verdict, id = seeds[0].id) => `${verdict}\n${id ? `[precedent:${id}]\n` : ''}<!-- reviewed-sha: abcdef987 -->`;
-    const automation = { author: { login: AUTOMATION_LOGINS[0] } };
+    const automation = { author: { login: AUTOMATION_LOGINS[0], type: 'Bot', id: 332649731 } };
     const older = { ...automation, id: 'IC_1', createdAt: '2026-10-13T10:00:00Z', body: cite('🔁 review — changes requested') };
     const newer = { ...automation, id: 'IC_2', createdAt: '2026-10-13T11:00:00Z', body: cite('✅ review — accepted', seeds[1].id) };
     let stored = '';
@@ -239,7 +240,7 @@ describe('settings and drafting', () => {
   it('never lets a stale snapshot restore what a newer snapshot withdrew or replaced', () => {
     // The production reader returns no updatedAt, so two reads of one comment differ only by their snapshot time.
     const cite = (verdict, id = seeds[0].id) => `${verdict}\n${id ? `[precedent:${id}]\n` : ''}<!-- reviewed-sha: abcdef987 -->`;
-    const automation = { author: { login: AUTOMATION_LOGINS[0] } };
+    const automation = { author: { login: AUTOMATION_LOGINS[0], type: 'Bot', id: 332649731 } };
     const older = { ...automation, id: 'IC_1', createdAt: '2026-10-13T10:00:00Z', body: cite('🔁 review — changes requested') };
     const newer = { ...automation, id: 'IC_2', createdAt: '2026-10-13T11:00:00Z', body: cite('✅ review — accepted', seeds[1].id) };
     let stored = '';
@@ -269,7 +270,7 @@ describe('settings and drafting', () => {
     expect(panel()).toEqual([['accept', [seeds[0].id]]]);
   });
   it('refuses a stale snapshot whole, even when the newer read stored no row or recorded another head', () => {
-    const automation = { author: { login: AUTOMATION_LOGINS[0] } };
+    const automation = { author: { login: AUTOMATION_LOGINS[0], type: 'Bot', id: 332649731 } };
     const cited = verdict => ({ ...automation, id: 'IC_1', createdAt: '2026-10-13T10:00:00Z', body: `${verdict}\n[precedent:${seeds[0].id}]\n<!-- reviewed-sha: abcdef987 -->` });
     let stored = '';
     const stage = ({ files }) => { stored = files[0].content({ existing: stored }); };
@@ -294,7 +295,7 @@ describe('settings and drafting', () => {
     expect(() => apply({ at: 'not-a-time', events: [] })).toThrow(TypeError);
   });
   it('derives a snapshot on the tip it appends to, so a backfill landing first keeps the comment on its head', () => {
-    const automation = { author: { login: AUTOMATION_LOGINS[0] } };
+    const automation = { author: { login: AUTOMATION_LOGINS[0], type: 'Bot', id: 332649731 } };
     const advisory = { ...automation, id: 'IC_2', createdAt: '2026-10-13T10:00:00Z', body: `ADVISORY REVIEW\n[precedent:${seeds[0].id}]` };
     let stored = '';
     const stage = ({ files }) => { stored = files[0].content({ existing: stored }); };
@@ -312,7 +313,7 @@ describe('settings and drafting', () => {
     expect(() => io.appendPrecedentEvents({ repo, stage, events: [], citationSnapshot: { pr: 9, at: '2026-10-13T15:00:00Z', info } })).toThrow(TypeError);
   });
   it('never lets a row stamped by a clock that ran ahead freeze a comment', () => {
-    const automation = { author: { login: AUTOMATION_LOGINS[0] } };
+    const automation = { author: { login: AUTOMATION_LOGINS[0], type: 'Bot', id: 332649731 } };
     const cited = verdict => ({ ...automation, id: 'IC_1', createdAt: '2026-10-13T10:00:00Z', body: `${verdict}\n[precedent:${seeds[0].id}]\n<!-- reviewed-sha: abcdef987 -->` });
     let stored = '';
     const stage = ({ files }) => { stored = files[0].content({ existing: stored }); };
@@ -333,7 +334,7 @@ describe('settings and drafting', () => {
     expect(panel()).toEqual([]);
   });
   it('keeps a comment on the head it was first recorded on after the PR head moves', () => {
-    const automation = { author: { login: AUTOMATION_LOGINS[0] } };
+    const automation = { author: { login: AUTOMATION_LOGINS[0], type: 'Bot', id: 332649731 } };
     const advisory = { ...automation, id: 'IC_9', createdAt: '2026-10-13T10:00:00Z', body: `ADVISORY REVIEW\n[precedent:${seeds[0].id}]` };
     const short = { ...automation, id: 'IC_8', createdAt: '2026-10-13T10:00:00Z', body: `🔁 review — changes requested\n[precedent:${seeds[0].id}]\n<!-- reviewed-sha: abcdef9 -->` };
     const firstHead = 'abcdef9000000000000000000000000000000000', pushedHead = '1234567000000000000000000000000000000000';

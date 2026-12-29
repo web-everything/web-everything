@@ -18,7 +18,8 @@
  */
 import { createHash } from 'node:crypto';
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
-import { isTrustedMarkerAuthor, OPERATOR_LOGINS, SOURCE_OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
+import { isTrustedMarkerAuthor, OPERATOR_LOGINS,SOURCE_OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
+import { accountFacts, ourAccount } from '../lib/our-account.mjs';
 
 export const STANDING_RULING_MARKER = '🧭 standing ruling — automatic review round grant';
 export const STANDING_RULING_KIND = 'auto-round-grant';
@@ -26,7 +27,13 @@ export const STANDING_RULING_KIND = 'auto-round-grant';
 export const STANDING_RULING_MAX_PER_PR = 3;
 const RECORD_RE = /^<!-- standing-ruling: (.+) -->$/gm;
 const SLUG_RE = /^[^/\s]+\/[^/\s]+$/;
-const isOperator = (login) => typeof login === 'string' && OPERATOR_LOGINS.includes(login.toLowerCase());
+// A ruling issue opens work, so its writer counts only by the account GitHub names (type and number), never by login.
+const isPersonIn = (actor, logins) => {
+  const ours = ourAccount(accountFacts({ author: actor }));
+  return ours?.type === 'User' && logins.includes(ours.login);
+};
+const isOperator = (actor) => isPersonIn(actor, OPERATOR_LOGINS);
+const isSourceOperator = (actor) => isPersonIn(actor, SOURCE_OPERATOR_LOGINS);
 
 export const PREVIEW_DELEGATE_ACTOR = 'orchestrator:r1035';
 export const PREVIEW_DELEGATION_MARKER = '🧭 standing ruling — delegated ruling preview';
@@ -39,7 +46,7 @@ export function verifyPreviewDelegation(issue, { repo } = {}) {
   if (repo !== CONSTELLATION_REPOS.we.slug || !issue || typeof issue !== 'object' || Array.isArray(issue)) return refuse('bad preview repo or issue');
   if (issue.repository?.nameWithOwner !== CONSTELLATION_REPOS.we.slug) return refuse('preview issue repository missing or mismatched');
   if (!Number.isSafeInteger(issue.number) || issue.number <= 0 || issue.state !== 'OPEN') return refuse('preview issue missing or closed');
-  if (typeof issue.author?.login !== 'string' || !SOURCE_OPERATOR_LOGINS.includes(issue.author.login.toLowerCase())) return refuse('preview author is not a source operator');
+  if (typeof issue.author?.login !== 'string' || !isSourceOperator(issue.author)) return refuse('preview author is not a source operator');
   if (!Object.hasOwn(issue, 'lastEditedAt') || !Object.hasOwn(issue, 'editor') || issue.lastEditedAt !== null || issue.editor !== null) return refuse('preview issue must never have been edited');
   const body = issue.body;
   if (typeof body !== 'string' || body.length > 65536 || !body.startsWith(PREVIEW_DELEGATION_MARKER + '\n')) return refuse('preview body missing, oversized or unmarked');
@@ -85,8 +92,8 @@ export function verifyStandingRuling(issue, { repo }) {
   if (!SLUG_RE.test(String(repo ?? ''))) return { ok: false, why: 'bad repo' };
   if (!Number.isSafeInteger(issue.number) || issue.number <= 0) return { ok: false, why: 'no issue number' };
   if (String(issue.state ?? '').toUpperCase() !== 'OPEN') return { ok: false, why: 'ruling issue is not open (revoked)' };
-  if (!isOperator(issue.author?.login)) return { ok: false, why: 'ruling issue is not operator-authored' };
-  if (issue.lastEditedAt && !isOperator(issue.editor?.login)) return { ok: false, why: 'ruling issue was last edited by a non-operator' };
+  if (!isOperator(issue.author)) return { ok: false, why: 'ruling issue is not operator-authored' };
+  if (issue.lastEditedAt && !isOperator(issue.editor)) return { ok: false, why: 'ruling issue was last edited by a non-operator' };
   const body = String(issue.body ?? '');
   if (!body.startsWith(STANDING_RULING_MARKER + '\n')) return { ok: false, why: 'no standing-ruling marker' };
   const matches = [...body.matchAll(RECORD_RE)];
@@ -147,8 +154,8 @@ export function verifyExitContinueRuling(issue, { repo } = {}) {
   if (typeof repo !== 'string' || !SLUG_RE.test(repo) || repo !== EXIT_CONTINUE_REPO) return { ok: false, why: 'bad repo' };
   if (!Number.isSafeInteger(issue.number) || issue.number <= 0) return { ok: false, why: 'no issue number' };
   if (String(issue.state ?? '').toUpperCase() !== 'OPEN') return { ok: false, why: 'ruling issue is not open (revoked)' };
-  if (!isOperator(issue.author?.login)) return { ok: false, why: 'ruling issue is not operator-authored' };
-  if (issue.lastEditedAt && !isOperator(issue.editor?.login)) return { ok: false, why: 'ruling issue was last edited by a non-operator' };
+  if (!isOperator(issue.author)) return { ok: false, why: 'ruling issue is not operator-authored' };
+  if (issue.lastEditedAt && !isOperator(issue.editor)) return { ok: false, why: 'ruling issue was last edited by a non-operator' };
   const body = String(issue.body ?? '').replace(/\r\n/g, '\n');
   if (!body.startsWith(EXIT_CONTINUE_RULING_MARKER + '\n')) return { ok: false, why: 'no exit-continue standing-ruling marker' };
   const matches = [...body.matchAll(RECORD_RE)];
