@@ -22,6 +22,7 @@ import { createGhProvider, GH_ARGV } from '../../lib/review-label-provider.mjs';
 import { readCompletePrComments } from '../pr-comments-complete.mjs';
 import { buildStandDownComment } from '../stand-down.mjs';
 import { buildOperatorAnswer, isOperatorAnswerStandDownSuperseded } from '../stand-down-answer-core.mjs';
+import { isOperatorAuthored } from '../../lib/marker-authorship.mjs';
 
 const execFileAsync = promisify(execFile);
 const cleanups = [];
@@ -423,6 +424,10 @@ describe('fake-gh generation 2 — stateful fake GitHub (#3383)', () => {
       expect(comments[0].id).toBe(stop.id);
       expect(isOperatorAnswerStandDownSuperseded(comments, 0)).toBe(true);
     }
+    // The operator's name on an answer that gives no number and no type is not the operator.
+    const [, first] = provider.readComments(SLUG, number);
+    expect(isOperatorAuthored({ ...first, author: { login: 'chalbert', type: null, id: null } })).toBe(false);
+    expect(isOperatorAuthored({ ...first, author: { login: 'chalbert', type: 'User', id: 760299 } })).toBe(true);
   });
 
   it('rejects unsupported GraphQL queries and invalid pagination cursors', () => {

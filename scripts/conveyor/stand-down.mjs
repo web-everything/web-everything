@@ -41,7 +41,7 @@ import { fileURLToPath } from 'node:url';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { execFileSync } from 'node:child_process';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
-import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
+import { isAutomationAuthored, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { readBotLogins } from '../lib/github-app-identity.mjs';
 import { cascadePolicy } from '../lib/policy-cascade.mjs';
 
@@ -651,10 +651,8 @@ export const AUTOMATION_LOGINS = Object.freeze(
  * @returns {boolean}
  */
 export function isSelfAuthored(c) {
-  if (typeof c !== 'object' || c === null) return false;
-  if (c.viewerDidAuthor === true) return true;
-  const login = String(c.author?.login ?? '').trim().toLowerCase();
-  return login.length > 0 && AUTOMATION_LOGINS.includes(login);
+  // The shared answer: number and type decide where the read carries them, else the login.
+  return isAutomationAuthored(c);
 }
 
 /**

@@ -437,11 +437,17 @@ function askKeys(comments, withIds = false) {
 const markCount = comments => comments.filter(c => isTrustedMarkerAuthor(c)
   && String(c?.body ?? '').trimStart().startsWith(ADVISORY_FIX_COMMENT_MARKER)).length;
 
+/** The title, body and comments a repair session may see, read through `we:scripts/conveyor/trusted-pr-text.mjs`. */
+const readOwnPrText = async ({ pr, repo, exec, withComments }) => (await import('../conveyor/trusted-pr-text.mjs')).readTrustedPrText({ pr, repo, exec, withComments });
+/** The complete comment read, narrowed by the same choice to our own accounts, in the shape `renderPrContext` takes. */
+const ownComments = async (comments) => (await import('../conveyor/trusted-pr-text.mjs')).selectTrustedPrText(null,
+  comments.map((c) => ({ user: c?.author, created_at: c?.createdAt, body: c?.body }))).comments;
+
 const CHANGES_COMMENT_RE = /changes requested|THIS IS AN ADVISORY REVIEW/i;
 const cap = (t, n) => (String(t ?? '').length > n ? `${String(t).slice(0, n)}\n[... truncated ...]` : String(t ?? ''));
 
 /**
- * PURE. `gh pr view --json title,body,comments` output -> the section the launcher prepends to the brief. The agent's
+ * PURE. `{title, body, comments}` (from `trusted-pr-text.mjs`) -> the section the launcher prepends to the brief. The agent's
  * sandbox has no network, so it cannot read the reviewer's finding itself (live 2026-10-07: codex answered "the finding
  * was omitted" and committed nothing, 4 launches in a row). Throws when there is no changes-requested / advisory
  * comment: launching an agent with nothing to fix is a failure, not a no-change.
@@ -731,6 +737,7 @@ export async function runFixCli(argv = [], {
   },
   spawnCodex = async (...args) => (await import('./codex-delivery-provider.mjs')).defaultSpawnCodexAgent(...args),
   readComments = readAllComments,
+  readPrText = readOwnPrText,
   readNoCodeSnapshot = ({ repo, pr, cwd }) => {
     const provider = createGhProvider({ exec: (args, opts) => readGh(args, {
       ...opts, cwd, timeout: 60_000, maxBuffer: 8 * 1024 * 1024,
@@ -856,10 +863,16 @@ export async function runFixCli(argv = [], {
     // Keep old persisted snapshots readable while new snapshots distinguish equal text in the same second.
     const threadFacts = comments => ({ asksVersion: 2, asks: askKeys(comments, true), marks: markCount(comments) });
     let repeatPlan = { action: 'patch' };
+    // Everything the session reads of the request's own words comes from here; `prHead` only gives head and base.
+    // A failed read happens before any agent runs: the `fix-run:` prefix keeps it out of the repair budget. The
+    // cause is left out, as the reader does. Comments are read once, below.
+    const readFailed = () => { throw new LauncherError(`fix-run: could not read the request for PR #${pr}`); };
+    const text = await readPrText({ pr, repo: launch.repo ?? ghRepoSlug('we'), withComments: false, exec: (cmd, args, opts) => run(cmd, args, { cwd: weRoot, ...opts }) }).catch(readFailed);
+    if (text.titleAndBodyWithheld) throw new LauncherError(`not-ours: PR #${pr} is not from one of our accounts and our own branch`);
     if (launch.repairKind === 'ci-heal') {
       const inputs = await readCiHeal({ repo: launch.repo, pr, run: (cmd, args, opts) => run(cmd, args, { cwd: weRoot, ...opts }) });
       if (!inputs.checks?.length) throw new LauncherError(`no-ci-failure: PR #${pr} has no failing check to heal`);
-      prContext = renderCiHealContext(inputs, { head: prHeadSha });
+      prContext = renderCiHealContext({ ...inputs, title: text.title, body: text.body }, { head: prHeadSha });
       // Snapshot identities before the worker starts: GitHub timestamps have only second precision.
       // This is recovery bookkeeping, not review authorization or part of the CI repair prompt.
       try { sessionThread = threadFacts(await readComments(pr, { repo: launch.repo })); }
@@ -869,7 +882,8 @@ export async function runFixCli(argv = [], {
         writeErr(`fix-run: PR #${pr} could not snapshot requests before the CI repair; recovery treats requests as new\n`);
       }
     } else {
-      const comments = await readComments(pr, { repo: launch.repo });
+      // `async` so a reader that throws at once is caught too.
+      const comments = await (async () => readComments(pr, { repo: launch.repo }))().catch(readFailed);
       sessionThread = threadFacts(comments);
       openSendBacks = openOperatorSendBacks({ comments, headRefOid: prHeadSha });
       const started = newestAdvisory(comments);
@@ -883,9 +897,11 @@ export async function runFixCli(argv = [], {
         withMessageFile(body, file => run('gh', ['pr', 'comment', pr, ...(launch.repo ? ['--repo', launch.repo] : []), '--body-file', file], { cwd: weRoot }));
         throw new LauncherError('repeated finding: operator scope-baseline required');
       }
-      prContext = target && !comments.some(c => CHANGES_COMMENT_RE.test(c.body ?? ''))
-        ? `## PR CONTEXT (fetched by the launcher)\nTitle: ${prHead.title ?? ''}\n${prHead.body ?? ''}\n\n`
-        : renderPrContext({ ...prHead, comments });
+      // The finding comes from this same read, so the plan above and the text below see one set of comments.
+      const own = await ownComments(comments);
+      prContext = target && !own.some(c => CHANGES_COMMENT_RE.test(c.body ?? ''))
+        ? `## PR CONTEXT (fetched by the launcher)\nTitle: ${text.title}\n${text.body}\n\n`
+        : renderPrContext({ ...text, comments: own });
     }
     // Wait before the repair so failures from the previous head can join the same agent run and push.
     // The push boundary below reuses this deadline rather than starting a second wait budget.

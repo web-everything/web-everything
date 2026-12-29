@@ -40,7 +40,10 @@ export default {
     const argv = ['--pr=383', '--session=fixture-fixer', '--ref=lane/x', '--prompt-file=/fixture/prompt.md', '--provider=codex', '--repo=fixture/example', '--lane-repo=/fixture/repo'];
     const io = {
       run, sleep: async () => {}, weRoot: '/fixture/we', readPrompt: () => 'BRIEF', removePrompt: () => {},
-      readComments: async () => [{ createdAt: '2026-01-01', body: '🔁 review — changes requested\nFix the export' }, verdict,
+      readPrText: async () => ({ title: 'T', body: 'B', titleAndBodyWithheld: false }),
+      // The finding is by our App, in the shape the complete comment read gives.
+      readComments: async () => [{ author: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 }, createdAt: '2026-01-01',
+        body: '🔁 review — changes requested\nFix the export' }, verdict,
         ...posted.map(body => ({ author, createdAt: '2026-11-20T11:00:00Z', body }))],
       resolveProvider: () => ({ spawn: async () => { spawns += 1; } }), readLease: () => ({ holder: 'fixture-lease' }),
       pendingRearm: { read: () => pending,

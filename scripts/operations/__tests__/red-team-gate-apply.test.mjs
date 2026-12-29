@@ -636,7 +636,7 @@ describe('applyRedTeamGate', () => {
         expect(liveResultGateState(thread({ ...autoGrant, id: 'IC_edited' }), 4722, HEAD, REPO, scope).reopened).toBe(false);
       });
       it('the label provider keeps the comment id (the node id the unedited read returns)', () => {
-        expect(GH_ARGV.readComments(REPO, 4722).join(' ')).toMatch(/\{id: \.node_id, url: \.html_url, author: \{login: \.user\.login\}, body, createdAt: \.created_at\}/);
+        expect(GH_ARGV.readComments(REPO, 4722).join(' ')).toMatch(/\{id: \.node_id, url: \.html_url, author: \{login: \.user\.login, type: \.user\.type, id: \.user\.id\}, body, createdAt: \.created_at\}/);
         const line = JSON.stringify(labelProvider(autoGrant, 2));
         const comments = [comment([F()]), capRecord(), ...createGhProvider({ exec: args => args[1] === 'graphql'
           ? JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 1 } } } } })

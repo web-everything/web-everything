@@ -20,7 +20,9 @@ const argv = ['--pr=7', '--session=fixture-fixer', '--ref=lane/7-x', '--prompt-f
 const at = hour => `2026-11-20T${String(hour).padStart(2, '0')}:00:00Z`;
 const verdict = (head, hour, outcome = 'changes') => ({ author, createdAt: at(hour),
   body: `${ADVISORY_NOTE_MARKER}\n\n**Verdict:** ${outcome}\n\n**Advisory outcome:** \`${outcome}\`\n\n- [blocker] the export is wrong\n\n---\n\nNet basis: \`${'d'.repeat(40)}..${head}\` — 1 net changed file(s)` });
-const launchFinding = { createdAt: '2026-01-01', body: '🔁 review — changes requested\nFix the export' };
+// The finding the repair is started for, by our App, in the shape the complete comment read gives.
+const launchFinding = { author: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 }, createdAt: '2026-01-01',
+  body: '🔁 review — changes requested\nFix the export' };
 const sendBack = hour => ({ author: { login: 'chalbert' }, createdAt: at(hour), id: 'sb-1',
   body: '🔁 review — changes requested\n\nRecorded by chalbert\n\nThe export name is still wrong.' });
 const fixEnds = posted => posted.filter(body => body.startsWith(FIX_END_MARKER));
@@ -64,6 +66,8 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
   const sleep = vi.fn(async () => {});
   const spawn = vi.fn(async () => { live.push(...during); });
   const io = { run, sleep, weRoot: '/fixture/we', readPrompt: () => 'BRIEF', removePrompt: () => {},
+    // The request's title and body have their own suite (fix-run-pr-text); here they are ours.
+    readPrText: async () => ({ title: 'T', body: 'B', titleAndBodyWithheld: false }),
     readCiHeal: async () => ({ title: 'CI red', body: 'B', checks: [{ name: 'unit', detailsUrl: 'https://example.invalid/job/1' }], jobs: [] }),
     readChecks: () => [], readRequired: () => ({ checks: [] }),
     readComments: async () => {

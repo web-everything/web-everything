@@ -21,9 +21,10 @@ beforeEach(() => { vi.stubEnv('WE_RESOURCE_CUTOVER', 'shadow'); vi.stubEnv('WE_R
 afterEach(() => vi.unstubAllEnvs());
 
 
+const OURS = { login: 'web-everything', type: 'Bot', id: 332649731 };
 const PR = { title: 'T', body: 'B', comments: [
-  { createdAt: '2026-01-01T00:00:00Z', body: '🔁 review — changes requested\nOLD ask' },
-  { createdAt: '2026-01-02T00:00:00Z', body: '🔁 human review — changes requested\nNEW ask' },
+  { author: OURS, createdAt: '2026-01-01T00:00:00Z', body: '🔁 review — changes requested\nOLD ask' },
+  { author: OURS, createdAt: '2026-01-02T00:00:00Z', body: '🔁 human review — changes requested\nNEW ask' },
   { createdAt: '2026-01-03T00:00:00Z', body: 'thanks!' },
 ] };
 
@@ -51,7 +52,7 @@ describe('(4) the launch bug: the agent is given the reviewer finding', () => {
     const spawn = vi.fn(async () => {});
     const calls = [];
     const mkIo = (json) => ({
-      run: (c, a) => { calls.push([c, ...a]); return c === 'gh' ? '{}' : 'x'; }, readComments: async () => json.comments,
+      run: (c, a) => { calls.push([c, ...a]); return c === 'gh' ? '{}' : 'x'; }, readComments: async () => json.comments, readPrText: async () => json,
       readPrompt: () => 'BRIEF', removePrompt: () => {}, resolveProvider: () => ({ spawn }), write: () => {}, writeErr: () => {},
       pendingRearm: { read: () => null, write: () => {}, clear: () => {} }, releaseClaim: async () => ({}), recordOutcome: () => {},
     });
@@ -68,7 +69,7 @@ describe('(1) a borrowed fix that ends releases its claim and records a reason',
     const heads = ['aaa'];
     return {
       readLease: () => ({ holder: 'test-holder' }),
-      readComments: async () => PR.comments,
+      readComments: async () => PR.comments, readPrText: async () => PR,
       run: (c, a) => (c === 'gh' ? JSON.stringify({ title: 'T', body: 'B', headRefOid: 'aaa' }) : a.includes('acquire') ? JSON.stringify({ path: '/lanes/lane-5', holder: 'test-holder' }) : a.includes('--verify') ? 'aaa' : a[0] === 'rev-parse' ? heads.shift() : ''),
       readPrompt: () => 'BRIEF', removePrompt: () => {}, resolveProvider: () => ({ spawn: async () => {} }),
       write: () => {}, writeErr: () => {}, pendingRearm: { read: () => null, write: () => {}, clear: () => {} }, ...over,

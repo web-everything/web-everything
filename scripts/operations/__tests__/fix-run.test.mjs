@@ -27,6 +27,9 @@ afterEach(() => vi.unstubAllEnvs());
 
 
 const MIN = 60_000;
+// The complete read carries each account's type and number.
+const OURS = { login: 'web-everything', type: 'Bot', id: 332649731 };
+const OPERATOR = { login: 'chalbert', type: 'User', id: 760299 };
 /** Whether a recorded command staged anything (`git add` against the private copy, or a direct index write). */
 const staged = (c) => c.includes('add') || c.includes('update-index');
 let clock = 1_000_000;
@@ -117,7 +120,7 @@ describe('runFixCli', () => {
       write: vi.fn((_r, _p, sha) => { owed.sha = sha; }),
       clear: vi.fn(() => { owed.sha = null; }),
     };
-    return { calls, envs, run, spawn, owed, pendingRearm, io: { persistEvidence: () => {}, readLease: () => ({ holder: 'test-holder' }), recordPush: () => {}, run, pendingRearm, readComments: async () => [{ createdAt: '2026-01-01', body: '🔁 review — changes requested\nFIX THE THING' }], releaseClaim: async () => ({ released: [] }), recordOutcome: () => {}, recordRouted: () => ({}), appendLoopRow: () => {}, removePrompt: () => {}, readPrompt: () => 'BRIEF', resolveProvider: () => ({ spawn }), weRoot: '/we', write: () => {}, writeErr: () => {} } };
+    return { calls, envs, run, spawn, owed, pendingRearm, io: { readPrText: async () => ({ title: 'T', body: 'B', comments: [{ createdAt: '2026-01-01', body: '🔁 review — changes requested\nFIX THE THING' }] }), persistEvidence: () => {},readLease: () => ({ holder: 'test-holder' }), recordPush: () => {}, run, pendingRearm, readComments: async () => [{ author: OURS, createdAt: '2026-01-01', body: '🔁 review — changes requested\nFIX THE THING' }], releaseClaim: async () => ({ released: [] }), recordOutcome: () => {}, recordRouted: () => ({}), appendLoopRow: () => {}, removePrompt: () => {}, readPrompt: () => 'BRIEF', resolveProvider: () => ({ spawn }), weRoot: '/we', write: () => {}, writeErr: () => {} } };
   };
   describe('unproductive outcome row carries one learning cause', () => {
     let root;
@@ -164,6 +167,7 @@ describe('runFixCli', () => {
     it('no-finding refusal is missing-context', async () => {
       const f = fixture();
       f.io.readComments = async () => [];
+      f.io.readPrText = async () => ({ title: 'T', body: 'B', comments: [] });
       expect((await runFixCli(f.args, f.io)).code).toBe(1);
       expectRow(f, { outcome: 'failed', infra: true, reason: expect.stringMatching(/^no-finding:/), learningCause: 'missing-context' });
       expect(f.spawn).not.toHaveBeenCalled();
@@ -189,7 +193,7 @@ describe('runFixCli', () => {
     });
     it('unproven evidence row is labelled', async () => {
       const f = fixture();
-      f.io.readComments = async () => [{ id: '1001', author: { login: 'chalbert' }, createdAt: '2026-11-29T16:00:00Z',
+      f.io.readComments = async () => [{ id: '1001', author: OPERATOR, createdAt: '2026-11-29T16:00:00Z',
         body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nat head aaaaaaa\n1. Keep cursor' }];
       expect((await runFixCli(f.args, f.io)).code).toBe(0);
       expectRow(f, { outcome: 'no-change-unproven', infra: false, reason: 'missing or unverified fix evidence: 1001#1', learningCause: 'unknown' });
@@ -283,7 +287,7 @@ describe('runFixCli', () => {
     const readFile = vi.fn(path => path.endsWith('/.fix-evidence.md') ? evidence : path.endsWith('/src/fix.mjs') ? 'worktree one\ntwo\nthree\n' : null);
     const persistEvidence = vi.fn(), recordOutcome = vi.fn(), recordPush = vi.fn(), writeErr = vi.fn();
     return { ...m, posted, events, io: { ...m.io, run, readFile, persistEvidence, recordOutcome, recordPush, writeErr,
-      readComments: vi.fn(async () => [{ id: '1001', author: { login: 'chalbert' },
+      readComments: vi.fn(async () => [{ id: '1001', author: OPERATOR,
         body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nat head aaaaaaa\n1. Keep cursor\n2. Keep focus' }]) } };
   };
   it('posts verified no-change evidence before review re-arm, without a CI push handoff', async () => {
@@ -594,7 +598,7 @@ describe('runFixCli', () => {
   it('checks for new send-backs even when the snapshot had none open', async () => {
     const m = withSendBack();
     const snapshot = await m.io.readComments();
-    m.io.readComments.mockReset().mockResolvedValueOnce([{ body: '🔁 review — changes requested\nFIX THE THING' }])
+    m.io.readComments.mockReset().mockResolvedValueOnce([{ author: OURS, body:'🔁 review — changes requested\nFIX THE THING' }])
       .mockResolvedValue([{ ...snapshot[0], id: 'IC_new' }]);
     expect((await runFixCli(argv, m.io)).code).toBe(0);
     expect(m.posted).toEqual([]);
@@ -612,7 +616,7 @@ describe('runFixCli', () => {
   it('keeps no-change behaviour without open send-backs even when an evidence file exists', async () => {
     const m = withSendBack();
     expect((await runFixCli(argv, { ...m.io, readComments: async () => [
-      { body: '🔁 review — changes requested\nFIX THE THING' },
+      { author: OURS, body:'🔁 review — changes requested\nFIX THE THING' },
     ] })).code).toBe(0);
     expect(m.spawn.mock.calls[0][0].prompt).not.toContain('## Required fix-evidence citations');
     expect(m.events).toEqual([]);
@@ -769,7 +773,7 @@ describe('runFixCli', () => {
     const m = mk([]), recordRouted = vi.fn(() => ({})), appendLoopRow = vi.fn(), writeErr = vi.fn();
     const head = 'a'.repeat(40);
     const run = (cmd, args, opts) => cmd === 'gh' ? JSON.stringify({ title: 'T', headRefOid: head }) : m.run(cmd, args, opts);
-    expect((await runFixCli([...argv, `--repair-kind=${repairKind}`], { ...m.io, run, readComments: async () => [],
+    expect((await runFixCli([...argv, `--repair-kind=${repairKind}`], { ...m.io, run, readComments: async () => [], readPrText: async () => ({ title: 'T', body: 'B', comments: [] }),
       readCiHeal: () => ({ checks: [], jobs: [] }), recordRouted, appendLoopRow, writeErr })).code).toBe(1);
     const reason = repairKind === 'ci-heal' ? 'no-ci-failure:' : 'no-finding:';
     expect(recordRouted).toHaveBeenCalledWith(expect.objectContaining({ head, outcome: 'failed', reason: expect.stringContaining(reason) }));
@@ -2669,7 +2673,7 @@ describe('CI-heal log packer evidence contract', () => {
         readCiHeal: async () => ({ checks: [check()], jobs: [] }), readPrompt: () => 'Repair the failing check.', removePrompt: vi.fn(),
         resolveProvider: () => ({ spawn }), readLease: () => ({ holder }), renewLease: vi.fn(),
         pendingRearm: { read: () => null, write: vi.fn(), clear: vi.fn() },
-        readFile: () => null, fileExists: () => false, persistEvidence: vi.fn(),
+        readFile: () => null, fileExists: () => false, persistEvidence: vi.fn(), readPrText: async () => ({ title: 'T', body: 'B', comments: [] }),
         readComments: vi.fn(async () => []), readChecks: vi.fn(), readRequired: vi.fn(), sleep: vi.fn(),
         recordPush: vi.fn(), recordOutcome: vi.fn(), recordRouted: () => ({}), appendLoopRow: vi.fn(),
         releaseClaim: async () => ({ released: ['packer-fixture'] }), write: vi.fn(), writeErr,

@@ -55,7 +55,7 @@ export function inspectBriefPath(root = REPO_ROOT) {
 
 /** The `{{PLACEHOLDER}}` tokens the inspection brief declares. */
 export const INSPECT_BRIEF_PLACEHOLDERS = Object.freeze([
-  'PR', 'REPO', 'SESSION_SLUG', 'STAGE', 'MINUTES_SINCE', 'THRESHOLD_MINUTES',
+  'PR', 'REPO', 'SESSION_SLUG', 'STAGE', 'MINUTES_SINCE', 'THRESHOLD_MINUTES', 'WE_ROOT',
 ]);
 
 /** Any run of separators a placeholder name might be typo'd with, canonicalized — same shape as
@@ -70,6 +70,10 @@ const INSPECT_BRIEF_TOKEN_RE = /\{\{\s*([^{}\n]*?)\s*\}\}/g;
 /** What a placeholder VALUE may safely contain — pasted UNQUOTED into a shell command the dispatched agent is
  *  told to run, same narrow allowlist `we:scripts/operations/review-dispatch.mjs#REVIEW_BRIEF_VALUE_RE` uses. */
 export const INSPECT_BRIEF_VALUE_RE = /^[A-Za-z0-9_.,:/@#-]+$/;
+
+/** `WE_ROOT` alone: the brief quotes it, so a folder name may hold spaces. An absolute path without quotes,
+ *  backquotes, `$`, backslashes, newlines or other control characters. */
+const INSPECT_BRIEF_ROOT_RE = /^\/[^\x00-\x1f\x7f-\x9f\u2028\u2029"'`$\\]*$/;
 
 /**
  * FILL the inspection brief. PURE. Same three refusals as `dispatch-lane.mjs#fillBrief` /
@@ -90,7 +94,7 @@ export function fillInspectBrief(template, values = {}) {
     if (value === undefined || value === null || String(value).trim() === '') {
       throw new Error(`stuck-pr-inspect-dispatch: no value for the brief placeholder {{${name}}} — refusing to fill it with nothing`);
     }
-    if (!INSPECT_BRIEF_VALUE_RE.test(String(value))) {
+    if (!(name === 'WE_ROOT' ? INSPECT_BRIEF_ROOT_RE : INSPECT_BRIEF_VALUE_RE).test(String(value))) {
       throw new Error(
         `stuck-pr-inspect-dispatch: the value for {{${name}}} (${JSON.stringify(String(value))}) has characters `
         + 'the brief cannot carry safely — it is pasted UNQUOTED into a shell command the agent is told to run. Refusing.',
@@ -122,6 +126,26 @@ export function inspectSessionSlug(pr, repo = 'we') {
   if (!id) throw new Error('stuck-pr-inspect-dispatch: needs a PR number to derive a session slug');
   return mintSessionSlug({ kind: 'inspect', id, repo });
 }
+
+/** This repo's own GitHub-writing and state-writing scripts, as `[path, verb?]` — each shells `gh` or git as a child
+ *  process, where Bash deny rules never reach. `stuck-pr-watch.mjs sweep` would also dispatch MORE inspection agents
+ *  (recursive fan-out); its `timeline` verb stays reachable (the brief's own read). */
+export const INSPECT_DENIED_SCRIPTS = Object.freeze([
+  ['scripts/conveyor/stuck-pr-watch.mjs', 'sweep'],
+  ['scripts/conveyor/stuck-pr-inspect-dispatch.mjs'],
+  ['scripts/conveyor/stand-down.mjs'],
+  ['scripts/conveyor/rearm-review.mjs'],
+  ['scripts/conveyor/ci-heal-mark.mjs'],
+  ['scripts/conveyor/advisory-label-sweep.mjs'],
+  ['scripts/review-set-label.mjs'],
+  ['scripts/backlog.mjs'],
+  ['scripts/lane-pool.mjs'],
+  ['scripts/pr-land.mjs'],
+  ['scripts/merge-ai-prs.mjs'],
+  ['scripts/operations/run.mjs'],
+]);
+
+const denyScript = (path, verb) => `Bash(node ${path}${verb ? ` ${verb}` : ''}:*)`;
 
 /**
  * BASH DENY LIST baked into every dispatched inspection session (see file header for why this is narrower than
@@ -171,32 +195,23 @@ export const INSPECT_DISPATCH_DISALLOWED_TOOLS = Object.freeze([
   'Bash(gh alias:*)',
   'Bash(gh extension:*)',
   'Bash(gh auth:*)',
-  // This repo's own GitHub-writing conveyor scripts — each shells `gh` as a child process, where Bash deny
-  // rules never reach. `stuck-pr-watch.mjs sweep` would also dispatch MORE inspection agents (recursive fan-out);
-  // its `timeline` verb stays reachable (the brief's own read).
-  'Bash(node scripts/conveyor/stuck-pr-watch.mjs sweep:*)',
-  'Bash(node scripts/conveyor/stuck-pr-inspect-dispatch.mjs:*)',
-  'Bash(node scripts/conveyor/stand-down.mjs:*)',
-  'Bash(node scripts/conveyor/rearm-review.mjs:*)',
-  'Bash(node scripts/conveyor/ci-heal-mark.mjs:*)',
-  'Bash(node scripts/conveyor/advisory-label-sweep.mjs:*)',
+  // This repo's own writing scripts, by relative path; `inspectDispatchDisallowedToolsArgs` adds the full-path forms.
+  ...INSPECT_DENIED_SCRIPTS.map(([path, verb]) => denyScript(path, verb)),
   // `git` IS DENIED WHOLESALE (PR #2553 review). This agent runs in the operator's PRIMARY checkout with no lane
   // behind it, so a `git checkout`/`reset --hard`/`clean -fd` there cannot be undone. Per-verb rules would also
   // miss `git -C <dir> …` / `git -c k=v …`. The brief needs no git at all — it reads everything through `gh`.
   'Bash(git:*)',
-  'Bash(node scripts/review-set-label.mjs:*)',
-  'Bash(node scripts/backlog.mjs:*)',
-  'Bash(node scripts/lane-pool.mjs:*)',
-  'Bash(node scripts/pr-land.mjs:*)',
-  'Bash(node scripts/merge-ai-prs.mjs:*)',
-  'Bash(node scripts/operations/run.mjs:*)',
 ]);
 
 /** ONE `=`-joined argv element — NEVER two separate elements. `--disallowedTools` is variadic; a two-element
  *  form lets `claude`'s parser keep consuming the PROMPT that `buildAgentArgv` appends right after it as more
  *  deny patterns, silently swallowing the whole task (measured live, `review-dispatch.mjs`'s own R2 finding). */
-export function inspectDispatchDisallowedToolsArgs() {
-  return [`--disallowedTools=${INSPECT_DISPATCH_DISALLOWED_TOOLS.join(',')}`];
+export function inspectDispatchDisallowedToolsArgs(root = REPO_ROOT) {
+  // The brief teaches `node "<root>/…"`, so each script is named that way too, quoted and unquoted.
+  const fullPath = INSPECT_DENIED_SCRIPTS.flatMap(([path, verb]) => [
+    denyScript(`"${root}/${path}"`, verb), denyScript(`${root}/${path}`, verb),
+  ]);
+  return [`--disallowedTools=${[...INSPECT_DISPATCH_DISALLOWED_TOOLS, ...fullPath].join(',')}`];
 }
 
 /**
@@ -281,6 +296,8 @@ export function dispatchInspection({
       STAGE: stage,
       MINUTES_SINCE: Math.round(Number(minutesSince)),
       THRESHOLD_MINUTES: thresholdMinutes,
+      // The session starts in a scratch folder, so the brief names scripts by the checkout's full path.
+      WE_ROOT: root,
     });
     const sessionId = String(mintSessionId());
     // #4174 — THE FIX: this session's cwd is a scratch directory outside `root`, never `root` itself. This
@@ -291,7 +308,7 @@ export function dispatchInspection({
       sessionId,
       payload: { prompt, sessionSlug: planned.sessionSlug },
       systemPromptFile: INSPECT_DISPATCH_SYSTEM_PROMPT_FILE,
-      extraArgs: [...inspectDispatchDisallowedToolsArgs(), ...extraArgs],
+      extraArgs: [...inspectDispatchDisallowedToolsArgs(root), ...extraArgs],
       settingsEnv: resolveSettingsEnv(sessionCwd),
       worktreeSettings: isolateSession(sessionCwd).worktreeSettings,
     });

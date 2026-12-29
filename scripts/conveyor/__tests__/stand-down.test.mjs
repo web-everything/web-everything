@@ -945,7 +945,7 @@ it('SH5 CLI posts once with the supplied full head at the end of the trailer', (
     const cli = put('scripts/conveyor/stand-down.mjs', standDownSource);
     put('scripts/lib/constellation-repos.mjs', "export const repoKeyForSlug = slug => slug === 'fixture/repo' ? 'fixture' : null;");
     put('scripts/lib/bounded-child.mjs', 'export const resolveChildTimeoutMs = () => 2000;');
-    put('scripts/lib/marker-authorship.mjs', "export const isTrustedMarkerAuthor = c => c?.author?.login === 'fixture-bot';");
+    put('scripts/lib/marker-authorship.mjs', "export const isTrustedMarkerAuthor = c => c?.author?.login === 'fixture-bot';\nexport const isAutomationAuthored = isTrustedMarkerAuthor;");
     put('scripts/lib/github-app-identity.mjs', "export const readBotLogins = () => ['fixture-bot'];");
     put('scripts/lib/policy-cascade.mjs', "export const cascadePolicy = () => { throw new Error('unexpected settings read'); };");
     put('scripts/conveyor/fix-dispatch-claim.mjs', 'export const releaseSessionFixDispatchClaims = () => ({ released: [] });');

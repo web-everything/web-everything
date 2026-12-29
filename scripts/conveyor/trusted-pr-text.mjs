@@ -15,7 +15,7 @@
 import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isOperatorAuthored, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
+import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
 import { writeAllSync, writeLineSync } from '../lib/write-all-sync.mjs';
@@ -23,15 +23,12 @@ import { writeAllSync, writeLineSync } from '../lib/write-all-sync.mjs';
 export const WITHHELD_EXIT = 3;
 
 /**
- * Is this REST account (`{login, type}`) one of ours? It must be on the shared login list and have the matching
- * shape: an App is `<name>[bot]` with type `Bot`, the operator is a `User`. A missing login or type is not ours.
- * @param {{login?:string, type?:string}|null|undefined} user
+ * Is this REST account (`{login, type, id}`) one of ours? Decided by the shared check on its number and type; a
+ * missing number or type is not ours.
+ * @param {{login?:string, type?:string, id?:number}|null|undefined} user
  */
 export function isTrustedAccount(user) {
-  const account = { user: { login: user?.login } };
-  if (!isTrustedMarkerAuthor(account)) return false;
-  if (isOperatorAuthored(account)) return user.type === 'User';
-  return user.type === 'Bot' && user.login.toLowerCase().endsWith('[bot]');
+  return typeof user?.type === 'string' && typeof user.id === 'number' && isTrustedMarkerAuthor({ user });
 }
 
 /** True only when both repositories are named and are the same one. */
@@ -60,8 +57,11 @@ export function selectTrustedPrText(pull, comments) {
   };
 }
 
-/** IO: read the request and every page of its comments, GET only. Throws on any failed or unreadable read. */
-export function readTrustedPrText({ pr, repo, exec = execFileSync } = {}) {
+/**
+ * IO: read the request and every page of its comments, GET only. Throws on any failed or unreadable read.
+ * `withComments: false` is for a caller that reads the thread itself.
+ */
+export function readTrustedPrText({ pr, repo, exec = execFileSync, withComments = true } = {}) {
   const num = Number(pr);
   if (!Number.isInteger(num) || num <= 0) throw new Error('--pr must be a positive integer');
   if (repoKeyForSlug(String(repo ?? '')) === null) throw new Error('--repo is not a constellation repo');
@@ -71,8 +71,8 @@ export function readTrustedPrText({ pr, repo, exec = execFileSync } = {}) {
   // The underlying error is dropped on purpose: it can quote a response or a credential.
   try {
     const pull = JSON.parse(gh([`repos/${repo}/pulls/${num}`]));
-    const lines = gh(['--paginate', '-F', 'per_page=100', `repos/${repo}/issues/${num}/comments`,
-      '--jq', '.[] | {body, created_at, user: {login: .user.login, type: .user.type}} | @json']);
+    const lines = !withComments ? '' : gh(['--paginate', '-F', 'per_page=100', `repos/${repo}/issues/${num}/comments`,
+      '--jq', '.[] | {body, created_at, user: {login: .user.login, type: .user.type, id: .user.id}} | @json']);
     const comments = lines.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l));
     return selectTrustedPrText(pull, comments);
   } catch {

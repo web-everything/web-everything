@@ -5,13 +5,15 @@
  *   and the plan→fill→spawn composition with every IO point injected.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   fillInspectBrief, INSPECT_BRIEF_PLACEHOLDERS, canonicalInspectPlaceholder, inspectSessionSlug,
   planInspectDispatch, INSPECT_DISPATCH_DISALLOWED_TOOLS, inspectDispatchDisallowedToolsArgs, dispatchInspection,
-  noInspectionStarted,
+  noInspectionStarted, INSPECT_DENIED_SCRIPTS,
 } from '../stuck-pr-inspect-dispatch.mjs';
 import { dispatchSessionCwd } from '../../operations/dispatch-lane-io.mjs';
 
@@ -41,9 +43,40 @@ describe('planInspectDispatch', () => {
   });
 });
 
+describe('the filled brief\'s reader command', () => {
+  it('runs from an empty folder (stubbed gh)', () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), '../../..');
+    const brief = readFileSync(join(root, 'skills-src/conveyor/stuck-pr-inspect-brief.md'), 'utf8');
+    const { prompt } = fillInspectBrief(brief, {
+      PR: 7, REPO: 'web-everything/web-everything', SESSION_SLUG: 'inspect-7', STAGE: 'review',
+      MINUTES_SINCE: 90, THRESHOLD_MINUTES: 45, WE_ROOT: root,
+    });
+    const command = /`(node [^`\n]*trusted-pr-text\.mjs[^`\n]*)`/.exec(prompt)[1];
+    const dir = mkdtempSync(join(tmpdir(), 'inspect-cmd-'));
+    try {
+      const bin = join(dir, 'bin');
+      const empty = join(dir, 'empty');
+      mkdirSync(bin);
+      mkdirSync(empty);
+      const pull = JSON.stringify({
+        title: 'T', body: 'B', user: { login: 'chalbert', type: 'User', id: 760299 },
+        head: { repo: { full_name: 'o/r' } }, base: { repo: { full_name: 'o/r' } },
+      });
+      writeFileSync(join(bin, 'gh'), `#!/bin/sh\ncase "$*" in */comments*) ;; *) echo '${pull}' ;; esac\n`);
+      chmodSync(join(bin, 'gh'), 0o755);
+      const out = execSync(command, {
+        cwd: empty, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      });
+      expect(JSON.parse(out)).toMatchObject({ title: 'T', leftOut: 0 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('fillInspectBrief', () => {
   const template = 'PR {{PR}} in {{REPO}} as {{SESSION_SLUG}} — stage {{STAGE}}, {{MINUTES_SINCE}}m over {{THRESHOLD_MINUTES}}m.';
-  const values = { PR: 2505, REPO: 'web-everything/web-everything', SESSION_SLUG: 'inspect-2505', STAGE: 'conflict', MINUTES_SINCE: 390, THRESHOLD_MINUTES: 45 };
+  const values = { PR: 2505, REPO: 'web-everything/web-everything', SESSION_SLUG: 'inspect-2505', STAGE: 'conflict', MINUTES_SINCE: 390, THRESHOLD_MINUTES: 45, WE_ROOT: '/srv/we' };
 
   it('substitutes every declared placeholder', () => {
     const { prompt, unknownTokens } = fillInspectBrief(template, values);
@@ -63,6 +96,20 @@ describe('fillInspectBrief', () => {
 
   it('refuses a value with characters unsafe for an unquoted shell paste', () => {
     expect(() => fillInspectBrief(template, { ...values, STAGE: 'conflict; rm -rf /' })).toThrow(/has characters the brief cannot carry safely/);
+  });
+
+  it('takes a checkout path with spaces, for WE_ROOT alone', () => {
+    const { prompt } = fillInspectBrief('node "{{WE_ROOT}}/a.mjs"', { ...values, WE_ROOT: '/workspace/Web Everything' });
+    expect(prompt).toBe('node "/workspace/Web Everything/a.mjs"');
+    for (const name of INSPECT_BRIEF_PLACEHOLDERS.filter((n) => n !== 'WE_ROOT')) {
+      expect(() => fillInspectBrief(template, { ...values, [name]: 'a b' }), name).toThrow(/cannot carry safely/);
+    }
+  });
+
+  it('refuses a WE_ROOT the quoted command cannot carry, or one that is not absolute', () => {
+    for (const bad of ['rel/we', '/a"b', "/a'b", '/a`b', '/a$b', '/a\\b', '/a\nb', '/a\rb', '/a\tb', '/a\u0000b']) {
+      expect(() => fillInspectBrief(template, { ...values, WE_ROOT: bad }), JSON.stringify(bad)).toThrow(/cannot carry safely/);
+    }
   });
 
   it('refuses a MISSPELLED placeholder rather than silently leaving it unfilled', () => {
@@ -90,7 +137,46 @@ describe('inspectDispatchDisallowedToolsArgs', () => {
   it('is ONE =-joined argv element, never two separate ones (the variadic-swallowing hazard)', () => {
     const args = inspectDispatchDisallowedToolsArgs();
     expect(args).toHaveLength(1);
-    expect(args[0]).toBe(`--disallowedTools=${INSPECT_DISPATCH_DISALLOWED_TOOLS.join(',')}`);
+    expect(args[0].startsWith(`--disallowedTools=${INSPECT_DISPATCH_DISALLOWED_TOOLS.join(',')},`)).toBe(true);
+  });
+  it('refuses each writing script in the form the brief writes a command', () => {
+    const root = '/workspace/Web Everything';
+    const brief = readFileSync(
+      join(dirname(fileURLToPath(import.meta.url)), '../../../skills-src/conveyor/stuck-pr-inspect-brief.md'), 'utf8',
+    );
+    // The brief's own way of naming a script, e.g. `node "{{WE_ROOT}}/scripts/…"`.
+    expect(brief).toContain('`node "{{WE_ROOT}}/scripts/');
+    const rules = inspectDispatchDisallowedToolsArgs(root)[0].slice('--disallowedTools='.length).split(',');
+    const prefixes = rules.map((p) => p.slice('Bash('.length, -':*)'.length));
+    const blocked = (cmd) => prefixes.some((d) => cmd === d || cmd.startsWith(`${d} `));
+    expect(INSPECT_DENIED_SCRIPTS.length).toBeGreaterThan(0);
+    for (const [path, verb] of INSPECT_DENIED_SCRIPTS) {
+      const tail = verb ? ` ${verb}` : '';
+      for (const script of [path, `"${root}/${path}"`, `${root}/${path}`]) {
+        const cmd = `node ${script}${tail} 7`;
+        expect(blocked(cmd), cmd).toBe(true);
+      }
+    }
+    expect(blocked(`node "${root}/scripts/conveyor/trusted-pr-text.mjs" 7`)).toBe(false);
+    expect(blocked(`node "${root}/scripts/conveyor/stuck-pr-watch.mjs" timeline`)).toBe(false);
+  });
+  it('keeps every script rule it had', () => {
+    for (const rule of [
+      'stuck-pr-watch.mjs sweep', 'stuck-pr-inspect-dispatch.mjs', 'stand-down.mjs', 'rearm-review.mjs',
+      'ci-heal-mark.mjs', 'advisory-label-sweep.mjs',
+    ]) expect(INSPECT_DISPATCH_DISALLOWED_TOOLS).toContain(`Bash(node scripts/conveyor/${rule}:*)`);
+    for (const rule of ['review-set-label', 'backlog', 'lane-pool', 'pr-land', 'merge-ai-prs', 'operations/run']) {
+      expect(INSPECT_DISPATCH_DISALLOWED_TOOLS).toContain(`Bash(node scripts/${rule}.mjs:*)`);
+    }
+  });
+  it('hands the dispatched session the full-path rules of its own checkout', () => {
+    const spawnAgent = vi.fn(() => 'backgrounded · abcd1234 · inspect-7\n');
+    dispatchInspection({
+      pr: 7, repo: 'web-everything/web-everything', stage: 'fix', minutesSince: 50, thresholdMinutes: 45,
+      root: '/workspace/Web Everything', readBrief: () => 'node "{{WE_ROOT}}/x.mjs"', mintSessionId: () => 'uuid-1', spawnAgent,
+    });
+    const flag = spawnAgent.mock.calls[0][0].find((a) => a.startsWith('--disallowedTools='));
+    expect(flag).toContain('Bash(node "/workspace/Web Everything/scripts/backlog.mjs":*)');
   });
   it('denies gh pr comment NOTHING — the brief\'s own required last step must still be reachable', () => {
     expect(INSPECT_DISPATCH_DISALLOWED_TOOLS.some((p) => p.includes('gh pr comment'))).toBe(false);

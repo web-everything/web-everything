@@ -83,6 +83,11 @@ import { GH_ARGV } from '../../../lib/review-label-provider.mjs';
 const STORE_PATH = process.env.FAKE_GH_STORE;
 const LOG_PATH = process.env.FAKE_GH_LOG;
 const ACTOR = process.env.FAKE_GH_ACTOR || 'we-daemon-bot';
+
+// GitHub's REST answers name an account's type and number. Our own accounts carry their public ones here; the
+// fixture's made-up accounts stay login only.
+const OUR_REST_ACCOUNTS = { chalbert: { type: 'User', id: 760299 }, 'web-everything': { type: 'Bot', id: 332649731 } };
+const restUser = (account) => (account?.login ? { ...account, ...OUR_REST_ACCOUNTS[account.login] } : account);
 const TOKEN = process.env.GH_TOKEN || null;
 const CWD = process.cwd();
 const argv = process.argv.slice(2);
@@ -577,7 +582,7 @@ function handleApi(store, rest) {
       return jsonResult(prs.slice((page - 1) * size, page * size).map(pr => ({
         number: pr.number, title: pr.title, body: pr.body,
         state: pr.state === 'OPEN' ? 'open' : 'closed', merged: pr.state === 'MERGED',
-        draft: pr.isDraft, user: pr.author,
+        draft: pr.isDraft, user: restUser(pr.author),
         created_at: pr.createdAt, updated_at: pr.updatedAt, closed_at: pr.closedAt, merged_at: pr.mergedAt,
       })), jq);
     }
@@ -603,7 +608,7 @@ function handleApi(store, rest) {
       return jsonResult({
         number: pr.number, title: pr.title, body: pr.body,
         state: pr.state === 'MERGED' ? 'closed' : pr.state.toLowerCase(),
-        merged: pr.state === 'MERGED', draft: pr.isDraft, user: pr.author,
+        merged: pr.state === 'MERGED', draft: pr.isDraft, user: restUser(pr.author),
         created_at: pr.createdAt, updated_at: pr.updatedAt, closed_at: pr.closedAt, merged_at: pr.mergedAt,
         base: { ref: pr.baseRefName }, head: { ref: pr.headRefName, sha: headOid },
       }, jq);
@@ -628,7 +633,7 @@ function handleApi(store, rest) {
       const repoState = requireRepo(store, slug); const pr = requirePr(repoState, num);
       const items = [
         ...pr.events.map(restEvent),
-        ...pr.comments.map((c) => ({ event: 'commented', body: c.body, created_at: c.createdAt, user: c.author })),
+        ...pr.comments.map((c) => ({ event: 'commented', body: c.body, created_at: c.createdAt, user: restUser(c.author) })),
       ].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
       return jsonResult(items, jq);
     }
@@ -637,7 +642,7 @@ function handleApi(store, rest) {
       const repoState = requireRepo(store, slug); const pr = requirePr(repoState, num);
       return jsonResult(pr.comments.map((c) => ({ id: c.id, node_id: `IC_fake_${c.id}`,
         html_url: `https://github.com/${slug}/pull/${num}#issuecomment-${c.id}`,
-        user: c.author, body: c.body, created_at: c.createdAt })), jq, { compact: true });
+        user: restUser(c.author), body: c.body, created_at: c.createdAt })), jq, { compact: true });
     }
     // Soak harness gap (PR #2821 ci-heal) — `promote-draft-pr-dispatch.mjs#defaultReadHeadCheckState` re-reads a
     // draft's checks for its EXACT head sha (`pr-status-io.mjs#checksArgv`) right before `gh pr ready`. Without

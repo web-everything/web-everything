@@ -23,7 +23,8 @@ export const ROOT_CAUSES = Object.freeze(['checklist-lacked-requirement', 'reinv
 /** REST issue comment -> { at, login, body, trusted, operator }. */
 export function normalizeComment(c) {
   const login = c?.user?.login ?? c?.author?.login ?? '';
-  const shaped = { author: { login }, body: c?.body ?? '' };
+  // The account number and type go along where the read carries them; `viewerDidAuthor` does not.
+  const shaped = { author: { ...c?.author, login }, user: c?.user, body: c?.body ?? '' };
   return { at: c?.created_at ?? c?.createdAt ?? '', login, body: String(c?.body ?? ''), trusted: isTrustedMarkerAuthor(shaped), operator: isOperatorAuthored(shaped) };
 }
 

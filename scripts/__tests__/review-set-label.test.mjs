@@ -50,7 +50,7 @@ import {
 import { parseClearerActorId, parseAuthorActorId, readAuthorActorStamps } from '../lib/review-independence.mjs';
 import { REVIEW_LABELS, READY_TO_MERGE_LABEL } from '../lib/review-escalation.mjs';
 import { ADVISORY_LABELS, parseAdvisories } from '../lib/advisory-labels.mjs';
-import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
+import { PR_COMMENTS_PAGE_SIZE, GH_ARGV } from '../lib/review-label-provider.mjs';
 import { buildStandDownComment } from '../conveyor/stand-down.mjs';
 import { buildOperatorAnswer } from '../conveyor/stand-down-answer-core.mjs';
 import { noCodeOwedAuthorization, REARM_COMMENT_MARKER, countRearmComments } from '../conveyor/rearm-review.mjs';
@@ -3610,6 +3610,49 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
       ? run(['9', '--repo=o/n', '--only-if=missing', `--expect-head=${'a'.repeat(40)}`], [],
         { readComments, freshState: { comments, headRefOid: freshHead } })
       : run(['9', '--repo=o/n'], [REVIEW_LABELS.changes], { comments, readComments });
+
+    it('refuses rearm for a carried clearance when the page and the full read name the same writers differently', () => {
+      // Tied to the projection: `projected` mirrors this exact text.
+      expect(GH_ARGV.readComments('o/n', '9').at(-1)).toBe(
+        '.[] | {id: .node_id, url: .html_url, author: {login: .user.login, type: .user.type, id: .user.id}, body, createdAt: .created_at}');
+      const projected = r => ({ id: r.node_id, url: r.html_url, author: { login: r.user.login, type: r.user.type, id: r.user.id },
+        body: r.body, createdAt: r.created_at });
+      const OPERATOR = { login: 'chalbert', type: 'User', id: 760299 };
+      const APP = { login: 'web-everything[bot]', type: 'Bot', id: 332649731 };
+      const row = (n, user, body) => ({ node_id: `IC_${n}`, html_url: `https://example.invalid/c/${n}`, user, body,
+        created_at: '2026-10-06T00:00:00Z' });
+      const diff = 'd'.repeat(64);
+      const rest = [
+        row('source', OPERATOR, buildVerdictComment({ to: 'clear-human', actor: 'chalbert', headSha: 'c'.repeat(40), reviewedDiff: diff })),
+        row('carrier', APP, buildVerdictComment({ to: 'restamp', actor: 'drain', headSha: 'a'.repeat(40), reviewedDiff: diff,
+          humanClearance: { actor: 'chalbert', sha: 'c'.repeat(40), sourceId: 'IC_source' } })),
+        ...Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => row(i, APP, `discussion ${i}`)),
+      ];
+      // The `gh pr view --json comments` shape: a login only, without the App suffix.
+      const listed = rest.slice(0, PR_COMMENTS_PAGE_SIZE).map(r => ({ id: r.node_id, author: { login: r.user.login.replace(/\[bot\]$/, '') },
+        authorAssociation: 'NONE', body: r.body, createdAt: r.created_at, includesCreatedEdit: false, isMinimized: false,
+        minimizedReason: '', reactionGroups: [], url: r.html_url, viewerDidAuthor: false }));
+      const result = attempt(listed, vi.fn(() => rest.map(projected)), 'a'.repeat(40));
+      expect(result.exitCode).toBe(1);
+      expect(result.payload.reason).toBe('head carries a human clearance — a rearm never undoes it');
+      expect(result.calls).toEqual([]);
+      expect(result.ledgerWrites).toEqual([]);
+    });
+
+    it.each([
+      ['number', { type: 'Bot', id: 5 }],
+      ['type', { type: 'User', id: 332649731 }],
+    ])('refuses rearm when two copies of one comment state a different account %s', (_name, other) => {
+      const comments = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({
+        id: `IC_${i}`, body: `discussion ${i}`, author: { login: 'web-everything', type: 'Bot', id: 332649731 },
+      }));
+      const full = comments.map((c, i) => (i === 0 ? { ...c, author: { login: 'web-everything', ...other } } : c));
+      const result = attempt(comments, vi.fn(() => full), 'a'.repeat(40));
+      expect(result.exitCode).toBe(1);
+      expect(result.payload.reason).toBe('comments unreadable — cannot prove no human clearance');
+      expect(result.calls).toEqual([]);
+      expect(result.ledgerWrites).toEqual([]);
+    });
 
     it.each([
       ['Web-Everything', 'web-everything[bot]'],
