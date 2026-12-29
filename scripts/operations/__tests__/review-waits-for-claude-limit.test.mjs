@@ -78,7 +78,7 @@ async function review(w, { claude: claudeAnswers = 'limit', parallel = true, gat
       onAnswer(starts);
     }
     if (provider === 'claude' && claude === 'limit') {
-      throw Object.assign(new Error('judge-spawn: the juror failed'), { quota: true, telemetry: { failureKind: 'provider-quota', failureText: w.text } });
+      throw Object.assign(new Error(`judge-spawn: the juror failed: ${w.text}`), { quota: true, telemetry: { failureKind: 'provider-quota', failureText: w.text } });
     }
     if (provider === 'claude' && claude === 'crash') throw new Error('claude seat crashed');
     return judgeOutcome({ summary: 'nothing blocking', findings: [] }, { costUsd: 0.1, sessionId: `s-${starts.length}` });
@@ -680,5 +680,201 @@ describe('the account, the end of a hold, and what is remembered', () => {
     for (let i = 0; i < 4; i += 1) start(next);
     expect(w.hold.blockedStart({ repo: REPO, pr: 1, head: next })).not.toBeNull();
     expect(w.alerts.map((a) => a.head)).toEqual([HEAD, next]);
+  });
+});
+
+describe('after the one try, and around a hold that changes', () => {
+  beforeEach(() => { process.env[SEAT_ROUTING_CORRECTNESS_ENV] = 'A'; });
+  const stored = () => JSON.parse(readFileSync(claudeHoldPath(), 'utf8'));
+  const put = (hold, heads = {}) => {
+    mkdirSync(dirname(claudeHoldPath()), { recursive: true });
+    writeFileSync(claudeHoldPath(), JSON.stringify({ hold, heads }));
+  };
+  const refuse = (w, pr, extra = {}) => w.hold.refused({ text: NO_TIME, repo: REPO, pr, head: HEAD, ...extra });
+  /** A hold with no reset time, at the moment its one try is due. */
+  const due = () => {
+    const w = world({ text: NO_TIME });
+    refuse(w, 9);
+    w.now = NOW + HOUR + 1;
+    return w;
+  };
+
+  it('waits, with the answer kept, when another refusal is recorded during the try', async () => {
+    for (const parallel of [true, false]) {
+      process.env[CONVEYOR_STATE_ROOT_ENV] = mkdtempSync(join(tmpdir(), 'claude-wait-'));
+      const w = due();
+      const { starts, out, run } = await review(w, { parallel, claude: 'answer', onAnswer: () => { w.now += 1; refuse(w, 8); } });
+      expect(starts).toEqual(['claude']);
+      expect(out.stopped).toBe('waiting-provider');
+      expect(run.prefilledSeats).toHaveLength(1);
+      expect(stored().hold).toMatchObject({ refusedAt: w.now });
+      expect(stored().heads[`${REPO}#1234`]).toMatchObject({ failures: 1 });
+    }
+  });
+
+  it('ends the review at the first due hour although the account cannot be told', async () => {
+    for (const parallel of [true, false]) {
+      process.env[CONVEYOR_STATE_ROOT_ENV] = mkdtempSync(join(tmpdir(), 'claude-wait-'));
+      const w = due();
+      w.account = null;
+      const tries = [];
+      for (let hour = 0; hour < 3 && tries.at(-1)?.stopped !== 'complete'; hour += 1) {
+        const { starts, out } = await review(w, { parallel, claude: 'answer' });
+        tries.push({ stopped: out.stopped, seats: starts.length, claude: starts.filter((s) => s === 'claude').length });
+        w.now += HOUR;
+      }
+      expect(tries).toEqual([{ stopped: 'complete', seats: 4, claude: 2 }]);
+    }
+  });
+
+  it('starts no further seat for a limit that shows after such a try', async () => {
+    const w = due();
+    w.account = null;
+    const { starts, out } = await review(w, { claude: (request) => (request.lens === 'security' ? 'limit' : 'answer') });
+    expect(starts.filter((s) => s === 'claude')).toHaveLength(2);
+    expect(out.stopped).toBe('waiting-provider');
+    expect((await review(w)).starts).toEqual([]);
+  });
+
+  it('lets an answer speak only for the account it was asked under', () => {
+    const w = world();
+    w.account = 'account-b';
+    refuse(w, 1);
+    const asked = NOW + 1;
+    expect(w.hold.waitAfterAnswer({ askedAt: asked, startedAs: 'account-a' })).toMatchObject({ wait: { provider: 'claude' } });
+    expect(w.hold.waitAfterAnswer({ askedAt: asked, startedAs: null })).toBeNull();
+    expect(w.hold.waitAfterAnswer({ askedAt: NOW, startedAs: null })).toMatchObject({ wait: { provider: 'claude' } });
+    writeFileSync(claudeHoldPath(), '{broken');
+    utimesSync(claudeHoldPath(), NOW / 1000, NOW / 1000);
+    expect(w.hold.waitAfterAnswer({ askedAt: asked, startedAs: null })).toMatchObject({ wait: { provider: 'claude' } });
+  });
+
+  /** A hold whose lock cannot be taken, so nothing can be stored. */
+  const unwritable = (hold, changedAt) => {
+    put(hold);
+    utimesSync(claudeHoldPath(), changedAt / 1000, changedAt / 1000);
+    mkdirSync(`${claudeHoldPath()}.lock`, { recursive: true });
+    return createClaudeLimitHold({ now: () => NOW, account: () => 'account-a', publish: null, log: () => {},
+      lockOptions: { timeoutMs: 30, pollMs: 5, staleMs: 10 * HOUR } });
+  };
+
+  it('takes a file time ahead of the clock as no age', () => {
+    const far = NOW + 400 * 24 * HOUR;
+    expect(unwritable({ account: 'account-a', since: NOW, refusedAt: far, tries: 1, nextAt: far, until: far }, far).gate()).toBeNull();
+  });
+
+  it('keeps a sound reset time when only another field cannot be cut back', () => {
+    const until = NOW + 100 * HOUR;
+    const hold = unwritable({ account: 'account-a', since: NOW, refusedAt: NOW + 2 * HOUR, tries: 1, nextAt: NOW + HOUR, until }, NOW - 2 * HOUR);
+    expect(hold.gate()).toMatchObject({ wait: { retryAt: new Date(until).toISOString() } });
+  });
+
+  it('counts a newer hold when the ended one cannot be removed', () => {
+    const live = { account: 'account-a', since: NOW, refusedAt: NOW, tries: 1, nextAt: NOW + HOUR, until: NOW + HOUR };
+    put({ ...live, since: NOW - 2 * HOUR, refusedAt: NOW - 2 * HOUR, nextAt: NOW - HOUR, until: NOW - HOUR });
+    mkdirSync(`${claudeHoldPath()}.lock`, { recursive: true });
+    let written = false;
+    const hold = createClaudeLimitHold({ account: () => 'account-a', publish: null, log: () => {},
+      lockOptions: { timeoutMs: 30, pollMs: 5, staleMs: 10 * HOUR },
+      now: () => { if (!written) { written = true; put(live); } return NOW; } });
+    expect(hold.gate()).toMatchObject({ wait: { retryAt: new Date(NOW + HOUR).toISOString() } });
+  });
+
+  it('carries no earlier tries or longer pause over to another account', () => {
+    const w = world();
+    refuse(w, 1);
+    for (let i = 0; i < 2; i += 1) {
+      w.now = stored().hold.nextAt;
+      expect(w.hold.gate()).toEqual({ attempt: true });
+      w.now += 1;
+      refuse(w, 1);
+    }
+    expect(stored().hold.tries).toBe(3);
+    w.account = 'account-b';
+    refuse(w, 2, { startedAs: null });
+    expect(stored().hold).toMatchObject({ account: 'account-b', tries: 1, nextAt: w.now + HOUR });
+  });
+
+  it('passes a limit answer on in fixed words when the account changes during the try', async () => {
+    const w = due();
+    const { out } = await review(w, { during: () => { w.account = 'account-b'; } });
+    expect(out.error?.message).toBe('claude usage limit');
+    expect(String(out.error.stack)).not.toMatch(/made up|api_token|weekly limit/);
+  });
+
+  it.each([[true, true], [false, true], [true, false], [false, false]])(
+    'passes a limit answer on in fixed words (parallel seats %s, with a hold %s)', async (parallel, gated) => {
+      const w = world();
+      // Every seat finds another account signed in by the time it is refused.
+      const { out } = await review(w, { parallel, gated, during: () => { w.account = `${w.account}x`; } });
+      expect(out.error?.message).toBe('claude usage limit');
+    });
+
+  it('keeps the text of a failure that is not about a limit', async () => {
+    const { out } = await review(due(), { claude: 'crash' });
+    expect(out.error?.message).toBe('claude seat crashed');
+  });
+
+  it('stops as a juror timeout when the try runs out of time', async () => {
+    const { out, run, starts } = await review(due(), { claude: 'timeout' });
+    expect(starts).toEqual(['claude']);
+    expect(run.seatTimeouts).toHaveLength(1);
+    expect(out.stopped).toBe('juror-timeout');
+  });
+
+  it('counts a hold written while an ended one is being removed', () => {
+    const live = { account: 'account-a', since: NOW, refusedAt: NOW, tries: 1, nextAt: NOW + HOUR, until: NOW + HOUR };
+    put({ ...live, since: NOW - 2 * HOUR, refusedAt: NOW - 2 * HOUR, nextAt: NOW - HOUR, until: NOW - HOUR });
+    let written = false;
+    const hold = createClaudeLimitHold({ account: () => 'account-a', publish: null, log: () => {},
+      now: () => { if (!written) { written = true; put(live); } return NOW; } });
+    expect(hold.gate()).toMatchObject({ wait: { retryAt: new Date(NOW + HOUR).toISOString() } });
+    expect(stored().hold).toEqual(live);
+  });
+
+  it('waits one hour from the file\'s own time when a far time cannot be cut back', () => {
+    const far = NOW + 400 * 24 * HOUR;
+    put({ account: 'account-a', since: NOW, refusedAt: NOW, tries: 1, nextAt: far, until: far });
+    utimesSync(claudeHoldPath(), (NOW - 600_000) / 1000, (NOW - 600_000) / 1000);
+    mkdirSync(`${claudeHoldPath()}.lock`, { recursive: true });
+    let now = NOW;
+    const hold = createClaudeLimitHold({ now: () => now, account: () => 'account-a', publish: null, log: () => {},
+      lockOptions: { timeoutMs: 30, pollMs: 5, staleMs: 10 * HOUR } });
+    const retryAt = new Date(NOW + HOUR - 600_000).toISOString();
+    expect(hold.gate()).toMatchObject({ wait: { retryAt } });
+    now = NOW + 60_000;
+    expect(hold.gate()).toMatchObject({ wait: { retryAt } });
+    now = NOW + HOUR;
+    expect(hold.gate()).toBeNull();
+  });
+
+  it('does not move back a refusal written shortly after an early clock reading', () => {
+    const fresh = { account: 'account-a', since: NOW, refusedAt: NOW + 5000, tries: 1, nextAt: NOW + HOUR, until: null };
+    put(fresh);
+    world().hold.gate();
+    expect(stored().hold).toEqual(fresh);
+  });
+
+  it('starts a new hold for another account, without the old reset time or heads', () => {
+    const w = world();
+    w.hold.refused({ text: REFUSAL, repo: REPO, pr: 1, head: HEAD });
+    w.account = 'account-b';
+    refuse(w, 2, { startedAs: null });
+    expect(stored().hold).toMatchObject({ account: 'account-b', until: null, tries: 1, nextAt: NOW + HOUR });
+    expect(Object.keys(stored().heads)).toEqual([`${REPO}#2`]);
+  });
+
+  it('keeps 200 heads, and drops the one touched longest ago', () => {
+    expect(CLAUDE_HEADS_MAX).toBe(200);
+    const w = world();
+    const touch = (pr) => w.hold.held({ repo: REPO, pr, head: HEAD });
+    refuse(w, 1);
+    for (let pr = 2; pr <= 200; pr += 1) touch(pr);
+    touch(1);
+    touch(201);
+    const keys = Object.keys(stored().heads);
+    expect(keys).toHaveLength(200);
+    expect(keys).toContain(`${REPO}#1`);
+    expect(keys).not.toContain(`${REPO}#2`);
   });
 });
