@@ -1,4 +1,5 @@
 import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
 import {constants} from 'node:fs';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
@@ -246,9 +247,23 @@ export async function baseDirectory(path,io=fs) {
   const st=await io.lstat(path);
   if(!st.isDirectory()||st.isSymbolicLink()||(st.mode&0o022))throw new Error('Unsafe base directory');
 }
+// A lock must be this much older than the computed machine start to count as left
+// over from before it. It absorbs whole-second uptime rounding, coarse filesystem
+// timestamps and a small clock correction after boot, while a real power cut and
+// restart normally takes longer. It does not absorb a large clock step, which is
+// why an owner carrying the present boot id is never judged by time.
+const BOOT_MARGIN_MS=10_000;
+// Linux only; a clock change cannot move it. Elsewhere there is none.
+async function machineBootId() {
+  try{return (await fs.readFile('/proc/sys/kernel/random/boot_id','utf8')).trim()||undefined;}
+  catch{return undefined;}
+}
 export async function baseGuard(root,action,io=fs,{clock=Date.now,sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms)),
-  kill=(pid,signal)=>process.kill(pid,signal),waitMs=5000,retryMs=25,maxAgeMs=86400000}={}) {
+  kill=(pid,signal)=>process.kill(pid,signal),waitMs=5000,retryMs=25,maxAgeMs=86400000,
+  uptime=()=>os.uptime(),bootId=machineBootId}={}) {
   await baseDirectory(root,io);
+  const boot=await bootId();
+  const beforeStart=changedMs=>changedMs<clock()-uptime()*1000-BOOT_MARGIN_MS;
   const guard=join(root,'.guard'),deadline=clock()+waitMs,token=randomBytes(16).toString('hex');
   const ownerName='owner-'+token,pending=join(root,'.guard-pending-'+token);
   const bounded=()=>new Error('Base guard wait exceeded; use local fallback and inspect the guard owner');
@@ -257,7 +272,7 @@ export async function baseGuard(root,action,io=fs,{clock=Date.now,sleep=ms=>new 
     // Publish a nonempty owner directory atomically. An initializer delayed
     // past maxAge may lose its empty mkdir placeholder, but its rename cannot
     // replace a successor's nonempty lock, so it cannot enter the action.
-    await io.writeFile(join(pending,ownerName),JSON.stringify({pid:process.pid,timestamp:clock()}),{flag:'wx',mode:0o600});
+    await io.writeFile(join(pending,ownerName),JSON.stringify({pid:process.pid,timestamp:clock(),boot}),{flag:'wx',mode:0o600});
     for(;;) {
       if(clock()>deadline)throw bounded();
       try {await io.mkdir(guard,{mode:0o700});await io.rename(pending,guard);break;}
@@ -267,16 +282,26 @@ export async function baseGuard(root,action,io=fs,{clock=Date.now,sleep=ms=>new 
         if(!st.isDirectory()||st.isSymbolicLink())throw new Error('Unsafe base guard');
         const names=await io.readdir(guard);
         if(names.length===1&&/^owner-[a-f0-9]{32}$/.test(names[0])) {
-          const file=join(guard,names[0]),owner=JSON.parse(await baseFile(file,io));
-          let dead=false;
-          if(Number.isSafeInteger(owner.pid)&&owner.pid>0) {
-            try{kill(owner.pid,0);}catch(error){if(error.code==='ESRCH')dead=true;else if(error.code!=='EPERM')throw error;}
-          } else if(clock()-st.mtimeMs>maxAgeMs)dead=true;
+          const file=join(guard,names[0]);
+          // The newer of the two: a successor's fresh owner is never judged by
+          // the time of the directory that was there before it.
+          const changedMs=Math.max(st.mtimeMs,(await io.lstat(file)).mtimeMs);
+          // Unparseable (a power cut can leave it empty) leaves owner undefined.
+          let owner;
+          try{owner=JSON.parse(await baseFile(file,io))??{};}
+          catch(error){if(!(error instanceof SyntaxError))throw error;}
+          const known=boot!==undefined&&typeof owner?.boot==='string'&&owner.boot!=='';
+          let dead=known?owner.boot!==boot:beforeStart(changedMs);
+          if(!dead&&owner!==undefined) {
+            if(Number.isSafeInteger(owner.pid)&&owner.pid>0) {
+              try{kill(owner.pid,0);}catch(error){if(error.code==='ESRCH')dead=true;else if(error.code!=='EPERM')throw error;}
+            } else if(clock()-st.mtimeMs>maxAgeMs)dead=true;
+          }
           // Age alone never authorizes stealing from a live holder. Unlink
           // only this generation's owner; losing reapers cannot remove a
           // successor's owner. rmdir can only remove an empty placeholder.
           if(dead){await io.unlink(file);await io.rmdir(guard);continue;}
-        } else if(!names.length&&clock()-st.mtimeMs>maxAgeMs) {
+        } else if(!names.length&&(clock()-st.mtimeMs>maxAgeMs||beforeStart(st.mtimeMs))) {
           await io.rmdir(guard);continue;
         }
       }catch(error){
