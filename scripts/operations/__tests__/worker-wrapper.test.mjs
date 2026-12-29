@@ -131,18 +131,21 @@ describe('a Codex worker runs without web search and connected apps', () => {
     expect(JSON.parse(readFileSync(seen, 'utf8'))).toMatchObject(left);
   });
 
+  const NOT_EXEC = /arguments that begin with `exec`/;
+
   it.each([
-    ['a flag first', ['--json', 'exec', 'task']],
-    ['the short form', ['e', '--json', 'task']],
-    ['another subcommand', ['resume', 'thread-9']],
-    ['no arguments', []],
-  ])('%s: refused, nothing started and nothing written', async (_what, argv) => {
+    ['a flag first', ['--json', 'exec', 'task'], {}, NOT_EXEC],
+    ['the short form', ['e', '--json', 'task'], {}, NOT_EXEC],
+    ['another subcommand', ['resume', 'thread-9'], {}, NOT_EXEC],
+    ['no arguments', [], {}, NOT_EXEC],
+    ['a further name that never passes', ['exec'], { WE_CODEX_PASS_ENV: 'MADE_UP_TOKEN' }, /names MADE_UP_TOKEN, which is never passed on/],
+  ])('%s: refused, nothing started and nothing written', async (_what, argv, more, why) => {
     const dir = tmp();
     const { cli, resultFile, starts } = madeUpCodex(dir, 'nothing-is-refused');
     writeFileSync(resultFile, 'from an earlier run');
-    const s = spec({ launcher: 'codex-exec', command: cli, argv, env: { PATH: '/usr/bin:/bin' }, resultFile, session: 'build-4106' }, dir);
-    await expect(runWorker(s)).rejects.toThrow(/arguments that begin with `exec`/);
-    expect(() => launchDetached(s, { specDir: join(dir, 'specs'), spawnFn: () => { throw new Error('started'); } })).toThrow(/arguments that begin with `exec`/);
+    const s = spec({ launcher: 'codex-exec', command: cli, argv, env: { PATH: '/usr/bin:/bin', ...more }, resultFile, session: 'build-4106' }, dir);
+    await expect(runWorker(s)).rejects.toThrow(why);
+    expect(() => launchDetached(s, { specDir: join(dir, 'specs'), spawnFn: () => { throw new Error('started'); } })).toThrow(why);
     expect(starts).toThrow();
     expect(readFileSync(resultFile, 'utf8')).toBe('from an earlier run');
     expect(existsSync(join(dir, 'specs'))).toBe(false);

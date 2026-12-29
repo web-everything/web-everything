@@ -77,6 +77,8 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Anywhere in the name; then as a whole part between underscores; then as the ending. The two agent variables last.
 const NEVER_PASSED = /TOKEN|SECRET|PASSWORD|CREDENTIAL|KEY|(^|_)(PASSWD|AUTH|PAT)(_|$)|_URL$|^SSH_AUTH_SOCK$|^SSH_AGENT_PID$/i;
 const PASS_ENV_MAX = 20;
+// Our own hold names, which a probation run adds to the list itself: they don't count against the caller's allowance.
+const OWN_PASS_NAMES = Object.freeze(['WE_HEAVY_SESSION', 'WE_HEAVY_DISPATCH_KIND', 'WE_HEAVY_RUN_ID']);
 
 /**
  * PURE. The listed variables, plus `also` (what one kind of start needs on top), plus the further names the caller puts
@@ -86,7 +88,7 @@ const PASS_ENV_MAX = 20;
 export function codexStartEnv(env = process.env, also = []) {
   const extra = String(env.WE_CODEX_PASS_ENV ?? '').split(',').map((name) => name.trim()).filter(Boolean);
   const refuse = (why) => { throw new TypeError(`codex start: WE_CODEX_PASS_ENV ${why}; Codex was not started`); };
-  if (extra.length > PASS_ENV_MAX) refuse(`holds more than ${PASS_ENV_MAX} names`);
+  if (extra.filter((name) => !OWN_PASS_NAMES.includes(name)).length > PASS_ENV_MAX) refuse(`holds more than ${PASS_ENV_MAX} names`);
   extra.forEach((name, i) => {
     if (!ENV_NAME.test(name)) refuse(`entry ${i + 1} is not a variable name`);
     if (NEVER_PASSED.test(name)) refuse(`names ${name}, which is never passed on`);

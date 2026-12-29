@@ -864,22 +864,42 @@ describe('test-fix build (#4551)', () => {
 
 
 describe('a Codex worker keeps the hold identity through the short list of its start', () => {
-  it.each([
-    [undefined, {}],
-    ['ASKED_ONE', { ASKED_ONE: '1' }],
-  ])('WE_CODEX_PASS_ENV=%s', async (asked, more) => {
+  /** What a Codex start inside the worker gets of the names looked at, or why it was refused. */
+  async function startInWorker(asked, more) {
     const dir = mkdtempSync(join(tmpdir(), 'worker-identity-'));
     try {
       const script = join(dir, 'start-env.mjs');
       const routing = pathToFileURL(resolve('scripts/lib/codex-model-routing.mjs')).href;
+      const names = ['WE_HEAVY_SESSION', 'WE_HEAVY_DISPATCH_KIND', 'WE_HEAVY_RUN_ID', ...Object.keys(more)];
       writeFileSync(script, `import { codexStartEnv } from ${JSON.stringify(routing)};
-const seen = codexStartEnv(process.env);
-const names = ['WE_HEAVY_SESSION', 'WE_HEAVY_DISPATCH_KIND', 'WE_HEAVY_RUN_ID', 'ASKED_ONE'];
-console.log(JSON.stringify({ lastMessage: JSON.stringify(Object.fromEntries(names.filter((n) => n in seen).map((n) => [n, seen[n]]))) }));`);
+let out;
+try {
+  const seen = codexStartEnv(process.env);
+  out = Object.fromEntries(${JSON.stringify(names)}.filter((n) => n in seen).map((n) => [n, seen[n]]));
+} catch (error) { out = { refused: error.message }; }
+console.log(JSON.stringify({ lastMessage: JSON.stringify(out) }));`);
       const env = { PATH: process.env.PATH, ...(asked ? { WE_CODEX_PASS_ENV: asked } : {}), ...more };
       const result = await realIo({ session: 'conveyor-4420', runId: 'r1', taskType: 'test-fix', env }).runWorker([script], dir);
-      expect(JSON.parse(result.lastMessage)).toEqual({ WE_HEAVY_SESSION: 'conveyor-4420', WE_HEAVY_DISPATCH_KIND: 'build', WE_HEAVY_RUN_ID: 'r1', ...more });
+      return JSON.parse(result.lastMessage);
     } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  const HOLD = { WE_HEAVY_SESSION: 'conveyor-4420', WE_HEAVY_DISPATCH_KIND: 'build', WE_HEAVY_RUN_ID: 'r1' };
+  const asked = (count) => Object.fromEntries(Array.from({ length: count }, (_, i) => [`ASKED_${i}`, String(i)]));
+
+  it.each([
+    [undefined, {}],
+    ['ASKED_ONE', { ASKED_ONE: '1' }],
+    [Object.keys(asked(20)).join(','), asked(20)],
+  ])('WE_CODEX_PASS_ENV=%s', async (list, more) => {
+    expect(await startInWorker(list, more)).toEqual({ ...HOLD, ...more });
+  });
+
+  it.each([
+    ['21 caller names', Object.keys(asked(21)).join(','), /holds more than 20 names/],
+    ['a name that never passes', 'MADE_UP_TOKEN', /names MADE_UP_TOKEN, which is never passed on/],
+  ])('%s: still refused', async (_what, list, why) => {
+    expect((await startInWorker(list, {})).refused).toMatch(why);
   });
 });
 
