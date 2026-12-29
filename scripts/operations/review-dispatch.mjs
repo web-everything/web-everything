@@ -495,6 +495,8 @@ const REVIEW_CODE_PATH_FILES = new Set([
   // the earlier-break half of that decision
   'scripts/lib/review-red-team-history.mjs',
   'scripts/lib/pid-alive.mjs', 'scripts/operations/needs-you-feed.mjs',
+  // the Claude usage-limit hold, read at dispatch and by the loop's seat gate
+  'scripts/lib/claude-limit-hold.mjs',
   'scripts/lib/review-ci-gate-io.mjs', 'scripts/operations/completion-cli.mjs', 'scripts/operations/completion-store.mjs',
   'scripts/conveyor/run-rating.mjs', 'scripts/operations/telemetry-store.mjs', 'scripts/conveyor/reconcile-core.mjs',
   'scripts/lib/pid-alive.mjs',
