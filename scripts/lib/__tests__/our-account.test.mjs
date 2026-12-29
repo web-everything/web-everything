@@ -4,7 +4,14 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import { accountFacts, ourAccount } from '../our-account.mjs';
-import { OUR_ACCOUNTS } from '../github-app-identity.mjs';
+import { OUR_ACCOUNTS, resolveBotLogins } from '../github-app-identity.mjs';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { normalizeComment } from '../../operations/coroner-rounds.mjs';
+import { falseFindingsForPr } from '../../operations/coroner-false-findings.mjs';
+import { fixerTurns } from '../../conveyor/fix-round-history.mjs';
+import { recordCitationsFromComments } from '../review-precedents-io.mjs';
 import { isAutomationAuthored, isJudgeAuthored, isOperatorAuthored, isTrustedMarkerAuthor } from '../marker-authorship.mjs';
 import { defaultListPrComments } from '../../conveyor/pr-comments-list.mjs';
 import { isSelfAuthored } from '../../conveyor/stand-down.mjs';
@@ -144,5 +151,65 @@ describe('the readers that act on who wrote a comment ask the same question', ()
     };
     expect(repeatedFindingPlan(thread(BOT_NUMBER)).action).toBe('stand-down');
     expect(repeatedFindingPlan(thread(5)).action).toBe('patch');
+  });
+
+  it('repeated finding: `viewerDidAuthor` on another account\'s comment does not count', () => {
+    const finding = { author: { login: 'stranger-x' }, viewerDidAuthor: true,
+      body: '🔁 review — changes requested\n### Findings (1)\n**correctness/bug** (1)\n- `a.mjs:10` — same bug' };
+    const end = { author: { login: 'stranger-x' }, viewerDidAuthor: true, body: '🔓 conveyor fix-end' };
+    expect(repeatedFindingPlan([finding, end, finding]).action).toBe('patch');
+  });
+
+  it('coroner comment shape, and the previous-rounds history that uses it', () => {
+    expect(normalizeComment(app(BOT_NUMBER, ''))).toMatchObject({ trusted: true, operator: false });
+    expect(normalizeComment(app(5, ''))).toMatchObject({ trusted: false });
+    expect(normalizeComment({ ...rest('chalbert', 'User', OPERATOR_ID), body: '' })).toMatchObject({ trusted: true, operator: true });
+    expect(normalizeComment({ ...rest('chalbert', 'User', 5), body: '' })).toMatchObject({ trusted: false, operator: false });
+    expect(normalizeComment({ author: { login: 'stranger-x' }, viewerDidAuthor: true })).toMatchObject({ trusted: false });
+    expect(fixerTurns([app(BOT_NUMBER, '🔓 conveyor fix-end')])).toHaveLength(1);
+    expect(fixerTurns([app(5, '🔓 conveyor fix-end')])).toEqual([]);
+  });
+
+  it('coroner false findings', () => {
+    const body = '### Post-accept red team — 1\n1. [not confirmed] (edge-case) `a.mjs:1` — claim';
+    const read = (number) => falseFindingsForPr({ repo: 'o/r', pr: 7, comments: [{ ...app(number, body), createdAt: '2026-01-02T00:00:00Z' }],
+      window: { since: '2026-01-01T00:00:00Z', until: '2026-01-03T00:00:00Z' } });
+    expect(read(BOT_NUMBER)).toHaveLength(1);
+    expect(read(5)).toEqual([]);
+  });
+
+  it('precedent citations', () => {
+    const body = '🔁 review — changes requested\n[precedent:prec-5184-bulk-link-integrity]\n<!-- reviewed-sha: abcdef987 -->';
+    const read = (number) => recordCitationsFromComments({ repo: 'o/r', pr: 7, at: '2026-01-02T00:00:00Z',
+      info: { headRefOid: 'a'.repeat(40), comments: [app(number, body)] } });
+    expect(read(BOT_NUMBER)).toHaveLength(1);
+    expect(read(5)).toEqual([]);
+  });
+});
+
+describe('the lists of our logins and of our account numbers agree', () => {
+  const settings = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../settings/delivery-identity.json'), 'utf8'));
+  const bare = (login) => login.replace(/\[bot\]$/, '');
+  const botNumbered = (login) => OUR_ACCOUNTS.some((a) => a.type === 'Bot' && a.login === bare(login));
+
+  it('every configured and default bot login has its account number', () => {
+    const configured = Object.values(settings.delivery.identity).map((role) => role?.botLogin).filter(Boolean);
+    expect(configured.length).toBeGreaterThan(0);
+    const defaults = resolveBotLogins({ identity: { roles: settings.delivery.identity } });
+    for (const login of [...configured, ...(settings.delivery.botLogins ?? []), ...defaults]) {
+      expect(botNumbered(login), login).toBe(true);
+    }
+  });
+
+  it('pins the seven accounts', () => {
+    expect(OUR_ACCOUNTS.map((a) => [a.login, a.type, a.id])).toEqual([
+      ['web-everything', 'Bot', 332649731],
+      ['plateau-worker', 'Bot', 340758171],
+      ['plateau-reviewer', 'Bot', 340758665],
+      ['plateau-ledger', 'Bot', 340758943],
+      ['plateau-observer', 'Bot', 340759712],
+      ['plateau-merger', 'Bot', 340757546],
+      ['chalbert', 'User', 760299],
+    ]);
   });
 });

@@ -192,6 +192,7 @@ import { logDelegationTrial } from './conveyor/log-delegation-trial.mjs';
 const FORBIDDEN_DELEGATION_TASK_TYPES = Object.freeze(['self-fix', 'other']);
 import { createGhProvider, writeOrder, PR_COMMENTS_PAGE_SIZE } from './lib/review-label-provider.mjs';
 import { isHumanOperatorComment } from './lib/operator-identity.mjs';
+import { accountFacts } from './lib/our-account.mjs';
 // #x01u7az — the advisory:* label pair `clear-human` must strip: an advisory only means something on a
 // `review:human` PR (its own header), so a gate-self clearance that drops `review:human` must drop whichever
 // advisory label is still riding along, or the label reads as if an independent advisory endorsed a head
@@ -1708,20 +1709,28 @@ export function runReviewLabelCli({
     if (to === 'rearm') {
       const ids = c => [c?.node_id, c?.id, c?.url, c?.html_url].filter(v => v !== undefined && v !== null && v !== '');
       const normalizeLogin = login => typeof login === 'string' ? login.toLowerCase().replace(/\[bot\]$/, '') : login;
-      const covered = comments.length >= page.length && page.every(c => comments.some(full => {
-        if (typeof c?.body !== 'string' || c.body !== full?.body) return false;
+      // Type, number or bot flag that both copies state differently: they are not one comment.
+      const contradicts = (c, full) => {
+        const a = accountFacts(c), b = accountFacts(full);
+        return ['type', 'id'].some(k => a?.[k] !== undefined && b?.[k] !== undefined && a[k] !== b[k])
+          || (c?.author?.is_bot === true && full?.author?.is_bot !== true && b?.type !== 'Bot');
+      };
+      const sameId = (c, full) => ids(c).some(id => ids(full).includes(id));
+      const sameComment = (c, full) => {
+        if (typeof c?.body !== 'string' || c.body !== full?.body || contradicts(c, full)) return false;
         const author = c?.author?.login ?? c?.user?.login;
         if (author && normalizeLogin(author) !== normalizeLogin(full?.author?.login ?? full?.user?.login)) return false;
-        const embeddedIds = ids(c), fullIds = ids(full);
-        if (embeddedIds.length && fullIds.length) return embeddedIds.some(id => fullIds.includes(id));
+        if (ids(c).length && ids(full).length) return sameId(c, full);
         return (c.createdAt ?? c.created_at) === (full.createdAt ?? full.created_at);
-      }));
+      };
+      const covered = comments.length >= page.length && page.every(c => comments.some(full => sameComment(c, full)));
       if (!covered) {
         // Even an incomplete read cannot undo clearance already visible on the embedded page.
         if (headEverHumanCleared(page, threadHead.trim())) refuse('head carries a human clearance — a rearm never undoes it');
         refuse('comments unreadable — cannot prove no human clearance');
       }
-      return [...page, ...comments];
+      // A page row the full read holds under the same id gives way to the full row, which names the writer by number.
+      return [...page.filter(c => !comments.some(full => sameId(c, full) && sameComment(c, full))), ...comments];
     }
     return comments;
   };

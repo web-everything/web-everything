@@ -21,7 +21,7 @@ import { resolveOperationRoute } from './dispatch-routing-policy-io.mjs';
 import { claudeSpawnAlias } from './dispatch-routing-policy.mjs';
 import { markWorkerEnv } from '../operations/session-role.mjs';
 import { fenceUntrusted, FENCED_DATA_RULE } from './mandate-fence.mjs';
-import { OPERATOR_LOGINS, AUTOMATION_LOGINS } from './marker-authorship.mjs';
+import { OPERATOR_LOGINS, AUTOMATION_LOGINS, isAutomationAuthored } from './marker-authorship.mjs';
 import { parseOperatorRulingComment } from './jury-core.mjs';
 import { parseChangesVerdictProse, parseClearedHumanProse, parseReviewedShaMarker } from './review-escalation.mjs';
 import { judgedHead } from '../conveyor/advisory-round-count.mjs';
@@ -224,7 +224,8 @@ export function recordCitationsFromComments({ repo, pr, info, at, stored = [] })
     try { recordedHead.set(JSON.stringify([JSON.parse(ev.source)[0], ev.seat]), ev.head); } catch { /* unsourced */ }
   }
   for (const comment of info.comments ?? []) {
-    if (!AUTOMATION_LOGINS.includes(String(comment.author?.login ?? '').toLowerCase())) continue;
+    // The shared answer: number and type where the read carries them; `viewerDidAuthor` does not count here.
+    if (!isAutomationAuthored({ ...comment, viewerDidAuthor: false })) continue;
     const body = typeof comment.body === 'string' ? comment.body : '';
     const verdict = body.startsWith('✅ review — accepted') ? 'accept'
       : body.startsWith('🔁 review — changes requested') ? 'changes'

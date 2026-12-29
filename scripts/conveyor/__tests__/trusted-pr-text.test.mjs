@@ -65,6 +65,8 @@ describe('comments', () => {
     for (const args of calls) expect(args.slice(0, 3)).toEqual(['api', '-X', 'GET']);
     // The account type must come through the projection: without it every comment of ours would be dropped.
     expect(calls.flat().join(' ')).toContain('type: .user.type');
+    // The account number too: without it none of our comments would be recognised.
+    expect(calls.flat().join(' ')).toContain('id: .user.id');
   });
 });
 

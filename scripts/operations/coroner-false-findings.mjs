@@ -35,7 +35,8 @@ export function guessFalseFindingCause(f) {
 
 /** Pure extraction; old comments remain available as context, but only window events count. */
 export function falseFindingsForPr({ repo, pr, prType = 'unknown', comments, window }) {
-  const normalized = comments.map(c => ({ ...c, author: { login: c.author?.login ?? c.user?.login ?? '' } }));
+  // One login key for both read shapes; the account number and type stay where the read carries them.
+  const normalized = comments.map(c => ({ ...c, author: { ...c.author, login: c.author?.login ?? c.user?.login ?? '' } }));
   const { rulings } = readOperatorRulings(normalized);
   const records = normalized.flatMap(c => readReferralRecords([c], { repo, pr }).records.map(r => ({ ...r, at: c.createdAt ?? c.created_at })));
   const out = [];
