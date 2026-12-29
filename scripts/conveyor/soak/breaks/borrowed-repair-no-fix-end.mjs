@@ -24,7 +24,7 @@ export default {
     const verdict = { author, createdAt: '2026-11-20T10:00:00Z',
       body: `${ADVISORY_NOTE_MARKER}\n\n**Verdict:** changes\n\n**Advisory outcome:** \`changes\`\n\n- [blocker] wrong export\n\n---\n\nNet basis: \`${'c'.repeat(40)}..${OLD}\`` };
     const run = (cmd, args) => {
-      if (cmd === 'gh' && args.includes('headRefOid,labels')) return JSON.stringify({ headRefOid: HEAD, labels: [{ name: 'review:human' }, { name: 'advisory:changes' }] });
+      if (cmd === 'gh' && args.includes('headRefOid,labels,state')) return JSON.stringify({ headRefOid: HEAD, labels: [{ name: 'review:human' }, { name: 'advisory:changes' }] });
       if (cmd === 'gh' && args.includes('comment')) { posted.push(readFileSync(args.at(-1), 'utf8')); return ''; }
       if (cmd === 'gh') return JSON.stringify({ title: 'T', body: 'B', headRefOid: OLD });
       if (args.includes('acquire')) return JSON.stringify({ path: '/fixture/lane', holder: 'fixture-lease' });

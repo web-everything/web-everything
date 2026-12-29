@@ -1,9 +1,10 @@
 // REPAIR-OLD-VERDICT: a borrowed repair's push posts the fix-end the planner reads. Made-up data; nothing asks GitHub.
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { runFixCli } from '../fix-run.mjs';
+import { join } from 'node:path';
+import { runFixCli, defaultPendingRearm } from '../fix-run.mjs';
 import { buildFixEndComment, FIX_END_MARKER } from '../../conveyor/fix-procedure.mjs';
 import { planReconcile } from '../../conveyor/reconcile-core.mjs';
 import { ADVISORY_NOTE_MARKER } from '../../conveyor/advisory-round-count.mjs';
@@ -23,7 +24,9 @@ const fixEnds = posted => posted.filter(body => body.startsWith(FIX_END_MARKER))
 const marks = posted => posted.filter(body => body.startsWith(ADVISORY_FIX_COMMENT_MARKER));
 
 function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:human', 'advisory:changes'], pushFails = false,
-  postFails = null, failOn = '', readFails = false, owed = null, thread = [verdict(OLD, 10)], repairKind = null, during = [], mergeOnto = null } = {}) {
+  postFails = null, failOn = '', readFails = false, owed = null, thread = [verdict(OLD, 10)], repairKind = null, during = [], mergeOnto = null,
+  state = 'OPEN', threadFails = false, lands = false, store = null } = {}) {
+  let reads = 0; // the first read of the thread is the one at the start
   const queue = [...heads];
   const initialHead = queue.shift();
   let laneHead = initialHead;
@@ -32,15 +35,17 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
   const live = [...thread]; // `during` arrives while the agent works
   const run = (cmd, args) => {
     calls.push([cmd, ...args]);
-    if (cmd === 'gh' && args.includes('headRefOid,labels')) {
+    // The launcher's own read after the push (with and without `state`, so the earlier launcher can be compared).
+    if (cmd === 'gh' && (args.includes('headRefOid,labels') || args.includes('headRefOid,labels,state'))) {
       if (readFails) throw new Error('HTTP 502');
       const headRefOid = views.length > 1 ? views.shift() : views[0];
-      return JSON.stringify({ headRefOid, labels: labels.map(name => ({ name })) });
+      return JSON.stringify({ headRefOid, state, labels: labels.map(name => ({ name })) });
     }
     if (cmd === 'gh' && args.includes('comment')) {
       const body = readFileSync(args.at(-1), 'utf8');
-      if (postFails && body.startsWith(failOn)) throw new Error(postFails);
-      posted.push(body);
+      const fails = postFails && body.startsWith(failOn);
+      if (!fails || lands) posted.push(body);
+      if (fails) throw new Error(postFails);
       return '';
     }
     if (cmd === 'gh') return JSON.stringify({ title: 'T', body: 'B', headRefOid: initialHead });
@@ -57,8 +62,11 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
   const io = { run, sleep, weRoot: '/fixture/we', readPrompt: () => 'BRIEF', removePrompt: () => {},
     readCiHeal: async () => ({ title: 'CI red', body: 'B', checks: [{ name: 'unit', detailsUrl: 'https://example.invalid/job/1' }], jobs: [] }),
     readChecks: () => [], readRequired: () => ({ checks: [] }),
-    readComments: async () => [launchFinding, ...live], resolveProvider: () => ({ spawn: async () => { live.push(...during); } }), readLease: () => ({ holder: 'fixture-lease' }),
-    pendingRearm: { read: () => owed, write: (...args) => saved.push(args), clear: () => {} }, recordPush: () => {},
+    readComments: async () => {
+      if (threadFails && reads++ > 0) throw new Error('HTTP 502');
+      return [launchFinding, ...live];
+    }, resolveProvider: () => ({ spawn: async () => { live.push(...during); } }), readLease: () => ({ holder: 'fixture-lease' }),
+    pendingRearm: store ?? { read: () => owed, write: (...args) => saved.push(structuredClone(args)), clear: () => {} }, recordPush: () => {},
     timingPolicy: { pushAfterCi: false }, persistEvidence: () => {}, releaseClaim: async () => ({ released: [] }),
     recordOutcome: () => {}, recordRouted: () => ({}), appendLoopRow: () => {}, write: () => {},
     writeErr: line => stderr.push(line) };
@@ -68,12 +76,133 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
 }
 
 const fixEndLines = stderr => stderr.filter(line => line.includes('fix-end'));
-// What a run records with its pending re-arm, for the run that finishes it: the review it was started for.
+// What a run records with its pending re-arm, for the run that finishes it.
 const earlierRun = async () => {
   const fixture = borrowedRepair();
   await fixture.run();
-  return { sha: NEW, at: 0, review: fixture.saved[0][5] };
+  return { sha: NEW, at: 0, ...fixture.saved[0][5] };
 };
+
+// The stop table of the design note, through the real store: a pushing run, then what the next borrowed run does.
+describe('the debt of a borrowed repair', () => {
+  let dir, store;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'fix-debt-')); store = defaultPendingRearm(dir); });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  const owedNow = () => store.read('fixture/example', '7');
+  const asComments = posted => posted.map(body => ({ author, createdAt: at(11), body }));
+  const push = async (options = {}) => {
+    const fixture = borrowedRepair({ store, ...options });
+    expect((await fixture.run()).code).toBe(0);
+    return fixture;
+  };
+  // The next run finds the branch already at the pushed head: no agent, no push, no second re-arm.
+  const next = async (first, options = {}) => {
+    const thread = [...(options.thread ?? [verdict(OLD, 10)]), ...asComments(first.posted)];
+    const fixture = borrowedRepair({ store, heads: [NEW], shown: [NEW], ...options, thread });
+    expect((await fixture.run()).code).toBe(0);
+    expect(fixture.pushes()).toBe(0);
+    expect(fixture.calls.filter(c => String(c[2]).endsWith('rearm-review.mjs'))).toEqual([]);
+    return fixture;
+  };
+
+  it('saves what the pushing run was started for, and keeps the time of the push', async () => {
+    await push({ readFails: true });
+    const record = owedNow();
+    expect(record).toMatchObject({ sha: NEW, kind: 'push', review: expect.any(String), merge: false, sendBack: false, rearmed: true });
+    await next({ posted: [] }, { readFails: true });
+    expect(owedNow()).toEqual(record);
+  });
+
+  it.each([
+    ['the pull request cannot be read', { readFails: true }],
+    ['GitHub still shows the old head', { shown: [OLD] }],
+    ['the thread cannot be read', { threadFails: true }],
+  ])('keeps the debt when %s, and the next run pays it', async (_name, options) => {
+    const first = await push(options);
+    expect(first.posted).toEqual([]);
+    expect(owedNow()).not.toBeNull();
+    const second = await next(first);
+    expect([marks(second.posted).length, fixEnds(second.posted).length]).toEqual([1, 1]);
+    expect(owedNow()).toBeNull();
+  });
+
+  it.each([
+    ['the mark fails', ADVISORY_FIX_COMMENT_MARKER, 1],
+    ['the ending fails', FIX_END_MARKER, 0],
+  ])('when %s, then the next run posts only what is missing', async (_name, failOn, marksLeft) => {
+    const first = await push({ failOn, postFails: 'HTTP 502' });
+    expect(owedNow()).not.toBeNull();
+    const second = await next(first);
+    expect([marks(second.posted).length, fixEnds(second.posted).length]).toEqual([marksLeft, 1]);
+    expect(countCompletedAdvisoryEpisodes([verdict(OLD, 10), ...asComments([...first.posted, ...second.posted])])).toBe(1);
+    expect(owedNow()).toBeNull();
+  });
+
+  it('posts nothing twice when the ending comment is already there', async () => {
+    const first = await push({ failOn: FIX_END_MARKER, postFails: 'HTTP 502', lands: true });
+    const second = await next(first);
+    expect(second.posted).toEqual([]);
+    expect(owedNow()).toBeNull();
+  });
+
+  it('does not post a mark twice when there is no note to answer it', async () => {
+    const first = await push({ thread: [], failOn: FIX_END_MARKER, postFails: 'HTTP 502' });
+    expect(marks(first.posted)).toHaveLength(1);
+    const second = await next(first, { thread: [] });
+    expect([marks(second.posted).length, fixEnds(second.posted).length]).toEqual([0, 1]);
+  });
+
+  it.each([
+    ['closed or merged', { state: 'MERGED' }],
+    ['without review:human', { labels: ['review:changes'] }],
+  ])('drops the debt of a request that is %s', async (_name, options) => {
+    const first = await push({ readFails: true });
+    const second = await next(first, options);
+    expect(second.posted).toEqual([]);
+    expect(owedNow()).toBeNull();
+  });
+
+  it('drops the debt when somebody else pushed', async () => {
+    const first = await push({ shown: [OTHER] });
+    expect(first.posted).toEqual([]);
+    expect(owedNow()).toBeNull();
+  });
+
+  it.each([
+    ['a repair paid by a CI run', {}, { repairKind: 'ci-heal' }, 1],
+    ['a CI repair paid by a plain run', { repairKind: 'ci-heal' }, {}, 0],
+    ['a merge paid by a plain run', { mergeOnto: 'main' }, {}, 0],
+    ['a send-back repair paid by a CI run', { thread: [verdict(OLD, 10), sendBack(11)] }, { repairKind: 'ci-heal' }, 0],
+  ])('%s is marked as the pushing run was', async (_name, firstOptions, secondOptions, expected) => {
+    const first = await push({ ...firstOptions, readFails: true });
+    const second = await next(first, { thread: firstOptions.thread, ...secondOptions });
+    expect([marks(second.posted).length, fixEnds(second.posted).length]).toEqual([expected, 1]);
+  });
+
+  it('only re-arms for a record without the facts', async () => {
+    store.write('fixture/example', '7', NEW);
+    const second = borrowedRepair({ store, heads: [NEW], shown: [NEW] });
+    expect((await second.run()).code).toBe(0);
+    expect(second.posted).toEqual([]);
+    expect(fixEndLines(second.stderr)).toEqual([expect.stringContaining('does not say what repair was pushed')]);
+    expect(owedNow()).toBeNull();
+  });
+
+  it('leaves a record for another head alone', async () => {
+    store.write('fixture/example', '7', OTHER);
+    const fixture = await push({ heads: [OLD, OLD] });
+    expect(fixture.posted).toEqual([]);
+    expect(owedNow()).toMatchObject({ sha: OTHER });
+  });
+
+  it.each([
+    ['review note', verdict(OLD, 11)],
+    ['ending comment', { createdAt: at(11), body: `${FIX_END_MARKER}\n\n\`${NEW}\`` }],
+  ])('a look-alike %s by an unknown login changes nothing', async (_name, comment) => {
+    const fixture = await push({ during: [{ ...comment, author: { login: 'fixture-stranger' } }] });
+    expect([marks(fixture.posted).length, fixEnds(fixture.posted).length]).toEqual([1, 1]);
+  });
+});
 
 describe('the fix-end of a borrowed repair', () => {
   it('is posted after the push and the advisory mark, naming the head GitHub shows', async () => {
