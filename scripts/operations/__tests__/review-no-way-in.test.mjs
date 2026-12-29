@@ -21,7 +21,8 @@ import { reviewedHeadsOf } from '../../conveyor/mechanical-round-cap.mjs';
 import { fullReviewAnchor } from '../review-pr-io.mjs';
 import { AUTOMATION_LOGINS } from '../../lib/marker-authorship.mjs';
 import { hadSecurityFinding } from '../../lib/review-security-history.mjs';
-import { SECURITY_MARKS, couldBeSecurity, followUpOnly, holdsNoWayIn, redTeamBrokePr, redTeamNoWayIn, securityMark } from '../../lib/review-red-team-policy.mjs';
+import { SECURITY_MARKS, SECURITY_TEXT_LIMIT, couldBeSecurity, followUpOnly, holdsNoWayIn, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, securityMark } from '../../lib/review-red-team-policy.mjs';
+import { redTeamSkipMayRestart } from '../../lib/review-red-team-on-skip.mjs';
 import { redTeamMarker } from '../../lib/red-team-gate.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from '../../lib/provider-routing.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
@@ -519,6 +520,71 @@ describe('a security finding and a possible break are remembered', () => {
     const { body } = writeUp(CLEAN);
     expect(hadSecurityFinding([{ body, author: { login: 'somebody' } }])).toBe(true);
     expect(hadSecurityFinding([writeUp(SEEN), writeUp(CLEAN), { body, author: { login: 'somebody' } }])).toBe(true);
+  });
+
+  it('every verdict of the label tool counts without the mark: accept, clear-human and re-stamp too', () => {
+    for (const to of ['accepted', 'clear-human', 'restamp', 'changes']) {
+      const body = buildVerdictComment({ to, actor: 'agent', headSha: head, reason: 'ok', body: 'fine' });
+      expect(hadSecurityFinding([ours(body)]), to).toBe(true);
+    }
+  });
+
+  it('a single recheck row that is unverifiable or malformed counts as a possible break', () => {
+    const row = findings => ({ dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: 'red-team', repo, pr, status: 'ok',
+      confirmedMissCount: 0, foldedVerdict: 'accept', recheckStatus: 'ok', findings });
+    expect(redTeamBrokePr([row([{ confirmedByRecheck: false, recheckOutcome: 'not confirmed' }])], pr, repo)).toBe(false);
+    for (const bad of [{ confirmedByRecheck: false, recheckOutcome: 'unverifiable' }, { confirmedByRecheck: false, unverifiable: true },
+      {}, { confirmedByRecheck: 'false' }, { confirmedByRecheck: false, recheckOutcome: 'confirmed' }, [], 'x', 7, null]) {
+      expect(redTeamBrokePr([row([bad])], pr, repo), JSON.stringify(bad)).toBe(true);
+    }
+  });
+
+  it('a long run of capitals is split in linear time, and text past the limit counts as security', () => {
+    const plain = { category: 'correctness/style', summary: 'the loop is wrong' };
+    const started = Date.now();
+    expect(couldBeSecurity({ ...plain, summary: 'A'.repeat(19_900) })).toBe(false);
+    expect(Date.now() - started).toBeLessThan(100);
+    expect(SECURITY_TEXT_LIMIT).toBe(20_000);
+    expect(couldBeSecurity({ ...plain, detail: 'a '.repeat(SECURITY_TEXT_LIMIT) })).toBe(true);
+    expect(couldBeSecurity({ ...plain, note: { why: ['the token is printed'] } })).toBe(true);
+    expect(couldBeSecurity({ ...plain, summary: 'the XMLParserToken' })).toBe(true);
+  });
+
+  it('a withheld summary holds', () => {
+    expect(couldBeSecurity({ category: 'correctness/style', summary: 'reason withheld' })).toBe(true);
+  });
+
+  it('a withheld re-check reason alone does not hold', () => {
+    const plain = { category: 'correctness/style', summary: 'the loop is wrong' };
+    for (const field of ['recheck', 'recheckReason']) expect(couldBeSecurity({ ...plain, [field]: 'reason withheld' }), field).toBe(false);
+  });
+
+  it('a read whose commit was not pinned is degraded and exempts nothing', () => {
+    const base = raw([]);
+    const read = shapeReadFinding({ ...base, headUnpinned: true, net: { ...base.net, paths: [], scored: false, reason: 'head-unpinned' } }, { pr, repo });
+    expect(read).toMatchObject({ degraded: true, degradedReason: 'head-unpinned', headUnpinned: true });
+    expect(redTeamCardOnly({ netChangedFiles: ['backlog/1-a-card.md'], netRenameSources: [], headUnpinned: true })).toBe(false);
+    expect(redTeamCardOnly({ netChangedFiles: ['backlog/1-a-card.md'], netRenameSources: [] })).toBe(true);
+  });
+
+  // The five guards of the lighter rule that had no direct case.
+  it('a referral of the security seat holds even with a harmless category', () => {
+    const read = review().findings.read;
+    const original = { category: 'coverage', summary: 'no test' };
+    expect(followUpOnly({ repo, read, verdict: CLEAN, referrals: [{ seat: 'judge', original }] })).toBe(true);
+    expect(followUpOnly({ repo, read, verdict: CLEAN, referrals: [{ seat: 'judgeSecurity', original }] })).toBe(false);
+  });
+
+  it('a head that needs a person never takes follow-ups', () => {
+    const read = review().findings.read;
+    expect(followUpOnly({ repo, read, verdict: CLEAN })).toBe(true);
+    expect(followUpOnly({ repo, read: { ...read, humanRequired: true }, verdict: CLEAN })).toBe(false);
+  });
+
+  it.each(['deferredByGuard', 'deferredByCap'])('a no-way-in skip with %s is not restarted as a lost clearance', flag => {
+    const status = { status: 'finished', head, result: { status: 'skipped', policy: 'no-way-in' } };
+    expect(redTeamSkipMayRestart(status)).toBe(true);
+    expect(redTeamSkipMayRestart({ ...status, result: { ...status.result, [flag]: true } })).toBe(false);
   });
 
   it('clean earlier rounds leave the clean later head skipped', async () => {

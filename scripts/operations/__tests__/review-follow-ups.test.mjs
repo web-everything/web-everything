@@ -2,6 +2,10 @@
 // Operator ruling review.fastUntilRelease20261226, patch 2: on a change with no way in, cosmetic and degraded findings, missing tests
 // and owed prevention are follow-ups. Security, broken, unrecoverable, unrated and red-team breaks hold as always.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { RED_TEAM_MISS_DISPATCH_KIND } from '../../lib/review-red-team-policy.mjs';
 import { createRegistry } from '../registry.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
 import { judgeOutcome } from '../cli-adapter.mjs';
@@ -25,8 +29,26 @@ vi.mock('../../lib/review-loop-policy.mjs', async importOriginal => {
   return { ...original, buildRoundCardsFilingInput: o => ({ ...original.buildRoundCardsFilingInput(o), ...(blankScope.on ? { scope: '   ' } : {}) }) };
 });
 
-beforeEach(() => { vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '1'); });
-afterEach(() => { blankScope.on = false; vi.unstubAllEnvs(); });
+// The lighter rule applies only with a stored red-team history that is proven clean: give each test its own empty one.
+let stateRoot;
+const history = records => {
+  mkdirSync(join(stateRoot, '.conveyor'), { recursive: true });
+  writeFileSync(join(stateRoot, '.conveyor', 'run-scorecards.json'), JSON.stringify({ version: 1, records }));
+};
+const sendBackUnseen = vi.hoisted(() => ({ on: false }));
+vi.mock('../../lib/review-red-team-policy.mjs', async importOriginal => {
+  const original = await importOriginal();
+  return { ...original, followUpOnly: o => original.followUpOnly(sendBackUnseen.on ? { ...o, read: { ...o.read, openOperatorSendBacks: [] } } : o) };
+});
+afterEach(() => { sendBackUnseen.on = false; });
+
+beforeEach(() => {
+  stateRoot = mkdtempSync(join(tmpdir(), 'follow-ups-'));
+  history([]);
+  vi.stubEnv('CONVEYOR_STATE_ROOT', stateRoot);
+  vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '1');
+});
+afterEach(() => { blankScope.on = false; vi.unstubAllEnvs(); rmSync(stateRoot, { recursive: true, force: true }); });
 
 const reader = ({ paths = [PLAIN], labels = ['review:pending'] } = {}) => ({ pr, repo: r }) => ({
   state: 'OPEN', clearerId: undefined, createdAt: '', comments: [],
@@ -92,6 +114,68 @@ describe('review: ordinary findings become follow-ups', () => {
     expect(v.verdict).toBe('accept');
     expect(v.followUps).toEqual([expect.objectContaining({ summary: 'the guard is inverted', file: PLAIN, line: 4 })]);
     expect(v.loop.outcome).toBe('converged');
+  });
+
+  const miss = { dispatchKind: RED_TEAM_MISS_DISPATCH_KIND, repo, pr: 7 };
+
+  it('a stored red-team miss with no published comment keeps the hold and the referrals', () => {
+    history([miss]);
+    const v = reduce({ correctness: { summary: 's', findings: [MISSING_TEST] } });
+    expect(v.verdict).toBe('changes');
+    expect(v.referrals).toHaveLength(1);
+    expect(v.followUps).toBeUndefined();
+  });
+
+  it('a stored red-team miss with no published comment is not turned into an acceptance end to end', async () => {
+    history([{ ...miss, pr: 1234 }]);
+    const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const fileItem = vi.fn(async () => ({ code: 0, lines: ['{}'] }));
+    let calls = 0;
+    const out = await runReviewLoopOnce({ declaration, registry, argv: ['--pr=1234', `--repo=${repo}`], store: createMemoryRunStore(),
+      appendLearning: vi.fn(), publishNeedsYou: vi.fn(), mintRunId: () => 'r-miss', fileItem,
+      sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async () => ({ ok: true })])),
+      makeJudge: () => async () => judgeOutcome(calls++ === 0 ? BLOCKING : CLEAN, {}),
+      findFiledRoundCards: () => null, findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
+      advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null });
+    expect(out.run.findings.reduce.verdict).toBe('changes');
+    expect(out.run.findings.confirm).not.toBe('accept');
+    expect(fileItem).not.toHaveBeenCalled();
+  });
+
+  it('a missing stored history holds too', () => {
+    vi.stubEnv('CONVEYOR_STATE_ROOT', join(stateRoot, 'absent'));
+    expect(reduce().verdict).toBe('changes');
+  });
+
+  it.each(['rootCause', 'prevention', 'detail', 'recheckReason'])('a security concern named only in %s holds', field => {
+    const f = finding({ disposition: 'nit', [field]: 'an authorization check is missing' });
+    expect(couldBeSecurity({ ...f, category: 'correctness/style' })).toBe(true);
+  });
+
+  it('a claim retired on one answer keeps follow-ups off', () => {
+    const readPr = reader();
+    const declaration = reviewPrOperation({ readPr, codexAdvisory: true, minNonClaudeSeats: 0 });
+    const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+    const claim = finding({ category: 'logic', verdict: 'CONFIRMED', impactIfUnfixed: 'broken', line: 8 });
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: BLOCKING, judgeSecurity: CLEAN, judgeAdvisory: { summary: 's', findings: [claim] },
+        judgeReferralVerifier: { summary: 'ran it', results: [{ index: 0, reproduced: false, evidence: `${PLAIN}:8 the guard holds on the head` }] } } });
+    expect(v.uncorroboratedRetirements).toHaveLength(1);
+    expect(v.followUps).toBeUndefined();
+    expect(v.verdict).toBe('changes');
+  });
+
+  it('a send-back that names no finding takes no follow-up accept', () => {
+    // The policy refuses an open send-back first; switch that off here so the reduce step's own guard is what holds.
+    sendBackUnseen.on = true;
+    const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
+    const read = { ...shapeReadFinding(reader()({ pr: 7, repo }), { pr: 7, repo }), openOperatorSendBacks: [{ id: 1 }] };
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: CLEAN, judgeSecurity: CLEAN } });
+    expect(v.verdict).toBe('changes');
+    expect(v.followUps).toBeUndefined();
   });
 
   it('a cosmetic finding is a follow-up', () => {

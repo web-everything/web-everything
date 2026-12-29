@@ -68,6 +68,13 @@ describe('shared protected-path floor', () => {
   });
 });
 
+it('protects the modules that decide follow-ups and owed red teams', () => {
+  for (const path of ['scripts/lib/review-red-team-policy.mjs', 'scripts/lib/could-let-somebody-in.mjs',
+    'scripts/lib/review-red-team-history.mjs', 'scripts/lib/red-team-skip-outcome.mjs']) {
+    expect(matchesSome(path, shared.GUARD_FLOOR), path).toBe(true);
+  }
+});
+
 it.each(['scripts/lib/authorized-push.mjs', 'scripts/lib/review-hold-model.mjs', 'scripts/lib/strict-utc-timestamp.mjs',
   'scripts/lib/review-security-history.mjs',
   'scripts/lib/invariant-catalogue.json',

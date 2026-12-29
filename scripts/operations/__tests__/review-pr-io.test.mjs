@@ -3913,6 +3913,21 @@ describe('#5135 fix range read wiring', () => {
   it('tolerates a malformed options argument', () => {
     expect(readLatestFixRange(null)).toEqual({ priorHead: null });
   });
+  it('a commit that cannot be pinned before the diffs degrades the read and is not resolved a second time', () => {
+    const head = 'b'.repeat(40);
+    let parses = 0;
+    const exec = (file, args) => {
+      if (args.at(-1) === 'origin/lane/x^{commit}' && (parses += 1) === 1) throw new Error('the ref moved');
+      return drainScoredGit(args, { gitDir: tmpdir(), head, files: ['real.js'] })?.stdout || '';
+    };
+    const result = readPr({ pr: 7, repo: 'o/n', exec, originRepo: () => 'o/n', readView: () => ({
+      number: 7, title: 't', body: '', headRefName: 'lane/x', labels: [], files: [], comments: [],
+    }) });
+    expect(parses).toBe(1);
+    expect(result.headUnpinned).toBe(true);
+    expect(result.net).toMatchObject({ scored: false, reason: 'head-unpinned', paths: [], revSha: null });
+    expect(result.diff.scored).toBe(false);
+  });
   it('uses the same pinned SHA for the review basis and latest fix', () => {
     const head = 'b'.repeat(40);
     const priorHead = 'a'.repeat(40);

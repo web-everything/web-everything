@@ -76,6 +76,9 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   'scripts/lib/red-team-status-labels.mjs', 'scripts/lib/human-review-surfaces.mjs', 'scripts/lib/direction-aware-human.mjs',
   'scripts/lib/false-finding-causes.mjs', 'scripts/lib/mandate-fence.mjs', 'scripts/lib/fixer-escalation-policy.mjs',
   'scripts/lib/review-security-history.mjs',
+  // The modules that decide which findings may become follow-ups and whether a red team is owed.
+  'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/could-let-somebody-in.mjs',
+  'scripts/lib/review-red-team-history.mjs', 'scripts/lib/red-team-skip-outcome.mjs',
   'scripts/lib/operator-send-backs.mjs', 'scripts/lib/restack-equivalence.mjs', 'scripts/lib/fix-handoff.mjs',
   'scripts/lib/main-staleness.mjs', 'scripts/lib/pr-liveness.mjs', 'scripts/lib/prevention-landing-job.mjs',
   'scripts/lib/advisory-labels.mjs', 'scripts/lib/codex-judge-spawn.mjs', 'scripts/lib/judge-spawn.mjs',

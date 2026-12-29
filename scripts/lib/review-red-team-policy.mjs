@@ -9,11 +9,15 @@ import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
 
 const named = value => typeof value === 'string' && value.trim() !== '';
 
-/** A finished row may still hold a break: its second check did not end well, or it lists a confirmed finding. A row that
- *  names no second check is judged by its count and verdict alone. PURE. */
+/** A finding row that does not plainly say "not confirmed" may be a break. PURE. */
+const mayBeBreak = f => !f || typeof f !== 'object' || Array.isArray(f) || f.confirmedByRecheck !== false
+  || (f.recheckOutcome !== undefined && f.recheckOutcome !== 'not confirmed') || f.unverifiable === true;
+
+/** A finished row may still hold a break: its second check did not end well, or it lists a finding that is not plainly
+ *  unconfirmed. A row that names no second check is judged by its count and verdict alone. PURE. */
 const heldByDetail = r => (r.recheckStatus !== undefined && r.recheckStatus !== 'ok'
     && !(r.recheckStatus === 'not-needed' && Array.isArray(r.findings) && !r.findings.length))
-  || (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.some(f => !f || f.confirmedByRecheck === true)));
+  || (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.some(mayBeBreak)));
 
 /** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. Only a finished
  *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list, and a row that cannot be read,
@@ -87,6 +91,7 @@ export function redTeamOwedFor(loopPayload) {
 
 /** Net diff includes rename/copy sources; unknown paths cannot justify skipping. */
 export function redTeamCardOnly(read) {
+  if (read?.headUnpinned === true) return false;
   const paths = Array.isArray(read?.netChangedFiles) && read.netChangedFiles.length
     && (read.netRenameSources == null || Array.isArray(read.netRenameSources))
     ? [...read.netChangedFiles, ...(read.netRenameSources ?? [])] : null;
@@ -121,19 +126,36 @@ const SECURITY_WORDS = new RegExp([
   'fail(?:s|ed|ing)? ?open',
   ...['cors', 'csp', 'jwt', 'sso', 'sqli', 'sql injection', 'xxe', 'idor', 'redos', 'dos', 'roles?'].map(w => `\\b${w}\\b`),
 ].join('|'));
-const FINDING_TEXT = ['category', 'findingClass', 'summary', 'title', 'claim', 'detail', 'message', 'description',
-  'scenario', 'failure_scenario'];
+
+/** The most text of one finding that is looked at; a finding with more counts as security. */
+export const SECURITY_TEXT_LIMIT = 20_000;
+
+/** Every text field of a finding, nested ones included, or null when there is too much to look at. PURE. */
+function findingText(finding) {
+  const parts = [];
+  let length = 0;
+  const walk = (v, depth) => {
+    if (typeof v === 'string') { length += v.length; parts.push(v); return length <= SECURITY_TEXT_LIMIT; }
+    if (v === null || typeof v !== 'object') return true;
+    return depth < 6 && Object.values(v).every(x => walk(x, depth + 1));
+  };
+  // The re-check's own words (`recheck` as read from a comment, `recheckReason` as stored) may be replaced by the comment
+  // writer's placeholder, which says nothing about the finding. In any other field, withheld text holds.
+  const seen = Object.entries(finding).filter(([k, v]) => !(['recheck', 'recheckReason'].includes(k) && v === 'reason withheld'));
+  return walk(Object.fromEntries(seen), 0) ? parts.join(' \n ') : null;
+}
 
 /**
  * THE ONE SECURITY TEST of a finding, for the follow-up rule, the comment's mark and the exemption alike: its category,
- * classes and text. Unsure is yes: no category, or anything that cannot be read. PURE.
+ * classes and every text field. Unsure is yes: no category, too much text, or anything that cannot be read. PURE.
  */
 export function couldBeSecurity(f) {
   if (isSecurityFinding(f)) return true;
   if (typeof f.category !== 'string' || !f.category.trim()) return true;
-  const text = [...FINDING_TEXT.map(k => f[k]), ...(Array.isArray(f.alsoClasses) ? f.alsoClasses : [])]
-    .filter(v => typeof v === 'string').join(' \n ');
-  const apart = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  const text = findingText(f);
+  if (text === null) return true;
+  // Both splits look a fixed distance ahead, so a long run of capitals costs one pass.
+  const apart = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z])(?=[A-Z][a-z])/g, '$1 ');
   return [text, apart].some(t => SECURITY_WORDS.test(t.toLowerCase().replace(/[-_./\s]+/g, ' ')));
 }
 
