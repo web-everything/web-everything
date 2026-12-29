@@ -74,6 +74,21 @@ describe('gen:cem', () => {
     expect(several).toBeGreaterThan(0);
   });
 
+  it('declares a class that is no element for the properties that name it', () => {
+    const [module] = cemModules({
+      id: 'nav', name: 'Nav', exports: ['NavElement', 'LinkBehavior'], tagName: [{ tag: 'x-nav', class: 'NavElement' }],
+      properties: [{ name: 'here', on: ['a'], class: 'LinkBehavior', readonly: true }],
+    });
+    expect(names(module).sort()).toEqual(['LinkBehavior', 'NavElement']);
+    const [nav, behavior] = ['NavElement', 'LinkBehavior'].map((name) => module.declarations.find((d) => d.name === name));
+    expect(nav.members).toBeUndefined();
+    expect(behavior.members).toMatchObject([{ kind: 'field', name: 'here', readonly: true }]);
+    expect(behavior.customElement).toBeUndefined();
+    const router = loadBlocks().find((block) => block.id === 'router');
+    const link = cemModules(router, {}).flatMap((m) => m.declarations).find((d) => d.name === 'RouteLinkBehavior');
+    expect(link.members.map((m) => m.name)).toContain('isActive');
+  });
+
   it('asks for the token groups of a block that names component tokens', () => {
     const block = { ...coordinator, componentTokens: 'card' };
     expect(() => cemModules(block)).toThrow('pair names component tokens');

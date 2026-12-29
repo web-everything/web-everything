@@ -423,7 +423,7 @@ export const recordTableSuite: ConformanceVectorSuite = {
     withElements('a-given-reason-stands-beside-a-decoration', [
       names(['Ada']), column('mark', 'Mark', [null], { absences: [unknown] }),
     ], [el('d', 'drawing', { decoration: true }, ['mark', 0])], {
-      elementsIn: [[0, 'mark', 'd']], whyNot: ['unknown'], warned: false,
+      elementsIn: [[0, 'mark', 'd']], whyNot: ['unknown'], reasonsSaid: ['unknown'], warned: false,
     }),
     withElements('what-names-a-row-is-no-decoration', [column('name', 'Name', [null]), column('owner', 'Owner', ['night shift'])], [
       el('d', 'drawing', { decoration: true }, ['name', 0]),

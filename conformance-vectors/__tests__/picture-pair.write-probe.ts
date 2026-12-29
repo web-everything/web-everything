@@ -37,7 +37,11 @@ export function installWriteProbe(isOwn: (node: Node, above: readonly Element[])
     // The sketch holds only what differs from the page now.
     const children = new Map<Node, Set<Node>>();
     const parents = new Map<Node, Node | null>();
-    const attributes = new Map<Element, Map<string, { space: string | null; name: string; value: string | null }>>();
+    // By namespace and then by name: joined into one text, no namespace and a namespace named `null` would be one.
+    type Names<T> = Map<string | null, Map<string, T>>;
+    const put = <T>(names: Names<T>, space: string | null, name: string, value: T): Names<T> =>
+      names.set(space, (names.get(space) ?? new Map<string, T>()).set(name, value));
+    const attributes = new Map<Element, Names<string | null>>();
     const texts = new Map<Node, string>();
 
     const childrenOf = (node: Node): Iterable<Node> => children.get(node) ?? Array.from(node.childNodes);
@@ -56,8 +60,8 @@ export function installWriteProbe(isOwn: (node: Node, above: readonly Element[])
     };
     const textOf = (node: Node) => texts.get(node) ?? node.textContent ?? '';
     const valueOf = (element: Element, space: string | null, name: string) => {
-      const sketched = attributes.get(element)?.get(`${space} ${name}`);
-      return sketched ? sketched.value : element.getAttributeNS(space, name);
+      const sketched = attributes.get(element)?.get(space);
+      return sketched?.has(name) ? sketched.get(name)! : element.getAttributeNS(space, name);
     };
 
     /** A subtree as it is at this point of the undoing. */
@@ -69,12 +73,16 @@ export function installWriteProbe(isOwn: (node: Node, above: readonly Element[])
       if (isElement(node)) {
         below = [node, ...above];
         if (!own) {
-          const names = new Map<string, [string | null, string]>();
-          for (const a of Array.from(node.attributes)) names.set(`${a.namespaceURI} ${a.localName}`, [a.namespaceURI, a.localName]);
-          for (const [key, a] of attributes.get(node) ?? []) names.set(key, [a.space, a.name]);
-          for (const [space, name] of names.values()) {
-            const value = valueOf(node, space, name);
-            if (value !== null) written.push(value);
+          const names: Names<true> = new Map();
+          for (const a of Array.from(node.attributes)) put(names, a.namespaceURI, a.localName, true);
+          for (const [space, sketched] of attributes.get(node) ?? []) {
+            for (const name of sketched.keys()) put(names, space, name, true);
+          }
+          for (const [space, inSpace] of names) {
+            for (const name of inSpace.keys()) {
+              const value = valueOf(node, space, name);
+              if (value !== null) written.push(value);
+            }
           }
         }
         const root = tree(node);
@@ -97,8 +105,7 @@ export function installWriteProbe(isOwn: (node: Node, above: readonly Element[])
         const name = record.attributeName!;
         const value = valueOf(target, space, name);
         if (value !== null && !isOwn(target, elementsAbove(target))) written.push(value);
-        const sketched = attributes.get(target) ?? new Map();
-        attributes.set(target, sketched.set(`${space} ${name}`, { space, name, value: record.oldValue }));
+        attributes.set(target, put(attributes.get(target) ?? new Map(), space, name, record.oldValue));
       } else if (record.type === 'characterData') {
         if (!isOwn(target, elementsAbove(target))) written.push(textOf(target));
         texts.set(target, record.oldValue ?? '');
@@ -118,13 +125,28 @@ export function installWriteProbe(isOwn: (node: Node, above: readonly Element[])
 
   const observer = new MutationObserver(take);
   observer.observe(document, options);
-  const attach = Element.prototype.attachShadow;
-  Element.prototype.attachShadow = function (this: Element, init: ShadowRootInit) {
-    const root = attach.call(this, init);
+  // One wrapper for all probes of the page, kept on the wrapper itself because this function stands alone. Probes may
+  // be stopped in any order: each takes only itself out, and the last one puts the browser's own back.
+  type Watch = (host: Element, root: ShadowRoot) => void;
+  type Shared = Element['attachShadow'] & { probes?: Set<Watch>; before?: Element['attachShadow'] };
+  let shared = Element.prototype.attachShadow as Shared;
+  if (!shared.probes) {
+    const before = shared;
+    const probes = new Set<Watch>();
+    shared = function (this: Element, init: ShadowRootInit) {
+      const root = before.call(this, init);
+      probes.forEach((probe) => probe(this, root));
+      return root;
+    };
+    shared.probes = probes;
+    shared.before = before;
+    Element.prototype.attachShadow = shared;
+  }
+  const attached: Watch = (host, root) => {
     observer.observe(root, options);
-    trees.set(this, root);
-    return root;
+    trees.set(host, root);
   };
+  shared.probes!.add(attached);
 
   /** Watches the open trees that the page's HTML declared. */
   const watch = (node: Node) => {
@@ -151,7 +173,9 @@ export function installWriteProbe(isOwn: (node: Node, above: readonly Element[])
     },
     stop(): void {
       observer.disconnect();
-      Element.prototype.attachShadow = attach;
+      shared.probes!.delete(attached);
+      // Where somebody wrapped it again since, theirs stays.
+      if (!shared.probes!.size && Element.prototype.attachShadow === shared) Element.prototype.attachShadow = shared.before!;
     },
   };
 }

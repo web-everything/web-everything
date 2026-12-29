@@ -141,8 +141,14 @@ export const recordListSuite: ConformanceVectorSuite = {
     row('address-set-later', { action: 'Review' }, {}, {
       tabStops: [own], pressAction: '/reviews/7',
     }, 800, { attributes: { 'action-href': '/reviews/7' } }),
-    row('hidden-title-set-later', {}, {}, {
-      noText: [title], saysHidden: true,
+    row('a-hidden-title-has-no-link', { href: '/items/7' }, { absence: { reason: 'hidden' } }, {
+      tabStops: [], noText: [title], saysHidden: true,
+    }),
+    row('hidden-title-set-later', review, {}, {
+      noText: [title], notTold: [title], saysHidden: true, actionShown: true,
+    }, 800, { properties: { absence: { reason: 'hidden' } } }),
+    row('a-title-hidden-later-loses-its-link', { href: '/items/7' }, {}, {
+      tabStops: [], noText: [title], saysHidden: true,
     }, 800, { properties: { absence: { reason: 'hidden' } } }),
     row('action-link-wins-over-action-href',review, {
       actionLink: { kind: 'record', state: 'resolved', href: '/reviews/9', standard: 'review', id: '9' },
@@ -248,8 +254,8 @@ export const recordListSuite: ConformanceVectorSuite = {
     withElements('null-beside-an-element-is-no-refusal', { title: texts.title }, [
       el('t', 'title', 'link', { words: title, href: '/own/7' }),
     ], { elementsShown: ['t'], followed: '/own/7', saysRefused: false, warned: false }, [], { link: null }),
-    withElements('a-hidden-title-shows-no-element', {}, [titleBadge], {
-      elementsShown: [], noText: [title], notTold: [title], saysHidden: true, warned: true,
+    withElements('a-hidden-title-shows-no-element', review, [titleBadge], {
+      elementsShown: [], noText: [title], notTold: [title], saysHidden: true, warned: true, actionShown: true,
     }, [], { absence: { reason: 'hidden' } }),
     withElements('words-that-change-are-followed', review, [titleBadge], {
       textInOrder: [`${title}, second try`, 'Review'], tabStops: [`${own}, second try`],

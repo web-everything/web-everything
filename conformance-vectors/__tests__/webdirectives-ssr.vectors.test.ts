@@ -176,6 +176,46 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
     }
   });
 
+  it('sees `type` without a value, and pairs templates outside comments and quoted values', () => {
+    const [older] = webdirectivesSsrSuite.vectors;
+    const suite = { ...webdirectivesSsrSuite, typeRefusals: undefined };
+    const load = (input: string) => () => assertSsrWireSuite({ ...suite, vectors: [{ ...older, input }] });
+    for (const input of [
+      '<template is="if" type>{{a}}</template>',
+      '<template is="if" TYPE condition="a">{{a}}</template>',
+      '<template is="if"><!-- </template> -->',
+      '<template is="if"><b title="</template>">{{a}}</b>',
+      '<template is="if"></template></template><template>',
+      '<template is="if"><!-- </template>',
+    ]) expect(load(input), input).toThrow(SsrWireSchemaError);
+    for (const input of [
+      '<template is="if" data-type="x">{{a}}</template>',
+      '<template is="if"><!-- <template> -->{{a}}</template>',
+      '<template is="if"><b title="<template>">{{a}}</b></template>',
+    ]) expect(load(input), input).not.toThrow();
+  });
+
+  it('holds a listed comment directive to both of its markers, and to a source that is not its output', () => {
+    const [older] = webdirectivesSsrSuite.vectors;
+    const id = 'webdirectives-ssr/x/listed';
+    const names = NOT_IN_TYPE_FORM as Record<string, string>;
+    const load = (input: string) => () =>
+      assertSsrWireSuite({ ...webdirectivesSsrSuite, vectors: [{ ...older, id, input }] });
+    names[id] = 'a comment directive';
+    try {
+      expect(load('<!-- control:if condition="a" -->{{a}}<!-- /control:if -->')).not.toThrow();
+      for (const input of [
+        '<!-- control:if condition="a" {{a}}',
+        '<!-- control:if condition="a" -->{{a}}',
+        '<!-- control:if condition="a" {{a}}<!-- /control:if -->',
+        '<!-- control:if condition="a" -->{{a}}<!-- /control:switch -->',
+        older.expectedHtml,
+      ]) expect(load(input), input).toThrow(SsrWireSchemaError);
+    } finally {
+      delete names[id];
+    }
+  });
+
   it('holds each list to its own spelling', () => {
     const [older] = webdirectivesSsrSuite.vectors;
     const [typed] = webdirectivesSsrSuite.typeVectors!;

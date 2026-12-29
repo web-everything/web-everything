@@ -1415,6 +1415,37 @@ const unescapeValue = (text: string): string =>
     .replace(/&amp;/g, '&');
 
 /**
+ * Whether every `<template>` of a source is opened and closed, in pairs. Comments and quoted attribute values are
+ * skipped, so a tag written inside one counts for nothing. An unclosed comment or tag hides all that follows it.
+ */
+function templatesPaired(input: string): boolean {
+  // In order: a comment (`<!-->` closes itself), an unclosed one, a tag with its quoted values, other `<!`/`<?`/`</`
+  // text up to `>`, and any other character.
+  const token =
+    /<!--(?:-?>|[\s\S]*?--!?>)|(<!--)|<(\/?)([A-Za-z][^\s/>]*)(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*(>)?|<[!?/][^>]*>|[\s\S]/g;
+  let open = 0;
+  for (const [, unclosed, slash, name, end] of input.matchAll(token)) {
+    if (unclosed || (name && !end)) return false;
+    if (name?.toLowerCase() !== 'template') continue;
+    open += slash ? -1 : 1;
+    if (open < 0) return false;
+  }
+  return open === 0;
+}
+
+/** Whether a source is one comment directive: an opening marker, and the closing marker of the same name at its end. */
+function commentDirective(input: string): boolean {
+  const source = input.trim();
+  const open = /^<!--\s*([a-z]+(?::[a-z-]+)?)(?=\s)(?:(?!<!--|-->)[\s\S])*-->/.exec(source);
+  const close = /<!--\s*\/([a-z]+(?::[a-z-]+)?)\s*-->$/.exec(source);
+  return !!open && !!close && open[1] === close[1] && close.index >= open[0].length;
+}
+
+/** The names of the attributes written on a tag, with or without a value. */
+const attributeNames = (attributes: string): string[] =>
+  [...attributes.matchAll(/([^\s"'=<>/]+)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?/g)].map((m) => m[1].toLowerCase());
+
+/**
  * Dependency-free structural validator — the WE half of the kit's "schema + verifier" for the SSR wire
  * format. Asserts the suite is well-formed AND that each golden's `expectedHtml` obeys the normative marker
  * grammar (so a conforming renderer's oracle can trust the corpus without defensive parsing):
@@ -1462,14 +1493,17 @@ export function assertSsrWireSuite(suite: SsrWireVectorSuite): SsrWireVectorSuit
   // source has no `type` on the same tag, because `type` would decide.
   const directives = Object.keys(CLIENT_FORM);
   const names = { is: directives, type: directives.map((name) => name.replace(':', '-')) };
-  const authored = (id: string, input: string, spelling: 'is' | 'type'): boolean => {
+  const authored = (id: string, input: string, spelling: 'is' | 'type', output?: unknown): boolean => {
     const listed = spelling === 'is' && Object.prototype.hasOwnProperty.call(NOT_IN_TYPE_FORM, id);
-    if (listed && /^\s*<!--/.test(input)) return true;
+    if (listed && /^\s*<!--/.test(input)) {
+      const bare = (text: string) => text.replace(/\s+/g, '');
+      return commentDirective(input) && !(typeof output === 'string' && output && bare(input).includes(bare(output)));
+    }
     const outer = /^\s*<template\s+(is|type)="([^"]*)"((?:"[^"]*"|'[^']*'|[^<>"'])*)>/.exec(input);
     if (!outer || outer[1] !== spelling) return false;
-    if (spelling === 'is' && /\stype\s*=/i.test(outer[3].replace(/"[^"]*"|'[^']*'/g, '""'))) return false;
+    if (spelling === 'is' && attributeNames(outer[3]).includes('type')) return false;
     if (!listed && !names[spelling].includes(outer[2])) return false;
-    return (input.match(/<template(?=[\s/>])/g) ?? []).length === (input.match(/<\/template\s*>/g) ?? []).length;
+    return templatesPaired(input);
   };
 
   const seen = new Set<string>();
@@ -1480,7 +1514,7 @@ export function assertSsrWireSuite(suite: SsrWireVectorSuite): SsrWireVectorSuit
     seen.add(v.id);
     if (!v.input || typeof v.input !== 'string')
       throw new SsrWireSchemaError(label, `vector "${v.id}" needs a non-empty \`input\``);
-    if (!authored(v.id, v.input, spelling))
+    if (!authored(v.id, v.input, spelling, v.expectedHtml))
       throw new SsrWireSchemaError(label, `vector "${v.id}" \`input\` must be authoring source (a \`<template ${spelling}=…>\`), not expanded output`);
     if (!v.data || typeof v.data !== 'object' || Array.isArray(v.data))
       throw new SsrWireSchemaError(label, `vector "${v.id}" needs a \`data\` object`);

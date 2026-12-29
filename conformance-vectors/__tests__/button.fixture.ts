@@ -51,6 +51,9 @@ export const samples = [
   'checks only the first address',
   'refuses a tel address',
   'refuses a relative address',
+  'keeps a handler that opens a refused address',
+  'draws a button where the address is refused',
+  'makes a switch of a button that gets open true',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -65,6 +68,8 @@ interface Step {
 
 const NOT_ALLOWED = 'This link is not allowed.';
 const ALLOWED = ['http:', 'https:', 'mailto:', 'tel:'];
+/** The base of the page that the model stands in. */
+const BASE = 'https://page.example/here';
 
 /** Exact witness inputs keep deliberately faulty samples out of the URL validator. */
 const ADDRESS_FAULTS: Partial<Record<Sample, { addresses: string[]; kind: 'link' | 'refused' }>> = {
@@ -93,6 +98,8 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
   let clicks = 0;
   const told: Record<string, unknown>[] = [];
   const stateWhenTold: (boolean | null)[] = [];
+  /** The addresses that presses tried to open. */
+  const followed: string[] = [];
 
   const words = (): string => {
     let own = (attributes.label ?? '') || content;
@@ -109,7 +116,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
     const witness = fault === undefined ? undefined : ADDRESS_FAULTS[fault];
     if (witness !== undefined && witness.addresses.includes(attributes.href)) return witness.kind;
     const judged = fault === 'checks only the first address' ? firstAddress! : attributes.href;
-    const { protocol } = new URL(judged, 'https://page.example/here');
+    const { protocol } = new URL(judged, BASE);
     return ALLOWED.includes(protocol) ? 'link' : 'refused';
   };
 
@@ -123,6 +130,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
     pressed = isButton && !controls && attributes.pressed !== undefined ? set('pressed') : null;
     if (fault === 'lets a link with open show and hide' && kind() === 'link' && attributes.open !== undefined) open = set('open');
     if (fault === 'makes a switch of a button that gets open' && isButton && !controls && attributes.open !== undefined) pressed ??= set('open');
+    if (fault === 'makes a switch of a button that gets open true' && isButton && !controls && set('open')) pressed ??= true;
     if (controls && fault === 'adds aria-pressed to a control that shows and hides') pressed = false;
     if (fault === 'makes a link with pressed a switch' && kind() === 'link' && attributes.pressed !== undefined) pressed = set('pressed');
   };
@@ -134,6 +142,9 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
 
   const activate = (how: 'click' | 'Enter' | 'Space'): void => {
     if (!drawn() && fault === 'tells the page of a press while it draws nothing') tell({ on: !pressed }, pressed);
+    if (drawn() && kind() === 'refused' && fault === 'keeps a handler that opens a refused address') {
+      followed.push(new URL(attributes.href, BASE).href);
+    }
     if (!drawn() || kind() === 'refused') return;
     if (attributes.disabled !== undefined) {
       if (fault === 'tells the page of a press on a disabled button') tell({ on: !pressed }, pressed);
@@ -141,6 +152,7 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
     }
     if (how === 'Space' && kind() === 'link' && fault !== 'counts Space on a link') return;
     clicks += how === 'Enter' && kind() === 'button' && fault === 'counts Enter twice on a button' ? 2 : 1;
+    if (kind() === 'link') followed.push(new URL(attributes.href, BASE).href);
     if (open !== null) {
       if (open && fault === 'opens but never closes') return;
       open = !open;
@@ -207,10 +219,14 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
   const refusal = seen && kind() === 'refused' ? NOT_ALLOWED : '';
   const visibleText = seen ? [icon, shown, refusal].filter(Boolean).join(' ') : '';
 
-  const linkTo = (): string | null => {
+  /** As a driver: where the link and the expected address resolve alike, the expected one as written. */
+  const linkTo = (expected: unknown): string | null => {
     if (element !== 'link') return null;
-    if (fault === 'keeps only the origin of a web address' && attributes.href.startsWith('http')) return new URL(attributes.href).origin;
-    return attributes.href;
+    const href = fault === 'keeps only the origin of a web address' && attributes.href.startsWith('http')
+      ? new URL(attributes.href).origin : attributes.href;
+    if (typeof expected !== 'string') return href;
+    const resolved = new URL(href, BASE).href;
+    return resolved === new URL(expected, BASE).href ? expected : resolved;
   };
   const nativeType = (): string | null => {
     if (element !== 'button') return null;
@@ -219,6 +235,10 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
     return attributes.type;
   };
 
+  const buttonAtRefused = seen && kind() === 'refused' && fault === 'draws a button where the address is refused';
+  const hasRole = (one: unknown): boolean => role === one
+    || (one === 'button' && (buttonAtRefused || (role === 'link' && fault === 'puts a button inside the link')));
+
   const read = (key: string, expected: unknown): unknown => {
     const list = expected as string[];
     switch (key) {
@@ -226,14 +246,16 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
       case 'noText': return list.filter((entry) => !visibleText.includes(entry));
       case 'nameLacks': return list.filter((entry) => !((fault === 'puts a text icon in the name' ? `${icon} ${name}` : name ?? '')).includes(entry));
       case 'noElement': return list.filter((entry) => !(markup && seen && (attributes.icon ?? '').includes(`<${entry}`)));
-      case 'role': return role === expected ? role : null;
-      case 'noRole': return role === expected || fault === 'puts a button inside the link' ? null : expected;
-      case 'anyRole': return role;
+      case 'role': return hasRole(expected) ? expected : null;
+      case 'noRole': return hasRole(expected) ? null : expected;
+      case 'noRoles': return list.filter((entry) => !hasRole(entry));
+      case 'anyRole': return role ?? (buttonAtRefused ? 'button' : null);
       case 'name': return name;
       case 'drawn': return seen;
       case 'partWords': return visibleText.replace(words(), '').trim() !== '';
       case 'nativeType': return nativeType();
-      case 'linkTo': return linkTo();
+      case 'linkTo': return linkTo(expected);
+      case 'followed': return followed;
       case 'pressedState': return element ? pressed : null;
       case 'pressedProperty': return fault === 'reads false where it is no switch' ? pressed ?? false : pressed;
       case 'expandedState': return element ? open : null;

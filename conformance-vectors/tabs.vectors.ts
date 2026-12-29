@@ -76,7 +76,7 @@ export const tabsSuite: ConformanceVectorSuite = {
     group('arrows-go-round', [render(), focus('tab:a'), key('ArrowLeft'), key('ArrowRight')], {
       events: ['a>c', 'c>a'], selected: ['a'], focused: 'tab:a',
     }),
-    group('home-and-end', [render(), activate('b'), key('End'), key('Home')], {
+    group('home-and-end', [render(), activate('b'), focus('tab:b'), key('End'), key('Home')], {
       events: ['a>b', 'b>c', 'c>a'], selected: ['a'], focused: 'tab:a',
     }),
     group('horizontal-list-leaves-up-and-down', [render(), focus('tab:a'), key('ArrowDown'), key('ArrowUp')], {
@@ -141,7 +141,7 @@ export const tabsSuite: ConformanceVectorSuite = {
       selected: ['d'], shown: ['d'], events: ['a>d'],
     }),
     group('chosen-tab-removed', [
-      render(), activate('b'), { do: 'remove', tab: 'b' }, { do: 'remove', tab: 'c' },
+      render(), activate('b'), focus('tab:b'), { do: 'remove', tab: 'b' }, { do: 'remove', tab: 'c' },
     ], { selectedEach: [['c'], ['a']], shown: ['a'], focused: 'tab:a' }),
     group('narrow-list-scrolls-inside-itself', [narrow()], { sideScroll: false, listScrolls: true, tabRows: 1 }),
     group('narrow-list-shows-where-more-follows', [

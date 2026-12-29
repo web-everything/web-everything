@@ -178,11 +178,19 @@
     {
       "name": "change",
       "on": [
-        "we-checkbox",
-        "we-checkbox-group"
+        "we-checkbox"
       ],
       "class": "Event",
-      "description": "The reader's change is done. On a box it is the platform's event. On a group it is a CustomEvent, one for each change; `detail.values` holds the values that are on."
+      "description": "The platform's event: the reader's change is done."
+    },
+    {
+      "name": "change",
+      "on": [
+        "we-checkbox-group"
+      ],
+      "class": "CustomEvent",
+      "detail": "{ values: string[] }",
+      "description": "The reader's change is done, one event for each change; `detail.values` holds the values that are on."
     }
   ],
   "designDecisions": [

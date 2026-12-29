@@ -171,6 +171,27 @@ describe('picture pair write probe', () => {
     p.stop();
   });
 
+  it('keeps an attribute of no namespace apart from one of a namespace named `null`', () => {
+    const p = probe();
+    const node = image(held);
+    node.setAttributeNS('null', 'x:src', 'c.png');
+    // The address was written first, then the other attribute: undoing that one must not change what was written.
+    queue.push(changed(node, 'b.png'), { ...changed(node, 'b.png'), attributeNamespace: 'null' });
+    expect(p.found([held])).toEqual([held]);
+    p.stop();
+  });
+
+  it.each([[0, 1], [1, 0]])('leaves `attachShadow` as it was once all probes are stopped: %i first', (first, last) => {
+    const before = Element.prototype.attachShadow;
+    const probes = [probe(), probe()];
+    const wrapped = Element.prototype.attachShadow;
+    expect(wrapped).not.toBe(before);
+    probes[first].stop();
+    expect(Element.prototype.attachShadow).toBe(wrapped);
+    probes[last].stop();
+    expect(Element.prototype.attachShadow).toBe(before);
+  });
+
   it('counts an added image, and leaves out the page\'s own where the caller says so', () => {
     const node = image(held);
     let own = false;

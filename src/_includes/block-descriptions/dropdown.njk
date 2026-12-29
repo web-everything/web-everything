@@ -90,6 +90,7 @@ class DropList extends HTMLElement {
     this.#internals.setFormValue(this.value);
   }
   get selectedOption() { return this.#selected; }
+  get options() { return this.#options; }              // read-only; given by the attribute
 
   formResetCallback() { this.value = this.getAttribute('value') ?? ''; }
   formStateRestoreCallback(state: string) { this.value = state; }
@@ -228,6 +229,7 @@ window.attributes.upgrade(document.body);</code></pre></we-code-view>
     <tr><td>Attribute <code>value</code></td><td>string</td><td>Initial selection; mirrored to the DOM property.</td></tr>
     <tr><td>Attribute <code>placeholder</code></td><td>string</td><td>Trigger label when nothing is selected.</td></tr>
     <tr><td>Property <code>.value</code></td><td>string</td><td>Form-submittable surface (matches <code>&lt;select&gt;.value</code>).</td></tr>
+    <tr><td>Property <code>.options</code></td><td><code>ReadonlyArray&lt;{ value, label }&gt;</code></td><td>Read-only: the resolved options. The page gives them with the <code>options</code> attribute.</td></tr>
     <tr><td>Property <code>.selectedOption</code></td><td><code>{ value, label } | null</code></td><td>Rich, programmatic access; not form-submittable.</td></tr>
     <tr><td>Event <code>change</code></td><td><code>CustomEvent&lt;{ value, label }&gt;</code></td><td>Re-emitted on commit; consumers bind with <code>on:change="…"</code>.</td></tr>
     <tr><td>Form participation</td><td><code>static formAssociated = true</code></td><td><code>FormData</code>, reset, bfcache restore, <code>setValidity()</code>, <code>&lt;label for&gt;</code>, <code>autocomplete</code> attribute.</td></tr>

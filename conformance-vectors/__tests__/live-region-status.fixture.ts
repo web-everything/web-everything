@@ -51,6 +51,17 @@ export const samples = [
   'says a count or loading text that was taken back',
   'never pauses less than 1 second',
   'never pauses more than 1 second',
+  'keeps a waiting loading message beside its result',
+  'drops a later error that comes while a text waits',
+  'holds back the first of two errors that came together',
+  'says a lost text ahead of a waiting commit',
+  'says a lost text ahead of a waiting move',
+  'lets a lost text wait for ever',
+  'counts only commits toward the turn of a lost text',
+  'keeps counting after a lost text has had its turn',
+  'gives the turn to the text that has waited least',
+  'always lets three commits or moves go ahead of a lost text',
+  'says a written message over and over at its take-back',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -63,9 +74,13 @@ const ORDER = ['error', 'loading', 'count', 'commit', 'move'];
 const rank = (kind: string): number => (ORDER.includes(kind) ? ORDER.indexOf(kind) : ORDER.length);
 const isText = (m: Message) => m.kind === 'loading' || m.kind === 'count';
 
-/** Everything the model writes into its region, with the time of each. */
-export function announce(sends: Message[], pauseMs: number, fault?: Sample): Said[] {
+/** Everything the model writes into its region up to `untilMs`, with the time of each. */
+export function announce(
+  sends: Message[], pauseMs: number, fault?: Sample, lostAfter = 3, untilMs = 60000,
+): Said[] {
   const said: Said[] = [];
+  /** Commits and moves written in a row while a loading or count text waited. */
+  let turns = 0;
   const queue = [...sends].sort((a, b) => a.atMs - b.atMs);
   let waiting: Message[] = [];
   let pauseEnd: number | null = null;
@@ -99,6 +114,9 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
   };
 
   const due = (now: number): number => {
+    const errors = waiting.filter((m) => m.kind === 'error');
+    if (fault === 'holds back the first of two errors that came together'
+      && errors.length > 1 && errors[0].atMs === errors[1].atMs && !said.length) return Math.max(errors[0].atMs + pauseMs, now);
     if (pauseEnd === null) return fault === 'says a message with no settle window' ? now : Math.max(windowStart + SETTLE_MS, now);
     let at = Math.max(pauseEnd, earliest, now);
     const error = waiting.find((m) => m.kind === 'error');
@@ -129,6 +147,9 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
         if (text === undefined) return;
         if (fault === 'clears the region at the take-back of a written message') said.push({ atMs: m.atMs, message: '' });
         if (fault === 'says a written message again at its take-back') said.push({ atMs: m.atMs, message: text });
+        if (fault === 'says a written message over and over at its take-back') {
+          for (let at = m.atMs; at <= untilMs; at += pauseMs) said.push({ atMs: at, message: text });
+        }
         return;
       }
       const gone = waiting[same];
@@ -151,6 +172,10 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
       waiting[same] = m;
       return;
     }
+    const beside = fault === 'keeps a waiting loading message beside its result'
+      && same >= 0 && waiting[same].kind === 'loading' && m.kind === 'count';
+    if (fault === 'drops a later error that comes while a text waits'
+      && m.kind === 'error' && waiting.some((one) => one.kind === 'error') && waiting.some(isText)) return;
     if (same >= 0 && isText(m) && isText(waiting[same]) && fault !== 'gives a newer text of a tag a new place') {
       since.set(m, since.get(waiting[same])!);
       if (late.has(waiting[same])) late.add(m);
@@ -162,7 +187,7 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
       : fault === 'pushes the window although a commit, a move or an error waits' || !held
         || (fault === 'lets a further commit, move or error move the window' && ['commit', 'move', 'error'].includes(m.kind));
     if (pauseEnd === null && pushes) windowStart = m.atMs;
-    if (same >= 0) {
+    if (same >= 0 && !beside) {
       if (fault === 'keeps the place of a replaced commit') { waiting[same] = m; return; }
       waiting.splice(same, 1);
     }
@@ -191,15 +216,27 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
       || (same[0].kind === 'commit' && fault !== 'says the newest commit first')
       || (same[0].kind === 'error' && fault !== 'says the newest error first');
     let next = oldestFirst ? same[0] : same[same.length - 1];
-    // When a count or loading text has the slot, one that has lost before goes first: the longest-waiting tag.
+    // Among loading and count texts, one that has lost goes before one that has not: the longest-waiting tag.
+    // Commits and moves still go first, until so many of them have gone that the lost text has its turn.
     const lost = waiting.filter((m) => late.has(m)).sort((a, b) => since.get(a)! - since.get(b)!);
-    if (isText(next) && lost.length && fault !== 'says a new text before one that has waited') next = lost[0];
+    const allowed = fault === 'always lets three commits or moves go ahead of a lost text' ? 3 : lostAfter;
+    if (lost.length && turns >= allowed && next.kind !== 'error' && fault !== 'lets a lost text wait for ever') {
+      next = fault === 'gives the turn to the text that has waited least' ? lost[lost.length - 1] : lost[0];
+    } else if (isText(next) && lost.length && fault !== 'says a new text before one that has waited') {
+      const ahead = waiting.filter((m) => (m.kind === 'commit' && fault !== 'says a lost text ahead of a waiting commit')
+        || (m.kind === 'move' && fault !== 'says a lost text ahead of a waiting move'));
+      next = ahead.sort((a, b) => order(a) - order(b))[0] ?? lost[0];
+    }
     said.push({ atMs: now, message: next.message });
     if (next.tag !== undefined) written.set(next.tag, next.message);
     const textsStay = fault !== 'drops a count or loading message that is passed';
     const errorsStay = fault !== 'keeps only the latest error';
     waiting = waiting.filter((m) => m !== next && (kept(m) || (isText(m) && textsStay) || (m.kind === 'error' && errorsStay)));
     waiting.filter(isText).forEach((m) => late.add(m));
+    const counted = next.kind === 'commit'
+      || (next.kind === 'move' && fault !== 'counts only commits toward the turn of a lost text');
+    if (!waiting.some(isText) || (isText(next) && fault !== 'keeps counting after a lost text has had its turn')) turns = 0;
+    else if (counted) turns += 1;
     if (next.kind === 'error' && fault === 'drops a waiting commit when it says an error') {
       waiting = waiting.filter((m) => m.kind !== 'commit');
     }
@@ -233,6 +270,7 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
   let now = 0;
   while (queue.length || waiting.length) {
     const at = waiting.length ? due(now) : Infinity;
+    if (Math.min(at, queue[0]?.atMs ?? Infinity) > untilMs) break;
     if (queue.length && queue[0].atMs <= at) {
       const m = queue.shift()!;
       now = m.atMs;
@@ -245,13 +283,18 @@ export function announce(sends: Message[], pauseMs: number, fault?: Sample): Sai
   return said;
 }
 
-/** Runs a case on the model and reads what its `observeVia` asks for. */
+/**
+ * Runs a case on the model and reads what its `observeVia` asks for. A region written more than
+ * `maxWrites` times fails the case: nothing is read from it.
+ */
 export function observe(v: ConformanceVector, fault?: Sample): Record<string, unknown> {
   const [mount, ...sends] = v.steps as unknown as [
-    { pauseMs: number; notAfter?: Record<string, number>; notBefore?: Record<string, number> },
+    { pauseMs: number; lostAfter?: number; untilMs: number; maxWrites: number;
+      notAfter?: Record<string, number>; notBefore?: Record<string, number> },
     ...Message[],
   ];
-  const said = announce(sends, mount.pauseMs, fault);
+  const said = announce(sends, mount.pauseMs, fault, mount.lostAfter, mount.untilMs);
+  if (said.length > mount.maxWrites) return {};
   const at = (message: string) => said.find((one) => one.message === message)?.atMs;
   return {
     said: said.map((one) => one.message),

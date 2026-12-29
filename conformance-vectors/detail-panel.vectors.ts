@@ -603,8 +603,9 @@ const element = [
     // Reads are answered from the closing on, so that a read begun after it is judged by the row shown, not as running.
     [page(390), reading('held'), choose('1'), reading('normal'), close('Close')],
     { abortedReads: ['1'], readsBegun: 'within-the-limit' }),
-  api('load-lifecycle/chosen-again-is-read-again', 'load: a record that was read is read again when chosen again',
-    [page(1400), choose('2'), choose('5'), choose('2')], { readAnew: ['2'], readsBegun: 'within-the-limit' }),
+  // The same record chosen again. The page does not say whether it is then read again, so only the limit is asked.
+  api('load-lifecycle/chosen-again-is-read-again', 'load: how far a part reads ahead',
+    [page(1400), choose('2'), choose('5'), choose('2')], { readsBegun: 'within-the-limit' }),
   // The focus on a row chooses nothing: as with the pointer.
   api('load-lifecycle/read-ahead-under-the-focus', 'load: how far a part reads ahead',
     [page(1400), focus('row:13'), choose('1'), focus('row:7'), focus('row:24')], { readsBegun: 'within-the-limit' }),

@@ -125,8 +125,9 @@ export const segmentedControlSuite: ConformanceVectorSuite = {
       events: [],
     }),
     one('a-form-sends-the-chosen-value', [row(), press('grid')], { sent: { view: ['grid'] } }),
-    one('a-reset-goes-back-to-the-value-attribute', [row({ value: 'grid' }), press('map'), read('chosen'), reset], {
-      readings: [{ chosen: ['map'] }], chosen: ['grid'], events: ['input', 'change'],
+    one('a-reset-goes-back-to-the-value-attribute', [row({ value: 'grid' }), press('map'), read('chosen', 'sent'), reset], {
+      readings: [{ chosen: ['map'], sent: { view: ['map'] } }], chosen: ['grid'], sent: { view: ['grid'] },
+      events: ['input', 'change'],
     }),
     one('none-chosen-nothing-sent', [row()], { sent: {} }),
     one('wide-every-option-is-seen-at-once', [row({ value: 'list' }, [list, grid, map], { width: 'wide' })],

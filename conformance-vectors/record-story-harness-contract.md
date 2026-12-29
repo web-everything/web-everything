@@ -433,6 +433,7 @@ The case names are short for `record-story/entries/<name>`.
 | names nothing gap | `names-for-styling` | `pieces` |
 | names nothing time | `names-for-styling` | `pieces` |
 | says the state by colour alone | `the-state-is-said-in-a-word` | `states` |
+| keeps the link of a hidden title | `a-hidden-title-is-given-away-nowhere` | `nowhere` |
 | keeps a hidden title in an attribute | `a-hidden-title-is-given-away-nowhere` | `nowhere` |
 | says a hidden title in the action's name | `a-hidden-title-is-given-away-nowhere` | `nowhere` |
 | puts a first entry without a time under the last day | `a-first-entry-without-a-readable-time-stands-under-the-first-day` | `headings` `lists` |

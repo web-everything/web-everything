@@ -41,7 +41,10 @@ export const samples = [
   'leaves a refused address clickable', 'blocks script addresses only',
   'does not know the attribute that refuses', 'shows no refusal where there is no address',
   'draws a button for a refused action', 'keeps its first drawing when something is set later',
-  'leaves the place of a hidden title blank',
+  'leaves the place of a hidden title blank', 'keeps the link of a hidden title',
+  'shows a hidden title',
+  'names the action after a title that is hidden',
+  'drops the action with a hidden title', 'takes away what is refused or hidden only with the redraw',
   // The page's own elements (RL-14, RV-18). Each of these fails one case and no other.
   'copies a badge into its place', 'shows the text beside the element', 'places the elements as the page added them',
   'shows only the first element of a place', 'reads a text of the page as markup', 'puts its link around the element',
@@ -178,7 +181,8 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
       const left = shown.filter((one) => one.slot === slot).map(says);
       // An element that is only hidden from sight is still told.
       const still = told && is('hides such an element from sight only') ? titles.map(says) : [];
-      const word = titles.length && is('says nothing at the place of a hidden element') ? [] : [plain.hiddenWord];
+      const word = titles.length && is('says nothing at the place of a hidden element') ? []
+        : [is('shows a hidden title') ? attributes.title : plain.hiddenWord];
       return [...word, ...left, ...still];
     }
     const elements = shown.filter((one) => one.slot === slot);
@@ -239,7 +243,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
     textInOrder: inOrder(seen, 'textInOrder'),
     toldInOrder: inOrder(told, 'toldInOrder'),
     noText: list('noText').filter((part) => !seen.includes(part)),
-    notTold: list('notTold').filter((part) => !told.includes(part)),
+    notTold: list('notTold').filter((part) => !told.includes(part) && !tabStops.some((name) => String(name).includes(part))),
     noElement: list('noElement').filter(() => !markup),
     tabStops,
     saysRefused: saysLinkRefused || plain.observed.saysRefused,
@@ -248,7 +252,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
     elementsClear: !is("lets the row's press area cover an element"),
     warned,
     saysMissing: missing,
-    saysHidden: hidden && place('title', false).length > 0,
+    saysHidden: hidden && place('title', false).some(Boolean),
   };
 }
 
@@ -290,7 +294,30 @@ const SCHEME_FAULT_ADDRESSES = new Set([
   'mailto:review@example.invalid', 'data:text/plain,review',
 ]);
 
+/** What the contract has a driver read in the turn of a refusal or a hidden entry, without waiting. */
+const AT_ONCE = ['noText', 'notTold', 'pressAction', 'followed'];
+
+/** Whether a step refuses a link or hides an entry. */
+function takesAway(step: unknown) {
+  const { do: what, attributes = {}, properties = {} } = step as {
+    do: string; attributes?: Record<string, string>;
+    properties?: { actionLink?: false | { state?: string }; link?: false | { state?: string }; absence?: { reason?: string } };
+  };
+  const refused = (link?: false | { state?: string } | null) => link === false || link?.state === 'refused';
+  return what === 'set' && ('action-refused' in attributes || 'link-refused' in attributes
+    || refused(properties.actionLink) || refused(properties.link) || properties.absence?.reason === 'hidden');
+}
+
 export function runVector(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
+  const observed = runSteps(vector, fault, kind);
+  if (fault !== 'takes away what is refused or hidden only with the redraw' || !vector.steps.some(takesAway)) return observed;
+  // At once such a part still shows what it drew before.
+  const before = runSteps({ ...vector, steps: vector.steps.filter((step) => !takesAway(step)) }, fault, kind);
+  const stale = AT_ONCE.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(observed[key]));
+  return { ...observed, ...Object.fromEntries(stale.map((key) => [key, before[key]])) };
+}
+
+function runSteps(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   if (vector.steps[0].do === 'render-list') return runList(vector, fault);
   return 'elements' in vector.steps[0] ? runElements(vector, fault, kind) : runRow(vector, fault, kind).observed;
 }
@@ -320,7 +347,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
     : given;
   const titleHidden = step.properties.absence?.reason === 'hidden';
   const hiddenWord = titleHidden && !is('leaves the place of a hidden title blank') ? 'Hidden' : '';
-  const titleShown = titleHidden ? hiddenWord : a.title;
+  const titleShown = titleHidden && !is('shows a hidden title') ? hiddenWord : a.title;
   const p = { notes: step.properties.notes, actionLink };
   const narrow = step.width <= 320;
 
@@ -343,7 +370,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   if (is('draws the note lines last first')) lines = [...lines].reverse();
   if (is('joins the note lines into one')) lines = [lines.join(' ')];
 
-  const word = a.action ?? '';
+  const word = titleHidden && is('drops the action with a hidden title') ? '' : a.action ?? '';
   const refused = p.actionLink?.state === 'refused' && !is('links a refused address');
   // A refused link comes without its address; the stand-in is what a part that links it anyway would use.
   const fromObject = p.actionLink?.state === 'absent' ? undefined
@@ -364,12 +391,14 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const dead = !linked && ((is('draws a button that leads nowhere') && (word !== '' || address !== undefined))
     || (refused && is('draws a button for a refused action')));
   const hidden = narrow && is('hides the action on a narrow screen');
-  const stop = is('names the action by its word alone') ? word : `${word}: ${a['action-of'] ?? a.title}`;
+  // The name is made from the title as it is shown, so a hidden one is not in it.
+  const named = is('names the action after a title that is hidden') ? a.title : titleShown;
+  const stop = is('names the action by its word alone') ? word : `${word}: ${a['action-of'] ?? named}`;
   const shown = is('shows the long name instead of the word') ? stop : word;
   const droppedRefusal = refused && is('drops a refused action without a word');
   const wordShown = linked || (refused && !droppedRefusal) || (word !== '' && is('shows the word without an address'));
 
-  const titleStop = a.href ? [a.title] : [];
+  const titleStop = a.href && (!titleHidden || is('keeps the link of a hidden title')) ? [titleShown] : [];
   const actionStop = (linked && !hidden) || dead ? [stop] : [];
   let tabStops = [...titleStop, ...actionStop];
   if (is("reaches the action before the title's link")) tabStops = [...tabStops].reverse();
@@ -413,6 +442,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
     text: list('text').filter((part) => text.includes(part)),
     textInOrder,
     noText: list('noText').filter((part) => !text.includes(part)),
+    notTold: list('notTold').filter((part) => ![text, ...tabStops].some((one) => one.includes(part))),
     noElement: list('noElement').filter(() => !is('reads a note line as markup')),
     tabStops,
     actionWords: wordShown ? shown : '',

@@ -164,6 +164,7 @@
     {
       "name": "isActive",
       "on": ["a"],
+      "class": "RouteLinkBehavior",
       "type": "boolean",
       "readonly": true,
       "description": "Gets whether this link’s route is currently active (RouteLinkBehavior on the host <a>). Read-only."
@@ -410,7 +411,7 @@
     },
     "events": {
       "route-change": {
-        "description": "Fired when the active route has changed, after the page is drawn",
+        "description": "Fired when the active route has changed, after the page is drawn. It may be left out only for a page that is no longer in the document",
         "taxonomy": "notification",
         "detail": {
           "from": "RouteNavigationTarget|null",
@@ -449,7 +450,7 @@
         "provider": "customEvents:route-load-end"
       },
       "route-error": {
-        "description": "Fired once for each load that has failed, after the failed page is drawn and after its route-change, once the router's own work for the visit is done. If that page no longer stands in the router by then, there is no route-change before it. If the router is out of the document by then, it is sent at the document as well",
+        "description": "Fired once for each load that has failed, after the failed page is drawn and after its route-change, once the router's own work for the visit is done. It is never left out; route-change may be missing before it only if that page is no longer in the document. If the router is out of the document by then, it is sent at the document as well",
         "taxonomy": "notification",
         "detail": {
           "route": "MatchedRoute",

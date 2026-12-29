@@ -78,8 +78,8 @@ platform may itself tell that an empty required field is wrong; a driver reports
 
 ## Faulty samples
 
-Each sample MUST fail the keys of its line in the case of its line, and MUST pass every other case. The case names are
-short for `input-family/field/<name>`.
+A sample that fails several cases has a line for each. It MUST fail every key of a line in the case of that line, and
+MUST pass every case for which it has no line. The case names are short for `input-family/field/<name>`.
 
 | Faulty sample | Case | Keys |
 |---|---|---|
@@ -109,6 +109,7 @@ short for `input-family/field/<name>`.
 | calls an empty required field wrong at once | `required-not-wrong-at-start` | `invalid` |
 | sends events when the page sets the value | `value-set-by-the-page` | `events` |
 | does not show the value the page sets | `value-set-by-the-page` | `value` `typed` |
+| does not show the value the page sets | `steps-start-at-the-value-attribute` | `readings` |
 | sends no change event | `typing-sends-events` | `events` |
 | sends change twice | `typing-sends-events` | `events` |
 | builds the input anew when words change | `words-change-while-typing` | `typed` `caret` |
@@ -128,7 +129,11 @@ short for `input-family/field/<name>`.
 | cuts a large number to max | `number-too-large` | `typed` `value` `invalid` `text` `descriptionHas` |
 | raises a small number to min | `number-too-small` | `typed` `value` `invalid` `text` `descriptionHas` |
 | rounds a number to the step | `number-between-two-steps` | `typed` `value` `invalid` `text` `descriptionHas` |
+| rounds a number to the step | `steps-start-at-0-without-min-and-value` | `readings` |
 | does not call a number between two steps wrong | `number-between-two-steps` | `invalid` |
+| does not call a number between two steps wrong | `steps-start-at-the-value-attribute` | `readings` |
+| does not call a number between two steps wrong | `min-starts-the-steps-before-the-value` | `readings` |
+| does not call a number between two steps wrong | `steps-start-at-0-without-min-and-value` | `readings` |
 | does not say what is allowed above max | `number-too-large` | `text` `descriptionHas` |
 | does not say what is allowed below min | `number-too-small` | `text` `descriptionHas` |
 | does not say what is allowed between steps | `number-between-two-steps` | `text` `descriptionHas` |
@@ -136,6 +141,7 @@ short for `input-family/field/<name>`.
 | names the buttons without the label | `less-and-more` | `namedWithLabel` |
 | names both buttons alike | `less-and-more` | `namesDiffer` |
 | counts the steps from 0 | `less-and-more` | `readings` `value` |
+| counts the steps from 0 | `steps-start-at-the-value-attribute` | `readings` |
 | sends no events from the buttons | `less-and-more` | `events` |
 | adds decimals without rounding | `decimals-of-the-step` | `value` `typed` |
 | steps past the ends | `stops-at-the-ends` | `readings` `events` |
@@ -146,6 +152,9 @@ short for `input-family/field/<name>`.
 | does not show the unit | `unit-beside-the-number` | `text` |
 | does not tell the unit | `unit-beside-the-number` | `toldHas` |
 | sends the unit with the value | `unit-beside-the-number` | `sent` |
+| starts the steps at the value attribute before min | `min-starts-the-steps-before-the-value` | `readings` |
+| counts the steps from the number in the field | `steps-start-at-the-value-attribute` | `readings` |
+| counts the steps from the number in the field | `steps-start-at-0-without-min-and-value` | `readings` |
 
 ## Running them against an implementation
 
@@ -168,7 +177,7 @@ need a real browser; elsewhere report those cases as not run.
 | IN-8 | `read-only-sent-and-copied` `disabled-not-sent` | |
 | IN-9 | `empty-and-no-number` | an empty required number field |
 | IN-10 | `number-too-large` `number-too-small` `number-between-two-steps` `page-error-wins` | the wording of what is allowed, beyond naming the limit or the step; when the words appear |
-| IN-11 | `less-and-more` `decimals-of-the-step` `stops-at-the-ends` `arrow-keys-step` `no-steps` | a press on an empty field or between two steps; a `max` that is not on a step; the arrow keys with `no-steps`; how an end is told |
+| IN-11 | `less-and-more` `decimals-of-the-step` `stops-at-the-ends` `arrow-keys-step` `no-steps` `steps-start-at-the-value-attribute` `min-starts-the-steps-before-the-value` `steps-start-at-0-without-min-and-value` | a press on an empty field or between two steps; a `max` that is not on a step; the arrow keys with `no-steps`; how an end is told |
 | IN-12 | `scrolling-changes-nothing` | |
 | IN-13 | `unit-beside-the-number` | where beside the number the unit stands |
 | The focus is seen | `focus-is-seen` | how strong the mark is: a person looks |

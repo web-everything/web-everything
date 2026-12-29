@@ -89,7 +89,7 @@ export const recordStorySuite: ConformanceVectorSuite = {
       row('e1', { at: at('09:00') }, { absence: hidden }),
       row('e2', { at: at('10:00'), href: '/tries/2', action: 'Review', 'action-href': '/reviews/2' }, { absence: hidden }),
     ], {
-      hiddenTitles: ['e1', 'e2'], noText: ['Try 1', 'Try 2'], text: ['Review'], nowhere: ['Try 1', 'Try 2'],
+      hiddenTitles: ['e1', 'e2'], noText: ['Try 1', 'Try 2'], text: ['Review'], nowhere: ['Try 1', 'Try 2', '/tries/2'],
     }),
 
     // RO-2: time.

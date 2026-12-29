@@ -148,6 +148,7 @@ The case names are short for `segmented-control/row/<name>`.
 | sends the words in place of the value | `unknown-value-by-attribute-changes-nothing` | `sent` |
 | sends the words in place of the value | `the-whole-control-disabled` | `readings` |
 | sends the words in place of the value | `a-form-sends-the-chosen-value` | `sent` |
+| sends the words in place of the value | `a-reset-goes-back-to-the-value-attribute` | `readings` `sent` |
 | sends an empty value when none is chosen | `none-chosen-nothing-sent` | `sent` |
 | sends an empty value when none is chosen | `the-chosen-one-removed` | `sent` |
 | hides options although there is room | `wide-every-option-is-seen-at-once` | `seenAtOnce` |
@@ -168,7 +169,8 @@ The case names are short for `segmented-control/row/<name>`.
 | forgets a value that no option has yet | `a-value-before-its-option` | `chosen` |
 | sends events when the option of the value comes | `a-value-before-its-option` | `events` |
 | loses the choice when the options are drawn anew | `options-drawn-anew-keep-the-choice` | `chosen` |
-| clears the choice on a reset | `a-reset-goes-back-to-the-value-attribute` | `chosen` |
+| clears the choice on a reset | `a-reset-goes-back-to-the-value-attribute` | `chosen` `sent` |
+| keeps the old form value on a reset | `a-reset-goes-back-to-the-value-attribute` | `sent` |
 
 ## Running them against an implementation
 

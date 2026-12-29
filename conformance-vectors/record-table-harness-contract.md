@@ -33,7 +33,7 @@ Where the cell of a `focus` step holds an element, put the focus on that element
 | `button` | a button that shows `words`; the page listens on that button for its press |
 | `badge` | a plain element that shows `words` and takes no focus and no press |
 | `field` | a text field for one line, whose label for assistive technology is `name` |
-| `drawing` | a picture with no text in it, with `name`, where given, as its name for assistive technology |
+| `drawing` | a picture with no text in it, with `name`, where given, as its name for assistive technology; by itself it carries no mark of decoration (on the web no `aria-hidden` and no empty `alt`) |
 | `image` | an image with an empty text alternative (on the web `alt=""`), which the page thereby calls decoration |
 | `closed` | an element that shows `words` but lets no code outside it read them (on the web, inside a shadow root of its own), with `name`, where given, as its name for assistive technology |
 
@@ -135,7 +135,7 @@ pass every case for which it has no line.
 | writes an empty text as a blank | `values/an-empty-text-is-missing` | `rows` `whyNot` |
 | writes an empty text as a blank | `element/an-element-with-nothing-to-say-is-missing` | `whyNot` |
 | writes an empty text as a blank | `element/what-names-a-row-is-no-decoration` | `whyNot` |
-| writes an empty text as a blank | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
+| writes an empty text as a blank | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` `reasonsSaid` |
 | takes a zero for missing | `values/zero-false-and-the-text-0-are-values` | `rows` `whyNot` |
 | takes a zero for missing | `figures/a-duration-keeps-a-zero-part` | `rows` |
 | calls an unreadable value no value | `values/unreadable-is-said-and-not-called-missing` | `whyNot` `reasonsSaid` |
@@ -268,13 +268,14 @@ pass every case for which it has no line.
 | shows an element with a link where the link is refused | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `warned` |
 | leaves an element with nothing to say as it is | `element/an-element-with-nothing-to-say-is-missing` | `whyNot` `warned` |
 | leaves an element with nothing to say as it is | `element/what-names-a-row-is-no-decoration` | `whyNot` `warned` |
-| leaves an element with nothing to say as it is | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
+| leaves an element with nothing to say as it is | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` `reasonsSaid` |
 | calls a decoration missing | `element/a-decoration-needs-no-words` | `whyNot` `warned` |
 | calls a decoration missing | `element/a-given-reason-stands-beside-a-decoration` | `warned` |
 | calls a decoration missing | `element/an-image-with-an-empty-alt-is-decoration` | `whyNot` `warned` |
 | calls an image with an empty alt missing | `element/an-image-with-an-empty-alt-is-decoration` | `whyNot` `warned` |
 | takes the element that names a row for decoration | `element/what-names-a-row-is-no-decoration` | `whyNot` `warned` |
-| drops a given reason beside a decoration | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
+| drops a given reason beside a decoration | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` `reasonsSaid` |
+| hides the words of a reason beside a decoration | `element/a-given-reason-stands-beside-a-decoration` | `reasonsSaid` |
 | leaves the focus nowhere when the element that had it goes | `element/an-element-that-goes-leaves-the-focus-on-the-part` | `focusOn` |
 | does not see a link that is refused later | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
 | does not see a link that is refused later | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
@@ -318,7 +319,7 @@ reads them. Each rule below says what has no case.
 | RV-15 | `values/a-column-of-hidden-values-stays` | what the composer of a page may leave out: it is asked of the page |
 | RV-16 | `redraw/*` | folds that a reader opened, focus on a region or a button, an attribute or column changed, and that a redraw is not announced |
 | RV-17 | | a warning to a developer is nothing a reader or a page observes, and it is a SHOULD |
-| RV-18 | `element/*` | words that change later, an element that cannot be looked into, and markup as a text (a row's cases in the Record List suite hold these); that the page may style its element |
+| RV-18 | `element/*` | words that change later, an element that cannot be looked into outside a refusal, and markup as a text (a row's cases in the Record List suite hold these); that the page may style its element |
 | RS-1 | `names/what-is-drawn-carries-its-name` | the names of a part that a case does not draw |
 | RS-2 | `names/*`, `tones/an-unknown-word-or-a-missing-value-has-no-tone`, `hidden/*` | |
 | RS-3 | | asked of the page that styles the part |
