@@ -7,11 +7,17 @@ import type { ConformanceVectorSuite } from './schema.js';
 const contract = '@webeverything/record-treemap';
 
 type Lists = Record<string, unknown>;
-type Extra = { lang?: string; width?: number; textSize?: number; direction?: 'rtl'; motion?: 'reduce'; attributes?: Record<string, string> };
+type Fit = Record<number, 'all' | 'name-and-share' | 'name' | 'none'>;
+type Extra = {
+  lang?: string; width?: number; window?: number; fit?: Fit; textSize?: number; direction?: 'rtl'; motion?: 'reduce';
+  attributes?: Record<string, string>;
+};
 
 const render = (properties: Lists, extra: Extra = {}) => ({
   do: 'render',
   width: extra.width ?? 800,
+  ...(extra.window ? { window: extra.window } : {}),
+  ...(extra.fit ? { fit: extra.fit } : {}),
   ...(extra.textSize ? { textSize: extra.textSize } : {}),
   ...(extra.lang ? { lang: extra.lang } : {}),
   ...(extra.direction ? { direction: extra.direction } : {}),
@@ -22,7 +28,8 @@ const render = (properties: Lists, extra: Extra = {}) => ({
 const press = (...on: unknown[]) => ({ do: 'press', on });
 const focus = (...on: unknown[]) => ({ do: 'focus', on });
 const key = (name: 'Enter' | ' ') => ({ do: 'key', key: name });
-const set = (change: { attributes?: Record<string, string | null>; properties?: Lists }) => ({ do: 'set', ...change });
+const hover = (...on: unknown[]) => ({ do: 'hover', on });
+const set = (change: { attributes?: Record<string, string | null>; properties?: Lists; width?: number }) => ({ do: 'set', ...change });
 
 const vector = (id: string, steps: ConformanceVectorSuite['vectors'][number]['steps'], expect: Record<string, unknown>) => {
   const deep = Object.keys(expect).filter((name) => expect[name] !== null && typeof expect[name] === 'object');
@@ -84,6 +91,16 @@ const withoutTable = { rowOrder: [], rowsReached: [], rowOpens: [], amounts: {},
 
 const search = 'https://app.example/search';
 
+const everyPart = ['name', 'amount', 'share'];
+const fullText = ['name', 'amount', 'share', 'note'];
+/** Two records with a note on the first, and a unit. */
+const noted = () => flat([5, 3], { notes: ['two teams'] });
+const hours = { unit: 'h' };
+/** A row for each of the two records, with everything whole. */
+const wholeRows = {
+  rowNames: ['Search', 'Billing'], amounts: { 0: 5, 1: 3 }, shares: { 0: 63, 1: 38 }, notes: { 0: 'two teams' },
+};
+
 export const recordTreemapSuite: ConformanceVectorSuite = {
   standard: 'record-treemap',
   contract,
@@ -144,6 +161,20 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     map('unassigned/comes-last-and-looks-neutral', flat([3, 9, 2], {
       labels: ['Search', 'no team', 'Billing'], unassigned: at(1, true),
     }), { boxes: [0, 2, 1], areas: [2, 1, 6], rowOrder: [0, 2, 1], neutralApart: true }),
+    map('unassigned/large-stands-by-itself-after-other', flat([3, 9, 2, 1], {
+      labels: ['Search', 'no team', 'Billing', 'Reports'], unassigned: at(1, true),
+    }), {
+      boxes: [0, 'other', 1], areas: [2, 2, 6], boxNames: ['Search', 'no team'], otherSays: [2, 3], unassignedBeside: {},
+      rowOrder: [0, 2, 3, 1],
+    }, { attributes: { 'max-boxes': '3' } }),
+    map('unassigned/small-goes-into-other-and-is-named', flat([9, 7, 5, 1], {
+      labels: ['Search', 'Billing', 'Reports', 'no team'], unassigned: at(3, true),
+    }), {
+      boxes: [0, 1, 'other'], areas: [4, 3, 3], otherSays: [2, 6], unassignedBeside: { 3: 5 },
+    }, { attributes: { 'max-boxes': '3' } }),
+    map('unassigned/too-small-is-alone-in-other', flat([600000, 400000, 1], {
+      labels: ['Search', 'Billing', 'no team'], unassigned: at(2, true),
+    }), { boxes: [0, 1, 'other'], otherSays: [1, 1], unassignedBeside: { 2: 0 } }),
     map('unassigned/inside-a-box', {
       keys: ['zq-a', 'zq-b', 'zq-c'], labels: ['Search', 'Index', 'no step'], parents: [null, 'zq-a', 'zq-a'],
       values: [2, 1, 6], unassigned: at(2, true),
@@ -205,15 +236,63 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
       }),
       press('row', 1),
     ], { trail: ['All work', 'Tiny'], boxes: [2], events: [[null, 'zq-b']], focusOn: 'rows' }),
-    map('rows/a-long-name-is-cut-in-its-box-only', flat([5, 3], {
-      labels: ['Everything that has to do with the quarterly billing run and its exceptions', 'Search'],
+
+    // Words in a box.
+    map('words/all-fit', noted(), {
+      boxWords: { 0: everyPart, 1: everyPart }, boxPartWords: [], boxSays: { 0: fullText, 1: everyPart },
+    }, { attributes: hours, fit: { 0: 'all', 1: 'all' } }),
+    map('words/the-amount-is-left-out-first', noted(), {
+      boxWords: { 0: ['name', 'share'], 1: everyPart }, boxPartWords: [],
+    }, { attributes: hours, fit: { 0: 'name-and-share', 1: 'all' } }),
+    map('words/then-the-share', noted(), {
+      boxWords: { 0: ['name'], 1: everyPart }, boxPartWords: [],
+    }, { attributes: hours, fit: { 0: 'name', 1: 'all' } }),
+    map('words/the-name-is-left-out-last', noted(), {
+      boxWords: { 0: [], 1: [] }, boxPartWords: [], boxSays: { 0: fullText, 1: everyPart }, edgesSeen: true, ...wholeRows,
+    }, { attributes: hours, fit: { 0: 'none', 1: 'none' } }),
+    map('words/a-long-name-of-one-word-is-never-broken', flat([5, 3], {
+      labels: ['Quarterlybillingrunreconciliationexceptionsandfollowupsofthewholeyear', 'Search'],
     }), {
-      rowNames: ['Everything that has to do with the quarterly billing run and its exceptions', 'Search'], spills: false,
-    }, { width: 240 }),
+      rowNames: ['Quarterlybillingrunreconciliationexceptionsandfollowupsofthewholeyear', 'Search'], spills: false,
+      boxWords: { 0: [], 1: everyPart }, boxPartWords: [],
+    }, { width: 240, fit: { 0: 'none', 1: 'all' } }),
+    vector('words/the-full-text-on-hover', [
+      render(noted(), { attributes: hours, fit: { 0: 'none', 1: 'all' } }), hover('box', 0),
+    ], { tipBefore: {}, tip: { 0: fullText } }),
+    vector('words/the-full-text-on-focus', [
+      render(tree({ notes: ['two teams'] }), { attributes: hours, fit: { 0: 'none', 1: 'all', 4: 'all' } }),
+      focus('box', 0),
+    ], { tipBefore: {}, tip: { 0: fullText }, focusOn: ['box', 0] }),
+    vector('words/a-box-without-words-still-opens', [
+      render(tree(), { fit: { 0: 'none', 1: 'none', 4: 'none' } }), press('box', 0),
+    ], { boxWordsBefore: { 0: [], 1: [], 4: [] }, ...intoSearch }),
+    vector('words/a-box-without-words-still-leads', [
+      render(flat([5, 3], { links: [null, '/billing'] }), { fit: { 0: 'none', 1: 'none' } }), focus('box', 1),
+    ], {
+      boxWords: { 0: [], 1: [] }, boxStops: [1], boxLinks: { 1: 'https://app.example/billing' },
+      boxKeyLinks: { 1: 'https://app.example/billing' },
+    }),
 
     // Looks and room.
     map('look/edges-are-seen-without-colour', flat([5, 5, 5, 5]), { edgesSeen: true }),
     map('room/a-narrow-window', tree(), { cutOff: false, stacked: true }, { width: 240 }),
+    map('room/at-480-the-boxes-share-the-width', tree(), { boxes: [0, 1, 4], stacked: false }, { width: 480 }),
+    map('room/below-480-one-below-the-other', tree(), {
+      stacked: true, wholeWidth: true, topDown: [0, 1, 4], cutOff: false,
+    }, { width: 479 }),
+    map('room/a-narrow-part-in-a-wide-window', tree(), { stacked: true, wholeWidth: true }, { width: 400, window: 1280 }),
+    map('room/a-window-of-320-reaches-everything', tree(), {
+      stacked: true, cutOff: false, boxStops: [0, 1], rowsReached: [0, 1, 4], rowOpens: [0, 1],
+    }, { width: 320, window: 320 }),
+    map('room/a-low-amount-is-still-44-high', flat([900, 90, 2]), {
+      boxes: [0, 1, 2], topDown: [0, 1, 2], lowBoxes: [], heightsInOrder: true, higherForMore: true,
+    }, { width: 320 }),
+    map('room/other-is-as-high-as-its-amount-asks', flat([9, 7, 6, 4, 2]), {
+      topDown: [0, 1, 'other'], lowBoxes: [], heightsInOrder: true,
+    }, { width: 320, attributes: { 'max-boxes': '3' } }),
+    vector('room/side-by-side-again-when-it-grows', [render(tree(), { width: 400 }), set({ width: 800 })], {
+      stackedBefore: true, stacked: false, events: [],
+    }),
     map('room/large-text', tree(), { cutOff: false, rowsReached: [0, 1, 4] }, { width: 320, textSize: 200 }),
     map('room/right-to-left', tree(), { trailStart: 'right', cutOff: false, boxes: [2, 3, 0] }, {
       direction: 'rtl', attributes: { level: 'zq-a' },
