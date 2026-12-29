@@ -19,7 +19,7 @@ describe('the way a driver looks at the end of a turn', () => {
     ['at once', (draw) => draw()],
     ['in a microtask', (draw) => queueMicrotask(draw)],
     ['after a promise', (draw) => { void Promise.resolve().then(() => null).then(draw); }],
-    ['in a microtask that others set off', (draw) => nested(50, draw)],
+    ['in the last microtask that counts, the 1,000th in a row', (draw) => nested(1000, draw)],
   ])('sees a part that draws %s', async (_, later) => {
     expect(await look(later)).toEqual({ inTurn: true, drawn: true });
   });
@@ -32,6 +32,7 @@ describe('the way a driver looks at the end of a turn', () => {
       port1.onmessage = () => { port1.close(); draw(); };
       port2.postMessage(null);
     }],
+    ['in the microtask after that, the 1,001st in a row', (draw) => nested(1001, draw)],
     ['in a timeout that a microtask sets', (draw) => queueMicrotask(() => { setTimeout(draw, 0); })],
   ])('does not see a part that draws %s, though that is due', async (_, later) => {
     expect(await look(later)).toEqual({ inTurn: false, drawn: true });

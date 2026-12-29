@@ -63,7 +63,7 @@ by column.
 | `textRead` | the expected texts that assistive technology gets from the part |
 | `noElement` | the expected element names of which the part has no element made from a host text |
 | `covered` | per record, `[used, of]` of the partial count written in its cells, or `null` |
-| `linkTargets` | per cell that has a link, the full address that a press on it would follow. On the web it is read from the property `href` of the `link` piece (RS-3), and is an empty text where that gives no address. For the page's own element it is read from the link in that element. After all other keys are read, the driver also presses each of these links with a pointer and catches the address that the browser then tries to open, in this window or another, without letting the page leave. Where that is no address, or another one than `href` gives, the entry is `not as pressed` |
+| `linkTargets` | per cell that has a link, the full address that a press on it would follow. On the web it is read from the property `href` of the `link` piece (RS-3), and is an empty text where that gives no address. For the page's own element it is read from the link in that element. After all other keys are read, the driver also presses each of these links with a pointer and catches the address that the browser then tries to open, in this window or another, without letting the page leave. Where that is no address, or another one than `href` gives, the entry is `not as pressed`. It presses the text of each cell with a refused link too: where the browser then tries to open an address, `refused, but followed` is added |
 | `refusedSaid` | per record, whether visible words say that a link of the record is not allowed |
 | `originsShown` | per record, the origin (scheme, host and port) written beside its link, or `null` |
 | `warnsAddress` | whether visible words say that a link's text names another address |
@@ -104,7 +104,7 @@ by column.
 | `rowStays` | whether the row that holds the focus stands at the same height in the window as the row that held it before the last `set`, within 1 CSS pixel. The window is at most 600 CSS pixels high, so that the page scrolls. After `focus`, wait until the page has stopped scrolling |
 | `scrollKept` | whether what scrolls sideways stands where it stood before the last `set` |
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
-| `drawnInTurn` | whether the rows and values of the last `render` or `set` stood in the part when the microtasks of that turn had run, and were those that are drawn at the end. On the web the driver looks in the script that hands the change over: straight after the change it awaits 1,000 microtasks one after the other (`microtasksRun` of `@webeverything/conformance-vectors` does it), and nothing else, and then reads. No timer, message or frame can come in between, so a part that draws in one of these gives `false`, and one that draws in a microtask `true`. A look in a later task does not count: the part may have drawn before it |
+| `drawnInTurn` | whether the rows and values of the last `render` or `set` stood in the part when the microtasks of that turn had run, and were those that are drawn at the end. On the web the driver looks in the script that hands the change over: straight after the change it awaits 1,000 microtasks one after the other (`microtasksRun` of `@webeverything/conformance-vectors` does it), and nothing else, and then reads. No timer, message or frame can come in between, so a part that draws in one of these gives `false`, and one that draws in a microtask `true`. A microtask that others set off counts up to the 1,000th in a row, as RT-5 says; what is drawn after it gives `false`. A look in a later task does not count: the part may have drawn before it |
 | `elementsIn` | per element that a reader sees in a cell, `[record, column, id]`, record by record and in a record column by column; an element that the case did not give has the id `built` |
 | `elementsKept` | of those, the `id` of each that is the very element the driver built, not a copy or a rebuilt one, unchanged by the table |
 | `insideLooks` | for each element inside an element of the page that a reader sees in a cell, in order, `[id, piece, same]`: the `id` of the page's element, the part name of the inner one, and which of `size`, `padding`, `border` and `background` (computed, in that order) are the same as for the same page element drawn outside any table |
@@ -232,6 +232,12 @@ pass every case for which it has no line.
 | gives the newest reading no mark | `trend/the-last-mark-is-for-the-newest-reading-only` | `markedBefore` |
 | marks an older reading where the newest cannot be read | `trend/an-unreadable-newest-reading-passes-its-mark-to-no-other` | `marked` |
 | writes no address on a link and follows it by a script | `links/another-origin-is-shown` | `linkTargets` |
+| follows a refused address by a script | `links/only-a-plain-web-address-is-linked` | `linkTargets` |
+| follows a refused address by a script | `links/a-refused-link-keeps-its-text-and-says-so` | `linkTargets` |
+| follows a refused address by a script | `element/a-refused-address-does-not-come-back-in-an-element` | `linkTargets` |
+| follows a refused address by a script | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `linkTargets` |
+| follows a refused address by a script | `element/a-refused-link-does-not-come-back-in-an-element` | `linkTargets` |
+| follows a refused address by a script | `element/a-refusal-that-comes-later-takes-the-elements-out` | `linkTargets` |
 | sends the press on a link elsewhere | `links/another-origin-is-shown` | `linkTargets` |
 | stops the press on a link | `links/another-origin-is-shown` | `linkTargets` |
 | drops a column that is for wide screens | `narrow/values-stay-reachable-and-said-where` | `reached` |
