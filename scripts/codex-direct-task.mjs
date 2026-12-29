@@ -127,7 +127,7 @@ import { withCodexUsage } from './lib/codex-usage-ledger.mjs';
 import { admissionLockRoot } from './readiness/heavy-admission.mjs';
 
 import {
-  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_TIER_EFFORT, assertCodexModel, resolveCodexEffort, parseRolloutUsageBucket,
+  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, CODEX_TIER_EFFORT, assertCodexModel, resolveCodexEffort, parseRolloutUsageBucket,
 } from './lib/codex-model-routing.mjs';
 import { resolveCodexTaskRoute } from './lib/codex-task-route.mjs';
 
@@ -292,7 +292,8 @@ export function buildCodexDirectTaskArgv({
   ({ model, effort } = route);
   // #4194 — REVIEW MODE runs Codex under its own `read-only` sandbox: a review seat reads the checkout and reports
   // findings; it must never edit anything. Every other caller keeps `workspace-write`, unchanged.
-  const argv = ['exec', '--json', '-s', review ? 'read-only' : 'workspace-write', '--skip-git-repo-check', '-C', cwd];
+  // Every start (build, review, resume) runs without web search and connected apps.
+  const argv = ['exec', ...CODEX_OUTSIDE_ACCESS_OFF, '--json', '-s', review ? 'read-only' : 'workspace-write', '--skip-git-repo-check', '-C', cwd];
   if (outputSchemaFile !== undefined) {
     if (typeof outputSchemaFile !== 'string' || !outputSchemaFile.trim()) {
       throw new TypeError('codex-direct-task: `outputSchemaFile` must be a non-empty path when given');
@@ -1153,8 +1154,9 @@ export async function runCodexDirectExec({
   return new Promise((resolvePromise, reject) => {
     let child;
     try {
-      child = spawnFn(cli, argv, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], detached: true,
-        env: review ? env : { ...env, PATH: codexShimPath(env), ...(tempRoot ? { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot } : {}) } });
+      // The build starts without variables it doesn't need.
+      const { SSH_AUTH_SOCK, SSH_AGENT_PID, ...childEnv } = review ? env : { ...env, PATH: codexShimPath(env), ...(tempRoot ? { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot } : {}) };
+      child = spawnFn(cli, argv, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], detached: true, env: childEnv });
     } catch (e) {
       reject(Object.assign(new Error(`codex-direct-task: could not start \`${cli}\`: ${e.message}`, { cause: e }), { code: e.code, errno: e.errno }));
       return;

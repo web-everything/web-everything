@@ -88,7 +88,7 @@ import {
 import { tmpdir, homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { CODEX_EFFORT_MAP, CODEX_MODEL, assertCodexModel } from './codex-model-routing.mjs';
+import { CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, assertCodexModel } from './codex-model-routing.mjs';
 import { resolveCodexTaskRoute } from './codex-task-route.mjs';
 import { resolveAiRouting, aiRoutingInputs } from './ai-routing.mjs';
 
@@ -434,6 +434,7 @@ export function buildCodexJudgeArgv({
   }
   const argv = [
     'exec',
+    ...CODEX_OUTSIDE_ACCESS_OFF,
     '--json',
     '--output-schema', schemaFile,
     '--output-last-message', outputLastMessageFile,
