@@ -45,6 +45,26 @@ describe('picture pair on the model', () => {
     expect(judgePicturePair(v, runVector(v)).passed).toBe(true);
   });
 
+  it('reads each observation once, so a second answer changes nothing', () => {
+    const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
+    const right = runVector(v);
+    const answers = (...given: unknown[]) => Object.defineProperty({ ...right }, 'unseenAfterHold', {
+      enumerable: true, get: () => (given.length > 1 ? given.shift() : given[0]),
+    });
+    for (const first of [undefined, 'not settled', 'wrong']) {
+      expect(judgePicturePair(v, answers(first, 'not settled', right.unseenAfterHold))).toMatchObject({ passed: false, wrong: ['unseenAfterHold'] });
+      expect(judgePicturePair(v, answers(first, right.unseenAfterHold)).passed).toBe(false);
+    }
+  });
+
+  it('ends at the first place of a long empty list of keys to take out', () => {
+    const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
+    const long: 'modal'[] = [];
+    long.length = 2 ** 32 - 1;
+    expect(() => judgePicturePair(v, runVector(v), long)).toThrow('undefined is not a web-only key');
+    expect(judgePicturePair(v, runVector(v), ['modal', 'modal']).takenOut).toEqual(['modal']);
+  });
+
   it('takes out the web-only keys and no other', () => {
     const v = cases.find((one) => short(one.id) === 'held/marked-while-open')!;
     expect(() => judgePicturePair(v, runVector(v), ['pinch', 'modal'])).not.toThrow();

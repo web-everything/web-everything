@@ -45,6 +45,7 @@ export const samples = [
   'shows a hidden title',
   'names the action after a title that is hidden',
   'drops the action with a hidden title', 'takes away what is refused or hidden only with the redraw',
+  'keeps the link of a hidden title until the redraw', 'shows the title without its link',
   // The page's own elements (RL-14, RV-18). Each of these fails one case and no other.
   'copies a badge into its place', 'shows the text beside the element', 'places the elements as the page added them',
   'shows only the first element of a place', 'reads a text of the page as markup', 'puts its link around the element',
@@ -295,7 +296,7 @@ const SCHEME_FAULT_ADDRESSES = new Set([
 ]);
 
 /** What the contract has a driver read in the turn of a refusal or a hidden entry, without waiting. */
-const AT_ONCE = ['noText', 'notTold', 'pressAction', 'followed'];
+const AT_ONCE = ['noText', 'notTold', 'pressTitle', 'pressAction', 'followed'];
 
 /** Whether a step refuses a link or hides an entry. */
 function takesAway(step: unknown) {
@@ -310,10 +311,12 @@ function takesAway(step: unknown) {
 
 export function runVector(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const observed = runSteps(vector, fault, kind);
-  if (fault !== 'takes away what is refused or hidden only with the redraw' || !vector.steps.some(takesAway)) return observed;
-  // At once such a part still shows what it drew before.
+  const late = fault === 'takes away what is refused or hidden only with the redraw' ? AT_ONCE
+    : fault === 'keeps the link of a hidden title until the redraw' ? ['pressTitle'] : [];
+  if (!late.length || !vector.steps.some(takesAway)) return observed;
+  // At once such a part still has what it drew before.
   const before = runSteps({ ...vector, steps: vector.steps.filter((step) => !takesAway(step)) }, fault, kind);
-  const stale = AT_ONCE.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(observed[key]));
+  const stale = late.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(observed[key]));
   return { ...observed, ...Object.fromEntries(stale.map((key) => [key, before[key]])) };
 }
 
@@ -398,7 +401,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const droppedRefusal = refused && is('drops a refused action without a word');
   const wordShown = linked || (refused && !droppedRefusal) || (word !== '' && is('shows the word without an address'));
 
-  const titleStop = a.href && (!titleHidden || is('keeps the link of a hidden title')) ? [titleShown] : [];
+  const titleStop = a.href && !is('shows the title without its link') && (!titleHidden || is('keeps the link of a hidden title')) ? [titleShown] : [];
   const actionStop = (linked && !hidden) || dead ? [stop] : [];
   let tabStops = [...titleStop, ...actionStop];
   if (is("reaches the action before the title's link")) tabStops = [...tabStops].reverse();
@@ -449,6 +452,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
     actionPieces: is('names the action piece as a link too') ? ['action', 'link'] : ['action'],
     rowPressIsLink: !is('follows the title from a script on the row'),
     // Without a link a press follows nothing.
+    pressTitle: titleStop.length ? a.href : null,
     pressAction: covered || inside || heard ? a.href : is('sends the action to the record') ? (a.href ?? null)
       : linked || is('leaves a refused address clickable') || (refused && is('draws a button for a refused action')) ? address ?? null : null,
     pressRowSafe: presses.filter((press) => !press.inActionBox).every((press) => !press.followsAction),

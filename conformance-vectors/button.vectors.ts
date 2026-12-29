@@ -12,7 +12,9 @@ const setProperties = (properties: Record<string, unknown>) => ({ do: 'set', pro
 const press = (key: 'click' | 'Enter' | 'Space') => ({ do: 'activate', with: key });
 const panel = { do: 'page', id: 'panel', text: 'The panel' };
 /** What a refused address leaves: no link, no button, the words as text, and a press that opens nothing. */
-const refused = { noRoles: ['link', 'button'], text: ['Docs'], partWords: true, followed: [] };
+/** The roles that a press works on. */
+const pressed = ['link', 'button', 'menuitem', 'switch', 'tab', 'checkbox', 'radio', 'option'];
+const refused = { noRoles: pressed, text: ['Docs'], partWords: true, followed: [] };
 
 /** One case: every key of `expect` is read, and lists and objects are compared by their contents. */
 const vector = (id: string, steps: ConformanceVector['steps'], expect: Record<string, unknown>): ConformanceVector => {

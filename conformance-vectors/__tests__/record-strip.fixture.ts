@@ -33,7 +33,7 @@ export const samples = [
   'shows more in a tooltip than the name says', 'says nothing of a tone without a text', 'takes any shape for shares',
   'takes a max-cells of zero as a limit', 'drops the sign of a max-cells below zero',
   'draws every cell together once the room runs out', 'takes small cells together across a large one',
-  'ends the list before twelve groups', 'warns of a whole beside a hidden size',
+  'ends the list before twelve groups', 'ends the list after ten groups where there are more than twelve', 'warns of a whole beside a hidden size',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -150,7 +150,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const listed = summary !== null && !is('lists the cells beside the summary') ? [] : items;
   const cutShort = is('ends a long list without saying how many follow') && listed.length > 10;
   // A list ended early with its rest counted is complete, but not before twelve groups.
-  const early = is('ends the list before twelve groups') && listed.length > 10;
+  const early = (is('ends the list before twelve groups') && listed.length > 10)
+    || (is('ends the list after ten groups where there are more than twelve') && listed.length > 12);
   const nameItems = cutShort || early ? listed.slice(0, 10) : listed;
   const follow = early ? [String(listed.slice(10).reduce((total, item) => total + item[2], 0))] : [];
 
@@ -225,6 +226,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     images: is('draws the cells without one image') ? 0 : nothing && !is('draws a strip with no cell') ? 0 : 1,
     nameStart: label,
     nameItems,
+    firstItems: nameItems.slice(0, ((vector.expect as Record<string, unknown>).firstItems as unknown[] | undefined)?.length ?? 0),
     nameHas: list('nameHas').filter((part) => name.includes(part) && !(markup && part.startsWith('<'))),
     nameCounts: counts,
     listComplete: !cutShort,

@@ -73,17 +73,24 @@ export function judgePicturePair(
   observed: Readonly<Record<string, unknown>>,
   takenOut: readonly ('pinch' | 'modal')[] = [],
 ) {
-  // The list is read once, by its places; what is checked here is what is left out and what is reported.
-  const omitted = Array.from({ length: takenOut.length }, (_, i) => takenOut[i]);
-  for (const key of omitted) {
+  // The list is read once, by its places, and ends at the first wrong one; what is checked here is what is left out and
+  // what is reported.
+  const omitted: ('pinch' | 'modal')[] = [];
+  const { length } = takenOut;
+  for (let i = 0; i < length; i += 1) {
+    const key = takenOut[i];
     if (key !== 'pinch' && key !== 'modal') throw new Error(`${String(key)} is not a web-only key`);
+    if (!omitted.includes(key)) omitted.push(key);
   }
   const expected = vector.expect as Readonly<Record<string, unknown>>;
   const keys = vector.observeVia.filter((key) => !(omitted as readonly string[]).includes(key));
+  /** Each observation, read once; every check below looks at this one value. */
+  const got = new Map(keys.map((key) => [key, Object.prototype.hasOwnProperty.call(observed, key) ? observed[key] : undefined]));
   /** Keys that the observation does not give itself: left out, `undefined`, or only inherited. */
-  const incomplete = keys.filter((key) => !Object.prototype.hasOwnProperty.call(observed, key) || observed[key] === undefined);
-  const notSettled = keys.filter((key) => !incomplete.includes(key) && observed[key] === 'not settled');
-  const wrong = keys.filter((key) => incomplete.includes(key) || JSON.stringify(observed[key]) !== JSON.stringify(expected[key]));
+  const incomplete = keys.filter((key) => got.get(key) === undefined);
+  const notSettled = keys.filter((key) => got.get(key) === 'not settled');
+  const wrong = keys.filter((key) => incomplete.includes(key) || notSettled.includes(key)
+    || JSON.stringify(got.get(key)) !== JSON.stringify(expected[key]));
   return {
     id: vector.id, passed: wrong.length === 0, wrong, notSettled, takenOut: omitted,
     ...(incomplete.length ? { incomplete } : {}),

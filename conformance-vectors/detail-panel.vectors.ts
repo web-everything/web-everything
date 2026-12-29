@@ -52,9 +52,15 @@ function keepsTheLimit(reads: unknown, steps: ReadonlyArray<Step>): boolean {
   type Read = { id: string; shown: string | null; running: boolean };
   // A read counts only for a record that has a row in the list.
   const listed = rowsFrom(1, 24);
-  if (!Array.isArray(reads) || reads.length === 0 || !everyPlace(reads, (read: Partial<Read> | null | undefined) => typeof read?.id === 'string'
-    && listed.includes(read.id) && (read.shown === null || typeof read.shown === 'string') && typeof read.running === 'boolean')) return false;
-  const all = reads as Read[];
+  // Each read is taken over once, by its place, into a list of our own: what is checked is what is judged, and no method of
+  // the driver's list is asked.
+  const all: Read[] = [];
+  if (!Array.isArray(reads) || !everyPlace(reads, (read: Partial<Read> | null | undefined) => {
+    const [id, shown, running] = [read?.id, read?.shown, read?.running];
+    if (typeof id !== 'string' || !listed.includes(id) || !(shown === null || typeof shown === 'string') || typeof running !== 'boolean') return false;
+    all.push({ id, shown, running });
+    return true;
+  }) || all.length === 0) return false;
   /** Every record that a step shows: a chosen row, and the record of the page's address. */
   const chosen = steps.flatMap((step) => (step.do === 'choose' ? [step.row!] : step.do === 'render' && step.record ? [step.record] : []));
   /** The row shown at the end. */
@@ -103,8 +109,9 @@ function same(a: unknown, b: unknown): boolean {
   if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return a === b;
   // A list is gone through by its places, up to the first that differs.
   if (Array.isArray(a) && Array.isArray(b)) {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i += 1) if ((i in a) !== (i in b) || !same(a[i], b[i])) return false;
+    const { length } = a;
+    if (length !== b.length) return false;
+    for (let i = 0; i < length; i += 1) if ((i in a) !== (i in b) || !same(a[i], b[i])) return false;
     return true;
   }
   const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>];
@@ -147,10 +154,11 @@ export function judgeDetailPanel(
 
 /**
  * Whether every place of a list passes. Each is read by its number, so an empty one gives `undefined` and the list's own
- * iterator is not asked. The first that fails ends it, and no copy of the list is made.
+ * iterator is not asked. The length is read once, and the first that fails ends it.
  */
 function everyPlace(list: readonly unknown[], passes: (entry: any) => boolean): boolean {
-  for (let i = 0; i < list.length; i += 1) if (!passes(list[i])) return false;
+  const { length } = list;
+  for (let i = 0; i < length; i += 1) if (!passes(list[i])) return false;
   return true;
 }
 

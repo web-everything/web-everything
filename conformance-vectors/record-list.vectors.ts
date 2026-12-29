@@ -112,8 +112,8 @@ export const recordListSuite: ConformanceVectorSuite = {
       tabStops: ['Review: the second try'], actionWords: 'Review',
     }),
     row('title-link-and-action', { ...both, state: 'New', end: '3 days' }, {}, {
-      tabStops: [title, own], nested: false, textInOrder: [title, 'New', '3 days', 'Review'], pressAction: '/reviews/7',
-      pressRowSafe: true, rowPressIsLink: true, actionClear: true,
+      tabStops: [title, own], nested: false, textInOrder: [title, 'New', '3 days', 'Review'], pressTitle: '/items/7',
+      pressAction: '/reviews/7', pressRowSafe: true, rowPressIsLink: true, actionClear: true,
     }),
     row('no-address-no-action', { action: 'Review' }, {}, { tabStops: [], noText: ['Review'] }),
     row('absent-action-link-is-no-action', { action: 'Review' }, { actionLink: { kind: 'address', state: 'absent' } }, {
@@ -142,13 +142,13 @@ export const recordListSuite: ConformanceVectorSuite = {
       tabStops: [own], pressAction: '/reviews/7',
     }, 800, { attributes: { 'action-href': '/reviews/7' } }),
     row('a-hidden-title-has-no-link', { href: '/items/7' }, { absence: { reason: 'hidden' } }, {
-      tabStops: [], noText: [title], saysHidden: true,
+      tabStops: [], pressTitle: null, noText: [title], saysHidden: true,
     }),
     row('hidden-title-set-later', review, {}, {
       noText: [title], notTold: [title], saysHidden: true, actionShown: true,
     }, 800, { properties: { absence: { reason: 'hidden' } } }),
     row('a-title-hidden-later-loses-its-link', { href: '/items/7' }, {}, {
-      tabStops: [], noText: [title], saysHidden: true,
+      tabStops: [], pressTitle: null, noText: [title], saysHidden: true,
     }, 800, { properties: { absence: { reason: 'hidden' } } }),
     row('action-link-wins-over-action-href',review, {
       actionLink: { kind: 'record', state: 'resolved', href: '/reviews/9', standard: 'review', id: '9' },
