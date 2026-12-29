@@ -1134,20 +1134,28 @@ export async function runFixCli(argv = [], {
     const payCarried = async (record, head) => {
       if (!record?.push) { pendingRearm.clear(launch.repo, pr); return true; }
       const { at, ...debt } = record.push;
+      // The record around it is younger than the push it carries: the push keeps its own seven days.
+      if (Date.now() - at >= PENDING_REARM_MAX_AGE_MS) return dropDebt(head);
       debt.rearmed = true;
       const settled = await postFixEnd(head, debt.previous, debt);
       settlePending(settled, head, at, { ...debt, asks: record.asks, asksVersion: record.asksVersion });
       return settled;
     };
-    const sayDropped = () => {
-      const dropped = pendingRearm.expired?.(launch.repo, pr);
-      if (!dropped) return;
-      writeErr(`fix-run: PR #${pr} dropped an unfinished hand-back for ${dropped.sha}, older than 7 days\n`);
+    const dropDebt = sha => {
+      writeErr(`fix-run: PR #${pr} dropped an unfinished hand-back for ${sha}, older than 7 days\n`);
       // Said once: the record goes only when the request has been told.
       try {
-        postComment(`${DROPPED_DEBT_HEADING}\n\nThe hand-back of the repair at \`${dropped.sha}\` was not finished within 7 days. Check that the current head has its review.`);
+        postComment(`${DROPPED_DEBT_HEADING}\n\nThe hand-back of the repair at \`${sha}\` was not finished within 7 days. Check that the current head has its review.`);
         pendingRearm.clear(launch.repo, pr);
-      } catch { writeErr(`fix-run: PR #${pr} could not say that the hand-back was dropped; a later run tries again\n`); }
+        return true;
+      } catch {
+        writeErr(`fix-run: PR #${pr} could not say that the hand-back was dropped; a later run tries again\n`);
+        return false;
+      }
+    };
+    const sayDropped = () => {
+      const dropped = pendingRearm.expired?.(launch.repo, pr);
+      if (dropped) dropDebt(dropped.sha);
     };
     // A record without the pushing run's facts (an older launcher wrote it) is only re-armed: nothing is guessed.
     const payPush = async (record, head) => {
@@ -1184,10 +1192,12 @@ export async function runFixCli(argv = [], {
         || (view.statusCheckRollup ?? []).some(c => FAILED_CHECK_CONCLUSIONS.includes(String(c?.conclusion || c?.state || '').toUpperCase()))
         || (Array.isArray(pending.asks) && askKeys(comments, pending.asksVersion === 2).some(key => !pending.asks.includes(key)))
         || comments.some(c => isOperatorAuthored(c) && Date.parse(c.createdAt) > Number(pending.at));
+      // A carried push past its seven days is dropped, not paid: the asking fixer is told of no payment.
+      const lapsed = pending.kind === 'evidence' && Date.now() - pending.push?.at >= PENDING_REARM_MAX_AGE_MS;
       let settled;
       if (pending.kind === 'evidence') { rearmReview(); settled = await payCarried(pending, head); }
       else settled = await payPush(pending, head);
-      return { code: 0, paid: settled, newJob: newJob || closed() };
+      return { code: 0, paid: lapsed ? null : settled, newJob: newJob || closed() };
     }
     const { rearmReview, rearm, postComment, postFixEnd, settlePending, payCarried, payPush, sayDropped, closed } = payments();
     // Recover only at the recorded tip. An evidence marker precedes publication, so it alone cannot prove that

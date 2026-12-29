@@ -119,9 +119,10 @@ export function buildAdvisoryFixComment({ actor = 'conveyor fix agent' } = {}) {
   ].join('\n');
 }
 
-/** The first line of the record of a repair whose note a newer one overtook before its mark was posted. Distinct
- *  from {@link ADVISORY_FIX_COMMENT_MARKER}: it answers no note, so only the episode count reads it. */
-export const OVERTAKEN_REPAIR_MARKER = '🔧 conveyor fix — repair of an earlier advisory note';
+/** The first line of the record of a repair whose note a newer one overtook before its mark was posted. It answers
+ *  nothing newer, so it does not open like a fixer's turn: of the thread readers, only the episode count reads it, and
+ *  an accept carried forward takes it for a machine note. */
+export const OVERTAKEN_REPAIR_MARKER = '🔔 conveyor — repair of an earlier advisory note, counted';
 
 /** Pure: what tells one advisory note from any other. */
 export function advisoryNoteKey(c) {

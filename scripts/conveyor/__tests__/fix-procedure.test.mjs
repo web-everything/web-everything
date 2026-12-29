@@ -646,6 +646,15 @@ describe('fixBegin pays an owed repair hand-back before a repair', () => {
     expect(out.claim).not.toBeNull();
   });
 
+  it('pays nothing on a begin that repeats its own, and keeps the claim', async () => {
+    await begin(async () => ({ paid: null, newJob: false }));
+    let asked = 0;
+    const again = await begin(async () => { asked += 1; return paidNothingNew(); });
+    expect(asked).toBe(0);
+    expect(again.r.ok).toBe(true);
+    expect(again.claim).not.toBeNull();
+  });
+
   it('neither pays nor refuses on a withdrawal', async () => {
     let asked = 0;
     const out = await begin(async () => { asked += 1; return paidNothingNew(); }, { draft: true, reason: 'withdrawn' });

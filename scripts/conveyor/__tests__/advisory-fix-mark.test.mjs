@@ -18,6 +18,8 @@ import {
 import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
 import { CONVERTED_ADVISORY_NOTE_MARKER, renderConvertedAdvisoryNote } from '../../lib/review-escalation.mjs';
 import { STAND_DOWN_MARKER } from '../stand-down.mjs';
+import { openOperatorSendBacks } from '../../lib/operator-send-backs.mjs';
+import { isKnownMachineBody } from '../../lib/accept-carry-forward.mjs';
 
 const AUTOMATION = { login: 'web-everything' };
 const FRESH_NOTE = `${ADVISORY_NOTE_MARKER}\n\nan ordinary advise-step advisory note`;
@@ -41,6 +43,17 @@ describe('a repair of a note that a newer one overtook', () => {
 
   it('takes no record from an unknown login', () => {
     expect(countCompletedAdvisoryEpisodes([older, newer, record({ login: 'fixture-stranger' })])).toBe(0);
+  });
+
+  it('leaves an earlier send-back open when a later one follows it', () => {
+    const ask = (id, hour) => ({ id, author: { login: 'chalbert' }, createdAt: `2026-11-20T${hour}:00:00Z`,
+      body: `🔁 review — changes requested\n\nRecorded by chalbert\n\nRequest ${id}.` });
+    const open = openOperatorSendBacks({ comments: [ask('sb-a', 11), record(), ask('sb-b', 13)] });
+    expect(open.map(item => item.id)).toEqual(['sb-a', 'sb-b']);
+  });
+
+  it('stays a machine note to a carried accept', () => {
+    expect(isKnownMachineBody(record().body, record())).toBe(true);
   });
 });
 

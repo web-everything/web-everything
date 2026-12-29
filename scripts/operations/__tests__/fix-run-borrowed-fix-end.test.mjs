@@ -8,7 +8,7 @@ import { runFixCli, defaultPendingRearm } from '../fix-run.mjs';
 import { buildFixEndComment, FIX_END_MARKER } from '../../conveyor/fix-procedure.mjs';
 import { planReconcile } from '../../conveyor/reconcile-core.mjs';
 import { ADVISORY_NOTE_MARKER } from '../../conveyor/advisory-round-count.mjs';
-import { buildAdvisoryFixComment, countCompletedAdvisoryEpisodes, ADVISORY_FIX_COMMENT_MARKER } from '../../conveyor/advisory-fix-mark.mjs';
+import { buildAdvisoryFixComment, buildOvertakenRepairComment, advisoryNoteKey, countCompletedAdvisoryEpisodes,ADVISORY_FIX_COMMENT_MARKER } from '../../conveyor/advisory-fix-mark.mjs';
 
 // CI lifecycle labels have their own suite; this fixture checks completion publication's GitHub calls.
 vi.mock('../../conveyor/fix-push-ci.mjs', () => ({ markFixPushAwaitingCi: vi.fn() }));
@@ -73,6 +73,8 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
     if (args[0] === 'rev-parse') return queue.shift();
     return '';
   };
+  const releaseClaim = vi.fn(async () => ({ released: [] }));
+  const recordOutcome = vi.fn(({ outcome }) => outcomes.push(outcome));
   const sleep = vi.fn(async () => {});
   const spawn = vi.fn(async () => { live.push(...during); });
   const io = { run, sleep, weRoot: '/fixture/we', readPrompt: () => 'BRIEF', removePrompt: () => {},
@@ -86,8 +88,8 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
       return [launchFinding, ...live];
     }, resolveProvider: () => ({ spawn }), readLease: () => ({ holder: 'fixture-lease' }),
     pendingRearm: store ?? { read: () => owed, write: (...args) => saved.push(structuredClone(args)), clear: () => {} }, recordPush: () => {},
-    timingPolicy: { pushAfterCi: false }, persistEvidence: () => {}, releaseClaim: async () => ({ released: [] }),
-    recordOutcome: ({ outcome }) => outcomes.push(outcome), recordRouted: () => ({}), appendLoopRow: () => {}, write: () => {},
+    timingPolicy: { pushAfterCi: false }, persistEvidence: () => {}, releaseClaim,
+    recordOutcome, recordRouted: () => ({}), appendLoopRow: () => {}, write: () => {},
     writeErr: line => stderr.push(line),
     ...(evidence ? { readFile: path => (path.endsWith('.fix-evidence.md') ? evidence : null) } : {}),
     ...(payOnly ? { payOnly: { pr: '7', repo: 'fixture/example', who: 'fixture-fixer' } } : {}) };
@@ -99,7 +101,7 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
     expect(calls.filter(([cmd, resource, verb]) => cmd === 'gh'
       && (resource !== 'pr' || !['view', 'comment'].includes(verb)))).toEqual([]);
     return result;
-  }, calls, posted, stderr, saved, outcomes, sleep, pushes, spawn };
+  }, calls, posted, stderr, saved, outcomes, sleep, pushes, spawn, releaseClaim, recordOutcome };
 }
 
 const fixEndLines = stderr => stderr.filter(line => line.includes('fix-end'));
@@ -442,6 +444,51 @@ describe('the debt of a borrowed repair', () => {
     expect(owedNow()).toBeNull();
   });
 
+  // The push an evidence record carries keeps its own seven days, however young the record around it is.
+  const carried = async (age, options = {}) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.parse(at(11)));
+    try {
+      await push({ readFails: true });
+      const { sha, at: pushedAt, kind, ...facts } = owedNow();
+      clock.mockReturnValue(pushedAt + 6 * 24 * 3_600_000);
+      store.write('fixture/example', '7', NEW, Date.now(), 'evidence', { asks: facts.asks, asksVersion: 2, push: { at: pushedAt, ...facts } });
+      clock.mockReturnValue(pushedAt + age);
+      const fixture = borrowedRepair({ store, heads: [NEW], shown: [NEW], ...options });
+      const out = await fixture.run();
+      expect(fixture.spawn).not.toHaveBeenCalled();
+      return { out, fixture, left: owedNow() };
+    } finally { clock.mockRestore(); }
+  };
+  const WEEK = 7 * 24 * 3_600_000;
+
+  it('charges a carried push just before its deadline', async () => {
+    const { fixture, left } = await carried(WEEK - 1);
+    expect(counts(fixture)).toEqual([1, 1]);
+    expect(dropped(fixture)).toEqual([]);
+    expect(left).toBeNull();
+  });
+
+  it('drops an expired carried push with the notice and never charges it', async () => {
+    const { fixture, left } = await carried(WEEK);
+    expect(counts(fixture)).toEqual([0, 0]);
+    expect(dropped(fixture)).toHaveLength(1);
+    expect(dropped(fixture)[0]).toContain(NEW);
+    expect(left).toBeNull();
+  });
+
+  it('reports no payment for a fixer when the carried push had expired', async () => {
+    const { out, fixture } = await carried(WEEK, { payOnly: true });
+    expect(out.paid).toBeNull();
+    expect(counts(fixture)).toEqual([0, 0]);
+    expect(dropped(fixture)).toHaveLength(1);
+  });
+
+  it('keeps the expired carried push, uncharged, when the notice fails', async () => {
+    const { fixture, left } = await carried(WEEK, { failOn: DROPPED, postFails: 'HTTP 502' });
+    expect(counts(fixture)).toEqual([0, 0]);
+    expect(left).toMatchObject({ sha: NEW, kind: 'evidence' });
+  });
+
   it('posts its ending past a comment that only looks like one', async () => {
     const lookalike = { author, createdAt: at(11), body: `${FIX_END_MARKER}\n\nA note: \`x\` released the fix claim at \`${NEW.slice(0, 9)}\`.` };
     const fixture = await push({ during: [lookalike] });
@@ -461,8 +508,36 @@ describe('the debt of a borrowed repair', () => {
       const out = await fixture.run();
       expect(fixture.spawn).not.toHaveBeenCalled();
       expect(fixture.calls.filter(c => String(c[1]).endsWith('lane-pool.mjs'))).toEqual([]);
+      // The claim is the asking fixer's: a pay-only start neither gives it back nor records an outcome of its own.
+      expect(fixture.releaseClaim).not.toHaveBeenCalled();
+      expect(fixture.recordOutcome).not.toHaveBeenCalled();
       return { out, fixture };
     };
+
+    it('leaves evidence with an open send-back to a repair', async () => {
+      await push({ readFails: true });
+      const { sha, at: pushedAt, kind, ...facts } = owedNow();
+      store.write('fixture/example', '7', NEW, Date.now(), 'evidence', { asks: facts.asks, asksVersion: 2, push: { at: pushedAt, ...facts } });
+      const { out, fixture } = await pay({ thread: [verdict(OLD, 10), sendBack(12)] });
+      expect(out.paid).toBeNull();
+      expect(fixture.posted).toEqual([]);
+      expect(rearmCalls(fixture.calls)).toEqual([]);
+      expect(owedNow()).toMatchObject({ sha: NEW, kind: 'evidence' });
+    });
+
+    it('reports new work when the operator has commented since the push', async () => {
+      await push({ readFails: true });
+      const comment = { author: { login: 'chalbert' }, createdAt: new Date(Date.now() + 60_000).toISOString(), body: 'Please look at the export again.' };
+      expect((await pay({ thread: [verdict(OLD, 10), comment] })).out).toMatchObject({ newJob: true });
+    });
+
+    it('posts its record past a copy by an unknown login', async () => {
+      await push({ readFails: true });
+      const notes = [verdict(OLD, 10), verdict(NEW, 12)];
+      const body = buildOvertakenRepairComment({ actor: 'fixture-fixer', noteKey: advisoryNoteKey(notes[0]) });
+      const { fixture } = await pay({ thread: [...notes, { author: { login: 'fixture-stranger' }, createdAt: at(13), body }] });
+      expect(fixture.posted).toContain(body);
+    });
 
     it('posts what a borrowed run left owed and reports no new work', async () => {
       await push({ readFails: true });
@@ -712,7 +787,7 @@ describe('the fix-end of a borrowed repair', () => {
     const fixture = borrowedRepair({ during: [verdict(OLD, 11)] });
     expect((await fixture.run()).code).toBe(0);
     // Only the record of the overtaken note: no mark and no ending that would answer the newer one.
-    expect(fixture.posted).toEqual([expect.stringMatching(/^🔧 conveyor fix — repair of an earlier advisory note/)]);
+    expect(fixture.posted).toEqual([expect.stringMatching(/^🔔 conveyor — repair of an earlier advisory note, counted/)]);
     expect(fixEndLines(fixture.stderr)).toEqual([expect.stringContaining(newer)]);
   });
 
