@@ -59,7 +59,7 @@ record numbers written as text.
 | `boxWords` | by record, for each box but `other`, which of `name`, `amount` and `share` are seen whole in it, in that order; an empty list for a box with none |
 | `boxWordsBefore` | what `boxWords` was before the last step |
 | `boxPartWords` | the records of the boxes that show a part of a name, an amount or a share: cut off, or ended with dots |
-| `boxSays` | by record, for each box but `other`, which of `name`, `amount`, `share`, `note`, `origin` and `warning`, in that order, the name that assistive technology gives the box holds in full, whether or not the pointer or the focus is on it. `origin` and `warning` are what they are for `tip` |
+| `boxSays` | by record, for each box but `other`, which of `name`, `amount`, `share`, `note`, `origin` and `warning`, in that order, the name that assistive technology gives the box holds in full; for a box that is a link, the name and the description of that link itself, taken together, and nothing that stands only around it; whether or not the pointer or the focus is on it. `origin` and `warning` are what they are for `tip` |
 | `tip` | by record, which of `name`, `amount`, `share`, `note`, `origin` and `warning`, in that order, are seen in full because the pointer is over that box or the focus is on it, beyond what the box and the rows show without either. A name or a note is in full only as the page gave it, signs of markup included. `origin` is the origin (scheme, host and port) of the link that the box is, and `warning` the words that say that its text names another address. A record with none is not in the answer |
 | `tipBefore` | what `tip` was before the last step |
 | `unassignedBeside` | by record, for each record of what belongs to nothing that the words beside the map name because it is in the box for several records, the share written there in whole per cent, a share written as less than one counting as 0; `null` where no share is written |
@@ -519,7 +519,7 @@ pass every case for which it has no line.
 | leaves out the words beside the map with the table | `table/the-words-beside-the-map-stay` | `aside` `asideRecords` `unplaced` |
 | keeps a row for what is too small to press | `table/a-box-too-small-to-press-gets-no-row` | `rowOrder` `rowOpens` |
 | makes no link of a box | `words/a-box-without-words-still-leads` | `boxStops` `boxLinks` `boxKeyLinks` |
-| makes no link of a box | `links/a-box-that-opens-nothing-is-its-link` | `boxLinks` `boxLinkNames` `boxOrigins` `boxStops` |
+| makes no link of a box | `links/a-box-that-opens-nothing-is-its-link` | `boxLinks` `boxLinkNames` `boxSays` `boxOrigins` `boxStops` |
 | makes no link of a box | `links/the-keyboard-follows-the-link-of-a-box` | `boxStops` `boxKeyLinks` `boxLinkNames` |
 | makes no link of a box | `links/a-refused-address-leaves-a-plain-box` | `boxStops` `boxLinks` `boxKeyLinks` `boxLinkNames` |
 | makes no link of a box | `links/a-password-or-another-scheme-is-refused` | `boxStops` `boxLinks` `boxKeyLinks` |
@@ -548,14 +548,14 @@ pass every case for which it has no line.
 | gives a linked box to the keyboard only | `links/an-object-says-where-it-leads` | `boxLinks` |
 | gives a linked box to the keyboard only | `links/an-object-of-another-form-is-no-link` | `boxLinks` |
 | gives a linked box to the keyboard only | `links/the-link-of-a-hidden-record-is-given-nowhere` | `boxLinks` |
-| gives a linked box no name | `links/a-box-that-opens-nothing-is-its-link` | `boxLinkNames` |
+| gives a linked box no name | `links/a-box-that-opens-nothing-is-its-link` | `boxLinkNames` `boxSays` |
 | gives a linked box no name | `links/the-keyboard-follows-the-link-of-a-box` | `boxLinkNames` |
 | gives a linked box no name | `links/a-refused-address-leaves-a-plain-box` | `boxLinkNames` |
 | gives a linked box no name | `words/where-a-box-without-words-leads-on-hover` | `boxSays` |
 | gives a linked box no name | `words/where-a-box-without-words-leads-on-focus` | `boxSays` |
 | gives a linked box no name | `words/another-site-and-no-warning` | `boxSays` |
 | gives a linked box no name | `words/a-warning-and-no-other-site` | `boxSays` |
-| does not say where a box leads | `links/a-box-that-opens-nothing-is-its-link` | `boxOrigins` |
+| does not say where a box leads | `links/a-box-that-opens-nothing-is-its-link` | `boxSays` `boxOrigins` |
 | does not say where a box leads | `links/an-object-says-where-it-leads` | `boxOrigins` |
 | does not say where a box leads | `words/where-a-box-without-words-leads-on-hover` | `boxSays` `boxOrigins` `tip` |
 | does not say where a box leads | `words/where-a-box-without-words-leads-on-focus` | `boxSays` `boxOrigins` `tip` |
@@ -634,6 +634,7 @@ pass every case for which it has no line.
 | gives a box only the words it shows as its name | `words/where-a-box-without-words-leads-on-focus` | `boxSays` |
 | gives a box only the words it shows as its name | `words/another-site-and-no-warning` | `boxSays` |
 | gives a box only the words it shows as its name | `words/a-warning-and-no-other-site` | `boxSays` |
+| gives a box only the words it shows as its name | `links/a-box-that-opens-nothing-is-its-link` | `boxSays` |
 | leaves the note out of the name of a box | `words/all-fit` | `boxSays` |
 | leaves the note out of the name of a box | `words/the-name-is-left-out-last` | `boxSays` |
 | shows the full text unasked | `words/the-full-text-on-hover` | `tipBefore` `tip` |
@@ -728,9 +729,15 @@ pass every case for which it has no line.
 | gives the origin of a linked box only on hover and focus | `words/where-a-box-without-words-leads-on-hover` | `boxSays` |
 | gives the origin of a linked box only on hover and focus | `words/where-a-box-without-words-leads-on-focus` | `boxSays` |
 | gives the origin of a linked box only on hover and focus | `words/another-site-and-no-warning` | `boxSays` |
+| gives the origin of a linked box only on hover and focus | `links/a-box-that-opens-nothing-is-its-link` | `boxSays` |
 | gives the warning of a linked box only on hover and focus | `words/where-a-box-without-words-leads-on-hover` | `boxSays` |
 | gives the warning of a linked box only on hover and focus | `words/where-a-box-without-words-leads-on-focus` | `boxSays` |
 | gives the warning of a linked box only on hover and focus | `words/a-warning-and-no-other-site` | `boxSays` |
+| gives a link only the name of its record | `words/where-a-box-without-words-leads-on-hover` | `boxSays` |
+| gives a link only the name of its record | `words/where-a-box-without-words-leads-on-focus` | `boxSays` |
+| gives a link only the name of its record | `words/another-site-and-no-warning` | `boxSays` |
+| gives a link only the name of its record | `words/a-warning-and-no-other-site` | `boxSays` |
+| gives a link only the name of its record | `links/a-box-that-opens-nothing-is-its-link` | `boxSays` |
 | gives a hidden amount in the text on hover and focus | `hidden/the-text-on-hover-gives-no-hidden-number` | `nowhere` `sameWhateverHidden` |
 | gives a hidden amount in the text on hover and focus | `hidden/the-text-on-focus-gives-no-hidden-number` | `nowhere` `sameWhateverHidden` |
 | reads the text on hover as markup | `words/the-text-on-hover-is-never-markup` | `tip` `noElement` |

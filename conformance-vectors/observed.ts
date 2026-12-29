@@ -8,6 +8,10 @@
 
 const own = (value: object, key: string | number) => Object.prototype.hasOwnProperty.call(value, key);
 
+/** The most values that one key may hold in all, and how deep they may lie in each other. No case comes near either. */
+export const MOST_VALUES = 100_000;
+export const DEEPEST = 100;
+
 /** Stands in for an observation that could not be copied. It is like nothing that a case expects. */
 const NOT_COPIED = Symbol('an observation that could not be copied');
 
@@ -24,25 +28,47 @@ export function takeOver(
   for (const key of keys) {
     if (taken.has(key)) continue;
     let value: unknown = NOT_COPIED;
-    try { value = orInherited.includes(key) || own(observed, key) ? copyOf(observed[key], []) : undefined; } catch { /* it cannot be read or copied, and that is what is judged */ }
+    try { value = orInherited.includes(key) || own(observed, key) ? copyOf(observed[key], { seen: new Map(), left: MOST_VALUES }, 0) : undefined; } catch { /* it cannot be read or copied, and that is what is judged */ }
     taken.set(key, value);
   }
   return taken;
 }
 
-/** A copy of plain data: texts, numbers, booleans, `null`, `undefined`, and lists and objects of these. Else it throws. */
-function copyOf(value: unknown, around: readonly object[]): unknown {
+/** The copy of each object met under one key (`null` while it is being copied), and how many more values may be read. */
+interface Copying { readonly seen: Map<object, unknown>; left: number }
+
+/** Whether it is a list of the language itself, also one of another window, and none of a class that extends it. */
+function isPlainList(value: object): value is unknown[] {
+  if (!Array.isArray(value)) return false;
+  const above = Object.getPrototypeOf(value) as object | null;
+  const top = Array.isArray(above) ? Object.getPrototypeOf(above) as object | null : null;
+  return top !== null && Object.getPrototypeOf(top) === null;
+}
+
+/**
+ * A copy of plain data: texts, numbers, booleans, `null`, `undefined`, and lists and objects of these. Else it throws. An
+ * object that stands in several places is read once and has one copy, so it cannot say something else in each place.
+ */
+function copyOf(value: unknown, copying: Copying, depth: number): unknown {
+  copying.left -= 1;
+  if (copying.left < 0 || depth > DEEPEST) throw new RangeError('more than a case can hold');
   if (value === null || ['undefined', 'string', 'number', 'boolean'].includes(typeof value)) return value;
-  if (typeof value !== 'object' || around.includes(value)) throw new TypeError('not plain data');
-  const inside = [...around, value];
+  if (typeof value !== 'object') throw new TypeError('not plain data');
+  const { seen } = copying;
+  const before = seen.get(value);
+  if (before === null) throw new TypeError('an object inside itself');
+  if (before !== undefined) return before;
+  seen.set(value, null);
   if (Array.isArray(value)) {
+    if (!isPlainList(value)) throw new TypeError('not plain data');
     const { length } = value;
     const list: unknown[] = [];
     for (let i = 0; i < length; i += 1) {
       // An empty place is no value, and it ends the copy of a list that is long and empty.
       if (!own(value, i)) throw new TypeError('a list with an empty place');
-      list.push(copyOf(value[i], inside));
+      list.push(copyOf(value[i], copying, depth + 1));
     }
+    seen.set(value, list);
     return list;
   }
   // A plain object, also one of another window, has nothing above it but the one object where every chain ends.
@@ -53,8 +79,9 @@ function copyOf(value: unknown, around: readonly object[]): unknown {
   const copy = Object.create(null) as Record<string, unknown>;
   for (const key of Object.keys(value)) {
     if (!own(value, key)) throw new TypeError('an object that changes while it is read');
-    copy[key] = copyOf((value as Record<string, unknown>)[key], inside);
+    copy[key] = copyOf((value as Record<string, unknown>)[key], copying, depth + 1);
   }
+  seen.set(value, copy);
   return copy;
 }
 

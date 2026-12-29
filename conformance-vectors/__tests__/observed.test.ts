@@ -1,6 +1,7 @@
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { detailPanelSuite, judgeDetailPanel } from '../detail-panel.vectors.js';
-import { same, takeOver } from '../observed.js';
+import { DEEPEST, MOST_VALUES, same, takeOver } from '../observed.js';
 import { judgePicturePair, picturePairSuite } from '../picture-pair.vectors.js';
 import type { ConformanceVector } from '../schema.js';
 
@@ -166,6 +167,55 @@ describe('what a judge takes over', () => {
     expect(like(odd, {})).toBe(false);
     expect(like({}, {})).toBe(true);
     for (const value of [new Date(0), new Set(), new Map(), new (class Empty {})()]) expect(like(value, {})).toBe(false);
+  });
+
+  it('tells an own key named __proto__ that holds an object from another key', () => {
+    const odd = takeOver({ value: JSON.parse('{ "__proto__": {} }') as unknown }, ['value']).get('value');
+    for (const other of [{ x: 1 }, { x: {} }, {}]) expect(same(odd, other)).toBe(false);
+    expect(same(odd, JSON.parse('{ "__proto__": {} }'))).toBe(true);
+  });
+
+  it('reads an object that stands in several places once, and gives it one copy', () => {
+    const ids = ['9', '5', '6'];
+    let reads = 0;
+    const row = { get id() { reads += 1; return ids[reads - 1]; } };
+    const list = takeOver({ list: [row, row, { inside: row }] }, ['list']).get('list');
+    expect(reads).toBe(1);
+    expect(same(list, [{ id: '9' }, { id: '9' }, { inside: { id: '9' } }])).toBe(true);
+  });
+
+  it('reads a list once however often it is shared, and reads it again under another key', () => {
+    let reads = 0;
+    let shared: unknown[] = [];
+    Object.defineProperty(shared, 0, { enumerable: true, get: () => { reads += 1; return reads; } });
+    const leaf = shared;
+    for (let level = 0; level < 40; level += 1) shared = [shared, shared];
+    expect(takeOver({ shared }, ['shared']).get('shared')).toBeInstanceOf(Array);
+    expect(reads).toBe(1);
+    const both = takeOver({ one: leaf, two: leaf }, ['one', 'two']);
+    expect([both.get('one'), both.get('two')]).toEqual([[2], [3]]);
+  });
+
+  it('takes a list of a class for no plain data, and one of another window for a list', () => {
+    class More extends Array<unknown> {}
+    const bare = Object.setPrototypeOf([true, false], null) as unknown;
+    const likeList = (value: unknown) => same(takeOver({ value }, ['value']).get('value'), [true, false]);
+    for (const value of [More.from([true, false]), bare]) expect(likeList(value)).toBe(false);
+    expect(likeList([true, false])).toBe(true);
+    expect(likeList(runInNewContext('[true, false]'))).toBe(true);
+  });
+
+  it('stops at more values, or deeper ones, than a case can hold', () => {
+    const copied = (value: unknown) => typeof takeOver({ value }, ['value']).get('value') !== 'symbol';
+    const nested = (levels: number) => { let one: unknown = 0; for (let i = 0; i < levels; i += 1) one = [one]; return one; };
+    expect([copied(nested(DEEPEST)), copied(nested(DEEPEST + 1))]).toEqual([true, false]);
+    // The list itself counts as one of the values.
+    expect([copied(Array(MOST_VALUES - 1).fill(0)), copied(Array(MOST_VALUES).fill(0))]).toEqual([true, false]);
+    const endless: object = new Proxy({}, { get: () => endless, ownKeys: () => ['a', 'b'],
+      getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true, value: 1 }) });
+    const fresh = (): object => new Proxy({}, { get: (_, key) => (typeof key === 'symbol' ? undefined : fresh()), ownKeys: () => ['a', 'b'],
+      getOwnPropertyDescriptor: () => ({ enumerable: true, configurable: true, value: 1 }) });
+    expect([copied(endless), copied(fresh())]).toEqual([false, false]);
   });
 
   it('takes no key inside a value that is inherited by the time it is read', () => {

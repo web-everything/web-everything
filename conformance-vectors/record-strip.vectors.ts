@@ -141,6 +141,7 @@ export const recordStripSuite: ConformanceVectorSuite = {
       texts: steps(60), sizes: from(1, 60).map(() => 1), tones: from(1, 60).map((n) => (n % 2 ? 'success' : 'error')),
     }, {
       wideEnough: true, cutOff: false, mixedCells: true, mixedUnlikeTones: true, listComplete: true,
+      firstItems: steps(12).map((text) => [null, text, 1]),
     }, { width: 100 }),
     share('share/only-neighbours-too-narrow-are-drawn-together', {
       texts: ['pack', 'road', 'sign', 'wait'], sizes: [1, 1000, 1, 1],
