@@ -54,7 +54,7 @@ key, one sample that breaks that key MUST fail.
 |---|---|
 | `buttonTold` | whether the control has a button that is told as a button |
 | `opensMenu` | whether that button is told to open a menu |
-| `expanded` | whether that button is told that its menu is open |
+| `expanded` | `true` when that button is told that its menu is open, `false` when it is told that it is closed; `null`: it is told neither |
 | `buttonName` | the accessible name of the button; empty: none |
 | `buttonShows` | the words that are seen on the button |
 | `menuName` | the accessible name of the list; empty: none |
@@ -103,13 +103,22 @@ The case names are short for `menu/button/<name>`.
 | does not tell the button as a button | `says-that-it-opens-a-menu` | `buttonTold` |
 | does not tell the button as a button | `no-item-left` | `buttonTold` |
 | does not tell that the button opens a menu | `says-that-it-opens-a-menu` | `opensMenu` |
-| does not tell whether the menu is open | `says-that-it-opens-a-menu` | `readings` |
+| does not tell whether the menu is open | `says-that-it-opens-a-menu` | `expanded` `readings` |
 | does not tell whether the menu is open | `a-press-opens-at-the-first` | `expanded` |
 | does not tell whether the menu is open | `the-page-opens-it-by-property-and-the-focus-stays` | `expanded` |
 | does not tell whether the menu is open | `the-page-opens-it-by-attribute-and-the-focus-stays` | `expanded` |
-| does not tell whether the menu is open | `the-page-closes-it-by-property` | `readings` |
-| does not tell whether the menu is open | `the-page-closes-it-by-attribute` | `readings` |
+| does not tell whether the menu is open | `the-page-closes-it-by-property` | `expanded` `readings` |
+| does not tell whether the menu is open | `the-page-closes-it-by-attribute` | `expanded` `readings` |
 | does not tell whether the menu is open | `starts-open` | `expanded` |
+| does not tell whether the menu is open | `a-press-chooses` | `expanded` |
+| does not tell whether the menu is open | `escape-closes-the-menu-only` | `expanded` |
+| does not tell whether the menu is open | `a-press-on-the-button-closes` | `expanded` |
+| tells no state while the menu is closed | `says-that-it-opens-a-menu` | `expanded` `readings` |
+| tells no state while the menu is closed | `the-page-closes-it-by-property` | `expanded` |
+| tells no state while the menu is closed | `the-page-closes-it-by-attribute` | `expanded` |
+| tells no state while the menu is closed | `a-press-chooses` | `expanded` |
+| tells no state while the menu is closed | `escape-closes-the-menu-only` | `expanded` |
+| tells no state while the menu is closed | `a-press-on-the-button-closes` | `expanded` |
 | keeps saying open after it has closed | `says-that-it-opens-a-menu` | `expanded` |
 | keeps saying open after it has closed | `the-page-closes-it-by-property` | `expanded` |
 | keeps saying open after it has closed | `the-page-closes-it-by-attribute` | `expanded` |
@@ -127,7 +136,7 @@ The case names are short for `menu/button/<name>`.
 | warns although there is a label | `the-pages-buttons-and-links-are-items` | `warned` |
 | warns although there is a label | `a-separator-and-a-named-group` | `warned` |
 | warns although there is a label | `items-at-any-depth` | `warned` |
-| does not tell the items as menu items | `the-pages-buttons-and-links-are-items` | `items` |
+| does not tell the items as menu items | `the-pages-buttons-and-links-are-items` | `items` `itemNames` |
 | does not tell the items as menu items | `a-separator-and-a-named-group` | `items` |
 | does not tell the items as menu items | `an-element-that-is-no-item` | `items` |
 | does not tell the items as menu items | `items-at-any-depth` | `items` |
@@ -137,6 +146,7 @@ The case names are short for `menu/button/<name>`.
 | does not tell the items as menu items | `the-focused-last-item-removed` | `items` |
 | does not tell the items as menu items | `an-item-added-while-open` | `readings` |
 | does not tell the items as menu items | `all-items-replaced` | `items` |
+| does not tell the items as menu items | `an-item-changed-while-open` | `readings` |
 | does not tell the words of an item | `the-pages-buttons-and-links-are-items` | `itemNames` |
 | does not tell the words of an item | `an-item-changed-while-open` | `readings` |
 | tells a separator as an item | `a-separator-and-a-named-group` | `items` `separators` |

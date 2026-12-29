@@ -56,11 +56,15 @@ export const samples = [
   'looks for a link only at the element itself', 'shows a closed element where the link is refused',
   'does not see a link that is refused later', 'leaves the focus nowhere when the element that had it goes',
   'calls an image with an empty alt missing',
+  'keeps the place only when records come', 'takes the record at the old place when records go',
+  'pads the cells inside a page element like its own', 'fills the values inside a page element like its own',
+  'lets an element through where the address is refused',
 ] as const;
 export type Sample = (typeof samples)[number];
 
 type PageElement = {
   id: string; kind: string; words?: string; name?: string; href?: string; decoration?: boolean; places: { column: string; record: number }[];
+  inside?: { piece: string }[];
 };
 
 /** What the part can read of an element: its words, else its name. Into a closed one it cannot look. */
@@ -195,8 +199,19 @@ function runElements(vector: ConformanceVector, fault?: Sample): Record<string, 
     return link ? [new URL(link, PAGE).href] : [];
   });
 
+  // The model draws nothing, so it has the table's own style rules as a list: the piece each one is for, what it sets,
+  // and whether it also reaches that piece inside an element of the page.
+  const rules = [
+    { piece: 'cell', sets: ['size', 'padding', 'border'], inside: is('pads the cells inside a page element like its own') },
+    { piece: 'value', sets: ['background'], inside: is('fills the values inside a page element like its own') },
+  ];
+  const insideLooks = stands.flatMap(({ element: one }) => (one.inside ?? []).map(({ piece }) => [one.id, piece,
+    ['size', 'padding', 'border', 'background'].filter((property) => !rules.some((rule) => rule.piece === piece
+      && rule.inside && rule.sets.includes(property)))]));
+
   return {
     ...observed,
+    insideLooks,
     elementsIn: stands.map((one) => [one.record, one.key, one.element.id]),
     elementsKept: stands.map((one) => one.element.id).filter((id) => !rebuilt.includes(id)),
     textRead: list('textRead').filter((part) => `${table.read} ${fromElements}`.includes(part)),
@@ -402,7 +417,10 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
           if ((away || object?.kind === 'address') && !(away && !object && is('leads away without showing where'))
             && !(sameSiteObject && is('leaves out the origin of an address object on its own site'))) origin = url.origin;
           warns = object?.flag === 'text-names-another-address' && !is('says nothing of text that names another address');
-        } else refusedNote = !is('drops a refused link without a word') && !is('says nothing of an address it will not link');
+        } else {
+          refused = !is('lets an element through where the address is refused');
+          refusedNote = !is('drops a refused link without a word') && !is('says nothing of an address it will not link');
+        }
       }
     }
     if (value === null && link && is('shows an origin where there is no link')) origin = PAGE.origin;
@@ -515,9 +533,12 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
       found = after.values.flatMap((_, i) => (identity(after, i) === identity(before, was) ? [i] : []));
       if (found.length > 1 && is('takes the first of two records that are alike')) found = [found[0]];
     }
+    if (after.values.length < before.values.length && is('takes the record at the old place when records go')) found = [was];
     focusOn = found.length === 1 ? [found[0], 'name'] : 'part';
   }
 
+  const fewer = changes.name?.values !== undefined
+    && changes.name.values.length < (step.columns as ColumnInput[])[0].properties.values.length;
   const expected = vector.expect as Record<string, unknown>;
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
   const markup = is('reads a value as markup');
@@ -582,7 +603,7 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
     missingOn: cells.flatMap((c) => (c.missing ? [[c.missing, is('marks the missing reason on the words only') ? null : c.missing]] : [])),
     focusOn,
     focusName: focusOn === 'part' && is('gives the part that takes the focus no name') ? '' : caption,
-    rowStays: !is('lets the record with the focus move away'),
+    rowStays: !is('lets the record with the focus move away') && !(fewer && is('keeps the place only when records come')),
     scrollKept: !is('goes back to the start of the scroll'),
     redraws: is('draws after each change') ? Object.keys(changes).length : 1,
   };

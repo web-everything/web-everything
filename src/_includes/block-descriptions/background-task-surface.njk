@@ -138,7 +138,7 @@
         <tr><td><strong>aggregation</strong></td><td><code>single</code> · <code>batch</code></td><td>Dimension (from intent)</td><td><code>withBatchAggregation</code></td></tr>
         <tr><td><strong>persistence</strong></td><td><code>transient</code> · <code>sticky</code></td><td>Dimension (from intent)</td><td><code>withStickyEntries</code></td></tr>
         <tr><td><strong>navigationGuard</strong></td><td><code>none</code> · <code>warn</code></td><td>Dimension (from intent)</td><td><code>withNavigationGuard</code></td></tr>
-        <tr><td><strong>durability</strong></td><td><code>route</code> · <code>reload</code></td><td>Dimension (block-added) &mdash; <strong>future #134</strong>, not in the shipped baseline</td><td><code>withReloadDurability</code> (future)</td></tr>
+        <tr><td><strong>durability</strong></td><td><code>route</code> · <code>reload</code></td><td>Dimension (block-added) &mdash; opt-in (#134), not the default</td><td><code>withReloadDurability</code></td></tr>
         <tr><td><em>registration</em></td><td>bubbling <code>background-task-register</code> event</td><td><strong>Fixed mechanic</strong></td><td>&mdash;</td></tr>
         <tr><td><em>surface resolution</em></td><td>nearest-ancestor, global-by-default</td><td><strong>Fixed mechanic</strong></td><td>&mdash;</td></tr>
     </tbody>
@@ -186,9 +186,9 @@ el.dispatchEvent(new CustomEvent('background-task-register', {
 
 <h3>Interface</h3>
 <p>
-    This is the shipped <strong>route-only baseline</strong> (#135). The reload-durability axis
-    (<code>durability</code> / <code>withReloadDurability</code>) is a documented <strong>future</strong>
-    tier (#134), not part of this config &mdash; see the dimensions table above.
+    This is the <strong>route-only baseline</strong> (#135). The opt-in reload-durability axis
+    (<code>durability</code> / <code>withReloadDurability</code>, #134) is not shown in this config &mdash;
+    see the dimensions table above.
 </p>
 <we-code-view><pre><code class="language-typescript">type BackgroundTaskState = 'registered' | 'active' | 'success' | 'error' | 'dismissed';
 type ProgressMode = 'determinate' | 'indeterminate';
@@ -222,9 +222,13 @@ interface BackgroundTasksConfig {
         <tr><td><code>withNavigationGuard</code></td><td>Trait</td><td>Arm beforeunload + route-leave confirm while a task is active</td></tr>
         <tr><td><code>withCompletionToast</code></td><td>Trait</td><td>Emit a Feedback toast on completion</td></tr>
         <tr><td><code>withPerTaskRetry</code></td><td>Trait</td><td>Retry affordance delegating to Reliability</td></tr>
-        <tr><td><code>withReloadDurability</code></td><td>Trait <em>(future)</em></td><td><strong>Not shipped</strong> &mdash; the reload-durable tier (Background Fetch adapter) lands with #134</td></tr>
+        <tr><td><code>withReloadDurability</code></td><td>Trait</td><td>Opt into the reload-durable tier (Background Fetch adapter)</td></tr>
+        <tr><td><code>isBackgroundFetchAvailable</code> · <code>registerDurableTransfer</code> · <code>rehydrateDurableTasks</code></td><td>Functions</td><td>The reload-durability adapter</td></tr>
+        <tr><td><code>DEFAULT_CONFIG</code> · <code>FEEDBACK_TOAST_EVENT</code></td><td>Constants</td><td>The default behavior, and the name of the completion-toast event</td></tr>
+        <tr><td><code>DurableTransfer</code> · <code>RegisterDurableResult</code> · <code>RehydratedTransfer</code></td><td>Types</td><td>What the adapter takes and returns</td></tr>
+        <tr><td><code>BackgroundTaskState</code> · <code>ProgressMode</code> · <code>BackgroundTaskSurface</code> · <code>BackgroundTasksTrait</code> · <code>TraitHandle</code></td><td>Types</td><td>Task state, progress mode, and the surface and trait shapes</td></tr>
         <tr><td><code>BackgroundTaskRegisterDetail</code> · <code>…StateChangeDetail</code> · <code>…RetryDetail</code> · <code>…DismissDetail</code></td><td>Detail types</td><td>The <code>detail</code> shape of each lifecycle event (see Events above)</td></tr>
-        <tr><td><code>BackgroundTasksConfig</code></td><td>Interface</td><td>Resolved surface config (with <code>DEFAULT_CONFIG</code>)</td></tr>
+        <tr><td><code>BackgroundTasksConfig</code></td><td>Interface</td><td>Resolved surface config</td></tr>
         <tr><td><code>LoaderSnapshot</code> · <code>LoaderStateHandle</code></td><td>Interfaces</td><td>The carried live Loader-state handle and its snapshots</td></tr>
         <tr><td><code>registerBackgroundTasks</code></td><td>Function</td><td>Registers the element with its default name</td></tr>
     </tbody>

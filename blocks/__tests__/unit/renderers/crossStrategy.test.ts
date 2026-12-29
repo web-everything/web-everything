@@ -22,9 +22,12 @@ const norm = (s: string) => s.replace(/>\s+</g, '><').replace(/\s+/g, ' ').trim(
  * One step alone can cost more on a slow machine, for example when a longer text no longer fits where the short one did. So a
  * step over the limit counts only when the next one, from this length to four times as much, is over it too. A reader that
  * looks at everything again takes sixteen times as long at both.
+ * `now` is the clock, in milliseconds; only the test of this check itself gives another one.
  */
-const expectSteady = (source: (length: number) => string, length: number, read: (text: string) => unknown = lift) => {
-  const time = (text: string) => { const start = performance.now(); read(text); return performance.now() - start; };
+const expectSteady = (
+  source: (length: number) => string, length: number, read: (text: string) => unknown = lift, now = () => performance.now(),
+) => {
+  const time = (text: string) => { const start = now(); read(text); return now() - start; };
   const step = (from: number, tries: number) => {
     const [short, long] = [source(from), source(from * 4)];
     let [least, most] = [Infinity, Infinity];
@@ -848,14 +851,18 @@ describe('the lifted JSX shows what the templates say', () => {
     ['a condition with many brackets', (n) => `<template is="if" condition="${'('.repeat(n)}ok${')'.repeat(n)}">x</template>`, 16_000],
   ])('reads %s in steady time', (_name, source, length) => expectSteady(source, length));
 
+  // These readers move a clock of their own, 60 ms for 400 elements, so what else the machine does changes nothing.
+  const checked = (power: number) => () => {
+    let clock = 0;
+    const read = (text: string) => { clock += 60 * ((text.split('<p></p>').length - 1) / 400) ** power; };
+    expectSteady((n) => '<p></p>'.repeat(n), 400, read, () => clock);
+  };
   it('finds a reader that takes sixteen times as long for four times as much', () => {
-    // It waits by the clock, 60 ms for 400 elements, so that it is as slow on every machine.
-    const again = (text: string) => {
-      const until = performance.now() + 60 * (text.split('<p></p>').length / 400) ** 2;
-      while (performance.now() < until);
-    };
-    expect(() => expectSteady((n) => '<p></p>'.repeat(n), 400, again)).toThrow(/for a quarter of it; then /);
-  }, 60_000);
+    expect(checked(2)).toThrow(/60 ms, and 3\.75 ms for a quarter of it; then 960 ms, and 60 ms for a quarter of it/);
+  });
+  it('lets a reader pass that takes four times as long for four times as much', () => {
+    expect(checked(1)).not.toThrow();
+  });
 });
 
 describe('round trip: lower, then lift, gives JSX with the same value', () => {

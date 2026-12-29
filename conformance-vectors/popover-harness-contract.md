@@ -142,11 +142,13 @@ The case names are short for `popover/panel/<name>`.
 | does not name the panel | `without-a-label-a-sheet-that-the-page-opens-takes-the-focus` | `heading` |
 | does not name the panel | `a-label-is-never-markup` | `name` `heading` |
 | does not name the panel | `the-buttons-words-are-never-markup` | `name` `heading` |
+| does not name the panel | `a-label-changed-later-is-never-markup` | `readings` `name` `heading` |
 | takes the words of the button before the label | `the-label-comes-before-the-buttons-words` | `name` |
 | takes the words of the button before the label | `the-label-is-the-heading-of-the-sheet` | `name` `heading` |
 | takes the words of the button before the label | `wide-it-is-a-named-group-after-the-button` | `name` |
 | takes the words of the button before the label | `content-and-label-change-while-it-is-open` | `readings` `heading` `name` |
 | takes the words of the button before the label | `a-label-is-never-markup` | `name` `heading` |
+| takes the words of the button before the label | `a-label-changed-later-is-never-markup` | `readings` `name` `heading` |
 | does not take the name from the button | `of-two-buttons-the-first-counts` | `name` |
 | does not take the name from the button | `the-buttons-words-name-the-panel` | `name` |
 | does not take the name from the button | `the-buttons-words-are-the-heading-of-the-sheet` | `name` `heading` |
@@ -164,6 +166,7 @@ The case names are short for `popover/panel/<name>`.
 | gives the sheet no heading | `without-a-label-a-sheet-that-the-page-opens-takes-the-focus` | `heading` |
 | gives the sheet no heading | `a-label-is-never-markup` | `heading` |
 | gives the sheet no heading | `the-buttons-words-are-never-markup` | `heading` |
+| gives the sheet no heading | `a-label-changed-later-is-never-markup` | `readings` `heading` |
 | does not warn without a name | `neither-label-nor-words-warns` | `warned` |
 | warns although there is a name and one button | `the-button-is-told-whether-it-is-open` | `warned` |
 | warns although there is a name and one button | `the-buttons-words-name-the-panel` | `warned` |
@@ -184,17 +187,20 @@ The case names are short for `popover/panel/<name>`.
 | keeps the form when the window changes | `narrow-the-focus-goes-from-the-button-to-the-heading` | `form` `focused` |
 | keeps the form when the window changes | `wide-the-focus-goes-from-the-heading-to-the-button` | `form` `focused` |
 | keeps the form when the window changes | `wide-the-focus-goes-from-close-to-the-button` | `form` `focused` |
+| keeps the form when the window changes | `narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading` | `form` `focused` `focusInPanel` |
 | closes when the window changes | `a-narrow-below-that-cannot-be-read-is-the-default` | `form` |
 | closes when the window changes | `the-window-becomes-narrow-while-it-is-open` | `form` `shown` `pointerReaches` `events` |
 | closes when the window changes | `the-window-becomes-wide-while-it-is-open` | `form` `shown` `events` |
 | closes when the window changes | `narrow-the-focus-goes-from-the-button-to-the-heading` | `form` `focused` `events` |
 | closes when the window changes | `wide-the-focus-goes-from-the-heading-to-the-button` | `form` `focused` `events` |
 | closes when the window changes | `wide-the-focus-goes-from-close-to-the-button` | `form` `focused` `events` |
+| closes when the window changes | `narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading` | `form` `focused` `focusInPanel` `events` |
 | sends an event when the form changes | `the-window-becomes-narrow-while-it-is-open` | `events` |
 | sends an event when the form changes | `the-window-becomes-wide-while-it-is-open` | `events` |
 | sends an event when the form changes | `narrow-the-focus-goes-from-the-button-to-the-heading` | `events` |
 | sends an event when the form changes | `wide-the-focus-goes-from-the-heading-to-the-button` | `events` |
 | sends an event when the form changes | `wide-the-focus-goes-from-close-to-the-button` | `events` |
+| sends an event when the form changes | `narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading` | `events` |
 | loses what was typed when the form changes | `the-window-becomes-narrow-while-it-is-open` | `typed` |
 | loses what was typed when the form changes | `the-window-becomes-wide-while-it-is-open` | `typed` |
 | loses the scroll place when the form changes | `the-window-becomes-narrow-while-it-is-open` | `scrollPlace` |
@@ -204,9 +210,11 @@ The case names are short for `popover/panel/<name>`.
 | moves the focus when the form changes | `narrow-the-focus-goes-from-the-button-to-the-heading` | `focused` |
 | moves the focus when the form changes | `wide-the-focus-goes-from-the-heading-to-the-button` | `focused` |
 | moves the focus when the form changes | `wide-the-focus-goes-from-close-to-the-button` | `focused` |
+| moves the focus when the form changes | `narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading` | `focused` |
 | leaves the focus out of reach when the form changes | `narrow-the-focus-goes-from-the-button-to-the-heading` | `focused` |
 | leaves the focus out of reach when the form changes | `wide-the-focus-goes-from-the-heading-to-the-button` | `focused` |
 | leaves the focus out of reach when the form changes | `wide-the-focus-goes-from-close-to-the-button` | `focused` |
+| leaves the focus out of reach when the form changes | `narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading` | `focused` `focusInPanel` |
 | opens under what stands high on the page | `wide-it-lies-over-the-page-beside-its-button` | `onTop` |
 | opens under what stands high on the page | `narrow-the-page-behind-is-out-of-reach` | `onTop` |
 | opens away from its button | `wide-it-lies-over-the-page-beside-its-button` | `byButton` |
@@ -306,6 +314,7 @@ The case names are short for `popover/panel/<name>`.
 | does not open on a press | `the-event-bubbles` | `readings` `events` `bubbled` |
 | does not open on a press | `a-label-is-never-markup` | `name` `heading` |
 | does not open on a press | `the-buttons-words-are-never-markup` | `name` `heading` |
+| does not open on a press | `a-label-changed-later-is-never-markup` | `readings` `name` `heading` `shown` |
 | does not open on Enter | `enter-opens-and-closes` | `readings` `events` |
 | does not open on a blank | `a-blank-opens-and-closes` | `readings` `events` |
 | does not close on the button | `the-button-is-told-whether-it-is-open` | `buttonTold` `shown` |
@@ -380,12 +389,14 @@ The case names are short for `popover/panel/<name>`.
 | sends an event when the page opens or closes it | `the-button-goes-while-it-is-open` | `events` |
 | sends an event when the page opens or closes it | `the-button-is-hidden-while-the-sheet-is-open` | `events` |
 | sends an event when the page opens or closes it | `without-a-label-a-sheet-that-the-page-opens-takes-the-focus` | `events` |
+| sends an event when the page opens or closes it | `narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading` | `events` |
 | moves the focus when the page opens or closes it | `autofocus-takes-no-focus-when-the-page-opens-it` | `focused` |
 | moves the focus when the page opens or closes it | `a-sheet-that-the-page-opens-takes-the-focus` | `focused` |
 | moves the focus when the page opens or closes it | `a-sheet-that-the-page-opens-looks-for-autofocus` | `focused` |
 | moves the focus when the page opens or closes it | `the-property-opens-and-closes-without-an-event` | `readings` `focused` |
 | moves the focus when the page opens or closes it | `the-attribute-opens-and-closes-without-an-event` | `readings` `focused` |
 | moves the focus when the page opens or closes it | `without-a-label-a-sheet-that-the-page-opens-takes-the-focus` | `focused` |
+| moves the focus when the page opens or closes it | `narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading` | `readings` |
 | does not move the focus into a sheet that the page opens | `a-sheet-that-the-page-opens-takes-the-focus` | `focused` |
 | does not move the focus into a sheet that the page opens | `a-sheet-that-the-page-opens-looks-for-autofocus` | `focused` |
 | does not move the focus into a sheet that the page opens | `without-a-label-a-sheet-that-the-page-opens-takes-the-focus` | `focused` |
@@ -395,6 +406,7 @@ The case names are short for `popover/panel/<name>`.
 | does not open by the property | `a-sheet-that-the-page-opens-looks-for-autofocus` | `shown` `form` `focused` |
 | does not open by the property | `the-property-opens-and-closes-without-an-event` | `readings` |
 | does not open by the property | `without-a-label-a-sheet-that-the-page-opens-takes-the-focus` | `shown` `form` `heading` `focused` |
+| does not open by the property | `narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading` | `readings` `form` `focused` `focusInPanel` |
 | does not open by the attribute | `the-attribute-opens-and-closes-without-an-event` | `readings` |
 | does not open by the attribute | `open-from-the-start` | `shown` `openProperty` `buttonTold` |
 | does not open from the start | `open-from-the-start` | `shown` `openProperty` `buttonTold` |
@@ -480,6 +492,7 @@ The case names are short for `popover/panel/<name>`.
 | lets the page stop the event | `the-event-cannot-be-stopped` | `readings` `events` |
 | does not show added content | `content-and-label-change-while-it-is-open` | `reachable` |
 | keeps the old name and heading | `content-and-label-change-while-it-is-open` | `heading` `name` |
+| keeps the old name and heading | `a-label-changed-later-is-never-markup` | `name` `heading` |
 | moves the focus when content changes | `content-and-label-change-while-it-is-open` | `focused` |
 | keeps the page locked after it is removed | `taken-out-of-the-page-while-open` | `pointerReaches` `pageScrolls` |
 | stays open when the button goes | `the-button-goes-while-it-is-open` | `shown` `openProperty` `focused` |
@@ -497,7 +510,10 @@ The case names are short for `popover/panel/<name>`.
 | lets Shift with Tab leave the sheet from the heading | `shift-tab-from-the-heading-stays-in-the-sheet` | `focusInPanel` |
 | leaves the focus on the button in a sheet without a label | `without-a-label-the-focus-goes-to-the-heading` | `focused` |
 | leaves the focus where it was when the page opens a sheet without a label | `without-a-label-a-sheet-that-the-page-opens-takes-the-focus` | `focused` |
+| leaves a focus elsewhere on the page behind the sheet when the form changes | `narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading` | `focused` `focusInPanel` |
+| reads a changed label as markup | `a-label-changed-later-is-never-markup` | `name` `heading` `noElement` |
 | reads the label as markup | `a-label-is-never-markup` | `name` `heading` `noElement` |
+| reads the label as markup | `a-label-changed-later-is-never-markup` | `name` `heading` `noElement` |
 | reads the words of the button as markup | `the-buttons-words-are-never-markup` | `name` `heading` `noElement` |
 
 ## Running them against an implementation
@@ -512,10 +528,10 @@ and `observe` returns the values above. A runner drives each case and judges it.
 |---|---|---|
 | PO-1 | `the-button-is-told-whether-it-is-open` `no-button-warns` `of-two-buttons-the-first-counts` | what the warning says; what a second button does besides not opening the panel; a button that comes later |
 | PO-2 | `the-buttons-words-name-the-panel` `the-label-comes-before-the-buttons-words` `the-label-is-the-heading-of-the-sheet` `the-buttons-words-are-the-heading-of-the-sheet` `neither-label-nor-words-warns` | the name of a button that is named in other ways than its words |
-| PO-3 | `just-below-600-is-a-sheet` `at-600-it-lies-beside` `narrow-below-moves-the-limit-up` `at-narrow-below-it-lies-beside` `a-narrow-below-that-cannot-be-read-is-the-default` `the-window-becomes-narrow-while-it-is-open` `the-window-becomes-wide-while-it-is-open` `narrow-the-focus-goes-from-the-button-to-the-heading` `wide-the-focus-goes-from-the-heading-to-the-button` `wide-the-focus-goes-from-close-to-the-button` `the-window-changes-while-it-is-closed` | a `narrow-below` of zero or less |
+| PO-3 | `just-below-600-is-a-sheet` `at-600-it-lies-beside` `narrow-below-moves-the-limit-up` `at-narrow-below-it-lies-beside` `a-narrow-below-that-cannot-be-read-is-the-default` `the-window-becomes-narrow-while-it-is-open` `the-window-becomes-wide-while-it-is-open` `narrow-the-focus-goes-from-the-button-to-the-heading` `narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading` `wide-the-focus-goes-from-the-heading-to-the-button` `wide-the-focus-goes-from-close-to-the-button` `the-window-changes-while-it-is-closed` | a `narrow-below` of zero or less |
 | PO-4 | `wide-it-lies-over-the-page-beside-its-button` `it-is-not-cut-off-by-what-it-stands-in` `it-stays-in-the-window` `long-content-scrolls-inside-the-panel` `wide-the-page-behind-stays-usable` `wide-it-is-a-named-group-after-the-button` `tab-goes-from-the-button-into-the-panel` | on which side of the button it lies; whether the wide form has a control of the part's own, such as Close |
 | PO-5 | `narrow-the-page-behind-is-out-of-reach` `the-sheet-stands-at-the-lower-edge-with-close` `tab-stays-in-the-sheet` `long-content-scrolls-inside-the-sheet` `shift-tab-from-the-first-place-stays-in-the-sheet` `shift-tab-from-the-heading-stays-in-the-sheet` | how high the sheet is; where Close is seen (in the `Tab` order it comes before the content, as in the Dialog's case); where in the sheet `Shift` with `Tab` puts the focus; the browser's own controls |
 | PO-6 | `a-press-opens-and-the-focus-stays-on-the-button` `enter-opens-and-closes` `a-blank-opens-and-closes` `autofocus-takes-the-focus-at-the-buttons-opening` `autofocus-takes-no-focus-when-the-page-opens-it` `in-the-sheet-the-focus-goes-to-the-heading` `in-the-sheet-autofocus-takes-the-focus` `a-sheet-that-the-page-opens-takes-the-focus` `a-sheet-that-the-page-opens-looks-for-autofocus` `without-a-label-the-focus-goes-to-the-heading` `without-a-label-a-sheet-that-the-page-opens-takes-the-focus` | closing by a press on the button in the sheet, where the button is behind it |
 | PO-7 | `escape-closes-the-panel-and-not-what-it-stands-in` `escape-closes-the-sheet` `wide-a-press-beside-leaves-the-focus-where-it-put-it` `narrow-a-press-beside-gives-the-focus-to-the-button` `it-closes-when-the-focus-goes-on-at-the-end` `it-closes-when-the-focus-goes-back-past-the-button` `another-window-does-not-close-it` `a-link-followed-in-place-closes-it` `the-page-can-move-the-focus-on-from-a-link` `a-link-with-a-modifier-key-leaves-it-open` `a-link-that-opens-a-new-tab-leaves-it-open` `a-click-that-the-page-cancels-leaves-it-open` `another-press-inside-leaves-it-open` `close-closes-the-sheet` `escape-closes-only-what-was-opened-from-inside` `a-press-closes-only-what-was-opened-from-inside` | a press that began inside and ended outside; the system's own back gesture; where the focus is after a click that the page cancels |
 | PO-8 | `the-property-opens-and-closes-without-an-event` `the-attribute-opens-and-closes-without-an-event` `open-from-the-start` `each-change-sends-one-event-after-it` `the-event-cannot-be-stopped` `the-event-bubbles` | where the focus goes when the page closes the panel while the focus is in it |
-| PO-9 | `content-and-label-change-while-it-is-open` `taken-out-of-the-page-while-open` `the-button-goes-while-it-is-open` `the-button-is-hidden-while-the-sheet-is-open` `a-label-is-never-markup` `the-buttons-words-are-never-markup` `no-movement-when-the-reader-asks-for-less` `without-script-the-content-follows-the-button` `the-part-names-for-styling` `close-is-large-enough` | that a page hides no word (PP-3), and colours and dark pages (PP-5): both are asked of the page that styles the part, and need the page's theme; a part that is put back after it was taken out; the focus when the button goes while the focus is outside the part |
+| PO-9 | `content-and-label-change-while-it-is-open` `taken-out-of-the-page-while-open` `the-button-goes-while-it-is-open` `the-button-is-hidden-while-the-sheet-is-open` `a-label-is-never-markup` `a-label-changed-later-is-never-markup` `the-buttons-words-are-never-markup` `no-movement-when-the-reader-asks-for-less` `without-script-the-content-follows-the-button` `the-part-names-for-styling` `close-is-large-enough` | that a page hides no word (PP-3), and colours and dark pages (PP-5): both are asked of the page that styles the part, no case and no other test here covers them, and a person checks them on the finished page with its theme; a part that is put back after it was taken out; the focus when the button goes while the focus is outside the part |

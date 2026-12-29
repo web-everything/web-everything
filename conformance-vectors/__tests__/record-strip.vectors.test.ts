@@ -29,7 +29,7 @@ const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
 describe('record strip on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordStripSuite)).not.toThrow();
-    expect(cases).toHaveLength(34);
+    expect(cases).toHaveLength(46);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

@@ -19,6 +19,14 @@
 
 <h3 id="notification-rules">Rules</h3>
 <p>The <em>region</em> is the one place where notifications stand. A notification is <em>shown</em> while it stands there, and <em>waiting</em> while it is held for a free place. <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) hold.</p>
+<p>The tag is <code>notification-region</code>. A page has it once; <code>show</code>, <code>dismiss</code> and <code>clear</code> are methods of that element, and its events start there. A made-up example, a task that the reader can take back:</p>
+<pre><code>&lt;notification-region label="Updates"&gt;&lt;/notification-region&gt;
+
+const region = document.querySelector('notification-region');
+const id = region.show({ message: 'Task closed', action: { label: 'Undo', id: 'undo' } });
+region.addEventListener('notification-action', (event) =&gt; {
+  if (event.detail.id === id) openTaskAgain();
+});</code></pre>
 <ul>
   <li id="nt-1"><strong>NT-1 The region.</strong> The region MUST be one landmark with a name: <code>label</code>, also when it changes later, else the part's own word. It stands above the page. Empty, it MUST show nothing, cover nothing and catch no press. It MUST NOT take the focus by itself.</li>
   <li id="nt-2"><strong>NT-2 Showing.</strong> <code>show</code> takes <code>message</code> (plain text, never read as markup), <code>severity</code> (<code>info</code>, <code>success</code>, <code>warning</code> or <code>error</code>; without one <code>info</code>), <code>duration</code> (<code>short</code>, <code>long</code> or <code>indefinite</code>), <code>action</code> (<code>label</code>, <code>id</code>) and <code>id</code>, and returns the id. <code>danger</code>, the word of the <a href="/intents/feedback/">Feedback Intent</a>, is taken as <code>error</code>. Any other unknown <code>severity</code> or <code>duration</code> counts as not given, and the part SHOULD warn the developer. An id that is shown or waiting already updates that notification in its place: there are never two with one id, its time starts again, a changed message is announced once more, and no event is sent.</li>
@@ -33,6 +41,7 @@
   <li id="nt-11"><strong>NT-11 Closed from the page.</strong> <code>dismiss(id)</code> closes one, also one that waits. An unknown id does nothing. <code>clear()</code> closes all, shown and waiting; nothing moves up after it.</li>
   <li id="nt-12"><strong>NT-12 Moved.</strong> When the page moves the region, what is shown and waiting stays and is still seen above the page, and the time runs on.</li>
 </ul>
+<p>For the page: a notification stands over what is there, and one with an action stays until it is closed. Give the region a place where nobody presses just then: not over the buttons of a panel that is open beside a list, and not over the button that follows next. Where the screen is narrow, leave <code>stack-limit</code> at 1.</p>
 <p>Open point: a region under a modal dialog that opens later cannot be reached. No rule covers it yet.</p>
 
 <h2>Web Standards Alignment</h2>
@@ -82,9 +91,8 @@ interface NotificationMessage {
   id?: string;                                           // the same id again updates that notification
 }
 
-// The declarative top-layer host, placed once per app. Reads the Feedback Intent's
-// placement (top-end, bottom-start, …) and stackLimit (1 = replace, >1 = FIFO stack).
-// <notification-region label="Updates" placement="top-end" stack-limit="3"></notification-region>
+// The declarative top-layer host, placed once per app. stack-limit: 1 = replace, >1 = FIFO stack.
+// <notification-region label="Updates" stack-limit="3"></notification-region>
 {% endhighlight %}
 
 <h3>Observable events</h3>

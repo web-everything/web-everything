@@ -16,6 +16,15 @@ export const limits = {
 
 /** The faulty samples, by the words of their line in the harness contract. */
 export const samples = [
+  'says nothing of a list with no record',
+  'says nothing once the last record goes',
+  'keeps the words for nothing beside a record',
+  'says the words for nothing once more each time',
+  'says words of its own although the page gives some',
+  'calls a list with no record a list',
+  'stays a list once the last record goes',
+  'is no list again once a record comes',
+  'leaves a list with no record without its name',
   'joins the note lines into one', 'draws the note lines last first', 'draws a line for an empty entry',
   'drops the line it cannot read', 'writes an object as it comes', 'reads a note line as markup',
   'names the action by its word alone', 'shows the long name instead of the word', 'puts the action before the title',
@@ -247,12 +256,42 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
 export const rightKinds = ['a rounded action under a stretched title link', 'a compact row that ends in its action'] as const;
 export type RightKind = (typeof rightKinds)[number];
 
+/** What a right list, or one with a named fault, says when it holds no record (RL-5). */
+function runList(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+  const is = (sample: Sample) => fault === sample;
+  const steps = vector.steps as unknown as Array<{ do: string; list?: string; attributes?: Record<string, string>; records: number }>;
+  const { attributes = {} } = steps[0];
+  let role = 'group';
+  let words = 0; // how often the words for nothing stand in the list
+  steps.forEach(({ records }, i) => {
+    const before = i > 0 ? steps[i - 1].records : null;
+    if (records > 0) {
+      if (!is('keeps the words for nothing beside a record')) words = 0;
+      if (before !== 0 || !is('is no list again once a record comes')) role = 'list';
+      return;
+    }
+    const emptied = before !== null && before > 0;
+    const timesEmpty = steps.slice(0, i + 1).filter((one) => one.records === 0).length;
+    words = is('says nothing of a list with no record') || (emptied && is('says nothing once the last record goes')) ? 0
+      : is('says the words for nothing once more each time') ? timesEmpty : 1;
+    role = is('calls a list with no record a list') || (emptied && is('stays a list once the last record goes')) ? 'list' : 'group';
+  });
+  const { records } = steps[steps.length - 1];
+  return {
+    emptyTimes: attributes.empty === undefined || is('says words of its own although the page gives some') ? 0 : words,
+    saysNothingThere: words > 0,
+    toldAs: role,
+    toldName: records === 0 && is('leaves a list with no record without its name') ? '' : attributes.label ?? '',
+  };
+}
+
 /** Inert witness inputs for the scheme fault, rather than an incomplete URL validator. */
 const SCHEME_FAULT_ADDRESSES = new Set([
   'mailto:review@example.invalid', 'data:text/plain,review',
 ]);
 
 export function runVector(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
+  if (vector.steps[0].do === 'render-list') return runList(vector, fault);
   return 'elements' in vector.steps[0] ? runElements(vector, fault, kind) : runRow(vector, fault, kind).observed;
 }
 

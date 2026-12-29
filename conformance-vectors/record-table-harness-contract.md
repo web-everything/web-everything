@@ -39,6 +39,12 @@ Where the cell of a `focus` step holds an element, put the focus on that element
 
 With `decoration`, the page marks the element as decoration (on the web `aria-hidden="true"` on that element).
 
+With `inside`, the element holds, one after the other, one element per entry. Each carries the part name `piece` (on the
+web `data-piece`) and shows `words`. The page gives it the `width` and `height` of its content, the `padding` on all
+sides and a solid `border` on all sides, all in CSS pixels, and no background. It gives these through style rules of its
+own that any other rule for the same element overrides (on the web, rules of zero specificity), never on the element
+itself.
+
 ## What a driver returns
 
 Each name in `observeVia` is a key of `expect`. The driver returns one value for it, read from the built part, never
@@ -99,12 +105,13 @@ by column.
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
 | `elementsIn` | per element that a reader sees in a cell, `[record, column, id]`, record by record and in a record column by column; an element that the case did not give has the id `built` |
 | `elementsKept` | of those, the `id` of each that is the very element the driver built, not a copy or a rebuilt one, unchanged by the table |
+| `insideLooks` | for each element inside an element of the page that a reader sees in a cell, in order, `[id, piece, same]`: the `id` of the page's element, the part name of the inner one, and which of `size`, `padding`, `border` and `background` (computed, in that order) are the same as for the same page element drawn outside any table |
 | `pressed` | the `id` of each element whose press the page heard, in order |
 | `typed` | the text in the field where the reader typed |
 | `warned` | whether the developer was given a warning about this table |
 
 **Web only:** `noElement`, `cellTones`, `places`, `recordsHold`, `piecesHeld`, `foreignPieces`, `columnsMarked`,
-`missingOn`, `noHandle`, `originOnly`, `elementsKept`. A case with a key that a driver on another
+`missingOn`, `noHandle`, `originOnly`, `elementsKept`, `insideLooks`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
@@ -143,17 +150,25 @@ pass every case for which it has no line.
 | leaves out a column whose values are all hidden | `values/a-column-of-hidden-values-stays` | `columnHeaders` |
 | leaves out a column whose values are all hidden | `element/hidden-wins` | `whyNot` |
 | blocks script addresses only | `links/only-a-plain-web-address-is-linked` | `linkTargets` `refusedSaid` |
+| blocks script addresses only | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `refusedSaid` |
 | compares the scheme letter for letter | `links/only-a-plain-web-address-is-linked` | `linkTargets` `refusedSaid` |
 | looks at the scheme and not at the user name | `links/only-a-plain-web-address-is-linked` | `linkTargets` `refusedSaid` |
+| looks at the scheme and not at the user name | `element/a-refused-address-does-not-come-back-in-an-element` | `refusedSaid` |
 | drops the text with the address it will not link | `links/only-a-plain-web-address-is-linked` | `rows` |
+| drops the text with the address it will not link | `element/a-refused-address-does-not-come-back-in-an-element` | `textRead` |
+| drops the text with the address it will not link | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `textRead` |
 | takes false for no link given | `links/a-refused-link-keeps-its-text-and-says-so` | `refusedSaid` |
 | takes false for no link given | `element/a-refused-link-does-not-come-back-in-an-element` | `refusedSaid` |
 | takes false for no link given | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` |
 | drops a refused link without a word | `links/only-a-plain-web-address-is-linked` | `refusedSaid` |
 | says nothing of an address it will not link | `links/only-a-plain-web-address-is-linked` | `refusedSaid` |
+| says nothing of an address it will not link | `element/a-refused-address-does-not-come-back-in-an-element` | `refusedSaid` |
+| says nothing of an address it will not link | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `refusedSaid` |
 | drops a refused link without a word | `links/a-refused-link-keeps-its-text-and-says-so` | `refusedSaid` |
 | drops a refused link without a word | `element/a-refused-link-does-not-come-back-in-an-element` | `refusedSaid` |
 | drops a refused link without a word | `element/a-refusal-that-comes-later-takes-the-elements-out` | `refusedSaid` |
+| drops a refused link without a word | `element/a-refused-address-does-not-come-back-in-an-element` | `refusedSaid` |
+| drops a refused link without a word | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `refusedSaid` |
 | follows a link object that has no kind | `links/a-refused-link-keeps-its-text-and-says-so` | `linkTargets` `refusedSaid` |
 | leads away without showing where | `links/another-origin-is-shown` | `originsShown` |
 | leaves out the origin of an address object on its own site | `links/another-origin-is-shown` | `originsShown` |
@@ -235,6 +250,7 @@ pass every case for which it has no line.
 | says nothing to the developer about a hidden element | `element/hidden-wins` | `warned` |
 | leaves a row headed by an element without a name | `element/the-first-columns-element-names-the-row` | `rowHeaders` |
 | uses the link given for an element | `element/the-first-columns-element-names-the-row` | `linkTargets` |
+| uses the link given for an element | `element/a-refused-address-does-not-come-back-in-an-element` | `linkTargets` |
 | does not warn about a link given for an element | `element/the-first-columns-element-names-the-row` | `warned` |
 | takes an element out of its place in a redraw | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `focusOn` |
 | builds a given element anew in a redraw | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `elementsKept` `typed` |
@@ -245,8 +261,11 @@ pass every case for which it has no line.
 | moves one element to the second cell that was given it | `element/one-element-given-for-two-cells-stands-once` | `elementsIn` |
 | leaves the other cells as they were while the elements keep their places | `element/a-redraw-keeps-the-focus-and-what-was-typed` | `textRead` |
 | leaves the other cells as they were while the elements keep their places | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
+| leaves the other cells as they were while the elements keep their places | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
 | shows an element with a link where the link is refused | `element/a-refused-link-does-not-come-back-in-an-element` | `elementsIn` `linkTargets` |
 | shows an element with a link where the link is refused | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `warned` |
+| shows an element with a link where the link is refused | `element/a-refused-address-does-not-come-back-in-an-element` | `elementsIn` `linkTargets` `warned` |
+| shows an element with a link where the link is refused | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `warned` |
 | leaves an element with nothing to say as it is | `element/an-element-with-nothing-to-say-is-missing` | `whyNot` `warned` |
 | leaves an element with nothing to say as it is | `element/what-names-a-row-is-no-decoration` | `whyNot` `warned` |
 | leaves an element with nothing to say as it is | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
@@ -258,8 +277,18 @@ pass every case for which it has no line.
 | drops a given reason beside a decoration | `element/a-given-reason-stands-beside-a-decoration` | `whyNot` |
 | leaves the focus nowhere when the element that had it goes | `element/an-element-that-goes-leaves-the-focus-on-the-part` | `focusOn` |
 | does not see a link that is refused later | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
+| does not see a link that is refused later | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
 | shows a closed element where the link is refused | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` |
+| shows a closed element where the link is refused | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` |
 | looks for a link only at the element itself | `element/a-refusal-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` |
+| looks for a link only at the element itself | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` |
+| lets the record with the focus move away | `redraw/records-that-go-above-do-not-move-the-record-with-the-focus` | `rowStays` |
+| keeps the place only when records come | `redraw/records-that-go-above-do-not-move-the-record-with-the-focus` | `rowStays` |
+| takes the record at the old place when records go | `redraw/records-that-go-above-do-not-move-the-record-with-the-focus` | `focusOn` |
+| lets an element through where the address is refused | `element/a-refused-address-does-not-come-back-in-an-element` | `elementsIn` `linkTargets` `refusedSaid` |
+| lets an element through where the address is refused | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` |
+| pads the cells inside a page element like its own | `element/the-tables-styles-stop-at-an-element` | `insideLooks` |
+| fills the values inside a page element like its own | `element/the-tables-styles-stop-at-an-element` | `insideLooks` |
 
 The case names are short for `record-table/<name>`.
 
@@ -287,7 +316,7 @@ reads them. Each rule below says what has no case.
 | RV-13 | `names/each-record-carries-its-place` | |
 | RV-14 | | a search is a separate part; the table's share is the `records` piece (`names/each-record-carries-its-place`) |
 | RV-15 | `values/a-column-of-hidden-values-stays` | what the composer of a page may leave out: it is asked of the page |
-| RV-16 | `redraw/*` | records that go away above the one with the focus; folds that a reader opened, focus on a region or a button, an attribute or column changed, and that a redraw is not announced |
+| RV-16 | `redraw/*` | folds that a reader opened, focus on a region or a button, an attribute or column changed, and that a redraw is not announced |
 | RV-17 | | a warning to a developer is nothing a reader or a page observes, and it is a SHOULD |
 | RV-18 | `element/*` | words that change later, an element that cannot be looked into, and markup as a text (a row's cases in the Record List suite hold these); that the page may style its element |
 | RS-1 | `names/what-is-drawn-carries-its-name` | the names of a part that a case does not draw |

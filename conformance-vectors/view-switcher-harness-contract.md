@@ -31,6 +31,7 @@ something after it (`after`). Away from them stand a second control (`beside`) a
   `outOfSight`: more than a window's height of the page's own content stands above the part, and the page is at its top.
   `around` is `cancels` when the page listens for `open-change` on something of its own around the part and cancels each
   one there (`preventDefault`).
+  `words`, `notice` and `label` are given to the page as text, also when they hold the signs of markup.
   At the start the focus is on `before`. Set everything before the part is connected.
 - `room`: the width of the place becomes `to`; the window stays as it is. Then wait until the part is drawn.
 - `text`: the reader makes the text twice its usual size. `typeface`: the typeface of the page becomes a clearly wider
@@ -45,6 +46,8 @@ something after it (`after`). Away from them stand a second control (`beside`) a
   the view of that `id` as the current page, and no other. `notice`: it gives the view of that `id` the notice `words`,
   in `data-notice` and in the link, or takes both away (`null`). Then wait until it is drawn.
 - `clear`: the page removes every view in one change, so that the part never sees some gone and others not. Then wait
+  until it is drawn.
+- `take-out`: the page takes the part out of the page. `put-back`: it puts the same part back where it stood. Then wait
   until it is drawn.
 - `set`: the page sets the property `property` of the part to `to`. `call`: the page calls the method `method` of the
   part, with `options` when the step has them. Then wait until the part is drawn.
@@ -84,7 +87,7 @@ key, one sample that breaks that key MUST fail.
 | `settled` | whether, after the last step and with nothing more changed, what stands there stays the same, watched at every frame for one second |
 | `landmark` | the accessible name of the navigation landmark of the part; empty: a landmark with no name; `null`: no landmark |
 | `links` | the views that are seen and told as links with their address, in the row or in the open list |
-| `linkNames` | the accessible names of the views that are seen, in order |
+| `linkNames` | the accessible names of the views that are seen, in order, each with the notice words that stand in its link |
 | `menuOrTab` | the views that are told as a menu item or as a tab |
 | `currentTold` | the views seen that are told as the current page |
 | `currentMarked` | the views in the open list that are seen as current by more than colour; none while no list is open |
@@ -94,7 +97,7 @@ key, one sample that breaks that key MUST fail.
 | `buttonTold` | whether there is a button that is told as a button |
 | `expanded` | whether that button is told that its list is open |
 | `shown` | whether the list is seen |
-| `buttonShows` | from the words seen on the button: `views`, the views whose names stand in them, and `numbers`, every number in them that is not part of a name or of notice words, in order |
+| `buttonShows` | from the words seen on the button: `views`, the views whose names stand in them, also one named for its notice, and `numbers`, every number in them that is not part of a name or of notice words, in order |
 | `buttonSays` | the same two, from the accessible name of the button |
 | `nameNow` | the names of views that the button both shows and has in its accessible name |
 | `labelOnButton` | `shown`: whether the words of `label` are seen on the button; `said`: whether its accessible name has them |
@@ -121,10 +124,12 @@ key, one sample that breaks that key MUST fail.
 | `reachable` | the views in the list that the reader can bring fully into view, by looking or by scrolling the list |
 | `parts` | which of the part names `row`, `button` and `list` the page can style what stands there by, from outside (on the web, `::part()`), in that order; a name counts only while its thing is there |
 | `smallTargets` | of `button` and the views seen, those smaller than 24 by 24 CSS pixels (or the platform's own unit) that no exception of the rule allows |
+| `threw` | for each `call` step, in order, whether the call raised an error |
+| `noElement` | of the expected element names, those of which the part has no element made from a text that the page gave as words (a view's words, its notice or `label`) |
 | `readings` | for each `read` step in order, the values of the keys named in it, as they were then |
 
 `buttonShows`, `shown`, `form`, `rowFault`, `settled`, `currentMarked`, `nameWhole`, `inPlace`, `noticeShown`,
-`pageMoved`, `inWindow`, `reachable` and `smallTargets` need a real browser or a screen. On a platform without a web
+`pageMoved`, `inWindow`, `reachable`, `smallTargets` and `noElement` need a real browser or a screen. On a platform without a web
 page, a driver maps a link, a button, a list and a landmark to what that platform has, and the part names to that
 platform's own way of styling a part (PP-6). A case with a key that a driver cannot read is reported as incomplete,
 with the name of each such key, and never as passed. The same holds for a case with a step that a driver cannot take.
@@ -148,6 +153,7 @@ The case names are short for `view-switcher/views/<name>`.
 | keeps an empty row when there is no view | `no-view-is-nothing` | `form` |
 | keeps an empty row when there is no view | `the-views-that-all-go-give-the-reason-room` | `form` |
 | keeps an empty row when there is no view | `open-set-with-no-view-stays-false` | `readings` `form` |
+| keeps an empty row when there is no view | `focus-with-no-view-does-nothing` | `readings` |
 | folds a single view | `one-view-is-a-row-even-where-it-is-tight` | `form` `buttonTold` |
 | leaves out the addresses of the links | `a-named-row-of-the-pages-links` | `links` |
 | leaves out the addresses of the links | `an-element-that-is-no-link` | `links` |
@@ -161,6 +167,7 @@ The case names are short for `view-switcher/views/<name>`.
 | leaves out the addresses of the links | `the-last-link-with-the-focus-is-removed` | `links` |
 | does not tell the words of a link | `a-named-row-of-the-pages-links` | `linkNames` |
 | does not tell the words of a link | `views-that-change-while-the-list-is-open` | `linkNames` |
+| does not tell the words of a link | `words-with-markup-in-them-stay-words` | `linkNames` |
 | does not tell which view is current | `a-named-row-of-the-pages-links` | `currentTold` |
 | does not tell which view is current | `a-link-inside-wrappers` | `currentTold` |
 | does not tell which view is current | `the-list-has-every-view` | `currentTold` |
@@ -234,6 +241,7 @@ The case names are short for `view-switcher/views/<name>`.
 | sends a second event of another name when the list opens or closes | `the-page-opens-and-closes-the-list` | `events` |
 | sends a second event of another name when the list opens or closes | `the-page-closes-while-a-link-has-the-focus` | `events` |
 | sends a second event of another name when the list opens or closes | `the-page-sets-open-with-the-focus-elsewhere` | `events` |
+| sends a second event of another name when the list opens or closes | `taken-out-of-the-page-while-open` | `events` |
 | measures the window and not its own place | `an-element-that-is-no-link` | `buttonShows` |
 | measures the window and not its own place | `a-row-that-just-does-not-fit` | `form` `rowFault` `buttonTold` |
 | measures the window and not its own place | `the-room-shrinks-and-grows` | `readings` |
@@ -261,7 +269,7 @@ The case names are short for `view-switcher/views/<name>`.
 | measures the window and not its own place | `opening-and-closing-sends-events-in-order` | `readings` `events` |
 | measures the window and not its own place | `a-notice-on-another-view` | `noticeShown` `noticeSaid` |
 | measures the window and not its own place | `a-notice-on-the-current-view` | `form` |
-| measures the window and not its own place | `notices-on-two-views` | `noticeSum` |
+| measures the window and not its own place | `notices-on-two-views` | `noticeSum` `noticeShown` `noticeSaid` |
 | measures the window and not its own place | `a-notice-that-goes-again` | `readings` |
 | measures the window and not its own place | `a-view-added-while-closed` | `readings` `buttonShows` |
 | measures the window and not its own place | `a-view-removed-while-closed` | `readings` `buttonShows` |
@@ -295,6 +303,9 @@ The case names are short for `view-switcher/views/<name>`.
 | measures the window and not its own place | `focus-goes-to-the-button` | `focused` |
 | measures the window and not its own place | `focus-brings-the-part-into-sight` | `focused` |
 | measures the window and not its own place | `focus-without-scrolling-to-the-button` | `focused` |
+| measures the window and not its own place | `words-with-markup-in-them-stay-words` | `readings` `shown` `labelOnButton` |
+| measures the window and not its own place | `a-notice-on-a-view-that-the-page-hides` | `readings` `noticeShown` `noticeSaid` `noticeSum` |
+| measures the window and not its own place | `taken-out-of-the-page-while-open` | `readings` `form` `events` |
 | folds a row that just fits | `a-row-that-just-fits` | `form` `rowFault` `buttonTold` |
 | folds a row that just fits | `larger-text` | `readings` |
 | folds a row that just fits | `a-wider-typeface` | `readings` |
@@ -334,7 +345,7 @@ The case names are short for `view-switcher/views/<name>`.
 | lets the row be cut off | `opening-and-closing-sends-events-in-order` | `readings` `events` |
 | lets the row be cut off | `a-notice-on-another-view` | `noticeShown` `noticeSaid` |
 | lets the row be cut off | `a-notice-on-the-current-view` | `form` |
-| lets the row be cut off | `notices-on-two-views` | `noticeSum` |
+| lets the row be cut off | `notices-on-two-views` | `noticeSum` `noticeShown` `noticeSaid` |
 | lets the row be cut off | `a-notice-that-goes-again` | `readings` |
 | lets the row be cut off | `a-view-added-while-closed` | `readings` `buttonShows` |
 | lets the row be cut off | `a-view-removed-while-closed` | `readings` `buttonShows` |
@@ -369,6 +380,9 @@ The case names are short for `view-switcher/views/<name>`.
 | lets the row be cut off | `focus-goes-to-the-button` | `focused` |
 | lets the row be cut off | `focus-brings-the-part-into-sight` | `focused` |
 | lets the row be cut off | `focus-without-scrolling-to-the-button` | `focused` |
+| lets the row be cut off | `words-with-markup-in-them-stay-words` | `readings` `shown` `labelOnButton` |
+| lets the row be cut off | `a-notice-on-a-view-that-the-page-hides` | `readings` `noticeShown` `noticeSaid` `noticeSum` |
+| lets the row be cut off | `taken-out-of-the-page-while-open` | `readings` `form` `events` |
 | lets the row scroll | `an-element-that-is-no-link` | `buttonShows` |
 | lets the row scroll | `a-row-that-just-does-not-fit` | `form` `rowFault` `buttonTold` |
 | lets the row scroll | `the-room-shrinks-and-grows` | `readings` |
@@ -396,7 +410,7 @@ The case names are short for `view-switcher/views/<name>`.
 | lets the row scroll | `opening-and-closing-sends-events-in-order` | `readings` `events` |
 | lets the row scroll | `a-notice-on-another-view` | `noticeShown` `noticeSaid` |
 | lets the row scroll | `a-notice-on-the-current-view` | `form` |
-| lets the row scroll | `notices-on-two-views` | `noticeSum` |
+| lets the row scroll | `notices-on-two-views` | `noticeSum` `noticeShown` `noticeSaid` |
 | lets the row scroll | `a-notice-that-goes-again` | `readings` |
 | lets the row scroll | `a-view-added-while-closed` | `readings` `buttonShows` |
 | lets the row scroll | `a-view-removed-while-closed` | `readings` `buttonShows` |
@@ -431,6 +445,9 @@ The case names are short for `view-switcher/views/<name>`.
 | lets the row scroll | `focus-goes-to-the-button` | `focused` |
 | lets the row scroll | `focus-brings-the-part-into-sight` | `focused` |
 | lets the row scroll | `focus-without-scrolling-to-the-button` | `focused` |
+| lets the row scroll | `words-with-markup-in-them-stay-words` | `readings` `shown` `labelOnButton` |
+| lets the row scroll | `a-notice-on-a-view-that-the-page-hides` | `readings` `noticeShown` `noticeSaid` `noticeSum` |
+| lets the row scroll | `taken-out-of-the-page-while-open` | `readings` `form` `events` |
 | lets the row wrap | `an-element-that-is-no-link` | `buttonShows` |
 | lets the row wrap | `a-row-that-just-does-not-fit` | `form` `rowFault` `buttonTold` |
 | lets the row wrap | `the-room-shrinks-and-grows` | `readings` |
@@ -458,7 +475,7 @@ The case names are short for `view-switcher/views/<name>`.
 | lets the row wrap | `opening-and-closing-sends-events-in-order` | `readings` `events` |
 | lets the row wrap | `a-notice-on-another-view` | `noticeShown` `noticeSaid` |
 | lets the row wrap | `a-notice-on-the-current-view` | `form` |
-| lets the row wrap | `notices-on-two-views` | `noticeSum` |
+| lets the row wrap | `notices-on-two-views` | `noticeSum` `noticeShown` `noticeSaid` |
 | lets the row wrap | `a-notice-that-goes-again` | `readings` |
 | lets the row wrap | `a-view-added-while-closed` | `readings` `buttonShows` |
 | lets the row wrap | `a-view-removed-while-closed` | `readings` `buttonShows` |
@@ -493,6 +510,9 @@ The case names are short for `view-switcher/views/<name>`.
 | lets the row wrap | `focus-goes-to-the-button` | `focused` |
 | lets the row wrap | `focus-brings-the-part-into-sight` | `focused` |
 | lets the row wrap | `focus-without-scrolling-to-the-button` | `focused` |
+| lets the row wrap | `words-with-markup-in-them-stay-words` | `readings` `shown` `labelOnButton` |
+| lets the row wrap | `a-notice-on-a-view-that-the-page-hides` | `readings` `noticeShown` `noticeSaid` `noticeSum` |
+| lets the row wrap | `taken-out-of-the-page-while-open` | `readings` `form` `events` |
 | shows the button beside the row | `a-row-that-just-does-not-fit` | `form` |
 | shows the button beside the row | `the-room-shrinks-and-grows` | `readings` |
 | shows the button beside the row | `larger-text` | `form` |
@@ -537,6 +557,8 @@ The case names are short for `view-switcher/views/<name>`.
 | shows the button beside the row | `the-page-sets-open-with-the-focus-elsewhere` | `readings` |
 | shows the button beside the row | `open-says-what-the-button-did` | `shown` |
 | shows the button beside the row | `the-event-bubbles-and-cannot-be-stopped` | `readings` |
+| shows the button beside the row | `words-with-markup-in-them-stay-words` | `shown` |
+| shows the button beside the row | `taken-out-of-the-page-while-open` | `readings` `form` |
 | keeps some views beside a More button | `an-element-that-is-no-link` | `links` |
 | keeps some views beside a More button | `a-row-that-just-does-not-fit` | `form` |
 | keeps some views beside a More button | `the-room-shrinks-and-grows` | `readings` |
@@ -585,6 +607,8 @@ The case names are short for `view-switcher/views/<name>`.
 | keeps some views beside a More button | `the-page-sets-open-with-the-focus-elsewhere` | `readings` |
 | keeps some views beside a More button | `open-says-what-the-button-did` | `shown` |
 | keeps some views beside a More button | `the-event-bubbles-and-cannot-be-stopped` | `readings` |
+| keeps some views beside a More button | `words-with-markup-in-them-stay-words` | `shown` |
+| keeps some views beside a More button | `taken-out-of-the-page-while-open` | `readings` `form` |
 | takes turns between the two forms | `a-row-that-just-fits` | `settled` |
 | takes turns between the two forms | `a-row-that-just-does-not-fit` | `settled` |
 | takes turns between the two forms | `the-same-width-twice` | `settled` |
@@ -609,12 +633,14 @@ The case names are short for `view-switcher/views/<name>`.
 | does not tell that the list is open | `the-button-says-name-place-and-number` | `expanded` |
 | does not tell that the list is open | `a-modifier-leaves-the-list-open` | `expanded` |
 | does not tell that the list is open | `the-page-opens-and-closes-the-list` | `readings` |
+| does not tell that the list is open | `taken-out-of-the-page-while-open` | `readings` |
 | keeps saying open after it has closed | `escape-closes-the-list-only` | `expanded` |
 | keeps saying open after it has closed | `a-press-beside-closes` | `expanded` |
 | keeps saying open after it has closed | `tab-out-at-the-end-closes` | `expanded` |
 | keeps saying open after it has closed | `back-tab-out-at-the-start-closes` | `expanded` |
 | keeps saying open after it has closed | `following-a-link-closes` | `expanded` |
 | keeps saying open after it has closed | `the-page-opens-and-closes-the-list` | `expanded` |
+| keeps saying open after it has closed | `taken-out-of-the-page-while-open` | `expanded` |
 | leaves the place off the button | `an-element-that-is-no-link` | `buttonShows` |
 | leaves the place off the button | `the-button-says-name-place-and-number` | `buttonShows` `buttonSays` |
 | leaves the place off the button | `a-hidden-view-is-not-counted` | `buttonShows` `buttonSays` |
@@ -624,6 +650,7 @@ The case names are short for `view-switcher/views/<name>`.
 | leaves the place off the button | `another-view-becomes-the-current-one` | `readings` `buttonShows` |
 | leaves the place off the button | `views-that-change-while-the-list-is-open` | `buttonShows` |
 | leaves the place off the button | `two-current-views` | `buttonShows` |
+| leaves the place off the button | `words-with-markup-in-them-stay-words` | `readings` |
 | leaves the number of views off the button | `an-element-that-is-no-link` | `buttonShows` |
 | leaves the number of views off the button | `the-button-says-name-place-and-number` | `buttonShows` `buttonSays` |
 | leaves the number of views off the button | `the-button-without-a-current-view` | `buttonShows` `buttonSays` |
@@ -634,10 +661,12 @@ The case names are short for `view-switcher/views/<name>`.
 | leaves the number of views off the button | `another-view-becomes-the-current-one` | `readings` `buttonShows` |
 | leaves the number of views off the button | `views-that-change-while-the-list-is-open` | `buttonShows` |
 | leaves the number of views off the button | `two-current-views` | `buttonShows` |
+| leaves the number of views off the button | `words-with-markup-in-them-stay-words` | `readings` |
 | does not say what it shows | `the-button-says-name-place-and-number` | `buttonSays` |
 | does not say what it shows | `the-button-without-a-current-view` | `buttonSays` `labelOnButton` |
 | does not say what it shows | `a-hidden-view-is-not-counted` | `buttonSays` |
 | does not say what it shows | `the-current-view-renamed` | `readings` `nameNow` |
+| does not say what it shows | `words-with-markup-in-them-stay-words` | `readings` `labelOnButton` |
 | does not show what it says | `an-element-that-is-no-link` | `buttonShows` |
 | does not show what it says | `the-button-says-name-place-and-number` | `buttonShows` |
 | does not show what it says | `the-button-without-a-current-view` | `buttonShows` `labelOnButton` |
@@ -649,6 +678,7 @@ The case names are short for `view-switcher/views/<name>`.
 | does not show what it says | `another-view-becomes-the-current-one` | `readings` `buttonShows` |
 | does not show what it says | `views-that-change-while-the-list-is-open` | `buttonShows` |
 | does not show what it says | `two-current-views` | `buttonShows` |
+| does not show what it says | `words-with-markup-in-them-stay-words` | `readings` `labelOnButton` |
 | names the first view and not the current one | `an-element-that-is-no-link` | `buttonShows` |
 | names the first view and not the current one | `the-button-says-name-place-and-number` | `buttonShows` `buttonSays` |
 | names the first view and not the current one | `a-hidden-view-is-not-counted` | `buttonShows` `buttonSays` |
@@ -659,10 +689,12 @@ The case names are short for `view-switcher/views/<name>`.
 | names the first view and not the current one | `views-that-change-while-the-list-is-open` | `buttonShows` |
 | names the first view and not the current one | `two-current-views` | `buttonShows` |
 | leaves the label off the button | `the-button-without-a-current-view` | `labelOnButton` |
+| leaves the label off the button | `words-with-markup-in-them-stay-words` | `labelOnButton` |
 | counts hidden views | `a-hidden-view-is-not-counted` | `buttonShows` `buttonSays` `links` |
 | counts hidden views | `a-view-hidden-and-shown-again` | `readings` |
 | counts hidden views | `views-that-change-while-the-list-is-open` | `links` `linkNames` `buttonShows` |
 | counts hidden views | `the-link-with-the-focus-is-hidden-in-the-list` | `focused` |
+| counts hidden views | `a-notice-on-a-view-that-the-page-hides` | `noticeShown` `noticeSaid` `noticeSum` |
 | cuts off a long name | `a-name-longer-than-the-place` | `nameWhole` |
 | lets a long name push the button out of its place | `a-name-longer-than-the-place` | `inPlace` |
 | does not open on a press | `an-element-that-is-no-link` | `links` |
@@ -699,6 +731,8 @@ The case names are short for `view-switcher/views/<name>`.
 | does not open on a press | `the-page-closes-while-a-link-has-the-focus` | `readings` `focused` `events` |
 | does not open on a press | `open-says-what-the-button-did` | `open` `shown` |
 | does not open on a press | `the-event-bubbles-and-cannot-be-stopped` | `readings` `aroundEvents` |
+| does not open on a press | `words-with-markup-in-them-stay-words` | `shown` `linkNames` |
+| does not open on a press | `taken-out-of-the-page-while-open` | `readings` `events` |
 | moves the focus into the list when it opens | `the-list-has-every-view` | `focused` |
 | moves the focus into the list when it opens | `tab-goes-into-the-list-and-the-arrows-do-nothing` | `readings` `focused` |
 | moves the focus into the list when it opens | `escape-closes-the-list-only` | `readings` |
@@ -766,16 +800,23 @@ The case names are short for `view-switcher/views/<name>`.
 | closes when a link opens in a new tab | `a-link-that-opens-in-a-new-tab-leaves-the-list-open` | `shown` |
 | waits to see whether the page cancels the click | `a-click-that-the-page-cancels` | `focusAtClick` `focused` `shown` `events` |
 | leaves a notice off the button | `a-notice-on-another-view` | `noticeShown` `noticeSaid` |
-| leaves a notice off the button | `notices-on-two-views` | `noticeSum` |
+| leaves a notice off the button | `notices-on-two-views` | `noticeSum` `noticeShown` `noticeSaid` |
 | leaves a notice off the button | `a-notice-that-goes-again` | `readings` |
+| leaves a notice off the button | `words-with-markup-in-them-stay-words` | `readings` |
+| leaves a notice off the button | `a-notice-on-a-view-that-the-page-hides` | `readings` `noticeShown` `noticeSaid` `noticeSum` |
 | shows a notice and does not say it | `a-notice-on-another-view` | `noticeSaid` |
-| shows a notice and does not say it | `notices-on-two-views` | `noticeSum` |
+| shows a notice and does not say it | `notices-on-two-views` | `noticeSum` `noticeSaid` |
 | shows a notice and does not say it | `a-notice-that-goes-again` | `readings` |
+| shows a notice and does not say it | `words-with-markup-in-them-stay-words` | `readings` |
+| shows a notice and does not say it | `a-notice-on-a-view-that-the-page-hides` | `readings` `noticeSaid` `noticeSum` |
 | says a notice and does not show it | `a-notice-on-another-view` | `noticeShown` |
-| says a notice and does not show it | `notices-on-two-views` | `noticeSum` |
+| says a notice and does not show it | `notices-on-two-views` | `noticeSum` `noticeShown` |
 | says a notice and does not show it | `a-notice-that-goes-again` | `readings` |
+| says a notice and does not show it | `words-with-markup-in-them-stay-words` | `readings` |
+| says a notice and does not show it | `a-notice-on-a-view-that-the-page-hides` | `readings` `noticeShown` `noticeSum` |
 | names the notice of the current view | `a-notice-on-the-current-view` | `noticeShown` `noticeSaid` |
 | does not say how many more ask for attention | `notices-on-two-views` | `noticeSum` |
+| does not say how many more ask for attention | `a-notice-on-a-view-that-the-page-hides` | `readings` |
 | keeps a notice that is gone | `a-notice-that-goes-again` | `noticeShown` `noticeSaid` |
 | adds words to the row for a notice | `a-notice-in-the-row-adds-nothing` | `adds` |
 | does not take up an added view | `a-view-added-to-a-row-that-fits` | `form` |
@@ -792,11 +833,13 @@ The case names are short for `view-switcher/views/<name>`.
 | does not take up a view that is hidden later | `a-view-hidden-and-shown-again` | `readings` |
 | does not take up a view that is hidden later | `views-that-change-while-the-list-is-open` | `links` `linkNames` `buttonShows` |
 | does not take up a view that is hidden later | `the-link-with-the-focus-is-hidden-in-the-list` | `focused` |
+| does not take up a view that is hidden later | `a-notice-on-a-view-that-the-page-hides` | `noticeShown` `noticeSaid` `noticeSum` |
 | does not take up a new name | `a-longer-name` | `form` |
 | does not take up a new name | `the-current-view-renamed` | `nameNow` |
 | does not take up a new name | `views-that-change-while-the-list-is-open` | `linkNames` |
 | does not take up a new current view | `another-view-becomes-the-current-one` | `buttonShows` `markedByPage` |
 | does not take up a new current view | `views-that-change-while-the-list-is-open` | `currentMarked` `buttonShows` |
+| does not take up a new current view | `words-with-markup-in-them-stay-words` | `labelOnButton` |
 | does not take up changes in the open list | `views-that-change-while-the-list-is-open` | `links` `linkNames` `currentMarked` `buttonShows` |
 | does not take up changes in the open list | `the-link-with-the-focus-is-hidden-in-the-list` | `focused` |
 | does not take up changes in the open list | `the-views-that-all-go-give-the-reason-room` | `form` `shown` `open` `events` |
@@ -839,6 +882,7 @@ The case names are short for `view-switcher/views/<name>`.
 | does not say by the property that the list is open | `the-page-sets-open-with-the-focus-elsewhere` | `readings` |
 | does not say by the property that the list is open | `open-says-what-the-button-did` | `open` |
 | does not say by the property that the list is open | `the-event-bubbles-and-cannot-be-stopped` | `readings` |
+| does not say by the property that the list is open | `taken-out-of-the-page-while-open` | `readings` |
 | says open by the property after the list has closed | `the-button-sends-an-event-at-each-change` | `open` |
 | says open by the property after the list has closed | `escape-gives-its-reason` | `open` |
 | says open by the property after the list has closed | `a-press-beside-gives-its-reason` | `open` |
@@ -849,6 +893,7 @@ The case names are short for `view-switcher/views/<name>`.
 | says open by the property after the list has closed | `the-page-closes-while-a-link-has-the-focus` | `open` |
 | says open by the property after the list has closed | `the-page-sets-open-with-the-focus-elsewhere` | `open` |
 | says open by the property after the list has closed | `the-event-bubbles-and-cannot-be-stopped` | `open` |
+| says open by the property after the list has closed | `taken-out-of-the-page-while-open` | `open` |
 | takes open from the page where there is no button | `open-set-in-a-row-stays-false` | `open` |
 | takes open from the page where there is no button | `open-set-with-no-view-stays-false` | `open` |
 | does not open when the page sets open | `the-page-opens-and-closes-the-list` | `readings` |
@@ -874,6 +919,7 @@ The case names are short for `view-switcher/views/<name>`.
 | sends no event when the button opens the list | `the-views-that-all-go-give-the-reason-room` | `events` |
 | sends no event when the button opens the list | `the-page-closes-while-a-link-has-the-focus` | `events` |
 | sends no event when the button opens the list | `the-event-bubbles-and-cannot-be-stopped` | `aroundEvents` |
+| sends no event when the button opens the list | `taken-out-of-the-page-while-open` | `events` |
 | sends no event when the button closes the list | `the-button-sends-an-event-at-each-change` | `events` |
 | sends no event for Escape | `opening-and-closing-sends-events-in-order` | `events` |
 | sends no event for Escape | `escape-gives-its-reason` | `events` |
@@ -908,6 +954,7 @@ The case names are short for `view-switcher/views/<name>`.
 | sends the old state in the event | `the-views-that-all-go-give-the-reason-room` | `events` |
 | sends the old state in the event | `the-page-closes-while-a-link-has-the-focus` | `events` |
 | sends the old state in the event | `the-event-bubbles-and-cannot-be-stopped` | `aroundEvents` |
+| sends the old state in the event | `taken-out-of-the-page-while-open` | `events` |
 | sends each event twice | `following-a-link-closes` | `events` |
 | sends each event twice | `a-click-that-the-page-cancels` | `events` |
 | sends each event twice | `opening-and-closing-sends-events-in-order` | `events` |
@@ -920,6 +967,7 @@ The case names are short for `view-switcher/views/<name>`.
 | sends each event twice | `the-views-that-all-go-give-the-reason-room` | `events` |
 | sends each event twice | `the-page-closes-while-a-link-has-the-focus` | `events` |
 | sends each event twice | `the-event-bubbles-and-cannot-be-stopped` | `aroundEvents` |
+| sends each event twice | `taken-out-of-the-page-while-open` | `events` |
 | sends the event of a link after the click | `the-event-of-a-link-comes-before-the-click` | `eventsAtClick` |
 | keeps the event from bubbling | `the-event-bubbles-and-cannot-be-stopped` | `aroundEvents` |
 | lets a listener stop the change | `the-event-bubbles-and-cannot-be-stopped` | `readings` `aroundEvents` |
@@ -932,6 +980,17 @@ The case names are short for `view-switcher/views/<name>`.
 | leaves out the options of focus() | `focus-without-scrolling-to-the-button` | `pageScrolled` |
 | leaves out the options of focus() | `focus-without-scrolling-to-a-link` | `pageScrolled` |
 | never scrolls to what focus() goes to | `focus-brings-the-part-into-sight` | `pageScrolled` |
+| names the last view that asks for attention | `notices-on-two-views` | `noticeShown` `noticeSaid` |
+| names the last view that asks for attention | `a-notice-on-a-view-that-the-page-hides` | `readings` |
+| lets a hidden view ask for attention | `a-notice-on-a-view-that-the-page-hides` | `noticeShown` `noticeSaid` `noticeSum` |
+| stays open when it is taken out of the page | `taken-out-of-the-page-while-open` | `shown` `open` `expanded` |
+| sends an event when it is taken out of the page | `taken-out-of-the-page-while-open` | `events` |
+| throws when focus() is called with no view | `focus-with-no-view-does-nothing` | `threw` |
+| takes the focus away on focus() with no view | `focus-with-no-view-does-nothing` | `focused` |
+| reads the current name on the button as markup | `words-with-markup-in-them-stay-words` | `readings` |
+| reads the notice words as markup | `words-with-markup-in-them-stay-words` | `readings` `noElement` |
+| reads the label as markup | `words-with-markup-in-them-stay-words` | `readings` `labelOnButton` `noElement` |
+| reads the names in the list as markup | `words-with-markup-in-them-stay-words` | `linkNames` `noElement` |
 
 ## Running them against an implementation
 
@@ -947,11 +1006,11 @@ browser; elsewhere report those cases as not run.
 | VS-1 | `a-named-row-of-the-pages-links` `tab-goes-through-the-row-and-the-arrows-do-nothing` `no-label-warns` `an-element-that-is-no-link` `a-link-inside-wrappers` `one-view-is-a-row` `one-view-is-a-row-even-where-it-is-tight` `no-view-is-nothing` `without-script-a-row-that-wraps` | what a warning says; a landmark without `label`; a link without an address; where an element that is no link stands; a row without script that fits |
 | VS-2 | `a-link-is-followed-and-nothing-else-happens` `following-a-link-closes` `a-click-that-the-page-cancels` | Back; the middle button of a pointer; `Enter` with a modifier; an event when a link is followed in the row with `Enter` |
 | VS-3 | `a-row-that-just-fits` `a-row-that-just-does-not-fit` `the-room-shrinks-and-grows` `larger-text` `a-wider-typeface` `a-longer-name` `a-view-added-to-a-row-that-fits` `a-view-removed-from-the-button-so-that-the-row-fits` `the-same-width-twice` `one-view-is-a-row` `one-view-is-a-row-even-where-it-is-tight` `no-view-is-nothing` | a width within one unit of `needed`; whether a single view wider than its place is cut off or wraps; a typeface that arrives late; turns that start after the watched second |
-| VS-4 | `the-button-says-name-place-and-number` `the-button-without-a-current-view` `a-hidden-view-is-not-counted` `a-name-longer-than-the-place` | the exact words around the two numbers, and their language; that the button is the platform's own element; a press on the button while the list is open |
+| VS-4 | `the-button-says-name-place-and-number` `the-button-without-a-current-view` `a-hidden-view-is-not-counted` `a-name-longer-than-the-place` `words-with-markup-in-them-stay-words` | the exact words around the two numbers, and their language; that the button is the platform's own element; a press on the button while the list is open |
 | VS-5 | `the-list-has-every-view` `tab-goes-into-the-list-and-the-arrows-do-nothing` `tab-goes-through-the-row-and-the-arrows-do-nothing` | `Home`, `End` and letters; how the current view is marked beyond that it is more than colour |
 | VS-6 | `escape-closes-the-list-only` `a-press-beside-closes` `tab-out-at-the-end-closes` `back-tab-out-at-the-start-closes` `following-a-link-closes` `the-focus-that-the-page-moved-after-a-link` `a-modifier-leaves-the-list-open` `a-link-that-opens-in-a-new-tab-leaves-the-list-open` `a-click-that-the-page-cancels` `opening-and-closing-sends-events-in-order` | a press on the button while the list is open; `Escape` with no list open; where the focus is after a press with a modifier; the focus moved out of the part by the page |
-| VS-7 | `a-notice-on-another-view` `a-notice-on-the-current-view` `notices-on-two-views` `a-notice-that-goes-again` `a-notice-in-the-row-adds-nothing` | which of several views with a notice is named; the words between the name and the notice words; whether the current view's name on the button has the notice words of its link; a notice on a hidden view |
+| VS-7 | `a-notice-on-another-view` `a-notice-on-the-current-view` `notices-on-two-views` `a-notice-that-goes-again` `a-notice-in-the-row-adds-nothing` `a-notice-on-a-view-that-the-page-hides` | the words between the name and the notice words; whether the current view's name on the button has the notice words of its link |
 | VS-8 | `a-view-added-while-closed` `a-view-removed-while-closed` `a-view-hidden-and-shown-again` `the-current-view-renamed` `another-view-becomes-the-current-one` `views-that-change-while-the-list-is-open` `the-row-folds-while-a-link-has-the-focus` `the-row-comes-back-at-the-current-view` `the-row-comes-back-without-a-current-view` `the-row-comes-back-while-a-link-in-the-list-has-the-focus` `the-focus-elsewhere-stays` `the-link-with-the-focus-is-removed` `the-last-link-with-the-focus-is-removed` `the-link-with-the-focus-is-hidden-in-the-list` `two-current-views` | several changes at once |
 | VS-9 | `near-the-edge-of-the-window` `inside-something-that-cuts-off` `a-narrow-window-with-many-views` | which side the list turns to; the window resized or scrolled while open |
 | VS-10 | `the-part-names-for-styling` `the-size-of-a-control` | that nothing is hidden by the page (PP-3), and colours and dark pages (PP-5): both are asked of the page that styles the part, and need the page's theme |
-| VS-11 | `the-button-sends-an-event-at-each-change` `escape-gives-its-reason` `a-press-beside-gives-its-reason` `the-focus-that-leaves-gives-its-reason` `the-event-of-a-link-comes-before-the-click` `the-row-that-comes-back-gives-its-reason` `the-views-that-all-go-give-the-reason-room` `the-page-opens-and-closes-the-list` `the-page-closes-while-a-link-has-the-focus` `the-page-sets-open-with-the-focus-elsewhere` `open-set-in-a-row-stays-false` `open-set-with-no-view-stays-false` `open-says-what-the-button-did` `the-event-bubbles-and-cannot-be-stopped` `focus-goes-to-the-button` `focus-goes-to-the-current-views-link` `focus-goes-to-the-first-link-without-a-current-view` `focus-brings-the-part-into-sight` `focus-without-scrolling-to-the-button` `focus-without-scrolling-to-a-link` | the part taken out of the page while the list is open; that the property has no attribute; that `focus()` sends no event in a row; `focus()` with no view, or while the focus is in the part; `open` set to what it is already; the value of `open` while the event is heard; the event's type on the web; an event after a change that the page made to its views or its room other than the list going |
+| VS-11 | `the-button-sends-an-event-at-each-change` `escape-gives-its-reason` `a-press-beside-gives-its-reason` `the-focus-that-leaves-gives-its-reason` `the-event-of-a-link-comes-before-the-click` `the-row-that-comes-back-gives-its-reason` `the-views-that-all-go-give-the-reason-room` `the-page-opens-and-closes-the-list` `the-page-closes-while-a-link-has-the-focus` `the-page-sets-open-with-the-focus-elsewhere` `open-set-in-a-row-stays-false` `open-set-with-no-view-stays-false` `open-says-what-the-button-did` `the-event-bubbles-and-cannot-be-stopped` `focus-goes-to-the-button` `focus-goes-to-the-current-views-link` `focus-goes-to-the-first-link-without-a-current-view` `focus-brings-the-part-into-sight` `focus-without-scrolling-to-the-button` `focus-without-scrolling-to-a-link` `focus-with-no-view-does-nothing` `taken-out-of-the-page-while-open` | that the property has no attribute; that `focus()` sends no event in a row; `focus()` while the focus is in the part; `open` set to what it is already; the value of `open` while the event is heard; the event's type on the web; an event after a change that the page made to its views or its room other than the list going |

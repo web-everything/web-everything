@@ -75,9 +75,10 @@ driver reads them out of the words the part wrote, in whatever form the words ha
 | `timeAbove` | the entries whose time stands above the line of the title |
 | `sideScroll` | whether the part or the page needs sideways scrolling |
 | `cutOff` | whether any word of the part is cut off |
+| `noElement` | of the expected element names, those of which the part has no element made from a text that the page gave as words (`label`, `empty`, a row's `title` or `who`) |
 | `readings` | for each `read` step in order, the values of the keys named in it, as they were then |
 
-`timeFirst`, `gapsBetween`, `placeKept`, `timeAbove`, `sideScroll`, `cutOff` and `cuts` need a real browser or a screen.
+`timeFirst`, `gapsBetween`, `placeKept`, `timeAbove`, `sideScroll`, `cutOff`, `cuts` and `noElement` need a real browser or a screen.
 `machine` and `pieces` need a way for a page to reach those things; on the web they are as said above (PP-6). A case with
 a key that a driver cannot read is reported as incomplete, with the name of each such key, and never as passed. Nothing
 that a rule forbids is left out of grading for that reason.
@@ -94,6 +95,7 @@ The case names are short for `record-story/entries/<name>`.
 | gives the list no name | `two-days-stand-under-their-headings` | `groupName` |
 | gives the list no name | `one-day-has-no-heading` | `listNames` |
 | gives the list no name | `days-off-takes-the-headings-away` | `listNames` |
+| gives the list no name | `words-with-markup-in-them-stay-words` | `listNames` |
 | draws no list | `a-named-ordered-list` | `lists` `listNames` |
 | draws no list | `a-missing-label-is-warned` | `lists` |
 | draws no list | `a-time-without-an-offset-is-unreadable` | `lists` |
@@ -119,6 +121,8 @@ The case names are short for `record-story/entries/<name>`.
 | draws no list | `both-ends-left-out-newest-first` | `lists` |
 | draws no list | `entries-added-keep-the-focus-and-the-place` | `lists` |
 | draws no list | `entries-added-above-the-focus` | `lists` |
+| draws no list | `a-first-entry-without-a-readable-time-stands-under-the-first-day` | `lists` |
+| draws no list | `words-with-markup-in-them-stay-words` | `listNames` |
 | draws a list that is not ordered | `a-named-ordered-list` | `ordered` |
 | draws a list that is not ordered | `two-days-stand-under-their-headings` | `ordered` |
 | does not warn without a label | `a-missing-label-is-warned` | `warned` |
@@ -136,12 +140,18 @@ The case names are short for `record-story/entries/<name>`.
 | leaves out the state word | `the-state-is-said-in-a-word` | `states` |
 | drops the link of the title | `a-row-reads-as-in-a-list` | `tabStops` |
 | drops the action | `a-row-reads-as-in-a-list` | `textInOrder` `tabStops` |
+| drops the action | `a-hidden-title-is-given-away-nowhere` | `text` |
 | links a refused link | `a-refused-link-and-a-hidden-title-as-in-a-list` | `tabStops` `saysRefused` |
 | drops the words of a refused link | `a-refused-link-and-a-hidden-title-as-in-a-list` | `text` |
 | drops a refused link without a word | `a-refused-link-and-a-hidden-title-as-in-a-list` | `saysRefused` |
 | leaves a hidden title blank | `a-refused-link-and-a-hidden-title-as-in-a-list` | `hiddenTitles` |
+| leaves a hidden title blank | `hidden-said-by-a-flag-hides-too` | `hiddenTitles` |
+| leaves a hidden title blank | `a-hidden-title-is-given-away-nowhere` | `hiddenTitles` |
 | shows a hidden title | `a-refused-link-and-a-hidden-title-as-in-a-list` | `noText` `hiddenTitles` |
+| shows a hidden title | `hidden-said-by-a-flag-hides-too` | `hiddenTitles` `noText` |
+| shows a hidden title | `a-hidden-title-is-given-away-nowhere` | `hiddenTitles` `noText` `nowhere` |
 | takes the title's reason for the time | `a-refused-link-and-a-hidden-title-as-in-a-list` | `when` |
+| takes the title's reason for the time | `hidden-said-by-a-flag-hides-too` | `when` |
 | puts the time after the title | `a-row-reads-as-in-a-list` | `timeFirst` |
 | puts the time after the title | `a-time-with-an-offset-is-written-in-the-parts-zone` | `timeFirst` |
 | puts the time after the title | `a-stretch-of-exactly-gap-over-is-not-said` | `timeFirst` |
@@ -176,6 +186,7 @@ The case names are short for `record-story/entries/<name>`.
 | takes an early end as it is | `an-end-before-its-start-is-unreadable` | `took` `ends` |
 | drops an unreadable end without a word | `an-end-before-its-start-is-unreadable` | `ends` |
 | drops an unreadable end without a word | `an-unreadable-time-keeps-its-place` | `ends` |
+| drops an unreadable end without a word | `no-gap-after-an-end-that-cannot-be-read` | `ends` |
 | does not say that it goes on | `ongoing-says-that-it-goes-on` | `goesOn` |
 | does not say that it goes on | `no-gap-after-the-start-of-an-ongoing-entry` | `goesOn` |
 | counts an ongoing entry along | `ongoing-says-that-it-goes-on` | `took` `changed` |
@@ -185,6 +196,7 @@ The case names are short for `record-story/entries/<name>`.
 | gives a length up to an end it cannot read | `an-end-before-its-start-is-unreadable` | `took` |
 | gives a length up to an end it cannot read | `an-unreadable-time-keeps-its-place` | `took` |
 | writes the time of a hidden end | `a-hidden-end-gives-no-length` | `nowhere` |
+| writes the time of a hidden end | `hidden-said-by-a-flag-hides-too` | `nowhere` |
 | leaves the place of a missing time blank | `a-missing-time-keeps-its-place` | `when` |
 | leaves the place of a missing time blank | `an-entry-without-a-time-stays-under-the-day-before-it` | `when` |
 | drops an entry without a time | `a-missing-time-keeps-its-place` | `lists` `when` |
@@ -196,19 +208,27 @@ The case names are short for `record-story/entries/<name>`.
 | calls an unknown time no value | `an-unknown-time-says-why` | `when` |
 | calls an unreadable time missing | `a-time-without-an-offset-is-unreadable` | `when` |
 | calls an unreadable time missing | `an-unreadable-time-keeps-its-place` | `when` |
+| calls an unreadable time missing | `a-first-entry-without-a-readable-time-stands-under-the-first-day` | `when` |
 | shows a hidden time | `a-hidden-time-is-given-away-nowhere` | `lists` `when` `machine` `took` `gaps` `headings` `nowhere` |
 | shows a hidden time | `a-time-hidden-later-is-taken-away` | `when` `headings` `machine` `nowhere` |
+| shows a hidden time | `hidden-said-by-a-flag-hides-too` | `when` `headings` `nowhere` |
 | keeps a hidden time for machines | `a-hidden-time-is-given-away-nowhere` | `machine` `nowhere` |
 | keeps a hidden time for machines | `a-time-hidden-later-is-taken-away` | `machine` `nowhere` |
+| keeps a hidden time for machines | `hidden-said-by-a-flag-hides-too` | `nowhere` |
 | keeps a hidden time in an attribute | `a-hidden-time-is-given-away-nowhere` | `nowhere` |
 | keeps a hidden time in an attribute | `a-time-hidden-later-is-taken-away` | `nowhere` |
+| keeps a hidden time in an attribute | `hidden-said-by-a-flag-hides-too` | `nowhere` |
 | says the length beside a hidden time | `a-hidden-time-is-given-away-nowhere` | `took` |
 | keeps the day of a hidden time | `a-hidden-time-is-given-away-nowhere` | `lists` `when` `headings` `nowhere` |
 | keeps the day of a hidden time | `a-time-hidden-later-is-taken-away` | `when` `headings` `nowhere` |
+| keeps the day of a hidden time | `hidden-said-by-a-flag-hides-too` | `when` `headings` `nowhere` |
 | measures a gap from a hidden time | `a-hidden-time-is-given-away-nowhere` | `gaps` |
 | hides a time only at the next redraw | `a-time-hidden-later-is-taken-away` | `when` `headings` `machine` `nowhere` |
 | shows a hidden end | `a-hidden-end-gives-no-length` | `ends` `took` `gaps` |
+| shows a hidden end | `hidden-said-by-a-flag-hides-too` | `ends` `took` |
 | drops a hidden end without a word | `a-hidden-end-gives-no-length` | `ends` |
+| drops a hidden end without a word | `hidden-said-by-a-flag-hides-too` | `ends` |
+| reads only the reason of an entry | `hidden-said-by-a-flag-hides-too` | `hiddenTitles` `noText` `when` `ends` `took` `who` `headings` `nowhere` |
 | sorts the entries oldest first | `a-time-without-an-offset-is-unreadable` | `lists` |
 | sorts the entries oldest first | `a-missing-time-keeps-its-place` | `lists` |
 | sorts the entries oldest first | `an-unknown-time-says-why` | `lists` |
@@ -246,6 +266,8 @@ The case names are short for `record-story/entries/<name>`.
 | takes newest first when no order is given | `a-count-that-cannot-be-read` | `cuts` |
 | takes newest first when no order is given | `a-narrow-window` | `gaps` |
 | takes newest first when no order is given | `names-for-styling` | `pieces` |
+| takes newest first when no order is given | `no-gap-after-an-end-that-cannot-be-read` | `gaps` |
+| takes newest first when no order is given | `no-gap-until-the-day-of-an-end-is-over` | `gaps` |
 | moves an entry against the order to its time | `an-entry-against-the-order-stays` | `lists` `gaps` |
 | does not warn about an entry against the order | `an-entry-against-the-order-stays` | `warned` |
 | says a gap beside an entry against the order | `an-entry-against-the-order-stays` | `gaps` |
@@ -262,6 +284,7 @@ The case names are short for `record-story/entries/<name>`.
 | draws no day headings | `a-gap-over-a-change-of-day` | `lists` |
 | draws no day headings | `entries-added-above-the-focus` | `lists` `headings` |
 | draws no day headings | `names-for-styling` | `pieces` |
+| draws no day headings | `a-first-entry-without-a-readable-time-stands-under-the-first-day` | `headings` `lists` `when` |
 | draws a heading for one day | `a-named-ordered-list` | `listNames` `groupName` |
 | draws a heading for one day | `a-refused-link-and-a-hidden-title-as-in-a-list` | `when` |
 | draws a heading for one day | `a-time-with-an-offset-is-written-in-the-parts-zone` | `when` `headings` |
@@ -279,6 +302,8 @@ The case names are short for `record-story/entries/<name>`.
 | draws a heading for one day | `two-entries-at-one-time` | `when` |
 | draws a heading for one day | `one-day-has-no-heading` | `headings` `listNames` `groupName` `when` |
 | draws a heading for one day | `a-hidden-who-is-said-to-be-hidden` | `when` |
+| draws a heading for one day | `hidden-said-by-a-flag-hides-too` | `when` `headings` |
+| draws a heading for one day | `words-with-markup-in-them-stay-words` | `listNames` |
 | does not know days off | `days-off-takes-the-headings-away` | `headings` `lists` `listNames` `groupName` `when` |
 | draws one list under the headings | `two-days-stand-under-their-headings` | `lists` `listNames` |
 | draws one list under the headings | `midnight-of-the-parts-zone-divides-the-days` | `lists` |
@@ -287,6 +312,7 @@ The case names are short for `record-story/entries/<name>`.
 | draws one list under the headings | `days-newest-first` | `lists` |
 | draws one list under the headings | `a-gap-over-a-change-of-day` | `lists` |
 | draws one list under the headings | `entries-added-above-the-focus` | `lists` |
+| draws one list under the headings | `a-first-entry-without-a-readable-time-stands-under-the-first-day` | `lists` |
 | gives the group of lists no name | `two-days-stand-under-their-headings` | `groupName` |
 | names each day list by the label | `two-days-stand-under-their-headings` | `listNames` |
 | uses heading level 2 by default | `a-time-hidden-later-is-taken-away` | `readings` |
@@ -297,6 +323,7 @@ The case names are short for `record-story/entries/<name>`.
 | uses heading level 2 by default | `a-date-alone-under-its-day` | `headings` |
 | uses heading level 2 by default | `days-newest-first` | `headings` |
 | uses heading level 2 by default | `entries-added-above-the-focus` | `headings` |
+| uses heading level 2 by default | `a-first-entry-without-a-readable-time-stands-under-the-first-day` | `headings` |
 | ignores the heading level | `the-level-of-the-day-headings` | `headings` |
 | takes the day in the reader's zone | `midnight-of-the-parts-zone-divides-the-days` | `headings` `lists` `when` |
 | repeats the date under a heading | `a-time-hidden-later-is-taken-away` | `readings` |
@@ -304,6 +331,7 @@ The case names are short for `record-story/entries/<name>`.
 | repeats the date under a heading | `midnight-of-the-parts-zone-divides-the-days` | `when` |
 | repeats the date under a heading | `an-entry-without-a-time-stays-under-the-day-before-it` | `when` |
 | repeats the date under a heading | `a-date-alone-under-its-day` | `when` |
+| repeats the date under a heading | `a-first-entry-without-a-readable-time-stands-under-the-first-day` | `when` |
 | puts an entry without a time under the next day | `an-entry-without-a-time-stays-under-the-day-before-it` | `lists` |
 | writes no date without a heading | `a-refused-link-and-a-hidden-title-as-in-a-list` | `when` |
 | writes no date without a heading | `a-time-with-an-offset-is-written-in-the-parts-zone` | `when` |
@@ -321,6 +349,7 @@ The case names are short for `record-story/entries/<name>`.
 | writes no date without a heading | `one-day-has-no-heading` | `when` |
 | writes no date without a heading | `days-off-takes-the-headings-away` | `when` |
 | writes no date without a heading | `a-hidden-who-is-said-to-be-hidden` | `when` |
+| writes no date without a heading | `hidden-said-by-a-flag-hides-too` | `when` |
 | says a stretch of exactly gap-over | `a-stretch-of-exactly-gap-over-is-not-said` | `gaps` `gapsToldFirst` `gapsBetween` |
 | says a stretch of exactly gap-over | `a-gap-newest-first` | `gaps` `gapsToldFirst` `gapsBetween` |
 | wants a stretch a minute longer than gap-over | `a-stretch-just-over-gap-over-is-said` | `gaps` |
@@ -342,6 +371,8 @@ The case names are short for `record-story/entries/<name>`.
 | draws the gap below the time of its entry | `a-gap-newest-first` | `gapsBetween` |
 | measures from the start of the earlier | `a-hidden-end-gives-no-length` | `gaps` |
 | measures from the start of the earlier | `a-gap-after-an-entry-inside-a-longer-one` | `gaps` |
+| measures from the start of the earlier | `no-gap-after-an-end-that-cannot-be-read` | `gaps` |
+| measures from the start of the earlier | `no-gap-until-the-day-of-an-end-is-over` | `gaps` |
 | measures from the end of the entry just before | `a-gap-after-an-entry-inside-a-longer-one` | `gaps` |
 | says no gap over a change of day | `a-gap-over-a-change-of-day` | `gaps` `gapsToldFirst` `gapsBetween` |
 | says no gap over a change of day | `names-for-styling` | `pieces` |
@@ -370,14 +401,20 @@ The case names are short for `record-story/entries/<name>`.
 | says a stretch where entries are left out | `both-ends-left-out-newest-first` | `gaps` |
 | leaves out who | `who-stands-before-the-title-each-time` | `who` `whoBeforeTitle` |
 | leaves out who | `a-hidden-who-is-said-to-be-hidden` | `who` `whoBeforeTitle` |
+| leaves out who | `hidden-said-by-a-flag-hides-too` | `who` |
+| leaves out who | `words-with-markup-in-them-stay-words` | `who` `text` |
 | says who after the title | `who-stands-before-the-title-each-time` | `whoBeforeTitle` |
 | says who after the title | `a-hidden-who-is-said-to-be-hidden` | `whoBeforeTitle` |
 | shows a hidden name | `a-hidden-who-is-said-to-be-hidden` | `who` `nowhere` |
+| shows a hidden name | `hidden-said-by-a-flag-hides-too` | `who` `nowhere` |
 | drops a hidden who without a word | `a-hidden-who-is-said-to-be-hidden` | `who` `whoBeforeTitle` |
+| drops a hidden who without a word | `hidden-said-by-a-flag-hides-too` | `who` |
 | says a name once for entries after each other | `who-stands-before-the-title-each-time` | `who` `whoBeforeTitle` |
 | says nothing when there is no entry | `empty-says-the-pages-words` | `emptySaid` |
 | says nothing when there is no entry | `empty-without-words-says-that-nothing-is-recorded` | `emptySaid` |
+| says nothing when there is no entry | `the-words-for-empty-with-markup-stay-words` | `emptySaid` |
 | ignores the words for empty | `empty-says-the-pages-words` | `emptySaid` |
+| ignores the words for empty | `the-words-for-empty-with-markup-stay-words` | `emptySaid` |
 | says empty beside entries | `entries-added-keep-the-focus-and-the-place` | `emptySaid` |
 | keeps an empty list when there is no entry | `empty-says-the-pages-words` | `lists` |
 | keeps an empty list when there is no entry | `empty-without-words-says-that-nothing-is-recorded` | `lists` |
@@ -396,21 +433,32 @@ The case names are short for `record-story/entries/<name>`.
 | names nothing gap | `names-for-styling` | `pieces` |
 | names nothing time | `names-for-styling` | `pieces` |
 | says the state by colour alone | `the-state-is-said-in-a-word` | `states` |
+| keeps a hidden title in an attribute | `a-hidden-title-is-given-away-nowhere` | `nowhere` |
+| says a hidden title in the action's name | `a-hidden-title-is-given-away-nowhere` | `nowhere` |
+| puts a first entry without a time under the last day | `a-first-entry-without-a-readable-time-stands-under-the-first-day` | `headings` `lists` |
+| says a gap after an end that it cannot read | `no-gap-after-an-end-that-cannot-be-read` | `gaps` |
+| measures from the start of an entry whose end is a date alone | `no-gap-until-the-day-of-an-end-is-over` | `gaps` |
+| forgets an end that is a date alone after the next entry | `no-gap-until-the-day-of-an-end-is-over` | `gaps` |
+| says no gap any more after an end that is a date alone | `no-gap-until-the-day-of-an-end-is-over` | `gaps` |
+| reads the label as markup | `words-with-markup-in-them-stay-words` | `listNames` `noElement` |
+| reads a row's name as markup | `words-with-markup-in-them-stay-words` | `who` `text` `noElement` |
+| reads a title as markup | `words-with-markup-in-them-stay-words` | `text` `noElement` |
+| reads the words for empty as markup | `the-words-for-empty-with-markup-stay-words` | `emptySaid` `noElement` |
 
 ## Rules and their cases
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| RO-1 | `a-named-ordered-list` `a-missing-label-is-warned` `a-row-reads-as-in-a-list` `a-refused-link-and-a-hidden-title-as-in-a-list` | The rest of RL-10 to RL-14 for a row: the Record List suite grades it on a row |
+| RO-1 | `a-named-ordered-list` `a-missing-label-is-warned` `a-row-reads-as-in-a-list` `a-refused-link-and-a-hidden-title-as-in-a-list` `a-hidden-title-is-given-away-nowhere` | The rest of RL-10 to RL-14 for a row: the Record List suite grades it on a row |
 | RO-2 | `a-time-with-an-offset-is-written-in-the-parts-zone` `a-time-without-an-offset-is-unreadable` `a-date-alone-stays-a-date` `until-says-how-long` `an-end-before-its-start-is-unreadable` `ongoing-says-that-it-goes-on` `an-end-and-ongoing-both-given` | Whether the end itself is written as a time; which of the three forms of RV-9 a length has; a length where `at` or `until` is a date alone; `ongoing` set as anything but the attribute |
-| RO-3 | `a-missing-time-keeps-its-place` `an-unknown-time-says-why` `a-hidden-time-is-given-away-nowhere` `a-time-hidden-later-is-taken-away` `a-hidden-end-gives-no-length` `an-unreadable-time-keeps-its-place` | Whether what was given is shown beside *unreadable* |
+| RO-3 | `a-missing-time-keeps-its-place` `an-unknown-time-says-why` `a-hidden-time-is-given-away-nowhere` `a-time-hidden-later-is-taken-away` `a-hidden-end-gives-no-length` `an-unreadable-time-keeps-its-place` `hidden-said-by-a-flag-hides-too` | Whether what was given is shown beside *unreadable* |
 | RO-4 | `oldest-first-when-no-order-is-given` `newest-first-as-the-page-gives-it` `an-entry-against-the-order-stays` `two-entries-at-one-time` | Which entry is against the order where more than one reading is possible; the order of dates alone |
-| RO-5 | `two-days-stand-under-their-headings` `one-day-has-no-heading` `days-off-takes-the-headings-away` `the-level-of-the-day-headings` `midnight-of-the-parts-zone-divides-the-days` `an-entry-without-a-time-stays-under-the-day-before-it` `a-date-alone-under-its-day` `days-newest-first` | A first entry without a time, which has no day before it; a day that comes twice because an entry is against the order; an unreadable `heading-level` |
-| RO-6 | `a-stretch-of-exactly-gap-over-is-not-said` `a-stretch-just-over-gap-over-is-said` `without-gap-over-no-gap-is-said` `an-unreadable-gap-over-counts-as-not-given` `a-gap-over-a-change-of-day` `a-gap-newest-first` `a-gap-after-an-entry-inside-a-longer-one` `no-gap-beside-a-missing-time` `no-gap-beside-a-date-alone` `no-gap-after-the-start-of-an-ongoing-entry` | That the part says nothing about completeness: a person reads its words |
+| RO-5 | `two-days-stand-under-their-headings` `one-day-has-no-heading` `days-off-takes-the-headings-away` `the-level-of-the-day-headings` `midnight-of-the-parts-zone-divides-the-days` `an-entry-without-a-time-stays-under-the-day-before-it` `a-date-alone-under-its-day` `days-newest-first` `a-first-entry-without-a-readable-time-stands-under-the-first-day` | A day that comes twice because an entry is against the order; an unreadable `heading-level` |
+| RO-6 | `a-stretch-of-exactly-gap-over-is-not-said` `a-stretch-just-over-gap-over-is-said` `without-gap-over-no-gap-is-said` `an-unreadable-gap-over-counts-as-not-given` `a-gap-over-a-change-of-day` `a-gap-newest-first` `a-gap-after-an-entry-inside-a-longer-one` `no-gap-beside-a-missing-time` `no-gap-beside-a-date-alone` `no-gap-after-the-start-of-an-ongoing-entry` `no-gap-after-an-end-that-cannot-be-read` `no-gap-until-the-day-of-an-end-is-over` | That the part says nothing about completeness: a person reads its words |
 | RO-7 | `earlier-entries-left-out` `newer-entries-left-out` `both-ends-left-out-newest-first` `a-count-that-cannot-be-read` | The control for more: it is Record List's (RL-8, RL-9), and the page places it outside the part |
 | RO-8 | `who-stands-before-the-title-each-time` `a-hidden-who-is-said-to-be-hidden` | |
-| RO-9 | `empty-says-the-pages-words` `empty-without-words-says-that-nothing-is-recorded` `entries-added-keep-the-focus-and-the-place` `entries-added-above-the-focus` | Entries taken away or changed (RV-16 says where the focus goes) |
-| RO-10 | `a-narrow-window` `names-for-styling` `the-state-is-said-in-a-word` `an-unknown-zone-is-said` | PP-3 to PP-5 and the custom properties; the other shared rules where no case above meets them |
+| RO-9 | `empty-says-the-pages-words` `empty-without-words-says-that-nothing-is-recorded` `entries-added-keep-the-focus-and-the-place` `entries-added-above-the-focus` `the-words-for-empty-with-markup-stay-words` | Entries taken away or changed (RV-16 says where the focus goes) |
+| RO-10 | `a-narrow-window` `names-for-styling` `the-state-is-said-in-a-word` `an-unknown-zone-is-said` `words-with-markup-in-them-stay-words` | PP-3 to PP-5 and the custom properties; the other shared rules where no case above meets them |
 
 Also not graded: whether words for a missing, hidden or unreadable time mean the right thing beyond what the keys ask,
 and elements of the page's own in a row (RL-14).

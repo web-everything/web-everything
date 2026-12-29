@@ -27,7 +27,7 @@ export type Fault =
   | 'allRefused' | 'noResolve' | 'emptyLinked' | 'absentSaid' | 'deadLinks' | 'handsPage' | 'sendsAll' | 'fetches'
   | 'noTrailOrigin' | 'noPageOrigin' | 'hostOnly'
   | 'noDataForm' | 'emptyOpenId' | 'noOpenId' | 'firstOpenId' | 'noFormProperty' | 'documentOnly'
-  | 'allThenFarAgain' | 'addressUnread' | 'noLoadNotThere' | 'lateLoadIgnored' | 'onlyPromise' | 'onlyAtOnce' | 'throwUncaught' | 'rejectUncaught'
+  | 'allThenFarAgain' | 'addressUnread' | 'allUnnamed' | 'farTwiceAtOpen' | 'noLoadNotThere' | 'lateLoadIgnored' | 'onlyPromise' | 'onlyAtOnce' | 'throwUncaught' | 'rejectUncaught'
   | 'noneFails' | 'noneLoads' | 'nodeAsText' | 'neverAborts' | 'allAborted' | 'openNothing' | 'closeCallNothing'
   | 'closeCallHides' | 'closeCallOne' | 'noMark' | 'noEvents' | 'firstOnly' | 'closeUntold' | 'noBubble'
   | 'eventAgain' | 'sharedUntold' | 'noPieces' | 'fixedColour' | 'unheard' | 'smallTarget' | 'paleColour'
@@ -45,7 +45,7 @@ export type Fault =
   | 'firstOfShownLeft' | 'readsOnce' | 'eventStopped' | 'reloadDead' | 'enterOnRefused' | 'takenGivenUp' | 'paneNameLost' | 'paneNameWaits' | 'reloadShares' | 'returnsEarly' | 'showsStopped' | 'readsTwice' | 'keepsMiddleReads' | 'leavesRowBeside'
   | 'lateReturnsEarly' | 'lateReadsTwice' | 'leavesRowAfter' | 'stopsRowBefore' | 'closeWithoutId'
   | 'eightAhead' | 'eightAtOpen' | 'readsUnderPointer' | 'readsAfterClose' | 'readsUnderFocus'
-  | 'aheadWhileFiltered' | 'readsLaterRows' | 'allOnLateLoad' | 'aheadOfUnlisted' | 'countsFromTheTop';
+  | 'toldTooEarly' | 'aheadWhileFiltered' | 'readsLaterRows' | 'allOnLateLoad' | 'aheadOfUnlisted' | 'countsFromTheTop';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -261,6 +261,9 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
   };
   const changes: Array<string | null> = [];
   let told: string | null = null;
+  /** Where the page goes at the event that tells that no record is shown, and where that has led. */
+  let goesTo: string | null = null;
+  let wentOnTo: string | null = null;
   /** The part gives up every read that is out. */
   const abort = (kept: string[] = []) => {
     if (f('neverAborts')) return;
@@ -280,6 +283,8 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     if (f('noEvents')) return;
     if (f('firstOnly') && !first) return;
     if (f('closeUntold') && shown === null) return;
+    // The step back of a part that tells too early comes after the page has gone on, and undoes that.
+    if (shown === null && !f('closeWithoutId') && !f('eventOnDocument')) wentOnTo = f('toldTooEarly') ? null : goesTo;
     // The driver hears every event on its way down, and lists one that does not bubble or did not come from the panel,
     // or that never came back up to the document, as such, in its place.
     changes.push(f('eventOnDocument') || f('noBubble') ? 'not from the panel'
@@ -634,6 +639,14 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
           history.push(entry(step.record));
           at = 2;
         }
+        if (step.record && f('allUnnamed')) {
+          for (let row = 1; row <= loaded; row += 1) reads.push({ id: String(row), aborted: false, answered: true, shown: null });
+        }
+        if (step.record && f('farTwiceAtOpen')) {
+          for (const row of [1, ...Array.from({ length: loaded }, (_, i) => i + 1)]) {
+            reads.push({ id: String(row), aborted: false, answered: true, shown: step.record });
+          }
+        }
         onAddress = !!step.record;
         open(step.record ?? null);
         onAddress = false;
@@ -836,6 +849,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
         else read(shown as string, true);
         break;
       case 'scroll-content': scrolled = true; break;
+      case 'go-on-at-close': goesTo = step.to; break;
       default: throw new Error(`no step ${step.do}`);
     }
     if (f('readsAfterClose') && before !== null && shown === null) {
@@ -998,6 +1012,7 @@ export function runVector(vector: ConformanceVector, fault?: Fault, given: Kind 
     liveReads: wanted<string>('liveReads').filter(liveHolds),
     readAnew: wanted<string>('readAnew').filter(anew),
     changes,
+    wentOnTo,
     pieces: f('noPieces') ? [] : wanted<string>('pieces').filter((piece) => drawnPieces().includes(piece)),
     takesColour: !f('fixedColour'),
     wordsHeard: !f('unheard'),
@@ -1264,6 +1279,8 @@ export const samples: Record<string, Fault> = {
   'with no `load` the part says that there is no record': 'noLoadNotThere',
   'a `load` given late is not used': 'lateLoadIgnored',
   'on a page opened on an address the part reads all the rows, and then a far one once more': 'allThenFarAgain',
+  'on a page opened on an address the part reads all the rows, and names no row as shown for them': 'allUnnamed',
+  'on a page opened on an address the part reads all the rows, and a far one twice before it has them all': 'farTwiceAtOpen',
   'on a page opened on an address the part reads the row before that record, and not the record': 'addressUnread',
   'only a promise is read as an answer': 'onlyPromise',
   'only an answer given at once is read': 'onlyAtOnce',
@@ -1346,6 +1363,7 @@ export const samples: Record<string, Fault> = {
   'on a move to the row before, the read of the row left keeps running': 'leavesRowAfter',
   'on a move to the row before, the read of the chosen record is stopped too': 'stopsRowBefore',
   'closing is told with no id': 'closeWithoutId',
+  'closing is told before the address is right': 'toldTooEarly',
   'the part reads eight rows ahead on each side': 'eightAhead',
   'the part reads the first eight rows when the list is first drawn': 'eightAtOpen',
   'the part reads the row under the pointer': 'readsUnderPointer',

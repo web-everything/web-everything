@@ -647,6 +647,94 @@
             "name": "registerBackgroundTasks",
             "module": "@frontierui/blocks/background-task-surface/index.ts"
           }
+        },
+        {
+          "kind": "js",
+          "name": "withBatchAggregation",
+          "declaration": {
+            "name": "withBatchAggregation",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "withStickyEntries",
+          "declaration": {
+            "name": "withStickyEntries",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "withNavigationGuard",
+          "declaration": {
+            "name": "withNavigationGuard",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "withCompletionToast",
+          "declaration": {
+            "name": "withCompletionToast",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "withPerTaskRetry",
+          "declaration": {
+            "name": "withPerTaskRetry",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "withReloadDurability",
+          "declaration": {
+            "name": "withReloadDurability",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "isBackgroundFetchAvailable",
+          "declaration": {
+            "name": "isBackgroundFetchAvailable",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerDurableTransfer",
+          "declaration": {
+            "name": "registerDurableTransfer",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "rehydrateDurableTasks",
+          "declaration": {
+            "name": "rehydrateDurableTasks",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "DEFAULT_CONFIG",
+          "declaration": {
+            "name": "DEFAULT_CONFIG",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "FEEDBACK_TOAST_EVENT",
+          "declaration": {
+            "name": "FEEDBACK_TOAST_EVENT",
+            "module": "@frontierui/blocks/background-task-surface/index.ts"
+          }
         }
       ]
     },
@@ -4032,7 +4120,7 @@
               "type": {
                 "text": "CustomEvent"
               },
-              "description": "Sent by we-detail-panel when another record is shown, or none. It bubbles; its detail is { id }, with null for none."
+              "description": "Sent by we-detail-panel when another record is shown, or none. It bubbles; its detail is { id }, with null for none. With null it comes once the address is right."
             }
           ]
         }
@@ -4071,7 +4159,8 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "The menu starts open; afterwards it follows the reader."
+              "description": "The menu starts open; afterwards it follows the reader.",
+              "fieldName": "open"
             }
           ],
           "members": [
@@ -4082,7 +4171,9 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Whether the menu is open; the page can read and set it, and the attribute `open` follows it."
+              "description": "Whether the menu is open; the page can read and set it, and the attribute `open` follows it.",
+              "reflects": true,
+              "attribute": "open"
             }
           ],
           "slots": [
@@ -7543,7 +7634,7 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Hides the text beside the line from sight only, never a missing or hidden last reading."
+              "description": "Hides the text beside the line from sight only, never a missing, hidden or unreadable last reading."
             },
             {
               "name": "empty",

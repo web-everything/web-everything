@@ -24,7 +24,7 @@ export const samples = [
   'calls an unknown time no value', 'calls an unreadable time missing', 'shows a hidden time', 'keeps a hidden time for machines',
   'keeps a hidden time in an attribute', 'says the length beside a hidden time', 'keeps the day of a hidden time',
   'measures a gap from a hidden time', 'hides a time only at the next redraw', 'shows a hidden end',
-  'drops a hidden end without a word',
+  'drops a hidden end without a word', 'reads only the reason of an entry',
   // Order.
   'sorts the entries oldest first', 'turns the entries round for newest first', 'takes newest first when no order is given',
   'moves an entry against the order to its time', 'does not warn about an entry against the order',
@@ -55,16 +55,24 @@ export const samples = [
   // Shared.
   'keeps the time beside the line on a narrow window', 'needs sideways scrolling', 'cuts off a long word',
   'names nothing day', 'names nothing gap', 'names nothing time', 'says the state by colour alone',
+  // Cases of one kind each.
+  'keeps a hidden title in an attribute', "says a hidden title in the action's name",
+  'puts a first entry without a time under the last day', 'says a gap after an end that it cannot read',
+  'measures from the start of an entry whose end is a date alone', 'forgets an end that is a date alone after the next entry',
+  'says no gap any more after an end that is a date alone',
+  'reads the label as markup', "reads a row's name as markup", 'reads a title as markup',
+  'reads the words for empty as markup',
 ] as const;
 export type Sample = (typeof samples)[number];
 
+type Absent = { reason?: string; hidden?: boolean };
 interface Row {
   id: string;
   attributes: Record<string, string>;
   properties: {
     notes?: string[];
     link?: false;
-    absence?: { reason?: string; at?: { reason?: string }; until?: { reason?: string }; who?: { reason?: string } };
+    absence?: Absent & { at?: Absent; until?: Absent; who?: Absent };
   };
 }
 interface Step {
@@ -112,6 +120,10 @@ const inZone = (ms: number, zone: string) => {
   return { day: `${parts.year}-${parts.month}-${parts.day}`, time: `${parts.hour}:${parts.minute}` };
 };
 
+/** Whether an entry hides its value. It says so in either of two ways. */
+const hides = (entry: Absent | undefined, fault?: Sample) => entry?.reason === 'hidden'
+  || (entry?.hidden === true && fault !== 'reads only the reason of an entry');
+
 function timeOf(row: Row, name: 'at' | 'until', fault?: Sample): Time {
   const is = (sample: Sample) => fault === sample;
   const given = row.attributes[name];
@@ -119,7 +131,7 @@ function timeOf(row: Row, name: 'at' | 'until', fault?: Sample): Time {
   // The entry without a name is the title's.
   const entry = own ?? (name === 'at' && is("takes the title's reason for the time") ? row.properties.absence : undefined);
   const shows = name === 'at' ? is('shows a hidden time') : is('shows a hidden end');
-  if (entry?.reason === 'hidden' && !shows) return { kind: 'hidden' };
+  if (hides(entry, fault) && !shows) return { kind: 'hidden' };
   if (given === undefined || given === '') return { kind: entry?.reason === 'unknown' ? 'unknown' : 'none' };
   if (DATE.test(given)) {
     if (realDate(given)) return { kind: 'date', day: given };
@@ -195,7 +207,9 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
   own.forEach((day, i) => {
     const next = own.slice(i + 1).find((d) => d !== undefined);
     const before = days[i - 1];
-    days.push(day ?? (is('puts an entry without a time under the next day') ? next ?? before : before ?? next));
+    const last = i === 0 && is('puts a first entry without a time under the last day')
+      ? [...own].reverse().find((d) => d !== undefined) : undefined;
+    days.push(day ?? last ?? (is('puts an entry without a time under the next day') ? next ?? before : before ?? next));
   });
   const distinct = [...new Set(days.filter((d) => d !== undefined))];
   const off = a.days === 'off' && !is('does not know days off');
@@ -230,8 +244,15 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
       const from = moment(earlier.start) ?? hiddenAt(earlier);
       if (to === undefined || from === undefined) continue;
       if ((later.against || earlier.against) && !is('says a gap beside an entry against the order')) continue;
-      if ((earlier.end.kind === 'hidden' || earlier.end.kind === 'unreadable') && !is('measures from the start of the earlier')) continue;
+      const noEnd = earlier.end.kind === 'hidden'
+        || (earlier.end.kind === 'unreadable' && !is('says a gap after an end that it cannot read'));
+      if (noEnd && !is('measures from the start of the earlier')) continue;
       const before = inTime.slice(0, i);
+      const mayStillLast = (e: (typeof entries)[number]) => e.end.kind === 'date' && (e === earlier
+        || is('says no gap any more after an end that is a date alone')
+        || (dayOf(earlier.start)! <= e.end.day && !is('forgets an end that is a date alone after the next entry')));
+      if (before.some(mayStillLast) && !is('measures from the start of an entry whose end is a date alone')
+        && !is('measures from the start of the earlier')) continue;
       if (before.some((e) => e.ongoing) && !is('says gaps after an ongoing entry')) continue;
       const endOf = (e: (typeof entries)[number]) => moment(e.end) ?? moment(e.start);
       let end = Math.max(...before.map(endOf).filter((ms): ms is number => ms !== undefined), from);
@@ -263,6 +284,14 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
   if (is('says a stretch where entries are left out') && cut('before') && over !== undefined && entries.length) {
     gaps.push({ before: entries[0].row.id, seconds: 'unknown' });
   }
+
+  // A text of the page that a faulty part reads as markup loses its signs and becomes elements.
+  const made: string[] = [];
+  const drawnText = (text: string, sample: Sample) => {
+    if (!is(sample) || !text.includes('<')) return text;
+    made.push(text);
+    return text.split('<').map((part, i) => (i ? part.slice(part.indexOf('>') + 1) : part)).join('');
+  };
 
   // What each entry says.
   const narrow = state.width <= 320;
@@ -334,26 +363,29 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
     if ((entry.ongoing && !is('does not say that it goes on'))
       || (end.kind === 'moment' && is('says that an ended entry goes on'))) goesOn.push(id);
     if (end.kind === 'unreadable' && is('gives a length up to an end it cannot read')) took[id] = 0;
-    if (row.properties.absence?.until?.reason === 'hidden' && is('writes the time of a hidden end')) {
+    if (hides(row.properties.absence?.until, fault) && is('writes the time of a hidden end')) {
       attributesWritten.push(at.until.slice(11, 16));
     }
 
     let name: string | undefined = at.who;
     if (name !== undefined && is('leaves out who')) name = undefined;
-    if (name !== undefined && row.properties.absence?.who?.reason === 'hidden' && !is('shows a hidden name')) {
+    if (name !== undefined && hides(row.properties.absence?.who, fault) && !is('shows a hidden name')) {
       name = is('drops a hidden who without a word') ? undefined : 'hidden';
     }
     if (name !== undefined && is('says a name once for entries after each other') && name === previousName) name = undefined;
     previousName = at.who;
     if (name !== undefined) {
+      name = drawnText(name, "reads a row's name as markup");
       who[id] = name;
       if (!is('says who after the title')) whoBeforeTitle.push(id);
     }
 
-    const hiddenTitle = row.properties.absence?.reason === 'hidden' && !is('shows a hidden title');
+    const hiddenTitle = hides(row.properties.absence, fault) && !is('shows a hidden title');
     if (hiddenTitle && !is('leaves a hidden title blank')) hiddenTitles.push(id);
     const refused = row.properties.link === false && !is('links a refused link');
-    const title = hiddenTitle || (refused && is('drops the words of a refused link')) ? '' : at.title;
+    const title = hiddenTitle || (refused && is('drops the words of a refused link')) ? ''
+      : drawnText(at.title, 'reads a title as markup');
+    if (hiddenTitle && is('keeps a hidden title in an attribute')) attributesWritten.push(at.title);
     const note = is('drops the note') ? '' : at.note ?? '';
     const notes = is('drops the extra note lines') ? [] : row.properties.notes ?? [];
     let stateWord = is('leaves out the state word') ? '' : at.state ?? '';
@@ -363,7 +395,9 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
     const linkedTitle = at.href !== undefined && !refused && !hiddenTitle && !is('drops the link of the title');
     if (linkedTitle) tabStops.push(title);
     const action = is('drops the action') ? '' : at.action ?? '';
-    if (action) tabStops.push(`${action}: ${at.title}`);
+    // The action is named after what the row says as its title: for a hidden one, that it is hidden.
+    const actedOn = hiddenTitle && !is("says a hidden title in the action's name") ? 'hidden' : at.title;
+    if (action) tabStops.push(`${action}: ${actedOn}`);
 
     const after = is('puts the time after the title');
     if (!after) timeFirst.push(id);
@@ -376,7 +410,7 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
 
   // The words that are seen, the names and the attributes that the part wrote.
   const headingWords = headings.map((h) => `${h.day}`);
-  const everything = [...lines, ...headingWords, ...attributesWritten, ...Object.values(machine)].join(' ');
+  const everything = [...lines, ...headingWords, ...attributesWritten, ...Object.values(machine), ...tabStops].join(' ');
   const seen = lines.join(' ');
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
   const found: string[] = [];
@@ -405,12 +439,13 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
   const oneList = is('draws one list under the headings') && headed;
   const drawn = !entries.length ? (is('keeps an empty list when there is no entry') ? [[]] : []) : oneList ? [ids.flat()] : ids;
   const lists = is('draws no list') ? [] : drawn;
-  const label = is('gives the list no name') ? '' : a.label ?? '';
+  const label = is('gives the list no name') ? '' : drawnText(a.label ?? '', 'reads the label as markup');
   const listNames = lists.map((_, i) => (headed && !is('names each day list by the label') && !oneList ? groups[i].day : label));
 
   let emptySaid: string | null = null;
   if ((!entries.length && !is('says nothing when there is no entry')) || (entries.length && is('says empty beside entries'))) {
-    emptySaid = a.empty !== undefined && !is('ignores the words for empty') ? a.empty : 'own';
+    emptySaid = a.empty !== undefined && !is('ignores the words for empty')
+      ? drawnText(a.empty, 'reads the words for empty as markup') : 'own';
   }
 
   const unknownZone = a.zone !== undefined && !known && !is('does not say that the zone is unknown');
@@ -444,6 +479,7 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
     hiddenTitles,
     warned,
     emptySaid,
+    noElement: list('noElement').filter((tag) => !made.some((text) => text.includes(`<${tag}>`))),
     focused: state.focused,
     placeKept: state.placeKept,
     announced: state.announced,
@@ -482,8 +518,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       }
       for (const one of step.rows ?? []) {
         const row = state.rows.find((r) => r.id === one.id);
-        const hides = (one.properties as Row['properties']).absence?.at?.reason === 'hidden';
-        if (row && !(hides && is('hides a time only at the next redraw'))) Object.assign(row.properties, one.properties);
+        const hidden = hides((one.properties as Row['properties']).absence?.at, fault);
+        if (row && !(hidden && is('hides a time only at the next redraw'))) Object.assign(row.properties, one.properties);
       }
     }
     if (step.do === 'wait') {

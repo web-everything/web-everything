@@ -62,6 +62,20 @@ export const recordStripSuite: ConformanceVectorSuite = {
     }),
     strip('name/many-groups-are-all-accounted-for', { texts: steps(14) }, { listComplete: true }),
 
+    strip('name/twelve-groups-are-said-before-the-list-may-end', { texts: steps(12) }, {
+      nameItems: steps(12).map((text) => [null, text, 1]),
+    }),
+
+    strip('name/a-value-without-a-text-is-said', { values: [3, 7] }, {
+      nameItems: [[null, '3', 1], [null, '7', 1]],
+    }),
+    strip('name/the-same-words-under-other-labels-stay-apart', {
+      labels: ['Mon', 'Mon', 'Tue'], texts: ['passed', 'passed', 'passed'],
+    }, { nameItems: [['Mon', 'passed', 2], ['Tue', 'passed', 1]] }),
+    vector('name/the-words-on-a-cell-are-in-the-name', [
+      render({ labels: ['Mon', 'Tue'], texts: ['passed', 'failed'], values: [4, 9] }), { do: 'hover', cell: 1 },
+    ], { places: [0, 1], tipInName: true }),
+
     // Missing is not none; a hidden value gives nothing away.
     strip('values/what-has-no-value-does-not-look-like-zero', {
       values: [0, null, 'many', 'vault-q8'], absences: [null, unknown, null, hidden],
@@ -73,10 +87,17 @@ export const recordStripSuite: ConformanceVectorSuite = {
     }, {
       nowhere: ['73519', '73,519', 'zed-5521'], sameFillsWithout: true, places: [0, 1, 2], nameCounts: { hidden: 1 },
     }),
+    strip('hidden/a-tone-on-a-hidden-cell-is-not-shown', {
+      texts: ['passed', null, 'late'], tones: ['success', 'error', 'warning'], absences: [null, hidden, null],
+    }, { toneShows: [true, false, true], sameWordsWithoutTones: true }),
+    strip('values/a-tone-on-a-cell-without-a-value-is-not-shown', {
+      values: [3, null, 'many', 5], tones: ['success', 'error', 'warning', 'info'], absences: [null, unknown, null, null],
+    }, { toneShows: [true, false, false, true], sameWordsWithoutTones: true }),
     strip('shade/darker-for-more-and-none-at-zero', { values: [40, 0, 5] }, { fills: [2, 0, 1] }),
     strip('tones/are-told-apart-without-colour', {
       texts: ['passed', 'failed', 'late', 'waiting'], tones: ['success', 'error', 'warning', 'neutral'],
     }, { toldApart: true }),
+    strip('tones/a-tone-without-a-text-is-said', { tones: ['success', 'error'] }, { toneSaid: ['success', 'error'] }),
 
     // Equal cells.
     strip('equal/all-cells-have-one-width-and-the-last-are-kept', { texts: ['ok', 'a much longer state', 'late', 'no', 'yes'] }, {
@@ -88,6 +109,15 @@ export const recordStripSuite: ConformanceVectorSuite = {
     strip('equal/a-max-cells-that-cannot-be-read-counts-as-not-given', { texts: steps(16) }, {
       places: from(2, 15), leftOutSaid: 2,
     }, { attributes: { 'max-cells': 'many' } }),
+    strip('equal/shape-equal-set-by-the-page', { texts: ['ok', 'a much longer state', 'late'], sizes: [5, 3, 2] }, {
+      sameWidth: true, places: [1, 2], leftOutSaid: 1,
+    }, { attributes: { shape: 'equal', 'max-cells': '2' } }),
+    strip('equal/a-max-cells-of-zero-counts-as-not-given', { texts: steps(16) }, {
+      places: from(2, 15), leftOutSaid: 2,
+    }, { attributes: { 'max-cells': '0' } }),
+    strip('equal/a-max-cells-below-zero-counts-as-not-given', { texts: steps(16) }, {
+      places: from(2, 15), leftOutSaid: 2,
+    }, { attributes: { 'max-cells': '-3' } }),
 
     // Shares.
     share('share/widths-follow-the-sizes-and-none-is-left-out', { texts: ['pack', 'wait', 'road'], sizes: [5, 3, 2] }, {
@@ -110,6 +140,9 @@ export const recordStripSuite: ConformanceVectorSuite = {
     }, {
       wideEnough: true, cutOff: false, mixedCells: true, mixedUnlikeTones: true, listComplete: true,
     }, { width: 100 }),
+    share('share/only-neighbours-too-narrow-are-drawn-together', {
+      texts: ['pack', 'road', 'sign', 'wait'], sizes: [1, 1000, 1, 1],
+    }, { places: [0, 1, 'other'], mixedCells: true, wideEnough: true }, { width: 7 }),
     share('share/a-size-of-zero-is-said-and-not-drawn', { texts: ['pack', 'customs', 'road'], sizes: [5, 0, 5] }, {
       places: [0, 2], nameHas: ['customs'],
     }),
@@ -134,6 +167,12 @@ export const recordStripSuite: ConformanceVectorSuite = {
       sameDrawingWhenSizesChange: true, numbersInName: [1], nameCounts: { hidden: 1 },
       nowhere: ['73519', '73,519', '4111', '4,111', '2390', '2,390', '100000', '100,000', '19980', '19,980'],
     }, { attributes: { whole: '100000' } }),
+
+    share('share/a-hidden-size-beside-a-small-whole-gives-no-warning', {
+      texts: ['pack', 'wait', 'road'], sizes: [73519, 4111, 2390], absences: [hidden, null, null],
+    }, {
+      warned: false, sameDrawingWhenSizesChange: true, places: [0, 1, 2], cellsDrawn: 3, nameCounts: { hidden: 1 },
+    }, { attributes: { whole: '100' } }),
 
     // Direction and room.
     strip('room/equal-cells-shrink-in-a-narrow-place', { texts: steps(14) }, {
