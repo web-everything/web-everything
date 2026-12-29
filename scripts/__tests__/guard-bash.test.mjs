@@ -3608,7 +3608,7 @@ describe('#xu2pp2m — the lifecycle denylist stays delivery-scoped because the 
     ['node scripts/verify-lane.mjs request', 'the SANCTIONED gate path (#3105) every brief now uses'],
     ['node scripts/verify-lane.mjs check --json', 'the poll half of that same sanctioned gate path'],
     ['node scripts/conveyor/learnings-drop.mjs --kind=friction --summary=x', 'the learnings step in five of the six briefs'],
-    ['gh pr view 1234 --json title,body,comments', 'fix-agent-brief.md step 2 — read the finding being repaired'],
+    ['gh pr view 1234 --json labels,baseRefName', 'fix-agent-brief.md — read the labels and base of the PR being repaired'],
     ['gh pr checks 1234', 'fix-agent-ci-brief.md step 2 — find which required check is red'],
     ['node scripts/operations/run.mjs open-pr --ref=lane/1234-x --sha=HEAD --base=main', 'how build/prepare/investigate open their PR at all'],
   ];
@@ -3620,6 +3620,11 @@ describe('#xu2pp2m — the lifecycle denylist stays delivery-scoped because the 
       }
     });
   }
+
+  it('allows every live brief kind to read a request through trusted-pr-text.mjs', () => {
+    const cmd = 'node scripts/conveyor/trusted-pr-text.mjs 1234 --repo=web-everything/web-everything';
+    for (const kind of LIVE_LAUNCH_KINDS) expect(decide(cmd, { dispatchKind: kind }), kind).toBeNull();
+  });
 
   it('and the SAME commands are still denied for `delivery`, where a wrapper genuinely owns them', () => {
     // The scoping is the ruling, so both directions are asserted together: widening the gate and narrowing it

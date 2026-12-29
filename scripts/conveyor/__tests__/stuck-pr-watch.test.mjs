@@ -73,6 +73,17 @@ describe('defaultReadFullTimeline — the inspection agent\'s GET-only replaceme
     expect(argv).not.toContain('--input');
     expect(events).toEqual([{ event: 'labeled', createdAt: 'T1', actor: 'a', label: 'review:changes', body: null }]);
   });
+  it('hands on the comment text of our own accounts only', () => {
+    const line = (actor, actorType, body) => JSON.stringify({ event: 'commented', createdAt: 'T1', actor, actorType, label: null, body });
+    const exec = vi.fn(() => [
+      line('stranger-x', 'User', 'STRANGER-TEXT'),
+      line('web-everything', 'User', 'OTHER-TYPE-TEXT'),
+      line(null, null, 'NOBODY-TEXT'),
+      line('web-everything[bot]', 'Bot', 'ours'),
+    ].join('\n'));
+    const events = defaultReadFullTimeline({ number: 42, repo: 'web-everything/web-everything', exec });
+    expect(events.map((e) => e.body)).toEqual([null, null, null, 'ours']);
+  });
   it('refuses a non-integer PR or a non-constellation repo before ever calling gh', () => {
     const exec = vi.fn();
     expect(() => defaultReadFullTimeline({ number: '42/../../x', repo: 'web-everything/web-everything', exec })).toThrow(/--pr/);
