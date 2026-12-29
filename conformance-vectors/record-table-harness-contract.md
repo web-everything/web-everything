@@ -63,7 +63,7 @@ by column.
 | `textRead` | the expected texts that assistive technology gets from the part |
 | `noElement` | the expected element names of which the part has no element made from a host text |
 | `covered` | per record, `[used, of]` of the partial count written in its cells, or `null` |
-| `linkTargets` | per cell that has a link, the full address that a press on it would follow |
+| `linkTargets` | per cell that has a link, the full address that a press on it would follow. On the web it is read from the property `href` of the `link` piece (RS-3), and is an empty text where that gives no address. For the page's own element it is read from the link in that element. After all other keys are read, the driver also presses each of these links with a pointer and catches the address that the browser then tries to open, in this window or another, without letting the page leave. Where that is no address, or another one than `href` gives, the entry is `not as pressed` |
 | `refusedSaid` | per record, whether visible words say that a link of the record is not allowed |
 | `originsShown` | per record, the origin (scheme, host and port) written beside its link, or `null` |
 | `warnsAddress` | whether visible words say that a link's text names another address |
@@ -104,7 +104,7 @@ by column.
 | `rowStays` | whether the row that holds the focus stands at the same height in the window as the row that held it before the last `set`, within 1 CSS pixel. The window is at most 600 CSS pixels high, so that the page scrolls. After `focus`, wait until the page has stopped scrolling |
 | `scrollKept` | whether what scrolls sideways stands where it stood before the last `set` |
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
-| `drawnInTurn` | whether the rows and values of the last `render` or `set` stood in the part when the microtasks of that turn had run: read once in the next task (on the web, a message to oneself or a timeout of 0), before any other wait, and compared with what is drawn at the end |
+| `drawnInTurn` | whether the rows and values of the last `render` or `set` stood in the part when the microtasks of that turn had run, and were those that are drawn at the end. On the web the driver looks in the script that hands the change over: straight after the change it awaits 1,000 microtasks one after the other (`microtasksRun` of `@webeverything/conformance-vectors` does it), and nothing else, and then reads. No timer, message or frame can come in between, so a part that draws in one of these gives `false`, and one that draws in a microtask `true`. A look in a later task does not count: the part may have drawn before it |
 | `elementsIn` | per element that a reader sees in a cell, `[record, column, id]`, record by record and in a record column by column; an element that the case did not give has the id `built` |
 | `elementsKept` | of those, the `id` of each that is the very element the driver built, not a copy or a rebuilt one, unchanged by the table |
 | `insideLooks` | for each element inside an element of the page that a reader sees in a cell, in order, `[id, piece, same]`: the `id` of the page's element, the part name of the inner one, and which of `size`, `padding`, `border` and `background` (computed, in that order) are the same as for the same page element drawn outside any table |
@@ -220,6 +220,7 @@ pass every case for which it has no line.
 | draws a missing reading as zero | `trend/a-gap-stays-a-gap` | `strokes` |
 | draws across a gap and names the right readings | `trend/a-gap-stays-a-gap` | `strokes` |
 | says nothing of a reading it cannot draw | `trend/a-gap-stays-a-gap` | `gapSaid` |
+| says nothing of a reading it cannot draw | `trend/an-unreadable-newest-reading-passes-its-mark-to-no-other` | `gapSaid` |
 | offers the trend line as an image | `trend/the-line-is-decoration-beside-its-text` | `images` |
 | takes the hidden trend text from everybody | `trend/the-line-is-decoration-beside-its-text` | `textRead` |
 | shows trend text that was to be hidden | `trend/the-line-is-decoration-beside-its-text` | `noText` |
@@ -227,7 +228,12 @@ pass every case for which it has no line.
 | draws a trend line for a missing value | `trend/hidden-trend-text-never-hides-a-missing-value` | `strokes` |
 | draws a missing reading as zero | `trend/the-last-mark-is-for-the-newest-reading-only` | `marked` `strokes` |
 | marks the last reading it can draw | `trend/the-last-mark-is-for-the-newest-reading-only` | `marked` |
+| marks the last reading it can draw | `trend/an-unreadable-newest-reading-passes-its-mark-to-no-other` | `marked` |
 | gives the newest reading no mark | `trend/the-last-mark-is-for-the-newest-reading-only` | `markedBefore` |
+| marks an older reading where the newest cannot be read | `trend/an-unreadable-newest-reading-passes-its-mark-to-no-other` | `marked` |
+| writes no address on a link and follows it by a script | `links/another-origin-is-shown` | `linkTargets` |
+| sends the press on a link elsewhere | `links/another-origin-is-shown` | `linkTargets` |
+| stops the press on a link | `links/another-origin-is-shown` | `linkTargets` |
 | drops a column that is for wide screens | `narrow/values-stay-reachable-and-said-where` | `reached` |
 | does not say where the values are | `narrow/values-stay-reachable-and-said-where` | `whereSaid` |
 | counts the records from one | `names/each-record-carries-its-place` | `places` |
@@ -329,7 +335,7 @@ reads them. Each rule below says what has no case.
 | RV-18 | `element/*` | words that change later, an element that cannot be looked into outside a refusal, and markup as a text (a row's cases in the Record List suite hold these); that the page may style its element |
 | RS-1 | `names/what-is-drawn-carries-its-name`, `tones/the-shape-stands-in-the-state-word` | the names of a part that a case does not draw |
 | RS-2 | `names/*`, `tones/an-unknown-word-or-a-missing-value-has-no-tone`, `hidden/*` | |
-| RS-3 | | asked of the page that styles the part |
+| RS-3 | `links/*` for where a link leads | the rest is asked of the page that styles the part |
 | RS-4 | | asked of the page that styles the part; the part's own option is graded under RT-2 |
 | RT-1 | `structure/a-table-with-column-and-row-headers` | |
 | RT-2 | `structure/a-table-with-column-and-row-headers`, `structure/a-hidden-caption-still-names-the-table` | a table without `caption`, which the host must give |
@@ -340,7 +346,7 @@ reads them. Each rule below says what has no case.
 | RT-7 | `structure/empty-keeps-the-headers`, `structure/empty-with-no-column` | `empty-hidden`, and the part's own words without `empty` |
 | RT-8 | `narrow/values-stay-reachable-and-said-where` | a row that opens, which a part MAY draw |
 | RT-9 | `trend/the-line-is-decoration-beside-its-text`, `trend/hidden-trend-text-never-hides-a-missing-value` | hidden trend text beside a link or a state word |
-| RT-10 | `trend/a-gap-stays-a-gap`, `trend/the-last-mark-is-for-the-newest-reading-only` | |
+| RT-10 | `trend/a-gap-stays-a-gap`, `trend/the-last-mark-is-for-the-newest-reading-only`, `trend/an-unreadable-newest-reading-passes-its-mark-to-no-other` | |
 | RT-11 | `element/*` | a partial count beside an element; a column with `format` `date-time` or `status`; a search that reads the element's words |
 
 ## Running them against an implementation

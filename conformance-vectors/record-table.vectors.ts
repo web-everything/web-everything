@@ -274,6 +274,9 @@ export const recordTableSuite: ConformanceVectorSuite = {
       render([column('open', 'Open', [2], { trends: [[3, 4, 2]] }, { format: 'number' })]),
       { do: 'set', properties: {}, columns: { open: { trends: [[3, 4, 2, null]] } } },
     ], { markedBefore: [2], marked: [], strokes: [[0, 1, 2]] }),
+    table('trend/an-unreadable-newest-reading-passes-its-mark-to-no-other', [
+      column('open', 'Open', [2], { trends: [[3, 4, 'x']] }, { format: 'number' }),
+    ], { marked: [], strokes: [[0, 1]], gapSaid: true }),
 
     // Narrow space.
     table('narrow/values-stay-reachable-and-said-where', [
