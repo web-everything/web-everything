@@ -72,7 +72,7 @@ import { appendEntry } from '../conveyor/learnings-drop.mjs';
 import {
   acceptResumeCommand, buildAcceptQueueEntry, buildPreventionFilingInput, buildPreventionQueueEntry, preventionHeadMarker,
   cardCoversGuard, isPreventionOutstandingClear, isPreventionOutstandingParked, isQueuedAcceptStop, reviewLoopAutoConfirm,
-  buildFollowUpQueueEntry, splitRoundCardsFilingInput,isRoundCardsParked, roundCardsAcceptReason, roundCardsDecision, roundCardsFindingsFingerprint,
+  buildFollowUpQueueEntry, splitRoundCardsFilingInput,isRoundCardsParked, roundCardsAcceptReason, roundCardsByKeyLine, roundCardsDecision, roundCardsFindingsFingerprint,
   roundCardsFindingsMarker, roundCardsHeadMarker, roundCardsHeldKeys,postAcceptAdvisoryDecision, ROUND_CARD_RULES,
 } from '../lib/review-loop-policy.mjs';
 import { resolveReviewRedTeamOnSkip } from '../lib/review-red-team-on-skip.mjs';
@@ -490,7 +490,7 @@ export function findHeldRoundCards({ repo, pr, head }, { root = SCAFFOLD_ROOT } 
 }
 
 /** Every kept receipt of this request and head that says which findings it holds and still answers. */
-function heldReceipts({ store, run, repo, pr, head, op, nowMs }) {
+export function heldReceipts({ store, run, repo, pr, head, op, nowMs }) {
   // With no pinned commit a receipt may be for other code: its findings are filed again, never taken as covered.
   if (!head) return [];
   let ids = [];
@@ -508,7 +508,8 @@ function heldReceipts({ store, run, repo, pr, head, op, nowMs }) {
  * What is still to file of a round's findings. A finding counts as filed by its own key, held by a landed card or a kept
  * receipt, whichever split made it; the rest alone is split again. When the split of this answer already accounts for
  * everything filed, it is used as it is.
- * @returns {{parts: object[], prior: object[]}} `prior` answers the findings the parts leave out.
+ * @returns {{parts: object[], prior: object[], byKey: number}} `prior` answers the findings the parts leave out, and
+ *   `byKey` counts them: they are taken as filed by their key alone.
  */
 function planRoundCardParts({ repo, pr, head, decision, run, store, op, findFiled, findHeld, now }) {
   const split = (o) => splitRoundCardsFilingInput({ repo, pr, head, decision, fits: fitsCard, ...o });
@@ -524,7 +525,7 @@ function planRoundCardParts({ repo, pr, head, decision, run, store, op, findFile
   const current = answered(parts);
   const covered = new Set(current.flatMap((r) => r.identities));
   const others = [...findHeld({ repo, pr, head }), ...heldReceipts({ store, run, repo, pr, head, op, nowMs })];
-  if (others.every((r) => r.identities.every((k) => covered.has(k)))) return { parts, prior: [] };
+  if (others.every((r) => r.identities.every((k) => covered.has(k)))) return { parts, prior: [], byKey: 0 };
   const done = new Set();
   // A filing that holds none of this set is not one of its cards, so it is never reported as one.
   const mine = new Set(parts.flatMap((p) => p.keys));
@@ -535,7 +536,7 @@ function planRoundCardParts({ repo, pr, head, decision, run, store, op, findFile
   });
   // Only keys of this set count: a card may also hold findings this answer no longer raises.
   const left = split({ done });
-  return { parts: left, prior };
+  return { parts: left, prior, byKey: decision.cards.length - left.reduce((n, p) => n + p.cards.length, 0) };
 }
 
 export const RESUME_STEP = 'mandatoryReferrals';
@@ -1257,10 +1258,12 @@ async function driveReviewRound({
     let failed = null;
     let unfiled = decision.cards;
     let cardCount = 1;
+    let heldByKey = 0;
     try {
-      const { parts, prior } = planRoundCardParts({ repo, pr, head, decision, run: outcome.run, store, op: declaration.name,
+      const { parts, prior, byKey } = planRoundCardParts({ repo, pr, head, decision, run: outcome.run, store, op: declaration.name,
         findFiled: findFiledRoundCards, findHeld: findHeldRoundFindings, now });
       cardCount = parts.length + prior.length;
+      heldByKey = byKey;
       // A resume of a completed run comes here again: a landed card or a kept receipt answers it, as in the round-cards path.
       // `unfiledTo`: a queued filing that fails later, in the landing job, is reported from there.
       const whole = roundCardsFindingsFingerprint(decision.cards);
@@ -1293,7 +1296,8 @@ async function driveReviewRound({
       }
     }
     followUpLines = [failed ? `follow-up card NOT filed (${followUpFilingError}); the findings stay in the PR comment.`
-      : `${decision.cards.length} finding(s) filed as ${cardCount > 1 ? `${cardCount} follow-up cards` : 'a follow-up card'}.`];
+      : `${decision.cards.length} finding(s) filed as ${cardCount > 1 ? `${cardCount} follow-up cards` : 'a follow-up card'}.`,
+    ...(!failed && heldByKey ? [roundCardsByKeyLine(heldByKey)] : [])];
   }
 
   if (outcome.stopped === 'confirm') {
@@ -1427,9 +1431,11 @@ async function driveReviewRound({
     const fingerprint = roundCardsFindingsFingerprint(decision.cards);
     let done = null;
     let filingError = null;
+    let heldByKey = 0;
     try {
-      const { parts, prior } = planRoundCardParts({ repo, pr, head, decision, run: outcome.run, store, op: declaration.name,
+      const { parts, prior, byKey } = planRoundCardParts({ repo, pr, head, decision, run: outcome.run, store, op: declaration.name,
         findFiled: findFiledRoundCards, findHeld: findHeldRoundFindings, now });
+      heldByKey = byKey;
       const kept = parts.length + prior.length > 1
         ? (retainedRoundCardsReceipt(outcome.run.input?.roundCardsFiling, { head, fingerprint, nowMs: Date.parse(now()) })
           ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op: declaration.name, nowMs: Date.parse(now()) }))
@@ -1465,7 +1471,7 @@ async function driveReviewRound({
     const receipt = { head, fingerprint, num, path, queued: first.queued === true, handle: first.handle ?? null, at: first.at };
     const accepting = {
       ...done.run,
-      input: { ...done.run.input, reason: roundCardsAcceptReason({ decision, filed: where, repo }), roundCardsFiling: receipt },
+      input: { ...done.run.input, reason: roundCardsAcceptReason({ decision, filed: where, repo, byKey: heldByKey }), roundCardsFiling: receipt },
     };
     store.write(accepting);
     const acceptedOutcome = await drive({

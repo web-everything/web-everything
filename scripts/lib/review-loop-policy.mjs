@@ -1307,11 +1307,12 @@ export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, qu
   if (done.size && !all.length) return [];
   const keys = (cards) => cards.map((f) => keyOf.get(f));
   const build = (cards, o = {}) => buildRoundCardsFilingInput({ repo, pr, head, queue, decision: { ...decision, cards }, keys: keys(cards), ...o });
-  const whole = build(all);
+  // A card whose findings cite no file borrows one cited place of the whole set, one card or a part.
+  const borrowed = build(every).scope.split(',')[0];
+  const whole = build(all, { fallbackScope: borrowed });
   if (fits(whole)) return [{ input: whole, cards: all, keys: keys(all), fingerprint: roundCardsFindingsFingerprint(all) }];
   // Findings that cite a file go first, so the parts have a scope of their own as far as possible.
   const ordered = [...all.filter((f) => citedPlace(f)), ...all.filter((f) => !citedPlace(f))];
-  const borrowed = build(every).scope.split(',')[0];
   const options = (i, n) => ({ part: { i, n }, fallbackScope: borrowed });
   const fitsPart = (cards) => fits(build(cards, options(999, 999)));
   const chunks = [];
@@ -1339,14 +1340,20 @@ export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, qu
  * @param {{decision: object, filed?: string|null}} o - `filed` names the card (path, number, or the landing handle).
  * @returns {string}
  */
-export function roundCardsAcceptReason({ decision, filed = null, repo = null } = {}) {
+export function roundCardsAcceptReason({ decision, filed = null, repo = null, byKey = 0 } = {}) {
   const head = decision?.rule === ROUND_CARD_RULES.ROUND_BUDGET
     ? `Round budget (card 5471): round ${decision.round} > K=${decision.k}, no finding is broken, so this round accepts.`
     : `Binding prior round (card 5470): round ${decision?.round ?? '?'} found these only on code unchanged since the last reviewed head, so this round accepts.`;
   const cards = Array.isArray(decision?.cards) ? decision.cards : [];
   // `filed` is a path, a number or a landing handle read back from a job's stdout or a stored receipt: data, like the rest.
   const where = sanitizeCardField(filed, 200);
-  return [`${head} ${cards.length} finding(s) filed as a follow-up card${where ? ` (${where})` : ''}:`, ...cards.map((f, i) => roundCardLine(f, i, findingLocus(repo)))].join('\n');
+  return [`${head} ${cards.length} finding(s) filed as a follow-up card${where ? ` (${where})` : ''}:`,
+    ...(byKey ? [roundCardsByKeyLine(byKey)] : []), ...cards.map((f, i) => roundCardLine(f, i, findingLocus(repo)))].join('\n');
+}
+
+/** What is said of findings counted as filed by their key alone: an earlier card holds the key, maybe not these words. PURE. */
+export function roundCardsByKeyLine(count) {
+  return `${count} of them count as filed by their key alone (place, lens and kind, from an earlier filing); that card may not carry the wording here.`;
 }
 
 /**
