@@ -108,7 +108,7 @@ const SECURITY_WORDS = new RegExp([
   'expos', 'inner ?html', 'wrong ?origin', 'post ?message', 'click ?jack', 'sym ?link', 'allow ?list', 'signature', 'unsigned',
   'certificate', 'another ?user', 'another ?tenant', 'who ?calls', 'authority', 'shell', 'command ?execution', 'plain ?text',
   'clear ?text', 'unencrypt', 'denial ?of ?service', 'toctou', 'race ?condition', 'overflow', 'use ?after ?free',
-  'anyone', 'any ?visitor', 'publicly', 'arbitrary ?file', '(?:another|other) ?customer', 'unvalidated',
+  'anyone', 'any ?visitor', 'publicly', 'arbitrary', 'user ?input', '(?:another|other) ?customer', 'unvalidated',
   '\\beval\\b', '\\bacls?\\b', '\\bcaller\\b',
   ...['cors', 'csp', 'jwt', 'sso', 'sqli', 'sql injection', 'xxe', 'idor', 'redos', 'dos', 'roles?'].map(w => `\\b${w}\\b`),
 ].join('|'));
@@ -167,12 +167,18 @@ export function redTeamNoWayIn({ repo, read, loopPayload } = {}) {
  */
 export const missingTestOnly = f => String(f?.summary ?? '').startsWith('COVERAGE:') && f?.impactIfUnfixed !== 'unrecoverable';
 
+/** The only categories that may become a follow-up. Any other one, and none, counts as security. */
+const HARMLESS_CATEGORIES = new Set(['coverage', 'test-coverage', 'missing-test', 'wording', 'style', 'speed', 'performance',
+  'simplification', 'layout']);
+/** A panel category is `<lens>` or `<lens>/<category>`: the last part says what the finding is. PURE. */
+const harmlessCategory = f => HARMLESS_CATEGORIES.has(String(f?.category ?? '').split('/').at(-1).trim().toLowerCase().replace(/[_\s]+/g, '-'));
+
 /**
- * Does this finding still hold a change with no way in? A security finding, one with no stated impact, and a broken or
- * unrecoverable one that is more than a missing test. PURE.
+ * Does this finding still hold a change with no way in? A security finding, one whose category is not plainly harmless,
+ * one with no stated impact, and a broken or unrecoverable one that is more than a missing test. PURE.
  */
 export function holdsNoWayIn(f) {
-  return couldBeSecurity(f) || !['cosmetic', 'degraded', 'broken', 'unrecoverable'].includes(f?.impactIfUnfixed)
+  return couldBeSecurity(f) || !harmlessCategory(f) || !['cosmetic', 'degraded', 'broken', 'unrecoverable'].includes(f?.impactIfUnfixed)
     || (['broken', 'unrecoverable'].includes(f.impactIfUnfixed) && !missingTestOnly(f));
 }
 

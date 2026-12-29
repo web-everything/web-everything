@@ -38,7 +38,7 @@ const reader = ({ paths = [PLAIN], labels = ['review:pending'] } = {}) => ({ pr,
 });
 
 const CLEAN = { summary: 'nothing blocking', findings: [] };
-const finding = (o = {}) => ({ summary: 'the guard is inverted', file: PLAIN, line: 4, disposition: 'blocker', impactIfUnfixed: 'degraded', ...o });
+const finding = (o = {}) => ({ summary: 'the guard is inverted', file: PLAIN, line: 4, disposition: 'blocker', impactIfUnfixed: 'degraded', category: 'style', ...o });
 const BLOCKING = { summary: 'one blocker', findings: [finding()] };
 const BROKEN = { summary: 'one break', findings: [finding({ verdict: 'CONFIRMED', impactIfUnfixed: 'broken' })] };
 // A referral with no category counts as security, so a claim that may be dropped or followed up names one.
@@ -211,7 +211,8 @@ describe('review loop: the follow-up card never stands before the merge', () => 
     const fileItem = vi.fn(async () => ({ code: 0, lines: ['{}'] }));
     const { out } = await loop(fileItem, { first });
     expect(out.run.findings.confirm).toBe('accept');
-    expect(out.run.findings.reduce.followUps).toEqual(findings.map(f => expect.objectContaining(f)));
+    // The panel writes the category under the seat's lens.
+    expect(out.run.findings.reduce.followUps).toEqual(findings.map(f => expect.objectContaining({ ...f, category: `correctness/${f.category}` })));
     expect(fileItem).toHaveBeenCalledTimes(1);
     expect(fileItem.mock.calls[0][0].digest).toContain(findings[0].summary);
     expect(fileItem.mock.calls[0][0].digest).toContain(findings[1].summary);
@@ -320,15 +321,27 @@ describe('review loop: the follow-up card never stands before the merge', () => 
       expect(silent.publishNeedsYou, dry.join(' ')).not.toHaveBeenCalled();
       expect(silent.appendLearning, dry.join(' ')).not.toHaveBeenCalled();
     }
-    for (const bad of ['abc', '-1', '1.5']) {
+    for (const bad of ['abc', '-1', '1.5', '0', '']) {
       const odd = await job([`--unfiled-repo=${repo}`, `--unfiled-pr=${bad}`]);
-      expect(odd.publishNeedsYou.mock.calls[0][0].pr, bad).toBeNull();
-      expect(JSON.stringify(odd.appendLearning.mock.calls), bad).not.toContain('NaN');
+      expect(odd.publishNeedsYou, bad).not.toHaveBeenCalled();
+      expect(odd.appendLearning, bad).not.toHaveBeenCalled();
     }
     const [entry] = (await job([`--unfiled-repo=${repo}`, '--unfiled-pr=1234'])).appendLearning.mock.calls[0];
     expect(entry.suggestion).toContain("see the request's comment");
     expect(entry.summary).not.toContain('0 follow-up');
     expect(validateEntry(entry).errors).toEqual([]);
+  });
+
+  it('a hand-typed --unfiled-pr that is no pull request number is refused before anything runs', async () => {
+    for (const bad of ['abc', '-1', '1.5', '0', '']) {
+      const land = vi.fn(), errors = [];
+      const { code } = await runLandPreventionCardCli(['--title=t', '--kind=story', '--size=2', '--digest=d', '--scope=we:a.ts', '--queue=true',
+        '--session=job-1', `--unfiled-repo=${repo}`, `--unfiled-pr=${bad}`],
+      { land, publishNeedsYou: vi.fn(), appendLearning: vi.fn(), write: () => {}, writeErr: l => errors.push(l) });
+      expect(code, bad).toBe(1);
+      expect(land, bad).not.toHaveBeenCalled();
+      expect(errors.join(''), bad).toContain('--unfiled-pr must be a positive whole number');
+    }
   });
 
   it('the failure branch prints the class of its own errors, never their text', async () => {

@@ -373,8 +373,25 @@ describe('a security finding and a possible break are remembered', () => {
     }
   });
 
+  it('only a plainly harmless category may become a follow-up; an unknown one and none hold', () => {
+    const of = category => holdsNoWayIn({ category, summary: 'the total is off', impactIfUnfixed: 'degraded' });
+    for (const c of ['coverage', 'test-coverage', 'missing test', 'wording', 'style', 'speed', 'performance', 'simplification', 'layout']) {
+      expect(of(`correctness/${c}`), c).toBe(false);
+      expect(of(c), c).toBe(false);
+    }
+    for (const c of ['correctness', 'simplicity', 'correctness/logic', 'correctness/data-loss', 'style/logic', 'codex-correctness', '', undefined]) {
+      expect(of(c), String(c)).toBe(true);
+    }
+  });
+
+  it('the words arbitrary and user input count on their own', () => {
+    for (const summary of ['an arbitrary order is kept', 'it takes user input']) {
+      expect(couldBeSecurity({ category: 'correctness/style', summary }), summary).toBe(true);
+    }
+  });
+
   it('one test of category, class and text says what is about security; unsure is yes', () => {
-    const plain = { category: 'correctness', summary: 'the loop is wrong', impactIfUnfixed: 'cosmetic' };
+    const plain = { category: 'correctness/style', summary: 'the loop is wrong', impactIfUnfixed: 'cosmetic' };
     const words = ['XSS', 'injection', 'auth', 'authentication', 'unauthorized', 'OAuth', 'bypass', 'access control', 'access-control',
       'access_control', 'permission', 'secret', 'token', 'credential', 'CSRF', 'SSRF', 'path traversal', 'escaping', 'sandbox',
       'sand-box', 'open redirect', 'deserialization', 'withheld', 'security', 'insecure', 'api_key', 'remote code execution'];
