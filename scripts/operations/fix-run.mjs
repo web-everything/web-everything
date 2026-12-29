@@ -6,11 +6,13 @@ import { readCiJobLog } from '../lib/gh-ci-log.mjs';
 import { stripVTControlCharacters } from 'node:util';
 import { boundedCiLogTail } from '../lib/ci-log-evidence.mjs';
 import { buildStandDownComment } from '../conveyor/stand-down.mjs';
-import { buildNoCodeOwedStandDown } from '../conveyor/fix-procedure.mjs';
+import { buildFixEndComment, buildNoCodeOwedStandDown } from '../conveyor/fix-procedure.mjs';
+import { buildAdvisoryFixComment, isLatestAdvisoryFindingAddressed } from '../conveyor/advisory-fix-mark.mjs';
+import { latestAdvisory, trustedAdvisoryComments, ADVISORY_OUTCOMES } from '../lib/advisory-labels.mjs';
 import { noCodeOwedAuthorization, rearmWindow } from '../conveyor/rearm-review.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
 import { readGh } from '../lib/proc-read.mjs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { repeatedFindingPlan, applyScopeReset, resolveFixSafety } from '../conveyor/repeated-finding-reset.mjs';
 /**
  * @file scripts/operations/fix-run.mjs
@@ -96,9 +98,9 @@ export const defaultPendingRearm = (dir = pendingRearmDir()) => ({
       return v && typeof v.sha === 'string' && now - Number(v.at) < PENDING_REARM_MAX_AGE_MS ? v : null;
     } catch { return null; }
   },
-  write(repo, pr, sha, now = Date.now(), kind = 'push') {
+  write(repo, pr, sha, now = Date.now(), kind = 'push', review = null) {
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, pendingKey(repo, pr)), JSON.stringify({ sha, at: now, kind }), { mode: 0o600 });
+    writeFileSync(join(dir, pendingKey(repo, pr)), JSON.stringify({ sha, at: now, kind, ...(review ? { review } : {}) }), { mode: 0o600 });
   },
   clear(repo, pr) { try { unlinkSync(join(dir, pendingKey(repo, pr))); } catch { /* already gone */ } },
 });
@@ -404,6 +406,21 @@ function withMessageFile(message, action) {
   const file = join(dir, 'message.txt');
   try { writeFileSync(file, message, { mode: 0o600 }); return action(file); }
   finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** PURE. The fix-end of a borrowed repair: the fix procedure's own comment, then the full head GitHub showed. */
+export function borrowedFixEndBody({ who, head }) {
+  return `${buildFixEndComment({ who, headSha: head })}\n\nFull head after the push: \`${head}\`.`;
+}
+
+/** PURE. The newest trusted advisory note, its place in the thread, and a key that tells it from any other. */
+function newestAdvisory(comments) {
+  const trusted = trustedAdvisoryComments(comments);
+  const note = latestAdvisory(trusted);
+  if (!note) return { note: null, at: -1, key: null };
+  const comment = trusted[note.index];
+  const key = createHash('sha256').update(`${comment.createdAt}\n${comment.body}`).digest('hex');
+  return { note, at: comments.indexOf(comment), key };
 }
 
 const CHANGES_COMMENT_RE = /changes requested|THIS IS AN ADVISORY REVIEW/i;
@@ -818,6 +835,7 @@ export async function runFixCli(argv = [], {
     if (mergeConflictingBase) write(`fix-run: PR #${pr} conflicts with ${target}; launcher merges origin/${target} first\n`);
     let prContext;
     let openSendBacks = [];
+    let sessionReview = null; // the advisory note this repair was started for
     let repeatPlan = { action: 'patch' };
     if (launch.repairKind === 'ci-heal') {
       const inputs = await readCiHeal({ repo: launch.repo, pr, run: (cmd, args, opts) => run(cmd, args, { cwd: weRoot, ...opts }) });
@@ -826,6 +844,7 @@ export async function runFixCli(argv = [], {
     } else {
       const comments = await readComments(pr, { repo: launch.repo });
       openSendBacks = openOperatorSendBacks({ comments, headRefOid: prHeadSha });
+      sessionReview = newestAdvisory(comments).key;
       const safety = resolveFixSafety();
       for (const k of ['alertAtRoundCap', 'resetOnRepeatedFinding']) write(`policy · fix.${k}=${safety.value[k]} (${safety.sources[k]})\n`);
       repeatPlan = repeatedFindingPlan(comments, { enabled: safety.value.resetOnRepeatedFinding });
@@ -945,6 +964,58 @@ export async function runFixCli(argv = [], {
       catch (e) { writeErr(`fix-run: PR #${pr} CI hand-off failed, re-arming anyway: ${String(e?.message ?? e).split('\n')[0]}\n`); }
       return rearmReview();
     };
+    const postComment = body => withMessageFile(body, file => run('gh', ['pr', 'comment', pr, ...(launch.repo ? ['--repo', launch.repo] : []), '--body-file', file], { cwd: weRoot }));
+    // The planner's advisory repair limit counts only the advisory mark, so a pushed repair of an open advisory
+    // finding posts it before anything unlocks the next review. A newer operator send-back is a different repair.
+    // The mark answers only the review this repair was started for (`reviewed`). False = no fix-end either: that
+    // review is no longer the newest one asking for changes, or the mark was owed and could not be posted. A mark
+    // already newer than the note is not posted again, and a merge of the base is not an advisory repair.
+    const markAdvisoryRepair = async (labels, reviewed) => {
+      if (launch.repairKind === 'ci-heal') return true;
+      try {
+        const comments = await readComments(pr, { repo: launch.repo });
+        const { note, at, key } = newestAdvisory(comments);
+        if (key !== reviewed && note?.outcome === ADVISORY_OUTCOMES.CHANGES) {
+          writeErr(`fix-run: PR #${pr} no fix-end: a newer review asks for changes than the one this repair was started for\n`);
+          return false;
+        }
+        const found = key === reviewed && (labels.includes('advisory:changes') || note?.outcome === ADVISORY_OUTCOMES.CHANGES);
+        if (launch.mergeOnto || !found || isLatestAdvisoryFindingAddressed(comments) || openSendBacks.some(item => item.index > at)) return true;
+        postComment(buildAdvisoryFixComment({ actor: launch.sessionSlug }));
+        return true;
+      } catch {
+        writeErr(`fix-run: PR #${pr} no fix-end: could not post the advisory repair mark; the push stands and is not repeated\n`);
+        return false;
+      }
+    };
+    // The planner orders the review of a pushed repair only from a trusted fix-end naming the current head. Only a
+    // review:human pull request needs it from here: elsewhere rearm-review already hands the head back. Never throws.
+    const postFixEnd = async (pushed, previous, reviewed) => {
+      const repoArg = launch.repo ? [`--repo=${launch.repo}`] : [];
+      let head, labels;
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          const view = JSON.parse(run('gh', ['pr', 'view', pr, '--json', 'headRefOid,labels', ...repoArg], { cwd: weRoot }));
+          labels = (view.labels ?? []).map(label => label?.name ?? label);
+          if (!labels.includes('review:human')) return;
+          head = view.headRefOid;
+        } catch {
+          writeErr(`fix-run: PR #${pr} no fix-end: the pull request could not be read after the push\n`);
+          return;
+        }
+        // GitHub can show the old head for a moment after a push; any other head is somebody else's.
+        if (head === pushed || head !== previous || attempt >= 3) break;
+        await sleep(2000);
+      }
+      // The head is judged first: the mark alone already lets the planner order a review.
+      if (head !== pushed) {
+        writeErr(`fix-run: PR #${pr} no fix-end: the head on GitHub is not the pushed head\n`);
+        return;
+      }
+      if (!await markAdvisoryRepair(labels, reviewed)) return;
+      try { postComment(borrowedFixEndBody({ who: launch.sessionSlug, head })); }
+      catch { writeErr(`fix-run: PR #${pr} could not post the fix-end comment; the push stands and is not repeated\n`); }
+    };
     // Recover only at the recorded tip. An evidence marker precedes publication, so it alone cannot prove that
     // publication succeeded: unresolved requests must go through the agent/evidence path again.
     const pending = pendingRearm.read(launch.repo, pr);
@@ -954,7 +1025,10 @@ export async function runFixCli(argv = [], {
     }).length);
     if (recoverPending) {
       if (pendingEvidence) rearmReview();
-      else rearm(before);
+      else {
+        rearm(before);
+        await postFixEnd(before, before, pending.review ?? null); // that run's review, not one read now
+      }
       pendingRearm.clear(launch.repo, pr);
       const result = `PR #${pr} (${pendingEvidence ? 'evidence already posted for' : 'already pushed'} ${before.slice(0, 9)}; re-armed review:pending after a failed earlier re-arm)`;
       outcome = pendingEvidence ? FIX_RUN_OUTCOME.NO_CHANGE : FIX_RUN_OUTCOME.PUSHED;
@@ -1357,11 +1431,12 @@ export async function runFixCli(argv = [], {
         throw new LauncherError('lane git config changed while the agent ran; refusing to push');
       }
       // Record the owed re-arm BEFORE the push (best effort): a crash anywhere after the push must not lose it.
-      try { pendingRearm.write(launch.repo, pr, after); } catch (e) { writeErr(`fix-run: could not record the pending re-arm: ${String(e?.message ?? e)}\n`); }
+      try { pendingRearm.write(launch.repo, pr, after, Date.now(), 'push', sessionReview); }catch (e) { writeErr(`fix-run: could not record the pending re-arm: ${String(e?.message ?? e)}\n`); }
       assertLaneLease({ lanePath, holder, readLease, phase: 'push' });
       run('git', [...HARDENED_GIT_ARGS, 'push', '--no-verify', 'origin', `HEAD:refs/heads/${ref}`], { cwd: lanePath, env: gitEnv }); // never --force
       await postEvidence(after);
       rearm(after);
+      await postFixEnd(after, before, sessionReview);
       pendingRearm.clear(launch.repo, pr);
       result = `PR #${pr} (pushed ${after.slice(0, 9)}, re-armed review:pending)`;
       outcome = FIX_RUN_OUTCOME.PUSHED; reason = finalMessage || `pushed ${after.slice(0, 9)}`;
