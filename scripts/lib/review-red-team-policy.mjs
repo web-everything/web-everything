@@ -198,7 +198,10 @@ export function redTeamNoWayIn({ repo, read, loopPayload } = {}) {
  */
 export const missingTestOnly = f => String(f?.summary ?? '').startsWith('COVERAGE:') && f?.impactIfUnfixed !== 'unrecoverable';
 
-/** The only categories that may become a follow-up. Any other one, and none, counts as security. */
+/**
+ * The only categories that may become a follow-up: any other one, and none, holds. In one of these, the impact must be
+ * cosmetic or degraded, except a broken finding labelled exactly `COVERAGE:`. Unrecoverable, unrated and security hold.
+ */
 const HARMLESS_CATEGORIES = new Set(['coverage', 'test-coverage', 'missing-test', 'wording', 'style', 'speed', 'performance',
   'simplification', 'layout']);
 /** A panel category is `<lens>` or `<lens>/<category>`: the last part says what the finding is. PURE. */

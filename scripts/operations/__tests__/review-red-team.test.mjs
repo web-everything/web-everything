@@ -131,6 +131,33 @@ describe('failed red-team executions (#6096)', () => {
   });
 });
 
+describe('a confirmed break is stored before anything relies on it', () => {
+  const run = io => runRedTeam({ pr: 5, repo: REPO, loopPayload: payload('accept'), env: {} }, io);
+
+  it('writes the evidence rows first and posts the comment after', async () => {
+    const order = [];
+    const { io } = fakeIo();
+    const append = io.append;
+    io.append = row => { append(row); order.push(row.dispatchKind); };
+    io.postComment = () => order.push('comment');
+    await run(io);
+    expect(order).toContain(RED_TEAM_MISS_DISPATCH_KIND);
+    expect(order.indexOf('comment')).toBe(order.length - 1);
+  });
+
+  it('a row that cannot be written still posts the confirmed break, which is then its record, and says so in the log', async () => {
+    const posted = [];
+    const { io, rows, calls } = fakeIo({ postComment: o => posted.push(o.body) });
+    io.append = () => { throw new Error('the store is full'); };
+    const result = await run(io);
+    expect(rows).toHaveLength(0);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toContain('1 confirmed');
+    expect(result).toMatchObject({ rowsWritten: 0, confirmedMissCount: 1, foldedVerdict: 'changes' });
+    expect(calls.filter(c => c[0] === 'log' && String(c[1]).includes('NOT written')).length).toBeGreaterThan(0);
+  });
+});
+
 describe('speculative red-team repository isolation', () => {
   it.each([REPO, 'other/repo', undefined])('only a clean row from the target repository supersedes a pass: %s', async rowRepo => {
     const { io, calls, rows } = fakeIo();

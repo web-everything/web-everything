@@ -177,15 +177,19 @@ function fromKey(key) {
   if (!m) throw new Error(`needs-you-feed: invalid state key ${key}`);
   return { repo: m[1], pr: Number(m[2]), head: m[3], was: m[4] };
 }
+/** A stored key, or null when it cannot be read (an entry published without a pull request number). */
+const readKey = key => { try { return fromKey(key); } catch { return null; } };
 export function diffFeed(prevOpenKeys, items, now, { incomplete = items.incomplete, clearKinds = null, alsoClear = null, retainKeys = [] } = {}) {
   const at = new Date(now).toISOString(), prev = new Set(prevOpenKeys), current = new Map(items.map(sanitizeItem).map(i => [keyOf(i), i]));
-  const retained = new Set([...prev].filter(key => incomplete || retainKeys.includes(key) || (clearKinds && !clearKinds.has(fromKey(key).was) && !alsoClear?.has(fromKey(key).was))));
+  // One unreadable stored key is stepped over, never a reason to stop: it has no pull request to clear.
+  const clears = key => { const was = readKey(key)?.was; return was === undefined || clearKinds.has(was) || alsoClear?.has(was); };
+  const retained = new Set([...prev].filter(key => incomplete || retainKeys.includes(key) || (clearKinds && !clears(key))));
   const lines = [];
   for (const [key, item] of current) if (!prev.has(key)) {
     const event = { at, ...item };
     lines.push(`NEEDS-YOU ${item.repo}#${item.pr} ${item.kind}: ${item.reason}${item.title ? ` | title (untrusted): ${JSON.stringify(item.title)}` : ''}${item.pick || item.command ? ` | pick: ${item.pick || item.command}` : ''} ${JSON.stringify(event)}`);
   }
-  for (const key of prev) if (!retained.has(key) && !current.has(key)) {
+  for (const key of prev) if (!retained.has(key) && !current.has(key) && readKey(key)) {
     const event = { at, kind: 'cleared', ...sanitizeItem(fromKey(key)) };
     lines.push(`NEEDS-YOU-CLEARED ${event.repo}#${event.pr} left ${event.was} ${JSON.stringify(event)}`);
   }
@@ -403,6 +407,8 @@ export async function runOnce({ exec = execFileSync, gh = execFileSyncThrottled,
     const proven = new Set(fresh.filter(i => LIVE_VERIFIED.has(i) && (i.kind === 'needs-you' || i.kind === 'confirmed-break-owed-send-back')).map(i => `${i.repo}#${i.pr}`));
     const retainKeys = prev.openKeys.filter(k => k.endsWith(':confirmed-break-owed-send-back') && !proven.has(k.slice(0, k.lastIndexOf('@'))));
     const result = diffFeed(prev.openKeys, fresh, now, { clearKinds: REPORT_KINDS, alsoClear: GATE_KINDS, incomplete: items.incomplete, retainKeys });
+    // A key that cannot be read is dropped here; one line each, so the writer that made it can be found.
+    for (const key of prev.openKeys) if (!readKey(key) && !result.openKeys.includes(key)) log(`needs-you-feed: dropped an unreadable stored key: ${sanitizeForFeed(key, 200)}`);
     appendLines(path, result.lines);
     writeJsonAtomic(statePath, { openKeys: result.openKeys, lastRunAt: new Date(now).toISOString() });
     return result;

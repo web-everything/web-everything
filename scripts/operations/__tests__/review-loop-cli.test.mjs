@@ -1269,6 +1269,79 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
     expect(seen.some((s) => s.type === REVIEW_EFFECTS.LABEL)).toBe(false);
   });
 
+  const MANY_ANSWER = {
+    summary: 'more late findings than one card holds',
+    findings: Array.from({ length: 30 }, (_, i) => ({ summary: `late finding number ${i} ${'x'.repeat(260)}`, file: NET_PATHS[0], line: i + 1,
+      disposition: 'blocker', impactIfUnfixed: 'degraded' })),
+  };
+
+  it('findings that cite no file file no card, stay parked and say what is missing', async () => {
+    const calls = [];
+    const answer = { summary: 's', findings: [{ summary: 'a late finding', disposition: 'blocker', impactIfUnfixed: 'degraded' }] };
+    const { out, seen } = await run({ answer, round: 4, fileItem: stubFileItem(calls) });
+    expect(calls).toHaveLength(0);
+    expect(out.stopped).toBe('confirm');
+    expect(seen.some((s) => s.type === REVIEW_EFFECTS.LABEL)).toBe(false);
+    expect(out.lines.join('\n')).toContain('no follow-up finding cites a file');
+  });
+
+  it('a set too large for one card is split, and a retry files only the parts still missing', async () => {
+    const declaration = reviewPrOperation({ readPr: stubReader({ rev: HEAD_A, extra: { roundBudget: 3, reviewRound: 4 } }) });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const store = createMemoryRunStore();
+    const filed = [];
+    let failOnCall = 2;
+    let calls = 0;
+    const fileItem = async (input) => {
+      calls += 1;
+      if (calls === failOnCall) return { code: 1, lines: ['lane pool exhausted'] };
+      filed.push(input);
+      return { code: 0, lines: [JSON.stringify({ verdict: { num: 7000 + calls, rel: `backlog/${7000 + calls}-part.md` } })] };
+    };
+    const drive = (id) => driveReviewLoopOnce({ declaration, registry, argv: BASE_ARGV, store, sinks: recordingSinks([]),
+      makeJudge: cannedJudge(MANY_ANSWER), mintRunId: () => id, fileItem, findFiledRoundCards: () => null,
+      readAcceptancePr: () => ({ headRefOid: HEAD_A, comments: [] }) });
+    const first = await drive('review-pr-split-1');
+    expect(first.stopped).toBe('confirm');
+    failOnCall = 0;
+    const second = await drive('review-pr-split-2');
+    expect(second.stopped).toBe('complete');
+    expect(filed.length).toBeGreaterThan(1);
+    expect(new Set(filed.map((i) => i.title)).size).toBe(filed.length);
+    for (const input of filed) expect(input.digest.length).toBeLessThanOrEqual(8000);
+    const text = filed.map((i) => i.digest).join('\n');
+    for (let i = 0; i < 30; i += 1) expect(text).toContain(`late finding number ${i} `);
+    // Every finding is on exactly one card: the number of card lines is the number of carded findings.
+    expect(second.lines.join('\n')).toContain(`${(text.match(/^\d+\. /gm) ?? []).length} finding(s) carded`);
+    expect(calls).toBe(filed.length + 1);
+  });
+
+  it('part 1 landed, the others queued, accept stopped: after the receipts expire only the queued parts are filed again', async () => {
+    const declaration = reviewPrOperation({ readPr: stubReader({ rev: HEAD_A, extra: { roundBudget: 3, reviewRound: 4 } }) });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const store = createMemoryRunStore();
+    const filed = [];
+    const fileItem = async (input) => {
+      filed.push(input.title);
+      return { code: 0, lines: [JSON.stringify({ queued: true, handle: 'pid:4242' })] };
+    };
+    const landedFirst = (input) => (/part 1 of/.test(input.title) ? { num: 7001, path: 'backlog/7001-part.md' } : null);
+    const stopped = { ...recordingSinks([]), [REVIEW_EFFECTS.LABEL]: async () => { throw new Error('gh label edit failed: network error'); } };
+    const drive = (id, sinks, now) => driveReviewLoopOnce({ declaration, registry, argv: BASE_ARGV, store, sinks,
+      makeJudge: cannedJudge(MANY_ANSWER), mintRunId: () => id, fileItem, findFiledRoundCards: landedFirst, ...(now ? { now } : {}),
+      readAcceptancePr: () => ({ headRefOid: HEAD_A, comments: [] }) });
+    expect((await drive('review-pr-part-1', stopped)).stopped).toBe('effect-halted');
+    const queuedParts = [...filed];
+    expect(queuedParts.length).toBeGreaterThan(0);
+    await drive('review-pr-part-2', stopped);
+    expect(filed).toEqual(queuedParts);
+    await drive('review-pr-part-3', recordingSinks([]), () => new Date(Date.now() + QUEUED_RECEIPT_TTL_MS + 60_000).toISOString());
+    expect(filed).toEqual([...queuedParts, ...queuedParts]);
+    expect(filed.join()).not.toMatch(/part 1 of/);
+  });
+
   it('--json carries roundCardsFiled', async () => {
     const { out } = await run({ answer: DEGRADED_ANSWER, round: 4, json: true, fileItem: stubFileItem([]) });
     const payload = JSON.parse(out.lines[0]);

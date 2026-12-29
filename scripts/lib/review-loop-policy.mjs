@@ -89,6 +89,7 @@ import { FIELD_CAPS, KINDS } from '../conveyor/learnings-drop.mjs';
 // no exceptions) — `buildPreventionFilingInput` reuses the SAME token `citation-check.mjs` already exports
 // rather than re-typing the literal `'we:'` a second place could drift from.
 import { IN_REPO_LOCUS } from './citation-check.mjs';
+import { repoProfile } from './repo-profile.mjs';
 // PR #2766 advisory (codex-correctness) — the SAME detector the write-time locus scan runs
 // (`we:scripts/backlog/guarded-write.mjs#assertPublishableContent`), so the digest is fixed up against exactly
 // what would refuse it, never a second guess at which tokens count as a path.
@@ -349,7 +350,7 @@ export function buildPreventionFilingInput({ repo, pr, findings = [], parent = '
  * @param {string[]} files - the clean repo paths the card cites (their bare basenames are qualified too).
  * @returns {string}
  */
-export function qualifyLocusRefs(text, files = []) {
+export function qualifyLocusRefs(text, files = [], locus = IN_REPO_LOCUS) {
   // #883 SAFETY NET — a juror's own `prevention` PROSE can casually re-mention a file this card already cites
   // by its bare basename with no locus prefix at all (live example: PR #2749's actual finding 3 text says
   // "…mirroring how guard-lane.mjs already receives a pre-realpath'd real from its caller" — no backticks, no
@@ -364,7 +365,7 @@ export function qualifyLocusRefs(text, files = []) {
     // `-`/`.` in the lookarounds too (PR #2766 self-review): `\b` alone treats `-` as a boundary, so citing
     // `lane.mjs` used to splice a prefix into the middle of `guard-lane.mjs`. A `.` only ends the name when no
     // word follows it (PR #2766 advisory): `lane.mjs.bak` is a longer name, `…fix lane.mjs.` ends a sentence.
-    return text.replace(new RegExp(`(?<!we:|fui:|plateau:)(?<![\\w/.-])${escaped}(?![\\w-]|\\.\\w)`, 'g'), `${IN_REPO_LOCUS}${f}`);
+    return text.replace(new RegExp(`(?<!we:|fui:|plateau:)(?<![\\w/.-])${escaped}(?![\\w-]|\\.\\w)`, 'g'), `${locus}${f}`);
   }, String(text ?? ''));
   // PR #2766 advisory (codex-correctness, reproduced) — the basename pass above deliberately skips a name that
   // is already part of a longer `dir/basename` path, so a FULL bare path in juror prose (a test file, or a file
@@ -378,9 +379,35 @@ export function qualifyLocusRefs(text, files = []) {
       const escaped = ref.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       return text.replace(
         new RegExp(`(?<!(?:we|fui|plateau|webeverything|frontierui|plateau-app):)(?<![\\w./-])${escaped}(?![\\w/-])`, 'g'),
-        `${IN_REPO_LOCUS}${ref}`,
+        `${locus}${ref}`,
       );
     }, basenamesQualified);
+}
+
+/** A repo prefix a juror may have written in front of a cited file. */
+const CITED_LOCUS_RE = /^(?:we|fui|plateau|webeverything|frontierui|plateau-app):/;
+
+/**
+ * The prefix for places in the reviewed repository. PURE. Only prefixes the card gate reads are returned; any other
+ * repository (none of them is reviewed today) keeps this one's.
+ * @param {string} repo - key or slug.
+ */
+export function findingLocus(repo) {
+  const locus = `${repoProfile(repo)?.canonicalPrefix}:`;
+  return CITED_LOCUS_RE.test(locus) ? locus : IN_REPO_LOCUS;
+}
+
+/**
+ * A finding's cited place, with a repo prefix it already names set apart so it can stay. PURE.
+ * @returns {{locus: string|null, file: string, bare: object}|null}
+ */
+function citedPlace(f) {
+  if (typeof f?.file !== 'string') return null;
+  const raw = f.file.trim();
+  const locus = CITED_LOCUS_RE.exec(raw)?.[0] ?? null;
+  const bare = { ...f, file: locus ? raw.slice(locus.length) : raw };
+  const file = cleanFindingFile(bare);
+  return file ? { locus, file, bare } : null;
 }
 
 /**
@@ -503,7 +530,7 @@ export function buildPreventionQueueEntry({ repo, pr, runId, finding } = {}) {
  */
 export function buildFollowUpQueueEntry({ repo, pr, runId, findings = [], digest = null } = {}) {
   // The landing job has no finding objects, only the card body: its list after the first blank line.
-  const listed = digest == null ? findings.map(roundCardLine).join(' ')
+  const listed = digest == null ? findings.map((f, i) => roundCardLine(f, i, findingLocus(repo))).join(' ')
     : String(digest).slice(String(digest).indexOf('\n\n') + 1).trim() || "see the request's comment";
   const count = digest == null ? `${findings.length} ` : '';
   return {
@@ -1139,18 +1166,23 @@ const guardText = (f) => sanitizeCardField(f?.prevention, 1000, { keepBackticks:
  * One finding's parts, each sanitized: the cited place, the lens, the severity and the summary. `uncapped` keeps the
  * summary whole (the fingerprint hashes it so two findings that differ only past the card's 300-char cap stay distinct).
  */
-function roundCardParts(f, { uncapped = false } = {}) {
+function roundCardParts(f, { uncapped = false, locus = IN_REPO_LOCUS } = {}) {
   const n = normalizeFinding(f) ?? { summary: '' };
   const lens = sanitizeCardField(String(n.category ?? '').split('/')[0], 40) || 'review';
+  // What kind of finding it is: the last part of `<lens>/<category>`.
+  const kind = String(n.category ?? '').split('/').at(-1).trim().toLowerCase().replace(/[_\s]+/g, '-');
   const sev = sanitizeCardField([n.verdict, n.impactIfUnfixed].filter(Boolean).join(' '), 40) || 'severity not stated';
   const summary = sanitizeCardField(n.summary, uncapped ? Infinity : 300);
-  const anchor = cleanFindingFile(f) ? preventionGuardAnchor(f) : '`(no file cited)`';
-  return { anchor, lens, sev, summary };
+  const cited = citedPlace(f);
+  const anchor = cited
+    ? preventionGuardAnchor(cited.bare).replace(`\`${IN_REPO_LOCUS}`, `\`${cited.locus ?? locus}`)
+    : '`(no file cited)`';
+  return { anchor, lens, kind, sev, summary, cited };
 }
 
 /** One finding as one plain line: the cited place, the lens and severity, and the summary (data, never parsed). */
-function roundCardLine(f, i) {
-  const { anchor, lens, sev, summary } = roundCardParts(f);
+function roundCardLine(f, i, locus = IN_REPO_LOCUS) {
+  const { anchor, lens, sev, summary } = roundCardParts(f, { locus });
   return `${i + 1}. ${anchor} — ${lens}, ${sev}: ${summary}`;
 }
 
@@ -1169,11 +1201,11 @@ export function roundCardsHeadMarker(head) {
  */
 export function roundCardsFindingsFingerprint(cards = []) {
   // STABLE identity only: the retry after a failed accept is a FRESH jury that words the same finding differently, so the
-  // prose is not part of it. The cited place and lens identify a finding (as `cardCoversGuard` does for guards); only a
-  // finding that cites no file has nothing else to tell it apart, so its summary stands in.
+  // prose is not part of it. The cited place, lens and kind identify a finding, so two kinds at one place are two; only
+  // a finding that cites no file has nothing else to tell it apart, so its summary stands in.
   const identities = (Array.isArray(cards) ? cards : []).map((f) => {
-    const { anchor, lens, summary } = roundCardParts(f, { uncapped: true });
-    return [anchor, lens, cleanFindingFile(f) ? '' : summary].join('\u001f');
+    const { anchor, lens, kind, summary, cited } = roundCardParts(f, { uncapped: true });
+    return [anchor, lens, kind, cited ? '' : summary].join('\u001f');
   }).sort();
   return createHash('sha256').update(identities.join('\u001e')).digest('hex').slice(0, 16);
 }
@@ -1183,9 +1215,9 @@ export function roundCardsFindingsMarker(fingerprint) {
   return `finding set \`${fingerprint}\``;
 }
 
-/** The card title: stable per PR + rule + round, never built from juror prose. PURE. */
-export function roundCardsTitle({ repo, pr, rule, round }) {
-  return `Review follow-ups (${rule}, round ${round ?? '?'}) from ${repo}#${pr}`;
+/** The card title: stable per PR + rule + round (and part, when split), never built from juror prose. PURE. */
+export function roundCardsTitle({ repo, pr, rule, round, part = null }) {
+  return `Review follow-ups (${rule}, round ${round ?? '?'}${part ? `, part ${part.i} of ${part.n}` : ''}) from ${repo}#${pr}`;
 }
 
 /**
@@ -1196,9 +1228,12 @@ export function roundCardsTitle({ repo, pr, rule, round }) {
  * @param {{repo: string, pr: number|string, head?: string|null, decision: object, queue?: string}} o
  * @returns {{title: string, kind: string, size: string, digest: string, scope: string, parent: string, queue: string}}
  */
-export function buildRoundCardsFilingInput({ repo, pr, head = null, decision, queue = 'true' } = {}) {
+export function buildRoundCardsFilingInput({ repo, pr, head = null, decision, queue = 'true', part = null, fallbackScope = '' } = {}) {
   const cards = Array.isArray(decision?.cards) ? decision.cards : [];
-  const files = [...new Set(cards.map(cleanFindingFile).filter(Boolean))];
+  const locus = findingLocus(repo);
+  const places = cards.map(citedPlace).filter(Boolean);
+  const scope = [...new Set(places.map((p) => `${p.locus ?? locus}${p.file}`))].join(',');
+  const files = [...new Set(places.filter((p) => !p.locus || p.locus === locus).map((p) => p.file))];
   const why = decision?.rule === ROUND_CARD_RULES.NO_WAY_IN
     ? 'nothing in the change could let somebody in (ruling review.fastUntilRelease20261226)'
     : decision?.rule === ROUND_CARD_RULES.ROUND_BUDGET
@@ -1207,17 +1242,47 @@ export function buildRoundCardsFilingInput({ repo, pr, head = null, decision, qu
   const digestRaw = `Filed mechanically by the unattended review loop: ${repo}#${pr}'s review${head ? ` (${roundCardsHeadMarker(head)})` : ''} `
     + `(${roundCardsFindingsMarker(roundCardsFindingsFingerprint(cards))}) was accepted because ${why}. Each finding below was deferred to this card instead of another fix round:\n\n`
     // A guard the review named and nobody has captured is part of the follow-up.
-    + cards.map((f, i) => roundCardLine(f, i) + (decision?.rule === ROUND_CARD_RULES.NO_WAY_IN && f?.prevention && f.preventionCaptured !== true
+    + cards.map((f, i) => roundCardLine(f, i, locus) + (decision?.rule === ROUND_CARD_RULES.NO_WAY_IN && f?.prevention && f.preventionCaptured !== true
       ? ` Guard owed: ${sanitizeCardField(f.prevention, 300)}` : '')).join('\n');
   return {
-    title: roundCardsTitle({ repo, pr, rule: decision?.rule, round: decision?.round }),
+    title: roundCardsTitle({ repo, pr, rule: decision?.rule, round: decision?.round, part }),
     kind: 'story',
     size: '2',
-    digest: qualifyLocusRefs(digestRaw, files),
-    scope: files.map((f) => `${IN_REPO_LOCUS}${f}`).join(','),
+    digest: qualifyLocusRefs(digestRaw, files, locus),
+    scope: scope || fallbackScope,
     parent: '',
     queue: queue === 'false' || queue === false ? 'false' : 'true',
   };
+}
+
+/**
+ * ONE CARD, OR SEVERAL WHEN ONE CANNOT HOLD EVERY FINDING: the filer cuts what is longer than its limits, so a finding
+ * set is split before it gets there. PURE (`fits` is the filer's own limit check). Each part carries its own findings,
+ * its input and the receipt key that covers exactly those. A part whose findings cite no file borrows one cited place
+ * of the set, since a card without a scope cannot be built; when the whole set cites none, the scope stays empty.
+ * @param {{repo: string, pr: number|string, head?: string|null, decision: object, queue?: string,
+ *   fits: (input: object) => boolean}} o
+ * @returns {Array<{input: object, cards: object[], fingerprint: string}>}
+ */
+export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, queue, fits }) {
+  const all = Array.isArray(decision?.cards) ? decision.cards : [];
+  const build = (cards, o = {}) => buildRoundCardsFilingInput({ repo, pr, head, queue, decision: { ...decision, cards }, ...o });
+  const whole = build(all);
+  if (fits(whole)) return [{ input: whole, cards: all, fingerprint: roundCardsFindingsFingerprint(all) }];
+  // Findings that cite a file go first, so the parts have a scope of their own as far as possible.
+  const ordered = [...all.filter((f) => citedPlace(f)), ...all.filter((f) => !citedPlace(f))];
+  const borrowed = whole.scope.split(',')[0];
+  const options = (i, n) => ({ part: { i, n }, fallbackScope: borrowed });
+  const chunks = [];
+  for (const f of ordered) {
+    const last = chunks.at(-1);
+    if (last && fits(build([...last, f], options(999, 999)))) last.push(f);
+    else chunks.push([f]);
+  }
+  return chunks.map((cards, i) => ({
+    input: build(cards, options(i + 1, chunks.length)), cards,
+    fingerprint: `${roundCardsFindingsFingerprint(cards)}.${i + 1}of${chunks.length}`,
+  }));
 }
 
 /**
@@ -1226,14 +1291,14 @@ export function buildRoundCardsFilingInput({ repo, pr, head = null, decision, qu
  * @param {{decision: object, filed?: string|null}} o - `filed` names the card (path, number, or the landing handle).
  * @returns {string}
  */
-export function roundCardsAcceptReason({ decision, filed = null } = {}) {
+export function roundCardsAcceptReason({ decision, filed = null, repo = null } = {}) {
   const head = decision?.rule === ROUND_CARD_RULES.ROUND_BUDGET
     ? `Round budget (card 5471): round ${decision.round} > K=${decision.k}, no finding is broken, so this round accepts.`
     : `Binding prior round (card 5470): round ${decision?.round ?? '?'} found these only on code unchanged since the last reviewed head, so this round accepts.`;
   const cards = Array.isArray(decision?.cards) ? decision.cards : [];
   // `filed` is a path, a number or a landing handle read back from a job's stdout or a stored receipt: data, like the rest.
   const where = sanitizeCardField(filed, 200);
-  return [`${head} ${cards.length} finding(s) filed as a follow-up card${where ? ` (${where})` : ''}:`, ...cards.map(roundCardLine)].join('\n');
+  return [`${head} ${cards.length} finding(s) filed as a follow-up card${where ? ` (${where})` : ''}:`, ...cards.map((f, i) => roundCardLine(f, i, findingLocus(repo)))].join('\n');
 }
 
 /**
