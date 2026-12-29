@@ -145,8 +145,11 @@ The `/review` changes-verdict posts a durable PR comment (header `🔁 human rev
 `🔁 review — changes requested`) summarizing what to fix. Read it — and the escalation block in the PR body:
 
 ```bash
-gh pr view {{PR_NUM}} --json title,body,comments --repo {{REPO}}
+node "{{WE_ROOT}}/scripts/conveyor/trusted-pr-text.mjs" {{PR_NUM}} --repo={{REPO}}
 ```
+
+It prints comments by our own accounts only, and text left out is never fetched another way. A non-zero exit means
+you do not have the request's text: stand down as below and say so.
 
 Take the **latest** changes-requested comment as the authoritative ask.
 
@@ -204,8 +207,10 @@ There is no `review:changes` comment on this population — the finding is the a
 instead (leading line `⚠️ THIS IS AN ADVISORY REVIEW, NOT A RECORDED VERDICT.`):
 
 ```bash
-gh pr view {{PR_NUM}} --json title,body,comments --repo {{REPO}}
+node "{{WE_ROOT}}/scripts/conveyor/trusted-pr-text.mjs" {{PR_NUM}} --repo={{REPO}}
 ```
+
+Text left out of this output is never fetched another way, and a non-zero exit is handled as in step 2.
 
 Take the **latest** such comment as the authoritative ask — read its findings table and its
 `**Advisory outcome:** \`changes\`` line. Everything else in step 2 above still applies unchanged: reproduce the

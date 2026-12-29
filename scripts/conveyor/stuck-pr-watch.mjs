@@ -46,6 +46,7 @@ import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { readSharedOpenPrs } from '../lib/pr-snapshot.mjs';
 import { readPrsFromFile } from './open-pr-fetch.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
+import { isTrustedAccount } from './trusted-pr-text.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
 import { defaultReadAgents, enrichAgents } from './reconcile-pass.mjs';
 import { defaultListAgents } from '../operations/dispatch-lane-io.mjs';
@@ -124,10 +125,15 @@ export function defaultReadFullTimeline({ number, repo, exec = execFileSyncThrot
   if (repoKeyForSlug(String(repo ?? '')) === null) throw new Error(`timeline: --repo ${repo} is not a constellation repo`);
   const argv = ['api', '--paginate', '-X', 'GET', '-F', 'per_page=100', `repos/${repo}/issues/${num}/timeline`,
     '--jq', '.[] | {event: (.event // ""), createdAt: (.created_at // .submitted_at // .committer.date // .author.date // ""), '
-      + 'actor: ((.actor // .user // {}).login // null), label: (.label.name // null), '
+      + 'actor: ((.actor // .user // {}).login // null), actorType: ((.actor // .user // {}).type // null), '
+      + 'label: (.label.name // null), '
       + 'body: (if (.body | type) == "string" then .body[0:500] else null end)} | @json'];
   const out = exec('gh', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 16 * 1024 * 1024 });
-  return String(out || '').split('\n').map((l) => l.trim()).filter(Boolean).map((line) => JSON.parse(line));
+  // The inspection agent reads this output, so only our own accounts' text is handed on.
+  return String(out || '').split('\n').map((l) => l.trim()).filter(Boolean).map((line) => {
+    const { actorType, ...event } = JSON.parse(line);
+    return isTrustedAccount({ login: event.actor, type: actorType }) ? event : { ...event, body: null };
+  });
 }
 
 /**

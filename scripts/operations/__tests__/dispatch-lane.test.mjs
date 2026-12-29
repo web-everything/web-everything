@@ -3188,7 +3188,7 @@ describe('#3960: the fix/ci-heal briefs fill repo-aware, and reproduce WE\'s pre
     // Landing-freeze fix (lane-leftover-reclaim) — `--repo=` is now `{{LANE_REPO}}`, an absolute path equal to
     // `{{WE_ROOT}}` for `we` (was the literal `.`, broken from a dispatched session's scratch cwd — #4174).
     expect(prompt).toContain(`node "${tokens.WE_ROOT}/scripts/lane-pool.mjs" acquire --repo=${tokens.LANE_REPO} --lane=5`);
-    expect(prompt).toContain('gh pr view 701 --json title,body,comments --repo web-everything/web-everything');
+    expect(prompt).toContain(`node "${tokens.WE_ROOT}/scripts/conveyor/trusted-pr-text.mjs" 701 --repo=web-everything/web-everything`);
   });
 
   it('for WE, the ci-heal brief\'s {{ATTRIBUTION}} reproduces the pre-#3960 hardcoded literal exactly', () => {

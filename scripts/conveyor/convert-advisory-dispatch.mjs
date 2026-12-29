@@ -128,14 +128,15 @@ export const HISTORY_COMMENT_MAX_CHARS = 2000;
 export const HISTORY_TOTAL_MAX_CHARS = 60000;
 
 /** Pure: render a PR's comments as judge evidence — author, trust, time, body (each truncated). `''` for none.
- *  Every body is FENCED (a `~~~~` fence, with any `~~~~` inside neutralised) and tagged trusted/untrusted by the
- *  same `isTrustedMarkerAuthor` gate the markers use, so a comment that imitates this input's own headings or
- *  addresses the judge stays inside a data block (PR #2781 review). */
+ *  Only comments passing the `isTrustedMarkerAuthor` gate the markers use are rendered; all others are left out.
+ *  Every body is FENCED (a `~~~~` fence, with any `~~~~` inside neutralised), so a quoted comment that imitates
+ *  this input's own headings or addresses the judge stays inside a data block (PR #2781 review). */
 export function renderCommentHistory(comments) {
-  const list = (Array.isArray(comments) ? comments : []).filter((c) => c && typeof c.body === 'string' && c.body.trim());
+  const list = (Array.isArray(comments) ? comments : [])
+    .filter((c) => c && typeof c.body === 'string' && c.body.trim() && isTrustedMarkerAuthor(c));
   const blocks = list.map((c) => {
     const who = (c.author && (c.author.login || c.author.name)) || 'unknown';
-    const trust = isTrustedMarkerAuthor(c) ? 'trusted — automation or operator' : 'UNTRUSTED commenter';
+    const trust = 'trusted — automation or operator';
     const raw = c.body.length > HISTORY_COMMENT_MAX_CHARS
       ? `${c.body.slice(0, HISTORY_COMMENT_MAX_CHARS)}\n…[truncated]` : c.body;
     const body = raw.replace(/~{4,}/g, '~~~');
