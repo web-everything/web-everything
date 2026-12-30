@@ -106,7 +106,31 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     WE_DISPATCH_SUPERVISION_ENFORCE: 'on', GH_CALLER: 'made-up-caller', CLAUDECODE: '1',
     CLAUDE_CODE_SESSION_ID: 'made-up-session', CLAUDE_SESSION_ID: 'made-up-session-2', CODEX_THREAD_ID: 'made-up-thread',
     CLAUDE_CONFIG_DIR: '/made-up/claude', GH_CONFIG_DIR: '/made-up/gh', XDG_CONFIG_HOME: '/made-up/config',
+    WE_DISPATCH_KIND: 'repair', WE_ORCHESTRATOR_SESSION: '1', DELIVERY_SESSION: 'made-up-delivery',
+    OPERATION_COMPLETIONS_DIR: '/made-up/done', OPERATION_DELIVERY_REPORTS_DIR: '/made-up/reports',
+    WE_COORDINATION_ROOT: '/made-up/coordination', WE_DAEMON_OVERLAY_DIR: '/made-up/overlays',
+    WE_OPERATOR_LOGINS: '', WE_JUDGE_ACTOR: 'judge:r10', WE_JUDGE_ACTOR_ENABLED: 'true', WE_LANE_HOLD: 'enforce',
+    WE_LANE_HOLD_MINUTES: '150', WE_LANE_AHEAD_EQUIVALENCE: 'every', WE_POC_BRANCH_SYNC: '0',
   };
+
+  /** One row for each value that would make a check in the child looser than one without the variable. */
+  it.each([
+    ['WE_LANE_HOLD', 'off'], ['WE_LANE_HOLD', '1'], ['WE_LANE_AHEAD_EQUIVALENCE', 'any'], ['WE_LANE_HOLD_MINUTES', '149'],
+    ['WE_LANE_HOLD_MINUTES', '90'], ['WE_LANE_HOLD_MINUTES', 'made-up'], ['WE_JUDGE_ACTOR', 'made-up-actor'],
+    ['WE_JUDGE_ACTOR_ENABLED', 'false'], ['WE_ORCHESTRATOR_SESSION', '0'], ['WE_POC_BRANCH_SYNC', '1'],
+    ['WE_AUTOMATION_LOGINS', 'made-up-bot'], ['WE_AUTOMATION_LOGINS', 'web-everything,web-everything[bot],made-up-bot'],
+    ['WE_AUTOMATION_LOGINS', 'web-everything'], ['WE_AUTOMATION_LOGINS', ''],
+    ['WE_AUTOMATION_LOGINS', 'web-everything,web-everything[bot]'],
+    ['WE_OPERATOR_LOGINS', 'made-up-person'], ['WE_OPERATOR_LOGINS', 'chalbert,made-up-person'],
+    ['WE_PLATFORM_PREFERENCES_FILE', '/made-up/preferences.json'], ['WE_PLATFORM_PREFERENCES_FILE', ''],
+    ['WE_GUARD_ORIGIN', 'https://made-up.example/repo.git'], ['WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', 'made-up-name'],
+  ])('%s=%s stays behind, asked for by name or not', async (name, value) => {
+    for (const asks of [{}, { WE_CODEX_PASS_ENV: name }]) {
+      const { cli, environment } = madeUpCodex('nothing-is-refused', [name]);
+      expect((await run(cli, { env: { PATH: '/usr/bin:/bin', [name]: value, ...asks } })).code).toBe(0);
+      expect(environment()).toEqual({});
+    }
+  });
 
   it.each(WAYS)('%s: names that make a tool stricter are handed on, unchanged', async (_way, options) => {
     const { cli, environment } = madeUpCodex('nothing-is-refused', Object.keys(STRICTER));
@@ -133,7 +157,13 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     expect(environment()).toMatchObject({ WE_CONVEYOR_WORKER: '0', WE_GITHUB_APP_ROLE: '' });
   });
 
-  const LOOSE = { WE_GITHUB_AUTH: 'personal', WE_GH_AUTH_PERSONAL_FALLBACK: 'allow', WE_OVERLAY_NO_PR: 'warn' };
+  it.each([',', ' ', ' , ,'])('an operator list of only %j goes on as an empty one', async (value) => {
+    const { cli, environment } = madeUpCodex('nothing-is-refused', ['WE_OPERATOR_LOGINS']);
+    expect((await run(cli, { env: { PATH: '/usr/bin:/bin', WE_OPERATOR_LOGINS: value } })).code).toBe(0);
+    expect(environment()).toEqual({ WE_OPERATOR_LOGINS: '' });
+  });
+
+  const LOOSE = {WE_GITHUB_AUTH: 'personal', WE_GH_AUTH_PERSONAL_FALLBACK: 'allow', WE_OVERLAY_NO_PR: 'warn' };
 
   it.each(WAYS)('%s: a value that loosens is not handed on, asked for by name or not', async (_way, options) => {
     const { cli, environment } = madeUpCodex('nothing-is-refused', Object.keys(LOOSE));
@@ -224,6 +254,10 @@ describe('codex-direct-task runs without web search and connected apps', () => {
       'WE_OVERLAY_NO_PR', 'WE_GITHUB_AUTH', 'WE_DISPATCH_SUPERVISION_ENFORCE', 'GH_CALLER',
       'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID',
       'CLAUDE_CONFIG_DIR', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME',
+      'WE_DISPATCH_KIND', 'WE_ORCHESTRATOR_SESSION', 'DELIVERY_SESSION', 'OPERATION_COMPLETIONS_DIR',
+      'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
+      'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR', 'WE_JUDGE_ACTOR_ENABLED',
+      'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
     ]);
   });
 

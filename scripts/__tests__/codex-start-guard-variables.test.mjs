@@ -1,0 +1,125 @@
+/**
+ * A check must not decide more loosely inside a Codex run. This reads the guards and what they load directly, and fails
+ * on a variable that is neither handed on to starts nor written down below with why not.
+ *
+ * A name is found when it is read as `env.NAME` or `env['NAME']`, taken out of `env` by name, or written as a quoted
+ * word that starts with `WE_`, `OPERATION_` or `DELIVERY_` (a table of names, a name handed to a helper) or that stands
+ * in a constant with ENV in its name.
+ *
+ * It cannot see: a name put together at run time; a name with another start that sits in a table or goes to a helper;
+ * a file two or more imports away that is not listed below; `.githooks` and `scripts/codex-shims`. It also says only
+ * that a name is placed. That a loose value of it stays behind is checked beside each start.
+ */
+// @repo-scanning-test scope=full: reads the guards and what they load (see scripts/lib/repo-scan-tests.mjs)
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { CODEX_START_ENV_ALLOWLIST, STRICT_ENV_LIMITS } from '../lib/codex-model-routing.mjs';
+import { CODEX_SPAWN_ENV_ALLOWLIST } from '../lib/codex-judge-spawn.mjs';
+import { BUILT_IN_LANE_HOLD_SETTINGS } from '../lib/lane-lease.mjs';
+import { SOURCE_OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+/** Each guard, and the further files a guard's decision is read in. A new `scripts/guard-*.mjs` is picked up by itself. */
+const GUARDS = [
+  ...readdirSync(join(ROOT, 'scripts')).filter((name) => /^guard-.*\.mjs$/.test(name)).map((name) => `scripts/${name}`),
+  'scripts/backlog-guard.mjs', 'scripts/hooks/run-pinned-guard.mjs',
+  'scripts/lib/daemon-host-guard.mjs', 'scripts/lib/pr-comment-read-guard.mjs',
+];
+const ALSO = [
+  'scripts/operations/coordination-root.mjs', 'scripts/lib/marker-authorship.mjs', 'scripts/lib/policy-cascade.mjs',
+  'scripts/conveyor/fix-procedure.mjs', 'scripts/lib/git-identity.mjs', 'scripts/lib/lane-lease.mjs',
+];
+
+/** Read by a guard or beside one, and not handed on. */
+const NOT_HANDED_ON = {
+  'set by the person or session for itself': ['MAIN_SESSION_BUILD_OK', 'WE_FULL_SUITE_OK', 'LANE_GUARD_OFF', 'MAIN_PUSH_OK', 'PROTOTYPE_TRACKER_PUSH_OK'],
+  'belongs to the session that holds it; a check is no looser without it': ['WE_FIX_WHO', 'WE_FIX_TOKEN', 'WE_DAEMON_LEGACY_OWNER_VALUES'],
+  'set again by the hook launcher on each call': ['WE_HOOK_ROOT', 'WE_GUARD_ORIGIN'],
+  'would count as the operator\'s own settings': ['WE_PLATFORM_PREFERENCES_FILE'],
+  'takes the place of the names in the settings, so a value can loosen': ['WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS'],
+  'takes the place of the default list, which also holds the role bots': ['WE_AUTOMATION_LOGINS'],
+  'says where or how something is written down, and decides nothing': ['WE_FULL_SUITE_ESCAPE_LOG', 'WE_POLICY_CASCADE_LOG', 'BACKLOG_TZ'],
+  'only shortens a wait': ['WE_GUARD_LOCK_WAIT_MS'],
+  'for another operating system': ['USERPROFILE'],
+  'card numbering, not a check on what a run may do': ['WE_CARD_NUMBERING_MODE', 'WE_CARD_LEDGER_AUTH', 'WE_CARD_LEDGER_SHADOW'],
+};
+
+const IMPORT = /(?:^|\n)\s*(?:import|export)\b[^;'"]*?from\s*['"](\.[^'"]+)['"]|import\(\s*['"](\.[^'"]+)['"]\s*\)/g;
+const READS = [
+  /(?:process\.env|\benv)\??\.([A-Z][A-Z0-9_]+)\b/g,
+  /(?:process\.env|\benv)\??\.?\[\s*['"]([A-Z][A-Z0-9_]+)['"]\s*\]/g,
+  /[A-Z0-9_]*ENV[A-Z0-9_]*\s*=\s*['"]([A-Z][A-Z0-9_]+)['"]/g,
+  /['"]((?:WE|OPERATION|DELIVERY)_[A-Z0-9_]*[A-Z0-9])['"]/g,
+];
+const TAKEN_OUT = /\{([^{}]*)\}\s*=\s*(?:process\.env|env)\b/g;
+
+/** Every variable name one source text names. */
+function namesIn(text) {
+  const found = READS.flatMap((pattern) => [...text.matchAll(pattern)].map((match) => match[1]));
+  for (const [, inside] of text.matchAll(TAKEN_OUT)) {
+    found.push(...inside.split(',').map((part) => part.split(/[:=]/)[0].trim()).filter((name) => /^[A-Z][A-Z0-9_]+$/.test(name)));
+  }
+  return found;
+}
+
+const source = (file) => readFileSync(join(ROOT, file), 'utf8');
+function scanned() {
+  const files = new Set([...GUARDS, ...ALSO]);
+  for (const file of GUARDS) {
+    for (const match of source(file).matchAll(IMPORT)) {
+      const loaded = relative(ROOT, join(ROOT, dirname(file), match[1] || match[2]));
+      if (existsSync(join(ROOT, loaded))) files.add(loaded);
+    }
+  }
+  return [...files];
+}
+function variablesRead() {
+  const names = new Map();
+  for (const file of scanned()) for (const name of namesIn(source(file))) names.set(name, file);
+  return names;
+}
+
+describe('every variable a guard reads reaches the child', () => {
+  const read = variablesRead();
+  const left = Object.values(NOT_HANDED_ON).flat();
+
+  it('finds the guards and what they read', () => {
+    expect(GUARDS).toContain('scripts/guard-bash.mjs');
+    for (const name of ['WE_DISPATCH_KIND', 'WE_CONVEYOR_WORKER', 'WE_COORDINATION_ROOT']) expect([...read.keys()], name).toContain(name);
+    // These stand only in a table, or are only handed to a helper.
+    for (const name of ['WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_AUTOMATION_LOGINS']) {
+      expect([...read.keys()], name).toContain(name);
+    }
+  });
+
+  it.each([
+    ['a table of names', "const TABLE = Object.freeze({ mode: 'WE_MADE_UP_IN_A_TABLE' });", 'WE_MADE_UP_IN_A_TABLE'],
+    ['a name handed to a helper', "const list = readList('WE_MADE_UP_FOR_A_HELPER', []);", 'WE_MADE_UP_FOR_A_HELPER'],
+    ['a name taken out of env', 'const { MADE_UP_TAKEN_OUT: taken } = process.env;', 'MADE_UP_TAKEN_OUT'],
+    ['a plain read', 'if (process.env.MADE_UP_PLAIN) stop();', 'MADE_UP_PLAIN'],
+    ['a read by key', "if (env['MADE_UP_BY_KEY']) stop();", 'MADE_UP_BY_KEY'],
+  ])('%s is found, and as a name nobody placed it would turn the check red', (_how, text, name) => {
+    expect(namesIn(text)).toContain(name);
+    expect([...CODEX_START_ENV_ALLOWLIST, ...left]).not.toContain(name);
+  });
+
+  it.each([['build and worker starts', CODEX_START_ENV_ALLOWLIST], ['judge starts', CODEX_SPAWN_ENV_ALLOWLIST]])(
+    '%s: each is handed on, or written down with why not', (_starts, list) => {
+      const missing = [...read].filter(([name]) => !list.includes(name) && !left.includes(name));
+      // A judge runs no commands, so it has no clone pool to find.
+      const judgeOnly = list === CODEX_SPAWN_ENV_ALLOWLIST ? ['LANE_POOL_ROOT'] : [];
+      expect(missing.filter(([name]) => !judgeOnly.includes(name)).map(([name, file]) => `${name} (${file})`)).toEqual([]);
+    });
+
+  it('the values written out beside the lists are the ones the readers use', () => {
+    expect(STRICT_ENV_LIMITS.laneHoldMinutes).toBe(BUILT_IN_LANE_HOLD_SETTINGS.holdMinutes);
+    expect(STRICT_ENV_LIMITS.operatorLogins).toEqual([...SOURCE_OPERATOR_LOGINS]);
+  });
+
+  it('a name written down as not handed on is on no list', () => {
+    expect(left.filter((name) => CODEX_START_ENV_ALLOWLIST.includes(name) || CODEX_SPAWN_ENV_ALLOWLIST.includes(name))).toEqual([]);
+  });
+});

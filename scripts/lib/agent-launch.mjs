@@ -18,7 +18,7 @@ import { resolveOrgAwareShimDir, shimGhPath } from './gh-app-shim.mjs';
 import { GITHUB_APP_ROLES } from './github-app-identity.mjs';
 import { WORKER_MARKER_ENV, WORKER_MARKER_VALUE, markWorkerEnv } from '../operations/session-role.mjs';
 import { loadAccountMap } from './claude-account.mjs';
-import { CODEX_OUTSIDE_ACCESS_OFF, STRICT_ENV_VALUES, envValueToHandOn } from './codex-model-routing.mjs';
+import { CHECK_ENV_NAMES, CODEX_OUTSIDE_ACCESS_OFF, STRICT_ENV_VALUES, envValueToHandOn } from './codex-model-routing.mjs';
 
 /** Launcher-owned env keys that the agent's own shells must also receive (codex policy.set, claude --settings env). */
 export const LAUNCHER_POLICY_KEYS = Object.freeze(['PATH', 'HOME', 'SHELL', 'TMPDIR', 'BASH_ENV', 'ENV', 'ZDOTDIR', 'WE_GH_DAEMON_CALLER',
@@ -120,8 +120,14 @@ function stricterEnv(caller) {
     const value = found.find(entry => values.includes(entry)) ?? found[0];
     return value === undefined ? [] : [[key, value]];
   });
+  // What the guards read comes from the launcher's own variables. The caller can add only the dispatch kind, which
+  // is meant for workers: it adds refusals to them.
+  const checks = CHECK_ENV_NAMES.filter(key => !Object.hasOwn(STRICT_ENV_VALUES, key)).flatMap(key => {
+    const value = envValueToHandOn(key, process.env[key] || (key === 'WE_DISPATCH_KIND' ? caller[key] : process.env[key]));
+    return value === undefined ? [] : [[key, value]];
+  });
   const service = process.env.XPC_SERVICE_NAME;
-  return Object.fromEntries([...strict, ...(service === undefined ? [] : [['XPC_SERVICE_NAME', service]])]);
+  return Object.fromEntries([...strict, ...checks, ...(service === undefined ? [] : [['XPC_SERVICE_NAME', service]])]);
 }
 function configValue(key, value) {
   switch (key) {

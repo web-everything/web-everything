@@ -41,12 +41,52 @@ export const CODEX_OUTSIDE_ACCESS_OFF = Object.freeze([
 
 /**
  * Names that make a tool stricter, with the only values they are handed on with. The one table for every start;
- * read it through `envValueToHandOn`.
+ * read it through `envValueToHandOn`. A name with no value here is never handed on: the preferences file would count
+ * as the operator's own, the hook call sets the origin itself (and an address can hold a sign-in), and the extra
+ * placeholder names take the place of the ones in the settings.
  */
 export const STRICT_ENV_VALUES = Object.freeze({
   WE_OVERLAY_NO_PR: ['refuse'], WE_GITHUB_AUTH: ['app'], WE_GH_AUTH_PERSONAL_FALLBACK: ['refuse'],
   WE_DISPATCH_SUPERVISION_ENFORCE: ['1', 'true', 'on'],
+  WE_ORCHESTRATOR_SESSION: ['1', 'true'], WE_POC_BRANCH_SYNC: ['0'],
+  WE_LANE_HOLD: ['enforce'], WE_LANE_AHEAD_EQUIVALENCE: ['every'],
+  WE_JUDGE_ACTOR: ['judge:r10'], WE_JUDGE_ACTOR_ENABLED: ['true'],
+  WE_PLATFORM_PREFERENCES_FILE: [], WE_GUARD_ORIGIN: [], WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: [],
+  // A list takes the place of the default one, which also holds the bots of the configured roles.
+  WE_AUTOMATION_LOGINS: [],
 });
+
+/**
+ * The built-in values the two names below are compared with. Written out here so that this file loads nothing; a test
+ * fails when they no longer match the ones their readers use.
+ */
+export const STRICT_ENV_LIMITS = Object.freeze({ laneHoldMinutes: 150, operatorLogins: Object.freeze(['chalbert']) });
+
+const logins = (value) => String(value).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+/** Names whose strict values are not a fixed list. Each gives the value to hand on, or `undefined`. */
+const STRICT_ENV_TESTS = Object.freeze({
+  // A hold at least as long as the built-in one.
+  WE_LANE_HOLD_MINUTES: (value) => (Number(value) >= STRICT_ENV_LIMITS.laneHoldMinutes ? value : undefined),
+  // No account beyond the built-in one. Set at all, it also switches the delegation off. A value with no login in it
+  // goes on as an empty one, which the reader reads as its default and not as an empty list.
+  WE_OPERATOR_LOGINS: (value) => {
+    const given = logins(value);
+    if (!given.every((l) => STRICT_ENV_LIMITS.operatorLogins.includes(l))) return undefined;
+    return given.length ? value : '';
+  },
+});
+
+/**
+ * Variables a guard reads to decide, on top of the ones in the table above that every start lists by itself. Every
+ * start gets them, so a check in the child decides as it would for the caller; where a value could make a check looser,
+ * the tables above hold it back. A test reads the guards and fails on a name that nobody has placed.
+ */
+export const CHECK_ENV_NAMES = Object.freeze([
+  'WE_DISPATCH_KIND', 'WE_ORCHESTRATOR_SESSION', 'DELIVERY_SESSION', 'OPERATION_COMPLETIONS_DIR',
+  'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
+  'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR', 'WE_JUDGE_ACTOR_ENABLED',
+  'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
+]);
 /**
  * PURE. The value to hand on for a name, or `undefined` to leave it behind. A name from the table is compared after
  * trimming and lower-casing and goes as the plain strict value; any other value is left behind, so the reader falls
@@ -54,7 +94,9 @@ export const STRICT_ENV_VALUES = Object.freeze({
  * on as it is.
  */
 export function envValueToHandOn(name, value) {
-  if (value === undefined || !Object.hasOwn(STRICT_ENV_VALUES, name)) return value;
+  if (value === undefined) return value;
+  if (Object.hasOwn(STRICT_ENV_TESTS, name)) return STRICT_ENV_TESTS[name](value);
+  if (!Object.hasOwn(STRICT_ENV_VALUES, name)) return value;
   const plain = String(value).trim().toLowerCase();
   if (STRICT_ENV_VALUES[name].includes(plain)) return plain;
   return name === 'WE_DISPATCH_SUPERVISION_ENFORCE' && !['', '0', 'false', 'off'].includes(plain) ? value : undefined;
@@ -71,6 +113,7 @@ export const CODEX_START_ENV_ALLOWLIST = Object.freeze([
   'WE_OVERLAY_NO_PR', 'WE_GITHUB_AUTH', 'WE_DISPATCH_SUPERVISION_ENFORCE', 'GH_CALLER',
   'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID',
   'CLAUDE_CONFIG_DIR', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME',
+  ...CHECK_ENV_NAMES,
 ]);
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;

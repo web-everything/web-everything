@@ -413,6 +413,46 @@ describe('a Codex agent gets the names that make a tool stricter', () => {
     expect(spec.options.env).toMatchObject(strict);
   });
 
+  it('the dispatch kind is handed on from the launcher first, else from the caller', () => {
+    unset();
+    vi.stubEnv('WE_DISPATCH_KIND', 'delivery');
+    const env = { PATH: binDir, WE_DISPATCH_KIND: 'repair' };
+    expect(buildAgentInvocation(codex({ env }), seam()).options.env.WE_DISPATCH_KIND).toBe('delivery');
+    delete process.env.WE_DISPATCH_KIND;
+    expect(buildAgentInvocation(codex({ env }), seam()).options.env.WE_DISPATCH_KIND).toBe('repair');
+  });
+
+  it('an empty dispatch kind in the launcher does not hide the caller\'s', () => {
+    unset();
+    vi.stubEnv('WE_DISPATCH_KIND', '');
+    const env = { PATH: binDir, WE_DISPATCH_KIND: 'repair' };
+    expect(buildAgentInvocation(codex({ env }), seam()).options.env.WE_DISPATCH_KIND).toBe('repair');
+  });
+
+  it('a launcher value that would loosen a check stays behind', () => {
+    unset();
+    const loose = {
+      WE_LANE_HOLD: 'off', WE_LANE_AHEAD_EQUIVALENCE: 'any', WE_LANE_HOLD_MINUTES: '90', WE_JUDGE_ACTOR_ENABLED: 'false',
+      WE_AUTOMATION_LOGINS: 'made-up-bot', WE_OPERATOR_LOGINS: 'made-up-person', WE_GUARD_ORIGIN: 'made-up-origin',
+      WE_PLATFORM_PREFERENCES_FILE: '/made-up/preferences.json', WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'made-up-name',
+    };
+    for (const [name, value] of Object.entries(loose)) vi.stubEnv(name, value);
+    const { env } = buildAgentInvocation(codex({ env: { PATH: binDir } }), seam()).options;
+    for (const name of Object.keys(loose)) expect(env, name).not.toHaveProperty(name);
+  });
+
+  it('where the guards look comes from the launcher, never from the caller', () => {
+    unset();
+    vi.stubEnv('WE_COORDINATION_ROOT', '/made-up/launcher');
+    vi.stubEnv('WE_OPERATOR_LOGINS', '');
+    const env = { PATH: binDir, WE_COORDINATION_ROOT: '/made-up/caller', WE_DAEMON_OVERLAY_DIR: '/made-up/caller' };
+    vi.stubEnv('WE_DAEMON_OVERLAY_DIR', '');
+    delete process.env.WE_DAEMON_OVERLAY_DIR;
+    const child = buildAgentInvocation(codex({ env }), seam()).options.env;
+    expect(child).toMatchObject({ WE_COORDINATION_ROOT: '/made-up/launcher', WE_OPERATOR_LOGINS: '' });
+    expect(child).not.toHaveProperty('WE_DAEMON_OVERLAY_DIR');
+  });
+
   it('the launcher-owned names keep their own strict values whatever the caller set', () => {
     unset();
     const spec = buildAgentInvocation(codex({ env: { PATH: binDir, WE_CONVEYOR_WORKER: '0', WE_GH_DAEMON_CALLER: '',
