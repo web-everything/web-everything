@@ -14,9 +14,9 @@ const workflowClear = { workflowUnchanged: async () => true };
 const RECEIPT = 'Full test run (no quarantine exclusions)';
 const required = ['changes', 'standards', 'coverage-merge', 'host-paths', 'integration', 'test', 'smoke', 'daemon-soak'];
 const matrix = [
-  ...Array.from({ length: 10 }, (_, i) => `test-shard (${i + 1})`),
+  ...Array.from({ length: 17 }, (_, i) => `test-shard (${i + 1})`),
   ...['scan-chain', 'sim-scenarios', 'lane-pool-a', 'lane-pool-b', 'parallel'].map(g => `integration-part (${g})`),
-  ...Array.from({ length: 8 }, (_, i) => `soak-shard (${i + 1})`),
+  ...Array.from({ length: 12 }, (_, i) => `soak-shard (${i + 1})`),
 ];
 const ok = (name) => ({ name, conclusion: 'success', steps: [{ name: RECEIPT, conclusion: 'success' }] });
 const fullJobs = () => [...matrix, ...required].map(ok);

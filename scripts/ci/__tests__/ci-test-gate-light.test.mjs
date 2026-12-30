@@ -107,16 +107,16 @@ describe('ci.yml lightweight required test gate', () => {
 });
 
 describe('ci.yml parallel coverage merge and host-path jobs', () => {
-  it('uses ten unit groups and nine coverage shards', () => {
-    expect(jobs['test-shard'].strategy.matrix.shard).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  it('uses seventeen unit groups and sixteen coverage shards', () => {
+    expect(jobs['test-shard'].strategy.matrix.shard).toEqual(Array.from({ length: 17 }, (_, i) => i + 1));
     const steps = jobs['test-shard'].steps;
     const covered = steps.find((s) => s.name?.startsWith('Unit suite shard'));
     const nocov = steps.find((s) => s.name?.startsWith('Unit suite no-coverage group'));
     const count = jobs['test-shard'].strategy.matrix.shard.length - 1;
     expect(covered.name).toContain(`\${{ matrix.shard }}/${count}`);
     expect(covered.run).toContain(`--shard=\${{ matrix.shard }}/${count}`);
-    expect(covered.if).toMatch(/matrix\.shard != 10\b/);
-    expect(nocov.if).toMatch(/matrix\.shard == 10\b/);
+    expect(covered.if).toMatch(/matrix\.shard != 17\b/);
+    expect(nocov.if).toMatch(/matrix\.shard == 17\b/);
     expect(nocov.run).toContain('--group=nocov --shard=1/1');
     expect(JSON.stringify(steps)).not.toMatch(/matrix\.shard\s*(?:==|!=)\s*5\b/);
     const merge = jobs['coverage-merge'];
@@ -126,17 +126,17 @@ describe('ci.yml parallel coverage merge and host-path jobs', () => {
     expect(command).toContain('coverage-shards --threshold=80');
   });
 
-  it('uses scope-selected soak shards with a fixed eight-shard total', () => {
+  it('uses scope-selected soak shards with a fixed twelve-shard total', () => {
     const soak = jobs['soak-shard'];
     // Scope selects the matrix; changes supplies the exact-SHA merge-queue reuse decision.
     expect([...soak.needs].sort()).toEqual(['changes', 'daemon-soak-scope']);
     expect(soak.strategy.matrix.shard).toBe('${{ fromJSON(needs.daemon-soak-scope.outputs.shards) }}');
     expect(jobs['daemon-soak-scope'].outputs.shards).toBe('${{ steps.scope.outputs.shards }}');
     const scope = jobs['daemon-soak-scope'].steps.find(step => step.id === 'scope').run;
-    expect(scope).toContain("echo 'shards=[1,2,3,4,5,6,7,8]' >> \"$GITHUB_OUTPUT\"");
+    expect(scope).toContain("echo 'shards=[1,2,3,4,5,6,7,8,9,10,11,12]' >> \"$GITHUB_OUTPUT\"");
     expect(scope).toContain("echo 'shards=[1]' >> \"$GITHUB_OUTPUT\"");
     const command = soak.steps.find(step => step.run?.includes('npm run test:soak:shard')).run;
-    expect(command).toContain('npm run test:soak:shard -- --shard=${{ matrix.shard }}/8');
+    expect(command).toContain('npm run test:soak:shard -- --shard=${{ matrix.shard }}/12');
   });
 
   it('merges only after successful full-run shards, using npm without FUI', () => {
