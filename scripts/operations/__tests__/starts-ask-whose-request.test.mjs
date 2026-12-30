@@ -211,10 +211,10 @@ describe('each program asks again at its start', () => {
   });
   it('a smoke sentinel skips the read only for a stubbed spawner with the smoke marker set', () => {
     const head = 'a'.repeat(40);
-    const ask = (spawn, extra = { wrapReview: false }) => {
+    const ask = (spawn, extra = { wrapReview: false }, pr = 900001) => {
       const readOwner = vi.fn(() => 'not-ours');
       try {
-        dispatchReview({ pr: 900001, repo: 'web-everything/web-everything', expectedHead: head, ...extra,
+        dispatchReview({ pr, repo: 'web-everything/web-everything', expectedHead: head, ...extra,
           io: { liveHead: () => head }, readOwner, ciGate: () => ({ allowed: false }), checkStaleness: () => ({ fresh: true, behind: 0 }), ...(spawn ? { spawnAgent: spawn } : {}) });
       } catch { /* only whether the owner was read matters here */ }
       return readOwner.mock.calls.length;
@@ -224,6 +224,7 @@ describe('each program asks again at its start', () => {
       vi.stubEnv('WE_SMOKE_DRYRUN_ONLY', '');
       expect(ask()).toBe(1); // the real spawner
       expect(ask(vi.fn())).toBe(0);
+      expect(ask(vi.fn(), { wrapReview: false }, 12)).toBe(1); // an ordinary request, whatever else is stubbed
       expect(ask(vi.fn(), { wrapReview: true })).toBe(1); // the wrapper that would start is the real one
       expect(ask(vi.fn(), { wrapReview: true, launchWrapped: vi.fn() })).toBe(0);
     } finally { vi.unstubAllEnvs(); }
@@ -246,6 +247,10 @@ describe('each program asks again at its start', () => {
         dispatchFix(sentinel, { readOwner, ...extra });
         expect(readOwner).toHaveBeenCalled();
       }
+      // An ordinary request asks with the marker set and every launcher stubbed.
+      const spawnAgent = vi.fn(), stubbed = { spawnAgent, executorDecision: direct, wrapFix: false };
+      expect(dispatchFix(planned, { readOwner: asked(), ...stubbed }).reason).toBe('not-our-request');
+      expect(spawnAgent).not.toHaveBeenCalled();
       readOwner = asked();
       await dispatchCiHeal(sentinel, { readOwner, pollAttempts: () => [] });
       expect(readOwner).toHaveBeenCalled();
