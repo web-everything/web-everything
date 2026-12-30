@@ -33,7 +33,8 @@ export const samples = [
   'says nothing of a zone name it does not know', 'does not say whose zone the times are in', 'draws a missing reading as zero', 'draws across a gap and names the right readings',
   'marks the last reading it can draw', 'gives the newest reading no mark',
   'marks an older reading where the newest cannot be read', 'writes no address on a link and follows it by a script',
-  'follows a refused address by a script', 'sends the press on a link elsewhere', 'stops the press on a link',
+  'follows a refused address by a script', 'follows a refused address on a later press only',
+  'sends the press on a link elsewhere', 'stops the press on a link',
   'opens another address after the right one',
   'says nothing of a reading it cannot draw', 'offers the trend line as an image', 'takes the hidden trend text from everybody',
   'shows trend text that was to be hidden', 'hides the words of a missing value with the trend text',
@@ -578,7 +579,7 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
     noElement: list('noElement').filter((name) => !(markup && name === 'img')),
     covered: records.map((r) => r.cells.find((c) => c.coverage)?.coverage ?? null),
     linkTargets: cells.flatMap((c) => (c.target ? [linkTarget(c.target)]
-      : c.refusedNote && is('follows a refused address by a script') ? ['refused, but followed'] : [])),
+      : c.refusedNote && (is('follows a refused address by a script') || is('follows a refused address on a later press only')) ? ['refused, but followed'] : [])),
     refusedSaid: records.map((r) => r.cells.some((c) => c.refusedNote)),
     originsShown: origins,
     warnsAddress: cells.some((c) => c.warns),

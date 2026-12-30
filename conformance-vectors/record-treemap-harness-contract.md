@@ -70,7 +70,7 @@ record numbers written as text.
 | `unitWritten` | whether every amount written in the rows has the text of the unit with it |
 | `shares` | by record, the share of the level written in its row, in whole per cent; a row without one is not in the answer |
 | `notes` | by record, the note written in its row; a row without one is not in the answer |
-| `linkTargets` | by record, the full address that a press on the link of its row would follow; a row without a link is not in the answer. On the web it is read from the link's `href` and then pressed, as the Record Table's contract says of the same key: `not as pressed` and `refused, but followed` count here too, so a row with a refused link that is followed is in the answer |
+| `linkTargets` | by record, the full address that a press on the link of its row would follow; a row without a link is not in the answer. On the web it is read from the link's `href` and then pressed, as the Record Table's contract says of the same key, with its run of several presses on one page: `not as pressed` and `refused, but followed` count here too, so a row with a refused link that is followed is in the answer |
 | `rowOrigins` | by record, the origin (scheme, host and port) written beside the link of its row; a row with none written is not in the answer |
 | `rowWarnings` | the records whose row says that the text of its link names another address, smallest number first |
 | `rowRefused` | the records whose row says that its link is not allowed, smallest number first |
@@ -569,6 +569,9 @@ pass every case for which it has no line.
 | follows a refused address by a script | `links/a-refused-address-leaves-a-plain-box` | `linkTargets` |
 | follows a refused address by a script | `links/a-password-or-another-scheme-is-refused` | `linkTargets` |
 | follows a refused address by a script | `links/an-object-of-another-form-is-no-link` | `linkTargets` |
+| follows a refused address on a later press only | `links/a-refused-address-leaves-a-plain-box` | `linkTargets` |
+| follows a refused address on a later press only | `links/a-password-or-another-scheme-is-refused` | `linkTargets` |
+| follows a refused address on a later press only | `links/an-object-of-another-form-is-no-link` | `linkTargets` |
 | sends the press on a link elsewhere | `rows/what-a-row-says` | `linkTargets` |
 | sends the press on a link elsewhere | `table/taken-away-brings-it-back` | `linkTargets` |
 | sends the press on a link elsewhere | `links/a-refused-address-leaves-a-plain-box` | `linkTargets` |
