@@ -7,6 +7,11 @@ import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, readdirSync, symlinkSync, realpathSync, unlinkSync, rmSync } from 'node:fs';
 
+import { CHECK_ENV_NAMES, codexStartEnv } from '../lib/codex-model-routing.mjs';
+import { defaultCodexSpawnEnv } from '../lib/codex-judge-spawn.mjs';
+import { runWorker } from '../operations/worker-wrapper.mjs';
+import { defaultSpawnCodexAgent } from '../operations/codex-delivery-provider.mjs';
+
 const mod = await import('../lib/agent-launch.mjs');
 const { launchAgent, buildAgentInvocation, buildAgentArgs } = mod;
 const REAL_SHIMS = new NodeURL('../codex-shims', import.meta.url).pathname;
@@ -411,6 +416,117 @@ describe('a Codex agent gets the names that make a tool stricter', () => {
     if (!byCaller) for (const [name, value] of Object.entries(strict)) vi.stubEnv(name, value);
     const spec = buildAgentInvocation(codex({ env: { PATH: binDir, ...(byCaller ? strict : {}) } }), seam());
     expect(spec.options.env).toMatchObject(strict);
+  });
+
+  it('the dispatch kind is handed on from the launcher first, else from the caller', () => {
+    unset();
+    vi.stubEnv('WE_DISPATCH_KIND', 'delivery');
+    const env = { PATH: binDir, WE_DISPATCH_KIND: 'repair' };
+    expect(buildAgentInvocation(codex({ env }), seam()).options.env.WE_DISPATCH_KIND).toBe('delivery');
+    delete process.env.WE_DISPATCH_KIND;
+    expect(buildAgentInvocation(codex({ env }), seam()).options.env.WE_DISPATCH_KIND).toBe('repair');
+  });
+
+  it('an empty dispatch kind in the launcher does not hide the caller\'s', () => {
+    unset();
+    vi.stubEnv('WE_DISPATCH_KIND', '');
+    const env = { PATH: binDir, WE_DISPATCH_KIND: 'repair' };
+    expect(buildAgentInvocation(codex({ env }), seam()).options.env.WE_DISPATCH_KIND).toBe('repair');
+  });
+
+  it('a launcher value that would loosen a check stays behind', () => {
+    unset();
+    const loose = {
+      WE_LANE_HOLD: 'off', WE_LANE_AHEAD_EQUIVALENCE: 'any', WE_LANE_HOLD_MINUTES: '90', WE_JUDGE_ACTOR_ENABLED: 'false',
+      WE_GUARD_ORIGIN: 'made-up-origin',
+      WE_PLATFORM_PREFERENCES_FILE: '/made-up/preferences.json',
+    };
+    vi.stubEnv('WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', 'made-up-name');
+    for (const [name, value] of Object.entries(loose)) vi.stubEnv(name, value);
+    vi.stubEnv('WE_AUTOMATION_LOGINS', 'made-up-bot');
+    vi.stubEnv('WE_OPERATOR_LOGINS', 'made-up-person');
+    const { env } = buildAgentInvocation(codex({ env: { PATH: binDir } }), seam()).options;
+    for (const name of Object.keys(loose)) expect(env, name).not.toHaveProperty(name);
+    expect(env).toMatchObject({ WE_AUTOMATION_LOGINS: ',', WE_OPERATOR_LOGINS: ',', WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'made-up-name' });
+  });
+
+  it('extra placeholder names set by the caller are not read', () => {
+    unset();
+    vi.stubEnv('WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', '');
+    delete process.env.WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS;
+    const { env } = buildAgentInvocation(codex({ env: { PATH: binDir, WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'made-up-name' } }), seam()).options;
+    expect(env).not.toHaveProperty('WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS');
+  });
+
+  /** A strict value for each name the guards read. */
+  const STRICT = {
+    WE_DISPATCH_KIND: 'repair', WE_ORCHESTRATOR_SESSION: '1', DELIVERY_SESSION: 'made-up-delivery',
+    OPERATION_COMPLETIONS_DIR: '/made-up/done', OPERATION_DELIVERY_REPORTS_DIR: '/made-up/reports',
+    WE_COORDINATION_ROOT: '/made-up/coordination', WE_DAEMON_OVERLAY_DIR: '/made-up/overlays',
+    WE_AUTOMATION_LOGINS: 'web-everything', WE_OPERATOR_LOGINS: 'chalbert', WE_JUDGE_ACTOR: 'judge:r10',
+    WE_JUDGE_ACTOR_ENABLED: 'true', WE_LANE_HOLD: 'enforce', WE_LANE_HOLD_MINUTES: '150',
+    WE_LANE_AHEAD_EQUIVALENCE: 'every', WE_POC_BRANCH_SYNC: '0', WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'made-up-name',
+  };
+  /** A made-up codex that is really started; it writes down only the names asked about. */
+  const writingCodex = () => {
+    const cli = join(root, 'made-up-codex');
+    const seen = join(root, 'seen.json');
+    put(root, 'made-up-codex', [
+      `#!${process.execPath}`,
+      `const checked = ${JSON.stringify(Object.keys(STRICT))}.filter((name) => name in process.env);`,
+      `require('node:fs').writeFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.fromEntries(checked.map((name) => [name, process.env[name]]))));`,
+      '',
+    ].join('\n'));
+    return { cli, environment: () => JSON.parse(readFileSync(seen, 'utf8')) };
+  };
+  const caller = () => ({ PATH: '/usr/bin:/bin', ...STRICT });
+
+  it.each([
+    ['build', () => codexStartEnv(caller())],
+    ['judge', () => defaultCodexSpawnEnv(caller())],
+    ['worker', async () => {
+      const { cli, environment } = writingCodex();
+      await runWorker({
+        role: 'build', launcher: 'codex-exec', session: 'build-4001', command: cli, argv: ['exec'], model: 'sonnet', item: 4001,
+        timeoutMs: 20_000, completionsDir: join(root, 'done'), draftsDir: join(root, 'drafts'), postmortemMode: 'draft',
+        resultFile: join(root, 'result.json'), env: caller(),
+      });
+      return environment();
+    }],
+    ['delivery', async () => {
+      const { environment } = writingCodex();
+      put(binDir, 'codex', readFileSync(join(root, 'made-up-codex')));
+      await defaultSpawnCodexAgent(['exec'], { cwd: root, env: { ...STRICT, PATH: `${binDir}:/usr/bin:/bin` } });
+      return environment();
+    }],
+    ['launched agent', () => {
+      for (const [name, value] of Object.entries(STRICT)) vi.stubEnv(name, value);
+      return buildAgentInvocation(codex(), seam()).options.env;
+    }],
+  ])('%s start: the child gets a strict value for each name the guards read', async (_kind, environmentOfChild) => {
+    unset();
+    expect(Object.keys(STRICT).sort()).toEqual([...CHECK_ENV_NAMES].sort());
+    expect(await environmentOfChild()).toMatchObject(STRICT);
+  });
+
+  it('a bot list set by the caller is not read', () => {
+    unset();
+    vi.stubEnv('WE_AUTOMATION_LOGINS', '');
+    delete process.env.WE_AUTOMATION_LOGINS;
+    const { env } = buildAgentInvocation(codex({ env: { PATH: binDir, WE_AUTOMATION_LOGINS: 'web-everything' } }), seam()).options;
+    expect(env).not.toHaveProperty('WE_AUTOMATION_LOGINS');
+  });
+
+  it('where the guards look comes from the launcher, never from the caller', () => {
+    unset();
+    vi.stubEnv('WE_COORDINATION_ROOT', '/made-up/launcher');
+    vi.stubEnv('WE_OPERATOR_LOGINS', '');
+    const env = { PATH: binDir, WE_COORDINATION_ROOT: '/made-up/caller', WE_DAEMON_OVERLAY_DIR: '/made-up/caller' };
+    vi.stubEnv('WE_DAEMON_OVERLAY_DIR', '');
+    delete process.env.WE_DAEMON_OVERLAY_DIR;
+    const child = buildAgentInvocation(codex({ env }), seam()).options.env;
+    expect(child).toMatchObject({ WE_COORDINATION_ROOT: '/made-up/launcher', WE_OPERATOR_LOGINS: '' });
+    expect(child).not.toHaveProperty('WE_DAEMON_OVERLAY_DIR');
   });
 
   it('the launcher-owned names keep their own strict values whatever the caller set', () => {

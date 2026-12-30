@@ -108,7 +108,7 @@ describe('a Codex worker runs without web search and connected apps', () => {
     const cli = join(dir, 'codex-env');
     const resultFile = join(dir, 'result.json');
     const left = { MADE_UP_TOKEN: 'made-up-1', MADE_UP_API_KEY: 'made-up-2', NOT_LISTED: 'made-up-3', CI: 'true', LANE_SESSION: 'made-up-4' };
-    const kept = { OPERATION_COMPLETIONS_DIR: join(dir, 'done'), WE_OPERATIONS_DIR: join(dir, 'records'), LANG: 'C', WE_OVERLAY_NO_PR: 'refuse', WE_GITHUB_AUTH: 'app', GH_CALLER: 'made-up-pass' };
+    const kept = { OPERATION_COMPLETIONS_DIR: join(dir, 'done'), WE_OPERATIONS_DIR: join(dir, 'records'), LANG: 'C', WE_OVERLAY_NO_PR: 'refuse', WE_GITHUB_AUTH: 'app', GH_CALLER: 'made-up-pass', WE_DISPATCH_KIND: 'repair', WE_COORDINATION_ROOT: join(dir, 'coordination') };
     const env = { PATH: '/usr/bin:/bin', ...left, ...kept, WE_CODEX_PASS_ENV: 'ASKED_ONE', ASKED_ONE: 'yes' };
     // Only the names looked at below are written down, never the whole environment.
     const names = [...Object.keys(env), WORKER_MARKER_ENV];

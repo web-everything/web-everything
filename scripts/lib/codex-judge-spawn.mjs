@@ -88,7 +88,7 @@ import {
 import { tmpdir, homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, assertCodexModel, envValueToHandOn } from './codex-model-routing.mjs';
+import { CHECK_ENV_NAMES, CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, assertCodexModel, envValueToHandOn } from './codex-model-routing.mjs';
 import { resolveCodexTaskRoute } from './codex-task-route.mjs';
 import { resolveAiRouting, aiRoutingInputs } from './ai-routing.mjs';
 
@@ -290,6 +290,7 @@ export const CODEX_SPAWN_ENV_ALLOWLIST = Object.freeze([
   'WE_CONVEYOR_WORKER', 'WE_GH_DAEMON_CALLER', 'XPC_SERVICE_NAME', 'WE_GH_AUTH_PERSONAL_FALLBACK', 'WE_GITHUB_APP_ROLE',
   'WE_OVERLAY_NO_PR', 'WE_GITHUB_AUTH', 'WE_DISPATCH_SUPERVISION_ENFORCE', 'GH_CALLER',
   'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID',
+  ...CHECK_ENV_NAMES,
   // No config-directory names here: they would undo the scratch HOME below.
 ]);
 

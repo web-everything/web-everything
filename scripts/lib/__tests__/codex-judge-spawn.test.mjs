@@ -397,7 +397,21 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
     WE_GH_AUTH_PERSONAL_FALLBACK: 'refuse', WE_GITHUB_APP_ROLE: 'observer', WE_OVERLAY_NO_PR: 'refuse', WE_GITHUB_AUTH: 'app',
     WE_DISPATCH_SUPERVISION_ENFORCE: 'on', GH_CALLER: 'made-up-caller', CLAUDECODE: '1',
     CLAUDE_CODE_SESSION_ID: 'made-up-session', CLAUDE_SESSION_ID: 'made-up-session-2', CODEX_THREAD_ID: 'made-up-thread',
+    WE_DISPATCH_KIND: 'repair', WE_ORCHESTRATOR_SESSION: 'true', DELIVERY_SESSION: 'made-up-delivery',
+    OPERATION_COMPLETIONS_DIR: '/made-up/done', OPERATION_DELIVERY_REPORTS_DIR: '/made-up/reports',
+    WE_COORDINATION_ROOT: '/made-up/coordination', WE_DAEMON_OVERLAY_DIR: '/made-up/overlays',
+    WE_OPERATOR_LOGINS: '', WE_JUDGE_ACTOR: 'judge:r10', WE_JUDGE_ACTOR_ENABLED: 'true', WE_LANE_HOLD: 'enforce',
+    WE_LANE_HOLD_MINUTES: '150', WE_LANE_AHEAD_EQUIVALENCE: 'every', WE_POC_BRANCH_SYNC: '0',
   };
+
+  it('a bot list of our own accounts and an operator list of only commas go on as they are', () => {
+    expect(defaultCodexSpawnEnv({ WE_AUTOMATION_LOGINS: 'web-everything,web-everything[bot]', WE_OPERATOR_LOGINS: ' , ' })).toEqual({ WE_AUTOMATION_LOGINS: 'web-everything,web-everything[bot]', WE_OPERATOR_LOGINS: ' , ' });
+  });
+
+  it.each([['WE_AUTOMATION_LOGINS', 'made-up-bot'], ['WE_OPERATOR_LOGINS', 'made-up-person']])('%s=%s is handed on as a list that names nobody', (name, value) => {
+    expect(defaultCodexSpawnEnv({ PATH: '/usr/bin', [name]: value })).toEqual({ PATH: '/usr/bin', [name]: ',' });
+    expect(defaultCodexSpawnEnv({ [name]: value }, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s', [name]: ',' });
+  });
 
   it('CI and LANE_SESSION are not handed on, nor are config-directory names to the judge', () => {
     const source = { CI: 'true', LANE_SESSION: 'made-up-lane', CLAUDE_CONFIG_DIR: '/made-up/claude', GH_CONFIG_DIR: '/made-up/gh', XDG_CONFIG_HOME: '/made-up/config' };
@@ -411,10 +425,19 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
   it.each([
     ['WE_GITHUB_AUTH', 'personal'], ['WE_GH_AUTH_PERSONAL_FALLBACK', 'allow'], ['WE_OVERLAY_NO_PR', 'warn'],
     ['WE_GITHUB_AUTH', ''], ['WE_DISPATCH_SUPERVISION_ENFORCE', 'off'], ['WE_DISPATCH_SUPERVISION_ENFORCE', ' FALSE '],
-    ['WE_DISPATCH_SUPERVISION_ENFORCE', ' '],
+    ['WE_DISPATCH_SUPERVISION_ENFORCE', ' '], ['WE_LANE_HOLD', 'off'], ['WE_LANE_AHEAD_EQUIVALENCE', 'any'],
+    ['WE_LANE_HOLD_MINUTES', '149'], ['WE_JUDGE_ACTOR_ENABLED', 'false'],
+    ['WE_PLATFORM_PREFERENCES_FILE','/made-up/preferences.json'],
+    ['WE_GUARD_ORIGIN', 'made-up-origin'],
   ])('%s=%s is not handed on', (name, value) => {
     expect(defaultCodexSpawnEnv({ PATH: '/usr/bin', [name]: value })).toEqual({ PATH: '/usr/bin' });
     expect(defaultCodexSpawnEnv({ [name]: value }, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s' });
+  });
+
+  it('the extra placeholder names are handed on unchanged', () => {
+    const source = { WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'made-up-name' };
+    expect(defaultCodexSpawnEnv(source)).toEqual(source);
+    expect(defaultCodexSpawnEnv(source, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s', ...source });
   });
 
   it.each([
@@ -431,6 +454,11 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
       'WE_CONVEYOR_WORKER', 'WE_GH_DAEMON_CALLER', 'XPC_SERVICE_NAME', 'WE_GH_AUTH_PERSONAL_FALLBACK', 'WE_GITHUB_APP_ROLE',
       'WE_OVERLAY_NO_PR', 'WE_GITHUB_AUTH', 'WE_DISPATCH_SUPERVISION_ENFORCE', 'GH_CALLER',
       'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID',
+      'WE_DISPATCH_KIND', 'WE_ORCHESTRATOR_SESSION', 'DELIVERY_SESSION', 'OPERATION_COMPLETIONS_DIR',
+      'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
+      'WE_AUTOMATION_LOGINS', 'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR','WE_JUDGE_ACTOR_ENABLED',
+      'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
+      'WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS',
     ]);
   });
 

@@ -88,6 +88,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/conveyor/__tests__/planner-fact-cache-ttl.test.mjs'],
   },
   {
+    test: 'scripts/__tests__/codex-start-guard-variables.test.mjs', scope: 'full',
+    why: 'reads every guard and what it loads for the variables they read; a new one in any of those files has to be placed',
+    matches: (f) => /^scripts\/(?:guard-[^/]*|backlog-guard|hooks\/run-pinned-guard|lib\/[^/]+|operations\/[^/]+|conveyor\/[^/]+)\.mjs$/.test(f),
+    inputs: ['scripts/__tests__/codex-start-guard-variables.test.mjs', 'scripts/lib/codex-model-routing.mjs',
+      'scripts/lib/codex-judge-spawn.mjs'],
+  },
+  {
     test: 'scripts/operations/__tests__/daemon-host-gate.test.mjs', scope: 'files',
     why: 'pins the live-only default guard and the gate cache opt-in boundary with temporary source fixtures',
     matches: (f) => ['scripts/lib/daemon-host-guard.mjs', 'scripts/operations/daemon-host-gate.mjs'].includes(f),

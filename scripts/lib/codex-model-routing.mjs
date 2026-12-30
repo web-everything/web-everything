@@ -16,6 +16,8 @@
  * chosen on 89 logged runs across 8 models — SUPERSEDED by the per-task route.
  * Effort movement was mixed; on Astra, low == medium on that probe.
  */
+import { isAbsolute, resolve } from 'node:path';
+
 /**
  * IDENTITY, not a clamp: codex-judge-spawn's old clamp to `high` silently downgraded explicit levels.
  * Supported levels are per MODEL — see CODEX_MODEL_CATALOGUE, validated separately.
@@ -41,20 +43,80 @@ export const CODEX_OUTSIDE_ACCESS_OFF = Object.freeze([
 
 /**
  * Names that make a tool stricter, with the only values they are handed on with. The one table for every start;
- * read it through `envValueToHandOn`.
+ * read it through `envValueToHandOn`. A name with no value here is never handed on: the preferences file would count
+ * as the operator's own, and the hook call sets the origin itself (and an address can hold a sign-in).
  */
 export const STRICT_ENV_VALUES = Object.freeze({
   WE_OVERLAY_NO_PR: ['refuse'], WE_GITHUB_AUTH: ['app'], WE_GH_AUTH_PERSONAL_FALLBACK: ['refuse'],
   WE_DISPATCH_SUPERVISION_ENFORCE: ['1', 'true', 'on'],
+  WE_ORCHESTRATOR_SESSION: ['1', 'true'], WE_POC_BRANCH_SYNC: ['0'],
+  WE_LANE_HOLD: ['enforce'], WE_LANE_AHEAD_EQUIVALENCE: ['every'],
+  WE_JUDGE_ACTOR: ['judge:r10'], WE_JUDGE_ACTOR_ENABLED: ['true'],
+  WE_PLATFORM_PREFERENCES_FILE: [], WE_GUARD_ORIGIN: [],
 });
+
 /**
- * PURE. The value to hand on for a name, or `undefined` to leave it behind. A name from the table is compared after
+ * The built-in values the names below are compared with. Written out here so that this file loads no file of ours; a test
+ * fails when they no longer match the ones their readers use. The bot names are our bot accounts, without `[bot]`.
+ */
+export const STRICT_ENV_LIMITS = Object.freeze({
+  laneHoldMinutes: 150,
+  operatorLogins: Object.freeze(['chalbert']),
+  botLogins: Object.freeze(['web-everything', 'plateau-worker', 'plateau-reviewer', 'plateau-ledger', 'plateau-observer', 'plateau-merger']),
+});
+
+/**
+ * A list of logins, cut to our own accounts. All ours: the value as it is, so the child reads what its caller reads.
+ * Else our entries as written, or `,`, which names nobody. A cut list is never '', which stands for the default list.
+ */
+function ownLogins(value, isOurs) {
+  const entries = String(value).split(',').map((s) => s.trim()).filter(Boolean);
+  const ours = entries.filter((entry) => isOurs(entry.toLowerCase()));
+  return ours.length === entries.length ? value : ours.join(',') || ',';
+}
+/** Names whose strict values are not a fixed list. Each gives the value to hand on, or `undefined`. */
+const STRICT_ENV_TESTS = Object.freeze({
+  // A hold at least as long as the built-in one.
+  WE_LANE_HOLD_MINUTES: (value) => (Number(value) >= STRICT_ENV_LIMITS.laneHoldMinutes ? value : undefined),
+  // No account beyond the built-in one. A list with no login in it trusts nobody, and the child must read the same.
+  // Set at all, it also switches the delegation off.
+  WE_OPERATOR_LOGINS: (value) => ownLogins(value, (login) => STRICT_ENV_LIMITS.operatorLogins.includes(login)),
+  // No bot beyond our own, with or without `[bot]`.
+  WE_AUTOMATION_LOGINS: (value) => ownLogins(value, (login) => STRICT_ENV_LIMITS.botLogins.includes(login.replace(/\[bot\]$/, ''))),
+});
+
+/**
+ * Variables a guard reads to decide, on top of the ones in the table above that every start lists by itself. Every
+ * start gets them, so a check in the child decides as it would for the caller; where a value could make a check looser,
+ * the tables above hold it back. A test reads the guards and fails on a name that nobody has placed.
+ */
+export const CHECK_ENV_NAMES = Object.freeze([
+  'WE_DISPATCH_KIND', 'WE_ORCHESTRATOR_SESSION', 'DELIVERY_SESSION', 'OPERATION_COMPLETIONS_DIR',
+  'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
+  'WE_AUTOMATION_LOGINS', 'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR','WE_JUDGE_ACTOR_ENABLED',
+  'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
+  'WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS',
+]);
+/** Names that hold a folder. The child may work elsewhere, so a relative one is handed on as an absolute path. */
+const FOLDER_ENV_NAMES = Object.freeze([
+  'OPERATION_COMPLETIONS_DIR', 'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
+  'WE_OPERATIONS_DIR',
+]);
+/**
+ * The value to hand on for a name, or `undefined` to leave it behind. A name from the table is compared after
  * trimming and lower-casing and goes as the plain strict value; any other value is left behind, so the reader falls
  * back to its own setting. The supervision switch's reader stops on a value it does not know, so such a value goes
- * on as it is.
+ * on as it is. A relative folder is taken from `cwd`, the work folder of the process that starts the child, after
+ * trimming as its readers do; an empty or blank one stands for the default and goes on as it is.
  */
-export function envValueToHandOn(name, value) {
-  if (value === undefined || !Object.hasOwn(STRICT_ENV_VALUES, name)) return value;
+export function envValueToHandOn(name, value, cwd = process.cwd()) {
+  if (value === undefined) return value;
+  if (FOLDER_ENV_NAMES.includes(name)) {
+    const folder = String(value).trim();
+    return !folder || isAbsolute(folder) ? value : resolve(cwd, folder);
+  }
+  if (Object.hasOwn(STRICT_ENV_TESTS, name)) return STRICT_ENV_TESTS[name](value);
+  if (!Object.hasOwn(STRICT_ENV_VALUES, name)) return value;
   const plain = String(value).trim().toLowerCase();
   if (STRICT_ENV_VALUES[name].includes(plain)) return plain;
   return name === 'WE_DISPATCH_SUPERVISION_ENFORCE' && !['', '0', 'false', 'off'].includes(plain) ? value : undefined;
@@ -71,6 +133,7 @@ export const CODEX_START_ENV_ALLOWLIST = Object.freeze([
   'WE_OVERLAY_NO_PR', 'WE_GITHUB_AUTH', 'WE_DISPATCH_SUPERVISION_ENFORCE', 'GH_CALLER',
   'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID',
   'CLAUDE_CONFIG_DIR', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME',
+  ...CHECK_ENV_NAMES,
 ]);
 
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;

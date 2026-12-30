@@ -97,6 +97,7 @@ describe('selectScanTests', () => {
     // The way-in list, ownership, sole-writer, review-policy, and sandbox-list guards derive whole-tree facts.
     expect(full.map((e) => [e.test, e.scope])).toEqual([
       ['scripts/lib/__tests__/could-let-somebody-in.test.mjs', 'full'],
+      ['scripts/__tests__/codex-start-guard-variables.test.mjs', 'full'],
       ['scripts/conveyor/soak/__tests__/fixpresent-lines.test.mjs', 'full'],
       ['scripts/__tests__/agent-launch-structure.test.mjs', 'full'],
       ['scripts/lib/__tests__/constellation-ownership.test.mjs', 'full'],
