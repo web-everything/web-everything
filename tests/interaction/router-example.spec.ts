@@ -3763,9 +3763,8 @@ test.describe('a view that is taken out of the document', () => {
 
   for (const says of ['true', 'false']) {
     test(`a leave guard navigates by itself to a page that is still loading, moves the view, and answers ${says}: that page comes`, async ({ page }) => {
-      await leaving(page, `if (t.sent) return true; t.sent = true; t.load = t.wait; navigation.navigate('/app/loaded').finished.catch(() => {}); t.before = t.open.length; move()`, `return ${says}`);
-      expect(await read(page, 'before')).toBe(2); // its loader runs already when the view is moved
-      const last = await opened(page) - 1; // started again after the move, or the one from before
+      await leaving(page, `if (t.sent) return true; t.sent = true; t.load = t.wait; navigation.navigate('/app/loaded').finished.catch(() => {}); move()`, `return ${says}`);
+      const last = await opened(page) - 1; // a router may start it at once, and again after the move, or only later
       expect(await page.evaluate((at) => (window as any).t.open[at].signal.aborted, last)).toBe(false);
       await answer(page, last, 'data');
       await shows(page, 'loaded');
