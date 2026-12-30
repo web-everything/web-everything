@@ -629,12 +629,14 @@ describe('untrusted lane Git configuration', () => {
     expect(riskyLaneConfig('local\0remote.origin.url\nhttps://example.com/x.url\0')).toEqual([]);
   });
 
-  it.each(['160000', '160644'])('refuses submodules before status can enter their untrusted configuration (entry mode %s)', (mode) => {
+  const refusesSubmodule = (mode) => {
     const exec = vi.fn((bin, argv) => argv[0] === 'config' ? '' : `${mode} ${'a'.repeat(40)} 0\tchild\0`);
     expect(guardLaneAction({ path: '/fixture/lane', action: 'reset', exec, log: vi.fn() }))
       .toMatchObject({ act: false, fresh: { reason: 'submodule safety requires separate inspection' } });
     expect(exec.mock.calls.map(([, argv]) => argv)).toEqual([[...LANE_CONFIG_LIST_ARGS], ['ls-files', '--stage', '-z']]);
-  });
+  };
+  it('refuses submodules before status can enter their untrusted configuration', () => refusesSubmodule('160000'));
+  it('refuses a submodule entry with other mode bits the same way', () => refusesSubmodule('160644'));
 
   const entry = (key, value, scope = 'local') => `${scope}\0${key}${value === undefined ? '' : `\n${value}`}\0`;
   it.each([
