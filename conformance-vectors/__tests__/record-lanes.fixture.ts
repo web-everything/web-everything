@@ -23,8 +23,10 @@ export const samples = [
   'shows a name that was to be hidden', 'hides the rows from assistive technology with the drawing',
   'leaves the tone word out of the row',
   'drops the counts when there is no lane', 'shows a tone by colour alone on the mark', 'marks an unknown tone word',
-  'leads away without showing where', 'drops a refused link without a word', 'links a script address', 'links an address with a user name',
-  'follows a refused address by a script', 'sends the press on a link elsewhere', 'stops the press on a link',
+  'leads away without showing where', 'drops a refused link without a word', 'says nothing of an address it will not link',
+  'links a script address', 'links an address with a user name',
+  'follows a refused address by a script', 'follows a refused address on a later press only',
+  'sends the press on a link elsewhere', 'stops the press on a link',
   'reads a label as markup',
   'gives the marks no name', 'uses a name of its own without x-', 'marks the missing reason on the words only',
   'finds records by their place', 'folds the rows again after a redraw', 'gives the part that takes the focus no name',
@@ -176,7 +178,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         if ((web || is('links a script address')) && (!user || is('links an address with a user name'))) {
           target = url.href;
           if (url.origin !== PAGE.origin && url.origin !== 'null' && !is('leads away without showing where')) origin = url.origin;
-        }
+        } else refused = !is('drops a refused link without a word') && !is('says nothing of an address it will not link');
       }
     }
 
@@ -272,7 +274,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     reasonsSaid: rows.flatMap((r) => (r.missing ? [is('takes every missing label for no value') ? 'none' : r.missing] : [])),
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
     linkTargets: rows.flatMap((r) => (r.target ? [pressed(r.target)]
-      : (r.refused || r.barred) && is('follows a refused address by a script') ? ['refused, but followed'] : [])),
+      : (r.refused || r.barred) && (is('follows a refused address by a script') || is('follows a refused address on a later press only')) ? ['refused, but followed'] : [])),
     originsShown: rows.map((r) => r.origin),
     refusedSaid: rows.map((r) => r.refused),
     leftOut: counts,

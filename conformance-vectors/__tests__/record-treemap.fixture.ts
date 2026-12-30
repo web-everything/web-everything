@@ -45,7 +45,8 @@ export const samples = [
   'sends the whole address as referrer',
   'asks for an address before it is pressed',
   'links a refused address',
-  'follows a refused address by a script', 'sends the press on a link elsewhere', 'stops the press on a link',
+  'follows a refused address by a script', 'follows a refused address on a later press only',
+  'sends the press on a link elsewhere', 'stops the press on a link',
   'stops on a box without a link',
   'links a box without a name',
   'makes a box that opens a link instead',
@@ -755,7 +756,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     linkTargets: byRecord((item) => {
       const href = linked(item);
       if (href !== undefined) return pressed(href);
-      return isRefused(item) && is('follows a refused address by a script') ? 'refused, but followed' : undefined;
+      return isRefused(item) && (is('follows a refused address by a script') || is('follows a refused address on a later press only')) ? 'refused, but followed' : undefined;
     }),
     rowOrigins: is('does not say where the link of a row leads') ? {} : byRecord((item) => {
       const link = rowLink(item);
