@@ -70,7 +70,8 @@ describe('a comment list read', () => {
     ['advisory-label-sweep', (exec) => listForAdvisory({ exec, repo: 'o/r' })],
     ['stuck-pr-watch', (exec) => defaultListOpenPrs({ exec, repo: 'o/r' })],
   ];
-  it('carries the account, and throws when it cannot be read', () => {
+  it('carries the account, and leaves a row out when it cannot be read', () => {
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     for (const [name, read] of readers) {
       const id = `IC_${name}`;
       const exec = (_file, args) => JSON.stringify(args[0] === 'api' ? accounts([{ id, author: BOT }]) : [{ number: 1, comments: [comment(id)] }]);
@@ -79,8 +80,9 @@ describe('a comment list read', () => {
         if (args[0] === 'api') throw new Error('gh down');
         return JSON.stringify([{ number: 1, comments: [comment(`${id}_down`)] }]);
       };
-      expect(() => read(down), name).toThrow('gh down');
+      expect(read(down), name).toEqual([]);
     }
+    vi.restoreAllMocks();
   });
   it('carries the account in the verdict state and referral thread reads', () => {
     const view = (id) => ({ headRefOid: 'a'.repeat(40), comments: [comment(id)] });

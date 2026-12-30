@@ -1295,6 +1295,11 @@ describe('sweepQueuedHashCards', () => {
     expect(x.emit).toHaveBeenCalledTimes(1);
     expect(x.emit).toHaveBeenCalledWith({ kind: 'queue-dequeued', pr: 1, daemon: 'drain', detail: { reason: 'hash-cards-numbering', files: ['backlog/xabc123-card.md'] } });
   });
+  it('leaves a hash PR queued when the enqueuing bot is not one of ours', () => {
+    const x = setup(); x.nodes.splice(1); x.nodes[0].enqueuer = { login: 'web-everything', __typename: 'Bot', databaseId: 1 };
+    expect(sweepQueuedHashCards(x)).toEqual({ dequeued: [], numbered: [], skipped: [{ num: 1, reason: 'human-enqueued' }], errors: [] });
+    expect(x.prepare).not.toHaveBeenCalled();
+  });
   it.each(['diff unreadable', 'spawnSync git ENOBUFS'])('fails closed when changed files are unreadable (%s), leaving the hash PR queued for a later pass', (message) => {
     const x = setup(); x.nodes.splice(1); const exec = x.exec;
     x.exec = vi.fn((cmd, args, opts) => {

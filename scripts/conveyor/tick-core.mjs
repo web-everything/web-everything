@@ -1679,9 +1679,10 @@ export function planTick({ state = {}, plan = {}, freeLanes = [], bookkeeping = 
   // 6. FIX spawns — conveyor-launched `review:changes` PRs, gated by in-flight test + retry cap; consume lanes.
   //    #3609 — held by the same manual dispatch-pause as step 4; `fixAttempts` passes through UNCHANGED (no new
   //    attempt is spawned to count) rather than being recomputed by `planFixSpawns`.
-  // A PR in `repairHeldPrs` has no durable count this tick, so neither repair loop starts anything for it.
+  // A PR in `repairHeldPrs` has no durable count this tick, and one marked `accountsUnreadable` has no readable
+  // thread, so neither repair loop starts anything for them. Both stay in `prs`: guards and counts are kept.
   const repairHeld = new Set((Array.isArray(repairHeldPrs) ? repairHeldPrs : []).map(Number));
-  const repairPrs = prs.filter((p) => !repairHeld.has(Number(p?.prNumber)));
+  const repairPrs = prs.filter((p) => !p?.accountsUnreadable && !repairHeld.has(Number(p?.prNumber)));
   const fixPlanRaw = kindPaused('fix')
     ? { spawns: [], newGuards: [], fixAttempts, consumedLanes: [], notes: [] }
     : planFixSpawns({ prs: repairPrs, launchedNums, liveFixGuards: fix.live, fixAttempts, prRearmCounts, retryCap: cfg.fixRetryCap, availableLanes, tick, now });

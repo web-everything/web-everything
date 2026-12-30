@@ -35,6 +35,8 @@
 
 import { planningRead } from '../lib/planning-snapshot.mjs';
 import { existsSync, readFileSync, readdirSync, statSync, openSync, readSync, closeSync } from 'node:fs';
+// Only for the comment-account lookup, which is synchronous.
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
@@ -46,7 +48,7 @@ import { CI_TRUTH_EXCLUDED_CHECKS } from '../operations/pr-status.mjs';
 // (the same durable marker `reconcile-core.mjs`'s `planReconcile` already reads). Shaping it into the PR row
 // here — rather than re-deriving it in the board — keeps the marker single-sourced at its one definition.
 import { standDownComments } from '../conveyor/stand-down.mjs';
-import { parsedGh, withListedCommentAccounts } from '../lib/comment-accounts.mjs';
+import { parsedGh, withListedCommentAccountsPerPr } from '../lib/comment-accounts.mjs';
 // #2659 — the infra-blocked state: a delivery/prepare agent that PUSHED its lane ref but failed PR-open on an
 // outside dependency lands here (not a stall / gate-red). `deriveInfraByNum` is PURE (no fs/clock — it takes the
 // raw store + injected `now`), safe for the pure core; the IO shell reads the sidecar via `readInfraStore`.
@@ -265,6 +267,8 @@ export function shapePrs(prList) {
     // Raw gh mergeable-state (e.g. `BEHIND`) — the CI-heal loop's BEHIND branch reads this (#2666/#2738).
     mergeStateStatus: String(p?.mergeStateStatus || ''),
     stoodDown: standDownComments(p?.comments).length > 0,
+    // Set only when this PR's comment accounts could not be read: `planTick` starts no repair for it.
+    ...(p?.accountsUnreadable === true && { accountsUnreadable: true }),
   }));
 }
 
@@ -858,8 +862,10 @@ async function main(argv) {
       const prArgs = ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,state,statusCheckRollup,labels,headRefName,mergeStateStatus,comments'];
       if (typeof flags.repo === 'string') prArgs.push(`--repo=${flags.repo}`);
       const out = await runBounded('gh', prArgs, { cwd: ROOT, timeoutMs: RUN_JSON_TIMEOUT_MS, maxBytes: 32 * 1024 * 1024 });
-      // An unreadable account makes this a failed read, said in the errors; the next tick tries again.
-      return withListedCommentAccounts(JSON.parse(out || '[]'), { gh: parsedGh((cmd, args, o) => execFileSync(cmd, args, { ...o, cwd: ROOT })) });
+      // An unreadable account holds only its own PR, said in the errors; the next tick tries again.
+      const rows = withListedCommentAccountsPerPr(JSON.parse(out || '[]'), { gh: parsedGh((cmd, args, o) => execFileSync(cmd, args, { ...o, cwd: ROOT })) });
+      for (const p of rows) if (p?.accountsUnreadable) own.push(`gh pr list: comment accounts unreadable for PR #${Number(p.number)}; no repair is planned for it`);
+      return rows;
     } catch (e) {
       own.push(`gh pr list: ${String(e.message || e).split('\n')[0]}`);
       return [];

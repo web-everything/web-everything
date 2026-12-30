@@ -113,8 +113,11 @@ export async function readSnapshot({ repo, pr, expectedHead, now, io } = {}) {
     requireEvidence(object(c), 'comment');
     // Validate before normalization so a null login cannot become a deleted author.
     requireEvidence(c.author === null || (object(c.author) && text(c.author.login)), 'comment.author.login');
+    const { __typename, databaseId } = c.author ?? {};
     return { id: c.id, author: c.author === null ? null : c.author?.login, body: c.body, createdAt: c.createdAt,
-      lastEditedAt: c.lastEditedAt }; // GraphQL always returns it (null = never edited); absent = partial read
+      lastEditedAt: c.lastEditedAt, // GraphQL always returns it (null = never edited); absent = partial read
+      // The writer's type and number: who decides on a comment goes by these, not by the login.
+      ...((__typename !== undefined || databaseId !== undefined) && { authorAccount: { __typename, databaseId } }) };
   }).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
   commentsValid(comments);
   const reviews = structuredClone(connection(p, 'reviews'));

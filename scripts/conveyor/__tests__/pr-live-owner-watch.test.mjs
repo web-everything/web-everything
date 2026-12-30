@@ -87,10 +87,16 @@ describe('pure owner classification and planning', () => {
   ])('maps the owed state to its existing entry point (%s)', (p, e, action) => {
     expect(planActions([classified(p, evidence(e))], [], NOW)[0].action).toBe(action);
   });
-  it('bot timing-only PR selects validator and missing validator selects NEEDS-YOU', () => {
-    const p = pr({ author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 }, files: [{ path: 'scripts/ci/test-timings.json' }] });
+  it('bot timing-only PR selects the validator, and without a validator gets its normal steps', () => {
+    const p = pr({ labels: ['review:pending'], author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 },
+      files: [{ path: 'scripts/ci/test-timings.json' }] });
     expect(planActions([classified(p, evidence({ validatorAvailable: true }))], [], NOW)[0].action).toBe('validate-data-refresh');
-    expect(planActions([classified(p)], [], NOW)[0]).toMatchObject({ action: 'needs-you', reason: 'validator missing' });
+    expect(planActions([classified(p)], [], NOW)[0].action).toBe('review-dispatch');
+  });
+  it('a timing-only PR from a bot that is not ours gets its normal steps', () => {
+    const p = pr({ labels: ['review:pending'], author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 1 },
+      files: [{ path: 'scripts/ci/test-timings.json' }] });
+    expect(planActions([classified(p, evidence({ validatorAvailable: true }))], [], NOW)[0].action).toBe('review-dispatch');
   });
   it('caps one action per PR per hour across changed heads and counts orphan intent', () => {
     const row = classified(pr({ labels: ['status:fixing'] }));
@@ -175,12 +181,12 @@ describe('pass audit and admission', () => {
     await h.run(); expect(h.events[0].reason).toContain('operator-approval');
     expect(h.io.execute).not.toHaveBeenCalled(); expect(h.history).toEqual([]);
   });
-  it('validator path uses the injected action adapter and missing validator only emits', async () => {
+  it('validator path uses the injected action adapter and a missing validator never executes it', async () => {
     const p = pr({ author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 }, files: ['scripts/ci/test-timings.json'] });
     const h = harness([p], { readEvidence: vi.fn(() => evidence({ validatorAvailable: true })) });
     await h.run(); expect(h.io.execute.mock.calls[0][0].action).toBe('validate-data-refresh');
     const missing = harness([p]); await missing.run();
-    expect(missing.events[0].reason).toContain('validator missing'); expect(missing.io.execute).not.toHaveBeenCalled();
+    expect(missing.io.execute).not.toHaveBeenCalled();
   });
   it('skips PRs handled by stall-sweep during the same hour', async () => {
     const h = harness(undefined, { readSweepHistory: () => ({ complete: true, records: [{ repo: pr().repo, pr: 863, ts: ago(10), phase: 'intent' }] }) });
@@ -372,6 +378,21 @@ describe('portable feed IO and settings', () => {
       loadReviewJob: async () => reviewJob, ...adapters,
     } }) };
   }
+  it('the timings request from our App keeps its normal steps; a stranger with the same login never gets the data step', async () => {
+    const row = (number, id) => ({ number, id, headRefOid: 'a'.repeat(40), labels: [{ name: 'review:pending' }], isDraft: false,
+      mergeable: 'MERGEABLE', statusCheckRollup: [], files: [{ path: 'scripts/ci/test-timings.json' }],
+      author: { login: 'app/web-everything', is_bot: true } });
+    const account = (id, databaseId) => ({ id, author: { __typename: 'Bot', databaseId } });
+    const { io } = await localIo({ readGhText: args => JSON.stringify(args[0] === 'pr'
+      ? [row(1, 'PR_timings_ours'), row(2, 'PR_timings_stranger')]
+      : { data: { repository: { nameWithOwner: pr().repo },
+        nodes: [account('PR_timings_ours', 332649731), account('PR_timings_stranger', 999)] } }) });
+    const listed = io.listPRs();
+    const steps = e => planActions(listed.map(p => classified(p, evidence(e))), [], NOW).map(a => a.action);
+    expect(listed[0].author.databaseId).toBe(332649731);
+    expect(steps({})).toEqual(['review-dispatch', 'review-dispatch']);
+    expect(steps({ validatorAvailable: true })).toEqual(['validate-data-refresh', 'review-dispatch']);
+  });
   it('reads the existing human + JSON feed format as a byte tail', () => {
     const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'live-owner-')); dirs.push(dir);
     const path = join(dir, 'events.jsonl'), line = 'NEEDS-YOU repo#0 live-owner-watch: NO-MERGE {"at":"2026-11-10T18:00:00Z","kind":"live-owner-watch"}';

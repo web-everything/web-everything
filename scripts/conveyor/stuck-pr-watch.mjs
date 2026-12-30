@@ -44,7 +44,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { readSharedOpenPrs } from '../lib/pr-snapshot.mjs';
-import { parsedGh, withListedCommentAccounts } from '../lib/comment-accounts.mjs';
+import { parsedGh, readableRows, withListedCommentAccountsPerPr } from '../lib/comment-accounts.mjs';
 import { readPrsFromFile } from './open-pr-fetch.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { isTrustedAccount } from './trusted-pr-text.mjs';
@@ -75,14 +75,16 @@ export const PR_LIST_JSON_FIELDS = 'number,headRefName,headRefOid,labels,mergeab
  * @returns {Array<object>}
  */
 export function defaultListOpenPrs({ exec = execFileSyncThrottled, repo = null } = {}) {
+  // A PR whose comment accounts cannot be read is left out of this pass: no comment or inspection for it.
+  const numbered = (rows) => readableRows(withListedCommentAccountsPerPr(rows, { gh: parsedGh(exec) }), { pass: 'stuck-pr-watch' });
   // #gh-graphql-budget — read the host-shared open-PR snapshot (one right-sized list per repo per TTL for the
   // whole fleet) instead of a private `gh pr list`; null = not applicable (tests, cwd repo) → the direct read below.
-  if (exec === execFileSyncThrottled) { const shared = readSharedOpenPrs({ repo, fields: PR_LIST_JSON_FIELDS }); if (shared) return withListedCommentAccounts(shared, { gh: parsedGh(exec) }); }
+  if (exec === execFileSyncThrottled) { const shared = readSharedOpenPrs({ repo, fields: PR_LIST_JSON_FIELDS }); if (shared) return numbered(shared); }
   const argv = ['pr', 'list', '--state', 'open', '--limit', String(PR_LIST_LIMIT), '--json', PR_LIST_JSON_FIELDS];
   if (repo) argv.push('--repo', repo);
   const out = exec('gh', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   const parsed = JSON.parse(String(out || '[]'));
-  return Array.isArray(parsed) ? withListedCommentAccounts(parsed, { gh: parsedGh(exec) }) : [];
+  return Array.isArray(parsed) ? numbered(parsed) : [];
 }
 
 /**

@@ -96,6 +96,28 @@ export function withListedCommentAccounts(prs, o) {
   });
 }
 
+/**
+ * As {@link withListedCommentAccounts}, but an account that cannot be read holds only its own PR: that row stays in
+ * the list without its comments, marked `accountsUnreadable: true`, so nothing is decided on a login.
+ */
+export function withListedCommentAccountsPerPr(prs, o) {
+  if (!Array.isArray(prs)) return prs;
+  try { return withListedCommentAccounts(prs, o); } catch { /* one row at a time below */ }
+  return prs.map((pr) => {
+    try { return withListedCommentAccounts([pr], o)[0]; } catch {
+      const { comments, ...row } = pr;
+      return { ...row, accountsUnreadable: true };
+    }
+  });
+}
+
+/** A pass's list without the rows marked `accountsUnreadable`: nothing is decided about them. One line each. */
+export function readableRows(prs, { pass, log = (line) => process.stderr.write(`${line}\n`) }) {
+  if (!Array.isArray(prs)) return prs;
+  for (const pr of prs) if (pr?.accountsUnreadable) log(`${pass}: PR #${pr.number} held: comment accounts unreadable`);
+  return prs.filter((pr) => !pr?.accountsUnreadable);
+}
+
 /** `gh` for the readers here: run `gh` through the caller's `exec` and parse what it prints. */
 export const parsedGh = (exec) => (args) => JSON.parse(String(exec('gh', args,
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 64 * 1024 * 1024 })));

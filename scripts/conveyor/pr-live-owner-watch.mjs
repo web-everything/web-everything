@@ -94,9 +94,10 @@ export function planActions(classified, history = [], now = Date.now(), { mode =
     if (c.owner !== 'none' || c.detail === 'evidence-unavailable' || e.liveClaim === true || e.held === true) continue;
     if (history.some(r => `${r.repo}#${r.pr}` === key && ['would-do', 'intent', 'did'].includes(r.phase) && recent(r, now))) continue;
     let action;
-    // Our own bot's data refresh, by the account GitHub names (type and number).
-    if (ourAccount(accountFacts(pr))?.type === 'Bot' && pr.files?.length === 1
-      && (pr.files[0].path ?? pr.files[0]) === 'scripts/ci/test-timings.json') action = e.validatorAvailable ? 'validate-data-refresh' : 'needs-you';
+    // Our own bot's data refresh, by the account GitHub names (type and number). With no validator wired in, it
+    // takes the normal steps below.
+    if (e.validatorAvailable && ourAccount(accountFacts(pr))?.type === 'Bot' && pr.files?.length === 1
+      && (pr.files[0].path ?? pr.files[0]) === 'scripts/ci/test-timings.json') action = 'validate-data-refresh';
     else if (pr.mergeable === 'CONFLICTING') action = 'fix-dispatch';
     else if (labels.includes('review:changes')) action = 'fix-dispatch';
     else if (e.stuckRequiredCheck || e.missingRequiredCheck) action = 'refresh-check';
@@ -105,7 +106,7 @@ export function planActions(classified, history = [], now = Date.now(), { mode =
     else if (labels.includes('status:fixing')) action = 'clear-label';
     if (!action) continue;
     seen.add(key);
-    actions.push({ pr, action, mode, reason: action === 'needs-you' ? 'validator missing' : c.detail,
+    actions.push({ pr, action, mode, reason: c.detail,
       ...(action === 'clear-label' ? { label: 'status:fixing' } : {}) });
   }
   return actions;

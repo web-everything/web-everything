@@ -723,6 +723,15 @@ export function readDrainCarryEvidence({ comments = [], readComments, readReview
 }
 
 /**
+ * The clearance read of the gate below: accounts are added once, and the clearance and the carry step both see those
+ * rows. Throws when an account cannot be read.
+ */
+export function readTamperClearance({ comments, gh }) {
+  const rows = withCommentAccounts(comments || [], { gh });
+  return { comments: rows, humanClearedSha: parseLatestHumanClearedSha(rows) };
+}
+
+/**
  * The drain's anti-test-gaming gate, carry step (card xu7kxtt, #5472; extracted from `runCli` in PR #4631 round 3 so the
  * decision is a pure, testable function next to `shouldReparkForTestTampering` rather than inline control flow). Live
  * #4535: the operator cleared head A, the merge queue moved it to B with a byte-identical net diff, and the gate re-parked
@@ -6998,8 +7007,9 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         try {
           const cd = JSON.parse(readGh(['pr', 'view', String(v.num), ...repoFlag(v.repo), '--json', 'headRefOid,comments'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() || '{}');
           tamperHeadSha = typeof cd.headRefOid === 'string' ? cd.headRefOid : null;
-          humanClearedSha = parseLatestHumanClearedSha(withCommentAccounts(cd.comments || [],
-            { gh: (args) => JSON.parse(readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) }));
+          const clearance = readTamperClearance({ comments: cd.comments,
+            gh: (args) => JSON.parse(readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) });
+          humanClearedSha = clearance.humanClearedSha;
           // card xu7kxtt (#5472) — the clearance names an OLDER head (the merge queue / rebase-drop moved it), but the
           // net diff is byte-identical to the one the human cleared: the clearance carries. Live #4535 (fcc29ce1 →
           // 143107a87, reviewed-diff b945d333… on both) was re-parked here and waited for a second approval.
@@ -7010,7 +7020,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             const ghLines = (argv) => parseJsonLines(readGh(argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }));
             const slug = v.repo || localSlug;
             const evidence = readDrainCarryEvidence({
-              comments: cd.comments || [],
+              comments: clearance.comments,
               readComments: () => ghLines(GH_ARGV.readComments(slug, v.num)),
               readReviews: () => ghLines(GH_ARGV.readPrReviews(slug, v.num)),
             });
