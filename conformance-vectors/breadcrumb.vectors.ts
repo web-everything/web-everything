@@ -11,7 +11,7 @@ type Item = { id: string; words?: string; href?: string } | string;
 type Given = Item[] | string;
 type Room = 'wide' | 'just' | 'one' | 'two' | 'most' | 'cut' | 'tiny';
 type Page = {
-  room?: Room; inside?: 'dialog'; as?: 'attribute'; cancels?: true; linkStyle?: true;
+  room?: Room; inside?: 'dialog'; as?: 'attribute'; opened?: 'login'; cancels?: true; linkStyle?: true;
 };
 type Attributes = Record<string, string>;
 
@@ -128,6 +128,9 @@ export const breadcrumbSuite: ConformanceVectorSuite = {
       trail([{ id: 'shop', words: 'Shop front', href: '/shop/' }, { id: 'help', words: 'Help pages', href: 'https://example.org/help/' }, blade]),
       press('help'),
     ], { links: ['shop', 'help'], followed: ['https://example.org/help/'], warned: false }),
+    one('the-login-of-the-page-refuses-no-link', [
+      trail([home, { id: 'near', words: 'Near by', href: 'saws/' }, blade], { opened: 'login' }),
+    ], { drawn: ['home', 'near', 'blade'], links: ['home', 'near'], warned: false }),
 
     // BC-4 Text is text.
     one('markup-in-words-stays-words', [

@@ -24,7 +24,8 @@ something after it (`after`). Away from them stands a second control (`beside`).
   `items`, a list written as JSON and a text written as it is; without `as` it is set as the property. `room` is the width
   of the place (see below). `inside` is `dialog` when the part stands in something of the page that `Escape` closes.
   `cancels` means that the page's click handler cancels every click on a link. `linkStyle` means that the page gives its
-  links a colour of its own. `words` and `label` are given to the page as text, also when they hold the signs of markup.
+  links a colour of its own. `opened` is `login` when the page was opened at an address with a user name and a password
+  in it (such as `http://sam:word@localhost/`); a driver that cannot do that reports the case as incomplete. `words` and `label` are given to the page as text, also when they hold the signs of markup.
   At the start the focus is on `before`. Set everything before the part is connected.
 - `press`: press with a pointer on `on`: the `button`, `beside`, or the item with that `id`. `held` `Control` is what the
   platform uses to open a link in a new tab. A step on a thing that is not there does nothing.
@@ -691,6 +692,9 @@ The case names are short for `breadcrumb/trail/<name>`.
 | puts the address in the warning | `a-script-address-with-a-tab-in-it-is-refused` | `inWarning` |
 | refuses relative addresses | `a-script-address-with-a-tab-in-it-is-refused` | `links` |
 | looks only at how the text of an address begins | `a-script-address-with-a-tab-in-it-is-refused` | `links` `readings` `followed` `clicks` `warned` |
+| warns although all is well | `the-login-of-the-page-refuses-no-link` | `warned` |
+| refuses relative addresses | `the-login-of-the-page-refuses-no-link` | `links` `warned` |
+| takes the login of the page for one of the link | `the-login-of-the-page-refuses-no-link` | `links` `warned` |
 
 ## Running them against an implementation
 
@@ -705,7 +709,7 @@ browser; elsewhere report those cases as not run.
 |---|---|---|
 | BC-1 | `a-named-trail-in-an-ordered-list` `without-a-label-a-name-of-its-own` `a-label-of-blanks-only` `one-item-is-nothing` `no-item-is-nothing` `two-items-are-a-trail` `items-as-an-attribute` `a-text-in-place-of-the-list` `an-attribute-that-holds-no-list` `an-item-without-words` `an-item-with-blanks-for-words` `an-entry-that-is-no-item` | what a warning says; the word of its own, and its language; a change of `label` to blanks |
 | BC-2 | `the-last-item-is-the-current-page-also-with-an-address` `an-item-without-an-address-is-text` `an-empty-address-is-no-link` `a-press-leads-where-the-item-says` `a-press-that-the-page-cancels` | Back; the middle button of a pointer; `Enter` on a link; an event when the button is used |
-| BC-3 | `a-script-address-is-refused` `a-mail-address-is-refused` `a-user-name-in-the-address-is-refused` `a-password-in-the-address-is-refused` `a-user-name-in-an-address-without-a-scheme-is-refused` `a-script-address-after-a-space-is-refused` `a-script-address-with-a-tab-in-it-is-refused` `relative-and-https-addresses-are-linked` | other schemes than the two of the cases; an address that the browser cannot read; a link object in place of a text |
+| BC-3 | `a-script-address-is-refused` `a-mail-address-is-refused` `a-user-name-in-the-address-is-refused` `a-password-in-the-address-is-refused` `a-user-name-in-an-address-without-a-scheme-is-refused` `a-script-address-after-a-space-is-refused` `a-script-address-with-a-tab-in-it-is-refused` `relative-and-https-addresses-are-linked` `the-login-of-the-page-refuses-no-link` | other schemes than the two of the cases; an address that the browser cannot read; a link object in place of a text |
 | BC-4 | `markup-in-words-stays-words` `markup-in-a-folded-item-stays-words` | markup in the words of an item when it is cut or shown on hover |
 | BC-5 | `a-separator-between-each-two` `separators-beside-the-button` `no-separator-before-a-button-that-comes-first` | how a separator looks; separators at the end of a line while the trail is open |
 | BC-6 | `room-for-all` `room-for-all-but-one` `room-for-all-but-two` `room-for-the-parent-and-the-current-only` `room-for-less-than-the-current` `room-for-less-than-the-parent` `a-press-shows-a-cut-item-in-full` `three-items-fold-the-first` `three-items-cut-the-current` `two-items-never-fold` `two-items-in-less-than-the-first` `narrower-and-wider-again` `the-cut-goes-when-there-is-room` `larger-text` `a-typeface-that-comes-late` `longer-items-fold` `shorter-items-unfold` | a width within one unit of a step; how much of the current item is seen when it is cut; whether it is cut while the parent is wider than the place; touch; where the focus goes when the item that has it folds away; turns between two forms |

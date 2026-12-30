@@ -45,13 +45,14 @@ export const samples = [
   'draws what is pressed smaller than a control', 'gives the trail no part name', 'names the current item as an item',
   'gives the separator no part name', 'gives the button no part name', 'keeps the link styles of the page out',
   'refuses relative addresses', 'looks only at how the text of an address begins',
+  'takes the login of the page for one of the link',
 ] as const;
 export type Sample = (typeof samples)[number];
 
 type Item = { id: string; words?: string; href?: string };
 type Step = {
   do: string; attributes?: { label?: string }; items?: unknown; to?: unknown; as?: 'attribute'; on?: string;
-  key?: string; held?: string; of?: string[]; room?: string; inside?: 'dialog'; cancels?: boolean; linkStyle?: boolean;
+  key?: string; held?: string; of?: string[]; room?: string; inside?: 'dialog'; opened?: 'login'; cancels?: boolean; linkStyle?: boolean;
 };
 
 const WIDE = 100000;
@@ -88,9 +89,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   const hasWords = (e: unknown) => typeof e === 'object' && e !== null && !!(e as Item).words?.trim();
   const scheme = (href: string) => /^([a-z][a-z0-9+.-]*):/i.exec(href)?.[1].toLowerCase();
+  const base = first.opened === 'login' && is('takes the login of the page for one of the link')
+    ? 'https://sam:word@shop.example/tools/saws/' : 'https://shop.example/tools/saws/';
   /** The address that the browser makes of it on the page of the cases; none where it can't read it. */
   const resolved = (href: string) => {
-    try { return new URL(href, 'https://shop.example/tools/saws/'); } catch { return null; }
+    try { return new URL(href, base); } catch { return null; }
   };
   const userOf = (href: string) => {
     const url = resolved(href);

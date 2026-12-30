@@ -39,7 +39,7 @@
 &lt;/script&gt;</code></pre>
 
 <h3>What the page does itself</h3>
-<p>The part has no address and doesn&rsquo;t know what has been saved. So these stay with the page, and the first two are its duty:</p>
+<p>The part has no address and doesn&rsquo;t know what has been saved. So these stay with the page, and the first two are its duty. The cases grade the part alone and say nothing about them; whoever builds the page tests them there:</p>
 <ul>
   <li><strong>Leaving.</strong> A page MUST ask before the reader leaves a flow halfway if something typed in it would be lost, also when they reload the page or close it. A flow in which nothing was typed, or that is finished or saved, is left without a question. The router&rsquo;s <a href="/blocks/router/#guard-rules">leave rules</a> say how to ask inside an application; for a reload or closing there is the browser&rsquo;s own question (<code>beforeunload</code>).</li>
   <li><strong>Coming back.</strong> After a reload, or on the way back to the page, a flow SHOULD stand where it was, with what was typed. A page MUST NOT keep the step without what was typed: the reader would stand at the third step with the first two empty. To bring a reader back, the page fills the fields and then sets <code>step</code> one step at a time, up to the one that was shown.</li>
