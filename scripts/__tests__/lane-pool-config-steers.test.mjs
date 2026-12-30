@@ -16,6 +16,7 @@ import { LANE_DEFAULT_FETCH, LANE_OPS_NEGATIVE_FETCH } from '../lib/lane-git-die
 import { withGhStub } from './fixtures/shared-git-fixture.mjs';
 import { defaultReadPorcelain } from '../conveyor/lane-pool-health-watch.mjs';
 import { laneQuietSincePr } from '../conveyor/lease-reaper.mjs';
+import { salvageLaneCards } from '../lib/lane-card-salvage.mjs';
 
 const POOL_SCRIPT = resolve(process.cwd(), 'scripts/lane-pool.mjs');
 const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -659,6 +660,7 @@ describe('a lane that holds a nested repository', () => {
   it.each([
     ['the health watch', (dir) => defaultReadPorcelain(dir)],
     ['the lease reaper', (dir) => laneQuietSincePr(dir, { prMergeSha: 'HEAD', prMergedAt: '2026-01-01T00:00:00Z', leaseAcquiredAt: '2026-01-01T00:00:00Z', nowMs: Date.now() })],
+    ['the card save', (dir) => salvageLaneCards({ dir, lane: 2, salvageRoot: join(base, 'store'), isLeaseCurrent: () => true })],
   ])('the status read of %s runs no program that the lane names', (_name, read) => {
     marker = join(base, 'ran');
     const program = join(base, 'mark.sh');

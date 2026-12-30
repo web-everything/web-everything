@@ -795,6 +795,12 @@ function ensureOneSibling(repo, name, { force = false } = {}) {
     }
   }
 
+  // With no address in the pool there is nothing to set the clone's own one from, so it is not fetched or reset.
+  if (!originUrl) {
+    log(`  ${name} sibling: SKIPPED (its address in the pool is not known)`);
+    return;
+  }
+
   // Apply to existing siblings too; an unusable clone must still reach its fetch/recovery path.
   tryGit(['config', '--local', 'gc.auto', '0'], dest);
   const branchRef = tryGit(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], dest);
@@ -825,15 +831,20 @@ function ensureOneSibling(repo, name, { force = false } = {}) {
     log(`  ${name} sibling: SKIPPED reset (${notBrought(branch)})`);
     return;
   }
-  // The settings are read again right before the checkout: they may have changed since the fetch.
-  try {
-    scrubClaimedLaneConfig(dest, 'before sibling reset', { refuse: refuseLane, hidden: !force });
-  } catch (e) {
-    if (!e?.laneLocalRefusal) throw e;
-    log(`  ${name} sibling: SKIPPED reset (${e.message})`);
-    return;
-  }
+  // The settings are read again right before the checkout and before the reset: each takes long enough for them to change.
+  const readAgain = () => {
+    try {
+      scrubClaimedLaneConfig(dest, 'before sibling reset', { refuse: refuseLane, hidden: !force });
+      return true;
+    } catch (e) {
+      if (!e?.laneLocalRefusal) throw e;
+      log(`  ${name} sibling: SKIPPED reset (${e.message})`);
+      return false;
+    }
+  };
+  if (!readAgain()) return;
   tryGit(['checkout', '--quiet', '-B', branch, `refs/remotes/origin/${branch}`], dest);
+  if (!readAgain()) return;
   // journal-exempt: a pool-root constellation SIBLING clone, not a `lane-N` (the journal is per lane).
   tryGit(['reset', '--hard', `refs/remotes/origin/${branch}`, '--quiet'], dest);
   tryGit(['clean', '-fd', '--quiet'], dest);
