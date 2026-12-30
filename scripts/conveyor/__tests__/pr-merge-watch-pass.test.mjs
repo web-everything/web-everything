@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import { join } from 'node:path';
@@ -35,7 +36,7 @@ const HEAD = 'a'.repeat(40);
 const NEXT_HEAD = 'b'.repeat(40);
 const at = minutes => new Date(Date.UTC(2026, 9, 25, 0, minutes)).toISOString();
 const labels = (...names) => names.map(name => ({ name }));
-const comment = body => ({ body, author: { login: 'web-everything' }, createdAt: at(-1) });
+const comment = body => ({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: at(-1) });
 const readyPr = (overrides = {}) => ({
   number: 17, state: 'OPEN', isDraft: false, headRefOid: HEAD,
   labels: labels('review:accepted', 'red-team:clear'), comments: [],
@@ -240,7 +241,7 @@ describe('runMergeWatch — acceptedRedTeamClearAndClean (humanReviewHold + fina
         if (args.some(arg => arg.includes('/comments?'))) {
           if (failure === 'unavailable comments') throw Error('comments unavailable');
           if (failure === 'comment page cap') return Array.from({ length: 100 }, () => ({
-            body: '', user: { login: 'web-everything' }, created_at: at(0),
+            body: '', user: { login: 'web-everything', ...restAccount('web-everything') }, created_at: at(0),
           }));
           if (failure === 'invalid comment author') return [{ body: '', user: null, created_at: at(0) }];
         }

@@ -2,6 +2,7 @@
  * agy-launcher-probation — the launch half: the env switch, the provider, the router branch, and the whole heal
  * arc of `probation-heal-run.mjs` over a fake `io` (no git, no gh, no model).
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -455,7 +456,7 @@ function attemptHarness() {
     probationWorker: agyClaude, ...extra }, { dir, now: () => '2026-10-02T00:00:00Z' });
   const publication = {
     readComments: () => comments,
-    post: ({ body }) => { comments.push({ body, author: { login: 'web-everything' } }); published.push(body); },
+    post: ({ body }) => { comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); published.push(body); },
     owe: rec => recordOwedWrite(rec, { dir: owed }), clear: rec => clearOwedWrite(rec, { dir: owed }),
   };
   const settle = (id, terminal) => finishHealAttempt(id, terminal, { dir,
@@ -535,7 +536,7 @@ describe('xp0lsdi durable crash recovery and restart soak', () => {
   it('keeps an unsuccessful publication owed and the claim held, then counts once after an ambiguous post', () => {
     const h = attemptHarness(); acquireFixDispatchClaim({ repo: 'we', pr: 3373, kind: 'ci-heal', owner: 'attempt-owner', lockRoot: h.lockRoot });
     const row = h.start({ claimOwner: 'attempt-owner', claimRoot: h.lockRoot }); bindHealAttempt(row.attemptId, 'pid:77', { dir: h.dir });
-    h.publication.post = ({ body }) => { h.comments.push({ body, author: { login: 'web-everything' } }); throw new Error('connection reset after write'); };
+    h.publication.post = ({ body }) => { h.comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); throw new Error('connection reset after write'); };
     expect(h.observe(row.attemptId)).toMatchObject({ status: 'unresolved', error: 'connection reset after write' });
     expect(readOwedWrites({ dir: h.owed })).toHaveLength(1);
     expect(listFixDispatchClaims(h.lockRoot)).toHaveLength(1);

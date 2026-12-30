@@ -1,4 +1,5 @@
 /** #6170: a ruling recorded under a repo's old owner must rule the finding a record names under the new one, and nothing else. */
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { readOperatorRulings, readReferralRecords, buildOperatorRulingComment, renderReferralRecord, mandatoryReferralState, mandatoryReferralReviewer,
   validateReferralRecord, referralFindingKey, normalizeFinding, findSameHeadSiblingRuling, findCarriedOperatorRuling, carriedBackingHolds, judgeSameGapPairs, REFERRAL_CARRY_REASON } from '../jury-core.mjs';
@@ -14,7 +15,7 @@ const NEW_REPO = 'web-everything/web-everything', OLD_REPO = 'chalbert/web-every
 const CARD = 'we:backlog/4456-file-the-prevention-guard-s-owed-by-chalbert-web-everything.md@pr6170';
 const original = { file: 'backlog/4456-file-the-prevention-guard-s-owed-by-chalbert-web-everything.md', line: 34,
   summary: 'The unreadable-file guarantee has no named planned regression.', verdict: 'CONFIRMED', impactIfUnfixed: 'broken', category: 'correctness' };
-const post = (body, login) => ({ body, author: { login } });
+const post = (body, login) => ({ body, author: { login, ...gqlAccount(login) } });
 const world = ({ rulingRepo = OLD_REPO, rulingKey, runId = 'review-pr-ddbf3105-8ecb-4f6e-b25e-fb5173fa3a1c', head = HEAD, pr = 6170 } = {}) => {
   const referral = { key: referralFindingKey('judge', original), seat: 'judge', original, finding: normalizeFinding(original) };
   const rec = { version: 1, repo: NEW_REPO, pr: 6170, head: HEAD, runId, attempted: true,

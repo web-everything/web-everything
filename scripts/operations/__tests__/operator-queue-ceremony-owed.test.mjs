@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('node:child_process', async (original) => ({ ...await original(), execFileSync: vi.fn() }));
 vi.mock('../../lib/gh-throttle.mjs', async (original) => ({
@@ -67,10 +68,10 @@ describe('clear-human ceremony owed at the live head', () => {
   it('excludes a confirmed red-team break sent back on the live head', () => {
     const subject = pr();
     subject.labels.push({ name: 'review:changes' });
-    subject.comments = [{ author: { login: 'web-everything' }, createdAt: '2026-10-10T02:04:41Z',
+    subject.comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-10T02:04:41Z',
       body: renderRedTeamComment({ pr: 5193, rev: HEAD, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
         findings: [{ summary: 'two writers', category: 'edge-case', impactIfUnfixed: 'broken', file: 'a.mjs', line: 1, confirmedByRecheck: true }] }) },
-    { author: { login: 'web-everything' }, body: redTeamGateMarker(5193, HEAD, 'sent-back') }];
+    { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: redTeamGateMarker(5193, HEAD, 'sent-back') }];
     expect(redTeamQueueReason(subject)).toMatch(/^red team:/);
     expect(evaluate(subject).owed).toBe(false);
     expect(evaluateCeremonyOwed(subject).needsMergeGateVerdict).not.toBe(true);

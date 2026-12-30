@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -35,7 +36,7 @@ describe('captured #7385 thread', () => {
   });
 });
 const head = 'a'.repeat(40);
-const result = (findings = '') => ({ author: { login: 'web-everything' }, body: `<!-- we:red-team-advisory pr=42 rev=${head} -->\n${findings}` });
+const result = (findings = '') => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- we:red-team-advisory pr=42 rev=${head} -->\n${findings}` });
 const broken = '1. [**confirmed**] (edge-case, broken) `scripts/x.mjs:1` — break';
 const input = { repo: 'o/n', pr: 42, head, env: {}, labels: ['red-team:clear'] };
 describe('head-bound red-team operator labels', () => {
@@ -54,11 +55,11 @@ describe('head-bound red-team operator labels', () => {
       .toEqual({ add: 'red-team:clear', remove: ['red-team:pending'] });
   });
   it.each(['sent-back', 'round-cap'])('a %s break is blocked', outcome => {
-    const gate = { author: { login: 'web-everything' }, body: `<!-- we:red-team-gate pr=42 rev=${head} outcome=${outcome} -->` };
+    const gate = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- we:red-team-gate pr=42 rev=${head} outcome=${outcome} -->` };
     expect(planRedTeamStatusLabels({ ...input, comments: [result(broken), gate] }).add).toBe('red-team:blocked');
   });
   it('cards and advisories are clear', () => {
-    const gate = { author: { login: 'web-everything' }, body: `<!-- we:red-team-gate pr=42 rev=${head} outcome=card-queued -->\n- 1 finding(s) filed as a follow-up card (#1).` };
+    const gate = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- we:red-team-gate pr=42 rev=${head} outcome=card-queued -->\n- 1 finding(s) filed as a follow-up card (#1).` };
     expect(planRedTeamStatusLabels({ ...input, labels: [], comments: [result(broken), gate] }).add).toBe('red-team:clear');
   });
   it('drops old-head labels without trusting stale or forged results', () => {

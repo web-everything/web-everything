@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import {
   resolvePrepReviewMode, readPrepReviewModel, prepareCardOnly, readScopeEntries, readDoneWhen, executableCommands,
@@ -515,9 +516,9 @@ describe('the IO adapter reads the PR author safely', () => {
   });
   it('builds an argv-only gh call, refuses an unsafe ref, and reads each PR once', async () => {
     const { makePrepReviewDeps } = await import('../prep-review-io.mjs');
-    const exec = vi.fn(() => JSON.stringify({ author: { login: 'web-everything' }, isCrossRepository: false }));
+    const exec = vi.fn(() => JSON.stringify({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, isCrossRepository: false }));
     const io = makePrepReviewDeps({ root: '.', env: {}, exec, judge: vi.fn(), provider: {}, checkAlreadyDone: async () => ({}) });
-    expect(io.readPrAuthor({ number: 4901 }, 'o/r')).toEqual({ author: { login: 'web-everything' }, isCrossRepository: false });
+    expect(io.readPrAuthor({ number: 4901 }, 'o/r')).toEqual({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, isCrossRepository: false });
     io.readPrAuthor({ number: 4901 }, 'o/r');
     expect(exec).toHaveBeenCalledTimes(1);
     expect(exec.mock.calls[0].slice(0, 2)).toEqual(['gh', ['pr', 'view', '4901', '--repo', 'o/r', '--json', 'author,isCrossRepository,id']]);

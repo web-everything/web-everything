@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -27,7 +28,7 @@ describe('carry fingerprint equivalence', () => {
   });
   it('reads the same accept comment and preserves strict-only callers', () => {
     const sha = 'a'.repeat(40);
-    const record = latestAcceptRecord([{ viewerDidAuthor: true, body: `<!-- reviewed-sha: ${sha} -->\n<!-- reviewed-diff: ${cleared.diff} -->\n<!-- reviewed-contribution: ${cleared.contribution} -->` }]);
+    const record = latestAcceptRecord([{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${sha} -->\n<!-- reviewed-diff: ${cleared.diff} -->\n<!-- reviewed-contribution: ${cleared.contribution} -->` }]);
     expect(record.contribution).toBe(cleared.contribution);
     const facts = { setting: 'on', record, headSha: 'b'.repeat(40), headDiff: live.diff };
     expect(decideAcceptCarryForward(facts).action).toBe('review-owed');

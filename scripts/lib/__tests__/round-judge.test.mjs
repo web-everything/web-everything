@@ -1,6 +1,7 @@
 /**
  * Shadow round judge: each verdict path, the trigger detector, and fail-closed.
  */
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it } from 'vitest';
 import { detectRoundCap, extractRounds, formatJudgeLine, isGuardPath, judgeRound, parseReviewFindings, sameFinding, validateVerdict } from '../round-judge.mjs';
 import { redTeamGateMarker } from '../red-team-gate.mjs';
@@ -8,8 +9,8 @@ import { buildVerdictComment } from '../../review-set-label.mjs';
 
 const PR = 900;
 const H = (n) => String(n).repeat(40).slice(0, 40);
-const bot = (body, at) => ({ author: { login: 'web-everything' }, body, createdAt: at });
-const op = (body, at) => ({ author: { login: 'chalbert' }, body, createdAt: at });
+const bot = (body, at) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body, createdAt: at });
+const op = (body, at) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body, createdAt: at });
 let t = 0;
 const at = () => new Date(Date.UTC(2026, 9, 20, 0, t++, 0)).toISOString();
 
@@ -413,7 +414,7 @@ describe('referral hold settle: audit negatives', () => {
   });
   it('an untrusted non-bot author cannot settle with a canonical reviewer verdict', () => {
     const login = 'outside-contributor';
-    const verdict = { author: { login }, createdAt: at(),
+    const verdict = { author: { login, ...gqlAccount(login) }, createdAt: at(),
       body: buildVerdictComment({ to: 'changes', actor: 'babysit-2019', body: `head ${H(9)}` }) };
     expect(detectRoundCap({ comments: [holdFor(H(9)), verdict], pr: PR, head: H(9), state: 'at-round-limit' })).toMatchObject({ trigger: 'referral-hold' });
   });

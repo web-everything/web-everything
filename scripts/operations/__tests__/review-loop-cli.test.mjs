@@ -23,6 +23,7 @@
  *      (property 3's actor refusal fires first; `file-item` is never even called).
  */
 
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -1562,7 +1563,7 @@ describe('unattended accept reads the live head', () => {
   const record = { version: 1, repo, pr: 1234, head: HEAD_A, runId: 'referred-run',
     reviewer: mandatoryReferralReviewer('referred-run'), authorBody: '<!-- authored-by-actor: author -->',
     attempted: true, referrals: [{ key, seat, original, finding: normalizeFinding(original) }], rulings: [] };
-  const comment = (body, login = 'web-everything') => ({ body, author: { login } });
+  const comment = (body, login = 'web-everything') => ({ body, author: { login, ...gqlAccount(login) } });
   it.each(['accept', 'prevention-outstanding'].flatMap(verdict =>
     [null, 'auto-policy', 'card', 'not-real'].map(result => [verdict, result])))
   ('%s with live referral ruling %s gates the actual accept effects', async (verdict, result) => {
@@ -1941,11 +1942,11 @@ describe('CI-held record driver resume', () => {
       const record = { version: 1, repo, pr: 1234, head: HEAD_A, runId: 'referred-run',
         reviewer: mandatoryReferralReviewer('referred-run'), authorBody: '<!-- authored-by-actor: author -->',
         attempted: true, referrals: [{ key, seat, original, finding: normalizeFinding(original) }], rulings: [] };
-      const comments = [{ body: renderReferralRecord(record), author: { login: 'web-everything' } },
+      const comments = [{ body: renderReferralRecord(record), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
         { body: buildOperatorRulingComment({ version: 1, repo, pr: 1234, head: HEAD_A,
           actor: 'chalbert', channel: 'operator-chat', reason: 'checked the finding', at: '2026-10-15T15:45:00Z', clearerId: 'operator-session',
           rulings: [{ runId: record.runId, key, result, ...(result === 'card' ? { card: 'we:backlog/7-follow-up.md' } : {}) }] }),
-        author: { login: 'chalbert' } }];
+        author: { login: 'chalbert', ...gqlAccount('chalbert') } }];
       let cardExists = true;
       const readAcceptancePr = vi.fn(() => ({ headRefOid: HEAD_A, body: record.authorBody, comments }));
       const fileItem = vi.fn(async () => ({ code: 0, lines: [] }));
@@ -2036,7 +2037,7 @@ describe('CI-held record driver resume', () => {
       let cleared = true;
       const readAcceptancePr = vi.fn(() => ({ headRefOid: HEAD_A,
         body: cleared ? record.authorBody : `<!-- authored-by-actor: ${reviewer.id} -->`,
-        comments: [{ body: renderReferralRecord(record), author: { login: 'web-everything' } }] }));
+        comments: [{ body: renderReferralRecord(record), author: { login: 'web-everything', ...gqlAccount('web-everything') } }] }));
       const f = await fixture(3, { acceptPolicy: { value: { unattendedAcceptRequiresCleanReferrals: true } },
         readAcceptancePr });
       f.publishGate.mockReturnValue({ allowed: true, headSha: HEAD_A, reason: 'required-checks-successful' });
@@ -2314,7 +2315,7 @@ describe('acceptance refreshes the resume snapshot head', () => {
       expect(args).toEqual(['pr', 'view', '1234', '--repo', record.repo, '--json', 'headRefOid,body,createdAt']);
       return JSON.stringify({ headRefOid: HEAD_A, body, createdAt: '' });
     });
-    const readComments = vi.fn(() => [{ body: renderReferralRecord(record), author: { login: 'web-everything' } }]);
+    const readComments = vi.fn(() => [{ body: renderReferralRecord(record), author: { login: 'web-everything', ...gqlAccount('web-everything') } }]);
     const readResumePr = createReviewPassPrReader({ exec, readComments });
     const { declaration, registry } = registryFor({ rev: HEAD_A });
     const seen = [];

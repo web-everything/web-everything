@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { daemonAppEnv } from './daemon-app-env.mjs';
 import { expect } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -29,7 +30,7 @@ export function createPrestageWorld(runCommand) {
         labels: [{name:'review:accepted'},{name:'ready-to-merge'}], files: [{path:'README.md',changeType:'MODIFIED'}],
         commits: [{oid:sha,messageHeadline:'Update readme',authors:[{name:'Claude',email:'noreply@anthropic.com'}]}],
         statusCheckRollup: [{name:'test',status:'IN_PROGRESS',conclusion:null,head_sha:sha}],
-        comments: [{author:{login:'chalbert'},body:'<!-- reviewed-sha: '+sha+' -->',createdAt:new Date().toISOString()}], reviews: [] };
+        comments: [{author:{login:'chalbert', ...gqlAccount('chalbert')},body:'<!-- reviewed-sha: '+sha+' -->',createdAt:new Date().toISOString()}], reviews: [] };
       const run = async (green = false, { rebaseDrop = false, numbering = false, thisRepo = true, args = [], shadowMode = 'off', defaultBranch = 'main', failDefaultBranch = false } = {}) => {
         writeFileSync(fixture, JSON.stringify(pr)); writeFileSync(log, '');
         const r = await runCommand([ ...(thisRepo ? ['--this-repo'] : []),'--label=ready-to-merge',...(!overlapYield ? ['--only=42'] : []), '--json', ...args,

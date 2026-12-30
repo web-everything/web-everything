@@ -6,6 +6,7 @@
  * End to end through the review driver (`runReviewLoopOnce`) with the real resume rule (`findResumableParkedRun`).
  */
 // @vitest-environment node
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -165,7 +166,7 @@ const HEAD = 'd'.repeat(40);
 const PATHS = ['scripts/operations/review-pr.mjs'];
 const ARGV = ['--pr=1234', `--repo=${REPO}`, '--json'];
 const later = (min) => new Date(NOW + min * 60_000).toISOString();
-const comment = (body, login = 'web-everything') => ({ body, createdAt: later(1), author: { login } });
+const comment = (body, login = 'web-everything') => ({ body, createdAt: later(1), author: { login, ...gqlAccount(login) } });
 const livePr = (over = {}) => ({ number: 1234, headRefOid: HEAD, body: 'the PR description', labels: [{ name: 'review:pending' }], comments: [], ...over });
 
 function build(opts = {}, transform = d => d) {

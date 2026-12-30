@@ -1,4 +1,5 @@
 /** The #5025 regression: only proven drain numbering can carry a recorded acceptance. */
+import { gqlAccount, restAccount } from './helpers/our-account-facts.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -725,7 +726,7 @@ describe('proveNumberingOnlyMove read-only regressions', () => {
     const writes = [];
     const restamp = restampAfterNumbering({ netPatchSetting: { value: false, source: 'test-numbering-only' }, repo: 'o/n', pr: 5025, exec: r.exec, cwd: r.cwd,
       state: { labels: ['review:pending'], headRefOid: r.head,
-        comments: [{ author: { login: 'chalbert' }, body: `✅ review — human cleared\n<!-- reviewed-sha: ${r.from} -->\n<!-- cleared-human: chalbert -->` }] },
+        comments: [{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `✅ review — human cleared\n<!-- reviewed-sha: ${r.from} -->\n<!-- cleared-human: chalbert -->` }] },
       reviews: [], enabled: true, acceptCarry: 'on', guardReferrals: () => {},
       provider: { postComment: () => writes.push('comment'), setLabels: () => writes.push('labels') },
     });
@@ -980,7 +981,7 @@ describe('proveNumberingOnlyMove (real git)', () => {
 
 const FROM = '8'.repeat(40);
 const TO = 'e'.repeat(40);
-const accept = (sha = FROM) => ({ author: { login: 'chalbert' }, createdAt: '2026-10-12T10:00:00Z',
+const accept = (sha = FROM) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-12T10:00:00Z',
   body: `✅ review — human cleared\n<!-- reviewed-sha: ${sha} -->\n<!-- reviewed-diff: ${'a'.repeat(64)} -->\n`
     + `<!-- reviewed-contribution: ${'b'.repeat(64)} -->\n<!-- cleared-human: chalbert -->` });
 const liveComments = () => [accept(),
@@ -1022,7 +1023,7 @@ describe('numbering acceptance restamp', () => {
     const { latestAcceptRecord } = await import('../accept-carry-forward.mjs');
     const body = buildNumberingRestampBody({ fromSha: FROM, toSha: TO, human: true, actor: 'chalbert',
       headDiffText: 'diff --git a/x b/x\n-old\n+new\n', proofReason: 'verified', writer: 'review-daemon' });
-    const comments = [...liveComments(), { author: { login: 'chalbert' }, body }];
+    const comments = [...liveComments(), { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body }];
     expect(latestHumanClearance(comments)).toMatchObject({ sha: TO, actor: 'chalbert' });
     expect(latestAcceptRecord(comments).sha).toBe(TO);
     expect(buildNumberingRestampBody({ fromSha: FROM, toSha: TO, human: false })).not.toContain('cleared-human:');
@@ -1034,14 +1035,14 @@ describe('numbering acceptance restamp', () => {
     const posted = [];
     const provider = over.provider && { ...over.provider, postComment: (r, n, body) => {
       const out = over.provider.postComment(r, n, body);
-      posted.push({ author: { login: 'chalbert' }, body });
+      posted.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body });
       return out;
     } };
     return restampAfterNumbering({ netPatchSetting: { value: false, source: 'test-numbering-only' }, repo: 'o/n', pr: 5025, state, reviews,
       readLiveState: () => ({ state: { ...state, comments: [...state.comments, ...posted] }, reviews }),
       ...over, ...(provider ? { provider } : {}) });
   };
-  const objection = { author: { login: 'chalbert' }, body: 'Do not land this. I found a bug and am preparing findings.' };
+  const objection = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'Do not land this. I found a bug and am preparing findings.' };
   const recording = () => {
     const calls = [];
     return { calls, provider: { postComment: (_r, _n, body) => calls.push(body), setLabels: (_r, _n, spec) => calls.push(spec) } };
@@ -1064,7 +1065,7 @@ describe('numbering acceptance restamp', () => {
       const calls = [];
       let n = 0;
       const provider = {
-        postComment: (_r, _n, body) => { calls.push(body); thread.push({ author: { login: 'chalbert' }, body, id: `IC_posted${n++}` }); },
+        postComment: (_r, _n, body) => { calls.push(body); thread.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body, id: `IC_posted${n++}` }); },
         editComment: (_r, id, body) => { calls.push({ edit: id, body }); thread.find((c) => c.id === id).body = body; },
         setLabels: (_r, _n, spec) => calls.push(spec),
       };
@@ -1105,7 +1106,7 @@ describe('numbering acceptance restamp', () => {
       expect(calls).toEqual([]);
     });
     // Operator block (#5233, head f3b08989d): the write must carry the FRESH acceptance, never the first plan's clearance.
-    const newer = (actor) => ({ author: { login: 'chalbert' }, createdAt: '2026-10-13T10:00:00Z',
+    const newer = (actor) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-13T10:00:00Z',
       body: `✅ review — accepted\n<!-- reviewed-sha: ${FROM} -->${actor ? `\n<!-- cleared-human: ${actor} -->` : ''}` });
     const plainBase = () => [{ ...accept(), body: accept().body.replace(/\n<!-- cleared-human: chalbert -->/, '') }];
     it.each([
@@ -1149,13 +1150,13 @@ describe('numbering acceptance restamp', () => {
     });
     it('a labels-only recovery refuses a record whose carried acceptance was superseded before it', () => {
       const body = buildNumberingRestampBody({ fromSha: FROM, toSha: TO, human: true, actor: 'chalbert', proofReason: 'verified', writer: 'review-daemon' });
-      const comments = [...liveComments(), newer(null), { author: { login: 'chalbert' }, body }];
+      const comments = [...liveComments(), newer(null), { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body }];
       const plan = planNumberingRestamp({ labels: ['review:pending'], headSha: TO, comments, reviews: [] });
       expect(plan).toMatchObject({ candidate: true, from: FROM, to: TO, human: false });
       expect(plan.labelsOnly).toBeUndefined();
     });
     const H2 = 'f'.repeat(40);
-    const record = (from = FROM, to = TO) => ({ author: { login: 'chalbert' },
+    const record = (from = FROM, to = TO) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') },
       body: buildNumberingRestampBody({ fromSha: from, toSha: to, human: true, actor: 'chalbert', proofReason: 'verified', writer: 'review-daemon' }) });
     const planAt = (headSha, comments) => planNumberingRestamp({ labels: ['review:pending'], headSha, comments, reviews: [] });
     it('a hold posted just before our record keeps refusing after the head moves again', () => {
@@ -1179,7 +1180,7 @@ describe('numbering acceptance restamp', () => {
       ['markers under another headline', (b) => `🧭 advisory note — changes\n${b.split('\n').slice(1).join('\n')}`],
       ['a marker that is not the last line', (b) => `${b}\nmore text`],
     ])('a trusted comment carrying %s is no re-stamp record', (_name, shape) => {
-      const forged = { author: { login: 'chalbert' }, body: shape(record().body) };
+      const forged = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: shape(record().body) };
       const plan = planAt(TO, [...liveComments(), forged]);
       expect(plan.labelsOnly).toBeUndefined();
       expect(plan.candidate).toBe(false);
@@ -1224,7 +1225,7 @@ describe('numbering acceptance restamp', () => {
     });
     it('a labels-only recovery re-reads before removing pending', () => {
       const body = buildNumberingRestampBody({ fromSha: FROM, toSha: TO, human: true, actor: 'chalbert', proofReason: 'verified', writer: 'review-daemon' });
-      const { thread, calls, readLiveState, step } = liveThread([...liveComments(), { author: { login: 'chalbert' }, body }]);
+      const { thread, calls, readLiveState, step } = liveThread([...liveComments(), { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body }]);
       const { state } = readLiveState();
       thread.push({ ...objection, id: 'IC_objection' });
       expect(step({ state, prove: () => { throw Error('no proof is owed for a recorded re-stamp'); } })).toMatchObject({ action: 'held' });
@@ -1238,7 +1239,7 @@ describe('numbering acceptance restamp', () => {
     ])('never withdraws an earlier valid record for %s posted after it', async (_name, later) => {
       const { parseLatestHumanClearedSha } = await import('../review-escalation.mjs');
       const body = buildNumberingRestampBody({ fromSha: FROM, toSha: TO, human: true, actor: 'chalbert', proofReason: 'verified', writer: 'review-daemon' });
-      const { thread, calls, step } = liveThread([...liveComments(), { author: { login: 'chalbert' }, body }]);
+      const { thread, calls, step } = liveThread([...liveComments(), { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body }]);
       thread.push({ ...later, id: 'IC_later' });
       expect(step()).toBeNull();
       expect(step({ prove: () => { throw Error('no proof is owed'); } })).toBeNull();
@@ -1261,7 +1262,7 @@ describe('numbering acceptance restamp', () => {
       };
       it.each([
         ['an operator objection', (thread) => thread.push({ ...objection, id: 'IC_objection' })],
-        ['a newer plain acceptance', (thread) => thread.push({ author: { login: 'chalbert' }, createdAt: '2026-10-13T10:00:00Z', id: 'IC_newer',
+        ['a newer plain acceptance', (thread) => thread.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-13T10:00:00Z', id: 'IC_newer',
           body: `✅ review — accepted\n<!-- reviewed-sha: ${FROM} -->` })],
       ])('withdraws our record so no acceptance reader honours it: %s', async (_name, land) => {
         const { thread, calls, provider, step } = liveThread();
@@ -1296,7 +1297,7 @@ describe('numbering acceptance restamp', () => {
         const { thread, calls, step } = liveThread();
         thread.push({ ...objection, id: 'IC_objection' });
         const body = buildNumberingRestampBody({ fromSha: FROM, toSha: TO, human: true, actor: 'chalbert', proofReason: 'verified', writer: 'review-daemon' });
-        thread.push({ author: { login: 'chalbert' }, body, id: 'IC_stranded' });
+        thread.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body, id: 'IC_stranded' });
         expect((await readers(thread)).drain.acceptedSha).toBe(TO);
         expect(step({ dryRun: true })).toMatchObject({ action: 'would-withdraw' });
         expect(calls).toEqual([]);
@@ -1310,7 +1311,7 @@ describe('numbering acceptance restamp', () => {
       it('a failed withdrawal is an error the next pass retries, never a settled head', () => {
         const { thread, calls, provider, step } = liveThread();
         thread.push({ ...objection, id: 'IC_objection' });
-        thread.push({ author: { login: 'chalbert' }, id: 'IC_stranded',
+        thread.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, id: 'IC_stranded',
           body: buildNumberingRestampBody({ fromSha: FROM, toSha: TO, human: true, actor: 'chalbert', proofReason: 'verified', writer: 'review-daemon' }) });
         const edit = provider.editComment;
         provider.editComment = () => { throw Error('offline'); };
@@ -1357,12 +1358,12 @@ describe('numbering acceptance restamp', () => {
       it('a forged withdrawal notice carrying an objection still holds', () => {
         const { thread } = liveThread();
         const notice = buildNumberingWithdrawnBody({ fromSha: FROM, toSha: TO, writer: 'review-daemon' });
-        expect(planAt(TO, [...thread, { author: { login: 'chalbert' }, body: notice }]).candidate).toBe(true);
+        expect(planAt(TO, [...thread, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: notice }]).candidate).toBe(true);
         const forged = notice.replace('\n\n', '\n\nDo not land this.\n\n');
-        expect(planAt(TO, [...thread, { author: { login: 'chalbert' }, body: forged }]))
+        expect(planAt(TO, [...thread, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: forged }]))
           .toMatchObject({ candidate: false, reason: 'later verdict or unknown comment stands' });
         // Read back with CRLF line endings, the notice is still the same notice.
-        expect(planAt(TO, [...thread, { author: { login: 'chalbert' }, body: notice.replace(/\n/g, '\r\n') }]).candidate).toBe(true);
+        expect(planAt(TO, [...thread, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: notice.replace(/\n/g, '\r\n') }]).candidate).toBe(true);
       });
       // Self-review (#5233): the most common objection is a label swap, which also removes review:pending.
       it.each([
@@ -1386,7 +1387,7 @@ describe('numbering acceptance restamp', () => {
         const { thread, calls, provider, step, reviews } = liveThread();
         const post = provider.postComment;
         provider.postComment = (r, n, body) => {
-          reviews.push({ state: 'COMMENTED', submittedAt: '2026-10-13T00:00:00Z', user: { login: 'chalbert' } });
+          reviews.push({ state: 'COMMENTED', submittedAt: '2026-10-13T00:00:00Z', user: { login: 'chalbert', ...restAccount('chalbert') } });
           post(r, n, body);
           thread[thread.length - 1].createdAt = '2026-10-13T00:00:05Z';
         };
@@ -1397,7 +1398,7 @@ describe('numbering acceptance restamp', () => {
         const fixture = liveThread();
         fixture.thread.push({ ...objection, id: 'IC_objection' });
         for (let i = 0; i < count; i++) {
-          fixture.thread.push({ author: { login: 'chalbert' }, id: `IC_stranded${i}`,
+          fixture.thread.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, id: `IC_stranded${i}`,
             body: buildNumberingRestampBody({ fromSha: FROM, toSha: TO, human: true, actor: 'chalbert', proofReason: `verified ${i}`, writer: 'review-daemon' }) });
         }
         return fixture;
@@ -1422,7 +1423,7 @@ describe('numbering acceptance restamp', () => {
         expect(step()).toMatchObject({ action: 'restamped' });
         // A crash left a second record written over an objection (an older pass, a second writer).
         thread.push({ ...objection, id: 'IC_objection' });
-        thread.push({ author: { login: 'chalbert' }, id: 'IC_stranded',
+        thread.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, id: 'IC_stranded',
           body: buildNumberingRestampBody({ fromSha: FROM, toSha: TO, human: true, actor: 'chalbert', proofReason: 'late', writer: 'review-daemon' }) });
         expect(step()).toMatchObject({ action: 'withdrawn', withdrawn: 1 });
         expect(calls[calls.length - 1]).toMatchObject({ edit: 'IC_stranded' });
@@ -1458,7 +1459,7 @@ describe('numbering acceptance restamp', () => {
   });
   it('refuses an unsatisfied mandatory referral through the shared guard', () => {
     const state = { labels: ['review:pending'], headRefOid: TO,
-      comments: [{ author: { login: 'chalbert' }, body: '<!-- mandatory-referrals-v1: truncated -->' }, ...liveComments()] };
+      comments: [{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: '<!-- mandatory-referrals-v1: truncated -->' }, ...liveComments()] };
     expect(run({ state, prove: () => { throw Error('unexpected proof'); } })).toMatchObject({ action: 'retry' });
   });
   it.each([{ enabled: false }, { acceptCarry: 'off' }])('writes nothing with a disabled carry setting: %j', (settings) => {
@@ -1467,7 +1468,7 @@ describe('numbering acceptance restamp', () => {
   it.each([false, true])('checks the shared referral guard before writes (labelsOnly: %s)', (labelsOnly) => {
     const body = buildNumberingRestampBody({ fromSha: FROM, toSha: TO, human: true, actor: 'chalbert' });
     const state = { labels: ['review:pending'], headRefOid: TO,
-      comments: labelsOnly ? [...liveComments(), { author: { login: 'chalbert' }, body }] : liveComments() };
+      comments: labelsOnly ? [...liveComments(), { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body }] : liveComments() };
     const checked = [];
     expect(run({ state, prove: () => ({ ok: true }),
       guardReferrals: (s) => { checked.push(s.headRefOid); throw Error('mandatory referral hold: unresolved'); },
@@ -1511,7 +1512,7 @@ describe('numbering acceptance restamp', () => {
   it.each([false, true])('finishes only the labels after a recorded re-stamp (accepted already present: %s)', (accepted) => {
     const body = buildNumberingRestampBody({ fromSha: FROM, toSha: TO, human: true, actor: 'chalbert', proofReason: 'verified', writer: 'review-daemon' });
     const calls = [];
-    const r = run({ state: { labels: ['review:pending', ...(accepted ? [{ name: 'review:accepted' }] : [])], headRefOid: TO, comments: [...liveComments(), { author: { login: 'chalbert' }, body }] },
+    const r = run({ state: { labels: ['review:pending', ...(accepted ? [{ name: 'review:accepted' }] : [])], headRefOid: TO, comments: [...liveComments(), { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body }] },
       prove: () => { throw Error('no proof is owed for a recorded re-stamp'); },
       provider: { postComment: () => calls.push('comment'), setLabels: (_r, _n, spec) => calls.push(spec) } });
     expect(r).toMatchObject({ action: 'restamped', labelsOnly: true, from: FROM, to: TO, actor: 'chalbert' });
@@ -1544,7 +1545,7 @@ describe('#5414 human clearance through the drain gate', () => {
   function replay({ mixed = false, fingerprint = true, workflow = false, human = true, liveHold = false, numberingSetting, mechanicalCarry = { value: 'trust-drain-record', source: 'test' } } = {}) {
     const r = repo();
     const head = r.number(mixed);
-    const comments = [{ id: 'IC_clearance', author: { login: 'chalbert' }, createdAt: '2026-10-15T23:45:00Z',
+    const comments = [{ id: 'IC_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-15T23:45:00Z',
       body: `${human ? '✅ review — \`review:human\` cleared via the sanctioned path' : '✅ review — accepted'}\n`
         + `<!-- reviewed-sha: ${r.base} -->\n`
         + (fingerprint ? `<!-- reviewed-diff: ${normalizeDiffFingerprint('old diff')} -->\n` : '')
@@ -1553,7 +1554,7 @@ describe('#5414 human clearance through the drain gate', () => {
     let views = 0;
     const exec = (cmd, args, opts) => {
       if (cmd === 'git') return execFileSync(cmd, args, { ...opts, cwd: r.cwd });
-      const thread = liveHold ? [...comments, { id: 'IC_hold', author: { login: 'chalbert' }, body: 'Please hold this PR.' }] : comments;
+      const thread = liveHold ? [...comments, { id: 'IC_hold', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'Please hold this PR.' }] : comments;
       if (args[0] === 'api' && args[1] === 'graphql') {
         return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: thread.length } } } } });
       }

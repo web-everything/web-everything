@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { mkdtempSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -93,7 +94,7 @@ describe('legacy bare-string red-team publication', () => {
   });
   it('an agreeing posted comment is left alone; only the empty seal is recorded (it lifts the publication-pending hold)', () => {
     const io = harness(legacy(), { readSeatRow: () => seatRow(),
-      listComments: () => [{ author: { login: 'web-everything' },
+      listComments: () => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') },
         body: `${redTeamMarker(42, head)}\n### Post-accept red team — no break found` }] });
     expect(publishStoredRedTeamResult(io)).toEqual({ status: 'skipped' });
     expect(io.postComment).not.toHaveBeenCalled();
@@ -106,7 +107,7 @@ describe('legacy bare-string red-team publication', () => {
     expect(io.writeStatus).toHaveBeenCalledTimes(1);
   });
   const posted = (text = '### Post-accept red team — no break found', login = 'web-everything') =>
-    [{ author: { login }, body: `${redTeamMarker(42, head)}\n${text}` }];
+    [{ author: { login, ...gqlAccount(login) }, body: `${redTeamMarker(42, head)}\n${text}` }];
   const changesRow = () => seatRow({ foldedVerdict: 'changes', confirmedMissCount: 1, findings: [confirmedFinding] });
   const confirmedLine = '1. [**confirmed**] (correctness, impact?) `scripts/x.mjs:12` — Confirmed boundary check bypass';
   it('holds and alerts when a posted comment drops a recovered confirmed break', () => {
@@ -125,7 +126,7 @@ describe('legacy bare-string red-team publication', () => {
   it('holds when the posted comment shows a DIFFERENT confirmed break with the same count', () => {
     const other = { ...confirmedFinding, summary: 'Unrelated confirmed defect', file: 'scripts/y.mjs', line: 99 };
     const io = harness(legacy(), { readSeatRow: changesRow,
-      listComments: () => [{ author: { login: 'web-everything' }, body: fullBody([other]) }] });
+      listComments: () => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: fullBody([other]) }] });
     expect(publishStoredRedTeamResult(io)).toEqual({ status: 'held' });
     expect(io.postComment).not.toHaveBeenCalled();
     expect(io.publishNeedsYou).toHaveBeenCalledTimes(1);
@@ -133,7 +134,7 @@ describe('legacy bare-string red-team publication', () => {
   it('holds when only the confirmed line, category or summary differs', () => {
     for (const change of [{ line: 13 }, { category: 'security' }, { summary: 'Confirmed boundary check bypass!' }]) {
       const io = harness(legacy(), { readSeatRow: changesRow,
-        listComments: () => [{ author: { login: 'web-everything' }, body: fullBody([{ ...confirmedFinding, ...change }]) }] });
+        listComments: () => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: fullBody([{ ...confirmedFinding, ...change }]) }] });
       expect(publishStoredRedTeamResult(io)).toEqual({ status: 'held' });
     }
   });
@@ -143,7 +144,7 @@ describe('legacy bare-string red-team publication', () => {
     const richRow = () => seatRow({ foldedVerdict: 'changes', confirmedMissCount: 1, findings: [rich] });
     const run = postedFinding => {
       const io = harness(legacy(), { readSeatRow: richRow,
-        listComments: () => [{ author: { login: 'web-everything' }, body: fullBody([postedFinding]) }] });
+        listComments: () => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: fullBody([postedFinding]) }] });
       return { io, out: publishStoredRedTeamResult(io) };
     };
     it('skips quietly when impact, class, extra classes and security flag all agree', () => {
@@ -167,14 +168,14 @@ describe('legacy bare-string red-team publication', () => {
   });
   it('skips quietly when the posted comment is the full rendering of the recovered break', () => {
     const io = harness(legacy(), { readSeatRow: changesRow,
-      listComments: () => [{ author: { login: 'web-everything' }, body: fullBody() }] });
+      listComments: () => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: fullBody() }] });
     expect(publishStoredRedTeamResult(io)).toEqual({ status: 'skipped' });
     expect(io.publishNeedsYou).not.toHaveBeenCalled();
   });
   it('holds when the posted comment is the scrub-fallback rendering: its text differs from the stored break', () => {
     const minimal = renderMinimalRedTeamComment({ pr: 42, rev: head, findings: [confirmedFinding] });
     const io = harness(legacy(), { readSeatRow: changesRow,
-      listComments: () => [{ author: { login: 'web-everything' }, body: minimal }] });
+      listComments: () => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: minimal }] });
     expect(publishStoredRedTeamResult(io)).toEqual({ status: 'held' });
     expect(io.publishNeedsYou).toHaveBeenCalledTimes(1);
   });
@@ -183,7 +184,7 @@ describe('legacy bare-string red-team publication', () => {
   it('skips when the posted confirmed findings appear in a different order', () => {
     const [a, b] = twoRow().findings;
     const io = harness(legacy(), { readSeatRow: twoRow,
-      listComments: () => [{ author: { login: 'web-everything' }, body: fullBody([b, a]) }] });
+      listComments: () => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: fullBody([b, a]) }] });
     expect(publishStoredRedTeamResult(io)).toEqual({ status: 'skipped' });
     expect(io.postComment).not.toHaveBeenCalled();
     expect(io.writeStatus).toHaveBeenCalledTimes(1); // the stored breaks are sealed; nothing else is recorded
@@ -194,7 +195,7 @@ describe('legacy bare-string red-team publication', () => {
     const body = renderMinimalRedTeamComment({ pr: 42, rev: head, findings: [confirmedFinding], omitLocation: true });
     expect(parseRedTeamComment(body).findings[0]).toMatchObject({ confirmed: true, file: null });
     const io = harness(legacy(), { readSeatRow: changesRow,
-      listComments: () => [{ author: { login: 'web-everything' }, body }] });
+      listComments: () => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }] });
     expect(publishStoredRedTeamResult(io)).toEqual({ status: 'held' });
     expect(io.postComment).not.toHaveBeenCalled();
     expect(io.publishNeedsYou).toHaveBeenCalledTimes(1);
@@ -246,7 +247,7 @@ describe('legacy bare-string red-team publication', () => {
   });
   it('skips quietly when a posted comment agrees with the recovered confirmed breaks', () => {
     const io = harness(legacy(), { readSeatRow: changesRow,
-      listComments: () => [{ author: { login: 'web-everything' }, body: fullBody() }] });
+      listComments: () => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: fullBody() }] });
     expect(publishStoredRedTeamResult(io)).toEqual({ status: 'skipped' });
     expect(io.postComment).not.toHaveBeenCalled();
     expect(io.publishNeedsYou).not.toHaveBeenCalled();
@@ -320,7 +321,7 @@ describe('stored red-team publication', () => {
   });
   it('trusted existing marker prevents a duplicate, forged marker does not', () => {
     for (const login of ['web-everything', 'attacker']) {
-      const io = harness(stored(), { listComments: () => [{ author: { login }, body: redTeamMarker(42, head) }] });
+      const io = harness(stored(), { listComments: () => [{ author: { login, ...gqlAccount(login) }, body: redTeamMarker(42, head) }] });
       publishStoredRedTeamResult(io);
       expect(io.postComment).toHaveBeenCalledTimes(login === 'attacker' ? 1 : 0);
     }

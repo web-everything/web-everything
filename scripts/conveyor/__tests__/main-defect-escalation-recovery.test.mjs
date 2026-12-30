@@ -1,6 +1,7 @@
 // xo7mr6l — LIVE 2026-10-08, #4368/#4369: ci-heal escalated "main's own defect", main was then repaired, and
 // nothing re-ran the PRs. Their red fell OUTSIDE every red-main window (main's run was cancelled) and the merge
 // base was green, so every older recovery path said "own failure". Pins the new, bounded path.
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { composeCiHealEscalation, buildCiHealEscalationComment, mainDefectEscalationForHead, latestCiHealEscalationForHead } from '../ci-heal-escalation-mark.mjs';
 import { isMainGreenFixOwed, resolveMainDefectRebaseCap } from '../main-red-recovery.mjs';
@@ -8,7 +9,7 @@ import { sweepCiRedRecovery } from '../ci-red-recovery-watch.mjs';
 
 const headSha = '9ae391c37b80d02f5f2361425f527a8711da7e87';
 const failedAt = '2026-10-08T01:06:55Z';
-const mk = (reason, extra = {}) => ({ author: { login: 'web-everything' }, createdAt: '2026-10-08T01:56:28Z',
+const mk = (reason, extra = {}) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-08T01:56:28Z',
   body: buildCiHealEscalationComment({ headSha, outcome: 'needs-human', reason, ...extra }) });
 const legacy = mk("red is main's own defect, not this PR's diff: backlog hash xsjn0uf is the bornAs of both cards");
 const wide = mk('main-wide health-gate red, not this PR\'s diff: backlog hash xsjn0uf is bornAs of both');
@@ -66,7 +67,7 @@ describe('main-defect escalation recovery', () => {
   });
 
   it('is bounded by the knob: after the allowed refreshes on this head, no more', () => {
-    const attempt = { author: { login: 'web-everything' }, body: `🔀 conveyor rebase-onto-main\n\nsha: ${headSha}\nrebased` };
+    const attempt = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `🔀 conveyor rebase-onto-main\n\nsha: ${headSha}\nrebased` };
     expect(resolveMainDefectRebaseCap({})).toBe(1);
     expect(resolveMainDefectRebaseCap({ WE_MAIN_DEFECT_REBASES_PER_SHA: '0' })).toBe(0);
     const r = run([legacy, attempt]);

@@ -2,6 +2,7 @@
  * Live #6732: the green-verify resume prompt must tell the resumed fixer exactly what a send-back evidence comment
  * is, and the orphan guard must stop blind re-dispatch after two rounds that ended without it (NEEDS-YOU instead).
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it } from 'vitest';
 import { buildAwaitVerifyResumePrompt } from '../await-verify-pass.mjs';
 import { planOrphanFixRound } from '../orphan-fix-round.mjs';
@@ -27,13 +28,13 @@ describe('the green resume prompt for a fix round', () => {
 });
 
 describe('orphan guard backstop: two evidence-less rounds on the same send-back', () => {
-  const BOT = { login: 'web-everything' };
+  const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
   const c = (createdAt, body, author = BOT, extra = {}) => ({ createdAt, includesCreatedEdit: false, body, author, ...extra });
   const NOW = Date.parse('2026-11-14T12:00:00Z');
   const OLD = '8dbb6ad552c1e3e81a83697cf0cc4d5c5360005c';
   const VERDICT = c('2026-11-13T19:57:43Z', `${CHANGES_VERDICT_PREFIX}\n\nRecorded by agent.\n\nNet basis: \`0c6c1fb5caf43602aeff444ed5731b4c39e1c1ec..${OLD}\``);
   const SEND_BACK = c('2026-11-13T21:12:31Z', '🔁 review — changes requested\n\nRecorded by chalbert via babysitter.\n\n1. plan.mjs:538 keep the hold.',
-    { login: 'chalbert' }, { id: 'IC_sb', url: 'https://github.com/web-everything/web-everything/pull/6732#issuecomment-1' });
+    { login: 'chalbert', ...gqlAccount('chalbert') }, { id: 'IC_sb', url: 'https://github.com/web-everything/web-everything/pull/6732#issuecomment-1' });
   const round = (n, day = '14') => [c(`2026-11-${day}T0${n}:00:00Z`, `${FIX_BEGIN_MARKER}\n\n**Who:** \`fix-6732\``),
     c(`2026-11-${day}T0${n}:50:00Z`, `${FIX_END_MARKER}\n\n\`fix-6732\` released the fix claim at \`4d88cc44f\`.`)];
   const pr = (comments) => ({ number: 6732, labels: [{ name: 'review:changes' }], headRefOid: SHA, isDraft: false, comments });

@@ -2,6 +2,7 @@
  * Card xbizuci — `review.speculativeRedTeam`: the review job starts the post-accept red team beside the review loop
  * and keeps it only when the review accepts. No real process, model, git or GitHub call: every effect is a fake.
  */
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -170,15 +171,15 @@ describe('runReviewJob under review.speculativeRedTeam', () => {
   it('the actual carry comment releases queue admission without starting another review or red team', () => {
     const head = 'b'.repeat(40);
     const comments = [
-      { author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${REV} -->` },
-      { author: { login: 'web-everything' }, body: renderRedTeamComment({ pr: 10, rev: REV, findings: [], provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'accept' }) },
+      { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${REV} -->` },
+      { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: renderRedTeamComment({ pr: 10, rev: REV, findings: [], provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'accept' }) },
     ];
     const { io, calls } = jobIo({ over: {
       carryAcrossRebaseSetting: () => ({ value: 'on', source: 'test' }),
       readCarryEvidence: () => ({ headSha: head, comments }),
       contributionPatchId: () => 'c'.repeat(40),
       restampVerdict: () => ({ ok: true }),
-      postCarryComment: ({ body }) => comments.push({ user: { login: 'web-everything[bot]' }, body }),
+      postCarryComment: ({ body }) => comments.push({ user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body }),
     } });
     expect(runReviewJob({ pr: 10, repo: REPO, pid: 1 }, io).outcome).toBe('carried');
     expect(kinds(calls)).toEqual([]);
@@ -190,7 +191,7 @@ describe('runReviewJob under review.speculativeRedTeam', () => {
     const head = 'b'.repeat(40);
     const degraded = summary => renderRedTeamComment({ pr: 10, rev: REV, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: [{ summary, category: 'edge-case', impactIfUnfixed: 'degraded', confirmedByRecheck: true }] });
-    const bot = body => ({ author: { login: 'web-everything' }, body });
+    const bot = body => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body });
     const run = comments => {
       const { io } = jobIo({ over: {
         carryAcrossRebaseSetting: () => ({ value: 'on', source: 'test' }),
@@ -213,8 +214,8 @@ describe('runReviewJob under review.speculativeRedTeam', () => {
     const head = 'b'.repeat(40);
     const broken = renderRedTeamComment({ pr: 10, rev: REV, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: [{ summary: 'break', category: 'edge-case', impactIfUnfixed: 'broken', file: 'x.mjs', line: 1, confirmedByRecheck: true }] });
-    const bot = body => ({ author: { login: 'web-everything' }, body });
-    const grant = { author: { login: 'chalbert' }, body: buildRoundExtensionComment({ repo: REPO, pr: 10, by: 1, actor: 'chalbert', channel: 'test', reason: 'Yes', at: '2026-10-19T00:00:00Z' }) };
+    const bot = body => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body });
+    const grant = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildRoundExtensionComment({ repo: REPO, pr: 10, by: 1, actor: 'chalbert', channel: 'test', reason: 'Yes', at: '2026-10-19T00:00:00Z' }) };
     const id = redTeamResultId(parseRedTeamComment(broken));
     const base = [bot(`<!-- reviewed-sha: ${REV} -->`), bot(broken), bot(redTeamGateMarker(10, REV, 'round-cap', id)), grant];
     for (const comments of [base, [...base, bot(redTeamGateMarker(10, REV, 'sent-back', id))]]) {

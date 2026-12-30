@@ -5,6 +5,7 @@
  *   ≤ the max, and a budget shared across both passes sees every dispatch before it. Every read is a stub — no
  *   real GitHub, lane pool or host queue.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import {
   runReconcileFixDispatch, queueBudgetFrom, planQueueCapRefusal, recordQueueCapRefusal,
@@ -104,7 +105,7 @@ describe('runReconcileCiHealDispatch — queue-cap, sharing ONE budget with the 
 
 // #4229: queue-cap history records capacity deferrals, never repair attempts. The cap bounds
 // marker spam only; retries continue, with a separate elapsed-time starvation alert per head.
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 const markerComment = () => ({ body: `${QUEUE_CAP_REFUSAL_MARKER}\n\nfix dispatch refused this pass (queue-cap)`, author: AUTOMATION });
 
 describe('#4229 — planQueueCapRefusal (pure)', () => {

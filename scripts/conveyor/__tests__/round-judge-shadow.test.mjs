@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { mkdtempSync, readFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,7 @@ import { redTeamGateMarker } from '../../lib/red-team-gate.mjs';
 
 const HEAD = 'f'.repeat(40);
 const OLD = 'e'.repeat(40);
-const bot = (body, createdAt) => ({ author: { login: 'web-everything' }, body, createdAt });
+const bot = (body, createdAt) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body, createdAt });
 const rt = (head, file, summary, createdAt) => bot(`<!-- we:red-team-advisory pr=77 rev=${head} -->\n1. [**confirmed**] (failing-input, broken) \`${file}:5\` — ${summary}\n`, createdAt);
 const subject = () => ({ headRefOid: HEAD, comments: [
   rt(OLD, 'a.mjs', 'alpha parser fails on empty input', '2026-10-20T00:00:00Z'),

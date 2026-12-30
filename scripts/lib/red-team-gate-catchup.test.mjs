@@ -1,3 +1,4 @@
+import { gqlAccount } from './__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { planGateCatchUp, runGateCatchUp } from './red-team-gate-catchup.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS, liveResultGateState, planRedTeamActions, readRedTeamDisposition, redTeamGateMarker, redTeamGateOwed, redTeamResultCommentForHead } from './red-team-gate.mjs';
@@ -9,7 +10,7 @@ import soak from '../conveyor/soak/breaks/red-team-gate-send-back-failed-never-r
 
 const repo = 'web-everything/web-everything', pr = 6774, head = '8ea4e111' + 'a'.repeat(32);
 const now = Date.parse('2026-11-14T16:20:00Z');
-const comment = (body, createdAt = '2026-11-14T16:00:00Z', login = 'web-everything') => ({ body, createdAt, author: { login } });
+const comment = (body, createdAt = '2026-11-14T16:00:00Z', login = 'web-everything') => ({ body, createdAt, author: { login, ...gqlAccount(login) } });
 const result = (impact = 'broken') => comment(`<!-- we:red-team-advisory pr=${pr} rev=${head} -->\n1. [**confirmed**] (edge-case, ${impact}) \`scripts/x.mjs:1\` — confirmed break`);
 const record = outcome => comment(redTeamGateMarker(pr, head, outcome), '2026-11-14T16:01:00Z');
 const advisory = () => comment(result().body.replace('[**confirmed**]', '[not confirmed]'));

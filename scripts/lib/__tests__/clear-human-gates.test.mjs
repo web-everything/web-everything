@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { URL as NodeURL } from 'node:url';
@@ -10,9 +11,9 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date('2026-11-29T00:
 afterEach(() => { vi.useRealTimers(); });
 
 const repo = 'web-everything/web-everything', head = 'a'.repeat(40), base = 'b'.repeat(40);
-const advisory = (sha = head, outcome = 'accept', createdAt = '2026-11-29T00:00:00Z') => ({ author: { login: 'chalbert' },
+const advisory = (sha = head, outcome = 'accept', createdAt = '2026-11-29T00:00:00Z') => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') },
   body: `**Verdict:** ${outcome}\n**Advisory outcome:** ${outcome}\nNet basis: \`${base}..${sha}\``, createdAt });
-const reviewed = (sha, createdAt = '2026-11-28T00:00:00Z') => ({ author: { login: 'chalbert' }, body: `<!-- reviewed-sha: ${sha} -->`, createdAt });
+const reviewed = (sha, createdAt = '2026-11-28T00:00:00Z') => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `<!-- reviewed-sha: ${sha} -->`, createdAt });
 const required = [...DECLARED_REQUIRED_STATUS_CHECKS[repo]];
 const rows = [...required, 'CodeQL'].map(name => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS' }));
 const green = (extra = {}) => ({ repo, headSha: head, labels: ['review:human', 'review:accepted', 'advisory:accepted'],
@@ -267,7 +268,7 @@ describe('clear-human exact-head five-gate decider', () => {
   it('requires the advisory even with a reviewed-sha acceptance', () => refused({ comments: [reviewed(head)] }, /advisory/));
   it('accepts a reviewed-sha record with a current-head changes advisory', () =>
     expect(decideClearHumanGates(green({ comments: [reviewed(head), advisory(head, 'changes')] })).ok).toBe(true));
-  it.each([null, {}, [{ body: 'text' }], [{ author: { login: 'chalbert' } }]])('refuses malformed comments %j', comments =>
+  it.each([null, {}, [{ body: 'text' }], [{ author: { login: 'chalbert', ...gqlAccount('chalbert') } }]])('refuses malformed comments %j', comments =>
     refused({ comments }, /comments/));
   it.each([reviewed(head), advisory()])('refuses forged records %j', comment =>
     refused({ comments: [{ ...comment, author: { login: 'attacker' } }] }, /review/));

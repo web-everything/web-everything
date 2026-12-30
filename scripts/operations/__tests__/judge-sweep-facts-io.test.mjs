@@ -1,4 +1,5 @@
 /** Bounded observations must expose grants that need evidence beyond list + comments. */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { resolveHumanReviewSurfaces } from '../../lib/human-review-surfaces.mjs';
@@ -63,7 +64,7 @@ it.each([
   ['operator grant', OPERATOR_LOGINS[0], false, baseCap + 1, false],
   ['untrusted grant', 'untrusted-contributor', true, baseCap, false],
 ])('keeps %s scope explicit within the list-and-comments budget', (_name, login, standing, cap, incomplete) => {
-  const comments = [{ id: 'IC_grant', author: { login }, createdAt: at,
+  const comments = [{ id: 'IC_grant', author: { login, ...gqlAccount(login) }, createdAt: at,
     body: buildRoundExtensionComment({ repo, pr: 1, by: 1, actor: OPERATOR_LOGINS[0],
       channel: 'test', reason: 'one more round', at,
       ...(standing ? { standingRuling: `${repo}#6000`, head, episode: `${repo}#1@${head}:review:12/12` } : {}),
@@ -118,7 +119,7 @@ const options = (extra = {}) => {
   return opts;
 };
 const read = extra => createJudgeSweepFactsReader(options(extra))({ repo }).prs[0];
-const comment = body => ({ id: 'IC_referral', body, author: { login: 'web-everything' }, createdAt: at });
+const comment = body => ({ id: 'IC_referral', body, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: at });
 
 // Every failed source must leave independently readable list and comment evidence intact.
 function unreadableSource(source) {

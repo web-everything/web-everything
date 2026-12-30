@@ -6,6 +6,7 @@
  *   strongest thing an auto-fix can do is re-arm the review, never clear it. Also pins idempotency (a PR with
  *   no `review:changes` refuses) and the `presentRemoveLabels` narrowing.
  */
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync } from 'node:fs';
@@ -82,7 +83,7 @@ describe('decideRearm — the pure re-arm swap (#2630)', () => {
 });
 
 describe('countRearmComments — the DURABLE, restart-surviving auto-fix attempt count (#2643)', () => {
-  const AUTHOR = { login: 'web-everything' }; // the real automation login (confirmed live, #3383)
+  const AUTHOR = { login: 'web-everything', ...gqlAccount('web-everything') }; // the real automation login (confirmed live, #3383)
   const rearm = (extra = '', author = AUTHOR) => ({ body: `${REARM_COMMENT_MARKER}\n\nThe \`review:changes\` bounce was repaired${extra}`, author });
 
   it('counts one re-arm comment per completed auto-fix cycle', () => {
@@ -128,7 +129,7 @@ describe('countRearmComments — the DURABLE, restart-surviving auto-fix attempt
   });
 
   it('a re-arm marker posted by the repo operator (a manual re-arm, or a daemon on its fallback credential) still counts', () => {
-    expect(countRearmComments([rearm('', { login: 'chalbert' })])).toBe(1);
+    expect(countRearmComments([rearm('', { login: 'chalbert', ...gqlAccount('chalbert') })])).toBe(1);
   });
 });
 
@@ -166,7 +167,7 @@ it('xe8y12n missing-family comment records intent without claiming an unverified
 });
 
 describe('decideEmptyFixRound — a fix round that left the head where the fix began must not re-arm (#6713)', () => {
-  const BOT = { login: 'web-everything' };
+  const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
   const begin = (sha, author = BOT) => ({ body: `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/x\` at \`${sha.slice(0, 9)}\`\n<!-- fix-claim who=fix-1 -->`, author });
   const HEAD = '4288acd6aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
 
@@ -178,7 +179,7 @@ describe('decideEmptyFixRound — a fix round that left the head where the fix b
 
   const stop = { id: 'IC_stop', author: BOT, body: buildStandDownComment({ reason: 'needs-judgment', detail: 'Is code owed?' }) };
   const operatorAnswer = (disposition = 'rearm-review') => ({
-    author: { login: 'chalbert' },
+    author: { login: 'chalbert', ...gqlAccount('chalbert') },
     body: buildOperatorAnswer({ standDownId: 'IC_stop', reason: 'No code is owed', actor: 'chalbert', channel: 'chat', disposition }),
   });
 
@@ -198,7 +199,7 @@ describe('decideEmptyFixRound — a fix round that left the head where the fix b
     expect(decideEmptyFixRound({ comments: [begin(HEAD), stop, forged], liveHead: HEAD }).empty).toBe(true);
   });
 
-  it.each([BOT, { login: 'web-everything[bot]', type: 'Bot' }, { login: 'WEB-EVERYTHING' }])('an explicit operator answer relayed by $login permits rearm', (author) => {
+  it.each([BOT, { login: 'web-everything[bot]', type: 'Bot' }, { login: 'WEB-EVERYTHING', ...gqlAccount('WEB-EVERYTHING') }])('an explicit operator answer relayed by $login permits rearm', (author) => {
     const bot = { ...operatorAnswer(), author };
     expect(decideEmptyFixRound({ comments: [begin(HEAD), stop, bot], liveHead: HEAD }).empty).toBe(false);
     expect(decideEmptyFixRound({ comments: [begin(HEAD), stop, bot, begin(HEAD)], liveHead: HEAD }).empty).toBe(true);
@@ -285,7 +286,7 @@ describe('hasInvalidArgs — a malformed or typo flag must refuse, never skip th
 });
 
 describe('decideEmptyFixRound — red-team breaks on #6798', () => {
-  const BOT = { login: 'web-everything' };
+  const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
   const verdict = { body: '🔁 review — changes requested\n\nRecorded by reviewer.', author: BOT };
   const claim = (sha, why = 'conveyor fix: address review', branchLine) => ({
     body: ['🔒 conveyor fix-begin — fix claim held', '', '**Who:** `fix-1`', `**Why:** ${why}`,
@@ -411,7 +412,7 @@ describe('hasInvalidArgs — a repeated flag is ambiguous and refuses (#6798 rou
 describe('rearm-review.mjs CLI — the empty-round guard wiring', () => {
   // Built from the path: under the happy-dom test environment the global `URL` rejects `new URL(rel, import.meta.url)`.
   const SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '../rearm-review.mjs');
-  const BOT = { login: 'web-everything' };
+  const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
   const H0 = 'a'.repeat(40);
   const verdict = { body: '🔁 review — changes requested\n\nRecorded by reviewer.', user: BOT };
   const claim = (sha) => ({
@@ -456,7 +457,7 @@ describe('rearm-review.mjs CLI — the empty-round guard wiring', () => {
   };
   const EMPTY = { head: H0, comments: [verdict, claim(H0)] };
 
-  it.each([{ login: 'chalbert' }, BOT, { login: 'web-everything[bot]', type: 'Bot' }])('passes a REST operator answer posted by $login with a GraphQL target through to the shared label CLI', (user) => {
+  it.each([{ login: 'chalbert', ...gqlAccount('chalbert') }, BOT, { login: 'web-everything[bot]', type: 'Bot' }])('passes a REST operator answer posted by $login with a GraphQL target through to the shared label CLI', (user) => {
     const stop = { id: 4242, node_id: 'IC_stop', user: BOT, body: buildStandDownComment({ reason: 'needs-judgment', detail: 'Is code owed?' }) };
     const answer = { id: 4300, node_id: 'IC_answer', user, body: buildOperatorAnswer({ standDownId: 'IC_stop', reason: 'No code is owed', actor: 'chalbert', channel: 'chat', disposition: 'rearm-review' }) };
     const r = run(['6798', '--repo=o/r'], { head: H0, comments: [...EMPTY.comments, stop, answer] });
@@ -555,11 +556,11 @@ describe('buildNoChangeComment — --actor is untrusted text (#6798 round 3)', (
 });
 
 describe('decideEmptyFixRound — REST-shaped comments (user.login, numeric id)', () => {
-  const BOT = { login: 'web-everything' };
+  const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
   const HEAD = '4288acd6aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   const begin = { body: `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/x\` at \`${HEAD.slice(0, 9)}\`\n<!-- fix-claim who=fix-1 -->`, user: BOT, id: 1 };
   const stop = { id: 4242, user: BOT, body: buildStandDownComment({ reason: 'needs-judgment', detail: 'Is code owed?' }) };
-  const ans = { id: 4300, user: { login: 'chalbert' },
+  const ans = { id: 4300, user: { login: 'chalbert', ...restAccount('chalbert') },
     body: buildOperatorAnswer({ standDownId: '4242', reason: 'No code is owed', actor: 'chalbert', channel: 'chat', disposition: 'rearm-review' }) };
   it('a REST-shaped rearm-review answer is recognised the same as the gh shape', () => {
     expect(decideEmptyFixRound({ comments: [begin, stop, ans], liveHead: HEAD }).empty).toBe(false);
@@ -574,7 +575,7 @@ describe('decideEmptyFixRound — REST-shaped comments (user.login, numeric id)'
     expect(decideEmptyFixRound({ comments: [begin, target, { ...answer, user: BOT }], liveHead: HEAD }).empty).toBe(false);
     expect(decideEmptyFixRound({ comments: [begin, target, { ...answer, user: { login: 'outsider' }, viewerDidAuthor: true }], liveHead: HEAD }).empty).toBe(true);
     expect(decideEmptyFixRound({ comments: [begin, target, { ...answer, user: { login: 'chalbert', type: 'Bot' } }], liveHead: HEAD }).empty).toBe(true);
-    expect(decideEmptyFixRound({ comments: [begin, target, { ...answer, user: { login: 'chalbert', is_bot: true } }], liveHead: HEAD }).empty).toBe(true);
+    expect(decideEmptyFixRound({ comments: [begin, target, { ...answer, user: { login: 'chalbert', ...restAccount('chalbert'), is_bot: true } }], liveHead: HEAD }).empty).toBe(true);
   });
   it('prefers the REST node ID over the unrelated numeric ID and only waives the latest target', () => {
     const target = { ...stop, node_id: 'IC_stop' };
@@ -590,12 +591,12 @@ describe('decideEmptyFixRound — REST-shaped comments (user.login, numeric id)'
 });
 
 describe('#6748 real sequence: stand-down 106 -> answer 108 (no rearm) -> fix-begin 110 -> fix-begin 113, same head', () => {
-  const BOT = { login: 'web-everything' };
+  const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
   const HEAD = '4e4a927e9aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   const begin = (id) => ({ id, author: BOT, body: `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/x\` at \`${HEAD.slice(0, 9)}\`\n<!-- fix-claim who=fix-6748 -->` });
   const verdict = { id: 'IC_99', author: BOT, body: '🔁 review — changes requested\n\nx\n<!-- reviewed-sha: ' + HEAD + ' -->' };
   const stop106 = { id: 'IC_106', author: BOT, body: buildStandDownComment({ reason: 'needs-judgment', detail: 'Is code owed?' }) };
-  const ans = (id, standDownId, disposition, extra = {}) => ({ id, author: { login: 'chalbert' },
+  const ans = (id, standDownId, disposition, extra = {}) => ({ id, author: { login: 'chalbert', ...gqlAccount('chalbert') },
     body: buildOperatorAnswer({ standDownId, reason: 'ruled', actor: 'chalbert', channel: 'chat', ...(disposition ? { disposition } : {}), ...extra }) });
   const seq = [verdict, begin('IC_105'), stop106, ans('IC_108', 'IC_106'), begin('IC_110'), begin('IC_113')];
 
@@ -684,16 +685,16 @@ describe('buildSameHeadWakeComment — the same-head pause wake', () => {
     const body = buildSameHeadWakeComment({ actor: 'chalbert', key: 'k1' });
     expect(body.startsWith(REARM_COMMENT_MARKER)).toBe(true);
     expect(body).toContain('k1');
-    expect(countRearmComments([{ body, author: { login: 'chalbert' } }])).toBe(0);
+    expect(countRearmComments([{ body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }])).toBe(0);
     const quoted = `${REARM_COMMENT_MARKER}\n\nquoted ${SAME_HEAD_WAKE_TRAILER} mid-body`;
-    expect(countRearmComments([{ body: quoted, author: { login: 'chalbert' } }])).toBe(1);
+    expect(countRearmComments([{ body: quoted, author: { login: 'chalbert', ...gqlAccount('chalbert') } }])).toBe(1);
   });
 });
 
 
 describe('headed no-code answer: one resumed fixer claim', () => {
   const H = nocode7452.liveHead, X = 'b'.repeat(40), Y = 'c'.repeat(40);
-  const BOT = { login: 'web-everything' };
+  const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
   const claim = sha => ({ author: BOT, body: `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/x\` at \`${sha.slice(0, 9)}\`` });
   const stop = id => ({ id, author: BOT, body: buildStandDownComment({ reason: 'needs-judgment', detail: 'Code owed?' }) });
   const answer = (standDownId, head = H, extra = {}) => ({ author: BOT, body: buildOperatorAnswer({

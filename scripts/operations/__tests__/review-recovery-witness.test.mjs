@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, statSync, utimesSync, renameSync } from 'node:fs';
 import * as trustedFs from 'node:fs';
@@ -121,7 +122,7 @@ describe('trusted accept production admission', () => {
       readRedTeamOnlyPayload: () => ({ head, loopPayload: f.readWitness().newest }),
       readSourceRedTeamStatus: () => null,
       readRedTeamAcceptEvidence: () => ({ headSha: head, labels: ['review:accepted', 'red-team:pending'], reviews: [],
-        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert' }, createdAt: '2026-11-30T11:30:00Z' }] }),
+        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-11-30T11:30:00Z' }] }),
       redTeamStatus: statusIo.redTeamStatus, clearRedTeamQueued: () => {}, runRedTeam: runner,
       ...overrides,
     });
@@ -149,7 +150,7 @@ describe('trusted accept production admission', () => {
     const f = fresh(), before = snapshot(f);
     expect(f.job(f.makeIo(), {
       readRedTeamAcceptEvidence: () => ({ headSha: head, labels: ['review:accepted', 'red-team:pending'], reviews: [],
-        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert' } }] }),
+        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert', ...gqlAccount('chalbert') } }] }),
     }).outcome).toBe('red-team-not-owed');
     expect(snapshot(f)).toEqual(before);
     expect(f.runner).not.toHaveBeenCalled();
@@ -205,7 +206,7 @@ describe('trusted accept production admission', () => {
       const plan = () => recovery.planRedTeamOnSkip({ repo, env: f.env, now: Date.now(),
         refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
         rawPrs: [{ number: pr, headRefOid: head, labels: ['review:accepted', 'red-team:pending'], reviews: [],
-          comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert' }, createdAt: '2026-11-30T11:30:00Z' }] }],
+          comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-11-30T11:30:00Z' }] }],
         readEvidence, readStatus, setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map(),
       })[0];
       expect(plan()).toMatchObject({ action: 'dispatch', mode: 'fresh' });
@@ -296,7 +297,7 @@ describe('trusted accept production admission', () => {
       makeScratch: () => f.dir, removeScratch: () => {}, writeFile: () => {}, readHeadMessage: () => '',
       runSeat: provider, runRecheck: () => { throw Error('empty findings need no recheck'); },
       append: row => rows.push(row), logTrial: () => {}, listComments: () => comments,
-      postComment: ({ body }) => comments.push({ body, author: { login: 'web-everything' } }),
+      postComment: ({ body }) => comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }),
       redTeamStatus: value => evidence.recordRedTeamStatus(value, { env: f.env }),
     };
     try {
@@ -573,7 +574,7 @@ it.each([1, 2, 3, 4, 5, 6, 7, 8, 9])('A3 / matrix %s: persisted dead job settles
     if (row === 3 && attempt === 1) return { status: 'skipped', deferredByCap: true };
     if (row === 7) return { status: 'not-owed', deferredByGuard: true };
     if (input.redTeamMode === 'fresh') paid();
-    comments.push({ body: redTeamMarker(pr, head), author: { login: 'web-everything' } });
+    comments.push({ body: redTeamMarker(pr, head), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     return { status: input.redTeamMode === 'resume' ? 'resumed' : 'ran', findings: [], comment: { status: 'posted' } };
   });
   const io = { root: f.dir, liveHead: () => head, now: Date.now, newActorId: () => 'fixture', readPrevCompletion: () => null,

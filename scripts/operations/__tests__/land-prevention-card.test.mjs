@@ -9,6 +9,7 @@
  * Every subprocess call is a scripted stub (`exec`) — no real `node`, `git`, `lane-pool.mjs` or `gh` runs
  * here, matching the no-fs/no-subprocess convention every sibling operation test already uses.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import fs, { mkdtempSync, existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -1290,7 +1291,7 @@ describe('postLandingRetraction — a failed job retracts its own marker on the 
     expect(ok).toBe(true);
     expect(gh[0].slice(0, 6)).toEqual(['gh', 'pr', 'comment', '7', '--repo', 'o/r']);
     const retraction = gh[0][7];
-    const author = { login: 'web-everything' };
+    const author = { login: 'web-everything', ...gqlAccount('web-everything') };
     const marker = `${buildApprovalPreventionMarker({ headSha })} ${buildApprovalPreventionJobMarker('prevention-card-j1')}`;
     const other = `${buildApprovalPreventionMarker({ headSha })} ${buildApprovalPreventionJobMarker('prevention-card-j2')}`;
     expect(hasApprovalPreventionMarkerForHead([{ body: marker, author }], headSha)).toBe(true);

@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { planReconcile } from '../reconcile-core.mjs';
 import { buildCiHealEscalationComment } from '../ci-heal-escalation-mark.mjs';
@@ -14,7 +15,7 @@ function plan({ outcome = 'needs-human', recordedBase = null, sha = BASE, commit
       baseRefName: 'lane/takeover-budget', mergeStateStatus: 'CLEAN',
       labels: [{ name: 'review:pending' }, { name: 'checking' }],
       statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'failure' }],
-      comments: [{ author: { login: 'web-everything' }, createdAt: CREATED,
+      comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: CREATED,
         body: buildCiHealEscalationComment({ headSha: HEAD, outcome, basePr: 4779,
           baseHeadSha: recordedBase, reason: 'base test contradicts base rule' }) }],
       escalationBaseHead: { sha, committedAt },

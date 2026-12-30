@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { createRedTeamIo, priorRedTeamRow, redTeamAlreadyRan, redTeamMarker, runRedTeam, speculateRedTeam } from '../review-extra-seats.mjs';
 import { readStore } from '../../conveyor/run-scorecard-store.mjs';
@@ -150,7 +151,7 @@ if (args[0] === 'pr' && args[1] === 'view' && args.includes('--json') && args.in
     noLaunch(io);
   });
   it.each(['fresh', 'resume'])('refuses a result posted after the daemon snapshot in %s mode with zero model calls', async mode => {
-    const io = fakeIo(mode, { readRecoveryComments: vi.fn(() => [{ author: { login: 'web-everything' }, body: redTeamMarker(pr, rev) }]) });
+    const io = fakeIo(mode, { readRecoveryComments: vi.fn(() => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: redTeamMarker(pr, rev) }]) });
     await refused(mode, io, 'red-team result already on head');
     expect(io.readRecoveryComments).toHaveBeenCalledOnce();
     expect(io.readRecoveryComments).toHaveBeenCalledWith({ pr, repo });
@@ -474,7 +475,7 @@ describe('PR 5890 completed-seat dedupe', () => {
     const broken = { ...prior, foldedVerdict: 'changes', confirmedMissCount: 1,
       findings: [{ summary: 'Confirmed break', confirmedByRecheck: true, impactIfUnfixed: 'broken' }] };
     const io = { now: () => 1_000, log: () => {}, readRecords: () => [broken],
-      listComments: () => [{ author: { login: 'web-everything' }, body: redTeamMarker(pr, rev) }],
+      listComments: () => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: redTeamMarker(pr, rev) }],
       cliAvailable: vi.fn(() => { throw Error('must not launch another pass'); }) };
     const result = await speculateRedTeam({ pr, repo, read, env: {}, resume: false }, io);
     expect(priorRedTeamRow([broken], pr, rev, repo)).toBe(broken);

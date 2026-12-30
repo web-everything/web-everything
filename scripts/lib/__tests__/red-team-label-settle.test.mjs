@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -26,8 +27,8 @@ describe('red-team label settles from the head\'s check', () => {
       expect(planRedTeamStatusLabels({ ...input, evidence: { ok: false }, checkClear }).add).not.toBe('red-team:clear');
   });
   it('a recorded break still blocks even with a clear check', () => {
-    const gate = { author: { login: 'web-everything' }, body: `<!-- we:red-team-gate pr=42 rev=${head} outcome=sent-back -->` };
-    const found = { author: { login: 'web-everything' }, body: `<!-- we:red-team-advisory pr=42 rev=${head} -->\n1. [**confirmed**] (edge-case, broken) \`scripts/x.mjs:1\` — break` };
+    const gate = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- we:red-team-gate pr=42 rev=${head} outcome=sent-back -->` };
+    const found = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- we:red-team-advisory pr=42 rev=${head} -->\n1. [**confirmed**] (edge-case, broken) \`scripts/x.mjs:1\` — break` };
     expect(planRedTeamStatusLabels({ ...input, comments: [found, gate], checkClear: true }).add).toBe('red-team:blocked');
   });
   it('the fact: success on this head from the app is clear', () => {
@@ -65,7 +66,7 @@ describe('red-team label settles from the head\'s check', () => {
       const url = String(args.at(-1));
       if (url.includes('check-runs')) return JSON.stringify({ total_count: 1, check_runs: [run()] });
       if (url.includes('/status')) return JSON.stringify({ total_count: 1, statuses: [{ id: 9, context: ctx, state: 'pending', creator: { login: 'x' } }] });
-      return JSON.stringify([{ id: 4, context: ctx, state: 'success', creator: { login: 'web-everything[bot]' } }]);
+      return JSON.stringify([{ id: 4, context: ctx, state: 'success', creator: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } }]);
     };
     expect(readCheckClearFact({ ...input, gh })).toBe(false);
   });
@@ -148,8 +149,8 @@ describe('red-team label settles from the head\'s check', () => {
         expect(provider.setLabels).not.toHaveBeenCalledWith('o/n', 42, expect.objectContaining({ add: 'red-team:clear' }));
       }
     });
-    const brk = [{ author: { login: 'web-everything' }, body: `<!-- we:red-team-advisory pr=42 rev=${head} -->\n1. [**confirmed**] (edge-case, broken) \`scripts/x.mjs:1\` — break` },
-      { author: { login: 'web-everything' }, body: `<!-- we:red-team-gate pr=42 rev=${head} outcome=sent-back -->` }];
+    const brk = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- we:red-team-advisory pr=42 rev=${head} -->\n1. [**confirmed**] (edge-case, broken) \`scripts/x.mjs:1\` — break` },
+      { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- we:red-team-gate pr=42 rev=${head} outcome=sent-back -->` }];
     it('no injected runner is unknown: pending stays and no live gh is made (even outside a test run)', () => {
       vi.stubEnv('VITEST', ''); vi.stubEnv('WE_UNDER_TEST', '');
       try {

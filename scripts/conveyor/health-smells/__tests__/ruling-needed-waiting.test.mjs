@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import smell from '../ruling-needed-waiting.mjs';
 import { DEFAULT_HEALTH_CONFIG, HOUR } from '../../health-watch-core.mjs';
@@ -11,7 +12,7 @@ const key = referralFindingKey('judge', original);
 const record = (rulings = []) => ({ version: 1, repo, pr: 3794, head, runId: 'run-1', reviewer: mandatoryReferralReviewer('run-1'),
   authorBody: '<!-- authored-by-actor: a -->', attempted: true, referrals: [{ key, seat: 'judge', original, finding: normalizeFinding(original) }], rulings });
 const pr = (rulings) => ({ repo, number: 3794, title: 't', headRefOid: head,
-  comments: [{ body: renderReferralRecord(record(rulings)), createdAt: new Date(T0).toISOString(), author: { login: 'web-everything' } }] });
+  comments: [{ body: renderReferralRecord(record(rulings)), createdAt: new Date(T0).toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } }] });
 const config = { ...DEFAULT_HEALTH_CONFIG };
 
 describe('ruling-needed-waiting', () => {

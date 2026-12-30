@@ -5,6 +5,7 @@
  *   alert-only leg: an open cluster plans no `investigate` and `planInvestigations` never picks it, even with agent
  *   dispatch switched on — and its recommendation carries the stuck-PR watch's own posted inspections.
  */
+import { gqlAccount } from '../../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { runHealthTick, emptyHealthState, MINUTE } from '../../health-watch-core.mjs';
 import { planInvestigations } from '../../health-investigate-plan.mjs';
@@ -85,7 +86,7 @@ describe('pr-stage-stall — through the slice-1 core', () => {
   });
 
   it('does not count a PR inside its stage threshold, a live-worked PR, a draft, a stood-down PR, or review:human', () => {
-    const standDown = { body: `${STAND_DOWN_MARKER}\n\nconveyor fix agent stopped rather than guessing: x.`, author: { login: 'chalbert' } };
+    const standDown = { body: `${STAND_DOWN_MARKER}\n\nconveyor fix agent stopped rather than guessing: x.`, author: { login: 'chalbert', ...gqlAccount('chalbert') } };
     const prs = [
       pr(1), pr(2), // stuck
       pr(3, { minutes: 20 }), // review threshold is 45m

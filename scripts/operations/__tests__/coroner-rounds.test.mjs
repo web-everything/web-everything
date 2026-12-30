@@ -1,3 +1,4 @@
+import { restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -7,7 +8,7 @@ import { runCoroner } from '../coroner-extract.mjs';
 
 const BOT = 'web-everything[bot]';
 const t = (m) => new Date(Date.parse('2026-10-05T12:00:00Z') + m * 60000).toISOString();
-const comment = (m, body, login = BOT) => ({ created_at: t(m), user: { login }, body });
+const comment = (m, body, login = BOT) => ({ created_at: t(m), user: { login, ...restAccount(login) }, body });
 const reviewBody = (head, findings, verdict = '🔁 review — changes requested') => `${verdict}
 
 Recorded by agent (unattended review-loop) via the declared \`review-pr\` operation (#3035).
@@ -162,7 +163,7 @@ describe('coroner change-request IO', () => {
 
   it('runCoroner puts changeRequests right after errorRates when gh is available', () => {
     const env = Object.fromEntries(['JOBS', 'JOBS_ARCHIVE', 'PROJECTS', 'DAEMON_DIR', 'VERIFY_LOG', 'ADMISSION', 'LANES', 'STATE', 'COORD', 'BACKLOG', 'RECEIPTS'].map((k) => [`WE_CORONER_${k}`, join(root, k.toLowerCase())]));
-    const gh = (args) => /pulls\?state=all/.test(args.at(-1)) ? [{ number: 5, created_at: '2026-10-05T12:30:00Z', merged_at: null, head: { ref: 'lane/item-1' }, user: { login: 'chalbert' } }]
+    const gh = (args) => /pulls\?state=all/.test(args.at(-1)) ? [{ number: 5, created_at: '2026-10-05T12:30:00Z', merged_at: null, head: { ref: 'lane/item-1' }, user: { login: 'chalbert', ...restAccount('chalbert') } }]
       : /issues\/5\/comments/.test(args.at(-1)) ? [[comment(40, reviewBody('h1', [['scripts/a.mjs', 1, 'Bug']]))]]
         : /pulls\/5\/commits/.test(args.at(-1)) ? [commit('h1', 0), commit('h2', 50)] : /pulls\/5\/files/.test(args.at(-1)) ? [{ filename: 'scripts/a.mjs', additions: 1, deletions: 0 }] : null;
     const { metrics } = runCoroner(['--since=2026-10-05T12:00:00Z', '--until=2026-10-05T14:00:00Z', '--json', '--no-save'], { env, home: root, gh });

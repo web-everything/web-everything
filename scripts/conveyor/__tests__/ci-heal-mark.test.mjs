@@ -7,6 +7,7 @@
  *   drift) and that only a LEADING marker counts (a human quoting it never inflates the tally). #3383 — also pins
  *   that ONLY a trusted author (automation or the repo operator) counts at all.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,7 +25,7 @@ import { budgetBlockedMessage } from '../../lib/gh-throttle.mjs';
 
 import * as reviewLabel from '../../review-set-label.mjs';
 
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 
 describe('countCiHealComments — the durable, restart-surviving CI-heal attempt count (#2666)', () => {
   it('counts one per comment whose LEADING line is the marker', () => {
@@ -56,7 +57,7 @@ describe('countCiHealComments — the durable, restart-surviving CI-heal attempt
   });
 
   it('a CI-heal marker posted by the repo operator still counts', () => {
-    expect(countCiHealComments([{ body: `${CI_HEAL_COMMENT_MARKER}\n\nrebased`, author: { login: 'chalbert' } }])).toBe(1);
+    expect(countCiHealComments([{ body: `${CI_HEAL_COMMENT_MARKER}\n\nrebased`, author: { login: 'chalbert', ...gqlAccount('chalbert') } }])).toBe(1);
   });
 });
 
@@ -229,7 +230,7 @@ describe('CI-heal acceptance replay through the actual CLI', () => {
       git('remote', 'add', 'origin', dir);
       const { buildVerdictComment } = reviewLabel;
       const state = { state: 'OPEN', headRefOid: healedHead, headRefName: 'lane', labels: [{ name: 'review:accepted' }],
-        comments: [{ id: 'IC_review', author: scenario === 'human' ? { login: 'chalbert' } : AUTOMATION, body: buildVerdictComment({ to: 'accepted', actor: 'reviewer', headSha: reviewedHead, reviewedDiff, ...(scenario === 'human' ? { to: 'clear-human', clearerId: 'operator' } : {}) }) }] };
+        comments: [{ id: 'IC_review', author: scenario === 'human' ? { login: 'chalbert', ...gqlAccount('chalbert') } : AUTOMATION, body: buildVerdictComment({ to: 'accepted', actor: 'reviewer', headSha: reviewedHead, reviewedDiff, ...(scenario === 'human' ? { to: 'clear-human', clearerId: 'operator' } : {}) }) }] };
       if (scenario === 'missing') state.comments = [];
       writeFileSync(join(dir, 'state.json'), JSON.stringify(state));
       mkdirSync(join(dir, 'bin'));

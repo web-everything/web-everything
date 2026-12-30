@@ -5,6 +5,7 @@
  *   malformed file on the shared host dir is skipped rather than breaking every tick's flush. The end-to-end
  *   flush (post / dedupe / moot / bound) is pinned through its real caller in `ci-heal-pr-dispatch.test.mjs`.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -91,10 +92,10 @@ describe('recordOwedWrite / readOwedWrites / clearOwedWrite', () => {
 describe('owedWriteAlreadyLive', () => {
   const rec = { kind: 'ci-heal', headSha: HEAD, body: 'MARK\nhead: ' + HEAD + '\n\nbody' };
   it('matches only a TRUSTED, marker-leading comment for the SAME head', () => {
-    expect(owedWriteAlreadyLive([{ body: rec.body, author: { login: 'web-everything' } }], rec)).toBe(true);
+    expect(owedWriteAlreadyLive([{ body: rec.body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }], rec)).toBe(true);
     expect(owedWriteAlreadyLive([{ body: rec.body, author: { login: 'mallory' } }], rec)).toBe(false);
-    expect(owedWriteAlreadyLive([{ body: `> ${rec.body}`, author: { login: 'web-everything' } }], rec)).toBe(false);
-    expect(owedWriteAlreadyLive([{ body: 'MARK\n\nno head line', author: { login: 'web-everything' } }], rec)).toBe(false);
+    expect(owedWriteAlreadyLive([{ body: `> ${rec.body}`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }], rec)).toBe(false);
+    expect(owedWriteAlreadyLive([{ body: 'MARK\n\nno head line', author: { login: 'web-everything', ...gqlAccount('web-everything') } }], rec)).toBe(false);
   });
 });
 
@@ -185,7 +186,7 @@ it('xp0lsdi: distinct attempt writes survive repeated failures and never age out
       attemptId, body: `🩹 conveyor CI-heal — failed attempt\nhead: ${HEAD}\nattempt: ${attemptId}` }, { dir, now: 1 });
     expect(readOwedWrites({ dir })).toHaveLength(2);
     const records = readOwedWrites({ dir });
-    expect(owedWriteAlreadyLive([{ body: records[0].body, author: { login: 'web-everything' } }], records[1])).toBe(false);
+    expect(owedWriteAlreadyLive([{ body: records[0].body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }], records[1])).toBe(false);
     const out = flushOwedWrites({ dir, repo: 'we', now: 99_999_999, maxAgeMs: 1, maxAttempts: 0,
       exec: () => { throw new Error('unreachable'); } });
     expect(out.kept).toHaveLength(2);

@@ -1,3 +1,4 @@
+import { gqlAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,12 +24,12 @@ function execFor({ head = HEAD, diff = PLAIN, calls = [] } = {}) {
   return (cmd, args) => {
     calls.push([cmd, args]);
     if (cmd === 'gh') return JSON.stringify({ headRefOid: head, headRefName: 'lane/x',
-      comments: [{ viewerDidAuthor: true, body: `<!-- reviewed-sha: ${head} -->` }] });
+      comments: [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${head} -->` }] });
     return args[0] === 'diff' ? `${diff.join('\0')}\0` : '';
   };
 }
 const gate = (labels, options = {}) => decideDrainReviewGate({ labels, escalate: true },
-  { pr: 6021, repo: REPO, readComments: () => [{ viewerDidAuthor: true, body: `<!-- reviewed-sha: ${HEAD} -->` }], local: true, cwd: '/fixture', exec: execFor(), ...options });
+  { pr: 6021, repo: REPO, readComments: () => [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${HEAD} -->` }], local: true, cwd: '/fixture', exec: execFor(), ...options });
 const trusted = (files, extra = {}) => ({ files, filesComplete: true, listedHeadSha: HEAD, ...extra });
 
 describe('decideDrainReviewGate — review label × workflow edit', () => {
@@ -57,7 +58,7 @@ describe('decideDrainReviewGate — review label × workflow edit', () => {
   }
   it('none, with escalation off: a non-workflow diff merges', () => {
     expect(decideDrainReviewGate({ labels: [], escalate: false },
-      { pr: 6021, repo: REPO, readComments: () => [{ viewerDidAuthor: true, body: `<!-- reviewed-sha: ${HEAD} -->` }], local: true, cwd: '/fixture', exec: execFor(), ...trusted(PLAIN) }).action).toBe('merge');
+      { pr: 6021, repo: REPO, readComments: () => [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${HEAD} -->` }], local: true, cwd: '/fixture', exec: execFor(), ...trusted(PLAIN) }).action).toBe('merge');
   });
   it('the setting off lifts the hold for a workflow diff on an accepted PR', () => {
     expect(gate(LABELS.accepted, trusted(WORKFLOW, { workflowEditSetting: 'off' })).action).toBe('merge');
@@ -87,7 +88,7 @@ describe('decideDrainReviewGate — a listing is trusted only with explicit comp
   it('a failed pinned read defers, never merges', () => {
     const exec = vi.fn((cmd, args) => {
       if (cmd === 'git') throw new Error('bad object');
-      return JSON.stringify({ headRefOid: HEAD, comments: [{ viewerDidAuthor: true, body: `<!-- reviewed-sha: ${HEAD} -->` }] });
+      return JSON.stringify({ headRefOid: HEAD, comments: [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${HEAD} -->` }] });
     });
     expect(gate(LABELS.accepted, { files: PLAIN, exec })).toMatchObject({ action: 'defer', applyLabel: null,
       reason: expect.stringContaining('workflow-edit change list unreadable') });
@@ -150,7 +151,7 @@ describe('decideDrainReviewGate — production wiring', () => {
     expect(v.listedHeadSha).toBe(HEAD);
     const calls = [];
     const result = gate(LABELS.accepted, { files: v.listedFiles, filesComplete: v.listedFilesComplete,
-      listedHeadSha: v.listedHeadSha, readComments: () => [{ viewerDidAuthor: true, body: `<!-- reviewed-sha: ${HEAD} -->` }], exec: execFor({ calls }) });
+      listedHeadSha: v.listedHeadSha, readComments: () => [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${HEAD} -->` }], exec: execFor({ calls }) });
     expect(result.action).toBe('merge');
     expect(calls.some(([cmd]) => cmd === 'git')).toBe(false);
   });
@@ -159,7 +160,7 @@ describe('decideDrainReviewGate — production wiring', () => {
     expect(v.listedFilesComplete).toBe(false);
     const calls = [];
     gate(LABELS.accepted, { files: v.listedFiles, filesComplete: v.listedFilesComplete,
-      listedHeadSha: v.listedHeadSha, readComments: () => [{ viewerDidAuthor: true, body: `<!-- reviewed-sha: ${HEAD} -->` }], exec: execFor({ diff: WORKFLOW, calls }) });
+      listedHeadSha: v.listedHeadSha, readComments: () => [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${HEAD} -->` }], exec: execFor({ diff: WORKFLOW, calls }) });
     expect(calls.some(([cmd, args]) => cmd === 'git' && args[0] === 'diff')).toBe(true);
   });
   it('both drain call sites pass the listing evidence through workflowReadOptions', () => {

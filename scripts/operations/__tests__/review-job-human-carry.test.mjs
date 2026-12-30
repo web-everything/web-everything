@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { createReviewJobIo, runReviewJob } from '../review-job.mjs';
 import { planReviewDispatch } from '../review-dispatch.mjs';
@@ -9,7 +10,7 @@ import { run as runCarryCli } from '../../conveyor/human-clearance-carry-cli.mjs
 const fromSha = 'a'.repeat(40), toSha = 'b'.repeat(40), fingerprint = 'c'.repeat(64);
 const job = { pr: 1, repo: 'web-everything/web-everything' };
 const carried = { fromSha, toSha, fingerprint };
-const trusted = body => ({ author: { login: 'chalbert' }, body });
+const trusted = body => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body });
 // #6606: a carry needs a publishable red-team result on the source head. This is the canonical policy-clear result,
 // with the gate decision bound to it (a gates-only carry is no longer carried).
 const clearFrom = `<!-- we:red-team-advisory pr=1 rev=${fromSha} -->\n\nRed team not required on this head: not owed (stored review)`;

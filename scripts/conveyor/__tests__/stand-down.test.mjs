@@ -15,6 +15,7 @@
  *   nothing invokes is the #3095 defect arriving by a different door, and prose is exactly where that rot is
  *   invisible.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, mkdtempSync, writeFileSync, rmSync, mkdirSync, existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -42,7 +43,7 @@ const { default: standDownSource } = await vi.importActual('../stand-down.mjs?ra
 // #3383 — every counter now also requires a TRUSTED author (`we:scripts/lib/marker-authorship.mjs`). This is the
 // real automation login, confirmed live (`web-everything/web-everything#2578`/`#2602`/`#2607`); fixtures below that
 // exercise "a legitimate marker counts" attach it explicitly rather than relying on an implicit default.
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 
 describe('the marker — single-sourced, and distinct from its two siblings (#3296)', () => {
   it('build and count share ONE marker, so posting and counting can never drift', () => {
@@ -225,9 +226,9 @@ describe('standDownComments and standDownReason — reading a stand-down comment
 describe('countTerminalStandDowns — excludes ONLY a SUPERSEDED, SELF-AUTHORED watcher marker', () => {
   // `viewerDidAuthor` is GitHub's own per-comment flag (`gh pr view --json comments`): true only when the
   // authenticated identity running the conveyor wrote the comment. Not forgeable from a comment body.
-  const watcherStandDown = { body: buildStandDownComment({ actor: WATCHER_STAND_DOWN_ACTOR, reason: 'conflict' }), viewerDidAuthor: true };
-  const supersede = { body: `${SUPERSEDE_STAND_DOWN_MARKER}\n\nrouted to a fix agent`, viewerDidAuthor: true };
-  const fixAgentStandDown = { body: buildStandDownComment({ actor: 'conveyor fix agent', reason: 'needs-judgment' }), viewerDidAuthor: true };
+  const watcherStandDown = { body: buildStandDownComment({ actor: WATCHER_STAND_DOWN_ACTOR, reason: 'conflict' }), viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } };
+  const supersede = { body: `${SUPERSEDE_STAND_DOWN_MARKER}\n\nrouted to a fix agent`, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } };
+  const fixAgentStandDown = { body: buildStandDownComment({ actor: 'conveyor fix agent', reason: 'needs-judgment' }), viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } };
 
   it('a watcher stand-down followed by the watch\'s own supersede comment is NOT terminal', () => {
     expect(countTerminalStandDowns([watcherStandDown, supersede])).toBe(0);
@@ -246,7 +247,7 @@ describe('countTerminalStandDowns — excludes ONLY a SUPERSEDED, SELF-AUTHORED 
     // Trusted (the OPERATOR'S login — my broader isTrustedMarkerAuthor accepts it) but NOT self-authored under
     // this file's own narrower isSelfAuthored (matches AUTOMATION_LOGINS, never the operator) — so neither
     // supersede path applies and it stays an ordinary trusted terminal stand-down.
-    const trustedNotWatcherSelf = { body: watcherStandDown.body, viewerDidAuthor: false, author: { login: 'chalbert' } };
+    const trustedNotWatcherSelf = { body: watcherStandDown.body, viewerDidAuthor: false, author: { login: 'chalbert', ...gqlAccount('chalbert') } };
     expect(countTerminalStandDowns([trustedNotWatcherSelf, supersede])).toBe(1);
   });
 
@@ -275,7 +276,7 @@ describe('countTerminalStandDowns — excludes ONLY a SUPERSEDED, SELF-AUTHORED 
   });
 
   it('a human\'s /finish stand-down (default actor), posted by the operator, stays terminal', () => {
-    const humanStandDown = { body: buildStandDownComment({ reason: 'gate-red' }), author: { login: 'chalbert' } };
+    const humanStandDown = { body: buildStandDownComment({ reason: 'gate-red' }), author: { login: 'chalbert', ...gqlAccount('chalbert') } };
     expect(countTerminalStandDowns([humanStandDown, supersede])).toBe(1);
   });
 
@@ -307,15 +308,15 @@ describe('countTerminalStandDowns — excludes ONLY a SUPERSEDED, SELF-AUTHORED 
 // `AUTOMATION_LOGINS`'s own docblock for the full incident.
 describe('isSelfAuthored — author.login is the READ-stable signal, viewerDidAuthor is an additional accepted path (xaer296)', () => {
   it('a real comment shape (author.login, no viewerDidAuthor at all) is recognized — the actual production shape', () => {
-    expect(isSelfAuthored({ author: { login: AUTOMATION_LOGINS[0] } })).toBe(true);
+    expect(isSelfAuthored({ author: { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) } })).toBe(true);
   });
 
   it('is case-insensitive on the login', () => {
-    expect(isSelfAuthored({ author: { login: AUTOMATION_LOGINS[0].toUpperCase() } })).toBe(true);
+    expect(isSelfAuthored({ author: { login: AUTOMATION_LOGINS[0].toUpperCase(), ...gqlAccount(AUTOMATION_LOGINS[0].toUpperCase()) } })).toBe(true);
   });
 
   it('a DIFFERENT author (a human, e.g. the repo operator) is not self-authored, even with no viewerDidAuthor field', () => {
-    expect(isSelfAuthored({ author: { login: 'chalbert' } })).toBe(false);
+    expect(isSelfAuthored({ author: { login: 'chalbert', ...gqlAccount('chalbert') } })).toBe(false);
   });
 
   it('viewerDidAuthor: true is STILL accepted (widened, not replaced) — a reader that genuinely is the posting identity', () => {
@@ -323,7 +324,7 @@ describe('isSelfAuthored — author.login is the READ-stable signal, viewerDidAu
   });
 
   it('viewerDidAuthor: false with no matching login is not self-authored (both signals must fail together)', () => {
-    expect(isSelfAuthored({ viewerDidAuthor: false, author: { login: 'chalbert' } })).toBe(false);
+    expect(isSelfAuthored({ viewerDidAuthor: false, author: { login: 'chalbert', ...gqlAccount('chalbert') } })).toBe(false);
   });
 
   it('a bare string or missing author is never self-authored', () => {
@@ -335,7 +336,7 @@ describe('isSelfAuthored — author.login is the READ-stable signal, viewerDidAu
   // The exact real shape observed on `#2549`'s own thread (`gh pr view --json comments`): `viewerDidAuthor`
   // absent from the object entirely in some `gh` versions' output, `author.login` always present.
   it('the exact real #2549 shape resolves self-authored (regression pin for the live incident)', () => {
-    const realShape = { author: { login: 'web-everything' }, body: '🛑 conveyor fix — stood down, human judgment needed' };
+    const realShape = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: '🛑 conveyor fix — stood down, human judgment needed' };
     expect(isSelfAuthored(realShape)).toBe(true);
   });
 });
@@ -352,12 +353,12 @@ describe('countStandDownComments — a forged marker from a random commenter mus
   });
 
   it('the SAME marker posted by the automation login still counts', () => {
-    const real = { body: buildStandDownComment({ reason: 'gate-red' }), author: { login: 'web-everything' } };
+    const real = { body: buildStandDownComment({ reason: 'gate-red' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     expect(countStandDownComments([real])).toBe(1);
   });
 
   it('the SAME marker posted by the repo operator still counts', () => {
-    const real = { body: buildStandDownComment({ reason: 'gate-red' }), author: { login: 'chalbert' } };
+    const real = { body: buildStandDownComment({ reason: 'gate-red' }), author: { login: 'chalbert', ...gqlAccount('chalbert') } };
     expect(countStandDownComments([real])).toBe(1);
   });
 });
@@ -550,7 +551,7 @@ it('builds a durable stand-down for an exhausted CI-heal loop', () => {
 describe('stand-down head lapse', () => {
   const old = '27dfad20a631ff4a3ea0d60fe8da01f6e18fe07d';
   const head = '922a19a18cd6f25f6838b98b79127277247bd5bc';
-  const trusted = (body) => ({ body, author: { login: 'web-everything' } });
+  const trusted = (body) => ({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
   const legacy = trusted(buildStandDownComment({ reason: 'fix-loop-exhausted', detail: `Head: ${old}.` }));
   it('lapses the #5045 legacy head only when it moves', () => {
     expect(standDownHead(legacy.body)).toBe(old);
@@ -655,7 +656,7 @@ it('lapses only trusted current-head exhaustion when the red-main predicate prov
 // #6469 live: the fixer stood down (gate-red) on an out-of-diff test timeout and nothing re-armed it, because the
 // classifier only read "red only on ... host load" wording. Pins the evidence shape that now counts as a load flake.
 describe('out-of-diff timeout stand-down is a re-armable load-flake hold (#6469)', () => {
-  const author = { login: AUTOMATION_LOGINS[0] };
+  const author = { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) };
   const mk = (detail) => ({ body: buildStandDownComment({ reason: 'gate-red', detail }), createdAt: '2026-11-08T01:22:11Z', author });
   const LIVE = "constellation-ownership.test.mjs 'runs classify --json against git ls-files' timed out at 15000ms (unrelated to this change; same timeout on 81ab808ef); all 515 other tests incl. review-red-team-on-skip pass";
   it('the exact #6469 text reads as a redispatch load-flake hold, not a terminal stand-down', () => {

@@ -1,5 +1,6 @@
 // @vitest-environment node
 // required-workflows refusal (ruleset 24930207).
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, readFileSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,7 +18,7 @@ function execFor(graphql = false) {
   return (cmd, args) => {
     if (cmd === 'git') return args[0] === 'diff' ? 'src/a.js\0' : '';
     // RL A0: enqueue needs head-bound red-team proof; serve a trusted policy-clear for PR 42 on HEAD.
-    if (args[0] === 'api' && args.includes('--slurp')) return JSON.stringify([[{ author: { login: 'web-everything' }, body: `${redTeamMarker(42, HEAD)}\nRed team not required on this head: card-only diff.` }]]);
+    if (args[0] === 'api' && args.includes('--slurp')) return JSON.stringify([[{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `${redTeamMarker(42, HEAD)}\nRed team not required on this head: card-only diff.` }]]);
     if (args[1] === 'comment') return '';
     // Pass live admission so the strategy reaches the required-workflows refusal under test.
     if (args[1] === 'view') return JSON.stringify({ id: 'PR_ID', headRefOid: HEAD, baseRefName: 'main', labels: ['ready-to-merge'] });

@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -211,7 +212,7 @@ describe('reconcile ownership', () => {
     expect(result.dispatch[0].why).toMatch(/must be left alone/);
   });
   it('keeps the CodeQL heal under its own escalation and cap', () => {
-    const author = { login: 'web-everything' };
+    const author = { login: 'web-everything', ...gqlAccount('web-everything') };
     const escalated = reconcileCodeql({ comments: [{ body: buildCiHealEscalationComment({ headSha: 'abc123', outcome: 'needs-human', reason: 'cannot fix' }), author }] });
     expect(escalated.dispatch).toEqual([]);
     expect(escalated.refusals).toEqual([expect.objectContaining({ kind: 'ci-heal-escalated' })]);

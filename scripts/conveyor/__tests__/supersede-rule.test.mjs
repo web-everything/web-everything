@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -182,7 +183,7 @@ describe('planSupersedeHolds', () => {
   it('ignores a superseder also listed open', () => expect(plan({ openPrs: [fixture.open, { number: 4532 }] })).toEqual([]));
   it('ignores targets not open', () => expect(plan({ openPrs: [] })).toEqual([]));
   it.each([['web-everything', []], ['rando', [hold]]])('trusts only authorized hold authors: %s', (login, expected) => {
-    const comment = { body: buildSupersededStandDownComment(hold), author: { login } };
+    const comment = { body: buildSupersededStandDownComment(hold), author: { login, ...gqlAccount(login) } };
     expect(plan({ openPrs: [{ ...fixture.open, comments: [...fixture.open.comments, comment] }] })).toEqual(expected);
   });
   // PR #4560 advisory (security): a merged PR's body stays editable by its author, so only a trusted author's marker counts.
@@ -283,7 +284,7 @@ describe('superseded stand-down contract', () => {
     expect(SUPERSEDED_LABEL).toBe('superseded');
   });
   it.each([['web-everything', 1, [4532]], ['rando', 0, []]])('enforces trust for %s', (login, count, by) => {
-    const c = { id: 'IC_superseded', body, author: { login } };
+    const c = { id: 'IC_superseded', body, author: { login, ...gqlAccount(login) } };
     expect(countUnresolvedStandDowns([c])).toBe(count);
     expect(supersedeHoldsOn([c])).toEqual(by);
     if (count) expect(latestUnresolvedStandDown([c])).toBe(c);

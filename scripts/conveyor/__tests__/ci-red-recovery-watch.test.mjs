@@ -7,6 +7,7 @@
  *   ALREADY HANDLED. CORRECTED mid-build from an earlier `gh run rerun` design — see `main-red-recovery.mjs`'s
  *   own file header for why a rebase onto `main`, not a rerun of the same stale commit, is the real mechanism.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { homedir } from 'node:os';
 import { REPO_ROOT } from '../../operations/dispatch-lane-io.mjs';
@@ -927,9 +928,9 @@ describe('ci-red-recovery-watch — buildHungCiComment / countHungCiComments', (
 
   it('counts only a trusted marker comment naming THIS head sha', () => {
     const comments = [
-      { body: buildHungCiComment({ headSha: 'deadbeef2636' }), author: { login: 'web-everything' } },
-      { body: buildHungCiComment({ headSha: 'deadbeef2636' }), author: { login: 'web-everything' } },
-      { body: buildHungCiComment({ headSha: 'a-different-sha' }), author: { login: 'web-everything' } }, // a stale attempt against an OLD sha — must not count
+      { body: buildHungCiComment({ headSha: 'deadbeef2636' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { body: buildHungCiComment({ headSha: 'deadbeef2636' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { body: buildHungCiComment({ headSha: 'a-different-sha' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } }, // a stale attempt against an OLD sha — must not count
       { body: buildHungCiComment({ headSha: 'deadbeef2636' }), author: { login: 'some-random-user' } }, // untrusted author — a forged marker
       { body: 'unrelated comment' },
     ];
@@ -1128,8 +1129,8 @@ describe('ci-red-recovery-watch — sweepHungCiRecovery', () => {
   it('a run whose cancel+rerun keeps FAILING still trips the cap after maxRetriesPerSha attempts, then escalates via cancelOnly — never hammers gh with another rerun', () => {
     // Simulates tick N+1 reading back the durable failure markers ticks 1..maxRetriesPerSha posted.
     const readComments = () => [
-      { body: buildHungCiComment({ headSha: 'deadbeef2636', jobName: 'test-shard (1)', ok: false, action: 'cancel-failed', error: 'permission denied' }), author: { login: 'web-everything' } },
-      { body: buildHungCiComment({ headSha: 'deadbeef2636', jobName: 'test-shard (1)', ok: false, action: 'cancel-failed', error: 'permission denied' }), author: { login: 'web-everything' } },
+      { body: buildHungCiComment({ headSha: 'deadbeef2636', jobName: 'test-shard (1)', ok: false, action: 'cancel-failed', error: 'permission denied' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { body: buildHungCiComment({ headSha: 'deadbeef2636', jobName: 'test-shard (1)', ok: false, action: 'cancel-failed', error: 'permission denied' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     ];
     const cancelAndRerun = vi.fn();
     const cancelOnly = vi.fn(() => ({ ok: true, action: 'cancelled-no-rerun' }));
@@ -1147,8 +1148,8 @@ describe('ci-red-recovery-watch — sweepHungCiRecovery', () => {
 
   it('dispatches hung-cap-escalate (cancelOnly, never cancelAndRerun) once the durable per-sha comment count already hit the cap', () => {
     const readComments = () => [
-      { body: buildHungCiComment({ headSha: 'deadbeef2636' }), author: { login: 'web-everything' } },
-      { body: buildHungCiComment({ headSha: 'deadbeef2636' }), author: { login: 'web-everything' } },
+      { body: buildHungCiComment({ headSha: 'deadbeef2636' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { body: buildHungCiComment({ headSha: 'deadbeef2636' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     ];
     const cancelAndRerun = vi.fn();
     const cancelOnly = vi.fn(() => ({ ok: true, action: 'cancelled-no-rerun' }));
@@ -1166,8 +1167,8 @@ describe('ci-red-recovery-watch — sweepHungCiRecovery', () => {
 
   it('a NEW push (different head sha) starts the SHA cap fresh — the old sha\'s exhausted count never carries over', () => {
     const readComments = () => [
-      { body: buildHungCiComment({ headSha: 'an-old-sha', jobName: 'some-other-job' }), author: { login: 'web-everything' } },
-      { body: buildHungCiComment({ headSha: 'an-old-sha', jobName: 'some-other-job' }), author: { login: 'web-everything' } },
+      { body: buildHungCiComment({ headSha: 'an-old-sha', jobName: 'some-other-job' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { body: buildHungCiComment({ headSha: 'an-old-sha', jobName: 'some-other-job' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     ];
     const cancelAndRerun = vi.fn(() => ({ ok: true, action: 'cancelled-and-rerun' }));
     const result = sweepHungCiRecovery({
@@ -1182,7 +1183,7 @@ describe('ci-red-recovery-watch — sweepHungCiRecovery', () => {
   it('routes a repeat-hang dispatch to cancelOnly, never cancelAndRerun, and posts the escalation marker', () => {
     const readComments = () => [
       // a PRIOR attempt on this SAME job, against a DIFFERENT (now-superseded) sha — the repeat-hang signal.
-      { body: buildHungCiComment({ headSha: 'an-old-sha', jobName: 'test-shard (1)' }), author: { login: 'web-everything' } },
+      { body: buildHungCiComment({ headSha: 'an-old-sha', jobName: 'test-shard (1)' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     ];
     const cancelAndRerun = vi.fn();
     const cancelOnly = vi.fn(() => ({ ok: true, action: 'cancelled-no-rerun' }));
@@ -1228,15 +1229,15 @@ describe('ci-red-recovery-watch — run-not-found retrigger acceptance', () => {
         headSha: kind === 'repeat-hang' ? 'old-head' : PR_2636_HUNG.headRefOid,
         jobName: 'test-shard (1)',
       });
-      comments.push({ body, author: { login: 'web-everything' } });
-      if (kind === 'hung-cap-escalate') comments.push({ body, author: { login: 'web-everything' } });
+      comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
+      if (kind === 'hung-cap-escalate') comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     }
     const cancelAndRerun = vi.fn(() => missingRun);
     const cancelOnly = vi.fn(() => missingRun);
     const trigger = vi.fn(() => outcome);
     // Read back the actual production builder output on the next tick, as GitHub would.
     const postComment = vi.fn((_pr, options) => {
-      comments.push({ body: buildHungCiComment(options), author: { login: 'web-everything' } });
+      comments.push({ body: buildHungCiComment(options), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     });
     // The workflow run's current attempt, as GitHub reports it; a re-run keeps the run id and head sha and bumps it.
     const state = { attempt: 1 };
@@ -1327,7 +1328,7 @@ describe('ci-red-recovery-watch — run-not-found retrigger acceptance', () => {
     expect(bodyHasExactLine(body, 'reason: run-already-completed')).toBe(false);
     expect(body.split(/\r|\n|\u2028/).filter((l) => l.startsWith('run: '))).toEqual(['run: 7']);
     expect(body.split('\n').filter((l) => l.startsWith('job: '))).toHaveLength(1);
-    expect(countHungCiCommentsByJob([{ body, author: { login: 'web-everything' } }], evil)).toBe(1);
+    expect(countHungCiCommentsByJob([{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }], evil)).toBe(1);
   });
 
   // Operator send-back (PR #6719, run attempt): a workflow re-run reuses the run id AND head sha, so a handled
@@ -1336,7 +1337,7 @@ describe('ci-red-recovery-watch — run-not-found retrigger acceptance', () => {
     const RUN = 36161558017;
     const handledMarker = (extra = {}) => ({
       body: buildHungCiComment({ runId: RUN, headSha: PR_2636_HUNG.headRefOid, jobName: 'test-shard (1)', reason: 'run-already-completed', ...extra }),
-      author: { login: 'web-everything' },
+      author: { login: 'web-everything', ...gqlAccount('web-everything') },
     });
 
     it('marker for attempt 1, failing attempt 2 on the same run id + sha: recovery still runs', () => {
@@ -1497,7 +1498,7 @@ describe('ci-red-recovery-watch — run-not-found retrigger acceptance', () => {
         runId: 36161558017, headSha: PR_2636_HUNG.headRefOid, kind,
         jobName: forgedJob(36161558017, PR_2636_HUNG.headRefOid),
       }),
-      author: { login: 'web-everything' },
+      author: { login: 'web-everything', ...gqlAccount('web-everything') },
     });
     f.cancelOnly.mockReturnValue({ ok: true, action: 'cancelled-no-rerun' });
     const result = sweepHungCiRecovery(f.options);
@@ -1514,7 +1515,7 @@ describe('ci-red-recovery-watch — run-not-found retrigger acceptance', () => {
     const f = fixture('hung-cap-escalate');
     f.comments.push({
       body: buildHungCiComment({ headSha, runId, jobName: 'test-shard (1)', reason: 'run-already-completed' }),
-      author: { login: 'web-everything' },
+      author: { login: 'web-everything', ...gqlAccount('web-everything') },
     });
     f.cancelOnly.mockReturnValue({ ok: true, action: 'cancelled-no-rerun' });
     const result = sweepHungCiRecovery(f.options);
@@ -1556,7 +1557,7 @@ describe('ci-red-recovery-watch — run-not-found retrigger acceptance', () => {
     const f = fixture('hung-cancel-rerun');
     f.comments.push({
       body: buildHungCiComment({ headSha, reason: markerReason, runId, jobName: 'another-job', ...triggered }),
-      author: { login: 'web-everything' },
+      author: { login: 'web-everything', ...gqlAccount('web-everything') },
     });
     expect(sweepHungCiRecovery(f.options).applied).toEqual([expect.objectContaining(triggered)]);
     expect(f.trigger).toHaveBeenCalledTimes(1);
@@ -1673,9 +1674,9 @@ describe('ci-red-recovery-watch — run-not-found retrigger acceptance', () => {
 describe('ci-red-recovery-watch — countHungCiCommentsByJob', () => {
   it('counts a trusted marker naming this job, ACROSS different shas — a rebase must never reset this count', () => {
     const comments = [
-      { body: buildHungCiComment({ headSha: 'sha-1', jobName: 'test-shard (1)' }), author: { login: 'web-everything' } },
-      { body: buildHungCiComment({ headSha: 'sha-2', jobName: 'test-shard (1)' }), author: { login: 'web-everything' } }, // different sha, SAME job — still counts
-      { body: buildHungCiComment({ headSha: 'sha-2', jobName: 'test-shard (2)' }), author: { login: 'web-everything' } }, // a different job — must not count
+      { body: buildHungCiComment({ headSha: 'sha-1', jobName: 'test-shard (1)' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { body: buildHungCiComment({ headSha: 'sha-2', jobName: 'test-shard (1)' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } }, // different sha, SAME job — still counts
+      { body: buildHungCiComment({ headSha: 'sha-2', jobName: 'test-shard (2)' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } }, // a different job — must not count
       { body: buildHungCiComment({ headSha: 'sha-2', jobName: 'test-shard (1)' }), author: { login: 'some-random-user' } }, // untrusted author
     ];
     expect(countHungCiCommentsByJob(comments, 'test-shard (1)')).toBe(2);
@@ -1691,12 +1692,12 @@ describe('ci-red-recovery-watch — countHungCiCommentsByJob', () => {
   // EXACT pair this PR's own p95 comment names, "test" and "test-shard (1)", reproduced here directly.
   it('never lets job "test" falsely match a marker for the DIFFERENT, sibling job "test-shard (1)" (prefix collision)', () => {
     const comments = [
-      { body: buildHungCiComment({ headSha: 'sha-1', jobName: 'test-shard (1)' }), author: { login: 'web-everything' } },
+      { body: buildHungCiComment({ headSha: 'sha-1', jobName: 'test-shard (1)' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     ];
     expect(countHungCiCommentsByJob(comments, 'test')).toBe(0);
     // the reverse direction (a marker for "test" must not count toward "test-shard (1)" either) — same bug class.
     const reverseComments = [
-      { body: buildHungCiComment({ headSha: 'sha-1', jobName: 'test' }), author: { login: 'web-everything' } },
+      { body: buildHungCiComment({ headSha: 'sha-1', jobName: 'test' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     ];
     expect(countHungCiCommentsByJob(reverseComments, 'test-shard (1)')).toBe(0);
     // the SAME job name, verbatim, still counts — the fix must not become so strict it breaks the real case.
@@ -2149,8 +2150,8 @@ describe('ci-red-recovery-watch — sweepMissingRunRecovery (PR #2729 fixture: z
     const readHeadCommittedAt = () => '2026-09-26T14:20:26Z';
     const readAheadBy = () => 3;
     const readComments = () => [
-      { body: '🚦 conveyor missing-run-recovery\n\nsha: 19889a0edecfdf25794d39a868ff48f0860c6d39\nattempt 1', author: { login: 'web-everything' } },
-      { body: '🚦 conveyor missing-run-recovery\n\nsha: 19889a0edecfdf25794d39a868ff48f0860c6d39\nattempt 2', author: { login: 'web-everything' } },
+      { body: '🚦 conveyor missing-run-recovery\n\nsha: 19889a0edecfdf25794d39a868ff48f0860c6d39\nattempt 1', author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { body: '🚦 conveyor missing-run-recovery\n\nsha: 19889a0edecfdf25794d39a868ff48f0860c6d39\nattempt 2', author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     ];
     const trigger = vi.fn();
     const result = sweepMissingRunRecovery({
@@ -2185,7 +2186,7 @@ describe('ci-red-recovery-watch — sweepMissingRunRecovery (PR #2729 fixture: z
         readHeadCommittedAt: () => '2026-09-26T14:20:26Z', readComments: n => comments.get(n), now: NOW,
         trigger: (d, o) => pushMissingRunCommit(d, { ...o, exec, env: { GH_TOKEN: 'ghp_x' }, checkClaim: () => null }),
         // Mirror the durable marker the real postComment writes (trusted author, exact sha line).
-        postComment: (n, o) => comments.get(n).push({ body: `🚦 conveyor missing-run-recovery\n\nsha: ${o.headSha}\n${o.error}`, author: { login: 'web-everything' } }),
+        postComment: (n, o) => comments.get(n).push({ body: `🚦 conveyor missing-run-recovery\n\nsha: ${o.headSha}\n${o.error}`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }),
         clearLabel: () => false,
       });
       outcomes.push(result);
@@ -2217,7 +2218,7 @@ describe('ci-red-recovery-watch — sweepMissingRunRecovery (PR #2729 fixture: z
   };
   const STACKED_217 = (n) => ({
     body: `🚦 conveyor missing-run-recovery\n\nbranch: lane/xadunn9-wip-deeplinks\nsha: ${PR_217.headRefOid}\n\nconveyor missing-run-recovery attempted to trigger CI (pull-request-push) and it FAILED: PR is stacked or from a fork (base lane/xwtnr2y-sessions-page, head repo plateauapp/plateau-app); missing-run push recovery only handles same-repo PRs on main (attempt ${n})`,
-    author: { login: 'web-everything' },
+    author: { login: 'web-everything', ...gqlAccount('web-everything') },
   });
   it('plateau-app #217: stacked-refusal markers from the OLD base do not burn the cap after the retarget to main', () => {
     const trigger = vi.fn(() => ({ ok: true, action: 'pull-request-push', newHeadSha: 'c'.repeat(40) }));
@@ -2255,7 +2256,7 @@ describe('ci-red-recovery-watch — sweepMissingRunRecovery (PR #2729 fixture: z
   ])('stacked-refusal marker: %s', (_name, currentBase, markerBase, counts) => {
     const marker = (n) => ({
       body: `🚦 conveyor missing-run-recovery\n\nbranch: ${PR_217.headRefName}\nsha: ${PR_217.headRefOid}\n\nconveyor missing-run-recovery attempted to trigger CI (pull-request-push) and it FAILED: PR is stacked or from a fork (base ${markerBase}, head repo plateauapp/plateau-app); missing-run push recovery only handles same-repo PRs on main (attempt ${n})`,
-      author: { login: 'web-everything' },
+      author: { login: 'web-everything', ...gqlAccount('web-everything') },
     });
     const trigger = vi.fn(() => ({ ok: true, action: 'pull-request-push', newHeadSha: 'c'.repeat(40) }));
     const restack = vi.fn(() => ({ ok: true, action: 'stack-restack', newHeadSha: 'd'.repeat(40) }));
@@ -2287,8 +2288,8 @@ describe('ci-red-recovery-watch — sweepMissingRunRecovery (PR #2729 fixture: z
     labels: [{ name: 'review:pending' }, { name: 'merge-status:conflicting' }],
   };
   const PR_2793_PRIOR_ATTEMPTS = [
-    { body: '🚦 conveyor missing-run-recovery\n\nsha: 8be3bce0e51990837b7f9c016b407ec0f1657a1c\nattempt 1', author: { login: 'web-everything' } },
-    { body: '🚦 conveyor missing-run-recovery\n\nsha: 8be3bce0e51990837b7f9c016b407ec0f1657a1c\nattempt 2', author: { login: 'web-everything' } },
+    { body: '🚦 conveyor missing-run-recovery\n\nsha: 8be3bce0e51990837b7f9c016b407ec0f1657a1c\nattempt 1', author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+    { body: '🚦 conveyor missing-run-recovery\n\nsha: 8be3bce0e51990837b7f9c016b407ec0f1657a1c\nattempt 2', author: { login: 'web-everything', ...gqlAccount('web-everything') } },
   ];
 
   it('RED before the fix: #2793\'s real shape (mergeable CONFLICTING, empty rollup, 2 prior attempts) refuses missing-run-cap-exhausted', () => {
@@ -2406,7 +2407,7 @@ describe('ci-red-recovery-watch — check-scoped recovery (xd3dkzx live replay)'
     const readComments = (n) => {
       const c = fixture.candidates.find((x) => x.prNumber === n);
       const body = buildRebaseOntoMainComment({ headRefName: c.headRefName, headSha: c.headSha, ok: false, action: 'error', error: 'push failed' });
-      return Array.from({ length: DEFAULT_MAX_REBASE_RETRIES_PER_SHA }, () => ({ body, viewerDidAuthor: true }));
+      return Array.from({ length: DEFAULT_MAX_REBASE_RETRIES_PER_SHA }, () => ({ body, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }));
     };
     const refresh = vi.fn();
     const result = sweepCiRedRecovery({ ...commonReaders, apply: true, readComments, refresh, postComment: vi.fn() });
@@ -2420,7 +2421,7 @@ describe('ci-red-recovery-watch — check-scoped recovery (xd3dkzx live replay)'
     const comments = new Map();
     const refresh = vi.fn(() => ({ ok: false, action: 'error', error: 'push to lane/x failed (remote rejected)' }));
     const postComment = vi.fn((n, o) => comments.set(n, [...(comments.get(n) ?? []),
-      { viewerDidAuthor: true, createdAt: '2026-10-08T22:10:00Z', body: buildRebaseOntoMainComment(o) }]));
+      { viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-08T22:10:00Z', body: buildRebaseOntoMainComment(o) }]));
     for (let tick = 0; tick < 6; tick += 1) {
       sweepCiRedRecovery({ ...commonReaders, apply: true, readComments: (n) => comments.get(n) ?? [], readPriority: () => null,
         checkClaim: () => null, refresh, postComment });
@@ -2445,7 +2446,7 @@ describe('2026-10-10 recovery caps and stacked missing runs', async () => {
     { status: 'in_progress', updatedAt: '2026-10-10T20:21:00Z' },
   ];
   const refusal = 'push to lane/human-clearance-carry refused: fix-4784 holds the fix claim on PR #4784 (we) — conveyor fix: address review on PR #4784. Only the claim holder may push while it is live. Wait for its `fix-end`, or coordinate with fix-4784. See we:scripts/conveyor/fix-procedure.mjs.';
-  const marker = (extra = '', createdAt) => ({ viewerDidAuthor: true, createdAt,
+  const marker = (extra = '', createdAt) => ({ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt,
     body: `🔀 conveyor rebase-onto-main\n\nsha: ${sha}\n${extra}` });
   const stack = [
     { number: 4756, headRefName: 'lane/fixer-history-takeover', baseRefName: 'main' },
@@ -2535,7 +2536,7 @@ describe('2026-10-10 recovery caps and stacked missing runs', async () => {
       { status: 'completed', conclusion: 'failure', updatedAt: '2026-10-10T18:44:00Z' },
     ];
     const refresh = vi.fn(() => ({ ok: false, action: 'error', error: 'push to lane/red-main-fix failed (remote rejected)' }));
-    const postComment = vi.fn((n, o) => comments.push({ viewerDidAuthor: true, createdAt: '2026-10-10T21:00:00Z', body: core.buildRebaseOntoMainComment(o) }));
+    const postComment = vi.fn((n, o) => comments.push({ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-10T21:00:00Z', body: core.buildRebaseOntoMainComment(o) }));
     for (let tick = 0; tick < 6; tick += 1) {
       sweepCiRedRecovery({ apply: true, repo: 'web-everything/web-everything', requiredCheck: 'test',
         readOpenPrs: () => [{ number: 4522, headRefName: 'lane/red-main-fix', headRefOid: sha, statusCheckRollup: [failingCheck('2026-10-10T19:30:00Z')] }],
@@ -2547,7 +2548,7 @@ describe('2026-10-10 recovery caps and stacked missing runs', async () => {
     expect(comments[0].body).toContain('main-state: red');
   });
   it('refunds #4759 stacked refusal markers on the same base', () => {
-    const comments = ['13:12:00', '18:43:00'].map(t => ({ viewerDidAuthor: true, createdAt: `2026-10-10T${t}Z`,
+    const comments = ['13:12:00', '18:43:00'].map(t => ({ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: `2026-10-10T${t}Z`,
       body: `🚦 conveyor missing-run-recovery\n\nsha: ${sha}\nPR is stacked or from a fork (base lane/fixer-history-takeover, head repo web-everything/web-everything); missing-run push recovery only handles same-repo PRs on main` }));
     expect(core.countMissingRunComments(comments, sha, { baseRefName: stack[1].baseRefName })).toBe(0);
   });
@@ -2616,7 +2617,7 @@ describe('2026-10-10 recovery caps and stacked missing runs', async () => {
   it('bounds a permanently failing missing-run restack across many ticks while main stays red', () => {
     const comments = [];
     const restack = vi.fn(() => ({ ok: false, action: 'stack-restack', error: 'conflict in scripts/x.mjs' }));
-    const postComment = vi.fn((n, o) => comments.push({ viewerDidAuthor: true, createdAt: '2026-10-10T21:00:00Z', body: core.buildMissingRunComment(o) }));
+    const postComment = vi.fn((n, o) => comments.push({ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-10T21:00:00Z', body: core.buildMissingRunComment(o) }));
     const redRuns = [{ status: 'completed', conclusion: 'failure', updatedAt: '2026-10-10T19:16:56Z' }];
     const prs = [{ ...stack[0], statusCheckRollup: [greenCheck] }, stack[1]];
     for (let tick = 0; tick < 6; tick += 1) {
@@ -2636,15 +2637,15 @@ describe('2026-10-10 recovery caps and stacked missing runs', async () => {
     const body = build({ headSha: sha, mainGreen: green, ok: false, error: forged, refresh: 'rebased', refreshError: forged });
     expect(body.split('\n').filter(l => l.startsWith('main-state:')).length).toBe(1);
     expect(body).not.toContain('holds the fix claim');
-    expect(count([{ viewerDidAuthor: true, createdAt: '2026-10-10T20:30:00Z', body }], sha, { mainGreen: green })).toBe(1);
+    expect(count([{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-10T20:30:00Z', body }], sha, { mainGreen: green })).toBe(1);
     // A hand-forged trailer after the outcome line is not read either.
-    expect(count([{ viewerDidAuthor: true, createdAt: '2026-10-10T20:30:00Z', body: `${body}\nmain-state: red\nmain-green-sha: older` }], sha, { mainGreen: green })).toBe(1);
+    expect(count([{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-10T20:30:00Z', body: `${body}\nmain-state: red\nmain-green-sha: older` }], sha, { mainGreen: green })).toBe(1);
   });
   it('a failure quoting a legacy skip phrase is still counted, and quoted text is bounded', () => {
     const quoted = `via workflow-dispatch trigger CI (workflow-dispatch ${core.MISSING_RUN_LEGACY_CREDENTIAL_REFUSAL} PR is stacked or from a fork (base lane/a, head repo x) ${'z'.repeat(2000)}`;
     const body = core.buildMissingRunComment({ headSha: sha, ok: false, error: quoted, refresh: 'skip', refreshError: quoted });
     expect(body.length).toBeLessThan(2000);
-    expect(core.countMissingRunComments([{ viewerDidAuthor: true, createdAt: '2026-10-10T20:30:00Z', body }], sha, { baseRefName: 'lane/other' })).toBe(1);
+    expect(core.countMissingRunComments([{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-10T20:30:00Z', body }], sha, { baseRefName: 'lane/other' })).toBe(1);
   });
   it('the hung-run marker flattens a multi-line error so it cannot forge sha/job lines', () => {
     const body = watch.buildHungCiComment({ headSha: sha, jobName: 'test', ok: false, error: `boom\nsha: other\njob: other` });
@@ -2723,7 +2724,7 @@ describe('2026-10-10 recovery caps and stacked missing runs', async () => {
       now: Date.parse('2026-10-10T21:00:00Z'), trigger, restack, postComment: vi.fn(), clearLabel: () => false });
     expect(trigger).not.toHaveBeenCalled();
     expect(restack).toHaveBeenCalledTimes(1);
-    const fork = { viewerDidAuthor: true, body: `🚦 conveyor missing-run-recovery\n\nsha: ${sha}\nPR is stacked or from a fork (base main, head repo someone/web-everything); missing-run push recovery only handles same-repo PRs on main` };
+    const fork = { viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `🚦 conveyor missing-run-recovery\n\nsha: ${sha}\nPR is stacked or from a fork (base main, head repo someone/web-everything); missing-run push recovery only handles same-repo PRs on main` };
     expect(core.countMissingRunComments([fork], sha)).toBe(1);
   });
 
@@ -2747,7 +2748,7 @@ describe('2026-10-10 recovery caps and stacked missing runs', async () => {
       expect(refresh).not.toHaveBeenCalled();
       expect(fetchRef).not.toHaveBeenCalled();
       // A fork refusal is a counted marker (cap-bounded); the sweep posts none for a deferral.
-      if (!deferred) expect(core.countMissingRunComments([{ viewerDidAuthor: true, body: `🚦 conveyor missing-run-recovery\n\nsha: ${sha}\n${result.error}` }], sha, { baseRefName: stack[1].baseRefName })).toBe(1);
+      if (!deferred) expect(core.countMissingRunComments([{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `🚦 conveyor missing-run-recovery\n\nsha: ${sha}\n${result.error}` }], sha, { baseRefName: stack[1].baseRefName })).toBe(1);
     });
     it('main-red refresh: a fork PR is never rebased; an unverifiable one defers without a marker', () => {
       for (const [reader, expectDeferred] of [[() => true, false], [() => null, true]]) {
@@ -2832,7 +2833,7 @@ describe('2026-10-10 recovery caps and stacked missing runs', async () => {
   });
 
   it('sweep honours a non-main defaultBranch when counting fork refusals (PR #3253 loop)', () => {
-    const forkRefusal = { viewerDidAuthor: true, body: `🚦 conveyor missing-run-recovery\n\nsha: ${sha}\nPR is stacked or from a fork (base master, head repo someone/web-everything); missing-run push recovery only handles same-repo PRs on master` };
+    const forkRefusal = { viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `🚦 conveyor missing-run-recovery\n\nsha: ${sha}\nPR is stacked or from a fork (base master, head repo someone/web-everything); missing-run push recovery only handles same-repo PRs on master` };
     const result = sweepMissingRunRecovery({ repo: 'web-everything/web-everything', defaultBranch: 'master', maxRetriesPerSha: 1,
       readOpenPrs: () => [{ number: 7, headRefName: 'lane/fork-on-master', baseRefName: 'master', headRefOid: sha, statusCheckRollup: [] }],
       mainRuns: runs, readRequiredContexts: () => ['test'], readHeadCommittedAt: () => '2026-10-10T12:00:00Z',

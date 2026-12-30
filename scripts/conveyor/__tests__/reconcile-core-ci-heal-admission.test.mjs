@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { planReconcile } from '../reconcile-core.mjs';
 import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
@@ -43,7 +44,7 @@ describe('CI-heal admission at the planner push sites', () => {
   });
   it('the rebase-cap-exhausted path is unchanged', () => {
     const comments = Array.from({ length: DEFAULT_MAX_REBASE_RETRIES_PER_SHA }, () => ({
-      author: { login: 'web-everything' }, body: buildRebaseOntoMainComment({ headSha: HEAD, ok: false, error: 'push race' }),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildRebaseOntoMainComment({ headSha: HEAD, ok: false, error: 'push race' }),
     }));
     const row = pr({ comments, statusCheckRollup: [check('test')], requiredCheckName: 'test',
       requiredCheckCompletedAt: '2026-11-26T06:30:00Z', aheadByOnMain: 33 });
@@ -63,7 +64,7 @@ describe('CI-heal admission at the planner push sites', () => {
   });
   it('needs-human with advisory changes still reaches the fix path', () => {
     const plan = run(pr({ labels: labels('review:human', 'advisory:changes'),
-      comments: [{ author: { login: 'web-everything' }, body: `${ADVISORY_NOTE_MARKER}\n\nSome admitted finding text.` }],
+      comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `${ADVISORY_NOTE_MARKER}\n\nSome admitted finding text.` }],
       statusCheckRollup: [gate('review', { mergeGateReviewHold: { holds: ['review-acceptance'], jobId: 123 } })],
     }));
     noHeal(plan);

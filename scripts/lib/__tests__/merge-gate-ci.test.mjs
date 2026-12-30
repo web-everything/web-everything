@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1652,16 +1653,16 @@ describe('clearance carry holes on main — production merge_group reader', () =
   });
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
   const C = 'b'.repeat(40);
-  const original = (sha = C, id = 'IC_original') => ({ id, author: { login: 'chalbert' },
+  const original = (sha = C, id = 'IC_original') => ({ id, author: { login: 'chalbert', ...gqlAccount('chalbert') },
     body: `✅ review — human-cleared\n<!-- reviewed-sha: ${sha} -->\n<!-- cleared-human: Nicolas -->` });
-  const accept = { id: 'IC_accept', author: { login: 'web-everything[bot]' }, body: `<!-- reviewed-sha: ${HEAD} -->` };
+  const accept = { id: 'IC_accept', author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') }, body: `<!-- reviewed-sha: ${HEAD} -->` };
   function read({ thread = [original(), accept], short = thread, count = thread.length, countError = false, workflow = false,
     workflowPath = '.github/workflows/fixture.yml', liveHead = HEAD, num = 7 } = {}) {
     const cwd = checkout();
     const exec = fakeExec([
       [new RegExp(`pr view ${num} .*--json number,title`), () => prJson({ number: num, headRefName: 'lane/fixture' })],
       [new RegExp(`pr view ${num} .*--json headRefOid,headRefName`), JSON.stringify({ headRefOid: liveHead, headRefName: 'lane/fixture', comments: short })],
-      [new RegExp(`api --paginate .*issues/${num}/comments`), () => thread.map(c => [c.body.replaceAll('\\', '\\\\').replaceAll('\n', '\\n'), '2026-01-01T00:00:00Z', c.author.login, c.id, ''].join('\t')).join('\n')],
+      [new RegExp(`api --paginate .*issues/${num}/comments`), () => thread.map(c => [c.body.replaceAll('\\', '\\\\').replaceAll('\n', '\\n'), '2026-01-01T00:00:00Z', c.author.login, c.id, '', c.author.__typename ?? c.author.type ?? '', c.author.databaseId ?? c.author.id ?? ''].join('\t')).join('\n')],
       [/api graphql .*comments\{totalCount/, () => {
         if (countError) throw new Error('comment count unavailable');
         return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: count } } } } });

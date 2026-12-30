@@ -3,6 +3,7 @@
  * @file scripts/operations/daemons-render.test.mjs
  * @description Portable daemon rendering and read-only installation comparison contracts.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -267,7 +268,7 @@ describe('daemon renderer', () => {
       number: 59, state: 'OPEN', headRefOid: head, labels: [...labels],
       comments: [{
         body: `**Verdict:** 🚦 human review required\n**Advisory outcome:** \`accept\`\nNet basis: \`${'a'.repeat(40)}..${head}\``,
-        createdAt: '2026-11-25T12:00:00Z', author: { login: 'web-everything' },
+        createdAt: '2026-11-25T12:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') },
       }],
     });
     const listPrs = vi.fn(() => [pr()]);

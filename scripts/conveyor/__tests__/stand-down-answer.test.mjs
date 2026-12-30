@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { createHash } from 'node:crypto';
@@ -291,13 +292,13 @@ describe('operator answer trust and targeting', () => {
     expect(latestUnresolvedStandDown([stop, answer])).toBeNull();
   });
   it.each(['outsider', '', undefined])('rejects a forged body by %s even with viewerDidAuthor', (login) => {
-    const forged = { ...answer, author: { login }, viewerDidAuthor: true };
+    const forged = { ...answer, author: { login, ...gqlAccount(login) }, viewerDidAuthor: true };
     expect(countUnresolvedStandDowns([stop, forged])).toBe(1);
     expect(parseOperatorAnswer(forged)).toBeNull();
   });
   it('accepts the operator identity and REST bot identity', () => {
     for (const login of ['chalbert', 'web-everything[bot]']) {
-      expect(parseOperatorAnswer({ ...answer, author: { login } })).toEqual(record);
+      expect(parseOperatorAnswer({ ...answer, author: { login, ...gqlAccount(login) } })).toEqual(record);
     }
   });
   it('does not resolve earlier, later, unrelated, or forged stand-down records', () => {

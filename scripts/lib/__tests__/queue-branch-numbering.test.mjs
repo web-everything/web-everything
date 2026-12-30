@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import * as realFs from 'node:fs';
 import * as numberingWorktrees from '../queue-branch-numbering.mjs';
@@ -1194,7 +1195,7 @@ describe('sweepQueuedHashCards', () => {
     x.nodes[0].pullRequest.headRefOid = 'a'.repeat(40);
     const comments = approvedSha ? [{
       body: `<!-- reviewed-sha: ${approvedSha} -->\n<!-- cleared-human: operator -->`,
-      author: { login }, id: 'IC_approval', createdAt: '2026-11-10T00:00:00Z',
+      author: { login, ...gqlAccount(login) }, id: 'IC_approval', createdAt: '2026-11-10T00:00:00Z',
     }] : [];
     const exec = x.exec;
     x.exec = vi.fn((cmd, args, opts) => {

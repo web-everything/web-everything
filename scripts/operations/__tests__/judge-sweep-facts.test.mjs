@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -32,7 +33,7 @@ const facts = overrides => ({ number: 1, title: 'fixture', labels: [], headSha: 
 const pr = overrides => ({ number: 1, title: 'fixture $(touch sentinel)', headRefOid: SHA, baseRefOid: BASE, labels: [],
   updatedAt: at(1), createdAt: at(120), body: '<!-- authored-by-actor: author -->', author: { login: 'author' },
   assignees: [], commits: [], files: [{ path: 'scripts/x.mjs' }], changedFiles: 1, statusCheckRollup: [], mergeable: 'MERGEABLE', ...overrides });
-const comment = (body, minutes = 1, login = 'chalbert') => ({ body, createdAt: at(minutes), author: { login } });
+const comment = (body, minutes = 1, login = 'chalbert') => ({ body, createdAt: at(minutes), author: { login, ...gqlAccount(login) } });
 const advisory = ({ head = SHA, findings = [], minutes = 1, outcome = 'changes', login } = {}) => comment([
   renderPanelComment({ findings, verdict: outcome === 'accept' ? 'accept' : 'changes',
     lensVerdicts: { correctness: outcome }, lenses: ['correctness'] }),

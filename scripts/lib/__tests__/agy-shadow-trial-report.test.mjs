@@ -1,3 +1,4 @@
+import { restAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, copyFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -72,7 +73,7 @@ describe('report evidence wiring', () => {
 
   it('loads REST-shaped trusted red-team comments across pages and rejects untrusted authors', () => {
     const body = `<!-- we:red-team-advisory pr=7 rev=${'a'.repeat(40)} -->\n1. [**confirmed**] (edge-case, broken) \`file.mjs:10\` — confirmed break`;
-    const comments = [[{ user: { login: 'web-everything' }, created_at: '2026-10-12T01:00:00Z', body }],
+    const comments = [[{ user: { login: 'web-everything', ...restAccount('web-everything') }, created_at: '2026-10-12T01:00:00Z', body }],
       [{ user: { login: 'outsider' }, created_at: '2026-10-12T02:00:00Z', body }]];
     const exec = vi.fn(() => JSON.stringify(comments));
     const redTeamByPrHead = reportModule.loadRedTeam([row()], { exec });

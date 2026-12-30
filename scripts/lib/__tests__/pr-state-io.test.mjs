@@ -1,4 +1,5 @@
 /** @file IO-level /state guarantees through the injected runner: failed probes stay visible, notes need a trusted author and the current head, output is sanitized. */
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { fixDispatchSessionName } from '../../conveyor/fix-claim-store.mjs';
@@ -40,7 +41,7 @@ const sharedReader = ({ fail = [], protection = '{"contexts":["test"]}', source 
 };
 const io = (extra = {}) => ({ run: runner(extra), readRequiredChecks: sharedReader(extra), home: scratch, root: scratch,
   env: { WE_STATE_DAEMON_ROOT: join(scratch, 'daemon') }, now: () => '2026-10-06T12:00:00Z' });
-const note = (body, login = 'web-everything', createdAt = '2026-10-06T11:00:00Z') => ({ body, createdAt, author: { login } });
+const note = (body, login = 'web-everything', createdAt = '2026-10-06T11:00:00Z') => ({ body, createdAt, author: { login, ...gqlAccount(login) } });
 
 describe('readPrFacts probes', () => {
   it('reads green required checks on the current head', () => {

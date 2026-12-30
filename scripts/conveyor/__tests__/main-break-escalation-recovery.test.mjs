@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { buildCiHealEscalationComment, latestCiHealEscalationForHead } from '../ci-heal-escalation-mark.mjs';
 import { isMainGreenFixOwed } from '../main-red-recovery.mjs';
@@ -7,7 +8,7 @@ import { planReconcile } from '../reconcile-core.mjs';
 const headSha = '22cf2a91a071c0d462438c29600bae303a7be7f0';
 // Exact reason and timestamp read from #3239's trusted escalation comment.
 const comment = {
-  author: { login: 'web-everything' }, createdAt: '2026-10-01T01:12:17Z',
+  author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-01T01:12:17Z',
   body: buildCiHealEscalationComment({ headSha, outcome: 'needs-human',
     reason: "required test-shard 4 red on unrelated probation-build-run.test.mjs ('replays incident #4389' gate-red vs opened-pr); PR diff is one backlog card; reproduces after rebase onto main; no open system fix found" }),
 };

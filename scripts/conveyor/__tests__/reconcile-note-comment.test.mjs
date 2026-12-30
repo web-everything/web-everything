@@ -3,6 +3,7 @@
  * @description #4191 (epic #4075/#3383) — proof of the durable, deduped, author-checked PR-comment helper for a
  *   reconcile note episode: stable episode keys, an unforgeable marker, and the ONE IO shell that actually posts.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -108,13 +109,13 @@ describe('hasPostedNoteComment — trusted-author dedup', () => {
   const key = noteEpisodeKey(note);
 
   it('true when a trusted (automation) author already posted this exact episode', () => {
-    const comments = [{ body: `${NOTE_COMMENT_MARKER}\n\n<!-- conveyor-note-key: ${key} -->`, author: { login: 'web-everything' } }];
+    const comments = [{ body: `${NOTE_COMMENT_MARKER}\n\n<!-- conveyor-note-key: ${key} -->`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
     expect(hasPostedNoteComment(comments, note)).toBe(true);
   });
 
   it('false for a DIFFERENT episode (a different attempt/cap pair) — never a stale match', () => {
     const otherKey = noteEpisodeKey({ ...note, attempts: 2 });
-    const comments = [{ body: `${NOTE_COMMENT_MARKER}\n\n<!-- conveyor-note-key: ${otherKey} -->`, author: { login: 'web-everything' } }];
+    const comments = [{ body: `${NOTE_COMMENT_MARKER}\n\n<!-- conveyor-note-key: ${otherKey} -->`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
     expect(hasPostedNoteComment(comments, note)).toBe(false);
   });
 
@@ -133,7 +134,7 @@ describe('hasPostedNoteComment — trusted-author dedup', () => {
   });
 
   it('true when the operator (a trusted human login) posted it by hand', () => {
-    const comments = [{ body: `${NOTE_COMMENT_MARKER}\n\n<!-- conveyor-note-key: ${key} -->`, author: { login: 'chalbert' } }];
+    const comments = [{ body: `${NOTE_COMMENT_MARKER}\n\n<!-- conveyor-note-key: ${key} -->`, author: { login: 'chalbert', ...gqlAccount('chalbert') } }];
     expect(hasPostedNoteComment(comments, note)).toBe(true);
   });
 });
@@ -150,7 +151,7 @@ describe('planNoteComment — the whole pure decision, no network', () => {
   it('alreadyPosted:true for an episode a trusted author already commented', () => {
     const note = { kind: 'awaiting-permission', prNumber: 5, sessionId: 's1', text: 'blocked' };
     const key = noteEpisodeKey(note);
-    const comments = [{ body: `${NOTE_COMMENT_MARKER}\n<!-- conveyor-note-key: ${key} -->`, author: { login: 'web-everything' } }];
+    const comments = [{ body: `${NOTE_COMMENT_MARKER}\n<!-- conveyor-note-key: ${key} -->`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
     expect(planNoteComment(note, comments).alreadyPosted).toBe(true);
   });
 
@@ -182,7 +183,7 @@ describe('planNoteComment — the whole pure decision, no network', () => {
     ];
     for (const first of escalations) {
       const second = { ...first, since: '2026-10-08T05:00:00Z' };
-      const comments = [{ body: buildNoteComment(first), author: { login: 'web-everything' } }];
+      const comments = [{ body: buildNoteComment(first), author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
       expect(noteEpisodeKey(first), first.kind).not.toBe(noteEpisodeKey(second));
       expect(planNoteComment(second, comments, { mode: 'on-change-or-action' }), first.kind)
         .toMatchObject({ alreadyPosted: false, suppressed: null });
@@ -198,7 +199,7 @@ describe('planNoteComment — the whole pure decision, no network', () => {
       const first = { kind, prNumber: 3, sessionId: 'a', since: '1', head: 'h1', attempts: 1, cap: 3, text: 'same words' };
       const second = { ...first, sessionId: 'b', since: '2', head: 'h2', attempts: 2, ...(kind === 'brand-new-kind' ? { text: 'same words ' } : {}) };
       expect(noteEpisodeKey(first), kind).not.toBe(noteEpisodeKey(second));
-      const comments = [{ body: buildNoteComment(first), author: { login: 'web-everything' } }];
+      const comments = [{ body: buildNoteComment(first), author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
       expect(noteHeadline(first), kind).toMatch(/^needs your decision/);
       expect(planNoteComment(second, comments, { mode: 'on-change-or-action' }).alreadyPosted, kind).toBe(false);
     }

@@ -1,3 +1,4 @@
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -41,7 +42,7 @@ const probeNoCodeRearm = options => probeRearm({ ...options, root: fixture.root,
 const HEAD = 'a'.repeat(40);
 const binding = { repo: 'fixture/example', pr: 7, head: HEAD, runId: 'fixture-run', claimId: 'fixture-holder' };
 const comment = (id, body, login = 'web-everything') => ({ id, body, author: login === 'web-everything'
-  ? { login, __typename: 'Bot', databaseId: 332649731 } : login === 'chalbert' ? { login, __typename: 'User', databaseId: 760299 } : { login } });
+  ? { login, __typename: 'Bot', databaseId: 332649731 } : login === 'chalbert' ? { login, __typename: 'User', databaseId: 760299 } : { login, ...gqlAccount(login) } });
 const claim = id => comment(id, `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/fixture\` at \`${HEAD}\``);
 const verdict = comment('verdict', `🔁 review — changes requested\nRepair the defect\n<!-- reviewed-sha: ${HEAD} -->`);
 const stop = id => comment(id, buildStandDownComment({ reason: 'needs-judgment', detail: 'Is repair owed?', head: HEAD }));
@@ -273,7 +274,7 @@ const spentMarkers = [
   ['REARM_COMMENT_MARKER', REARM_COMMENT_MARKER],
   ['NO_CHANGE_COMMENT_MARKER', NO_CHANGE_COMMENT_MARKER],
 ];
-const review = (state, login = 'A', submitted_at = '2026-11-26T12:00:00Z') => ({ state, user: { login }, submitted_at });
+const review = (state, login = 'A', submitted_at = '2026-11-26T12:00:00Z') => ({ state, user: { login, ...restAccount(login) }, submitted_at });
 const cr = () => review('CHANGES_REQUESTED');
 const later = (state, login = 'A') => review(state, login, '2026-11-26T13:00:00Z');
 function checkReviews(reviews, allowed) {

@@ -1,4 +1,5 @@
 /** @file R863 ownership, safety, durable budgets, smells and health cadence regressions. */
+import { restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, afterEach, beforeAll } from 'vitest';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, readSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -482,7 +483,7 @@ describe('portable feed IO and settings', () => {
     expect(dispatchManualPass.mock.calls[0][0]).toMatchObject({ daemon: 'red-team', redTeamMode: 'resume', expectedHead: pr().headRefOid });
   });
   const queueBaseline = { slots: 1, backlogMinutes: 0, maxWaitMinutes: 30 };
-  const comment = (id, body = 'fixture comment') => ({ node_id: `IC_${id}`, body, user: { login: 'web-everything' } });
+  const comment = (id, body = 'fixture comment') => ({ node_id: `IC_${id}`, body, user: { login: 'web-everything', ...restAccount('web-everything') } });
   function commentGh(comments = [], totalCount = comments.length) {
     return vi.fn(args => {
       if (args[0] === 'pr') return JSON.stringify({ headRefOid: pr().headRefOid });

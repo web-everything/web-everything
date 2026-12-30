@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -15,7 +16,7 @@ import { buildOperatorRulingComment } from '../../lib/jury-core.mjs';
 // Historical merged-only fixtures explicitly inject an empty open listing.
 const runPostmortemPass = options => runPass({ listOpen:() => [], ...options });
 const at = m => new Date(Date.UTC(2026, 9, 17, 0, m)).toISOString();
-const comment = (m, body) => ({ createdAt: at(m), body, author: { login: 'web-everything' } });
+const comment = (m, body) => ({ createdAt: at(m), body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 function fixture(pr = 1) {
   return { repo: 'example/repo', pr, openedAt: at(0), mergedAt: at(600),
     labels: [[0, 'checking'], [10, 'status:awaiting-ci'], [20, 'review:queued'], [40, 'review:running'], [50, 'review:changes'], [80, 'status:needs-you'], [100, 'ready-to-merge'], [200, 'merge-queue']].map(([m,label]) => ({ event: 'labeled', created_at: at(m), label: { name: label } })),
@@ -445,7 +446,7 @@ describe('per PR postmortem', () => {
     ['operator false finding',{...comment(85,buildOperatorRulingComment({
       version:1,repo:'example/repo',pr:1,head:'b'.repeat(40),actor:'chalbert',channel:'chat',reason:'deliberate design',at:at(85),clearerId:'test',
       rulings:[{runId:'test-run',key:JSON.stringify(['judge','src/a.js',3,'another guard']),result:'not-real'}],
-    })),author:{login:'chalbert'}}],
+    })),author:{login:'chalbert', ...gqlAccount('chalbert')}}],
     ['policy ruling',comment(50,'## Automatic policy ruling on mandatory referrals\n1. **block** — another guard')],
     ['CI heal',comment(30,'🩹 conveyor CI-heal')],
     ['review dispatch',comment(140,'review dispatched')],

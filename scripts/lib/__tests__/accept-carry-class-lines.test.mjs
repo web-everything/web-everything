@@ -1,8 +1,9 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it } from 'vitest';
 import { isKnownMachineBody, latestAcceptRecord } from '../accept-carry-forward.mjs';
 
 const OLD = '1c4c86cbf17231dfaba189161ff36e6c8e8dde7d';
-const trusted = { author: { login: 'web-everything[bot]' } };
+const trusted = { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } };
 
 // The shape review-extra-seats.mjs renders for an UNCONFIRMED finding that carries classification lines.
 const advisory = (extra = '') => [
@@ -37,7 +38,7 @@ describe('red-team advisory with Class / Also class lines is a machine note, not
     expect(isKnownMachineBody(advisory().replace('live-reproduced → fix-now', 'live-reproduced'), trusted)).toBe(false);
   });
   it('does not make the accept on that head read as superseded', () => {
-    const accept = { author: { login: 'web-everything[bot]' }, createdAt: '2026-11-08T22:00:00Z',
+    const accept = { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') }, createdAt: '2026-11-08T22:00:00Z',
       body: `✅ review — accepted\n<!-- reviewed-sha: ${OLD} -->` };
     const rec = latestAcceptRecord([accept, { ...trusted, createdAt: '2026-11-08T22:05:00Z', body: advisory() }]);
     expect(rec?.sha).toBe(OLD);

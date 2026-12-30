@@ -1,3 +1,4 @@
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -57,8 +58,8 @@ describe('gateRulingItems: suppress only live findings that already have rulings
   });
 
   it('passes LIVE head, labels, body, creation time and every mapped comment page to lookup', async () => {
-    const pages = [[{ user: { login: 'web-everything' }, body: 'first page', created_at: at }],
-      [{ user: { login: 'chalbert' }, body: 'later ruling', created_at: at }, { created_at: at }]];
+    const pages = [[{ user: { login: 'web-everything', ...restAccount('web-everything') }, body: 'first page', created_at: at }],
+      [{ user: { login: 'chalbert', ...restAccount('chalbert') }, body: 'later ruling', created_at: at }, { created_at: at }]];
     const opts = options({ gh: fakeGh(view, pages) });
     await feed.gateRulingItems([item()], opts);
     expect(opts.gh).toHaveBeenCalledTimes(2);
@@ -68,8 +69,8 @@ describe('gateRulingItems: suppress only live findings that already have rulings
     expect(opts.gh).toHaveBeenNthCalledWith(2, 'gh', commentArgs(42), expect.objectContaining({ cwd: opts.cwd }));
     expectOnce(opts.lookup, expect.objectContaining({
       number: 42, ...view, comments: [
-        { author: { login: 'web-everything' }, body: 'first page', createdAt: at },
-        { author: { login: 'chalbert' }, body: 'later ruling', createdAt: at },
+        { author: { login: 'web-everything', ...restAccount('web-everything') }, body: 'first page', createdAt: at },
+        { author: { login: 'chalbert', ...restAccount('chalbert') }, body: 'later ruling', createdAt: at },
         { author: { login: '' }, body: '', createdAt: at },
       ],
     }));
@@ -271,8 +272,8 @@ describe('runOnce liveGate ruling suppression', () => {
       referrals: [{ key, seat: 'judge', original, finding: normalizeFinding(original) }], rulings: [] };
     const ruled = { ...record, rulings: [{ id: 'ruled', key, reviewerId: reviewer.id, lens: reviewer.lens,
       result: 'not-real', rationale: 'verified existing manifest entry', evidence: ['manifest entry exists'] }] };
-    const comments = [record, ruled].map(r => ({ user: { login: 'web-everything' }, body: renderReferralRecord(r), created_at: at }));
-    const asPr = rows => ({ number: 42, ...view, comments: rows.map(c => ({ author: { login: c.user.login }, body: c.body, createdAt: c.created_at })) });
+    const comments = [record, ruled].map(r => ({ user: { login: 'web-everything', ...restAccount('web-everything') }, body: renderReferralRecord(r), created_at: at }));
+    const asPr = rows => ({ number: 42, ...view, comments: rows.map(c => ({ author: { login: c.user.login, ...gqlAccount(c.user.login) }, body: c.body, createdAt: c.created_at })) });
     // Prove the fixture actually transitions from pending to ruled using the real ledger.
     expect(rulingNeeded(asPr(comments.slice(0, 1)))?.findings).toHaveLength(1);
     expect(rulingNeeded(asPr(comments))).toBeNull();

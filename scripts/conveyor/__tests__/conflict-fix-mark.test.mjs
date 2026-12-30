@@ -7,6 +7,7 @@
  *   stacked-base round and an ordinary main-base conflict-fix round bind on the exact same durable
  *   `CONFLICT_FIX_ROUND_CAP` floor, and states plainly that it touches no `review:*` label.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { countConflictFixComments, CONFLICT_FIX_COMMENT_MARKER as ROUND_COUNT_MARKER } from '../conflict-fix-round-count.mjs';
 import { buildConflictFixMarkComment, CONFLICT_FIX_COMMENT_MARKER } from '../conflict-fix-mark.mjs';
@@ -23,7 +24,7 @@ describe('buildConflictFixMarkComment — the durable STACKED-BASE conflict-fix 
     expect(body.split('\n')[0]).toBe(CONFLICT_FIX_COMMENT_MARKER);
     // Round-trips through the SAME counter the ordinary conflict-fix round is counted with. #3383 — that
     // counter now also requires a trusted author.
-    expect(countConflictFixComments([{ body, author: { login: 'web-everything' } }])).toBe(1);
+    expect(countConflictFixComments([{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(1);
   });
 
   it('names the base it resolved against', () => {

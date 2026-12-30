@@ -8,6 +8,7 @@
  *   2. the three heals were all spent BEFORE that fix push. A new non-mechanical head (a fixer's push) starts a new
  *      heal budget.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { ciHealFloorFromComments } from '../tick-core.mjs';
 import { planReconcile, resolveCiHealBudget, ciHealBudgetResetAt, CI_HEAL_ROUND_CAP } from '../reconcile-core.mjs';
@@ -15,7 +16,7 @@ import { buildCiHealComment } from '../ci-heal-mark.mjs';
 import { buildFixBeginComment, buildFixEndComment } from '../fix-procedure.mjs';
 
 const NOW = Date.parse('2026-10-11T02:11:00Z');
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
 const STRANGER = { login: 'someone-else' };
 const REQUIRED = ['test', 'smoke', 'daemon-soak', 'soak-replay-gate'];
 const HEAD = '9ae95c8515c514a99fc708683d8faeb33f8f916c';

@@ -3,6 +3,7 @@
  * round cap), #5784 (ruling dispute), #5787 (draft-withdrawn), #5771 (red-team result missing, drain skip),
  * #5759 (red-team break sent back, then review:human cleared).
  */
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +28,7 @@ const REPO = 'web-everything/web-everything';
 const NOW = Date.parse('2026-10-21T11:15:00Z');
 const HEAD = '97284ec67feb777e04e811bf623b640d37c3162e';
 const L = (...names) => names.map((name) => ({ name }));
-const c = (login, createdAt, body) => ({ author: { login }, createdAt, body });
+const c = (login, createdAt, body) => ({ author: { login, ...gqlAccount(login) }, createdAt, body });
 const mkPr = (o) => ({ repo: REPO, number: 5485, title: 't', isDraft: false, headRefOid: HEAD, headCommittedAt: '2026-10-21T01:00:00Z',
   updatedAt: '2026-10-21T11:00:00Z', labels: [], comments: [], statusCheckRollup: [], ...o });
 const sweep = (prs, extra = {}) => assessPrSweep({ now: NOW, stalledAfterMinutes: 45, prs, liveJobs: [], drainSkips: [], ...extra });
@@ -597,7 +598,7 @@ describe('io helpers', () => {
       if (args[0] === 'api' && args[1].includes('/git/commits/')) return JSON.stringify({ sha: HEAD, committer: { date: '2026-10-21T00:00:00Z' } });
       if (args.includes('headRefOid')) return JSON.stringify({ headRefOid: HEAD });
       if (args[0] === 'api' && /events/.test(args[3])) return JSON.stringify([[{ event: 'labeled', label: { name: 'review:human' }, created_at: '2026-10-21T00:30:00Z' }, { event: 'closed', created_at: '2026-10-21T00:45:00Z' }]]);
-      if (args[0] === 'api') return JSON.stringify([[{ id: 1, user: { login: 'chalbert' }, body: 'hi', created_at: '2026-10-21T01:00:00Z' }]]);
+      if (args[0] === 'api') return JSON.stringify([[{ id: 1, user: { login: 'chalbert', ...restAccount('chalbert') }, body: 'hi', created_at: '2026-10-21T01:00:00Z' }]]);
       return JSON.stringify({ commits: [{ oid: HEAD, committedDate: '2026-10-21T00:00:00Z' }] });
     };
     const out = createPrSweepReader({ run, ps: () => '', readText: () => '', now: () => NOW, settings: () => ({}) })({ repo: REPO });

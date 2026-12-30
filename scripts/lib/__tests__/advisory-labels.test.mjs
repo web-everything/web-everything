@@ -1,4 +1,5 @@
 /** @file The `advisory:*` label pair — outcome parsing, the label plan, and the staleness plan. All pure. */
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -12,7 +13,7 @@ const note = ({ head = HEAD, outcome, verdict = '🚦 human review required', at
   body: [`**Verdict:** ${verdict}`, ...(outcome ? [`**Advisory outcome:** \`${outcome}\` — x.`] : []),
     `Net basis: \`${BASE}..${head}\` — 3 net changed file(s)`].join('\n'),
   createdAt: at,
-  author: { login },
+  author: { login, ...gqlAccount(login) },
 });
 const labels = (...names) => names.map((name) => ({ name }));
 
@@ -184,7 +185,7 @@ describe('planAdvisoryRepairLabels — re-derives a missed label write from the 
   });
 
   it('an operator-authored advisory is trusted like the automation own', () => {
-    expect(plan(['review:human'], [note({ outcome: 'accept', login: 'chalbert' })]).add).toBe('advisory:accepted');
+    expect(plan(['review:human'], [note({ outcome: 'accept', login: 'chalbert', ...gqlAccount('chalbert') })]).add).toBe('advisory:accepted');
   });
 
   // #4722 — escalated to review:human AFTER its head was reviewed: the advisory exists and the label already shows

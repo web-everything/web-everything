@@ -5,6 +5,7 @@ vi.mock('../../lib/operator-override-reader.mjs', async importOriginal => {
   return { ...actual, readOperatorOverrides: options => operatorFixture.file
     ? actual.readOperatorOverrides({ ...options, file: operatorFixture.file }) : { readable: true, values: {} } };
 });
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import {
   resolveFixSettings, takeoverRung, takeoverMarkers, takeoverMarkerBody, takeoverVoidMarkerBody, withTakeover,
@@ -23,7 +24,7 @@ import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
 const HEAD = 'a'.repeat(40);
 const LADDER = {
   policy: { rungs: [
@@ -495,7 +496,7 @@ describe('planReconcile takeover call sites and the post-takeover tick (card xx0
   });
 
   it('operator send-back site: never replaced by a takeover — the operator\'s must-fix body reaches a person', () => {
-    const sendBack = { id: 'op-send-back', createdAt: '2026-10-09T00:00:00Z', author: { login: 'chalbert' },
+    const sendBack = { id: 'op-send-back', createdAt: '2026-10-09T00:00:00Z', author: { login: 'chalbert', ...gqlAccount('chalbert') },
       body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nMUST FIX: rename the export.' };
     const red = [{ name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' }];
     // five repair rounds BEFORE the operator's verdict, none after: the grant is 7 and the durable count is already 7.

@@ -4,6 +4,7 @@
  *   overrides), the three never-stuck exclusions, the live-agent reuse (never re-derived), the per-episode
  *   dispatch idempotency, and the concurrency cap.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { loadFlakeLegacyBody } from './load-flake-fixture.mjs';
 import { buildOperatorAnswer } from '../stand-down-answer-core.mjs';
@@ -91,7 +92,7 @@ describe('isNeverStuckPr — the three exclusions', () => {
   });
   it('a stood-down PR is never stuck', () => {
     // #3383 — a trusted author is now required for the stand-down marker to count.
-    const comments = [{ body: buildStandDownComment({ reason: 'gate-red' }), author: { login: 'web-everything' } }];
+    const comments = [{ body: buildStandDownComment({ reason: 'gate-red' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
     expect(isNeverStuckPr({ labels: [CHANGES], comments })).toBe(true);
   });
   it('an ordinary PR is not excluded', () => {
@@ -304,7 +305,7 @@ describe('concurrency cap', () => {
 
 
 describe('load-flake hold exclusions', () => {
-  const comment = (body, createdAt = '2026-10-04T18:00:00Z') => ({ body, createdAt, author: { login: 'web-everything' } });
+  const comment = (body, createdAt = '2026-10-04T18:00:00Z') => ({ body, createdAt, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
   it('excludes a live hold until pushed or the recorded head moves', () => {
     const hold = comment(buildLoadFlakeHoldComment({ head: 'aaa1111', alt: 'lane/fix-alt', altSha: 'bbb2222' }));
     const pr = { headRefOid: 'aaa1111', comments: [hold] };

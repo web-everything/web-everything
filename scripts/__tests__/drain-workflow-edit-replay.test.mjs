@@ -1,3 +1,4 @@
+import { gqlAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { classifyPr, decideDrainReviewGate, applyEscalationRelief, buildDrainVerdicts } from '../merge-ai-prs.mjs';
@@ -12,8 +13,8 @@ const fixtures = [
     files: ['.github/workflows/merge-gate.yml', 'scripts/lib/__tests__/merge-gate-ci.test.mjs', 'scripts/lib/merge-gate-ci.mjs'] },
 ];
 function replay(pr, { setting, clearance, author = 'chalbert', ...extra } = {}) {
-  const comments = [{ author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${pr.headRefOid} -->` }];
-  if (clearance) comments.push({ author: { login: author }, body: `<!-- reviewed-sha: ${clearance} -->\n<!-- cleared-human: operator -->` });
+  const comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${pr.headRefOid} -->` }];
+  if (clearance) comments.push({ author: { login: author, ...gqlAccount(author) }, body: `<!-- reviewed-sha: ${clearance} -->\n<!-- cleared-human: operator -->` });
   const repo = 'web-everything/web-everything';
   const [v] = buildDrainVerdicts({ defaultBranchOf: () => 'main', prsByRepo: new Map([[repo, [pr]]]), repos: [repo], readOf: () => ({}) });
   return decideDrainReviewGate({ labels: v.prLabels, escalate: true }, {
@@ -110,7 +111,7 @@ describe('live workflow-edit replay', () => {
         const result = replay(pr, { workflowOnly, exec: (cmd, args) => {
           calls.push([cmd, args]);
           if (cmd === 'gh') return JSON.stringify({ headRefOid: pr.headRefOid,
-            comments: [{ author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${pr.headRefOid} -->` }] });
+            comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${pr.headRefOid} -->` }] });
           return args[0] === 'diff' ? '.github/workflows/ci.yml\0docs/ci.yml.bak\0' : '';
         } });
         expect(result).toMatchObject({ action: 'park', applyLabel: 'review:human', humanRequired: true });
@@ -202,7 +203,7 @@ describe('refreshed PR: stale listing vs net diff', () => {
   const pr = { number: 6666, headRefOid: '5ab05b337d000000000000000000000000000000', labels: ['ready-to-merge', 'review:accepted'],
     files: ['.github/workflows/ci.yml', 'backlog/4456-x.md'] };
   const netExec = (net) => (cmd, args) => cmd === 'gh'
-    ? JSON.stringify({ headRefOid: pr.headRefOid, comments: [{ author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${pr.headRefOid} -->` }] })
+    ? JSON.stringify({ headRefOid: pr.headRefOid, comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${pr.headRefOid} -->` }] })
     : args[0] === 'diff' ? net : '';
   it('stale listing naming ci.yml does not hold when the net diff has no workflow path', () => {
     expect(replay(pr, { exec: netExec('backlog/4456-x.md\0') }).action).toBe('merge');
@@ -224,7 +225,7 @@ describe('refreshed PR: stale listing vs net diff', () => {
 
 it('unknown default branch keeps the listing hold (no net-diff clearing against a guessed base)', () => {
   const pr = { number: 6666, headRefOid: '5ab05b337d000000000000000000000000000000', labels: ['ready-to-merge', 'review:accepted'], files: ['.github/workflows/ci.yml'] };
-  const comments = [{ author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${pr.headRefOid} -->` }];
+  const comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${pr.headRefOid} -->` }];
   expect(replay(pr, { defaultBranch: undefined, exec: (cmd) => cmd === 'gh' ? JSON.stringify({ headRefOid: pr.headRefOid, comments }) : '' }).action).toBe('park');
 });
 

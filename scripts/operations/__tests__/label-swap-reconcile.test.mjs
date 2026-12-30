@@ -1,3 +1,4 @@
+import { restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -64,7 +65,7 @@ function fixture({ to = 'accepted', body = writeUp, id = 'review-pr-fixture' } =
 }
 
 function comment({ to = 'accepted', body = writeUp, at = attemptAt, id = 'IC_1' } = {}) {
-  return { id, node_id: id, user: { login: 'web-everything' }, created_at: new Date(at).toISOString(),
+  return { id, node_id: id, user: { login: 'web-everything', ...restAccount('web-everything') }, created_at: new Date(at).toISOString(),
     body: buildVerdictComment({ to, actor: 'fixture-reviewer', headSha: head, body }) };
 }
 

@@ -1,3 +1,4 @@
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 /**
  * @file promote-draft-pr-dispatch.test.mjs — draft-first PRs (operator-approved 2026-09-27):
@@ -606,7 +607,7 @@ it('capability-off refuses promotion while a withdrawn draft remains held', () =
 
 describe('fresh operator park guard', () => {
   const entry = { kind: 'promote-draft', prNumber: 3432, headRefOid: 'a'.repeat(40) };
-  const park = { author: { login: 'web-everything' }, body: '<!-- operator-park -->' };
+  const park = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: '<!-- operator-park -->' };
 
   it('a park posted after planning stops the dispatcher write', () => {
     let comments = [];
@@ -669,7 +670,7 @@ describe('fresh review-status:draft-withdrawn label guard', () => {
       readComments: () => { calls.push('comments'); return comments; },
       readPrLabels: () => {
         calls.push('labels');
-        comments = [{ author: { login: 'web-everything' }, body: '<!-- operator-park -->' }];
+        comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: '<!-- operator-park -->' }];
         return [];
       },
       provider: { ready }, clearAwaitingCi: NOOP_STATUS,
@@ -700,7 +701,7 @@ describe('operator no-code rearm executor', () => {
   beforeEach(() => { lockRoot = mkdtempSync(join(tmpdir(), 'no-code-executor-')); });
   afterEach(() => rmSync(lockRoot, { recursive: true, force: true }));
   const head = 'a'.repeat(40);
-  const c = (id, body) => ({ id, body, author: { login: 'chalbert' } });
+  const c = (id, body) => ({ id, body, author: { login: 'chalbert', ...gqlAccount('chalbert') } });
   const begin = c('begin', `🔒 conveyor fix-begin — fix claim held
 
 **Branch:** \`lane/x\` at \`${head}\``);
@@ -1448,7 +1449,7 @@ Fix defect`);
       if (mode === 'bad labels') return thread();
       return readCompletePrComments(number, { ...opts, gh: args => {
         if (args[1] === 'graphql') return { data: { repository: { pullRequest: { comments: { totalCount: 999 } } } } };
-        return mode === 'over 10 pages' ? Array.from({ length: 100 }, (_, i) => ({ id: i, user: { login: 'chalbert' }, body: 'filler' })) : thread();
+        return mode === 'over 10 pages' ? Array.from({ length: 100 }, (_, i) => ({ id: i, user: { login: 'chalbert', ...restAccount('chalbert') }, body: 'filler' })) : thread();
       } });
     };
     const s = setup({ readThread, ...(mode === 'bad labels' ? { readPrLabels: () => null } : {}) });

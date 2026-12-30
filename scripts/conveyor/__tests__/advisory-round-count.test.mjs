@@ -5,13 +5,14 @@
  *   `countRearmComments` cases, for the sibling counter this item adds. Also pins (#3383, the marker-authorship
  *   fix) that only a TRUSTED author (automation or the repo operator) counts at all.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { countAdvisoryComments, advisoryRoundLedger, ADVISORY_NOTE_MARKER, OPERATOR_RULING_MARKER_TAG } from '../advisory-round-count.mjs';
 
 import { AUTOMATION_LOGINS, OPERATOR_LOGINS } from '../../lib/marker-authorship.mjs';
 import { OPERATOR_RULING_MARKER } from '../../lib/jury-core.mjs';
 
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 
 describe('countAdvisoryComments — the DURABLE advisory-round count (#3383)', () => {
   const advisory = (extra = '', author = AUTOMATION) => ({ body: `${ADVISORY_NOTE_MARKER} This PR carries \`review:human\`${extra}`, author });
@@ -53,7 +54,7 @@ describe('countAdvisoryComments — the DURABLE advisory-round count (#3383)', (
   });
 
   it('an advisory-note marker posted by the repo operator (a manual advisory run) still counts', () => {
-    expect(countAdvisoryComments([advisory('', { login: 'chalbert' })])).toBe(1);
+    expect(countAdvisoryComments([advisory('', { login: 'chalbert', ...gqlAccount('chalbert') })])).toBe(1);
   });
 });
 
@@ -64,10 +65,10 @@ describe('operator-ruling same-head re-reviews (#4715, 2026-10-11)', () => {
   const H1 = '96f420b3f' + 'a'.repeat(31);
   const H2 = 'b'.repeat(40);
   const note = (head = H1, footer = `---\n\nNet basis: \`123abcd..${head}\` — review`) => ({
-    author: { login: bot }, body: `${ADVISORY_NOTE_MARKER}\n\nFindings\n\n${footer}`,
+    author: { login: bot, ...gqlAccount(bot) }, body: `${ADVISORY_NOTE_MARKER}\n\nFindings\n\n${footer}`,
   });
   const ruling = (head = H1, actor = operator, login = operator) => ({
-    author: { login },
+    author: { login, ...gqlAccount(login) },
     body: `Operator ruling\n\n<!-- mandatory-referral-operator-ruling-v1: ${Buffer.from(JSON.stringify({ actor, head })).toString('base64')} -->`,
   });
 

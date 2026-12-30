@@ -3,6 +3,7 @@
  * review:accepted, every required check green, CodeQL FAILURE (high severity). The drain skipped it every pass
  * (`drainBlocksOnCodeQL`) and reconcile answered `nothing-owed`, so nobody repaired it.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { planReconcile, CI_HEAL_ROUND_CAP } from '../reconcile-core.mjs';
 import { enrichPrsWithCodeQL } from '../reconcile-pass.mjs';
@@ -14,7 +15,7 @@ import { withCodeQLSection } from '../../operations/ci-heal-pr-dispatch.mjs';
 const NOW = Date.parse('2026-10-08T03:00:00Z');
 const HEAD = '8f74ca569d732a37315b240e046ad035ff5f29c7';
 const lbl = (...names) => names.map((name) => ({ name }));
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 const rollup = (codeql = 'FAILURE') => [
   { __typename: 'CheckRun', name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-10-08T01:55:00Z' },
   { __typename: 'CheckRun', name: 'CodeQL', status: 'COMPLETED', conclusion: codeql, completedAt: '2026-10-08T01:50:40Z',

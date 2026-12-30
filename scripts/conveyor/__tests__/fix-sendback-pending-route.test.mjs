@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -155,12 +156,12 @@ describe('FIXDAEMON-REDTEAM-PENDING-DEADLOCK E8', () => {
     expect(runGh).not.toHaveBeenCalled();
   });
 
-  const resultComment = head => ({ author: { login: 'web-everything' }, createdAt: '2026-12-15T11:00:00Z',
+  const resultComment = head => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-12-15T11:00:00Z',
     body: renderRedTeamComment({ pr: PR, rev: head, findings: [], provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: 'accept' }) });
   it('FR4 the new head gets its own red-team nomination; a result on that head stops it', () => {
     const pr = { number: PR, state: 'OPEN', isDraft: false, headRefOid: NEXT, labels: ['red-team:pending'],
       updatedAt: '2026-12-15T11:59:00Z', comments: [resultComment(H), {
-        author: { login: 'web-everything' }, body: buildReviewedShaMarker(NEXT), createdAt: '2026-12-15T11:59:00Z',
+        author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker(NEXT), createdAt: '2026-12-15T11:59:00Z',
       }] };
     const input = { plan: { dispatch: [], refusals: [] }, rawPrs: [pr], now: Date.now(), hasLiveProcess: () => false };
     expect(planRedTeamFeed(input)).toEqual([{ prNumber: PR, headSha: NEXT, reason: 'a' }]);

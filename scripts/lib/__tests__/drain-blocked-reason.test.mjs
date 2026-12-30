@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, readdirSync, utimesSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,11 +14,11 @@ import { classifyStall } from '../../conveyor/pr-stall-classify.mjs';
 import soakBreak from '../../conveyor/soak/breaks/drain-blocked-reason-names-failed-check.mjs';
 import { VERDICT_HEADINGS } from '../review-log-claims.mjs';
 import { readCompletePrComments } from '../../conveyor/pr-comments-complete.mjs';
-vi.mock('../../conveyor/pr-comments-complete.mjs', () => ({ readCompletePrComments: vi.fn(() => [{ id: 'IC_1', body: '✅ review — accepted', createdAt: '2026-11-25T15:00:00Z', author: { login: 'web-everything' } }]) }));
+vi.mock('../../conveyor/pr-comments-complete.mjs', () => ({ readCompletePrComments: vi.fn(() => [{ id: 'IC_1', body: '✅ review — accepted', createdAt: '2026-11-25T15:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } }]) }));
 const head = 'a'.repeat(40), repo = 'web-everything/web-everything', requiredChecks = ['test', 'merge-gate'];
 const at = n => new Date(Date.UTC(2026, 10, 25, 15, n)).toISOString();
 const row = (name, conclusion = 'SUCCESS', extra = {}) => ({ id: 100, name, status: 'COMPLETED', conclusion, ...extra });
-const comment = (createdAt = at(0), body = '✅ review — accepted') => ({ id: 'IC_1', createdAt, body, author: { login: 'web-everything' } });
+const comment = (createdAt = at(0), body = '✅ review — accepted') => ({ id: 'IC_1', createdAt, body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 const mainRun = (extra = {}) => ({ databaseId: 1, status: 'completed', conclusion: 'success', createdAt: at(0), updatedAt: at(7), event: 'push', attempt: 1, ...extra });
 const green = () => ({ runs: [mainRun()], settledAt: at(7) });
 function fixture(fn) {

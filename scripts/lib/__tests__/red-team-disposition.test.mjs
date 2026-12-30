@@ -78,8 +78,8 @@ describe('disposition precedence', () => {
 // Exercise normalization as well as ranking: trust, result binding, carries and
 // legacy wire shapes are intentionally outside the pure resolver's input shape.
 const head = 'a'.repeat(40), nextHead = 'b'.repeat(40), pr = 5923;
-const bot = body => ({ author: { login: 'web-everything', type: 'Bot' }, body });
-const human = body => ({ author: { login: 'chalbert', type: 'User' }, body });
+const bot = body => ({ author: { login: 'web-everything', id: 332649731, type: 'Bot' }, body });
+const human = body => ({ author: { login: 'chalbert', id: 760299, type: 'User' }, body });
 const result = bot(renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'm',
   recheckStatus: 'ok', foldedVerdict: 'changes', findings: [1, 2].map(i => ({
     summary: `Break ${i}`, category: 'edge-case', impactIfUnfixed: 'broken',

@@ -1,10 +1,11 @@
+import { gqlAccount, restAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it } from 'vitest';
 import { buildMqFailureRoute, parseMqFailureRoute } from '../mq-failure-route.mjs';
 
 const identity = { repo: 'acme/web', pr: 42, head: 'a'.repeat(40) };
 const route = { ...identity, version: 1, failedJobs: ['unit (node 22)'], testFiles: ['tests/widget.test.mjs'],
   assertions: ['FAIL tests/widget.test.mjs > keeps state', 'AssertionError: expected true'], complete: true };
-const trusted = body => ({ body, author: { login: 'chalbert' } });
+const trusted = body => ({ body, author: { login: 'chalbert', ...gqlAccount('chalbert') } });
 const parse = (comment, expected = identity) => parseMqFailureRoute({ comment, expected });
 
 describe('mq failure marker route', () => {
@@ -21,7 +22,7 @@ describe('mq failure marker route', () => {
   });
 
   it('accepts REST author shape through the same trusted principal rule', () => {
-    expect(parse({ body: buildMqFailureRoute(route), user: { login: 'chalbert' } })).toMatchObject({ stale: false });
+    expect(parse({ body: buildMqFailureRoute(route), user: { login: 'chalbert', ...restAccount('chalbert') } })).toMatchObject({ stale: false });
   });
 
   it('marks a different head stale and rejects a different repo or PR', () => {

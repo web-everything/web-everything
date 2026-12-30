@@ -1,4 +1,5 @@
 /** IO contracts, with injected processes and one local git transport round trip. */
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -25,7 +26,7 @@ The post-accept red team confirmed two broken edge cases on this head. Both corr
 
 1. **\`scripts/operations/close-items.mjs:70\`: closing a duplicate's survivor invalidates the \`closedInto\` pointers already aimed at it.** Fix: refuse to close a card while any closed duplicate points to it.`;
 const account = (login) => ({ chalbert: { type: 'User', id: 760299 }, 'web-everything': { type: 'Bot', id: 332649731 } }[login] ?? { type: 'User', id: 1 });
-const comment = (body, login = 'chalbert') => ({ body, author: { login, ...account(login) }, createdAt: at });
+const comment = (body, login = 'chalbert') => ({ body, author: { login, ...gqlAccount(login), ...account(login) }, createdAt: at });
 const info = { headRefOid: 'abcdef123', comments: [comment(sendBack), comment(sendBack, 'stranger'), comment('ADVISORY REVIEW', AUTOMATION_LOGINS[0])] };
 
 describe('transport IO', () => {
@@ -353,7 +354,7 @@ describe('settings and drafting', () => {
   it('keeps a reverted edit current when the comment reader returns no revision time', () => {
     // The production reader (pr-comments-list.mjs) returns body, createdAt, author and id only — no updatedAt.
     const cite = verdict => `${verdict}\n[precedent:${seeds[0].id}]\n<!-- reviewed-sha: ABCDEF987 -->`;
-    const original = { body: cite('✅ review — accepted'), author: { login: AUTOMATION_LOGINS[0] }, createdAt: '2026-10-13T10:00:00Z', id: 'IC_1' };
+    const original = { body: cite('✅ review — accepted'), author: { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) }, createdAt: '2026-10-13T10:00:00Z', id: 'IC_1' };
     let stored = '';
     const stage = ({ files }) => { stored = files[0].content({ existing: stored }); };
     const backfill = body => io.appendPrecedentEvents({ repo, events: io.recordCitationsFromComments({ repo, pr: 9, info: { ...info, headRefOid: 'abcdef9870000000000000000000000000000000', comments: [{ ...original, body }] }, at }), stage });

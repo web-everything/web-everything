@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { runDraftPromotionStep, runDraftPromotionIfDue, formatDraftPromotionLines } from '../draft-promotion-loop.mjs';
@@ -111,7 +112,7 @@ describe('runDraftPromotionStep — forwards reviewHoldOnly from the fresh head 
 });
 
 describe('last-read operator park guard', () => {
-  const park = { author: { login: 'web-everything' }, body: '<!-- operator-park -->' };
+  const park = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: '<!-- operator-park -->' };
   const run = (readDuring, finalComments) => {
     const ready = vi.fn();
     const clearAwaiting = vi.fn();

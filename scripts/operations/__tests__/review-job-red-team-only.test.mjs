@@ -1,3 +1,4 @@
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { createHash } from 'node:crypto';
 import { createRedTeamIo, renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
@@ -218,10 +219,10 @@ describe('RT-RULING-REPUBLISH-CHECK admission', () => {
     const root = policy.root, env = { HOME: root, WE_SHARED_RUNS_DIR: join(root, 'runs') };
     const finding = { summary: 'released break', category: 'edge-case', file: 'scripts/example.mjs', line: 3,
       impactIfUnfixed: 'broken', confirmedByRecheck: true };
-    const result = { author: { login: 'web-everything', type: 'Bot' }, createdAt: '2026-12-02T16:00:00Z',
+    const result = { author: { login: 'web-everything', id: 332649731, type: 'Bot' }, createdAt: '2026-12-02T16:00:00Z',
       body: renderRedTeamComment({ pr, rev: head, findings: [finding], recheckStatus: 'ok', foldedVerdict: 'changes' }) };
     const id = liveResultGateState([result], pr, head).resultId;
-    const note = (outcome, body, time) => ({ author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: time,
+    const note = (outcome, body, time) => ({ author: { login: OPERATOR_LOGINS[0], id: restAccount(OPERATOR_LOGINS[0]).id, type: 'User' }, createdAt: time,
       body: `${redTeamGateMarker(pr, head, outcome, id)}\n${body}` });
     const live = { head, comments: [result,
       note('round-cap', '- 1 confirmed break(s) NOT sent back: cap (#1).', '2026-12-02T16:01:00Z'),
@@ -392,7 +393,7 @@ describe('trusted accept red-team-only admission', () => {
   beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-11-30T12:00:00Z')); });
   afterEach(() => vi.useRealTimers());
   const comment = (body, n) => ({ id: `IC_${n}`, url: 'https://example.test/comment', body,
-    author: { login: OPERATOR_LOGINS[0] }, createdAt: `2026-11-30T00:00:0${n}Z` });
+    author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) }, createdAt: `2026-11-30T00:00:0${n}Z` });
   const evidence = () => ({ headSha: head, labels: [{ name: 'review:accepted' }, { name: 'red-team:pending' }, { name: 'ready-to-merge' }], reviews: [],
     comments: [comment('🔁 review — changes requested', 1), comment(`✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, 2),
       comment(`<!-- approval-prevention-filed:${head} -->\nFiled the prevention guard(s) owed by ${repo}#${pr}'s independent review, mechanically, on approval (operator rule, 2026-09-27) — backlog/999-fixture.md (#999).`, 3)] });
@@ -805,7 +806,7 @@ describe('trusted accept red-team-only admission', () => {
       if (kind === 'later verdict') f.live.comments.push(comment('🔁 review — changes requested', 4));
       if (kind === 'unreadable reviews') f.live.reviews = null;
       if (kind === 'moved head') f.live.headSha = 'b'.repeat(40);
-      if (kind === 'untrusted accept') f.live.comments[1].author.login = 'outsider';
+      if (kind === 'untrusted accept') f.live.comments[1].author = { login: 'outsider' };
       if (kind === 'spent retry') prior.retryCount = 1;
       if (kind === 'changed review') f.loopPayload.findings.read.diffText = '+different';
       expect(f.run().outcome).toBe('red-team-not-owed');
@@ -820,7 +821,7 @@ describe('trusted accept red-team-only admission', () => {
     ['null reviews', f => { f.live.reviews = null; }],
     ['later verdict', f => f.live.comments.push(comment('🔁 review — changes requested', 4))],
     ['planner-to-job race', f => { f.io.readRedTeamAcceptEvidence = () => ({ ...f.live, comments: [...f.live.comments, comment('🔁 review — changes requested', 4)] }); }],
-    ['untrusted accept', f => { f.live.comments[1].author.login = 'outsider'; }],
+    ['untrusted accept', f => { f.live.comments[1].author = { login: 'outsider' }; }],
     ['wrong accept head', f => { f.live.comments[1].body = f.live.comments[1].body.replace(head, 'b'.repeat(40)); }],
     ['prior status', f => { f.io.readSourceRedTeamStatus = () => ({ status: 'finished' }); }],
     ['missing status reader', f => { delete f.io.readSourceRedTeamStatus; }],
@@ -1668,7 +1669,7 @@ describe('red-team-only review job', () => {
     const io = fakeIo({ redTeamStatus: production.redTeamStatus,
       clearRedTeamQueued: vi.fn(production.clearRedTeamQueued),
       runRedTeam: input => runSharedRecovery(input, { status: read(), comments: [{
-        author: { login: 'web-everything' }, body: redTeamMarker(pr, head),
+        author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: redTeamMarker(pr, head),
       }] }).result,
     });
     try {
@@ -2211,8 +2212,8 @@ describe('accepted head-move full review dispatch', () => {
       const result = runRedTeamOnSkip({ repo,
         plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }] },
         rawPrs: [{ number: pr, headRefOid: head, labels: ['review:accepted'], reviews: [], comments: [
-          { body: `✅ review — accepted\n<!-- reviewed-sha: ${old} -->`, author: { login: 'web-everything' } },
-          { body: `${redTeamMarker(pr, old)}\nRed team not required on this head: card-only diff`, author: { login: 'web-everything' } },
+          { body: `✅ review — accepted\n<!-- reviewed-sha: ${old} -->`, author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+          { body: `${redTeamMarker(pr, old)}\nRed team not required on this head: card-only diff`, author: { login: 'web-everything', ...gqlAccount('web-everything') } },
         ] }],
         readEvidence: () => ({ inFlight: false, recorded: false, seatRecorded: false }), readStatus: () => null,
         // This fixture covers ordinary full review; merge-only carry has its own witness fixtures.
@@ -2381,7 +2382,7 @@ describe('moved card-only skip settlement', () => {
       if (args[1] === 'edit') { labels.splice(0, labels.length, 'red-team:clear'); return ''; }
       if (args[1] === 'comment') {
         expect(args).toContain('--body-file');
-        comments.push({ id: 'IC_carry', body: options.input, author: { login: 'web-everything' } });
+        comments.push({ id: 'IC_carry', body: options.input, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
         throw Error('lost comment reply');
       }
       throw Error(`unexpected command ${file}`);
@@ -2426,7 +2427,7 @@ describe('moved card-only skip settlement', () => {
         checkpoint('lost-label-reply');
       });
       const postResult = vi.fn(({ body }) => {
-        comments.push({ body, author: { login: 'web-everything' } });
+        comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
         checkpoint('lost-comment-reply');
       });
       const carryIo = () => createRedTeamCarryIo({ env, readEvidence: evidence,
@@ -2645,7 +2646,7 @@ describe('moved card-only skip settlement', () => {
     });
     const postComment = vi.fn(({ body }) => {
       if (failFirstComment && postComment.mock.calls.length === 1) throw Error('transient comment failure');
-      comments.push({ body, author: { login: 'web-everything' } });
+      comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     });
     const production = createReviewJobIo({ root: dir, env, exec });
     const labels = [];
@@ -2815,7 +2816,7 @@ describe('R100 failed-seat recovery admission', () => {
       }));
       const observed = runSharedRecovery({ repo, pr, loopPayload, redTeamMode: 'fresh' }, {
         status: { status: 'finished', result, retryCount }, records, probeFresh: true,
-        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'web-everything' } }],
+        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
       });
       expect(observed.result).toMatchObject({ deferredByGuard: true });
       expect(observed.calls).toMatchObject({ model: 0, reserve: 0, provider: 0 });
@@ -2919,7 +2920,7 @@ describe('R100 failed-seat recovery admission', () => {
       evidence: { recorded: true, seatRecorded: true, completedRecorded: false, failedSeatCount: 1 } });
     try {
       recordRedTeamStatus({ repo, pr, loopPayload: f.loopPayload, status: 'finished', result: 'ran' }, { env: f.env });
-      const comments = [{ body: `${redTeamMarker(pr, head)}\nRed team not required on this head: card-only diff`, author: { login: 'web-everything' } }];
+      const comments = [{ body: `${redTeamMarker(pr, head)}\nRed team not required on this head: card-only diff`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
       const settled = f.job({ comments });
       expect(settled.observed.calls.model).toBe(0);
       expect(settled.observed.result).toMatchObject({ status: 'not-owed' });
@@ -2982,7 +2983,7 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
   const policy = usePolicyFixture(new Date('2026-12-25T12:00:00Z'));
   /** The text `clear-human` really writes (we#7975), with made-up reasons: signed with a login, never "operator". */
   const clearance = (sha = head, login = OPERATOR_LOGINS[0], actor = 'chalbert') => ({ id: 'IC_1', url: 'https://example.test/comment',
-    author: { login }, createdAt: '2026-12-25T11:00:00Z',
+    author: { login, ...gqlAccount(login) }, createdAt: '2026-12-25T11:00:00Z',
     body: [`✅ review — \`review:human\` cleared via the sanctioned path`,
       `Cleared by ${actor} via \`review-set-label.mjs --to=clear-human\` (#2895).`,
       `> Made-up reason: both seats accept, every referral ruled, CI green.`,
@@ -3304,12 +3305,12 @@ describe('operator clearance owes a red team: planner and job end to end (CLEARA
   it.each(signers.flatMap(actor => [['before', '2026-12-25T10:00:00Z', 1], ['after', '2026-12-25T11:10:00Z', 0]]
     .map(row => [actor, ...row])))('cleared by %s, a COMMENTED formal review %s the clearance', (actor, _when, submitted_at, runs) => setup(f => {
     signed(f, actor);
-    f.live.reviews = [{ state: 'COMMENTED', submitted_at, user: { login: OPERATOR_LOGINS[0] }, body: 'a note' }];
+    f.live.reviews = [{ state: 'COMMENTED', submitted_at, user: { login: OPERATOR_LOGINS[0], ...restAccount(OPERATOR_LOGINS[0]) }, body: 'a note' }];
     f.tick();
     expect(f.io.runRedTeam).toHaveBeenCalledTimes(runs);
   }));
   it.each(['2026-12-25T10:00:00Z', '2026-12-25T11:10:00Z'])('CHANGES_REQUESTED holds whatever its time: %s', submitted_at => setup(f => {
-    f.live.reviews = [{ state: 'CHANGES_REQUESTED', submitted_at, user: { login: OPERATOR_LOGINS[0] }, body: 'no' }];
+    f.live.reviews = [{ state: 'CHANGES_REQUESTED', submitted_at, user: { login: OPERATOR_LOGINS[0], ...restAccount(OPERATOR_LOGINS[0]) }, body: 'no' }];
     f.tick();
     expect(f.io.runRedTeam).not.toHaveBeenCalled();
   }));

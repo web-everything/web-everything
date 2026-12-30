@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -1546,13 +1547,13 @@ describe('merge-queue same-head failure admission', () => {
     expect(log).toHaveBeenCalledTimes(1);
   });
 });
-const bot = { author: { login: 'web-everything' } };
-const clean = (rev = head, login = 'web-everything', findings = []) => ({ author: { login }, body: renderRedTeamComment({ pr: 5283, rev, findings, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: findings.length ? 'changes' : 'accept' }) });
+const bot = { author: { login: 'web-everything', ...gqlAccount('web-everything') } };
+const clean = (rev = head, login = 'web-everything', findings = []) => ({ author: { login, ...gqlAccount(login) }, body: renderRedTeamComment({ pr: 5283, rev, findings, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: findings.length ? 'changes' : 'accept' }) });
 const hold = (over = {}) => redTeamEnqueueHold({ scheduled: over.loopPayload !== null && over.loopPayload?.verdict?.verdict !== 'needs-human', loopPayload: { verdict: { verdict: 'accept' } }, labels: ['review:accepted'], comments: [], pr: 5283, head, env: {}, ...over });
 const broken = [{ summary: 'break', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }];
 const gate = (sha, outcome) => ({ ...bot, body: redTeamGateMarker(5283, sha, outcome) });
 // The comment shapes review-set-label renders: `clear-human` (heading first, markers last), `restamp`, plain accept.
-const human = { author: { login: 'chalbert' } };
+const human = { author: { login: 'chalbert', ...gqlAccount('chalbert') } };
 const accept = (sha, cleared = false, who = cleared ? human : bot) => ({ ...who, ...(cleared ? { id: 'IC_clearance' } : {}), body: cleared
   ? ['✅ review — `review:human` cleared via the sanctioned path', '', 'Cleared by operator via `review-set-label.mjs --to=clear-human` (gate-self).', '', buildReviewedShaMarker(sha), buildReviewedDiffMarker('d'.repeat(64)), buildClearedHumanMarker('operator')].join('\n')
   : ['✅ review — accepted', '', buildReviewedShaMarker(sha)].join('\n') });
@@ -1733,7 +1734,7 @@ describe('operator ruling at the round cap', () => {
 });
 
 describe('operator ruling needs a human operator author (forged automation records)', () => {
-  const human = { author: { login: 'chalbert' } };
+  const human = { author: { login: 'chalbert', ...gqlAccount('chalbert') } };
   const capped = () => ({ ...gate(head, 'round-cap'), body: `${gate(head, 'round-cap').body}\n- 1 confirmed break(s) NOT sent back: review round 5 has reached the round cap (5). The operator rules on them.` });
   const record = (who, outcome, line) => ({ ...who, body: `${redTeamGateMarker(5283, head, outcome)}\n${line}` });
   const base = () => [clean(head, 'web-everything', broken), capped()];
@@ -2132,7 +2133,7 @@ describe('confirmed dequeue', () => {
 
 // A0: synthetic #7289 thread, including the refused carry that posted no live-head proof.
 const pr7289 = JSON.parse(readFileSync(new URL('./fixtures/pr7289-red-team.json', import.meta.url), 'utf8'));
-const policyClear = (pr = 5283, rev = head, login = 'web-everything') => ({ author: { login },
+const policyClear = (pr = 5283, rev = head, login = 'web-everything') => ({ author: { login, ...gqlAccount(login) },
   body: `${redTeamMarker(pr, rev)}\nRed team not required on this head: card-only diff.` });
 
 describe('A0 exact-head red-team clearance', () => {
