@@ -3825,6 +3825,193 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/file-field/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "FileFieldElement",
+          "description": "Files as a field of a form: the platform's own <input type=\"file\"> with a label, help, an error, the names of what is chosen, a button to take it away and a check of kind and size (not built yet). With as=\"button\" it is one button, for a page that takes the file at once. The page's rules FF-1 to FF-8 hold. The part opens, reads and sends no file. A zone for dropping files is the Data Transfer block.",
+          "customElement": true,
+          "tagName": "we-file-field",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen above or beside it; on the one button, its words."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the files under."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "A file must be chosen."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "multiple",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's: several files can be chosen."
+            },
+            {
+              "name": "accept",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's list of endings and types. The dialog takes it as a hint; the field checks it."
+            },
+            {
+              "name": "capture",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's hint to take a new picture or recording."
+            },
+            {
+              "name": "max-size",
+              "type": {
+                "text": "number"
+              },
+              "description": "The largest size of one file, in bytes."
+            },
+            {
+              "name": "as",
+              "type": {
+                "text": "'button'"
+              },
+              "description": "The field is only one button. Another word leaves an ordinary field."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "files",
+              "privacy": "public",
+              "type": {
+                "text": "FileList | null"
+              },
+              "description": "The chosen files, as the platform's list (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the first chosen file, or empty. Only an empty text can be set, and it takes the files away."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "clear",
+              "privacy": "public",
+              "description": "Takes the chosen files away, without an event."
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The reader chose files, or took them away."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The reader's choice is done."
+            }
+          ],
+          "x-webeverything": {
+            "implementsIntent": "input",
+            "webStandards": {
+              "fileInput": {
+                "status": "HTML Living Standard",
+                "pattern": "input type=file",
+                "usage": "The control is the platform's own file input: dialog, form sending and dropping onto it are the platform's",
+                "reference": "https://html.spec.whatwg.org/multipage/input.html#file-upload-state-(type=file)"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "FileField",
+          "declaration": {
+            "name": "FileField",
+            "module": "@frontierui/blocks/file-field/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/flex-row/index.ts",
       "declarations": [
         {
