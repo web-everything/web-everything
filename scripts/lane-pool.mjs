@@ -90,7 +90,7 @@ import { isTerminalStatus } from './lib/backlog-status.cjs';
  * `release --lane=N --release-reserved`. (NOTE: this script only PROVISIONS the reserved lane; the live repoint
  * of the machine-global `~/.claude/…/memory` symlink at it is the SUPERVISED, human-gated half of #2350.)
  */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, lstatSync, statSync, renameSync, readdirSync, linkSync, realpathSync, openSync, closeSync, unlinkSync } from 'node:fs';
+import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, lstatSync, statSync, renameSync, readdirSync, linkSync, realpathSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createLaneDepsRuntime, ensureLaneDeps, depsReady as laneDepsReady, resolvePnpmStoreDir } from './lib/lane-deps-installer.mjs';
 import { fileURLToPath } from 'node:url';
@@ -210,8 +210,9 @@ import { VERIFY_FILENAME, keepMarkerAfterReset, readVerifyMarker } from './lib/l
 // xbdixjc — the lane hold rule: every release/reset/remove/reclaim below asks it (pure rule in lane-lease.mjs).
 import { checkLaneHold, laneHoldJournalFields, clearLaneAwaitRecords } from './lib/lane-hold-io.mjs';
 import { resolveLaneHoldSettings } from './lib/lane-lease.mjs';
-import { applyLaneDietConfig, laneDietConfigState } from './lib/lane-git-diet.mjs';
-import { pinDeveloperDir, dropGitLocationEnv, laneGitHardeningEnv, scrubGitLocationEnv, scrubGitRepoEnv, scrubRiskyLaneConfig, LANE_CONFIG_LIST_ARGS, laneEnvWithoutOwnFilters, namesLanePrograms, hidingLaneSettings } from './lib/lane-git-hardening.mjs';
+import { applyLaneDietConfig, laneDietConfigState, LANE_DEFAULT_FETCH, LANE_OPS_NEGATIVE_FETCH } from './lib/lane-git-diet.mjs';
+import { writeLineSync } from './lib/write-all-sync.mjs';
+import { pinDeveloperDir, dropGitLocationEnv, laneGitHardeningEnv, scrubGitLocationEnv, scrubGitRepoEnv, scrubRiskyLaneConfig, LANE_CONFIG_LIST_ARGS, laneEnvWithoutOwnFilters, namesLanePrograms, hidingLaneSettings, originDrift, poolAddress, nestedRepositoryState, nestedRepositoryReason, laneReadArgs } from './lib/lane-git-hardening.mjs';
 import { laneMaskingConfig, laneRedirectConfig, wellFormedConfigList, withHonestReportingPins } from './lib/health-watch-lane-scan.mjs';
 import { readGitIdentity, laneIdentityReport, ensureLaneHooksPath, resolveGitIdentityPlaceholders, GIT_IDENTITY_FIX_HINT } from './lib/git-identity.mjs';
 import { renewLeaseMarker, withLaneLeaseMutation } from './lib/lane-lease-io.mjs';
@@ -262,7 +263,8 @@ const readOnlyGitEnv = (args) => ({ env: laneGitHardeningEnv(isReadOnlyGit(args)
 // lane-set `always` for an `ext::` url or `remote.origin.vcs=ext`. The other command-naming transport keys (credential
 // helper, `core.gitProxy`, `url.*.insteadOf`, includes) are removed by `scrubRiskyLaneConfig` before each fetch.
 const LANE_TRANSPORT_GIT = new Set(['fetch', 'ls-remote']);
-const laneTransportArgs = (args) => (LANE_TRANSPORT_GIT.has(args[0]) ? ['-c', 'protocol.ext.allow=never', args[0], '--upload-pack=git-upload-pack', ...args.slice(1)] : args);
+// A fetch also never goes on into submodules: the git it starts there reads that repository's own settings.
+const laneTransportArgs = (args) => (LANE_TRANSPORT_GIT.has(args[0]) ? ['-c', 'protocol.ext.allow=never', args[0], '--upload-pack=git-upload-pack', ...(args[0] === 'fetch' ? ['--no-recurse-submodules'] : []), ...args.slice(1)] : args);
 // #xn432dz — while a bounded `list --acquirable` scan runs, every git child is capped at the scan's REMAINING
 // budget, so one hung git can't outlive the overall timeout. A killed child reads as `null` through `tryGit`,
 // which some probes read fail-OPEN (e.g. porcelain null ⇒ "clean") — so the scan loop re-checks the deadline
@@ -304,19 +306,23 @@ const defaultGitTimeoutOpt = () => ({ timeout: resolveChildTimeoutMs(), killSign
 // orphans. Those run under `git-bounded.mjs`, which owns a process group and kills the whole group on timeout.
 const BOUNDED_NETWORK_GIT = new Set(['fetch', 'clone', 'ls-remote']);
 const git = (args, cwd, opts = {}) => {
-  const full = laneTransportArgs(args);
+  refuseForeignGitDir(cwd);
+  const full = laneTransportArgs(laneReadArgs(args));
   const options = { cwd, stdio: ['ignore', 'pipe', 'pipe'], ...defaultGitTimeoutOpt(), ...readOnlyGitEnv(args), ...scanTimeoutOpt(), ...opts };
   // A status read reads work tree files, and can run before the lane's settings are cleaned.
   if (args[0] === 'status') options.env = laneEnvWithoutOwnFilters(cwd, options.env);
+  // A command that writes or deletes work tree files is told where they are: no lane setting moves it elsewhere.
+  if (['reset', 'clean', 'checkout'].includes(args[0])) options.env = { ...(options.env ?? process.env), GIT_WORK_TREE: cwd };
   // Strip only the final record terminator: Unicode whitespace can be part of a Git ref or path.
-  if (!BOUNDED_NETWORK_GIT.has(args[0])) return readGit(full, options).replace(/\r?\n$/, ''); // #74d: throws on failure/oversize
+  if (!BOUNDED_NETWORK_GIT.has(args[0])) return readGit(laneReadArgs(full), options).replace(/\r?\n$/, ''); // #74d: throws on failure/oversize
   const bounded = boundedGitCommand(full, options.timeout);
   return execRead(bounded.file, bounded.args, { ...options, timeout: options.timeout + BOUNDED_GIT_GRACE_MS }).replace(/\r?\n$/, '');
 };
 const gitQuiet = (args, cwd, opts = {}) => {
+  refuseForeignGitDir(cwd);
   const options = { cwd, encoding: 'utf8', stdio: ['ignore', 'ignore', 'inherit'], timeout: NETWORK_GIT_TIMEOUT_MS, killSignal: 'SIGKILL', env: LANE_GIT_ENV, ...opts };
   const bounded = BOUNDED_NETWORK_GIT.has(args[0]) ? boundedGitCommand(args, options.timeout) : null;
-  return execFileSync(bounded ? bounded.file : 'git', bounded ? bounded.args : args, bounded ? { ...options, timeout: options.timeout + BOUNDED_GIT_GRACE_MS } : options);
+  return execFileSync(bounded ? bounded.file : 'git', bounded ? bounded.args : laneReadArgs(args), bounded ? { ...options, timeout: options.timeout + BOUNDED_GIT_GRACE_MS } : options);
 };
 const tryGit = (args, cwd, opts = {}) => {
   try {
@@ -376,6 +382,7 @@ const LOCAL_GIT_TIMEOUT_MS = Math.min(resolveChildTimeoutMs(), 15_000);
 // and runs `node "<WE_ROOT>/scripts/lane-pool.mjs" acquire …` with no `--repo`. The cwd fallback then found no origin
 // and every prepare failed with `could not determine an origin URL`. Outside any git work tree, the checkout this
 // script lives in is the honest answer (it IS `<WE_ROOT>`), for both the pool root and the repo to acquire from.
+let POOL_ROOT; // declared before the first git call, which looks at it
 const CWD_TOP_LEVEL = tryGit(['rev-parse', '--show-toplevel'], process.cwd(), { timeout: LOCAL_GIT_TIMEOUT_MS });
 const SCRIPT_CHECKOUT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const CHECKOUT_ROOT = checkoutRootFor({ cwdTopLevel: CWD_TOP_LEVEL, scriptCheckout: SCRIPT_CHECKOUT, cwd: process.cwd() });
@@ -383,9 +390,9 @@ const CHECKOUT_ROOT = checkoutRootFor({ cwdTopLevel: CWD_TOP_LEVEL, scriptChecko
 // no pool-root override fails LOUDLY and immediately, instead of quietly hammering the shared real pool (see
 // that function's own header for the incident this closes). `fail` is a hoisted function declaration further
 // down this file, so it's callable here.
-let POOL_ROOT;
 try {
-  POOL_ROOT = guardedPoolRoot(CHECKOUT_ROOT);
+  // Resolved, so that a path under it can be compared with it as text.
+  POOL_ROOT = resolve(guardedPoolRoot(CHECKOUT_ROOT));
 } catch (e) {
   // `fail` calls `process.exit(1)`, which does not itself unwind JS execution — the `throw` right after is a
   // belt-and-suspenders stop so nothing below this line ever runs against an undefined POOL_ROOT in the window
@@ -765,8 +772,8 @@ function ensureOneSibling(repo, name, { force = false } = {}) {
     return;
   }
 
+  const originUrl = existsSync(primary) ? tryGit(['remote', 'get-url', 'origin'], primary) : null;
   if (!existing) {
-    const originUrl = existsSync(primary) ? tryGit(['remote', 'get-url', 'origin'], primary) : null;
     if (!originUrl) {
       log(
         `  ⚠ ${name} sibling source ${primary} not found/has no origin — WE lane build:docs/dev-serve or ` +
@@ -788,18 +795,27 @@ function ensureOneSibling(repo, name, { force = false } = {}) {
     }
   }
 
+  // With no address in the pool there is nothing to set the clone's own one from, so it is not fetched or reset.
+  if (!originUrl) {
+    log(`  ${name} sibling: SKIPPED (its address in the pool is not known)`);
+    return;
+  }
+
   // Apply to existing siblings too; an unusable clone must still reach its fetch/recovery path.
   tryGit(['config', '--local', 'gc.auto', '0'], dest);
   const branchRef = tryGit(['symbolic-ref', '--short', 'refs/remotes/origin/HEAD'], dest);
   const branch = branchRef ? branchRef.replace(/^origin\//, '') : 'main';
   try {
-    scrubClaimedLaneConfig(dest, 'before sibling fetch', { refuse: refuseLane, hidden: !force }); // the fetch must run no lane-set credential helper / proxy (see laneTransportArgs)
+    scrubClaimedLaneConfig(dest, 'before sibling fetch', { refuse: refuseLane, hidden: !force, origin: originUrl }); // the fetch must run no lane-set credential helper / proxy (see laneTransportArgs)
   } catch (e) {
     if (!e?.laneLocalRefusal) throw e;
     log(`  ${name} sibling: SKIPPED (${e.message})`);
     return;
   }
-  tryGit(['fetch', 'origin', '--prune', '--quiet'], dest, { timeout: NETWORK_GIT_TIMEOUT_MS });
+  if (tryGit(['fetch', 'origin', '--prune', '--quiet'], dest, { timeout: NETWORK_GIT_TIMEOUT_MS }) === null) {
+    log(`  ${name} sibling: SKIPPED (origin cannot be fetched)`);
+    return;
+  }
 
   if (!force) {
     // #2267-style data-loss guard, now load-bearing here too: this clone is real & pushable (unlike the
@@ -811,7 +827,24 @@ function ensureOneSibling(repo, name, { force = false } = {}) {
     }
   }
 
+  if (!broughtByFetch(dest, branch)) {
+    log(`  ${name} sibling: SKIPPED reset (${notBrought(branch)})`);
+    return;
+  }
+  // The settings are read again right before the checkout and before the reset: each takes long enough for them to change.
+  const readAgain = () => {
+    try {
+      scrubClaimedLaneConfig(dest, 'before sibling reset', { refuse: refuseLane, hidden: !force });
+      return true;
+    } catch (e) {
+      if (!e?.laneLocalRefusal) throw e;
+      log(`  ${name} sibling: SKIPPED reset (${e.message})`);
+      return false;
+    }
+  };
+  if (!readAgain()) return;
   tryGit(['checkout', '--quiet', '-B', branch, `refs/remotes/origin/${branch}`], dest);
+  if (!readAgain()) return;
   // journal-exempt: a pool-root constellation SIBLING clone, not a `lane-N` (the journal is per lane).
   tryGit(['reset', '--hard', `refs/remotes/origin/${branch}`, '--quiet'], dest);
   tryGit(['clean', '-fd', '--quiet'], dest);
@@ -1743,12 +1776,33 @@ function localRemoteShas(dir, fetchedSpecs) {
 // (safe to unmap its stale item mapping, #2139) from a skipped one (still serving its in-flight item).
 function refreshLane(repo, n, { force = false } = {}) {
   const dir = laneDir(repo, n);
+  // A lane that somebody holds is looked at first: its settings are not touched and nothing is fetched into it.
+  // #2337(b) — a LIVE lease is an ownership hold (a process is presumed alive within TTL), distinct from the
+  // dirty/ahead STALENESS guard below. `--force` exists to recycle stale residue, not to stomp an active
+  // consumer, so the lease check runs REGARDLESS of `--force`: a leased lane is always skipped (loud), never
+  // reset. The deliberate override is `release --force` (drop the lease), not this flag.
+  const lease = liveLease(dir, Date.now(), ttlMsFromFlags());
+  if (lease) {
+    // #2350 — a RESERVED (permanent) lane is skipped forever; the un-reserve is `release --release-reserved`,
+    // never `release --force` (which drops an ordinary hold but leaves a reserved one in place).
+    const escape = isReservedLease(lease)
+      ? `a PERMANENT reserved lane; --force never resets it (#2350); use \`release --lane=${n} --release-reserved\` to deliberately un-reserve`
+      : `LIVE lease; --force does not override it (#2337); use \`release --lane=${n} --force\` first`;
+    log(`  lane-${n}: SKIPPED (${describeLease(lease)}) — ${escape}`);
+    return { skipped: true, leased: true, dirty: false, uncommitted: 0, ahead: 0 };
+  }
+  // A lease file that is not complete, or cannot be read, names nobody and still keeps the lane.
+  if (!leaseAllowsRefresh(dir)) {
+    log(`  lane-${n}: SKIPPED (its lease file is not complete or cannot be read) — inspect it first`);
+    return { skipped: true, dirty: false, uncommitted: 0, ahead: 0 };
+  }
   // Acquire scrubs before ITS fetch; refresh's fetch ran a lane-set credential helper / `core.gitProxy` (PR #5775 self-review).
   let cloneAgain = false;
   try {
-    scrubClaimedLaneConfig(dir, 'before refresh fetch', { refuse: refuseLane, hidden: !force });
+    scrubClaimedLaneConfig(dir, 'before refresh fetch', { refuse: refuseLane, hidden: !force, origin: repo.originUrl });
   } catch (e) {
-    if (!e?.laneLocalRefusal) throw e;
+    // A lane that fetches from elsewhere is a failure of the run, told as one, like an origin that cannot be reached.
+    if (!e?.laneLocalRefusal || e.otherOrigin) throw e;
     // A damaged lane that nobody holds and whose settings cannot be read is cloned again, and the old folder is
     // moved aside whole. Nothing is fetched in that folder. A lease file that cannot be read counts as in use, and
     // the hold rule is asked before anything moves.
@@ -1771,18 +1825,10 @@ function refreshLane(repo, n, { force = false } = {}) {
     return { skipped: true, dirty: false, uncommitted: 0, ahead: 0 };
   }
   gitQuiet(['config', '--local', 'gc.auto', '0'], dir);
-  // #2337(b) — a LIVE lease is an ownership hold (a process is presumed alive within TTL), distinct from the
-  // dirty/ahead STALENESS guard below. `--force` exists to recycle stale residue, not to stomp an active
-  // consumer, so the lease check runs REGARDLESS of `--force`: a leased lane is always skipped (loud), never
-  // reset. The deliberate override is `release --force` (drop the lease), not this flag.
-  const lease = liveLease(dir, Date.now(), ttlMsFromFlags());
-  if (lease) {
-    // #2350 — a RESERVED (permanent) lane is skipped forever; the un-reserve is `release --release-reserved`,
-    // never `release --force` (which drops an ordinary hold but leaves a reserved one in place).
-    const escape = isReservedLease(lease)
-      ? `a PERMANENT reserved lane; --force never resets it (#2350); use \`release --lane=${n} --release-reserved\` to deliberately un-reserve`
-      : `LIVE lease; --force does not override it (#2337); use \`release --lane=${n} --force\` first`;
-    log(`  lane-${n}: SKIPPED (${describeLease(lease)}) — ${escape}`);
+  // Asked again after the fetch: the lane may have been taken meanwhile.
+  const taken = liveLease(dir, Date.now(), ttlMsFromFlags());
+  if (taken) {
+    log(`  lane-${n}: SKIPPED (${describeLease(taken)}) — taken during the fetch`);
     return { skipped: true, leased: true, dirty: false, uncommitted: 0, ahead: 0 };
   }
   // A lease file that is not complete, or cannot be read, names nobody and still keeps the lane.
@@ -1808,6 +1854,18 @@ function refreshLane(repo, n, { force = false } = {}) {
   if (!verdict.allowed) {
     log(`  lane-${n}: SKIPPED (${verdict.reason}) — inspect the lane before retrying`);
     return { skipped: true };
+  }
+  if (!broughtByFetch(dir, repo.branch)) {
+    log(`  lane-${n}: SKIPPED (${notBrought(repo.branch)})`);
+    return { skipped: true };
+  }
+  // The lane's settings are read again right before the reset: the fetch above takes long enough for them to change.
+  try {
+    scrubClaimedLaneConfig(dir, 'before refresh reset', { refuse: refuseLane, hidden: !force });
+  } catch (e) {
+    if (!e?.laneLocalRefusal) throw e;
+    log(`  lane-${n}: SKIPPED (${e.message})`);
+    return { skipped: true, dirty: false, uncommitted: 0, ahead: 0 };
   }
   git(['reset', '--hard', `refs/remotes/origin/${repo.branch}`, '--quiet'], dir);
   git(['clean', '-fd', '--quiet'], dir); // remove untracked, KEEP ignored (node_modules) — no -x
@@ -2618,7 +2676,7 @@ function reapDeadLeasesInPool(repo, nowMs, ttlMs) {
       if (c.lease.at !== undefined) {
         if (releaseRedirectRefuses(c.dir, `lane-${c.lane}`)) continue;
         const io = realSalvageIo({ repo, preflightLaneDir: c.dir });
-        scrubClaimedLaneConfig(c.dir, 'before pinned reap', { refuse: refuseLane, hidden: true });
+        scrubClaimedLaneConfig(c.dir, 'before pinned reap', { refuse: refuseLane, hidden: true, origin: repo.originUrl });
         if (releaseWorkRefuses(c.dir, `lane-${c.lane}`, undefined, {
           io, key: repo.originUrl ? `${repo.name}\0${repo.originUrl}` : null, url: repo.originUrl || null,
         }, { discard: false, setExitCode: false })) continue;
@@ -2740,6 +2798,78 @@ const acquireResetSnapshots = new Map();
 
 const HIDING_SETTING = 'a setting of the lane can hide work';
 const PROGRAM_SETTING = 'a filter or hook setting could not be removed, or one that steers the fetch';
+const OTHER_ORIGIN = 'the pool\'s origin address and fetch lines cannot be written into the lane';
+const FOREIGN_GIT_DIR = 'its .git is not a folder of its own';
+
+/** Why no git command may run in `dir`: it is a lane or a sibling clone of a pool, and its `.git`, or a link inside it,
+ *  leads to another repository. A daemon's rebuild candidate (`.candidate-…`) is a linked worktree by design, and never a lane. */
+export function foreignGitDir(dir) {
+  if (!dir || dirname(dirname(dir)) !== POOL_ROOT || /^\.candidate-[^/]+$/.test(basename(dir))) return false;
+  const own = join(dir, '.git');
+  const stat = (path) => { try { return lstatSync(path); } catch (e) { return e?.code === 'ENOENT' ? null : e; } };
+  const git = stat(own);
+  if (git === null) return false;
+  if (!git.isDirectory?.() || stat(join(own, 'commondir')) !== null) return true;
+  // Git writes through a link inside just as well. Refs and their logs are looked at whole, the rest two levels deep.
+  // A folder that can be entered but not listed counts as foreign. One that cannot be entered leads nowhere: git cannot
+  // write through it either, and the checks of the refs name it.
+  const enters = (folder) => { try { accessSync(folder, fsConstants.X_OK); return true; } catch { return folder === own; } };
+  const linked = (folder, levels) => {
+    let entries;
+    try { entries = readdirSync(folder, { withFileTypes: true }); } catch (e) { return e?.code !== 'ENOENT' && enters(folder); }
+    return entries.some((entry) => entry.isSymbolicLink() || (entry.isDirectory() && levels > 1
+      && linked(join(folder, entry.name), ['refs', 'logs'].includes(entry.name) ? Infinity : levels - 1)));
+  };
+  return linked(own, 2);
+}
+
+function refuseForeignGitDir(dir) {
+  if (foreignGitDir(dir)) refuseLane(dir, FOREIGN_GIT_DIR);
+}
+
+/** Before a fetch: the lane gets the pool's own origin address and the standard fetch lines. True when written. */
+function restorePoolOrigin(dir, listing, origin, refuse) {
+  const fetchLines = [LANE_DEFAULT_FETCH, LANE_OPS_NEGATIVE_FETCH];
+  const drift = originDrift(listing, { dir, origin, fetchLines });
+  if (!drift.address && !drift.mapping) return false;
+  try {
+    if (drift.address) git(['config', '--local', '--replace-all', 'remote.origin.url', poolAddress(origin)], dir);
+    if (drift.mapping) {
+      git(['config', '--local', '--replace-all', 'remote.origin.fetch', fetchLines[0]], dir);
+      git(['config', '--local', '--add', 'remote.origin.fetch', fetchLines[1]], dir);
+    }
+  } catch { /* what did not get written is seen below */ }
+  const written = laneConfigListing(dir);
+  const left = written === null ? drift : originDrift(written, { dir, origin, fetchLines });
+  if (left.address || left.mapping) refuse(dir, OTHER_ORIGIN, { otherOrigin: left.address });
+  else log(`  ${basename(dir)}: wrote the pool's origin ${drift.address ? 'address' : 'fetch lines'} back`);
+  return true;
+}
+
+/** Did the last fetch in `dir` bring `origin/<branch>` as it stands now? A ref it did not bring is not used. */
+function broughtByFetch(dir, branch) {
+  const tip = tryGit(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`], dir);
+  let brought = '';
+  try { brought = readFileSync(join(dir, '.git', 'FETCH_HEAD'), 'utf8'); } catch { return false; }
+  return !!tip && brought.split('\n').some((line) => line.startsWith(`${tip}\t`) && line.includes(`\tbranch '${branch}' of `));
+}
+const notBrought = (branch) => `origin/${branch} is not what this fetch brought from the pool's origin`;
+
+/** For a reset to what the lane already remembers, after no fetch of its own. This fetch moves no ref of the lane,
+ *  and the remembered origin/<branch> must be part of what it brought. null, or why the lane is not reset. */
+function fetchBeforeReset(repo, dir) {
+  const fetch = ['fetch', '--quiet', '--no-tags', '--refmap=', 'origin', `refs/heads/${repo.branch}`];
+  try {
+    retryTransientGit(() => git(fetch, dir, { timeout: NETWORK_GIT_TIMEOUT_MS }), { attempts: FETCH_LOCK_RETRY_ATTEMPTS, baseMs: FETCH_LOCK_RETRY_BASE_MS });
+  } catch { return 'origin cannot be fetched'; }
+  return notPartOfFetch(repo, dir);
+}
+
+/** The check of {@link fetchBeforeReset} on its own, for right before the reset: local, no network. */
+function notPartOfFetch(repo, dir) {
+  const part = tryGit(['merge-base', '--is-ancestor', `refs/remotes/origin/${repo.branch}`, 'FETCH_HEAD'], dir);
+  return part === null ? notBrought(repo.branch) : null;
+}
 
 /** The lane's own settings with their scope, or null when they cannot be read. */
 const laneConfigListing = (dir) => releaseEvidenceGit(['config', '--show-scope', '--list', '--includes', '-z'], dir);
@@ -2757,17 +2887,26 @@ function refuseLane(dir, why, more) {
 
 /** `refuse` is for a caller about to write files: it is told when a filter or hook setting stayed behind, and with
  *  `hidden` also when a setting can hide work. Without `refuse` the lane is only cleaned. */
-function scrubClaimedLaneConfig(dir, reason, { refuse, hidden = false } = {}) {
-  let dietConfig, listing = null;
+function scrubClaimedLaneConfig(dir, reason, { refuse, hidden = false, origin } = {}) {
+  if (foreignGitDir(dir)) {
+    if (refuse) return refuse(dir, FOREIGN_GIT_DIR);
+    refuseForeignGitDir(dir);
+  }
+  let dietConfig, listing = null, nested = null;
   // Reuse an unchanged scrub read for the next fetch. Removing an include can also remove diet settings.
-  const { removed, kept } = scrubRiskyLaneConfig(dir, { log, onConfig: (output) => { listing = output; dietConfig = laneDietConfigState(output); } });
+  const { removed, kept } = scrubRiskyLaneConfig(dir, { log, strict: !!refuse, onConfig: (output) => { listing = output; dietConfig = laneDietConfigState(output); } });
   if (refuse) {
     // Look again only when there was something to clean.
     const after = removed.length || kept.length ? laneConfigListing(dir) : '';
     if (after === null) refuse(dir, PROGRAM_SETTING, { settingsUnreadable: true });
     // The first listing failed, so nothing was cleaned: the lane is not used on the second one alone.
     else if (listing === null || namesLanePrograms(after)) refuse(dir, PROGRAM_SETTING);
+    // Another work tree is never worked on, `--force` or not: it may be another lane's.
+    else if (hidingLaneSettings(listing).some((key) => /^core\.worktree$/i.test(key))) refuse(dir, HIDING_SETTING);
     else if (hidden && (hidingLaneSettings(listing).length || hidingLaneSettings(after).length)) refuse(dir, HIDING_SETTING);
+    // A reset or checkout in a lane with a nested repository is never run, `--force` or not.
+    else if ((nested = nestedRepositoryReason(nestedRepositoryState(dir, LANE_GIT_ENV)))) refuse(dir, nested);
+    else if (origin && restorePoolOrigin(dir, after || listing, origin, refuse)) dietConfig = undefined;
   }
   // A lane config key can embed a credentialed URL (url.<base>.insteadOf, http.<url>.*): journal it redacted.
   if (removed.length) {
@@ -2778,7 +2917,7 @@ function scrubClaimedLaneConfig(dir, reason, { refuse, hidden = false } = {}) {
 
 function provisionClaimedLane(repo, chosen, targetWasReserved, { beforeDestructiveStep = () => {}, beforeFetch = () => {}, beforeReset = () => {} } = {}) {
   const dir = laneDir(repo, chosen);
-  const dietConfig = scrubClaimedLaneConfig(dir, 'before acquire hand-out', { refuse: refuseLane, hidden: !flags.force });
+  const dietConfig = scrubClaimedLaneConfig(dir, 'before acquire hand-out', { refuse: refuseLane, hidden: !flags.force, origin: repo.originUrl });
   if (!flags['no-reset'] && !targetWasReserved) {
     // xj1vryw — this process just WON the lane's lease, so it may repair it: a corrupt clone (broken index, missing
     // object, dangling ref) is healed or quarantined + re-provisioned here, so acquire hands out a healthy lane.
@@ -2855,6 +2994,7 @@ function provisionClaimedLane(repo, chosen, targetWasReserved, { beforeDestructi
         throw Object.assign(new Error(`${refusal}: ${unseen.reason}`), { safetyRefusal: true, laneLocalRefusal: unseen.found });
       }
     }
+    if (!flags.base && !broughtByFetch(dir, repo.branch)) refuseLane(dir, notBrought(repo.branch), { safetyRefusal: true });
     const baseRef = flags.base ? resolveBaseRef(dir, flags.base, chosen) : `refs/remotes/origin/${repo.branch}`;
     // #2419 — `checkout -B <branch> <baseRef>`, NOT `reset --hard <baseRef>`. A bare reset moves whatever
     // branch HEAD happens to be attached to (it does not touch which branch that is), so a lane left
@@ -2882,6 +3022,8 @@ function provisionClaimedLane(repo, chosen, targetWasReserved, { beforeDestructi
     acquireResetSnapshots.set(chosen, before);
     if (reclaimAhead) logReclaimedAheadCommits(dir, repo.branch, chosen);
     beforeDestructiveStep();
+    // The lane's settings are read again right before the checkout: they may have changed since the fetch.
+    scrubClaimedLaneConfig(dir, 'before acquire reset', { refuse: refuseLane, hidden: !flags.force });
     // A pinned acquisition never authorizes discarding ignored local configuration,
     // including when the preparatory integration-branch checkout tracks that path.
     git(['checkout', '-B', repo.branch, baseRef, '--quiet', flags.at !== undefined ? '--no-overwrite-ignore' : '--force'], dir);
@@ -3545,6 +3687,7 @@ async function cmdAcquire(repo) {
         throw new Error(`pinned target push guard differs from origin/${repo.branch} (${PINNED_PUSH_GUARD_PATHS.join(', ')}); merge ${repo.branch} into ${flags.branch} and retry`);
       }
       if (!sameLease(readLease(dir), pinnedClaim)) throw new Error('pinned claim changed before checkout; inspect the current holder');
+      scrubClaimedLaneConfig(dir, 'before pinned checkout', { refuse: refuseLane, hidden: !flags.force });
       git(['checkout', '--no-overwrite-ignore', '--detach', flags.at, '--quiet'], dir);
       // Do not execute branch-controlled install/lifecycle scripts in the acquirer's
       // context. Dependencies for a pinned checkout must be prepared during verification.
@@ -3553,6 +3696,8 @@ async function cmdAcquire(repo) {
       // All target checks precede checkout; restore main even if checkout partially failed,
       // but refuse recovery if it would overwrite ignored local configuration.
       if (!sameLease(readLease(dir), pinnedClaim)) throw new Error('pinned rollback lease changed; inspect the current holder');
+      // A refusal here keeps the pinned lease: the lane is not written to.
+      scrubClaimedLaneConfig(dir, 'before pinned rollback', { refuse: refuseLane, hidden: !flags.force });
       git(['checkout', '--no-overwrite-ignore', '-B', repo.branch, `refs/remotes/origin/${repo.branch}`, '--quiet'], dir);
       journalLaneEvent(dir, { action: 'acquire-rollback', headAfter: laneHead(dir), reason: 'pinned target refused' });
       // Keep the pinned lease if recovery throws: an off-main lane is not free.
@@ -3710,10 +3855,16 @@ function releaseTrackedChanges(dir) {
   const config = releaseEvidenceGit([...LANE_CONFIG_LIST_ARGS], dir, {}, { GIT_CONFIG_NOSYSTEM: '1' });
   if (config === null || !wellFormedConfigList(config)) return null;
   const masking = [...laneMaskingConfig(config), ...laneRedirectConfig(config).filter(key => /^core\.worktree$/i.test(key))];
-  const status = releaseEvidenceGit(['status', '--porcelain', '--untracked-files=no', '--ignore-submodules=none'], dir);
+  // With another work tree, a status would not describe this lane: the setting alone is the answer.
+  if (masking.some(key => /^core\.worktree$/i.test(key))) return masking.map(key => `lane config ${key} can hide tracked changes; unset it`);
+  // With a nested repository no status is run (what it holds would not be listed). The index alone is read, so that
+  // the refusal still names each path.
+  const nested = nestedRepositoryState(dir, LANE_GIT_ENV) === 'nested';
+  const status = nested ? '' : releaseEvidenceGit(['status', '--porcelain', '--untracked-files=no', '--ignore-submodules=dirty'], dir);
   const listing = status === null ? null : releaseEvidenceGit(['ls-files', '-z', '-s', '-v'], dir);
   if (listing === null) return null;
   const hidden = masking.map(key => `lane config ${key} can hide tracked changes; unset it`);
+  if (nested) hidden.push('tracked status not read: the lane holds a nested repository');
   const compare = [];
   for (const entry of listing.split('\0')) {
     if (!entry) continue;
@@ -3721,7 +3872,9 @@ function releaseTrackedChanges(dir) {
     if (!match) return null;
     const [, tag, mode, sha, path] = match;
     // Lowercase tag = assume-unchanged; S/s = skip-worktree. Every other entry is already covered by status.
-    if (!/^(?:[a-z]|S)$/.test(tag)) continue;
+    const flagged = /^(?:[a-z]|S)$/.test(tag);
+    if (nested && mode === '160000' && !flagged) { hidden.push(`${path} (a repository held as a gitlink; not looked into)`); continue; }
+    if (!flagged) continue;
     let stat;
     try { stat = lstatSync(join(dir, path)); } catch { hidden.push(`${path} (hidden by index flags: missing from worktree)`); continue; }
     // Links and gitlinks are not content-compared here: a flagged one is reported rather than trusted.
@@ -4182,6 +4335,7 @@ function resetPinnedLaneForRelease(repo, dir, lease, { discard = !!flags.discard
     if (dirty && !discard) throw new Error('pinned lane has new work; inspect it or release with --discard');
     if (!repo?.branch) throw new Error('integration branch unresolved; inspect the pool before release');
     if (!sameLease(readLease(dir), lease)) throw new Error('lease changed before pinned checkout; inspect the current holder');
+    scrubClaimedLaneConfig(dir, 'before pinned release reset', { refuse: refuseLane, hidden: !discard });
     git(['checkout', '--no-overwrite-ignore', '-B', repo.branch, `refs/remotes/origin/${repo.branch}`, '--quiet'], dir);
     journalLaneEvent(dir, { action: 'release-reset', headAfter: laneHead(dir), reason: 'return pinned lease to integration branch' });
     return false;
@@ -4754,7 +4908,7 @@ function treeSignature(dir, probeStartMs = null) {
   let listing;
   try {
     // Keep this NUL-delimited listing raw, including any newline at the end of a path.
-    listing = readGit(lsArgs, { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], ...defaultGitTimeoutOpt(), ...readOnlyGitEnv(lsArgs), ...scanTimeoutOpt() });
+    listing = readGit(laneReadArgs(lsArgs), { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], ...defaultGitTimeoutOpt(), ...readOnlyGitEnv(lsArgs), ...scanTimeoutOpt() });
   } catch { return null; }
   if (listing.includes('�')) return null; // a non-UTF-8 path decoded lossily could not be stat'd: no trustworthy signature
   const files = listing.split('\0').filter(Boolean);
@@ -5356,6 +5510,15 @@ function cmdRemove(repo) {
   const why = whyBorrowed(repo, present);
   const free = present.filter((n) => {
     if (unreadableLeases.has(n)) { keep(n, unreadableLeases.get(n)); return false; }
+    // No switch of `remove` deletes a lane with a nested repository, or one whose index cannot tell what it holds.
+    const state = nestedRepositoryState(laneDir(repo, n), LANE_GIT_ENV);
+    const gone = existsSync(join(laneDir(repo, n), '.git', 'HEAD')) && !existsSync(join(laneDir(repo, n), '.git', 'index'));
+    let nested = nestedRepositoryReason(state) ?? (state === 'broken' || gone ? 'its index is damaged or missing' : null);
+    // Nor one whose own settings put its work tree elsewhere, or cannot be read.
+    if (!nested && existsSync(join(laneDir(repo, n), '.git'))) {
+      try { laneEnvWithoutOwnFilters(laneDir(repo, n), LANE_GIT_ENV); } catch { nested = 'its work tree is another folder, or its settings cannot be read'; }
+    }
+    if (nested) { keep(n, nested); return false; }
     const borrowed = why(n);
     if (borrowed) keep(n, borrowed.reason);
     return !borrowed;
@@ -6136,10 +6299,16 @@ function cmdTrim(repo) {
  *  No fetch or ref mutation: unavailable remote objects and failed reads leave work unproven. */
 function laneReclaimPreservationProof(dir, branch, repo) {
   const branchRef = `refs/remotes/origin/${branch}`;
-  const { trackedModifiedPaths, untrackedPaths, unread } = gitStatusSummary(dir);
-  const dirtyPaths = [...trackedModifiedPaths, ...untrackedPaths];
-  const commits = aheadCommits(dir, branchRef);
-  const remoteShas = dirtyPaths.length || commits.length ? liveRemoteShas(repo) : new Set();
+  const look = () => {
+    const { trackedModifiedPaths, untrackedPaths, unread } = gitStatusSummary(dir);
+    return { dirtyPaths: [...trackedModifiedPaths, ...untrackedPaths], unread, commits: aheadCommits(dir, branchRef) };
+  };
+  let seen = look();
+  const asks = seen.dirtyPaths.length || seen.commits.length;
+  const remoteShas = asks ? liveRemoteShas(repo) : new Set();
+  // Origin takes a while to answer: the look that counts is the one after it.
+  if (asks) seen = look();
+  const { dirtyPaths, unread, commits } = seen;
   const branchSha = tryGit(['rev-parse', '--verify', '--quiet', branchRef], dir);
   const liveBranch = remoteShas.has(branchSha) ? branchSha : null;
   // Disable whois's tracking-ref containment fallback; retain its patch-equivalence proof only
@@ -6230,6 +6399,11 @@ function cmdReclaim(repo) {
   const requireLiveness = !override || automaticRecovery;
   const dir = laneDir(repo, n);
   if (!existsSync(dir)) fail(`lane-${n} does not exist under ${repo.poolDir}`);
+  if (foreignGitDir(dir)) {
+    log(`  lane-${n}: KEPT (not reset) — ${FOREIGN_GIT_DIR}; --override does not change this`);
+    if (flags.json) writeLineSync(1, JSON.stringify({ lane: n, path: dir, dryRun, reclaimed: false, kept: true, keptReason: FOREIGN_GIT_DIR }, null, 2));
+    return;
+  }
 
   const nowMs = Date.now();
   const ttlMs = ttlMsFromFlags();
@@ -6327,6 +6501,18 @@ function cmdReclaim(repo) {
     if (error.code === 'ELEASEMUTATIONRELEASE') throw error;
     fail(`lane-${n}: a lease appeared between the read above and the claim attempt — not reclaimed, safe to retry`);
   }
+  // Origin is asked before the last looks at the lane, so that they see what is saved while it answers.
+  let stays = null;
+  const keepLane = (unpushed) => {
+    // owner-operation: abandon this reclaim's hold when the lane cannot be reset safely.
+    takeMarkerIf(dir, (moved) => moved?.session === session, n);
+    log(`  lane-${n}: NOT reclaimed — ${stays}`);
+    journalReclaimRefusal(dir, repo, `not reclaimed — ${stays}`, { unpushed, before: laneStateSnapshot(dir, `origin/${repo.branch}`) });
+    if (flags.json) process.stdout.write(`${JSON.stringify({ lane: n, path: dir, dryRun, reclaimed: false, kept: true, keptReason: stays }, null, 2)}\n`);
+  };
+  scrubClaimedLaneConfig(dir, 'before reclaim reset', { refuse: (_dir, why) => { stays = why; }, origin: repo.originUrl });
+  if (!stays) stays = fetchBeforeReset(repo, dir);
+  if (stays) { keepLane(!proof.preserved); return; }
   // A clean lane can gain staged work after recovery's backup. Diagnose that index
   // under our lease before the generic preservation refusal hides it. This does not
   // authorize new content; the preservation re-check and final backup guard still apply.
@@ -6396,18 +6582,12 @@ function cmdReclaim(repo) {
       return;
     }
   }
-  let stays = null;
+  // The lane's settings are read again here: the fetch and the looks above take long enough for them to change.
   scrubClaimedLaneConfig(dir, 'before reclaim reset', { refuse: (_dir, why) => { stays = why; } });
-  if (stays) {
-    // owner-operation: abandon this reclaim's hold when the lane's settings cannot be cleaned.
-    takeMarkerIf(dir, (moved) => moved?.session === session, n);
-    log(`  lane-${n}: NOT reclaimed — ${stays}`);
-    journalReclaimRefusal(dir, repo, `not reclaimed — ${stays}`, { unpushed: !reproof.preserved, before });
-    if (flags.json) process.stdout.write(`${JSON.stringify({ lane: n, path: dir, dryRun, reclaimed: false, kept: true, keptReason: stays }, null, 2)}\n`);
-    return;
-  }
-  execFileSync('git', ['reset', '--hard', `refs/remotes/origin/${repo.branch}`], { cwd: dir, stdio: 'ignore', ...defaultGitTimeoutOpt(), env: laneGitHardeningEnv(LANE_GIT_ENV) });
-  execFileSync('git', ['clean', '-fd'], { cwd: dir, stdio: 'ignore', ...defaultGitTimeoutOpt(), env: laneGitHardeningEnv(LANE_GIT_ENV) });
+  if (!stays) stays = notPartOfFetch(repo, dir);
+  if (stays) { keepLane(!reproof.preserved); return; }
+  execFileSync('git', ['reset', '--hard', `refs/remotes/origin/${repo.branch}`], { cwd: dir, stdio: 'ignore', ...defaultGitTimeoutOpt(), env: { ...laneGitHardeningEnv(LANE_GIT_ENV), GIT_WORK_TREE: dir } });
+  execFileSync('git', ['clean', '-fd'], { cwd: dir, stdio: 'ignore', ...defaultGitTimeoutOpt(), env: { ...laneGitHardeningEnv(LANE_GIT_ENV), GIT_WORK_TREE: dir } });
   withLaneLeaseMutation(file, () => rmSync(file, { force: true })); // back to the free-pool state — the same end state a normal `release` leaves
   journalLaneEvent(dir, {
     action: 'reclaim-reset', before, headAfter: laneHead(dir),
@@ -6475,10 +6655,13 @@ function cmdReclaimSalvage(repo, { n, dir, dryRun, lease, proof }) {
   // Salvage stages the tree (`add -A`), which runs a lane-set clean filter no env pin can reach: scrub first,
   // under the hold, not only before the reset below (PR #5775 self-review).
   let stays = null;
-  scrubClaimedLaneConfig(dir, 'before salvage', { refuse: (_dir, why) => { stays = why; } });
+  scrubClaimedLaneConfig(dir, 'before salvage', { refuse: (_dir, why) => { stays = why; }, origin: repo.originUrl });
+  // Origin is asked before the save, so that the save holds what is written while it answers.
+  // A fetch that fails still lets the work be saved; the lane is then not reset.
+  const unfetched = stays ? null : fetchBeforeReset(repo, dir);
   if (stays) {
     giveBack();
-    log(`  lane-${n}: KEPT — ${stays}, lane untouched`);
+    log(`  lane-${n}: KEPT — ${stays}: nothing was saved, lane untouched`);
     out({ reclaimed: false, salvaged: false, kept: true, keptReason: stays });
     return;
   }
@@ -6510,9 +6693,16 @@ function cmdReclaimSalvage(repo, { n, dir, dryRun, lease, proof }) {
   }
   const before = laneStateSnapshot(dir, `origin/${repo.branch}`);
   const removedWorktrees = removeLitterWorktrees(dir, salvage.worktrees);
-  scrubClaimedLaneConfig(dir, 'before reclaim reset');
-  execFileSync('git', ['reset', '--hard', `refs/remotes/origin/${repo.branch}`], { cwd: dir, stdio: 'ignore', ...defaultGitTimeoutOpt(), env: laneGitHardeningEnv(LANE_GIT_ENV) });
-  execFileSync('git', ['clean', '-fd'], { cwd: dir, stdio: 'ignore', ...defaultGitTimeoutOpt(), env: laneGitHardeningEnv(LANE_GIT_ENV) });
+  scrubClaimedLaneConfig(dir, 'before reclaim reset', { refuse: (_dir, why) => { stays = why; }, origin: repo.originUrl });
+  if (!stays) stays = unfetched || notPartOfFetch(repo, dir);
+  if (stays) {
+    giveBack();
+    log(`  lane-${n}: saved, NOT reset — ${stays}`);
+    out({ reclaimed: false, salvaged: true, kept: true, keptReason: stays });
+    return;
+  }
+  execFileSync('git', ['reset', '--hard', `refs/remotes/origin/${repo.branch}`], { cwd: dir, stdio: 'ignore', ...defaultGitTimeoutOpt(), env: { ...laneGitHardeningEnv(LANE_GIT_ENV), GIT_WORK_TREE: dir } });
+  execFileSync('git', ['clean', '-fd'], { cwd: dir, stdio: 'ignore', ...defaultGitTimeoutOpt(), env: { ...laneGitHardeningEnv(LANE_GIT_ENV), GIT_WORK_TREE: dir } });
   // owner-operation: drop only this salvage's temporary claim, under the shared mutation mutex.
   takeMarkerIf(dir, moved => moved?.session === session, n);
   // #4370 — unpushed content here was SAVED first (a verified bundle), and the owner was proven gone (g2).

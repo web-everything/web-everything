@@ -96,7 +96,7 @@ import { isAllowlistedLitterPath } from './lib/lane-litter.mjs';
 import { LEASE_FILENAME, isLeaseStale, isConfirmedOwnLease } from './lib/lane-lease.mjs';
 import { defaultPoolRoot } from './lib/lane-pool-paths.mjs';
 import { writeAllSync } from './lib/write-all-sync.mjs';
-import { laneGitHardeningEnv, hardenLaneGitArgs } from './lib/lane-git-hardening.mjs';
+import { laneGitHardeningEnv, hardenLaneGitArgs, workTreeElsewhere, LANE_CONFIG_LIST_ARGS } from './lib/lane-git-hardening.mjs';
 import { classifyRedCause, reachesChanged } from './lib/red-cause.mjs';
 import { baseRerunCandidate, measureBaseFailures, classifyPreExisting, runVitestOnBase } from './lib/verify-base-rerun.mjs';
 import { CARD_ONLY_SKIP_GATE, capExplicitRelatedGate, alwaysRunPlan, alwaysRunInventory, gateCommandsEqual, matchRequestedDefaultGate, verifySetting, verifySettingSource, phaseAdmissionKind, verifyPhaseAdmissionEnabled,buildPhaseOutcome, buildVerifyPhases, formatVerifyPhases, resolveDefaultGate, explicitGateRefusal, describeGate, scaledTimeoutFlags, laneRelevantChangeSinceForRecord, computeWorkingTreeHash, stableTreeHash, localChangedSet } from './lib/verify-lane-gate.mjs';
@@ -181,6 +181,12 @@ const GIT_ENV = laneGitHardeningEnv(process.env);
 const git = (args) => execFileSync('git', hardenLaneGitArgs(args), { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: GIT_ENV }).trim();
 const countGit = makeBoundedCountGit({ cwd: REPO, env: GIT_ENV });
 const tryGit = (args) => { try { return git(args); } catch { return null; } };
+
+// A clone whose own settings put its work tree elsewhere would be checked, and marked, for another folder.
+if (workTreeElsewhere(REPO, tryGit([...LANE_CONFIG_LIST_ARGS]))) {
+  console.error('verify-lane: refused, the work tree of this clone is another folder');
+  process.exit(2);
+}
 
 // Resolve the marker inside the REAL git dir. `.git` is a DIRECTORY in a clone (the lane case) but a FILE in a
 // worktree, and can be relocated via $GIT_DIR — so `git rev-parse --absolute-git-dir` is the only correct way to

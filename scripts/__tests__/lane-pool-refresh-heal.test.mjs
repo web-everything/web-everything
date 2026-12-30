@@ -74,7 +74,7 @@ describe('refresh and a lane whose settings cannot be read', () => {
     writeFileSync(join(lane, 'kept.txt'), 'only here\n');
     unreadable();
     const r = run(['refresh', '--lane=2', '--force']);
-    expect(r.text).toContain('a filter or hook setting could not be removed');
+    expect(r.text).toContain('lane-2: SKIPPED (leased by s');
     expect(existsSync(marker)).toBe(false);
     expect(existsSync(aside())).toBe(false);
     expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
@@ -101,7 +101,7 @@ describe('refresh and a lane whose settings cannot be read', () => {
       writeFileSync(join(lane, '.git', '.lane-lease'), text);
       unreadable();
       const r = run(['refresh', '--lane=2', '--force']);
-      expect(r.text).toContain('a filter or hook setting could not be removed');
+      expect(r.text).toContain('its lease file is not complete or cannot be read');
       expect(existsSync(aside())).toBe(false);
       expect(readFileSync(join(lane, 'kept.txt'), 'utf8')).toBe('only here\n');
     });

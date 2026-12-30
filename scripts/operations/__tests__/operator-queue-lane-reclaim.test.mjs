@@ -8,7 +8,7 @@
  * sequencing untouched.
  */
 import { describe, it, expect } from 'vitest';
-import { laneReclaimQueue } from '../operator-queue.mjs';
+import { laneReclaimCommand, laneReclaimQueue } from '../operator-queue.mjs';
 
 describe('laneReclaimQueue', () => {
   it('filters a real whois report down to finished-needs-review / unknown-work rows, carrying `preserved` through', () => {
@@ -46,6 +46,22 @@ describe('laneReclaimQueue', () => {
     };
     const exec = () => JSON.stringify(fakeReport);
     expect(laneReclaimQueue({ exec }).map((d) => d.lane)).toEqual([3]);
+  });
+
+  it('leaves out a lane whose keep cannot be compared right now, and says which rows could not be read', () => {
+    const row = { exists: true, verdict: 'finished-needs-review', reason: 'cannot be read', preserved: false, kept: false, unread: true };
+    const lanes = [{ ...row, lane: 8, keepUnverified: true }, { ...row, lane: 9, keepUnverified: false }];
+    expect(laneReclaimQueue({ exec: () => JSON.stringify({ lanes }) })).toMatchObject([{ lane: 9, unread: true }]);
+  });
+
+  it.each([
+    ['could not be read', { preserved: false, unread: true }, false],
+    ['is preserved', { preserved: true, unread: false }, false],
+    ['was read and is not preserved', { preserved: false, unread: false }, true],
+  ])('a lane that %s: `--override` in the printed command only for the last', (_what, row, override) => {
+    const command = laneReclaimCommand({ lane: 9, ...row });
+    expect(command).toContain('reclaim --lane=9');
+    expect(command.includes('--override')).toBe(override);
   });
 
   it('degrades to [] — never throws — when the subprocess fails (no pool, no lane-whois.mjs sibling, etc.)', () => {

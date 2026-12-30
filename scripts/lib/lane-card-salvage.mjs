@@ -25,7 +25,7 @@ import {
   rmdirSync, rmSync, mkdtempSync, writeFileSync, chmodSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { laneGitHardeningEnv } from './lane-git-hardening.mjs';
+import { laneGitHardeningEnv, laneEnvWithoutOwnFilters, laneReadArgs } from './lane-git-hardening.mjs';
 import { readGit } from './proc-read.mjs';
 import { isAllowlistedLitterPath } from './lane-litter.mjs';
 import { appendSalvageIndex, buildSalvageRecord, resolveSalvageRoot, salvageStamp } from './lane-salvage.mjs';
@@ -64,10 +64,13 @@ export function planLaneCardDirt(porcelain) {
   return { cards, litter, other, cardOnly: cards.length > 0 && other.length === 0 };
 }
 
-const git = (dir, args) => readGit(args, {
-  cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000,
-  env: laneGitHardeningEnv({ ...process.env, GIT_OPTIONAL_LOCKS: '0' }),
-});
+const git = (dir, args) => {
+  const env = laneGitHardeningEnv({ ...process.env, GIT_OPTIONAL_LOCKS: '0' });
+  // A status reads work tree files: with the lane's own filter programs off, and not at all in a lane that is kept.
+  return readGit(laneReadArgs(args), {
+    cwd: dir, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, env: args[0] === 'status' ? laneEnvWithoutOwnFilters(dir, env) : env,
+  });
+};
 
 const cardIdOfPath = (path) => /^backlog\/raised-by\/([^/]+)\//.exec(path)?.[1] ?? /^backlog\/([^/-]+)-/.exec(path)?.[1] ?? null;
 

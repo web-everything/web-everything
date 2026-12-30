@@ -579,7 +579,7 @@ function main(argv) {
       // Diverged ⇒ the committed-range diff is untrustworthy; fall back to the uncommitted working tree only
       // (still a real, reliable live-work signal regardless of the lane's history health).
       const diffOut = diverged ? '' : tryGit(['diff', '--name-only', '--end-of-options', `${base}...HEAD`], path) || '';
-      const porcelainOut = tryGit(['status', '--porcelain'], path) || '';
+      const porcelainOut = tryGit(['status', '--porcelain', '--ignore-submodules=dirty'], path) || '';
       if (diverged) {
         log(
           `  ⚠ lane-${lane?.lane ?? '?'}: history diverged from origin/main (${aheadCount} ahead / ${behindCount} behind) — ` +

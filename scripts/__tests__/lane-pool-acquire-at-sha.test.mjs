@@ -179,7 +179,30 @@ describe('acquire at an exact pushed branch tip', () => {
     refused(acquire(tip, [], { PATH: `${bin}:${process.env.PATH}` }));
   });
   it('auto selection rolls back a non-tip target', () => refused(acquire(initial, ['--lane=auto', '--wait-ms=0'])));
-  it('requires an explicit target branch', () => refused(run('acquire', [`--at=${tip}`, '--lane=1'])));
+  // A program setting can arrive at any time before a checkout; the settings are read again right before each one.
+  it.each(['checkout', 'rollback', 'release reset'])('runs no filter that arrives before the pinned %s', step => {
+    const ran = join(root, 'filter-ran');
+    const program = join(root, 'filter.sh');
+    writeFileSync(program, `#!/bin/sh\ntouch '${ran}'\ncat\n`, { mode: 0o755 });
+    if (step === 'release reset') expect(acquire().status).toBe(0);
+    const when = {
+      checkout: "args.includes('fetch') && args.some(a => a.includes('refs/heads/lane/target'))",
+      rollback: "args.includes('checkout') && args.includes('--detach')",
+      'release reset': "args.includes('status') && args.includes('--untracked-files=all')",
+    }[step];
+    const env = gitShim(`if (${when}) {
+      const result = cp.spawnSync(realGit, args, { stdio: 'inherit' });
+      cp.spawnSync(realGit, ['-C', ${JSON.stringify(lane)}, 'config', 'filter.made.smudge', ${JSON.stringify(program)}]);
+      fs.writeFileSync(${JSON.stringify(join(lane, '.git', 'info', 'attributes'))}, '* filter=made\\n');
+      process.exit(${step === 'rollback' ? 1 : 'result.status ?? 1'});
+    }`);
+    const result = step === 'release reset' ? run('release', ['--lane=1'], env) : acquire(tip, [], env);
+    expect(existsSync(ran), result.stderr).toBe(false);
+    // The setting did arrive, and it is gone from the lane again.
+    expect(existsSync(join(lane, '.git', 'info', 'attributes')), result.stderr).toBe(true);
+    expect(spawnSync('git', ['config', '--local', '--get', 'filter.made.smudge'], { cwd: lane }).status).not.toBe(0);
+  });
+  it('requires an explicit target branch',() => refused(run('acquire', [`--at=${tip}`, '--lane=1'])));
   it('refuses an invalid target ref', () => refused(acquire(tip, ['--branch=lane/../bad'])));
   it('refuses a dirty lane without losing edits', () => {
     writeFileSync(join(lane, 'file.txt'), 'dirty'); refused(acquire());
