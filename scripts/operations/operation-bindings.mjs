@@ -157,7 +157,7 @@ import { scaffoldOperation, SCAFFOLD_OP } from './scaffold.mjs';
 import { createScaffoldReader, createScaffoldSinks } from './scaffold-io.mjs';
 import { fileItemOperation, FILE_ITEM_OP } from './file-item.mjs';
 import { FILE_HELD_CARDS_OP, fileHeldCardsOperation, createFileHeldCardsSinks, finishFileHeldCards } from './file-held-cards.mjs';
-import { createFileItemReader, createFileItemSinks } from './file-item-io.mjs';
+import { createFileItemReader, createFileItemSinks, checkedFilingRoot } from './file-item-io.mjs';
 import { graduateChainOperation, GRADUATE_CHAIN_OP, finishGraduateChain } from './graduate-chain.mjs';
 import { createGraduateChainSinks } from './graduate-chain-io.mjs';
 import { openPrOperation, OPEN_PR_OP } from './open-pr.mjs';
@@ -477,10 +477,15 @@ export const OPERATIONS = Object.freeze({
   // wraps scaffold's own read/plan/write (unchanged) and adds the clear-for-build hand-off as a second effect,
   // so filing an item has ONE declared call end to end instead of a card + a separately-remembered gesture.
   // Graduated from `origin/lane/mechanical-dispatcher` (#3548); see `file-item.mjs`'s own header.
-  [FILE_ITEM_OP]: () => ({
-    declaration: fileItemOperation({ readScaffoldContext: createFileItemReader() }),
-    sinks: createFileItemSinks(),
-  }),
+  [FILE_ITEM_OP]: () => {
+    // A caller that files for another checkout names it here; unset, cards belong to this checkout.
+    const root = process.env.WE_FILE_ITEM_ROOT;
+    const target = root ? { root: checkedFilingRoot(root) } : {};
+    return {
+      declaration: fileItemOperation({ readScaffoldContext: createFileItemReader(target) }),
+      sinks: createFileItemSinks(target),
+    };
+  },
   [FILE_HELD_CARDS_OP]: (opts = {}) => ({
     declaration: fileHeldCardsOperation(),
     sinks: createFileHeldCardsSinks(),

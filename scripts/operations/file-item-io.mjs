@@ -33,13 +33,42 @@ import { readGit } from '../lib/proc-read.mjs';
 import { readOperatorTaskSettings } from '../lib/operator-task-settings.mjs';
 import { classifySession } from './session-role.mjs';
 import { readdirSync, lstatSync, realpathSync, mkdtempSync, rmSync } from 'node:fs';
-import { join, dirname, resolve } from 'node:path';
+import { join, dirname, resolve, isAbsolute } from 'node:path';
+import { laneGuardDecision } from '../guard-lane.mjs';
+import { originSlugOf } from '../conveyor/infra-blocked.mjs';
+import { scrubInheritedGitEnv } from '../lib/lane-git-hardening.mjs';
+import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { searchCapabilities } from '../capability-search.mjs';
 import { localDateString } from '../lib/local-date.mjs';
 
 export { REPO_ROOT };
+
+/** A root named by a caller is data. The protected checkouts come from the running program's own place. */
+export function checkedFilingRoot(root, { programRoot = REPO_ROOT } = {}) {
+  let real;
+  let backlog;
+  // native: the plain version keeps the letter case it was given, and some disks ignore case.
+  try { real = realpathSync.native(root); } catch { /* refused below */ }
+  if (!isAbsolute(root) || real !== root) {
+    throw new Error(`WE_FILE_ITEM_ROOT must be an absolute path that is its own real path: ${JSON.stringify(root)}`);
+  }
+  try { backlog = realpathSync.native(join(root, 'backlog')); } catch { /* refused below */ }
+  if (backlog !== join(root, 'backlog')) throw new Error('WE_FILE_ITEM_ROOT: backlog folder is not inside the named checkout');
+  if (laneGuardDecision(join(backlog, 'card.md'), programRoot)) {
+    throw new Error('WE_FILE_ITEM_ROOT: the named checkout is a shared primary checkout');
+  }
+  // A folder further down has its parent's origin, and no git folder of its own.
+  let own;
+  try { own = lstatSync(join(root, '.git')).isDirectory(); } catch { /* refused below */ }
+  if (!own) throw new Error('WE_FILE_ITEM_ROOT: the named folder is not the top of a checkout');
+  // Asked of this folder, whatever git variables the caller has: the later steps drop them too.
+  if (originSlugOf(root, { env: scrubInheritedGitEnv() })?.toLowerCase() !== CONSTELLATION_REPOS.we.slug) {
+    throw new Error('WE_FILE_ITEM_ROOT: cards are not filed for this repository');
+  }
+  return root;
+}
 
 /** Worktree-free, fast-forward-only publication. Every unknown state keeps the card local and warns.
  * `git` is injectable; production uses argv, bounded children and a private index, never the lane index.

@@ -1,12 +1,12 @@
 /** Phase 1 RED contracts: the shared size home is intentionally a behavior-free stub. */
 import { afterEach, describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import yaml from 'js-yaml';
 import { createHash } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { planFileItem } from '../../operations/file-item.mjs';
 import * as sizeAdmission from '../pr-size-admission.mjs';
 import { BUILT_IN_PR_SIZE_SETTINGS } from '../pr-size-defaults.mjs';
@@ -471,9 +471,13 @@ describe('shared admission effects', () => {
     'C:\\workspace\\size-admission\\scripts\\operations\\run.mjs',
   ])('withholds absolute paths from the card note when file-item fails (%s)', async (localPath) => {
     vi.mocked(execFileSync).mockImplementation(() => { throw new Error(`Command failed: node "${localPath}" file-item\nprivate diagnostic`); });
-    const io = effects();
+    const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'size-fail-')));
+    mkdirSync(join(cwd, 'backlog'));
+    mkdirSync(join(cwd, '.git'));
+    const io = effects({ cwd });
     delete io.fileItem;
     const result = await sizeAdmission.createSizeAdmissionRunner(io)(request);
+    rmSync(cwd, { recursive: true, force: true });
     expect(execFileSync).toHaveBeenCalledWith(process.execPath,
       expect.arrayContaining(['file-item', '--json']), expect.any(Object));
     expect(result).toMatchObject({ status: 'over', reviewLabel: 'review:pending' });
@@ -615,6 +619,7 @@ describe('shared admission effects', () => {
   ])('default file-item adapter creates and returns a reusable split card through the CLI output contract (%s)', async (_name, verdict, id) => {
     const cwd = mkdtempSync(join(tmpdir(), 'size-split-adapter-'));
     mkdirSync(join(cwd, 'backlog'));
+    mkdirSync(join(cwd, '.git'));
     vi.mocked(fileIntoBatch).mockResolvedValue({ batched: true, batchRef: 'lane/card-batch-filing-1' });
     const exec = vi.fn((command, args, options) => {
       if (command === 'git') {
@@ -623,8 +628,9 @@ describe('shared admission effects', () => {
         return '';
       }
       expect(command).toBe(process.execPath);
-      expect(args[0]).toBe(join(cwd, 'scripts/operations/run.mjs'));
-      expect(args[0]).toMatch(/scripts\/operations\/run\.mjs$/);
+      expect(args[0]).toBe(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'operations', 'run.mjs'));
+      expect(options.env.WE_FILE_ITEM_ROOT).toBe(realpathSync(cwd));
+      expect(options.env.OPERATION_CALLS_DIR).toBe(process.env.OPERATION_CALLS_DIR);
       expect(args[1]).toBe('file-item');
       expect(args.at(-1)).toBe('--json');
       expect(options).toMatchObject({ cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024 });
@@ -1396,6 +1402,7 @@ describe('size admission trust boundaries', () => {
     let content;
     const cwd = mkdtempSync(join(tmpdir(), 'size-yaml-'));
     mkdirSync(join(cwd, 'backlog'));
+    mkdirSync(join(cwd, '.git'));
     vi.mocked(execFileSync).mockImplementation((command, args) => {
       expect(command).toBe(process.execPath);
       const fields = Object.fromEntries(args.slice(2, -1).map((arg) => {
