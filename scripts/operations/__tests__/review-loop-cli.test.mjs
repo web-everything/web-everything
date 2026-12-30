@@ -1351,6 +1351,54 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
     expect(filed.join()).not.toMatch(/part 1 of/);
   });
 
+  it('an unconfirmed (spent) filing holds the accept, and a person is told once', async () => {
+    const declaration = reviewPrOperation({ readPr: stubReader({ rev: HEAD_A, extra: { roundBudget: 3, reviewRound: 4 } }) });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const store = createMemoryRunStore(), outbox = createMemoryOutbox();
+    const publishNeedsYou = vi.fn(), seen = [];
+    const fileItem = vi.fn(async () => ({ code: 1, lines: ['lane pool exhausted'] }));
+    const drive = (id) => driveReviewLoopOnce({ declaration, registry, argv: BASE_ARGV, store, sinks: recordingSinks(seen),
+      makeJudge: cannedJudge(MANY_ANSWER), mintRunId: () => id, fileItem, outbox, publishNeedsYou, findFiledRoundCards: () => null,
+      readAcceptancePr: () => ({ headRefOid: HEAD_A, comments: [] }) });
+    await drive('review-pr-spent-1');
+    // Every part may have made a card: none of them is tried again.
+    for (const record of outbox.list().records) {
+      const { key, token } = outbox.claim(record, null);
+      outbox.release(key, 'unclassified', { token, spent: true });
+    }
+    fileItem.mockClear();
+    for (const id of ['review-pr-spent-2', 'review-pr-spent-3']) {
+      const out = await drive(id);
+      expect(out.code).toBe(1);
+      expect(out.stopped).toBe('confirm');
+      expect(out.lines.join('\n')).toContain('an earlier filing is unconfirmed');
+    }
+    expect(fileItem).not.toHaveBeenCalled();
+    const told = publishNeedsYou.mock.calls.filter(([item]) => item.kind === 'follow-up-filing-stuck');
+    expect(told).toHaveLength(outbox.list().records.length);
+  });
+
+  it('a card another start is filing is no card to accept on: the run holds', async () => {
+    const declaration = reviewPrOperation({ readPr: stubReader({ rev: HEAD_A, extra: { roundBudget: 3, reviewRound: 4 } }) });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const store = createMemoryRunStore(), outbox = createMemoryOutbox(), seen = [];
+    const fileItem = vi.fn(async () => ({ code: 1, lines: ['lane pool exhausted'] }));
+    const drive = (id) => driveReviewLoopOnce({ declaration, registry, argv: BASE_ARGV, store, sinks: recordingSinks(seen),
+      makeJudge: cannedJudge(MANY_ANSWER), mintRunId: () => id, fileItem, outbox, findFiledRoundCards: () => null,
+      readAcceptancePr: () => ({ headRefOid: HEAD_A, comments: [] }) });
+    await drive('review-pr-busy-1');
+    // Somebody alive holds every part.
+    for (const record of outbox.list().records) outbox.claim(record, null);
+    fileItem.mockClear();
+    const out = await drive('review-pr-busy-2');
+    expect(out.code).toBe(1);
+    expect(out.stopped).toBe('confirm');
+    expect(out.lines.join('\n')).toContain('another start is filing this card');
+    expect(fileItem).not.toHaveBeenCalled();
+  });
+
   // One part filed, one refused; the retry is a fresh review that words the findings shorter and in another order.
   const refiled = async ({ words, landedWithoutReceipt = false }) => {
     const root = mkdtempSync(join(tmpdir(), 'held-cards-'));

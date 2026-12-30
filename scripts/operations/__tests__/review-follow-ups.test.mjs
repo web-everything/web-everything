@@ -723,6 +723,17 @@ describe('review loop: the follow-up card never stands before the merge', () => 
     expect(cards.reduce((n, card) => n + (card.digest.match(/^\d+\. /gm) ?? []).length, 0)).toBe(100);
   });
 
+  it('recovery of owed cards and the present review share one budget of three per start', async () => {
+    const store = createMemoryRunStore(), outbox = createMemoryOutbox();
+    const fileItem = vi.fn(async () => ({ code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/x-${fileItem.mock.calls.length}.md` } })] }));
+    const more = { ...lots, findings: [...lots.findings, ...lots.findings.map((f, i) => ({ ...f, summary: `second ${f.summary}`, line: 200 + i }))] };
+    await loop(fileItem, { store, outbox, first: more });
+    expect(outbox.list().records.length).toBeGreaterThan(3);
+    fileItem.mockClear();
+    await loop(fileItem, { store, outbox, resume: true });
+    expect(fileItem).toHaveBeenCalledTimes(3);
+  });
+
   it('one start reads each earlier run and the backlog once, not once per card', async () => {
     const memory = createMemoryRunStore(), seen = [];
     const old = { id: 'review-pr-old', op: 'review-pr', input: { repo, pr: 9999 } };

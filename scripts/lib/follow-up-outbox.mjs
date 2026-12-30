@@ -7,8 +7,12 @@
  *
  * A CLAIM says who is filing: process id AND process start time (an id is reused). A live claim is never taken over, a
  * dead one is. Every read-modify-write happens under one file lock; nothing here touches the network.
+ *
+ * Every claim also carries a random token of its own. The filing job is started with it, and a later step of a claim
+ * (hand over, adopt, release) changes the record only while that token is still on it. A job started without a token
+ * (by the older code) matches only a claim written without one; otherwise it files nothing and the record stays.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { withFileLock, writeJsonAtomic } from './atomic-json-file.mjs';
@@ -22,8 +26,11 @@ const KEY_RE = /^[0-9a-f]{64}$/;
 export const outboxKey = ({ repo, pr, head = null, part }) =>
   createHash('sha256').update(JSON.stringify([String(repo), String(pr), head ?? '', String(part)])).digest('hex');
 
-const valid = (r) => Boolean(r) && typeof r.repo === 'string' && typeof r.part === 'string' && Array.isArray(r.runs)
-  && Number.isInteger(r.tries);
+const text = (v) => typeof v === 'string';
+const valid = (r) => Boolean(r) && text(r.repo) && text(r.part) && Array.isArray(r.runs)
+  && Number.isInteger(r.pr) && (r.head === null || text(r.head))
+  && (r.keys === undefined || (Array.isArray(r.keys) && r.keys.length > 0 && r.keys.every(text)))
+  && Number.isInteger(r.tries) && (r.claim === null || Number.isInteger(r.claim?.pid));
 
 function createOutbox(backend, { pid = process.pid, startOf = pidStartTime, alive = pidAlive, now = () => new Date().toISOString() } = {}) {
   const identity = (of) => ({ pid: of, start: startOf(of) });
@@ -37,11 +44,14 @@ function createOutbox(backend, { pid = process.pid, startOf = pidStartTime, aliv
   // `keys` are the part's findings, so another split that carded them all shows the debt is paid.
   const fresh = ({ repo, pr, head = null, part, keys }) => ({ v: 1, repo: String(repo), pr: Number(pr), head, part,
     ...(keys ? { keys } : {}), runs: [], tries: 0, alerted: false, claim: null, kind: null, at: now() });
-  // Changes a record that exists; a removed one is never brought back.
+  // Changes a record that exists; a removed one is never brought back. `fn` answers null to leave it as it is.
   const change = (key, fn) => backend.locked(() => {
     const record = backend.read(key);
-    if (record) backend.write(key, fn(record));
+    const next = record ? fn(record) : null;
+    if (next) backend.write(key, next);
+    return Boolean(next);
   });
+  const carries = (record, token) => Boolean(record.claim) && record.claim.token === token;
   return {
     live,
     pathFor: (key) => backend.pathFor(key),
@@ -58,34 +68,46 @@ function createOutbox(backend, { pid = process.pid, startOf = pidStartTime, aliv
      */
     claim(ident, runId, { limit = Infinity } = {}) {
       const key = outboxKey(ident);
-      const self = identity(pid);
+      const self = { ...identity(pid), token: randomUUID() };
       return backend.locked(() => {
         const record = withRun(backend.read(key) ?? fresh(ident), runId);
         const spent = record.spent === true || record.tries >= limit;
         const ok = !spent && !live(record.claim);
         backend.write(key, ok ? { ...record, claim: self, tries: record.tries + 1 } : record);
-        return { ok, spent, key, first: ok && record.tries === 0 };
+        return { ok, spent, key, first: ok && record.tries === 0, token: ok ? self.token : null, alerted: record.alerted };
       });
     },
-    /** The filing goes on in another process: the claim is its own from here. */
-    handOver(key, to) { const holder = identity(to); change(key, (r) => ({ ...r, claim: holder })); },
-    /** The filing job takes the claim it was started for. */
-    adopt(key) { const self = identity(pid); change(key, (r) => ({ ...r, claim: self })); },
-    /** A failed try. `spent`: a card may exist, so no further try is made and a person is told. */
-    release(key, kind, { spent = false } = {}) {
-      change(key, (r) => (r.claim && r.claim.pid !== pid ? r
-        : { ...r, claim: null, kind, spent: spent || r.spent === true, tries: spent ? Math.max(r.tries, OUTBOX_MAX_TRIES) : r.tries }));
+    /**
+     * The filing goes on in another process: the claim is its own from here. Only the holder hands over, and not to a
+     * process whose start time cannot be read (it has ended already).
+     */
+    handOver(key, to, token) {
+      const holder = identity(to);
+      change(key, (r) => (holder.start && carries(r, token) && r.claim.pid === pid ? { ...r, claim: { ...holder, token } } : null));
+    },
+    /** The filing job takes the claim it was started for. False: the claim is no longer that one, so it files nothing. */
+    adopt(key, token) {
+      const self = { ...identity(pid), token };
+      return change(key, (r) => (carries(r, token) ? { ...r, claim: self } : null));
+    },
+    /** A failed try, told by the holder. `spent`: a card may exist, so no further try is made and a person is told. */
+    release(key, kind, { token, spent = false } = {}) {
+      change(key, (r) => (carries(r, token) && r.claim.pid === pid
+        ? { ...r, claim: null, kind, spent: spent || r.spent === true, tries: spent ? Math.max(r.tries, OUTBOX_MAX_TRIES) : r.tries }
+        : null));
     },
     alerted(key) { change(key, (r) => ({ ...r, alerted: true })); },
     /** A durable destination has the card. */
     remove(key) { backend.locked(() => backend.remove(key)); },
-    /** Every record, oldest first; one that cannot be read is set aside and named, and the others are still listed. */
+    /** Out of the listing from here; for an unreadable record, once a person has been told. */
+    setAside(key) { backend.locked(() => backend.setAside(key)); },
+    /** Every record, oldest first; one that cannot be read is named and left where it is, and the others are still listed. */
     list() {
       return backend.locked(() => {
         const records = [];
         const unreadable = [];
         for (const key of backend.keys()) {
-          try { records.push({ ...backend.read(key), key }); } catch { backend.setAside(key); unreadable.push(key); }
+          try { records.push({ ...backend.read(key), key }); } catch { unreadable.push(key); }
         }
         return { records: records.sort((a, b) => String(a.at).localeCompare(String(b.at))), unreadable };
       });
@@ -132,7 +154,7 @@ export function createMemoryOutbox(o) {
     remove: (key) => map.delete(key),
     keys: () => [...map.keys()],
     setAside: (key) => map.delete(key),
-  }, { startOf: () => null, ...o });
+  }, { startOf: () => 'not asked', ...o });
 }
 
 const beside = new WeakMap();

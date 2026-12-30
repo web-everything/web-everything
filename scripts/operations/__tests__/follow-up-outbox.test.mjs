@@ -50,14 +50,17 @@ describe('the claim', () => {
     expect(open(200).claim(ident, 'r2').ok).toBe(true);
   });
 
-  it('an unreadable record is set aside and named, and the others are still listed', () => {
+  it('an unreadable record is named and stays until it is set aside, and the others are still listed', () => {
     open().owe(ident, 'r1');
     const bad = 'b'.repeat(64);
     writeFileSync(join(dir, `${bad}.json`), '{ half');
     const { records: listed, unreadable } = open().list();
     expect(unreadable).toEqual([bad]);
     expect(listed.map(r => r.key)).toEqual([outboxKey(ident)]);
+    expect(readdirSync(dir)).toContain(`${bad}.json`);
+    open().setAside(bad);
     expect(readdirSync(dir)).toContain(`${bad}.json.unreadable`);
+    expect(open().list().unreadable).toEqual([]);
   });
 });
 
@@ -73,21 +76,113 @@ const BLOCKING = { summary: 'one finding', findings: [{ summary: 'the guard is i
   impactIfUnfixed: 'degraded', category: 'style' }] };
 const CLEAN = { summary: 'nothing blocking', findings: [] };
 
+describe('a claim is fenced by its token', () => {
+  const key = outboxKey(ident);
+  const stored = () => records()[0];
+  /** Process 100 claims and dies; process 200 takes over. */
+  const takenOver = () => {
+    const first = open(100).claim(ident, 'r1');
+    processes.delete(100);
+    processes.set(200, 'start-b');
+    return { first, second: open(200).claim(ident, 'r2') };
+  };
+
+  it('every claim has a token of its own', () => {
+    const { first, second } = takenOver();
+    expect(first.token).toEqual(expect.any(String));
+    expect(second.token).not.toBe(first.token);
+    expect(stored().claim.token).toBe(second.token);
+  });
+
+  it('a job started for an older claim adopts nothing', () => {
+    const { first, second } = takenOver();
+    expect(open(42).adopt(key, first.token)).toBe(false);
+    expect(stored().claim).toMatchObject({ pid: 200, token: second.token });
+    expect(open(43).adopt(key, second.token)).toBe(true);
+    expect(stored().claim.pid).toBe(43);
+  });
+
+  it('a hand over from an older claim, or to a child whose start time cannot be read, writes nothing', () => {
+    const { first, second } = takenOver();
+    processes.set(42, 'start-job');
+    open(100).handOver(key, 42, first.token);
+    expect(stored().claim.pid).toBe(200);
+    open(200).handOver(key, 77, second.token);
+    expect(stored().claim.pid).toBe(200);
+    open(200).handOver(key, 42, second.token);
+    expect(stored().claim).toEqual({ pid: 42, start: 'start-job', token: second.token });
+  });
+
+  it('only the holder releases', () => {
+    const { first, second } = takenOver();
+    open(100).release(key, 'x', { token: first.token });
+    open(300).release(key, 'x', { token: second.token });
+    expect(stored().claim).toMatchObject({ pid: 200 });
+    open(200).release(key, 'x', { token: second.token });
+    expect(stored().claim).toBeNull();
+    open(200).release(key, 'x', { token: second.token, spent: true });
+    expect(stored().spent).toBe(false);
+  });
+
+  it('a claim written without a token matches a job started without one', () => {
+    open().owe(ident, 'r1');
+    writeFileSync(join(dir, `${key}.json`), JSON.stringify({ ...stored(), claim: { pid: 100, start: 'start-a' } }));
+    expect(open(42).adopt(key)).toBe(true);
+  });
+
+  it('a claim without a numeric process id is unreadable', () => {
+    open().owe(ident, 'r1');
+    writeFileSync(join(dir, `${key}.json`), JSON.stringify({ ...stored(), claim: {} }));
+    expect(open().list().unreadable).toEqual([key]);
+  });
+});
+
+describe('what the outbox promises', () => {
+  const key = outboxKey(ident);
+
+  it.each([['stored', null, 'start-a'], ['probed', 'start-a', null]])('an unreadable %s start time keeps a live claim', (_which, saved, probed) => {
+    processes.set(100, saved);
+    open(100).claim(ident, 'r1');
+    processes.set(100, probed);
+    processes.set(200, 'start-b');
+    expect(open(200).claim(ident, 'r2').ok).toBe(false);
+  });
+
+  it('a removed record is never brought back', () => {
+    const box = open(100);
+    const { token } = box.claim(ident, 'r1');
+    box.remove(key);
+    box.handOver(key, 100, token);
+    box.adopt(key, token);
+    box.release(key, 'x', { token });
+    box.alerted(key);
+    expect(records()).toEqual([]);
+  });
+
+  it('records are listed oldest first', () => {
+    for (const [part, at] of [['late', '2003'], ['early', '2001'], ['middle', '2002']]) {
+      createFileOutbox(dir, { ...probes(100), now: () => at }).owe({ ...ident, part }, 'r1');
+    }
+    expect(open().list().records.map(r => r.part)).toEqual(['early', 'middle', 'late']);
+  });
+});
+
 /** One start of the loop over a shared run store and record folder, as process `pid`. */
-async function loop({ store, fileItem, pid = 100, id = 'review-pr-o1', resume = null, outbox = open(pid), label, publishNeedsYou = vi.fn(), findHeld = () => [] }) {
+async function loop({ store, fileItem, pid = 100, id = 'review-pr-o1', resume = null, outbox = open(pid), label, publishNeedsYou = vi.fn(), findHeld = () => [], answer = null, failing = null, first = BLOCKING }) {
   const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
   const registry = createRegistry();
   registry.register(declaration);
   const seen = [];
   let calls = 0;
-  const out = await runReviewLoopOnce({ declaration, registry, argv: resume ? [`--resume=${resume}`] : ['--pr=1234', `--repo=${repo}`], store,
+  const out = await runReviewLoopOnce({ declaration, registry, argv: resume ? [`--resume=${resume}`, ...(answer ? [`--answer=${answer}`] : [])] : ['--pr=1234', `--repo=${repo}`], store,
     outbox, fileItem, publishNeedsYou, appendLearning: vi.fn(), mintRunId: () => id,
     sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async () => {
       if (type === REVIEW_EFFECTS.LABEL && label) await label();
+      if (type === failing) throw new Error('not written');
       seen.push(type);
       return { ok: true };
     }])),
-    makeJudge: () => async () => judgeOutcome(calls++ === 0 ? BLOCKING : CLEAN, {}),
+    makeJudge: () => async () => judgeOutcome(calls++ === 0 ? first : CLEAN, {}),
     findFiledRoundCards: () => null, findHeldRoundFindings: findHeld, findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
     advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null,
     advisoryLog: () => {} });
@@ -142,11 +237,16 @@ describe('the record through the loop', () => {
 
   it('a filing job killed before it reports is found and started again, three times; then one alert and the record stays', async () => {
     const store = createMemoryRunStore();
+    processes.set(2001, 'start-job');
     await loop({ store, fileItem: queued(2001) });
-    processes.set(300, 'start-c');
-    const fileItem = queued(2002);
+    const job = queued(2002);
+    const fileItem = vi.fn(input => { processes.set(2002, 'start-job'); return job(input); });
     const publishNeedsYou = vi.fn();
-    for (let i = 0; i < 4; i += 1) await restart({ store, fileItem, resume: 'review-pr-o1', publishNeedsYou });
+    for (let i = 0; i < 4; i += 1) {
+      // Every earlier process, parent and job, is gone by the next start.
+      processes = new Map([[300 + i, 'start-c']]);
+      await restart({ store, fileItem, pid: 300 + i, resume: 'review-pr-o1', publishNeedsYou });
+    }
     expect(fileItem).toHaveBeenCalledTimes(2);
     expect(publishNeedsYou).toHaveBeenCalledTimes(1);
     expect(publishNeedsYou.mock.calls[0][0]).toMatchObject({ repo, pr: 1234, head, kind: 'follow-up-filing-stuck' });
@@ -171,7 +271,7 @@ describe('the record through the loop', () => {
     const store = createMemoryRunStore();
     await loop({ store, fileItem: queued(2001) });
     expect(records()[0].keys).toHaveLength(1);
-    processes.set(300, 'start-c');
+    processes = new Map([[300, 'start-c']]);
     const fileItem = filed();
     await restart({ store, fileItem, resume: 'review-pr-o1',
       findHeld: () => [{ num: '1', path: 'backlog/1-other.md', queued: false, identities: records()[0]?.keys ?? [] }] });
@@ -191,6 +291,112 @@ describe('the record through the loop', () => {
     expect(out.lines.join('\n')).toContain('FAILED to record the follow-up card owed');
   });
 
+  it('the job is started with the token of the claim it takes', async () => {
+    processes.set(2001, 'start-job');
+    const fileItem = queued(2001);
+    await loop({ store: createMemoryRunStore(), fileItem });
+    expect(records()[0].claim).toEqual({ pid: 2001, start: 'start-job', token: expect.any(String) });
+    expect(fileItem.mock.calls[0][0].outboxToken).toBe(records()[0].claim.token);
+  });
+
+  it('an explicit accept whose debt cannot be written publishes nothing', async () => {
+    const store = createMemoryRunStore();
+    writeFileSync(dir, 'not a folder');
+    // The first start cannot write the debt either, so the run is parked for an operator's answer.
+    await loop({ store, fileItem: filed() });
+    const fileItem = filed();
+    const { out, seen } = await restart({ store, fileItem, resume: 'review-pr-o1', answer: 'accept' });
+    expect(out.code).toBe(1);
+    expect(seen).not.toContain(REVIEW_EFFECTS.LABEL);
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(out.lines.join('\n')).toContain('FAILED to record the follow-up card owed');
+  });
+
+  it('a failure on one record does not stop the next one', async () => {
+    const store = createMemoryRunStore();
+    await loop({ store, fileItem: filed(), outbox: { ...open(100), claim: () => { throw new Error('killed'); } } });
+    createFileOutbox(dir, { ...probes(100), now: () => '2000' }).owe({ ...ident, part: 'older' }, 'review-pr-o1');
+    processes = new Map([[300, 'start-c']]);
+    const real = open(300);
+    let calls = 0;
+    const live = claim => { calls += 1; if (calls === 1) throw new Error('boom'); return real.live(claim); };
+    const fileItem = filed();
+    // The start itself resumes a run that owes nothing, so only the recovery can file.
+    const done = store.read('review-pr-o1');
+    store.write({ ...done, id: 'review-pr-other', verdict: { ...done.verdict, followUps: [] } });
+    await restart({ store, fileItem, resume: 'review-pr-other', outbox: { ...real, live } });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(records().map(r => r.part)).toEqual(['older']);
+  });
+
+  it('an unreadable record is set aside only after its alert was taken', async () => {
+    const bad = 'b'.repeat(64);
+    mkdirSync(dir, { recursive: true });
+    // Made-up values only.
+    writeFileSync(join(dir, `${bad}.json`), 'password = "made up value"\ntoken_x=madeupva');
+    const failing = vi.fn(() => { throw new Error('feed busy'); });
+    await loop({ store: createMemoryRunStore(), fileItem: filed(), publishNeedsYou: failing });
+    expect(failing).toHaveBeenCalledTimes(1);
+    expect(readdirSync(dir)).toContain(`${bad}.json`);
+    const publishNeedsYou = vi.fn();
+    for (const id of ['review-pr-o2', 'review-pr-o3']) await loop({ store: createMemoryRunStore(), fileItem: filed(), id, publishNeedsYou });
+    expect(publishNeedsYou).toHaveBeenCalledTimes(1);
+    expect(publishNeedsYou.mock.calls[0][0]).toMatchObject({ kind: 'follow-up-record-unreadable', head: bad });
+    expect(JSON.stringify(publishNeedsYou.mock.calls)).not.toMatch(/made up|madeupva/);
+    expect(readdirSync(dir)).toContain(`${bad}.json.unreadable`);
+  });
+
+  it('finishing another run\'s filing keeps what that run saved in the meantime', async () => {
+    const store = createMemoryRunStore();
+    await loop({ store, fileItem: filed(), outbox: { ...open(100), claim: () => { throw new Error('killed'); } } });
+    processes = new Map([[300, 'start-c']]);
+    const done = store.read('review-pr-o1');
+    store.write({ ...done, id: 'review-pr-other', verdict: { ...done.verdict, followUps: [] } });
+    const file = filed();
+    // The other process saves its run while the card is being filed.
+    const fileItem = vi.fn(async input => {
+      const run = store.read('review-pr-o1');
+      store.write({ ...run, input: { ...run.input, savedMeanwhile: true } });
+      return file(input);
+    });
+    await restart({ store, fileItem, resume: 'review-pr-other' });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(store.read('review-pr-o1').input).toMatchObject({ savedMeanwhile: true, roundCardsParts: [expect.objectContaining({ path: 'backlog/x-1.md' })] });
+  });
+
+  it('an answer that shows neither a card nor a job leaves a spent record', async () => {
+    await loop({ store: createMemoryRunStore(), fileItem: vi.fn(async () => ({ code: 0, lines: ['{}'] })) });
+    expect(records()).toMatchObject([{ spent: true }]);
+  });
+
+  it.each([
+    ['an accept that was recorded and never published files nothing', REVIEW_EFFECTS.LABEL, 0],
+    ['an accept published by a run that stopped later is filed for', REVIEW_EFFECTS.LEDGER, 1],
+  ])('%s', async (_name, failing, filings) => {
+    const store = createMemoryRunStore();
+    const { out } = await loop({ store, fileItem: filed(), failing });
+    expect(out.stopped).not.toBe('complete');
+    expect(store.read('review-pr-o1').findings.confirm).toBe('accept');
+    processes = new Map([[300, 'start-c']]);
+    // The next start's own review owes nothing, so only the recovery can file.
+    const fileItem = filed();
+    await restart({ store, fileItem, id: 'review-pr-o2', first: CLEAN });
+    expect(fileItem).toHaveBeenCalledTimes(filings);
+    expect(records()).toHaveLength(1 - filings);
+  });
+
+  it.each([
+    ['a request number that is no integer', { pr: '1234' }],
+    ['a commit that is neither text nor null', { head: 7 }],
+    ['an empty list of keys', { keys: [] }],
+    ['keys that are not text', { keys: [1] }],
+    ['keys that are not a list', { keys: 'a' }],
+  ])('a record with %s is unreadable', (_name, wrong) => {
+    open().owe(ident, 'r1');
+    writeFileSync(join(dir, `${outboxKey(ident)}.json`), JSON.stringify({ ...records()[0], ...wrong }));
+    expect(open().list()).toEqual({ records: [], unreadable: [outboxKey(ident)] });
+  });
+
   it('a failed filing leaves the kind of the failure on the record, never its text', async () => {
     await loop({ store: createMemoryRunStore(), fileItem: vi.fn(async () => ({ code: 1, lines: ['password = "made up value"\ntoken_x=madeupva'] })) });
     expect(records()).toHaveLength(1);
@@ -199,15 +405,47 @@ describe('the record through the loop', () => {
 });
 
 describe('the filing job', () => {
-  const jobArgs = async () => {
+  const jobArgs = () => {
     let argv;
-    const path = join(dir, `${open().owe(ident, 'r1')}.json`);
-    spawnPreventionLandingJob({ title: 't', kind: 'story', size: '2', digest: 'd', scope: 'we:a.ts', queue: 'true', outbox: path },
+    const { key, token } = open().claim(ident, 'r1');
+    spawnPreventionLandingJob({ title: 't', kind: 'story', size: '2', digest: 'd', scope: 'we:a.ts', queue: 'true', outbox: join(dir, `${key}.json`), outboxToken: token },
       { spawnDetached: args => { argv = args.slice(1); return { pid: 42 }; }, logPathFor: () => 'job.log', resolveSettingsEnv: () => null });
     return argv;
   };
-  const run = async land => runLandPreventionCardCli(await jobArgs(),
+  const run = (land, argv = jobArgs()) => runLandPreventionCardCli(argv,
     { land, publishNeedsYou: vi.fn(), appendLearning: vi.fn(), write: () => {}, writeErr: () => {} });
+
+  it('files nothing when another claim took its record over', async () => {
+    const argv = jobArgs();
+    processes.delete(100);
+    processes.set(200, 'start-b');
+    open(200).claim(ident, 'r2');
+    const before = records();
+    const land = vi.fn(async () => ({ ok: true, step: 'done' }));
+    // Made-up values only: what the job was given never reaches what it says.
+    const said = [];
+    await runLandPreventionCardCli([...argv, '--digest=password = "made up value"\ntoken_x=madeupva'],
+      { land, publishNeedsYou: vi.fn(), appendLearning: vi.fn(), write: line => said.push(line), writeErr: line => said.push(line) });
+    expect(land).not.toHaveBeenCalled();
+    expect(records()).toEqual(before);
+    expect(said.join('')).toContain('nothing filed');
+    expect(said.join('')).not.toMatch(/made up|madeupva/);
+  });
+
+  it('that throws while landing is not tried again', async () => {
+    await run(async () => { throw new Error('boom'); });
+    expect(records()).toMatchObject([{ spent: true }]);
+    expect(open().claim(ident, 'r2')).toMatchObject({ ok: false, spent: true });
+  });
+
+  it('that is a dry run leaves the record as it is', async () => {
+    const argv = [...jobArgs(), '--dry-run'];
+    const before = records();
+    const land = vi.fn(async () => ({ ok: true, step: 'done' }));
+    await run(land, argv);
+    expect(land).toHaveBeenCalledTimes(1);
+    expect(records()).toEqual(before);
+  });
 
   it('removes its record when the card is there', async () => {
     await run(async () => ({ ok: true, step: 'done' }));

@@ -1250,8 +1250,10 @@ export function roundCardsFindingKeys(cards = []) {
   const sharing = tally(ids);
   const count = new Map();
   return list.map((f, i) => {
-    // Several findings of one identity are told apart by their words, whatever their order; a lone one may be reworded.
-    const base = sharing.get(ids[i]) > 1 ? `${ids[i]}.${hash(roundCardParts(f, { uncapped: true }).summary, 8)}` : ids[i];
+    // Several findings of one identity are told apart by their words (the guard owed among them), whatever their order;
+    // a lone one may be reworded.
+    const words = () => [roundCardParts(f, { uncapped: true }).summary, guardText(f)].filter(Boolean).join('\u001f');
+    const base = sharing.get(ids[i]) > 1 ? `${ids[i]}.${hash(words(), 8)}` : ids[i];
     const n = count.get(base) ?? 0;
     count.set(base, n + 1);
     return `${base}.${n}`;

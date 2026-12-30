@@ -267,6 +267,7 @@ export function parseLandPreventionCardArgv(argv = []) {
     ...(flags['unfiled-repo'] && flags['unfiled-pr']
       ? { unfiled: { repo: flags['unfiled-repo'], pr: Number(flags['unfiled-pr']), head: flags['unfiled-head'] ?? '' } } : {}),
     ...(flags.outbox ? { outbox: String(flags.outbox) } : {}),
+    ...(flags['outbox-token'] ? { outboxToken: String(flags['outbox-token']) } : {}),
   });
 }
 
@@ -990,19 +991,25 @@ export async function runLandPreventionCardCli(argv = [], {
     return { code: 1, result: null };
   }
   write(`land-prevention-card: starting (session ${input.session}) — pid ${process.pid}\n`);
-  // The record of this filing is claimed by this job while it runs. A record that cannot be written is left as it is:
-  // the next start of the review loop finds the card, or files it once more.
+  // The record of this filing is claimed by this job while it runs. A job that cannot take the claim it was started for
+  // files nothing; a record that cannot be written is left as it is, and a later start of the review loop goes on.
   const record = !input.dryRun && input.outbox ? outboxAt(input.outbox) : null;
   const settle = (fn) => {
     if (!record) return;
     try { fn(record.outbox, record.key); } catch (e) { writeErr(`land-prevention-card: follow-up record not updated — ${failureKind(e)}\n`); }
   };
-  settle((outbox, key) => outbox.adopt(key));
+  const token = input.outboxToken;
+  let claimed = !record;
+  settle((outbox, key) => { claimed = outbox.adopt(key, token); });
+  if (!claimed) {
+    writeErr('land-prevention-card: the follow-up record is not claimed for this job — nothing filed\n');
+    return { code: 1, result: null };
+  }
   let result;
   try { result = await land(input, { ...deps, write }); }
   catch {
     // A card or PR may exist: no further try, a person is told.
-    settle((outbox, key) => outbox.release(key, 'unclassified', { spent: true }));
+    settle((outbox, key) => outbox.release(key, 'unclassified', { token, spent: true }));
     // A rejected call may already have made a card or PR. Report the loss without retracting
     // the filing marker and authorizing a duplicate. Do not print the exception's values.
     result = { ok: false, step: 'landing', reason: 'landing call threw; inspect the job before retrying' };
@@ -1014,7 +1021,7 @@ export async function runLandPreventionCardCli(argv = [], {
   }
   // Only a card that is durably there removes the record.
   settle((outbox, key) => (result.ok ? outbox.remove(key)
-    : outbox.release(key, failureKind(result.reason), { spent: result.pr != null || result.url != null })));
+    : outbox.release(key, failureKind(result.reason), { token, spent: result.pr != null || result.url != null })));
   if (!result.ok) {
     writeErr(`land-prevention-card: did not land — ${stepName(result.step)}: ${failureKind(result.reason)}\n`);
     // The approval that spawned this job already posted its filing marker; retract it so the guard is retried on

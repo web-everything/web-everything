@@ -1971,3 +1971,18 @@ describe('production post-accept advisory ratings', () => {
     expect(rows).toHaveLength(3);
   });
 });
+
+describe('findings that differ only in the guard still owed', () => {
+  it('partial reversed retry preserves distinct owed guards with identical summaries', () => {
+    const { splitRoundCardsFilingInput, ROUND_CARD_RULES } = reviewLoopPolicy;
+    const guards = ['a wrap test', 'a width check', 'a theme test', 'a focus check'];
+    const cards = guards.map((prevention) => ({ file: 'blocks/a.ts', line: 8, category: 'correctness/style', summary: 'the label wraps', prevention }));
+    const split = (list, done) => splitRoundCardsFilingInput({ repo: 'o/r', pr: 7, done,
+      decision: { rule: ROUND_CARD_RULES.NO_WAY_IN, cards: list }, fits: (input) => (input.digest.match(/^\d+\. /gm) ?? []).length <= 2 });
+    const first = split(cards)[0];
+    const rest = split([...cards].reverse(), new Set(first.keys));
+    // A receipt answers a part by its fingerprint: that part is not filed again.
+    const filed = [first, ...rest.filter((p) => p.fingerprint !== first.fingerprint)].map((p) => p.input.digest).join('\n');
+    for (const guard of guards) expect(filed).toContain(`Guard owed: ${guard}`);
+  });
+});
