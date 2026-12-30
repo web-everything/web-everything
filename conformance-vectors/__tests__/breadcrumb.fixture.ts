@@ -47,6 +47,11 @@ export const samples = [
   'refuses relative addresses', 'looks only at how the text of an address begins',
   'takes the login of the page for one of the link',
   'lets every login through on a page with a login',
+  'stays open when the items are taken away', 'loses the focus of a link that folds away',
+  'says nothing about being closed', 'gives the focus to the last link on every change',
+  'holds the focus when Tab is pressed',
+  'keeps the focus on a link that larger text folds away', 'keeps the focus on a link that a typeface folds away',
+  'moves the focus to the button only when the button is new', 'leaves the focus on a last link that is folded',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -237,8 +242,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   const firstLink = () => (is('gives the focus to the first item when the button goes') ? list()[0] : list().find(isLink))?.id ?? null;
 
-  const refit = () => {
-    const had = hasButton();
+  /** `had`: whether the button was there before the change that the part now measures. */
+  const refit = (had = hasButton()) => {
     lay = measure();
     if (had && !lay.folds.length && list().length && is('keeps the button when everything fits')) keptButton = true;
     if (had && !hasButton()) {
@@ -250,10 +255,17 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       }
     } else if (!had && hasButton() && remembered) {
       open = true;
-    } else if (!open && lay.folds.some((at) => list()[at]?.id === focused)) {
-      focused = 'button'; // not ruled: no case asks
+    } else if (!open && lay.folds.some((at) => list()[at]?.id === focused) && !staysOnFolded(had)) {
+      focused = is('loses the focus of a link that folds away') ? null : 'button';
     }
   };
+  /** What made the part measure, and whether the focus fell back to the last link. */
+  let cause = '';
+  let fellBack = false;
+  const staysOnFolded = (had: boolean) => (cause === 'text' && is('keeps the focus on a link that larger text folds away'))
+    || (cause === 'typeface' && is('keeps the focus on a link that a typeface folds away'))
+    || (had && is('moves the focus to the button only when the button is new'))
+    || (fellBack && is('leaves the focus on a last link that is folded'));
 
   /** The page gives new items. */
   const setItems = (given: unknown, as?: 'attribute') => {
@@ -264,6 +276,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const old = before[at];
     const next = take(given, as);
     if (is('does not take the trail away') && next.length < 2) return;
+    const had = hasButton();
     entries = next;
     if (old) {
       const linked = list().filter(isLink);
@@ -276,13 +289,18 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (is('loses the focus of a link on any change of the items')) focused = null;
       else if (is('keeps the focus by place')) focused = list()[at]?.id ?? null;
       else focused = (same ?? last)?.id ?? (is('sends the focus to the trail when no link is left') ? 'trail' : null);
+      fellBack = !same;
+      if (is('gives the focus to the last link on every change')) focused = linked[linked.length - 1]?.id ?? null;
     } else if (focused === 'button' && is('takes the focus from the button when the items change')) {
       focused = list().find(isLink)?.id ?? null;
     } else if (focused !== 'button' && is('takes the focus when the items change')) {
       focused = list().find(isLink)?.id ?? null;
     }
     if (open && is('folds when the items change')) open = false;
-    if (!is('does not measure anew when the items change')) refit();
+    // A faulty part may ask for the button only after the new items stand, and then misses that it went.
+    if (!is('does not measure anew when the items change')) {
+      refit(is('stays open when the items are taken away') ? undefined : had);
+    } else if (!list().length && focused === 'button') focused = null;
   };
 
   const follow = (id: string, held?: string) => {
@@ -408,6 +426,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     expanded: () => {
       if (!hasButton()) return null;
       if (is('does not say that it is open')) return false;
+      if (is('says nothing about being closed') && !open) return 'not told';
       return is('keeps saying open after it has folded') ? saidOpen : open;
     },
     rows: () => {
@@ -471,17 +490,25 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       }
     } else if (s.do === 'walk') {
       tabbed = tabItems();
-      focused = 'after';
-      if (is('folds when the focus leaves')) open = false;
+      const firstStop = drawn().find((id) => id === 'button' || tabbed.includes(id));
+      if (is('holds the focus when Tab is pressed') && firstStop) {
+        tabbed = [...tabbed, 'stuck'];
+        focused = firstStop;
+      } else {
+        focused = 'after';
+        if (is('folds when the focus leaves')) open = false;
+      }
     } else if (s.do === 'room') {
       room = sized(s.to as string);
       if (open && is('folds when the room changes')) open = false;
       if (!is('does not measure anew when the room changes')) refit();
     } else if (s.do === 'text') {
       textScale = 2;
+      cause = 'text';
       if (!is('does not measure anew when the text grows')) refit();
     } else if (s.do === 'typeface') {
       faceScale = 1.3;
+      cause = 'typeface';
       if (!is('does not measure anew when the typeface changes')) refit();
     } else if (s.do === 'items') {
       setItems(s.to, s.as);
