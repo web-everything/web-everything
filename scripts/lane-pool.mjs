@@ -90,7 +90,7 @@ import { isTerminalStatus } from './lib/backlog-status.cjs';
  * `release --lane=N --release-reserved`. (NOTE: this script only PROVISIONS the reserved lane; the live repoint
  * of the machine-global `~/.claude/…/memory` symlink at it is the SUPERVISED, human-gated half of #2350.)
  */
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, lstatSync, statSync, renameSync, readdirSync, linkSync, realpathSync, openSync, closeSync, unlinkSync } from 'node:fs';
+import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, lstatSync, statSync, renameSync, readdirSync, linkSync, realpathSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createLaneDepsRuntime, ensureLaneDeps, depsReady as laneDepsReady, resolvePnpmStoreDir } from './lib/lane-deps-installer.mjs';
 import { fileURLToPath } from 'node:url';
@@ -2801,15 +2801,26 @@ const PROGRAM_SETTING = 'a filter or hook setting could not be removed, or one t
 const OTHER_ORIGIN = 'the pool\'s origin address and fetch lines cannot be written into the lane';
 const FOREIGN_GIT_DIR = 'its .git is not a folder of its own';
 
-/** Why no git command may run in `dir`: it is a lane or a sibling clone of a pool, and its `.git` leads to another
- *  repository. A daemon's rebuild candidate (`.candidate-…`) is a linked worktree by design, and never a lane. */
+/** Why no git command may run in `dir`: it is a lane or a sibling clone of a pool, and its `.git`, or a link inside it,
+ *  leads to another repository. A daemon's rebuild candidate (`.candidate-…`) is a linked worktree by design, and never a lane. */
 export function foreignGitDir(dir) {
   if (!dir || dirname(dirname(dir)) !== POOL_ROOT || /^\.candidate-[^/]+$/.test(basename(dir))) return false;
   const own = join(dir, '.git');
   const stat = (path) => { try { return lstatSync(path); } catch (e) { return e?.code === 'ENOENT' ? null : e; } };
   const git = stat(own);
   if (git === null) return false;
-  return !git.isDirectory?.() || stat(join(own, 'commondir')) !== null;
+  if (!git.isDirectory?.() || stat(join(own, 'commondir')) !== null) return true;
+  // Git writes through a link inside just as well. Refs and their logs are looked at whole, the rest two levels deep.
+  // A folder that can be entered but not listed counts as foreign. One that cannot be entered leads nowhere: git cannot
+  // write through it either, and the checks of the refs name it.
+  const enters = (folder) => { try { accessSync(folder, fsConstants.X_OK); return true; } catch { return folder === own; } };
+  const linked = (folder, levels) => {
+    let entries;
+    try { entries = readdirSync(folder, { withFileTypes: true }); } catch (e) { return e?.code !== 'ENOENT' && enters(folder); }
+    return entries.some((entry) => entry.isSymbolicLink() || (entry.isDirectory() && levels > 1
+      && linked(join(folder, entry.name), ['refs', 'logs'].includes(entry.name) ? Infinity : levels - 1)));
+  };
+  return linked(own, 2);
 }
 
 function refuseForeignGitDir(dir) {

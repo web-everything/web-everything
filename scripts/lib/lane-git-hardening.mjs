@@ -553,11 +553,14 @@ function ownSettings(listOutput) {
 
 const isForeign = ({ key }) => !LANE_OWN_KEY_RE.test(key) && !LANE_HIDING_KEY_RE.test(key);
 
-/** Does the listing still name a filter, a hook, a setting that steers a fetch, or any setting that does not belong
- *  in a lane's own settings? Pure. */
+/** A format of the refs that names a place, or that git does not write itself, can put them in another repository. */
+const isForeignRefStore = ({ key, value }) => /^extensions\.refstorage$/i.test(key) && !/^(files|reftable)$/.test(value);
+
+/** Does the listing still name a filter, a hook, a setting that steers a fetch, a ref store elsewhere, or any setting
+ *  that does not belong in a lane's own settings? Pure. */
 export function namesLanePrograms(listOutput) {
   return laneFilterDrivers(listOutput).length > 0 || riskyLaneConfig(listOutput).some((key) => FETCH_STEERING_KEY_RE.test(key))
-    || ownSettings(listOutput).some(isForeign);
+    || ownSettings(listOutput).some((setting) => isForeign(setting) || isForeignRefStore(setting));
 }
 
 /** An address in a form two spellings of one repository share. Only on github.com are the https, ssh and

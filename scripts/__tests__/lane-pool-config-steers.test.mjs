@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync, execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, symlinkSync, utimesSync, readdirSync, renameSync, appendFileSync, lstatSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, symlinkSync, utimesSync, readdirSync, renameSync, appendFileSync, lstatSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { originDrift, namesLanePrograms, nestedRepositoryState, surelyHoldsNoRepository, laneReadArgs, laneGitHardeningEnv, hardenLaneGitArgs } from '../lib/lane-git-hardening.mjs';
@@ -367,6 +367,28 @@ describe('a lane whose git folder is not its own', () => {
     env.LANE_POOL_ROOT = `${env.LANE_POOL_ROOT}/`;
     const r = run(['refresh', '--lane=2', '--force']);
     expect(at(one, 'refs/heads/main'), r.text).toBe(work);
+  });
+
+  it.each(roads.flatMap(([name, args]) => ['refs', 'refs/heads'].map((inside) => [name, inside, args])))('%s does nothing through a linked .git/%s', (_name, inside, args) => {
+    const work = heldWithWork();
+    rmSync(join(two, '.git', inside), { recursive: true, force: true });
+    symlinkSync(join(one, '.git', inside), join(two, '.git', inside));
+    moveOrigin();
+    const r = run(args);
+    expect(at(one, 'refs/heads/main'), r.text).toBe(work);
+    expect(r.text).toContain('its .git is not a folder of its own');
+  });
+
+  it('does nothing in a lane with a folder of refs that can be entered but not listed', () => {
+    const work = heldWithWork();
+    const shut = join(two, '.git', 'refs', 'heads');
+    symlinkSync(join(one, '.git', 'refs', 'heads'), join(shut, 'other'));
+    chmodSync(shut, 0o300);
+    try {
+      moveOrigin();
+      expect(run(roads[0][1]).text).toContain('its .git is not a folder of its own');
+      expect(at(one, 'refs/heads/main')).toBe(work);
+    } finally { chmodSync(shut, 0o700); }
   });
 
   it.each(roads)('%s does nothing through a linked .git', (_name, args) => {
@@ -899,5 +921,11 @@ describe('the two judgements', () => {
     expect(namesLanePrograms(listing(['core.bare', 'false'], ['remote.upstream.url', 'x'], ['core.excludesfile', 'x']))).toBe(false);
     expect(namesLanePrograms(listing(['core.sshcommand', 'x']))).toBe(true);
     expect(namesLanePrograms('global\0core.sshcommand\nx\0')).toBe(false);
+  });
+
+  it('uses no lane whose refs a setting that stayed behind keeps elsewhere', () => {
+    const ordinary = ['core.bare', 'false'];
+    for (const format of ['files', 'reftable']) expect(namesLanePrograms(listing(ordinary, ['extensions.refstorage', format]))).toBe(false);
+    for (const format of ['files:///other/.git', 'reftable://../x', 'other', '']) expect(namesLanePrograms(listing(ordinary, ['extensions.refstorage', format]))).toBe(true);
   });
 });
