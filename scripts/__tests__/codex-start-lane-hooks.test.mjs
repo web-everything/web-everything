@@ -70,11 +70,26 @@ describe('the lane\'s own hooks, by kind of Codex start', () => {
         logFile: join(made.root, 'events.jsonl'), stream: false, cli: made.cli, env: made.env, ...options });
       expect(made.statuses()).toEqual({ commit: 0, push: 97 });
       expect(made.hooksRan()).toEqual([]);
-      // A build and a resume also set the PATH of the model's commands: the same one, with the direct shims first.
+      // Every way also sets the PATH of the model's commands: the same one, with the direct shims first.
       const { set, own } = made.commandPaths();
       expect(own.split(':')[0]).toBe(CODEX_DIRECT_SHIM_DIR);
-      expect(set).toBe(options.review ? null : own);
+      expect(set).toBe(own);
     });
+
+  it.each([
+    ['build, no PATH', {}, undefined], ['review, no PATH', { review: true }, undefined],
+    ['resume, no PATH', { resumeThreadId: 'thread-9' }, undefined], ['build, empty PATH', {}, ''],
+    ['review, empty PATH', { review: true }, ''],
+  ])('direct task, %s: git still works, and the push is refused', async (_way, options, path) => {
+    const made = madeUpLane();
+    const env = path === undefined ? { HOME: made.root } : { HOME: made.root, PATH: path };
+    await runCodexDirectExec({ dir: made.lane, gitDir: join(made.lane, '.git'), task: 'made-up task',
+      logFile: join(made.root, 'events.jsonl'), stream: false, cli: made.cli, env, ...options });
+    expect(made.statuses()).toEqual({ commit: 0, push: 97 });
+    const { own } = made.commandPaths();
+    expect(own.split(':')).toEqual(expect.arrayContaining(['/usr/bin', '/bin', '/usr/sbin', '/sbin']));
+    expect(spawnSync('git', ['status'], { cwd: made.lane, env: { HOME: made.root, PATH: own } }).status).toBe(0);
+  });
 
   it('worker-wrapper: pre-commit and pre-push run', async () => {
     const made = madeUpLane();
@@ -111,7 +126,7 @@ describe('the direct task\'s `git` shim', () => {
   it.each([
     ['push'], ['-C', '.', 'push'], ['-c', 'core.pager=cat', 'push'], ['--git-dir', '.git', 'push'],
     ['--git-dir=.git', 'push'], ['--work-tree', '.', 'push'], ['--no-pager', '-C', '.', 'push'],
-    ['-P', 'push'], ['--no-pager', 'push'], ['--exec-path=made-up', 'push'],
+    ['-P', 'push'], ['--no-pager', 'push'], ['--exec-path=made-up', 'push'], ['--shallow-file', 'made-up', 'push'],
   ])('refuses %s %s %s %s', (...args) => {
     const result = run(madeUpLane(), ...args, 'origin', 'HEAD:refs/heads/made-up');
     expect(result.status).toBe(97);
@@ -124,6 +139,19 @@ describe('the direct task\'s `git` shim', () => {
   ])('hands %s %s on to the real git', (...args) => {
     expect(run(madeUpLane(), ...args).status).toBe(0);
   });
+
+  // A task started from one checkout may start another from a second one, so both shim folders are on the PATH. Each
+  // has to skip the other, or the two would hand `git` back and forth for good.
+  it('two checkouts\' shim folders on the PATH: git answers', () => {
+    const made = madeUpLane();
+    const other = join(made.root, 'other-checkout', 'codex-direct-shims');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'git'), readFileSync(join(CODEX_DIRECT_SHIM_DIR, 'git')), { mode: 0o755 });
+    const result = spawnSync(join(CODEX_DIRECT_SHIM_DIR, 'git'), ['--version'], { encoding: 'utf8', timeout: 5000,
+      env: { ...made.env, PATH: `${CODEX_DIRECT_SHIM_DIR}:${other}:${made.env.PATH}` } });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toMatch(/^git version /);
+  }, 10_000);
 
   // `push` as a later word is not the subcommand. Git may still fail these in an empty repository, on its own terms.
   it.each([['log', 'push'], ['commit', '--allow-empty', '-m', 'push'], ['stash', 'push']])('does not refuse %s %s', (...args) => {

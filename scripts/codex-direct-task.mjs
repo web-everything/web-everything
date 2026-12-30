@@ -262,16 +262,20 @@ export function codexShimPath(env = process.env) {
  * launches use too) stays as it is.
  */
 export const CODEX_DIRECT_SHIM_DIR = join(dirname(fileURLToPath(import.meta.url)), 'codex-direct-shims');
+/** A caller with no PATH, or an empty one, still has these: the shims need the real tools behind them. */
+const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+/** The PATH of a direct-task review: the direct shims, then the caller's. */
 function codexDirectShimPath(path) {
-  const rest = String(path ?? '').split(':').filter((d) => d && d !== CODEX_DIRECT_SHIM_DIR);
+  const rest = String(path || SYSTEM_PATH).split(':').filter((d) => d && d !== CODEX_DIRECT_SHIM_DIR);
   return [CODEX_DIRECT_SHIM_DIR, ...rest].join(':');
 }
 /**
  * The PATH of a direct-task build or resume: the direct shims, then the run's shims, then the caller's. The child gets
- * it, and so does `shell_environment_policy.set.PATH`, which is the one the model's commands get.
+ * it, and so does `shell_environment_policy.set.PATH`, which is the one the model's commands get (a review sets its
+ * own PATH there too).
  */
 export function codexDirectTaskPath(env = process.env) {
-  return codexDirectShimPath(codexShimPath(env));
+  return codexDirectShimPath(codexShimPath({ PATH: env.PATH || SYSTEM_PATH }));
 }
 
 /** Prefer the target checkout's queue; sibling repositories use the tool checkout's copy. */
@@ -367,6 +371,9 @@ export function buildCodexDirectTaskArgv({
         argv.push('-c', `shell_environment_policy.set.${name}=${JSON.stringify(tempRoot)}`);
       }
     }
+  } else {
+    // A review's commands get the refusing `git` first as well. Its read-only sandbox stays as it is.
+    argv.push('-c', `shell_environment_policy.set.PATH=${JSON.stringify(codexDirectShimPath(env.PATH))}`);
   }
   // Exec-level options precede the subcommand: resume itself does not accept -s/-C/--add-dir.
   // Reuse all routed configuration and grants rather than inheriting the user's defaults.

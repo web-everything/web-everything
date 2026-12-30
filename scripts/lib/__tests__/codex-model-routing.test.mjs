@@ -62,9 +62,17 @@ describe('a child never trusts more bots than a parent pinned to no role Apps', 
       if (automation !== undefined) parent.WE_AUTOMATION_LOGINS = automation;
       const child = start(parent);
       expect(child).not.toHaveProperty('WE_DELIVERY_IDENTITY');
+      // Exactly the parent's own of our bots stay: none more, and none lost.
+      const ours = /^(web-everything|plateau-(worker|reviewer|ledger|observer|merger))(\[bot\])?$/;
       for (const list of ['automation', 'bots']) {
-        expect(trusted(parent)[list], list).toEqual(expect.arrayContaining(trusted(child)[list]));
+        expect([...trusted(child)[list]].sort(), list).toEqual(trusted(parent)[list].filter((l) => ours.test(l)).sort());
       }
+    });
+
+    it('a pin only the process has: the child gets the pinned list', () => {
+      vi.stubEnv('WE_DELIVERY_IDENTITY', 'none');
+      const child = start({ PATH: '/usr/bin:/bin' });
+      expect(child.WE_DELIVERY_BOT_LOGINS).toBe('web-everything,web-everything[bot]');
     });
   });
 

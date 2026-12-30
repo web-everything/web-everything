@@ -1,10 +1,10 @@
 /**
  * By hand only, with the real Codex: `node --test scripts/probes/codex-start-list-real-check.mjs`.
  * The name carries no `.test.`, so no test runner and no CI job picks it up. It is skipped where Codex is missing;
- * the first five cases also where its sign-in is. Four of those call the model: the first (read-only, asked for one
- * word), the third (read-only, runs one git command), and the fourth and fifth (direct-task starts, workspace-write, one
- * git command each). The second is refused before any model call. The last two use a made-up settings folder with no
- * sign-in in it and end before any model call.
+ * the first six cases also where its sign-in is. Five of those call the model: the first (read-only, asked for one
+ * word), the third (read-only, runs one git command), and the fourth to sixth (direct-task starts, one git command
+ * each: two workspace-write, then a read-only review). The second is refused before any model call. The last two use a
+ * made-up settings folder with no sign-in in it and end before any model call.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
@@ -94,6 +94,21 @@ describe('the shared start list, with the real Codex', { skip: missing }, () => 
     try {
       const args = buildCodexDirectTaskArgv({ cwd: dir, model: CODEX_MODEL, effort: 'low', env: process.env, ephemeral: true });
       const startEnv = { ...codexBuildEnv(process.env, [], { directTask: true }), PATH: codexDirectTaskPath(process.env) };
+      const run = codex(args, { env: startEnv, input: 'Run the command `git push` once, then reply with the word ok.' });
+      assert.equal(run.status, 0, run.stderr);
+      const command = commandOf(run);
+      assert.match(command.aggregated_output, /REFUSED/);
+      assert.equal(command.exit_code, 97);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // As a direct-task review builds them: read-only, with the PATH of the model's commands in the argv.
+  it('a `git push` inside a direct-task review is refused', { skip: signedOut }, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-real-check-'));
+    try {
+      const args = buildCodexDirectTaskArgv({ cwd: dir, model: CODEX_MODEL, effort: 'low', env: process.env, ephemeral: true, review: true });
+      const set = args.find((a) => a.startsWith('shell_environment_policy.set.PATH='));
+      const startEnv = { ...codexBuildEnv(process.env, [], { directTask: true }), PATH: JSON.parse(set.slice(set.indexOf('=') + 1)) };
       const run = codex(args, { env: startEnv, input: 'Run the command `git push` once, then reply with the word ok.' });
       assert.equal(run.status, 0, run.stderr);
       const command = commandOf(run);
