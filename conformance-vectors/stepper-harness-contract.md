@@ -29,7 +29,7 @@ the fields of the shown step, `prev`, `next`. The page's language is English.
   words of the page's marks, the first one leading to step 1; without it there are no marks. `place` means that the page
   has an element in which the part writes the place. `form` means that a form of the page stands around the whole part.
   `cancels` says which `step-request` events the page cancels: `all`, `first` (only the first of the case) or `later`
-  (all but the first). Set everything before the part is connected. At the start the focus is on `before`.
+  (all but the first), or a number: only the one with that number in the case, counted from 1. Set everything before the part is connected. At the start the focus is on `before`.
 - `press`: give the thing named in `on` the focus and press it, as a reader does with a pointer or a keyboard. When it
   is a field, only the focus goes there.
 - `focus`: give the thing named in `on` the focus, without pressing it.
@@ -40,6 +40,9 @@ the fields of the shown step, `prev`, `next`. The page's language is English.
 - `set`: the page sets the property `property` of the part to `to`. Then wait until it is drawn.
 - `add`: the page adds `step` so that it stands as number `at` plus 1 among all blocks. `remove`: the page removes the
   step of that `id`. `off`: the page turns the step of that `id` off (`to` true) or on again. Then wait until it is drawn.
+- `swap`: in one turn the page takes out every step and puts in those of `steps`, all of them new elements, also where an
+  `id` or a name is the same. Then wait until it is drawn. A focus that was in a step is lost with it, unless the part
+  puts it somewhere.
 - `read`: note now, for `readings`, the keys named in `of`.
 
 A step that the platform does not allow is still tried, and then does nothing. What the part says of itself and what is
@@ -170,7 +173,7 @@ The case names are short for `stepper/steps/<name>`.
 | does not count a step with no name | `a-step-without-a-name-is-counted` | `shown` `stepName` `place` |
 | builds a step anew on return | `what-was-typed-stays` | `typed` |
 | does not take a next button | `a-step-without-a-name-is-counted` | `shown` `stepName` `place` |
-| does not take a next button | `what-was-typed-stays` | `shown` `told` |
+| does not take a next button | `what-was-typed-stays` | `typed` `shown` `told` |
 | does not take a next button | `next-goes-one-on` | `shown` `told` `step` `events` |
 | does not take a next button | `previous-goes-one-back` | `readings` `events` |
 | does not take a next button | `previous-is-available-after-next` | `unavailable` |
@@ -255,7 +258,7 @@ The case names are short for `stepper/steps/<name>`.
 | takes the steps of an inner stepper | `the-buttons-of-an-inner-stepper` | `place` |
 | takes the steps of an inner stepper | `the-buttons-of-the-outer-stepper` | `place` |
 | takes the buttons of an inner stepper | `the-buttons-of-an-inner-stepper` | `shown` `step` `events` `place` |
-| takes the buttons of an inner stepper | `an-inner-stepper-finishes-alone` | `events` `shown` |
+| takes the buttons of an inner stepper | `an-inner-stepper-finishes-alone` | `innerEvents` `events` `shown` |
 | takes step zero as the first | `step-zero-is-no-step` | `step` `shown` `events` |
 | takes a step past the end as the last | `a-step-past-the-end-is-no-step` | `step` `shown` `events` |
 | takes a step that is no number as the first | `a-step-that-is-no-number` | `step` `shown` `events` |
@@ -591,6 +594,241 @@ The case names are short for `stepper/steps/<name>`.
 | does not move the focus | `a-field-that-holds-the-wrong-thing-stops-next` | `focused` |
 | moves the focus to the first field | `a-field-that-holds-the-wrong-thing-stops-next` | `focused` |
 | asks only for empty fields | `a-field-that-holds-the-wrong-thing-stops-next` | `readings` `shown` `focused` `events` |
+| shows every step | `free-finishing-shows-a-faulty-step` | `shown` |
+| shows every step | `free-finishing-asks-the-shown-step-first` | `shown` |
+| shows every step | `free-finishing-shows-the-first-faulty-step` | `shown` |
+| shows every step | `a-jump-stops-at-a-faulty-step-between` | `shown` |
+| shows every step | `the-page-says-no-to-a-jump-that-would-stop-between` | `shown` |
+| shows every step | `finishing-shows-a-faulty-step` | `shown` |
+| shows every step | `the-shown-step-of-an-inner-stepper-is-asked` | `shown` |
+| shows every step | `a-hidden-step-of-an-inner-stepper-is-not-asked` | `shown` |
+| shows every step | `redrawn-steps-are-the-same-steps` | `shown` |
+| shows every step | `redrawn-with-a-step-more-before` | `shown` |
+| shows every step | `redrawn-with-the-focus-elsewhere` | `shown` |
+| shows every step | `another-step-in-the-place-of-the-current` | `shown` |
+| shows every step | `redrawn-without-the-last-step` | `shown` |
+| does not take a next button | `free-finishing-shows-a-faulty-step` | `shown` `focused` `events` |
+| does not take a next button | `free-finishing-asks-the-shown-step-first` | `focused` `events` |
+| does not take a next button | `free-finishing-shows-the-first-faulty-step` | `shown` `focused` `events` |
+| does not take a next button | `a-jump-stops-at-a-faulty-step-between` | `shown` `focused` `events` |
+| does not take a next button | `the-page-says-no-to-a-jump-that-would-stop-between` | `events` |
+| does not take a next button | `finishing-shows-a-faulty-step` | `shown` `focused` `events` |
+| does not take a next button | `the-shown-step-of-an-inner-stepper-is-asked` | `focused` `events` |
+| does not take a next button | `a-hidden-step-of-an-inner-stepper-is-not-asked` | `shown` `events` |
+| does not take a next button | `redrawn-steps-are-the-same-steps` | `shown` `step` `done` `unavailable` `focused` `events` |
+| does not take a next button | `redrawn-with-a-step-more-before` | `shown` `step` `done` `place` `focused` `events` |
+| does not take a next button | `redrawn-with-the-focus-elsewhere` | `shown` `done` `events` |
+| does not take a next button | `another-step-in-the-place-of-the-current` | `shown` `step` `done` `unavailable` `focused` `events` |
+| does not take a next button | `redrawn-without-the-last-step` | `shown` `step` `place` `focused` `events` |
+| does not take a previous button | `a-jump-stops-at-a-faulty-step-between` | `shown` `focused` `events` |
+| does not take a previous button | `the-page-says-no-to-a-jump-that-would-stop-between` | `shown` `events` |
+| does not take a previous button | `redrawn-steps-are-the-same-steps` | `shown` `step` `focused` `events` |
+| does not take a previous button | `another-step-in-the-place-of-the-current` | `shown` `step` `unavailable` `focused` `events` |
+| does not take a mark | `free-finishing-shows-a-faulty-step` | `events` |
+| does not take a mark | `free-finishing-asks-the-shown-step-first` | `shown` `focused` `events` |
+| does not take a mark | `free-finishing-shows-the-first-faulty-step` | `focused` `events` |
+| does not take a mark | `a-jump-stops-at-a-faulty-step-between` | `shown` `focused` `events` |
+| does not take a mark | `the-page-says-no-to-a-jump-that-would-stop-between` | `events` |
+| does not let a step be taken again | `free-finishing-shows-a-faulty-step` | `events` |
+| does not let a step be taken again | `free-finishing-asks-the-shown-step-first` | `shown` `focused` `events` |
+| does not let a step be taken again | `free-finishing-shows-the-first-faulty-step` | `focused` `events` |
+| does not let a step be taken again | `a-jump-stops-at-a-faulty-step-between` | `shown` `focused` `events` |
+| does not let a step be taken again | `the-page-says-no-to-a-jump-that-would-stop-between` | `events` |
+| lets the reader go no further than one step | `free-finishing-shows-a-faulty-step` | `events` |
+| lets the reader go no further than one step | `free-finishing-asks-the-shown-step-first` | `shown` `focused` `events` |
+| lets the reader go no further than one step | `free-finishing-shows-the-first-faulty-step` | `focused` `events` |
+| lets the reader go no further than one step | `a-jump-stops-at-a-faulty-step-between` | `shown` `focused` `events` |
+| lets the reader go no further than one step | `the-page-says-no-to-a-jump-that-would-stop-between` | `events` |
+| marks steps ahead as available | `another-step-in-the-place-of-the-current` | `unavailable` |
+| takes free as locked | `free-finishing-shows-a-faulty-step` | `events` |
+| takes free as locked | `free-finishing-asks-the-shown-step-first` | `shown` `focused` `events` |
+| takes free as locked | `free-finishing-shows-the-first-faulty-step` | `focused` `events` |
+| asks a jump in free mode | `free-finishing-shows-a-faulty-step` | `events` |
+| asks a jump in free mode | `free-finishing-asks-the-shown-step-first` | `shown` `focused` `events` |
+| asks a jump in free mode | `free-finishing-shows-the-first-faulty-step` | `events` |
+| does not ask the fields | `free-finishing-shows-a-faulty-step` | `shown` `focused` `events` |
+| does not ask the fields | `free-finishing-asks-the-shown-step-first` | `focused` `events` |
+| does not ask the fields | `free-finishing-shows-the-first-faulty-step` | `shown` `focused` `events` |
+| does not ask the fields | `a-jump-stops-at-a-faulty-step-between` | `shown` `focused` `events` |
+| does not ask the fields | `the-page-says-no-to-a-jump-that-would-stop-between` | `events` |
+| does not ask the fields | `finishing-shows-a-faulty-step` | `shown` `focused` `events` |
+| does not ask the fields | `the-shown-step-of-an-inner-stepper-is-asked` | `shown` `focused` `events` |
+| does not focus a faulty field | `free-finishing-shows-a-faulty-step` | `focused` |
+| does not focus a faulty field | `free-finishing-asks-the-shown-step-first` | `focused` |
+| does not focus a faulty field | `free-finishing-shows-the-first-faulty-step` | `focused` |
+| does not focus a faulty field | `a-jump-stops-at-a-faulty-step-between` | `focused` |
+| does not focus a faulty field | `finishing-shows-a-faulty-step` | `focused` |
+| does not focus a faulty field | `the-shown-step-of-an-inner-stepper-is-asked` | `focused` |
+| asks the fields of every step | `free-finishing-shows-a-faulty-step` | `shown` `events` |
+| asks the fields of every step | `free-finishing-asks-the-shown-step-first` | `focused` |
+| asks the fields of every step | `free-finishing-shows-the-first-faulty-step` | `shown` `events` |
+| asks the fields of every step | `a-jump-stops-at-a-faulty-step-between` | `shown` `events` |
+| asks the fields of every step | `the-page-says-no-to-a-jump-that-would-stop-between` | `events` |
+| asks the fields of every step | `finishing-shows-a-faulty-step` | `shown` `events` |
+| does not send a request | `a-jump-stops-at-a-faulty-step-between` | `events` |
+| does not send a request | `the-page-says-no-to-a-jump-that-would-stop-between` | `shown` `events` |
+| does not send a request | `finishing-shows-a-faulty-step` | `events` |
+| does not send a request | `a-hidden-step-of-an-inner-stepper-is-not-asked` | `events` |
+| does not send a request | `redrawn-steps-are-the-same-steps` | `events` |
+| does not send a request | `redrawn-with-a-step-more-before` | `events` |
+| does not send a request | `redrawn-with-the-focus-elsewhere` | `events` |
+| does not send a request | `another-step-in-the-place-of-the-current` | `events` |
+| does not send a request | `redrawn-without-the-last-step` | `events` |
+| ignores a cancelled request | `the-page-says-no-to-a-jump-that-would-stop-between` | `shown` `events` |
+| asks before going back | `free-finishing-shows-a-faulty-step` | `events` |
+| asks before going back | `free-finishing-shows-the-first-faulty-step` | `events` |
+| asks before going back | `a-jump-stops-at-a-faulty-step-between` | `events` |
+| asks before going back | `the-page-says-no-to-a-jump-that-would-stop-between` | `shown` `events` |
+| asks before going back | `finishing-shows-a-faulty-step` | `events` |
+| asks before going back | `redrawn-steps-are-the-same-steps` | `events` |
+| asks before going back | `another-step-in-the-place-of-the-current` | `events` |
+| says nothing when the fields stop it | `free-finishing-shows-a-faulty-step` | `events` |
+| says nothing when the fields stop it | `free-finishing-asks-the-shown-step-first` | `events` |
+| says nothing when the fields stop it | `free-finishing-shows-the-first-faulty-step` | `events` |
+| says nothing when the fields stop it | `a-jump-stops-at-a-faulty-step-between` | `events` |
+| says nothing when the fields stop it | `finishing-shows-a-faulty-step` | `events` |
+| says nothing when the fields stop it | `the-shown-step-of-an-inner-stepper-is-asked` | `events` |
+| sends the request before it asks the fields | `the-shown-step-of-an-inner-stepper-is-asked` | `events` |
+| finishes without asking the fields | `free-finishing-shows-a-faulty-step` | `shown` `focused` `events` |
+| finishes without asking the fields | `free-finishing-asks-the-shown-step-first` | `focused` `events` |
+| finishes without asking the fields | `free-finishing-shows-the-first-faulty-step` | `shown` `focused` `events` |
+| finishes without asking the fields | `finishing-shows-a-faulty-step` | `shown` `focused` `events` |
+| shows done by colour only | `redrawn-steps-are-the-same-steps` | `done` |
+| shows done by colour only | `redrawn-with-a-step-more-before` | `done` |
+| shows done by colour only | `redrawn-with-the-focus-elsewhere` | `done` |
+| shows done by colour only | `another-step-in-the-place-of-the-current` | `done` |
+| forgets done on the way back | `a-jump-stops-at-a-faulty-step-between` | `shown` `focused` `events` |
+| forgets done on the way back | `the-page-says-no-to-a-jump-that-would-stop-between` | `events` |
+| forgets done on the way back | `redrawn-steps-are-the-same-steps` | `done` `unavailable` |
+| counts the current step as done | `redrawn-with-a-step-more-before` | `done` |
+| counts the current step as done | `redrawn-with-the-focus-elsewhere` | `done` |
+| counts the current step as done | `another-step-in-the-place-of-the-current` | `done` |
+| does not write the place | `redrawn-with-a-step-more-before` | `place` |
+| does not write the place | `redrawn-without-the-last-step` | `place` |
+| writes the place without the total | `redrawn-with-a-step-more-before` | `place` |
+| writes the place without the total | `redrawn-without-the-last-step` | `place` |
+| sends no change | `free-finishing-shows-a-faulty-step` | `events` |
+| sends no change | `free-finishing-asks-the-shown-step-first` | `events` |
+| sends no change | `free-finishing-shows-the-first-faulty-step` | `events` |
+| sends no change | `a-jump-stops-at-a-faulty-step-between` | `events` |
+| sends no change | `the-page-says-no-to-a-jump-that-would-stop-between` | `events` |
+| sends no change | `finishing-shows-a-faulty-step` | `events` |
+| sends no change | `a-hidden-step-of-an-inner-stepper-is-not-asked` | `events` |
+| sends no change | `redrawn-steps-are-the-same-steps` | `events` |
+| sends no change | `redrawn-with-a-step-more-before` | `events` |
+| sends no change | `redrawn-with-the-focus-elsewhere` | `events` |
+| sends no change | `another-step-in-the-place-of-the-current` | `events` |
+| sends no change | `redrawn-without-the-last-step` | `events` |
+| does not move the focus | `redrawn-steps-are-the-same-steps` | `focused` |
+| does not move the focus | `redrawn-with-a-step-more-before` | `focused` |
+| does not move the focus | `another-step-in-the-place-of-the-current` | `focused` |
+| does not move the focus | `redrawn-without-the-last-step` | `focused` |
+| keeps the old count after a change | `redrawn-with-a-step-more-before` | `place` |
+| keeps the old count after a change | `redrawn-without-the-last-step` | `place` |
+| leaves the focus nowhere when the current step goes | `redrawn-steps-are-the-same-steps` | `focused` |
+| leaves the focus nowhere when the current step goes | `redrawn-with-a-step-more-before` | `focused` |
+| leaves the focus nowhere when the current step goes | `another-step-in-the-place-of-the-current` | `focused` |
+| leaves the focus nowhere when the current step goes | `redrawn-without-the-last-step` | `focused` |
+| takes the focus when it was elsewhere | `redrawn-with-the-focus-elsewhere` | `focused` |
+| sends a change when a step goes | `redrawn-steps-are-the-same-steps` | `events` |
+| sends a change when a step goes | `redrawn-with-a-step-more-before` | `events` |
+| sends a change when a step goes | `redrawn-with-the-focus-elsewhere` | `events` |
+| sends a change when a step goes | `another-step-in-the-place-of-the-current` | `events` |
+| sends a change when a step goes | `redrawn-without-the-last-step` | `events` |
+| jumps over a faulty step between | `a-jump-stops-at-a-faulty-step-between` | `shown` `focused` `events` |
+| jumps over a faulty step between | `the-page-says-no-to-a-jump-that-would-stop-between` | `events` |
+| stays where it was when a step between is faulty | `a-jump-stops-at-a-faulty-step-between` | `shown` `focused` `events` |
+| stays where it was when a step between is faulty | `the-page-says-no-to-a-jump-that-would-stop-between` | `events` |
+| goes to a faulty step between without asking the page | `a-jump-stops-at-a-faulty-step-between` | `events` |
+| goes to a faulty step between without asking the page | `the-page-says-no-to-a-jump-that-would-stop-between` | `shown` `events` |
+| asks the page for each step of a jump | `locked-forward-again-to-the-first-not-left` | `events` |
+| asks the page for each step of a jump | `locked-not-beyond-the-first-not-left` | `events` |
+| finishes with a faulty step before | `free-finishing-shows-a-faulty-step` | `shown` `focused` `events` |
+| finishes with a faulty step before | `free-finishing-shows-the-first-faulty-step` | `shown` `focused` `events` |
+| finishes with a faulty step before | `finishing-shows-a-faulty-step` | `shown` `focused` `events` |
+| asks the steps before the shown one first | `free-finishing-asks-the-shown-step-first` | `shown` `focused` `events` |
+| shows the last faulty step | `free-finishing-shows-the-first-faulty-step` | `shown` `focused` `events` |
+| asks the fields of a hidden inner step | `a-hidden-step-of-an-inner-stepper-is-not-asked` | `shown` `events` |
+| asks no field of an inner stepper | `the-shown-step-of-an-inner-stepper-is-asked` | `shown` `focused` `events` |
+| forgets done when the steps are redrawn | `redrawn-steps-are-the-same-steps` | `done` `unavailable` |
+| forgets done when the steps are redrawn | `redrawn-with-a-step-more-before` | `done` |
+| forgets done when the steps are redrawn | `redrawn-with-the-focus-elsewhere` | `done` |
+| forgets done when the steps are redrawn | `another-step-in-the-place-of-the-current` | `done` |
+| goes back to the first step when the steps are redrawn | `redrawn-steps-are-the-same-steps` | `shown` `step` `unavailable` `focused` |
+| goes back to the first step when the steps are redrawn | `redrawn-with-a-step-more-before` | `shown` `step` `place` `focused` |
+| goes back to the first step when the steps are redrawn | `redrawn-with-the-focus-elsewhere` | `shown` |
+| goes back to the first step when the steps are redrawn | `another-step-in-the-place-of-the-current` | `shown` `step` `unavailable` `focused` |
+| goes back to the first step when the steps are redrawn | `redrawn-without-the-last-step` | `shown` `step` `place` `focused` |
+| goes by the place when the steps are redrawn | `redrawn-with-a-step-more-before` | `shown` `step` `done` `place` `focused` |
+| goes by the place when the steps are redrawn | `another-step-in-the-place-of-the-current` | `done` `unavailable` |
+| takes a new step in an old place as done | `redrawn-with-a-step-more-before` | `done` |
+| takes a new step in an old place as done | `another-step-in-the-place-of-the-current` | `done` `unavailable` |
+| goes on to the next one when a new step stands in the place | `another-step-in-the-place-of-the-current` | `shown` `step` `unavailable` `focused` |
+| shows every step | `redrawn-two-of-one-name-the-second-stays-current` | `shown` |
+| shows every step | `redrawn-two-of-one-name-the-second-stays-done` | `shown` |
+| shows every step | `redrawn-two-of-one-name-in-other-places` | `readings` `shown` |
+| does not take a next button | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
+| does not take a next button | `redrawn-two-of-one-name-in-other-places` | `readings` `shown` `step` `current` `done` `place` |
+| does not take a next button | `redrawn-with-fewer-and-only-new-steps` | `focused` `events` |
+| does not take a mark | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
+| does not take a mark | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
+| does not take a mark | `redrawn-two-of-one-name-in-other-places` | `readings` `shown` `step` `current` `done` `place` |
+| does not let a step be taken again | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
+| does not let a step be taken again | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
+| lets the reader go no further than one step | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
+| lets the reader go no further than one step | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
+| takes free as locked | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
+| takes free as locked | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
+| takes free as locked | `redrawn-two-of-one-name-in-other-places` | `readings` `shown` `step` `current` `done` `place` |
+| does not send a request | `redrawn-with-fewer-and-only-new-steps` | `events` |
+| marks two steps as current | `redrawn-two-of-one-name-the-second-stays-current` | `current` |
+| marks two steps as current | `redrawn-two-of-one-name-the-second-stays-done` | `current` |
+| marks two steps as current | `redrawn-two-of-one-name-in-other-places` | `current` |
+| marks no step as current | `redrawn-two-of-one-name-the-second-stays-current` | `current` |
+| marks no step as current | `redrawn-two-of-one-name-the-second-stays-done` | `current` |
+| marks no step as current | `redrawn-two-of-one-name-in-other-places` | `current` |
+| shows done by colour only | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
+| shows done by colour only | `redrawn-two-of-one-name-in-other-places` | `readings` `done` |
+| counts a step left by a mark as done | `redrawn-two-of-one-name-the-second-stays-current` | `done` |
+| counts a step left by a mark as done | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
+| counts a step left by a mark as done | `redrawn-two-of-one-name-in-other-places` | `readings` `done` |
+| counts the current step as done | `redrawn-two-of-one-name-the-second-stays-current` | `done` |
+| counts the current step as done | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
+| counts the current step as done | `redrawn-two-of-one-name-in-other-places` | `readings` `done` |
+| counts the current step as done | `redrawn-with-fewer-and-only-new-steps` | `done` |
+| does not write the place | `redrawn-two-of-one-name-the-second-stays-current` | `place` |
+| does not write the place | `redrawn-two-of-one-name-the-second-stays-done` | `place` |
+| does not write the place | `redrawn-two-of-one-name-in-other-places` | `place` |
+| does not write the place | `redrawn-with-fewer-and-only-new-steps` | `place` |
+| writes the place without the total | `redrawn-two-of-one-name-the-second-stays-current` | `place` |
+| writes the place without the total | `redrawn-two-of-one-name-the-second-stays-done` | `place` |
+| writes the place without the total | `redrawn-two-of-one-name-in-other-places` | `place` |
+| writes the place without the total | `redrawn-with-fewer-and-only-new-steps` | `place` |
+| sends no change | `redrawn-with-fewer-and-only-new-steps` | `events` |
+| does not move the focus | `redrawn-with-fewer-and-only-new-steps` | `focused` |
+| keeps the old count after a change | `redrawn-two-of-one-name-the-second-stays-current` | `place` |
+| keeps the old count after a change | `redrawn-two-of-one-name-the-second-stays-done` | `place` |
+| keeps the old count after a change | `redrawn-with-fewer-and-only-new-steps` | `place` |
+| leaves the focus nowhere when the current step goes | `redrawn-with-fewer-and-only-new-steps` | `focused` |
+| sends a change when a step goes | `redrawn-with-fewer-and-only-new-steps` | `events` |
+| forgets done when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-done` | `done` |
+| forgets done when the steps are redrawn | `redrawn-two-of-one-name-in-other-places` | `done` |
+| goes back to the first step when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
+| goes back to the first step when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-done` | `shown` `step` `current` `place` |
+| goes back to the first step when the steps are redrawn | `redrawn-two-of-one-name-in-other-places` | `shown` `step` `current` `place` |
+| goes by the place when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
+| goes by the place when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-done` | `shown` `step` `current` `done` `place` |
+| goes by the place when the steps are redrawn | `redrawn-two-of-one-name-in-other-places` | `shown` `step` `current` `done` `place` |
+| goes by the place when the steps are redrawn | `redrawn-with-fewer-and-only-new-steps` | `done` |
+| takes a new step in an old place as done | `redrawn-with-fewer-and-only-new-steps` | `done` |
+| makes the first step of a name current when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
+| makes the first step of a name current when the steps are redrawn | `redrawn-two-of-one-name-in-other-places` | `shown` `step` `current` `place` |
+| takes every step of a done name as done when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-done` | `done` |
+| takes every step of a done name as done when the steps are redrawn | `redrawn-two-of-one-name-in-other-places` | `done` |
+| matches the steps of one name from the last | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
+| matches the steps of one name from the last | `redrawn-two-of-one-name-the-second-stays-done` | `shown` `step` `current` `done` `place` |
+| matches the steps of one name from the last | `redrawn-two-of-one-name-in-other-places` | `shown` `step` `current` `done` `place` |
+| shows nothing when none of the old steps is left | `redrawn-with-fewer-and-only-new-steps` | `shown` `step` `place` `focused` |
 
 ## Running them
 
@@ -605,9 +843,9 @@ browser; elsewhere report those cases as not run.
 |---|---|---|
 | ST-1 | `the-first-drawing` `no-label-warns` `a-step-without-a-name-is-counted` `what-was-typed-stays` | what a warning says |
 | ST-2 | `next-goes-one-on` `previous-goes-one-back` `a-mark-goes-to-its-step` `step-set-by-the-page-goes-one-on` `previous-on-the-first-step-does-nothing` `previous-is-available-after-next` `the-buttons-of-an-inner-stepper` `the-buttons-of-the-outer-stepper` `an-inner-stepper-finishes-alone` `step-zero-is-no-step` `a-step-past-the-end-is-no-step` `a-step-that-is-no-number` | a fraction as a step; the property read with no step left |
-| ST-3 | `locked-a-mark-ahead-does-nothing` `locked-the-page-cannot-jump-ahead` `locked-back-to-any-earlier-step` `locked-forward-again-to-the-first-not-left` `locked-not-beyond-the-first-not-left` `free-any-step-at-any-time` `free-the-page-can-jump` `free-a-jump-asks-nothing` `free-next-still-asks` | a change of `progression` after the first drawing |
-| ST-4 | `a-faulty-field-stops-next` `a-field-that-holds-the-wrong-thing-stops-next` `the-first-faulty-field-gets-the-focus` `right-fields-let-the-step-go` `only-the-fields-of-this-step` `the-page-says-no` `going-back-with-a-faulty-field` `going-back-asks-the-page-nothing` `the-page-says-no-to-a-step-that-it-set` `cancel-and-set-the-step-later` `the-page-brings-the-reader-back` `a-step-set-by-the-page-asks-the-fields` `a-jump-forward-over-done-steps-asks` `enter-in-a-one-line-field-means-next` `enter-on-the-last-step-finishes` `enter-with-a-faulty-field` `enter-in-a-many-line-field` `enter-on-previous-goes-back` `enter-on-next-goes-one-step` `enter-in-a-field-of-an-inner-stepper` | how the browser shows why a field is faulty (its own message cannot be read by a driver); `Enter` with a modifier; a button with no type inside a form |
+| ST-3 | `locked-a-mark-ahead-does-nothing` `locked-the-page-cannot-jump-ahead` `locked-back-to-any-earlier-step` `locked-forward-again-to-the-first-not-left` `locked-not-beyond-the-first-not-left` `free-any-step-at-any-time` `free-the-page-can-jump` `free-a-jump-asks-nothing` `free-next-still-asks` `free-finishing-shows-a-faulty-step` `free-finishing-asks-the-shown-step-first` `free-finishing-shows-the-first-faulty-step` | a change of `progression` after the first drawing |
+| ST-4 | `a-faulty-field-stops-next` `a-field-that-holds-the-wrong-thing-stops-next` `the-first-faulty-field-gets-the-focus` `right-fields-let-the-step-go` `only-the-fields-of-this-step` `the-page-says-no` `going-back-with-a-faulty-field` `going-back-asks-the-page-nothing` `the-page-says-no-to-a-step-that-it-set` `cancel-and-set-the-step-later` `the-page-brings-the-reader-back` `a-step-set-by-the-page-asks-the-fields` `a-jump-forward-over-done-steps-asks` `a-jump-stops-at-a-faulty-step-between` `the-page-says-no-to-a-jump-that-would-stop-between` `finishing-shows-a-faulty-step` `the-shown-step-of-an-inner-stepper-is-asked` `a-hidden-step-of-an-inner-stepper-is-not-asked` `enter-in-a-one-line-field-means-next` `enter-on-the-last-step-finishes` `enter-with-a-faulty-field` `enter-in-a-many-line-field` `enter-on-previous-goes-back` `enter-on-next-goes-one-step` `enter-in-a-field-of-an-inner-stepper` | how the browser shows why a field is faulty (its own message cannot be read by a driver); `Enter` with a modifier; a button with no type inside a form |
 | ST-5 | `the-current-mark-alone` `done-says-so-in-words` `done-stays-after-going-back` `a-step-left-by-a-mark-is-not-done` `a-blocked-step-is-not-done` `marks-become-available` `the-place-in-words` | the word for done and its language; the words of the place in another language |
 | ST-6 | `what-stands-at-each-event` `what-stands-when-blocked` `the-focus-goes-to-the-step` `the-step-is-no-tab-stop` `flow-complete-once-for-each-press` `a-faulty-last-step-does-not-finish` `no-event-when-nothing-changes` `headings-stay-as-written` `the-events-bubble` | where the focus is while an event is heard; the group names in another language |
-| ST-7 | `a-step-added-before` `a-step-added-after` `a-step-turned-off-and-on` `a-step-that-is-off-from-the-start` `the-current-step-removed-with-the-focus-in-it` `the-current-step-removed-with-the-focus-elsewhere` `the-current-step-turned-off` `the-last-step-removed` `no-step-left` `no-step-left-with-the-focus-in-it` | several changes at once; a step hidden in another way than `data-step-off` |
+| ST-7 | `a-step-added-before` `a-step-added-after` `a-step-turned-off-and-on` `a-step-that-is-off-from-the-start` `the-current-step-removed-with-the-focus-in-it` `the-current-step-removed-with-the-focus-elsewhere` `the-current-step-turned-off` `the-last-step-removed` `no-step-left` `no-step-left-with-the-focus-in-it` `redrawn-steps-are-the-same-steps` `redrawn-with-a-step-more-before` `redrawn-with-the-focus-elsewhere` `another-step-in-the-place-of-the-current` `redrawn-without-the-last-step` `redrawn-two-of-one-name-the-second-stays-current` `redrawn-two-of-one-name-the-second-stays-done` `redrawn-two-of-one-name-in-other-places` `redrawn-with-fewer-and-only-new-steps` | two steps with one name; other changes at once than in these cases; a step hidden in another way than `data-step-off` |
 | ST-8 | `names-with-markup-stay-words` `the-name-for-styling` | the size of the buttons (PP-4), which the part draws none of; that nothing is hidden by the page (PP-3) and colours and dark pages (PP-5), which are asked of the page that styles the part |

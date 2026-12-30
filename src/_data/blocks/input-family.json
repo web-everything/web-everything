@@ -4,7 +4,7 @@
   "status": "draft",
   "implementedBy": "@frontierui/blocks/input-family/index.ts",
   "type": "Component",
-  "summary": "Native-first over the text-ish `<input>` family: a text field and a number field, each the platform's own input with a label, help, an error and, for numbers, less and more buttons and a unit around it. Realizes the `input` intent. The platform input carries semantics, keyboard, form sending and validation for free; the part never replaces it and adds no validation engine. Currency, phone and masked fields are planned: an opt-in display-format layer (Intl) and input mask over a raw value. Sliced from #468 (form-control inventory).",
+  "summary": "Native-first over the text-ish `<input>` family: a text field and a number field, each the platform's own input with a label, help, an error and, for numbers, less and more buttons and a unit around it; and a select field, the platform's own `<select>` with the same words (not built yet). Realizes the `input` intent. The platform input carries semantics, keyboard, form sending and validation for free; the part never replaces it and adds no validation engine. Currency, phone and masked fields are planned: an opt-in display-format layer (Intl) and input mask over a raw value. Sliced from #468 (form-control inventory).",
   "implementsIntent": "input",
   "exports": [
     "TextFieldElement",
@@ -12,35 +12,42 @@
   ],
   "tagName": [
     { "tag": "we-text-field", "class": "TextFieldElement" },
-    { "tag": "we-number-input", "class": "NumberInputElement" }
+    { "tag": "we-number-input", "class": "NumberInputElement" },
+    { "tag": "we-select-field", "class": "SelectFieldElement" }
   ],
   "attributes": [
-    { "name": "label", "on": ["we-text-field", "we-number-input"], "type": "string", "description": "The name of the field, seen above or beside it." },
-    { "name": "label-hidden", "on": ["we-text-field", "we-number-input"], "type": "boolean", "description": "The label is only told to assistive technology." },
-    { "name": "help", "on": ["we-text-field", "we-number-input"], "type": "string", "description": "Words seen under the field and told as its description." },
-    { "name": "error", "on": ["we-text-field", "we-number-input"], "type": "string", "description": "What is wrong, in the page's words." },
-    { "name": "name", "on": ["we-text-field", "we-number-input"], "type": "string", "description": "The name a form sends the value under." },
-    { "name": "value", "on": ["we-text-field", "we-number-input"], "type": "string", "description": "The value the field starts with." },
-    { "name": "required", "on": ["we-text-field", "we-number-input"], "type": "boolean", "description": "The field must be filled in." },
-    { "name": "disabled", "on": ["we-text-field", "we-number-input"], "type": "boolean", "description": "The platform's disabled: not sent, takes no focus." },
+    { "name": "label", "on": ["we-text-field", "we-number-input", "we-select-field"], "type": "string", "description": "The name of the field, seen above or beside it." },
+    { "name": "label-hidden", "on": ["we-text-field", "we-number-input", "we-select-field"], "type": "boolean", "description": "The label is only told to assistive technology." },
+    { "name": "help", "on": ["we-text-field", "we-number-input", "we-select-field"], "type": "string", "description": "Words seen under the field and told as its description." },
+    { "name": "error", "on": ["we-text-field", "we-number-input", "we-select-field"], "type": "string", "description": "What is wrong, in the page's words." },
+    { "name": "name", "on": ["we-text-field", "we-number-input", "we-select-field"], "type": "string", "description": "The name a form sends the value under." },
+    { "name": "value", "on": ["we-text-field", "we-number-input", "we-select-field"], "type": "string", "description": "The value the field starts with." },
+    { "name": "required", "on": ["we-text-field", "we-number-input", "we-select-field"], "type": "boolean", "description": "The field must be filled in." },
+    { "name": "disabled", "on": ["we-text-field", "we-number-input", "we-select-field"], "type": "boolean", "description": "The platform's disabled: not sent, takes no focus." },
     { "name": "readonly", "on": ["we-text-field", "we-number-input"], "type": "boolean", "description": "The platform's read-only: sent, can be read and copied." },
     { "name": "type", "on": ["we-text-field"], "type": "'text' | 'search' | 'email' | 'url' | 'tel' | 'password'", "default": "text", "description": "The platform input type. An unknown word is `text`." },
     { "name": "min", "on": ["we-number-input"], "type": "number", "description": "The smallest number allowed; also where the steps start." },
     { "name": "max", "on": ["we-number-input"], "type": "number", "description": "The largest number allowed." },
     { "name": "step", "on": ["we-number-input"], "type": "number", "description": "The distance between two allowed numbers." },
     { "name": "unit", "on": ["we-number-input"], "type": "string", "description": "Seen beside the number and told with it; not part of the value." },
-    { "name": "no-steps", "on": ["we-number-input"], "type": "boolean", "description": "Leaves out the less and more buttons." }
+    { "name": "no-steps", "on": ["we-number-input"], "type": "boolean", "description": "Leaves out the less and more buttons." },
+    { "name": "placeholder", "on": ["we-select-field"], "type": "string", "description": "Seen in the field while nothing is on; it can't be picked. With it the field starts with no choice." }
   ],
   "properties": [
     { "name": "value", "on": ["we-text-field"], "type": "string", "description": "What the field holds. Setting it sends no event." },
     { "name": "value", "on": ["we-number-input"], "type": "number | null", "description": "The number, or nothing when the field is empty or holds no number. Setting it sends no event." },
-    { "name": "validity", "on": ["we-text-field", "we-number-input"], "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
-    { "name": "checkValidity", "on": ["we-text-field", "we-number-input"], "kind": "method", "description": "The input's own check." },
-    { "name": "reportValidity", "on": ["we-text-field", "we-number-input"], "kind": "method", "description": "The input's own check, reported to the reader." }
+    { "name": "value", "on": ["we-select-field"], "type": "string | null", "description": "The value of the choice that is on, or nothing. Setting it sends no event." },
+    { "name": "options", "on": ["we-select-field"], "type": "{ value: string; label: string; disabled?: boolean; group?: string }[]", "description": "The choices. It wins over the page's own options." },
+    { "name": "validity", "on": ["we-text-field", "we-number-input", "we-select-field"], "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
+    { "name": "checkValidity", "on": ["we-text-field", "we-number-input", "we-select-field"], "kind": "method", "description": "The input's own check." },
+    { "name": "reportValidity", "on": ["we-text-field", "we-number-input", "we-select-field"], "kind": "method", "description": "The input's own check, reported to the reader." }
+  ],
+  "slots": [
+    { "name": "", "on": ["we-select-field"], "description": "The page's own option and optgroup elements. They stay where they are and are neither seen nor told; the field copies them." }
   ],
   "events": [
-    { "name": "input", "on": ["we-text-field", "we-number-input"], "class": "Event", "description": "The platform's event: the reader changed what the field holds." },
-    { "name": "change", "on": ["we-text-field", "we-number-input"], "class": "Event", "description": "The platform's event: the reader's change is done." }
+    { "name": "input", "on": ["we-text-field", "we-number-input", "we-select-field"], "class": "Event", "description": "The platform's event: the reader changed what the field holds." },
+    { "name": "change", "on": ["we-text-field", "we-number-input", "we-select-field"], "class": "Event", "description": "The platform's event: the reader's change is done." }
   ],
   "designDecisions": [
     "Native-first: the substrate is always a native `<input>` with the most specific platform `type` (`number` for numerics, `tel` for phone, `email`/`url` where they fit) — the type gives the mobile keyboard, the constraint-validation hooks, and the submitted value for free. The block never swaps the element for a custom widget; it adds words and, for numbers, two buttons around it.",

@@ -1,5 +1,6 @@
 <h2>Datetime Picker — a temporal preset</h2>
-<p>The <strong>datetime-picker</strong> is a named shallow <em>preset</em> over the abstract <a href="/blocks/temporal/">temporal</a> core: a combined date-and-time picker. It pins the <a href="/intents/temporal/">Temporal Intent</a> to <code>presentation=media</code> and <code>granularity=point</code>, bound to the native <code>&lt;input type="datetime-local"&gt;</code> anchor — one control that selects both a calendar date and a time. It composes the core's calendar and clock surfaces; it adds <strong>no machinery of its own</strong>.</p>
+<p>This field follows the <a href="/blocks/input-family/#input-rules-date">date and time rules</a> (DT-1 to DT-6); a calendar or clock drawn by the part, several days and one field for a span are not covered by a rule yet.</p>
+<p>The <strong>datetime-picker</strong> is a named shallow <em>preset</em> over the abstract <a href="/blocks/temporal/">temporal</a> core: a combined date-and-time picker. It pins the <a href="/intents/temporal/">Temporal Intent</a> to <code>presentation=media</code> and <code>granularity=point</code>, bound to the native <code>&lt;input type="datetime-local"&gt;</code> anchor — one control that selects both a calendar date and a time. It composes the core's calendar and clock surfaces; it adds <strong>no picking machinery of its own</strong>.</p>
 
 <blockquote>
   <p><strong>A preset is a dimension pin (#713 option C).</strong> datetime-picker = <a href="/blocks/temporal/">temporal</a> pinned to <code>media</code> + <code>point</code> over <code>input[type=datetime-local]</code> — the third distinct native anchor (after <a href="/blocks/date-picker/">date</a> and <a href="/blocks/time-picker/">time</a>) that makes the temporal family a set of named presets rather than one configurable block (the single-anchor <a href="/blocks/slider/">slider</a> needed none).</p>
@@ -32,6 +33,6 @@
 
 <h3>Boundaries</h3>
 <ul>
-  <li><strong>No machinery of its own.</strong> The calendar, clock, locale formatting, and roving are the <a href="/blocks/temporal/">temporal</a> core's; this block is the <code>media</code> + <code>point</code> pin over <code>input[type=datetime-local]</code>.</li>
+  <li><strong>No machinery of its own.</strong> The calendar, clock, locale formatting, and roving are the <a href="/blocks/temporal/">temporal</a> core's; this block is the <code>media</code> + <code>point</code> pin over <code>input[type=datetime-local]</code>, with the words of a field.</li>
   <li><strong>Native is the baseline.</strong> The real <code>&lt;input type="datetime-local"&gt;</code> stays form-associated and keyboard-accessible; the surfaces are the enhancement.</li>
 </ul>

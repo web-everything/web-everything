@@ -1,5 +1,6 @@
 <h2>Date Picker — the first temporal preset</h2>
-<p>The <strong>date-picker</strong> is the first named shallow <em>preset</em> over the abstract <a href="/blocks/temporal/">temporal</a> core: a single calendar-date picker. It is the core with two dimensions pinned — <a href="/intents/temporal/">Temporal Intent</a> <code>presentation=media</code> (a spatial calendar grid) and <code>granularity=point</code> (one date) — bound to the native <code>&lt;input type="date"&gt;</code> anchor. It adds <strong>no machinery the core lacks</strong>; it inherits locale-aware parse/format, keyboard roving, and the native form-control baseline for free.</p>
+<p>This field follows the <a href="/blocks/input-family/#input-rules-date">date and time rules</a> (DT-1 to DT-6); a calendar drawn by the part, several days and one field for a span are not covered by a rule yet.</p>
+<p>The <strong>date-picker</strong> is the first named shallow <em>preset</em> over the abstract <a href="/blocks/temporal/">temporal</a> core: a single calendar-date picker. It is the core with two dimensions pinned — <a href="/intents/temporal/">Temporal Intent</a> <code>presentation=media</code> (a spatial calendar grid) and <code>granularity=point</code> (one date) — bound to the native <code>&lt;input type="date"&gt;</code> anchor. It adds <strong>no picking machinery the core lacks</strong>; it inherits locale-aware parse/format, keyboard roving, and the native form-control baseline for free.</p>
 
 <blockquote>
   <p><strong>A preset is a dimension pin, not new machinery (#713 option C).</strong> date-picker = <a href="/blocks/temporal/">temporal</a> with <code>presentation=media</code> + <code>granularity=point</code> pinned and the <code>input[type=date]</code> anchor bound. The calendar/locale/keyboard logic is the core's; this block only chooses the paradigm and the anchor — the family rule (one core, members are pins), like the <a href="/blocks/droplist/">droplist</a> members.</p>
@@ -35,7 +36,7 @@
 
 <h3>Boundaries</h3>
 <ul>
-  <li><strong>No machinery of its own.</strong> Everything — the grid, locale formatting, roving — is the <a href="/blocks/temporal/">temporal</a> core's. This block is the <code>media</code> + <code>point</code> pin and the <code>input[type=date]</code> binding, nothing more.</li>
+  <li><strong>No machinery of its own.</strong> Everything — the grid, locale formatting, roving — is the <a href="/blocks/temporal/">temporal</a> core's. This block is the <code>media</code> + <code>point</code> pin, the <code>input[type=date]</code> binding and the words of a field.</li>
   <li><strong>Native is the baseline.</strong> The real <code>&lt;input type="date"&gt;</code> stays form-associated and keyboard-accessible; the calendar grid is the enhancement, not a replacement.</li>
   <li><strong>One member of a family.</strong> time-picker (<code>input[type=time]</code>), datetime-picker (<code>[type=datetime-local]</code>), and date-range-picker (<code>granularity=range</code>) are the sibling pins over the same core.</li>
 </ul>

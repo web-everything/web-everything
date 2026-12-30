@@ -13,6 +13,35 @@
     "registerTemporal"
   ],
   "implementsIntent": "temporal",
+  "tagName": [
+    { "tag": "we-date-picker", "class": "DatePickerElement" },
+    { "tag": "we-time-picker", "class": "TimePickerElement" },
+    { "tag": "we-datetime-picker", "class": "DatetimePickerElement" }
+  ],
+  "attributes": [
+    { "name": "label", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "string", "description": "The name of the field, seen above or beside it." },
+    { "name": "label-hidden", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "boolean", "description": "The label is only told to assistive technology." },
+    { "name": "help", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "string", "description": "Words seen under the field and told as its description." },
+    { "name": "error", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "string", "description": "What is wrong, in the page's words." },
+    { "name": "name", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "string", "description": "The name a form sends the value under." },
+    { "name": "value", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "string", "description": "The value the field starts with, as the platform's text." },
+    { "name": "required", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "boolean", "description": "The field must be filled in." },
+    { "name": "disabled", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "boolean", "description": "The platform's disabled: not sent, takes no focus." },
+    { "name": "readonly", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "boolean", "description": "The platform's read-only: sent, can be read and copied." },
+    { "name": "min", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "string", "description": "The platform's earliest allowed day or time." },
+    { "name": "max", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "string", "description": "The platform's latest allowed day or time." },
+    { "name": "step", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "number", "description": "The platform's distance between two allowed values." }
+  ],
+  "properties": [
+    { "name": "value", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "string", "description": "The platform's text for what the field holds, or an empty text. Setting it sends no event." },
+    { "name": "validity", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
+    { "name": "checkValidity", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "kind": "method", "description": "The input's own check." },
+    { "name": "reportValidity", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "kind": "method", "description": "The input's own check, reported to the reader." }
+  ],
+  "events": [
+    { "name": "input", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "class": "Event", "description": "The platform's event: the reader changed what the field holds." },
+    { "name": "change", "on": ["we-date-picker", "we-time-picker", "we-datetime-picker"], "class": "Event", "description": "The platform's event: the reader's change is done." }
+  ],
   "composesIntents": [
     "temporal",
     "locale",
