@@ -17,7 +17,7 @@ Two linked product-strategy reframes the user established overturning a prepared
    *paid flagship*, not merely the cheaper option.** A SaaS's recurring server + 24/7 support
    obligation is riskier than a licensed local binary (JetBrains/Sublime model). So "meterable now"
    does not justify leading with the recurring-cost surface; lead with on-device fixed-cost, demote
-   SaaS to an optional later tier. Sharpens [[project_linear_cost_revenue_on_device]] and
+   SaaS to an optional later tier. Sharpens
    [[feedback_model_recurring_cost_dont_gate_it]].
 
 **Why:** the prepared #1590 default sequenced SaaS-first ("meterable today") and contradicted its own
