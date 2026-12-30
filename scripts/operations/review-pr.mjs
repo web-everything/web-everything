@@ -240,6 +240,7 @@ import { CITATION_SCOPES, DISPOSITIONS, VERDICTS, scopeFindingsToCitedFiles } fr
 import { normalizeFinding as normalizeOneFinding } from '../lib/jury-core.mjs';
 // Card 5469 — the scoped re-review rule's "did this finding hold the live verdict" test (pure).
 import { findingHeldVerdict } from '../lib/review-round-rules.mjs';
+import { roundCardsFindingKeys } from '../lib/review-loop-policy.mjs';
 import { renderPanelComment } from '../lib/review-render.mjs';
 // #xwp8ioh — the SAME predicate `we:scripts/review-set-label.mjs` enforces at the write side (#2953), imported
 // rather than restated, so the read side and the write side cannot drift into two answers (#2644).
@@ -3189,7 +3190,9 @@ export function reviewPrOperation({
           && !basis.some(holdsNoWayIn);
         const judged = followUp ? VERDICTS.ACCEPT : panelVerdict;
         // A dropped referral's finding may have left `findings` (a later round's card suggestion); it is still carded.
-        const cardKey = (f) => JSON.stringify([f.file, f.line, f.summary]);
+        // The filing's own key (place, lens, kind), plus the words and the guard still owed: each is its own line.
+        const cardKey = (f) => JSON.stringify([roundCardsFindingKeys([f])[0], f.summary,
+          f.preventionCaptured === true ? '' : f.prevention ?? '']);
         const carded = new Set(findings.map(cardKey));
         const followUps = [...findings];
         for (const { seat, original } of referrals.filter((r) => !referred.includes(r))) {

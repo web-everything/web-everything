@@ -361,6 +361,32 @@ describe('one unreadable stored entry', () => {
     expect(log.mock.calls.flat().filter(l => String(l).includes('dropped an unreadable stored key'))).toHaveLength(2);
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it('drops a stored key that is not text, with one line each, and goes on', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'feed-dropped-type-'));
+    const path = join(dir, 'needs-you-events.jsonl'), log = vi.fn();
+    writeFileSync(sidecarsOf(path).state, JSON.stringify({ openKeys: [5, null, { toString: 1 }] }));
+    const settings = { enabled: { value: true }, intervalMinutes: { value: 2 }, path: { value: path }, allowPrimary: { value: true } };
+    await runOnce({ exec: async () => JSON.stringify({ ready: [] }), settings, env: {}, log, liveGate: false,
+      checkoutRoot: join(dir, 'workspace/.lanes/we/lane-1') });
+    expect(log.mock.calls.flat().filter(l => String(l).includes('dropped an unreadable stored key'))).toHaveLength(3);
+    expect(JSON.parse(readFileSync(sidecarsOf(path).state, 'utf8')).openKeys).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('cleans and cuts a dropped key before it is logged', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'feed-dropped-long-'));
+    const path = join(dir, 'needs-you-events.jsonl'), log = vi.fn();
+    writeFileSync(sidecarsOf(path).state, JSON.stringify({ openKeys: [`o/r#NaN\u0007\n@${'a'.repeat(400)}:needs-you`] }));
+    const settings = { enabled: { value: true }, intervalMinutes: { value: 2 }, path: { value: path }, allowPrimary: { value: true } };
+    await runOnce({ exec: async () => JSON.stringify({ ready: [] }), settings, env: {}, log, liveGate: false,
+      checkoutRoot: join(dir, 'workspace/.lanes/we/lane-1') });
+    const prefix = 'needs-you-feed: dropped an unreadable stored key: ';
+    const [line] = log.mock.calls.flat().map(String).filter(l => l.startsWith(prefix));
+    expect(line.slice(prefix.length)).toBe(`o/r#NaN  @${'a'.repeat(190)}`);
+    expect(line.slice(prefix.length)).toHaveLength(200);
+    rmSync(dir, { recursive: true, force: true });
+  });
 });
 
 describe('gateReadyItems: "your review" is re-checked against the live PR (#5768)', () => {

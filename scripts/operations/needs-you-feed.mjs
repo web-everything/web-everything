@@ -397,6 +397,9 @@ export async function runOnce({ exec = execFileSync, gh = execFileSyncThrottled,
   return withFileLock(`${statePath}.lock`, () => {
     if (!owns()) return { lines: [], superseded: true };
     const prev = JSON.parse(readOptional(statePath, '{"openKeys":[]}'));
+    // A stored key that is not text cannot be read either: it is dropped with one line.
+    for (const key of prev.openKeys) if (typeof key !== 'string') log(`needs-you-feed: dropped an unreadable stored key: ${sanitizeForFeed(JSON.stringify(key), 200)}`);
+    prev.openKeys = prev.openKeys.filter(key => typeof key === 'string');
     // The PR stall sweep's open `stalled` item already asks about this PR head: a NEW queue item for it is not
     // published twice (one already open stays, so it is never cleared by this filter).
     const stalled = honorStalled ? prev.openKeys.filter(k => k.endsWith(':stalled')).map(k => k.slice(0, -':stalled'.length)) : [];
