@@ -117,6 +117,37 @@ describe.each(Object.keys(readers))('the %s reader over the scan budget', reader
     expect(answer).toMatchObject({ ok: true, verdict: 'reject' });
   });
 
+  // With one record gone every name fits the budget, so the retry leaves nothing out and may end its scan early.
+  it.each([
+    ['holds on a left-out record changed after its check and not read', true, { ok: false }],
+    ['accepts when the retry leaves such a record unread and unchanged', false, { ok: true, verdict: 'accept' }],
+  ])('%s', (_name, change, expected) => {
+    const f = fixture(), old = new Date(100_000);
+    const others = Array.from({ length: BUDGET }, (_, i) => place(f, record(f, { id: `review-pr-other-${i + 10}`, pr: 100 + i })));
+    for (const other of others) utimesSync(pathOf(f, other.id), old, old);
+    place(f, record(f, { id: 'review-pr-own', startedAt: Date.now() }));
+    expect(index.backfillAllReviewRuns({ runsDir: f.runsDir }).complete).toBe(true);
+    let looks = 0, gone = false;
+    const opened = [];
+    const answer = readers[reader](f, { stat: path => {
+      const metadata = statSync(path);
+      // Looks: the leave-out, the check after the first scan, then the retry's check. The change follows that one.
+      if (path === pathOf(f, others[0].id) && ++looks === 3 && change) {
+        place(f, record(f, { id: others[0].id, verdict: 'reject', startedAt: Date.now() + 60_000 }));
+        utimesSync(path, old, old);
+      }
+      return metadata;
+    }, read: (id, dir) => {
+      opened.push(id);
+      const run = read(f, id, dir);
+      if (!gone) { gone = true; unlinkSync(pathOf(f, others[3].id)); }
+      return run;
+    } });
+    expect(looks).toBeGreaterThanOrEqual(3);
+    expect(opened).not.toContain(others[0].id);
+    expect(answer).toMatchObject(expected);
+  });
+
   // Of two changed records either may be the one that rejects: the retry reads both, in whatever order they come.
   it.each([
     ['reads a left-out record', BUDGET, [0], 0, { ok: true, verdict: 'reject' }],
