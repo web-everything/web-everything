@@ -118,10 +118,6 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     ['WE_LANE_HOLD', 'off'], ['WE_LANE_HOLD', '1'], ['WE_LANE_AHEAD_EQUIVALENCE', 'any'], ['WE_LANE_HOLD_MINUTES', '149'],
     ['WE_LANE_HOLD_MINUTES', '90'], ['WE_LANE_HOLD_MINUTES', 'made-up'], ['WE_JUDGE_ACTOR', 'made-up-actor'],
     ['WE_JUDGE_ACTOR_ENABLED', 'false'], ['WE_ORCHESTRATOR_SESSION', '0'], ['WE_POC_BRANCH_SYNC', '1'],
-    ['WE_AUTOMATION_LOGINS', 'made-up-bot'], ['WE_AUTOMATION_LOGINS', 'web-everything,web-everything[bot],made-up-bot'],
-    ['WE_AUTOMATION_LOGINS', 'web-everything'], ['WE_AUTOMATION_LOGINS', ''],
-    ['WE_AUTOMATION_LOGINS', 'web-everything,web-everything[bot]'],
-    ['WE_OPERATOR_LOGINS', 'made-up-person'], ['WE_OPERATOR_LOGINS', 'chalbert,made-up-person'],
     ['WE_PLATFORM_PREFERENCES_FILE', '/made-up/preferences.json'], ['WE_PLATFORM_PREFERENCES_FILE', ''],
     ['WE_GUARD_ORIGIN', 'https://made-up.example/repo.git'], ['WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', 'made-up-name'],
   ])('%s=%s stays behind, asked for by name or not', async (name, value) => {
@@ -132,7 +128,21 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     }
   });
 
-  it.each(WAYS)('%s: names that make a tool stricter are handed on, unchanged', async (_way, options) => {
+  it.each([
+    ['WE_AUTOMATION_LOGINS', 'made-up-bot', ','],
+    ['WE_AUTOMATION_LOGINS', 'web-everything,web-everything[bot],made-up-bot', 'web-everything,web-everything[bot]'],
+    ['WE_AUTOMATION_LOGINS', 'web-everything', 'web-everything'], ['WE_AUTOMATION_LOGINS', '', ''],
+    ['WE_AUTOMATION_LOGINS', 'web-everything,web-everything[bot]', 'web-everything,web-everything[bot]'],
+    ['WE_OPERATOR_LOGINS', 'made-up-person', ','], ['WE_OPERATOR_LOGINS', 'chalbert,made-up-person', 'chalbert'],
+  ])('%s=%s goes on as %s, asked for by name or not', async (name, value, handed) => {
+    for (const asks of [{}, { WE_CODEX_PASS_ENV: name }]) {
+      const { cli, environment } = madeUpCodex('nothing-is-refused', [name]);
+      expect((await run(cli, { env: { PATH: '/usr/bin:/bin', [name]: value, ...asks } })).code).toBe(0);
+      expect(environment()).toEqual({ [name]: handed });
+    }
+  });
+
+  it.each(WAYS)('%s: names that make a tool stricter are handed on, unchanged',async (_way, options) => {
     const { cli, environment } = madeUpCodex('nothing-is-refused', Object.keys(STRICTER));
     expect((await run(cli, { ...options, env: { PATH: '/usr/bin:/bin', ...STRICTER } })).code).toBe(0);
     const seenEnv = environment();
@@ -256,7 +266,7 @@ describe('codex-direct-task runs without web search and connected apps', () => {
       'CLAUDE_CONFIG_DIR', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME',
       'WE_DISPATCH_KIND', 'WE_ORCHESTRATOR_SESSION', 'DELIVERY_SESSION', 'OPERATION_COMPLETIONS_DIR',
       'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
-      'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR', 'WE_JUDGE_ACTOR_ENABLED',
+      'WE_AUTOMATION_LOGINS', 'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR','WE_JUDGE_ACTOR_ENABLED',
       'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
     ]);
   });

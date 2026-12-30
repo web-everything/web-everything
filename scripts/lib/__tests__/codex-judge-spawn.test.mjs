@@ -404,8 +404,13 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
     WE_LANE_HOLD_MINUTES: '150', WE_LANE_AHEAD_EQUIVALENCE: 'every', WE_POC_BRANCH_SYNC: '0',
   };
 
-  it('the role bots\' list stays behind, and an operator list of only commas goes on as it is', () => {
-    expect(defaultCodexSpawnEnv({ WE_AUTOMATION_LOGINS: 'web-everything,web-everything[bot]', WE_OPERATOR_LOGINS: ' , ' })).toEqual({ WE_OPERATOR_LOGINS: ' , ' });
+  it('a bot list of our own accounts and an operator list of only commas go on as they are', () => {
+    expect(defaultCodexSpawnEnv({ WE_AUTOMATION_LOGINS: 'web-everything,web-everything[bot]', WE_OPERATOR_LOGINS: ' , ' })).toEqual({ WE_AUTOMATION_LOGINS: 'web-everything,web-everything[bot]', WE_OPERATOR_LOGINS: ' , ' });
+  });
+
+  it.each([['WE_AUTOMATION_LOGINS', 'made-up-bot'], ['WE_OPERATOR_LOGINS', 'made-up-person']])('%s=%s is handed on as a list that names nobody', (name, value) => {
+    expect(defaultCodexSpawnEnv({ PATH: '/usr/bin', [name]: value })).toEqual({ PATH: '/usr/bin', [name]: ',' });
+    expect(defaultCodexSpawnEnv({ [name]: value }, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s', [name]: ',' });
   });
 
   it('CI and LANE_SESSION are not handed on, nor are config-directory names to the judge', () => {
@@ -421,8 +426,8 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
     ['WE_GITHUB_AUTH', 'personal'], ['WE_GH_AUTH_PERSONAL_FALLBACK', 'allow'], ['WE_OVERLAY_NO_PR', 'warn'],
     ['WE_GITHUB_AUTH', ''], ['WE_DISPATCH_SUPERVISION_ENFORCE', 'off'], ['WE_DISPATCH_SUPERVISION_ENFORCE', ' FALSE '],
     ['WE_DISPATCH_SUPERVISION_ENFORCE', ' '], ['WE_LANE_HOLD', 'off'], ['WE_LANE_AHEAD_EQUIVALENCE', 'any'],
-    ['WE_LANE_HOLD_MINUTES', '149'], ['WE_JUDGE_ACTOR_ENABLED', 'false'], ['WE_AUTOMATION_LOGINS', 'made-up-bot'],
-    ['WE_OPERATOR_LOGINS', 'made-up-person'], ['WE_PLATFORM_PREFERENCES_FILE', '/made-up/preferences.json'],
+    ['WE_LANE_HOLD_MINUTES', '149'], ['WE_JUDGE_ACTOR_ENABLED', 'false'],
+    ['WE_PLATFORM_PREFERENCES_FILE','/made-up/preferences.json'],
     ['WE_GUARD_ORIGIN', 'made-up-origin'], ['WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', 'made-up-name'],
   ])('%s=%s is not handed on', (name, value) => {
     expect(defaultCodexSpawnEnv({ PATH: '/usr/bin', [name]: value })).toEqual({ PATH: '/usr/bin' });
@@ -445,7 +450,7 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
       'CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CODEX_THREAD_ID',
       'WE_DISPATCH_KIND', 'WE_ORCHESTRATOR_SESSION', 'DELIVERY_SESSION', 'OPERATION_COMPLETIONS_DIR',
       'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
-      'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR', 'WE_JUDGE_ACTOR_ENABLED',
+      'WE_AUTOMATION_LOGINS', 'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR','WE_JUDGE_ACTOR_ENABLED',
       'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
     ]);
   });

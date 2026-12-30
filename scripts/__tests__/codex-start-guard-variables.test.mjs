@@ -20,6 +20,7 @@ import { CODEX_START_ENV_ALLOWLIST, STRICT_ENV_LIMITS, codexStartEnv, envValueTo
 import { CODEX_SPAWN_ENV_ALLOWLIST } from '../lib/codex-judge-spawn.mjs';
 import { BUILT_IN_LANE_HOLD_SETTINGS } from '../lib/lane-lease.mjs';
 import { SOURCE_OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
+import { OUR_ACCOUNTS } from '../lib/github-app-identity.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -41,7 +42,6 @@ const NOT_HANDED_ON = {
   'set again by the hook launcher on each call': ['WE_HOOK_ROOT', 'WE_GUARD_ORIGIN'],
   'would count as the operator\'s own settings': ['WE_PLATFORM_PREFERENCES_FILE'],
   'takes the place of the names in the settings, so a value can loosen': ['WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS'],
-  'takes the place of the default list, which also holds the role bots': ['WE_AUTOMATION_LOGINS'],
   'says where or how something is written down, and decides nothing': ['WE_FULL_SUITE_ESCAPE_LOG', 'WE_POLICY_CASCADE_LOG', 'BACKLOG_TZ'],
   'only shortens a wait': ['WE_GUARD_LOCK_WAIT_MS'],
   'for another operating system': ['USERPROFILE'],
@@ -129,7 +129,39 @@ describe('every variable a guard reads reaches the child', () => {
       expect(read(envValueToHandOn('WE_OPERATOR_LOGINS', value)), JSON.stringify(value)).toBe(read(value));
     }
     expect(read(' , ')).toBe('[]');
-    expect(envValueToHandOn('WE_OPERATOR_LOGINS', 'chalbert,somebody')).toBeUndefined();
+    expect(envValueToHandOn('WE_OPERATOR_LOGINS', 'chalbert,somebody')).toBe('chalbert');
+  });
+
+  const botList = (env) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e',
+    `import { AUTOMATION_LOGINS } from ${JSON.stringify(pathToFileURL(join(ROOT, 'scripts/lib/marker-authorship.mjs')).href)};`
+    + 'process.stdout.write(JSON.stringify(AUTOMATION_LOGINS));'],
+  { encoding: 'utf8', env, timeout: 5000, maxBuffer: 16 * 1024 }));
+
+  it.each(['plateau-reviewer[bot]', '', ',', 'Plateau-Reviewer[Bot], web-everything'])('the child reads the same bot list as its caller for %j', (value) => {
+    const parent = { PATH: process.env.PATH, HOME: process.env.HOME, WE_AUTOMATION_LOGINS: value };
+    const child = codexStartEnv(parent);
+    expect(child.WE_AUTOMATION_LOGINS).toBe(value);
+    expect(botList(child)).toEqual(botList(parent));
+  });
+
+  it.each([
+    ['web-everything, made-up-bot ,plateau-reviewer[bot]', 'web-everything,plateau-reviewer[bot]'],
+    ['chalbert,Plateau-Merger', 'Plateau-Merger'],
+    ['made-up-bot', ','],
+  ])('the child reads the list its caller reads, cut to our own bots: %j', (value, handed) => {
+    const parent = { PATH: process.env.PATH, HOME: process.env.HOME, WE_AUTOMATION_LOGINS: value };
+    const child = codexStartEnv(parent);
+    expect(child.WE_AUTOMATION_LOGINS).toBe(handed);
+    const ours = OUR_ACCOUNTS.filter((a) => a.type === 'Bot').flatMap((a) => [a.login, `${a.login}[bot]`]);
+    expect(botList(child)).toEqual(botList(parent).filter((login) => ours.includes(login)));
+  });
+
+  it('the bot names written out beside the lists are our bot accounts, taken with and without [bot]', () => {
+    const bots = OUR_ACCOUNTS.filter((a) => a.type === 'Bot').map((a) => a.login);
+    expect(STRICT_ENV_LIMITS.botLogins).toEqual(bots);
+    for (const login of bots.flatMap((bot) => [bot, `${bot}[bot]`])) {
+      expect(envValueToHandOn('WE_AUTOMATION_LOGINS', login), login).toBe(login);
+    }
   });
 
   it.each([

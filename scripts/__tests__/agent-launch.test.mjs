@@ -433,12 +433,23 @@ describe('a Codex agent gets the names that make a tool stricter', () => {
     unset();
     const loose = {
       WE_LANE_HOLD: 'off', WE_LANE_AHEAD_EQUIVALENCE: 'any', WE_LANE_HOLD_MINUTES: '90', WE_JUDGE_ACTOR_ENABLED: 'false',
-      WE_AUTOMATION_LOGINS: 'made-up-bot', WE_OPERATOR_LOGINS: 'made-up-person', WE_GUARD_ORIGIN: 'made-up-origin',
+      WE_GUARD_ORIGIN: 'made-up-origin',
       WE_PLATFORM_PREFERENCES_FILE: '/made-up/preferences.json', WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'made-up-name',
     };
     for (const [name, value] of Object.entries(loose)) vi.stubEnv(name, value);
+    vi.stubEnv('WE_AUTOMATION_LOGINS', 'made-up-bot');
+    vi.stubEnv('WE_OPERATOR_LOGINS', 'made-up-person');
     const { env } = buildAgentInvocation(codex({ env: { PATH: binDir } }), seam()).options;
     for (const name of Object.keys(loose)) expect(env, name).not.toHaveProperty(name);
+    expect(env).toMatchObject({ WE_AUTOMATION_LOGINS: ',', WE_OPERATOR_LOGINS: ',' });
+  });
+
+  it('a bot list set by the caller is not read', () => {
+    unset();
+    vi.stubEnv('WE_AUTOMATION_LOGINS', '');
+    delete process.env.WE_AUTOMATION_LOGINS;
+    const { env } = buildAgentInvocation(codex({ env: { PATH: binDir, WE_AUTOMATION_LOGINS: 'web-everything' } }), seam()).options;
+    expect(env).not.toHaveProperty('WE_AUTOMATION_LOGINS');
   });
 
   it('where the guards look comes from the launcher, never from the caller', () => {

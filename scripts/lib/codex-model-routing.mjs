@@ -52,24 +52,36 @@ export const STRICT_ENV_VALUES = Object.freeze({
   WE_LANE_HOLD: ['enforce'], WE_LANE_AHEAD_EQUIVALENCE: ['every'],
   WE_JUDGE_ACTOR: ['judge:r10'], WE_JUDGE_ACTOR_ENABLED: ['true'],
   WE_PLATFORM_PREFERENCES_FILE: [], WE_GUARD_ORIGIN: [], WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: [],
-  // A list takes the place of the default one, which also holds the bots of the configured roles.
-  WE_AUTOMATION_LOGINS: [],
 });
 
 /**
- * The built-in values the two names below are compared with. Written out here so that this file loads nothing; a test
- * fails when they no longer match the ones their readers use.
+ * The built-in values the names below are compared with. Written out here so that this file loads nothing; a test
+ * fails when they no longer match the ones their readers use. The bot names are our bot accounts, without `[bot]`.
  */
-export const STRICT_ENV_LIMITS = Object.freeze({ laneHoldMinutes: 150, operatorLogins: Object.freeze(['chalbert']) });
+export const STRICT_ENV_LIMITS = Object.freeze({
+  laneHoldMinutes: 150,
+  operatorLogins: Object.freeze(['chalbert']),
+  botLogins: Object.freeze(['web-everything', 'plateau-worker', 'plateau-reviewer', 'plateau-ledger', 'plateau-observer', 'plateau-merger']),
+});
 
-const logins = (value) => String(value).split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+/**
+ * A list of logins, cut to our own accounts. All ours: the value as it is, so the child reads what its caller reads.
+ * Else our entries as written, or `,`, which names nobody. A cut list is never '', which stands for the default list.
+ */
+function ownLogins(value, isOurs) {
+  const entries = String(value).split(',').map((s) => s.trim()).filter(Boolean);
+  const ours = entries.filter((entry) => isOurs(entry.toLowerCase()));
+  return ours.length === entries.length ? value : ours.join(',') || ',';
+}
 /** Names whose strict values are not a fixed list. Each gives the value to hand on, or `undefined`. */
 const STRICT_ENV_TESTS = Object.freeze({
   // A hold at least as long as the built-in one.
   WE_LANE_HOLD_MINUTES: (value) => (Number(value) >= STRICT_ENV_LIMITS.laneHoldMinutes ? value : undefined),
-  // No account beyond the built-in one, and the value as it is: a list with no login in it trusts nobody, and the
-  // child must read the same. Set at all, it also switches the delegation off.
-  WE_OPERATOR_LOGINS: (value) => (logins(value).every((l) => STRICT_ENV_LIMITS.operatorLogins.includes(l)) ? value : undefined),
+  // No account beyond the built-in one. A list with no login in it trusts nobody, and the child must read the same.
+  // Set at all, it also switches the delegation off.
+  WE_OPERATOR_LOGINS: (value) => ownLogins(value, (login) => STRICT_ENV_LIMITS.operatorLogins.includes(login)),
+  // No bot beyond our own, with or without `[bot]`.
+  WE_AUTOMATION_LOGINS: (value) => ownLogins(value, (login) => STRICT_ENV_LIMITS.botLogins.includes(login.replace(/\[bot\]$/, ''))),
 });
 
 /**
@@ -80,7 +92,7 @@ const STRICT_ENV_TESTS = Object.freeze({
 export const CHECK_ENV_NAMES = Object.freeze([
   'WE_DISPATCH_KIND', 'WE_ORCHESTRATOR_SESSION', 'DELIVERY_SESSION', 'OPERATION_COMPLETIONS_DIR',
   'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
-  'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR', 'WE_JUDGE_ACTOR_ENABLED',
+  'WE_AUTOMATION_LOGINS', 'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR','WE_JUDGE_ACTOR_ENABLED',
   'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
 ]);
 /**
