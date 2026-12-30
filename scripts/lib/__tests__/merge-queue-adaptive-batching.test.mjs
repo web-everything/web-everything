@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, afterEach } from 'vitest';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -298,7 +299,7 @@ import { redTeamMarker } from '../red-team-gate.mjs';
 // RL A0: enqueue needs head-bound red-team proof. Serve a trusted policy-clear for the PR in the comments path.
 const proofPages = (args, head) => {
   const num = Number(/issues\/(\d+)\/comments/.exec(args.join(' '))?.[1]);
-  return JSON.stringify([[{ author: { login: 'web-everything' }, body: `${redTeamMarker(num, head)}\nRed team not required on this head: card-only diff.` }]]);
+  return JSON.stringify([[{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `${redTeamMarker(num, head)}\nRed team not required on this head: card-only diff.` }]]);
 };
 
 function ioHarness({ state = empty(), queue = [], dryRun = false, failQueue = false, strategy = 'HEADGREEN', runs = [], dequeue = () => {} } = {}) {

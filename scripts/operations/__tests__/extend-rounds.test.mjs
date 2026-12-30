@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { planRoundExtension } from '../extend-rounds.mjs';
 import { createExtendRoundsSinks } from '../extend-rounds-io.mjs';
@@ -11,8 +12,8 @@ const input = { repo: 'web-everything/web-everything', pr: 12, by: 2, actor: OPE
   channel: 'console', reason: 'Try two more rounds.' };
 const read = { state: 'OPEN', comments: [], now: '2026-10-05T12:00:00Z' };
 // A grant is the operator's only when GitHub itself says the operator's account posted it.
-const trusted = (body) => ({ body, author: { login: OPERATOR_LOGINS[0] } });
-const automation = (body) => ({ body, author: { login: AUTOMATION_LOGINS[0] } });
+const trusted = (body) => ({ body, author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) } });
+const automation = (body) => ({ body, author: { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) } });
 
 describe('operator round extension', () => {
   it('accepts an operator and preserves their words', () => {
@@ -45,7 +46,7 @@ describe('operator round extension', () => {
   it('rejects automation claiming an operator without operator authorization', () => {
     const body = planRoundExtension(read, input).body;
     expect(countGrantedRoundExtensions([automation(body)], input)).toBe(0);
-    expect(countGrantedRoundExtensions([{ body, viewerDidAuthor: true }], input)).toBe(0);
+    expect(countGrantedRoundExtensions([{ body, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }], input)).toBe(0);
   });
   it('sums grants and accepts the canonical repo key', () => {
     const body = planRoundExtension(read, input).body;

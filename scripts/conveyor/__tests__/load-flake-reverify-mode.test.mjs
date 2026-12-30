@@ -1,8 +1,9 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { reverifyConfig, runLoadFlakeReverify } from '../load-flake-reverify.mjs';
 import { buildLoadFlakeHoldComment } from '../stand-down.mjs';
 const now = Date.parse('2026-10-04T22:00:00Z');
-const comment = (body, createdAt = '2026-10-04T18:51:50Z') => ({ body, createdAt, author: { login: 'web-everything' } });
+const comment = (body, createdAt = '2026-10-04T18:51:50Z') => ({ body, createdAt, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 const hold = comment(buildLoadFlakeHoldComment({ head: 'aaa1111', alt: 'lane/fix-alt', altSha: 'bbb2222' }));
 function fixture(reds = []) {
   const pr = { number: 3881, state: 'OPEN', headRefName: 'lane/fix', headRefOid: 'aaa1111', comments: [hold, ...reds] };

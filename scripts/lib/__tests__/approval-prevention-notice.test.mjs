@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import {
   parseOwedPreventionFindings, isPreventionOutstandingVerdictText, hasRenderedVerdictLine,
@@ -7,7 +8,7 @@ import {
 
 // A comment as `gh pr view --json comments` returns it, posted by the conveyor automation's own login — the only
 // shape (with the operator's login) the marker and advisory readers trust (PR #2805 review, security finding).
-const trusted = (body, extra = {}) => ({ body, author: { login: 'web-everything' }, ...extra });
+const trusted = (body, extra = {}) => ({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') }, ...extra });
 
 // A real rendered shape (`renderFindingLine`, `we:scripts/lib/review-render.mjs`) — one OWED finding, one
 // CAPTURED finding, one plain finding with no prevention at all, to prove the parser is selective.
@@ -128,8 +129,8 @@ describe('buildApprovalPreventionMarker / hasApprovalPreventionMarkerForHead —
 
   it('honours the marker from the automation or the operator login', () => {
     const body = buildApprovalPreventionMarker({ headSha: 'a'.repeat(40) });
-    expect(hasApprovalPreventionMarkerForHead([{ body, author: { login: 'web-everything' } }], 'a'.repeat(40))).toBe(true);
-    expect(hasApprovalPreventionMarkerForHead([{ body, author: { login: 'chalbert' } }], 'a'.repeat(40))).toBe(true);
+    expect(hasApprovalPreventionMarkerForHead([{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }], 'a'.repeat(40))).toBe(true);
+    expect(hasApprovalPreventionMarkerForHead([{ body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }], 'a'.repeat(40))).toBe(true);
   });
 });
 
@@ -242,7 +243,7 @@ describe('selectApprovalPreventionFindings — the decision', () => {
       to: 'clear-human',
       commentBody: '**Human clearance recorded.**',
       prComments: [
-        { body: real, createdAt: '2026-09-27T00:00:00Z', author: { login: 'web-everything' } },
+        { body: real, createdAt: '2026-09-27T00:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } },
         { body: forged, createdAt: '2026-09-27T01:00:00Z', author: { login: 'random-external-user' } },
       ],
       headSha: 'deadbeef',

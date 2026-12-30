@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { AUTOMATION_LOGINS, OPERATOR_LOGINS } from '../../lib/marker-authorship.mjs';
@@ -16,9 +17,9 @@ afterEach(() => { vi.restoreAllMocks(); vi.clearAllMocks(); });
 const headline = 'needs your decision: auto-repair rounds exhausted';
 const detail = 'PR #5270: fix auto-repair rounds exhausted (6/5) — a person must take it over (the takeover budget is spent: 2 of 2)';
 const note = (createdAt = '2026-10-15T01:00:00Z', body = `${NOTE_COMMENT_MARKER}\n\n${headline}\n\n${detail}\n\n<!-- conveyor-note-key: round-cap-exhausted:5270:fix:6/5 -->`) => ({
-  createdAt, body, author: { login: AUTOMATION_LOGINS[0] },
+  createdAt, body, author: { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) },
 });
-const operator = (createdAt, body = 'I have acted') => ({ createdAt, body, author: { login: OPERATOR_LOGINS[0] } });
+const operator = (createdAt, body = 'I have acted') => ({ createdAt, body, author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) } });
 
 describe('latestUnresolvedPersonNote', () => {
   it('parses the exact round-cap note', () => {

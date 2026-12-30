@@ -11,8 +11,8 @@ import { buildReviewedShaMarker, buildClearedHumanMarker } from '../review-escal
 const H = '61782334289124cd4fcb51d0bdadb6ef3c795e82';
 const P = 5502;
 const CARD = 'we:backlog/xvi6k7s-per-pr-delivery-postmortem-on-merge-incident-coroner-trigger.md@pr5502';
-const bot = (body, created_at) => ({ user: { login: 'web-everything', type: 'Bot' }, created_at, body }); // the automation login the test env trusts
-const human = (body, created_at) => ({ user: { login: 'chalbert', type: 'User' }, created_at, body });
+const bot = (body, created_at) => ({ user: { login: 'web-everything', id: 332649731, type: 'Bot' }, created_at, body }); // the automation login the test env trusts
+const human = (body, created_at) => ({ user: { login: 'chalbert', id: 760299, type: 'User' }, created_at, body });
 const F = (line, impact) => ({ summary: `break at ${line}`, category: 'edge-case', impactIfUnfixed: impact, file: 'scripts/operations/coroner-pr-postmortem.mjs', line, confirmedByRecheck: true });
 const result = bot(renderRedTeamComment({ pr: P, rev: H, provider: 'codex', model: 'gpt-6.1-sol', recheckStatus: 'ok', foldedVerdict: 'changes',
   findings: [F(159, 'broken'), F(127, 'degraded'), F(166, 'degraded')] }), '2026-10-21T17:07:55Z');
@@ -197,7 +197,7 @@ describe('operator card release at the cap (shared reader)', () => {
     const standingRuling = kind === 'standing ruling' ? { ok: true, id: `${repo}#6000`, author: 'chalbert', by: 1,
       maxPerPr: 3, repos: [repo], cardOnlyHeads: { [H]: true }, uneditedComments: ['IC_auto'] } : null;
     const at = '2026-10-21T18:00:00Z';
-    const grant = { id: 'IC_auto', author: { login: standingRuling ? 'web-everything[bot]' : 'chalbert', type: standingRuling ? 'Bot' : 'User' },
+    const grant = { id: 'IC_auto', author: { login: standingRuling ? 'web-everything[bot]' : 'chalbert', type: standingRuling ? 'Bot' : 'User', id: standingRuling ? 332649731 : 760299 },
       createdAt: at, body: buildRoundExtensionComment({ repo, pr: P, by: 1, actor: 'chalbert', channel: 'chat', reason: 'one more round', at,
         ...(standingRuling ? { standingRuling: standingRuling.id, head: H, episode: `${repo}#${P}@${H}:review:12/12` } : {}) }) };
     const ids = gateRoundGrants([grant], P, repo, standingRuling).map(g => g.id);

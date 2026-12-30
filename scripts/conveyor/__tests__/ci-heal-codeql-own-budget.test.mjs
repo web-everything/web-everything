@@ -4,6 +4,7 @@
  * prep-review.mjs:127) was refused as `cap-exhausted` although no heal had ever been briefed with it. Fixture is the
  * PR's real heal-marker comments and the real CodeQL check-run annotations.
  */
+import { gqlAccount, numberOurAccounts } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { planReconcile, CI_HEAL_ROUND_CAP } from '../reconcile-core.mjs';
@@ -12,9 +13,9 @@ import {
   buildCiHealComment, ciHealCommentReason, countChargeableCiHealComments, resolveCodeqlOwnBudget,
 } from '../ci-heal-mark.mjs';
 
-const FX = JSON.parse(readFileSync(`${process.cwd()}/scripts/conveyor/__tests__/fixtures/pr-4453-codeql-hold.json`, 'utf8'));
+const FX = numberOurAccounts(JSON.parse(readFileSync(`${process.cwd()}/scripts/conveyor/__tests__/fixtures/pr-4453-codeql-hold.json`, 'utf8')));
 const NOW = Date.parse('2026-10-09T09:15:00Z');
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 const pr4453 = (comments) => ({
   number: 4453, state: 'OPEN', headRefName: 'lane/prep-review', headRefOid: FX.headRefOid,
   mergeStateStatus: 'UNSTABLE', mergeable: 'MERGEABLE', comments,

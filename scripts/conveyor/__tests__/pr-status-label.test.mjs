@@ -1,5 +1,6 @@
 // One `status:*` label per PR — what it is waiting on (operator ask 2026-10-10: #4708/#4689/#4631 sat at the
 // round cap and their labels did not show it).
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,7 +32,7 @@ const tagReviewStatus = (options) => tagReviewStatusIo({
   ...options,
 });
 
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
 const HEAD = 'a'.repeat(40);
 const at = (h) => `2026-10-10T${String(h).padStart(2, '0')}:00:00Z`;
 const marker = (h) => ({ author: BOT, createdAt: at(h), body: takeoverMarkerBody({ pr: 7, head: HEAD, attempts: 5, cap: 5, rung: { id: 'x' } }) });
@@ -136,7 +137,7 @@ const check = (name, conclusion = 'SUCCESS') => ({ name, status: 'COMPLETED', co
 const verdict = (head = HEAD, outcome = 'accept') => ({ author: BOT, createdAt: at(6),
   body: `**Verdict:** ${outcome}\n**Advisory outcome:** ${outcome}\nNet basis: \`${'0'.repeat(40)}..${head}\`` });
 const stand = (h = 7) => ({ author: BOT, createdAt: at(h), body: STAND_DOWN_MARKER });
-const human = (h = 8, login = 'chalbert') => ({ author: { login }, createdAt: at(h), body: 'Please continue.' });
+const human = (h = 8, login = 'chalbert') => ({ author: { login, ...gqlAccount(login) }, createdAt: at(h), body: 'Please continue.' });
 
 describe('known merge conflicts (#5950)', () => {
   const conflicts = [{ mergeable: 'CONFLICTING' }, { mergeStateStatus: 'DIRTY' },

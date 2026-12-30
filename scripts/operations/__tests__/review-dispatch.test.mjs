@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { completeCheckRows } from '../../lib/__tests__/helpers/complete-check-rows.mjs';
 import { readReviewCiGate } from '../../lib/review-ci-gate-io.mjs';
 /**
@@ -1026,7 +1027,7 @@ describe('a requires-review thread raises both dispatch paths to Opus', () => {
   const floorPromise = import(floorPath).catch(() => ({}));
   const requireFloor = async () => expect(typeof (await floorPromise).reviewCareFloor).toBe('function');
   const head = 'a'.repeat(40);
-  const trusted = { author: { login: 'chalbert' }, body: mark };
+  const trusted = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: mark };
   let root, output;
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), 'review-floor-dispatch-'));

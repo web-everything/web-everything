@@ -3,6 +3,7 @@
  * `claude agents --json` on every read (never cached, never a second source of truth). PURE logic tests +
  * one IO test over injected fakes — no `claude`/`gh` process anywhere in this file.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 
 import { deriveReviewStatus, describeReviewState, planStatusLabelChange, tagReviewStatus as tagReviewStatusIo, applyReviewStatus, STATUS_LABEL_RE } from '../review-status-tag.mjs';
@@ -484,7 +485,7 @@ it('tags only the matching repo session', () => {
 
 it('shows head-scoped needs-human after the worker exits and clears it on a new head', async () => {
   const { buildCiHealEscalationComment } = await import('../ci-heal-escalation-mark.mjs');
-  const comments = [{ author: { login: 'web-everything' }, body: buildCiHealEscalationComment({ headSha: 'abc', outcome: 'needs-human', reason: 'origin ref verified absent' }) }];
+  const comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildCiHealEscalationComment({ headSha: 'abc', outcome: 'needs-human', reason: 'origin ref verified absent' }) }];
   const writes = [];
   const provider = { ensureLabel() {}, setLabels: (_r, _p, delta) => writes.push(delta) };
   const opts = { pr: 3154, repo: 'web-everything/web-everything', agents: [], provider, readFixClaim: () => null };

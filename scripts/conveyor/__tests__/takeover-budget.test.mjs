@@ -1,5 +1,6 @@
 // Takeover budget — fix.takeoverBudget takeovers per PR, a further one only when the previous one reduced the open
 // findings; gate holds never trigger one. Live: #4708 needed a second, operator-approved takeover by hand.
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import {
   resolveTakeoverBudget, takeoverEpisodes, takeoverProgress, planTakeover, gateHoldReason, findingWeight, openDefects, reviewRounds,
@@ -15,7 +16,7 @@ import { REARM_COMMENT_MARKER } from '../rearm-review.mjs';
 import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
 import { briefWithRoundContext } from '../reconcile-fix-dispatch.mjs';
 
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
 const H = (c) => c.repeat(40);
 const R5 = H('5'); // the head round 5 reviewed (before takeover 1)
 const T1 = H('6'); // the head takeover 1 pushed
@@ -37,7 +38,7 @@ const review = (head, h, findings) => ({ author: BOT, createdAt: at(h),
     + findings.map(([file, line, impact, claim]) => `- \`${file}:${line}\` — ${claim ?? `defect at ${line}`} — _[CONFIRMED]_ impact if unfixed: ${impact}`).join('\n') });
 const marker = (head, h, n = null, budget = null) => ({ author: BOT, createdAt: at(h),
   body: takeoverMarkerBody({ pr: 7, head, attempts: 5, cap: 5, rung: { id: 'stronger-model' }, n, budget }) });
-const operatorTakeover = (h) => ({ author: { login: 'chalbert' }, createdAt: at(h), body: `${OPERATOR_TAKEOVER_PREFIX} — all open findings fixed**` });
+const operatorTakeover = (h) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: at(h), body: `${OPERATOR_TAKEOVER_PREFIX} — all open findings fixed**` });
 const rearm = (h) => ({ author: BOT, createdAt: at(h), body: REARM_COMMENT_MARKER });
 
 const FIVE = [['src/a.mjs', 1, 'broken'], ['src/a.mjs', 40, 'broken'], ['src/b.mjs', 9, 'degraded'], ['src/c.mjs', 3, 'degraded'], ['src/d.mjs', 7, 'cosmetic']];

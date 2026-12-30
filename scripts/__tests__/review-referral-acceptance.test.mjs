@@ -1,3 +1,4 @@
+import { gqlAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -21,7 +22,7 @@ function ruled(record, result = 'not-real') {
   return { ...record, rulings: [{ id: 'r1', key: record.referrals[0].key, reviewerId: record.reviewer.id,
     lens: 'correctness', result, rationale: 'Checked the current diff', evidence: ['diff'] }] };
 }
-const comment = record => ({ body: renderReferralRecord(record), author: { login: 'web-everything' } });
+const comment = record => ({ body: renderReferralRecord(record), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 const stateFor = comments => ({ state: 'OPEN', labels: ['review:human'], headRefOid: head, body: authorBody, comments });
 
 describe('current-head mandatory referral acceptance', () => {
@@ -61,7 +62,7 @@ describe('current-head mandatory referral acceptance', () => {
     try {
       runReviewLabelCli({ argv: [String(pr), `--repo=${repo}`, `--to=${to}`, '--actor=operator', '--reason=approve reviewed head', ...(to === 'clear-human' ? [`--expect-head=${head}`] : [])],
         allowClearHuman: true, defaultActor: 'operator', emit: line => output.push(line),
-        provider: { readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }), readPrState: () => state, readLabels: () => state.labels,
+        provider: { readPostingIdentity: () => ({ login: 'chalbert', type: 'User', id: 760299 }), readPrState: () => state, readLabels: () => state.labels,
           postComment: () => writes.push('comment'), setLabels: (_, __, { add, remove }) => {
             writes.push('label'); state.labels = [...state.labels.filter(l => !remove.includes(l)), add];
           } },

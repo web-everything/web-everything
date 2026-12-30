@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, afterAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -43,7 +44,7 @@ const gitDouble = (list) => (_bin, args) => {
 const commits = history.map(([sha, parents, date, subject]) => ({ sha, parents: parents.split(' '), authoredAt: at(date), subject,
   ...(parents.includes(' ') ? { mergesPrWork: false } : {}) }));
 const head = commits[0].sha;
-const comment = (date, body) => ({ createdAt: at(date), body, author: { login: 'web-everything' } });
+const comment = (date, body) => ({ createdAt: at(date), body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 const begin = (date, who = 'fix-4757') => comment(date, `${FIX_BEGIN_MARKER}\n\n**Who:** \`${who}\``);
 const comments = [
   ...['10T15:03:59', '10T20:32:24', '10T22:10:41', '11T01:30:50', '11T02:34:25', '11T03:53:27', '11T04:55:15'].map((t) => begin(t)),

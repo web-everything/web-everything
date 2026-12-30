@@ -1,4 +1,5 @@
 // A head pushed by a takeover earns ONE review beyond the round cap (live: #4708, takeover head 7e29b95c4 refused 5/5).
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { takeoverReviewGrant, OPERATOR_TAKEOVER_PREFIX } from '../takeover-review.mjs';
 import { takeoverMarkerBody, takeoverVoidMarkerBody } from '../fix-takeover.mjs';
@@ -7,7 +8,7 @@ import { planReconcile as planReconcileWithTiming } from '../reconcile-core.mjs'
 const planReconcile = options => planReconcileWithTiming({ reviewTiming: { startAfter: 'ci-green' }, fixTiming: { joinCiAndReview: false }, ...options });
 import { resolveReviewSettings, validateReviewSettings } from '../../lib/review-settings.mjs';
 
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
 const OLD = '1'.repeat(40);   // the head the last bounce reviewed
 const TAKE = '7'.repeat(40);  // the head the takeover pushed
 const NEXT = '9'.repeat(40);  // a later push after the takeover's review
@@ -83,7 +84,7 @@ describe('planReconcile with a takeover head over the cap', () => {
   it('the operator send-back cap site opts out of takeover: no takeover-review dispatch replaces it', () => {
     // Same shape as fix-takeover.test.mjs's send-back case (red CI, five rounds before the operator's verdict, grant
     // spent), with the takeover signals added: the grant must honour `allowTakeover: false` and leave the note to a person.
-    const sendBack = { id: 'op-send-back', createdAt: at(6), author: { login: 'chalbert' },
+    const sendBack = { id: 'op-send-back', createdAt: at(6), author: { login: 'chalbert', ...gqlAccount('chalbert') },
       body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nMUST FIX: rename the export.' };
     const red = [{ name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', headSha: TAKE }];
     const p = plan({ ...pr(TAKE, [rearm(1), rearm(2), rearm(3), rearm(4), rearm(5), sendBack, operatorTakeover(7), marker(TAKE, 8)]),

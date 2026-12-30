@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, onTestFinished } from 'vitest';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -176,8 +177,8 @@ function resetFixture({ drift } = {}) {
     + '### Findings (1)\n**correctness/bug** (1)\n- `a.mjs:10` — same bug' };
   const io = { ...f.io,
     readComments: async () => [
-      { author: { login: 'chalbert' }, body: `scope-baseline: ${baseline}` },
-      finding, { author: { login: 'chalbert' }, body: '🔓 conveyor fix-end' }, finding,
+      { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `scope-baseline: ${baseline}` },
+      finding, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: '🔓 conveyor fix-end' }, finding,
     ],
     resolveProvider: async () => {
       await Promise.resolve();

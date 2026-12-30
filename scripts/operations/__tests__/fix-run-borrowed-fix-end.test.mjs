@@ -1,4 +1,5 @@
 // REPAIR-OLD-VERDICT: a borrowed repair's push posts the fix-end the planner reads. Made-up data; nothing asks GitHub.
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -14,7 +15,7 @@ import { buildAdvisoryFixComment, countCompletedAdvisoryEpisodes, ADVISORY_FIX_C
 vi.mock('../../conveyor/fix-push-ci.mjs', () => ({ markFixPushAwaitingCi: vi.fn() }));
 
 const OLD = 'a'.repeat(40), NEW = 'b'.repeat(40), OTHER = 'c'.repeat(40), THIRD = 'e'.repeat(40), FOURTH = 'f'.repeat(40);
-const author = { login: 'web-everything' };
+const author = { login: 'web-everything', ...gqlAccount('web-everything') };
 const argv = ['--pr=7', '--session=fixture-fixer', '--ref=lane/7-x', '--prompt-file=/fixture/prompt.md',
   '--provider=codex', '--repo=fixture/example', '--lane-repo=/fixture/repo'];
 const at = hour => `2026-11-20T${String(hour).padStart(2, '0')}:00:00Z`;
@@ -23,7 +24,7 @@ const verdict = (head, hour, outcome = 'changes') => ({ author, createdAt: at(ho
 // The finding the repair is started for, by our App, in the shape the complete comment read gives.
 const launchFinding = { author: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 }, createdAt: '2026-01-01',
   body: '🔁 review — changes requested\nFix the export' };
-const sendBack = hour => ({ author: { login: 'chalbert' }, createdAt: at(hour), id: 'sb-1',
+const sendBack = hour => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: at(hour), id: 'sb-1',
   body: '🔁 review — changes requested\n\nRecorded by chalbert\n\nThe export name is still wrong.' });
 const fixEnds = posted => posted.filter(body => body.startsWith(FIX_END_MARKER));
 const marks = posted => posted.filter(body => body.startsWith(ADVISORY_FIX_COMMENT_MARKER));

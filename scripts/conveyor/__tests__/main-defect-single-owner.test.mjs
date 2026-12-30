@@ -2,6 +2,7 @@
 // "own failure, owed a ci-heal"; each sent the PR to the other and nobody owned it. Cause: the watch gated its
 // comment read on a `needs-human` label it never fetched, so it never saw the recorded "main's own defect"
 // escalation. Both now call ONE classifier (`main-red-recovery.mjs#classifyMainDefect`). This replays #4368.
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { buildCiHealEscalationComment } from '../ci-heal-escalation-mark.mjs';
 import { classifyMainDefect, isPrCiFailureOwedRerun } from '../main-red-recovery.mjs';
@@ -10,7 +11,7 @@ import { planReconcile } from '../reconcile-core.mjs';
 
 const headSha = '9ae391c37b80d02f5f2361425f527a8711da7e87';
 const failedAt = '2026-10-08T01:06:55Z';
-const escalation = { author: { login: 'web-everything' }, createdAt: '2026-10-08T01:11:25Z',
+const escalation = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-08T01:11:25Z',
   body: buildCiHealEscalationComment({ headSha, outcome: 'needs-human',
     reason: "red is main's own defect, not this PR's diff: backlog hash xsjn0uf is the bornAs of both #5319 and #5321 on main" }) };
 const green = { name: 'test', conclusion: 'success', status: 'completed', head_sha: 'newmain', completed_at: '2026-10-08T03:34:50Z' };

@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { buildStandDownComment, standDownFindingRefs, standDownHead, standDownTrailerReason } from '../stand-down.mjs';
@@ -13,7 +14,7 @@ it('the fixer brief binds its needs-judgment stand-down to explicit finding refs
   expect(commands).not.toBeNull();
   for (const command of commands) expect(command).toContain('--finding-refs=');
 });
-const comment = (id, body, login = 'web-everything') => ({ id, body, author: { login }, createdAt: `2026-10-04T14:00:0${id}Z` });
+const comment = (id, body, login = 'web-everything') => ({ id, body, author: { login, ...gqlAccount(login) }, createdAt: `2026-10-04T14:00:0${id}Z` });
 function fixture({ second = false, file = 'scripts/y.mjs', actor = 'chalbert', reason = 'needs-judgment', bound = true } = {}) {
   const seat = 'judgeCorrectnessAdvisory', runId = 'review-pr-1';
   const findings = [{ file: 'scripts/x.mjs', summary: 'first', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' },
@@ -87,9 +88,9 @@ it('settings validate independently and expose cascade sources', () => {
 });
 it('does not trust a forged ruling or answer an already resolved stand-down', () => {
   const pr = fixture();
-  pr.comments[2].author.login = 'outsider';
+  pr.comments[2].author = { login: 'outsider' };
   expect(planRulingResolvedStandDown(pr, { repo })).toBeNull();
-  pr.comments[2].author.login = 'chalbert';
+  pr.comments[2].author = { login: 'chalbert', ...gqlAccount('chalbert') };
   pr.comments.push(comment(4, buildOperatorAnswer({ standDownId: '2', actor: 'chalbert', channel: 'chat', reason: 'Proceed' })));
   expect(planRulingResolvedStandDown(pr, { repo })).toBeNull();
 });

@@ -1,4 +1,5 @@
 /** The operator's own "ruling: block" verdict comment as the standing ruling — replayed on the live PR #3794 thread. */
+import { gqlAccount, numberOurAccounts } from './helpers/our-account-facts.mjs';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { mandatoryReferralReviewer, readReferralRecords, renderReferralRecord } from '../jury-core.mjs';
 import { ignoredRulings, operatorBlockRulings, rulingNeeded, claimSimilarity } from '../ruling-ledger.mjs';
 
-const fixture = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'conveyor', '__tests__', 'fixtures', 'pr-3794-ignored-ruling.json'), 'utf8'));
+const fixture = numberOurAccounts(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'conveyor', '__tests__', 'fixtures', 'pr-3794-ignored-ruling.json'), 'utf8')));
 const heads = {};
 for (const c of fixture.comments) for (const r of readReferralRecords([c], {}).records) heads[r.head.slice(0, 9)] = r.head;
 const upto = (n) => fixture.comments.filter((c) => c._liveIndex <= n);
@@ -56,7 +57,7 @@ describe('PR #3794 replay (live thread)', () => {
     const next = 'e'.repeat(40);
     const [prev] = readReferralRecords([upto(51).filter((c) => /mandatory-referrals-v1/.test(c.body)).at(-1)], {}).records;
     const body = renderReferralRecord({ ...prev, head: next, runId: 'run-after-reruling', reviewer: mandatoryReferralReviewer('run-after-reruling'), rulings: [] });
-    const comments = [...upto(52), { body, createdAt: '2026-10-04T13:00:00Z', author: { login: 'web-everything' } }];
+    const comments = [...upto(52), { body, createdAt: '2026-10-04T13:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
     const ig = ignoredRulings({ headRefOid: next, comments });
     const m = ig.matches.find((x) => /xcs4nce/.test(x.finding.file));
     expect(m.ruledAt).toBe('2026-10-04T12:11:32.000Z');

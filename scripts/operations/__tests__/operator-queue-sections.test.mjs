@@ -33,7 +33,7 @@ const review = (head = HEAD, outcome = null) => ({
   body: ['**Verdict:** ✅ pass — no blocking findings', ...(outcome ? [`**Advisory outcome:** \`${outcome}\``] : []),
     `Net basis: \`${BASE}..${head}\``].join('\n'),
   createdAt: '2026-10-10T01:58:07Z',
-  author: { login: 'web-everything' },
+  author: { login: 'web-everything', type: 'Bot', id: 332649731 },
 });
 const GREEN = [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'review-gate', status: 'COMPLETED', conclusion: 'FAILURE' }];
 

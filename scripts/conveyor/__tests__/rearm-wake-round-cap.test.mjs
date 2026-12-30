@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { buildSameHeadWakeComment, countRearmComments, REARM_COMMENT_MARKER, SAME_HEAD_WAKE_TRAILER } from '../rearm-review.mjs';
 import { enrichPrsWithMechanicalRound, hasPendingMechanicalRound } from '../mechanical-round-cap.mjs';
@@ -6,7 +7,7 @@ import { CONFLICT_FIX_COMMENT_MARKER } from '../conflict-fix-round-count.mjs';
 
 const head = 'a'.repeat(40);
 const at = hour => `2026-11-15T${String(hour).padStart(2, '0')}:00:00Z`;
-const comment = (hour, body) => ({ body, createdAt: at(hour), author: { login: 'web-everything' } });
+const comment = (hour, body) => ({ body, createdAt: at(hour), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 const wake = hour => comment(hour, buildSameHeadWakeComment({ actor: 'chalbert', key: `wake-${hour}` }));
 const rearm = hour => comment(hour, `${REARM_COMMENT_MARKER}\n\nRepaired the finding.`);
 const oldCommit = { sha: head, parents: ['b'.repeat(40)], authoredAt: at(0), subject: 'original PR work' };

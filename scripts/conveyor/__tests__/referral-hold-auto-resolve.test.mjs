@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 import { parseAdvisories, latestAdvisory, planAdvisoryRepairLabels } from '../../lib/advisory-labels.mjs';
 import { buildReviewedShaMarker, CONVERTED_ADVISORY_NOTE_MARKER } from '../../lib/review-escalation.mjs';
@@ -46,7 +47,9 @@ const load = n => {
   const sourceIndex = fx.comments.findIndex(c => c.author?.login === 'chalbert' && c.body.includes('cleared via the sanctioned path'));
   const carryIndex = fx.comments.findIndex(c => c.body.includes('human clearance carried forward'));
   return { ...fx, comments: fx.comments.map((c, i) => {
-    const comment = BOTS.has(c.author?.login) ? { ...c, author: { login: 'web-everything' } } : c;
+    const named = BOTS.has(c.author?.login) ? { ...c, author: { login: 'web-everything' } } : c;
+    // The capture kept logins only; our own accounts get the number GitHub names (anyone else gets nothing).
+    const comment = named.author ? { ...named, author: { ...named.author, ...gqlAccount(named.author.login) } } : named;
     if (i === sourceIndex) return { ...comment, id: 'IC_clearance_5773' };
     if (i === carryIndex) return { ...comment, body: `${comment.body}\n${buildClearedFromMarker('IC_clearance_5773')}` };
     return comment;
@@ -73,7 +76,7 @@ const plan = pr => planReconcile({ repo: 'we', prs: [pr], agents: [], requiredCh
 function operatorRuling(fx, { key, runId, result, at, actor = 'chalbert', reason = 'operator: this must be fixed' }) {
   const body = buildOperatorRulingComment({ version: 1, repo, pr: fx.number, head: fx.headRefOid,
     rulings: [{ runId, key, result }], actor, channel: 'test', reason, at, clearerId: '' });
-  return { author: { login: 'chalbert' }, authorAssociation: 'OWNER', body, createdAt: at };
+  return { author: { login: 'chalbert', ...gqlAccount('chalbert') }, authorAssociation: 'OWNER', body, createdAt: at };
 }
 const liveRecord = fx => readReferralRecords(fx.comments, { head: fx.headRefOid }).records.find(r => r.head === fx.headRefOid);
 

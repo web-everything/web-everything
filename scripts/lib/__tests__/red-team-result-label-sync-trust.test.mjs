@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { OPERATOR_LOGINS } from '../marker-authorship.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
@@ -11,7 +12,7 @@ function fixture() {
     repo: 'web-everything/web-everything',
     refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
     rawPrs: [{ number: pr, headRefOid: head, labels: ['bug', 'red-team:pending'], comments: [{
-      author: { login: OPERATOR_LOGINS[0] },
+      author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) },
       body: renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'fixture',
         findings: [], foldedVerdict: 'accept' }),
     }] }],
@@ -22,7 +23,7 @@ function fixture() {
 describe('result label repair trust boundary', () => {
   it('does not sync an exact-head result from an untrusted author', () => {
     const input = fixture();
-    input.rawPrs[0].comments[0].author.login = 'untrusted-contributor';
+    input.rawPrs[0].comments[0].author = { login: 'untrusted-contributor' };
     const before = structuredClone(input.rawPrs);
 
     expect(syncResultOnHeadLabels(input)).toEqual({ rawPrs: before, applied: [], errors: [] });

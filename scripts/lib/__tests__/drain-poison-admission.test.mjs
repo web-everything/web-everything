@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { restAccount } from './helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { guardEnqueue, recordEnqueueOutcome } from '../drain-poison-guard.mjs';
@@ -246,7 +247,7 @@ describe('poison guard admission boundary', () => {
     const comments = [];
     const deliver = vi.fn(args => {
       if (args[1] === 'edit') throw new Error('label outage');
-      comments.push({ body: args.at(-1), user: { login: AUTOMATION_LOGINS[0] } });
+      comments.push({ body: args.at(-1), user: { login: AUTOMATION_LOGINS[0], ...restAccount(AUTOMATION_LOGINS[0]) } });
       return '';
     });
     for (let i = 0; i < 2; i++) {
@@ -264,7 +265,7 @@ describe('poison guard admission boundary', () => {
     let fail = true;
     const deliver = vi.fn(args => {
       if (fail) throw new Error('delivery outage');
-      if (args[1] === 'comment') comments.push({ body: args.at(-1), user: { login: AUTOMATION_LOGINS[0] } });
+      if (args[1] === 'comment') comments.push({ body: args.at(-1), user: { login: AUTOMATION_LOGINS[0], ...restAccount(AUTOMATION_LOGINS[0]) } });
       return '';
     });
     const { s } = strategy(gitEvidence(), { pages: () => JSON.stringify([comments]), deliver });

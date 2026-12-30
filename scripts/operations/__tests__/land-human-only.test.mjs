@@ -5,6 +5,7 @@
  *   effect plan, and the sink order: head re-check → label → enqueue as the operator → verify → comment
  *   (we:scripts/operations/land-human-only-io.mjs).
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 vi.mock('../../lib/marker-authorship.mjs', async (original) => ({
@@ -216,7 +217,7 @@ function scriptedExec({ liveHead = head, queueHead = liveHead, labels = [{ name:
   };
   return { exec, calls };
 }
-const cred = () => ({ login: 'chalbert', token: 'tok-operator', bin: '/real/gh' });
+const cred = () => ({ login: 'chalbert', ...gqlAccount('chalbert'), token: 'tok-operator', bin: '/real/gh' });
 
 describe('land-human-only — the sink', () => {
   const verdict = (over = {}) => planLandHumanOnly(read(over), input());
@@ -484,7 +485,7 @@ describe('land-human-only — the reader', () => {
       throw new Error(`unexpected read: ${args.join(' ')}`);
     };
     // The transport supplies the recorded ceremony; the drain parses its real markers and evaluates all gates.
-    const comments = clearedHead ? [{ author: { login: 'chalbert' }, body:
+    const comments = clearedHead ? [{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body:
       `<!-- reviewed-sha: ${clearedHead} -->\n<!-- cleared-human: chalbert -->` }] : [];
     const acceptance = readDrainAcceptance({ pr: 7, repo, carrySetting: 'off', readComments: () => comments,
       exec: () => JSON.stringify({ headRefOid: head, headRefName: live.headRefName, comments }) });

@@ -6,6 +6,7 @@
  *   whole shape: a HEALTHY tick, a STALLED-LANE tick (transcript mtime past the stall threshold → verdict warn),
  *   and a DAEMON-UNAVAILABLE tick (a null report degrades to the `"unavailable"` sentinel, not a crash).
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -395,7 +396,7 @@ describe('shapePrs — gh pr list → the in-flight PR shape', () => {
       { number: 2223, headRefName: 'lane/3383-x', labels: [{ name: 'review:changes' }], comments: [
         { body: 'ordinary comment' },
         // #3383 — a trusted author is now required for this to count.
-        { body: '🛑 conveyor fix — stood down, human judgment needed\n\nfoo', author: { login: 'web-everything' } },
+        { body: '🛑 conveyor fix — stood down, human judgment needed\n\nfoo', author: { login: 'web-everything', ...gqlAccount('web-everything') } },
       ] },
     ])[0];
     expect(pr.stoodDown).toBe(true);

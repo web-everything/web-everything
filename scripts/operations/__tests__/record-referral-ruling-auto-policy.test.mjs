@@ -1,4 +1,5 @@
 /** #5963: synthetic #4715 regression through the sanctioned reader, operation and sinks. */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it } from 'vitest';
 import { buildOperatorRulingComment, mandatoryReferralReviewer, mandatoryReferralState, normalizeFinding,
   referralFindingKey, renderReferralRecord, REFERRAL_CARRY_REASON } from '../../lib/jury-core.mjs';
@@ -13,7 +14,7 @@ const repo = 'o/r', pr = 4715, head = 'a'.repeat(40), oldHead = 'b'.repeat(40);
 const body = '<!-- authored-by-actor: author -->';
 const now = '2026-10-13T10:00:00Z';
 const card = 'we:backlog/123-follow-up.md';
-const comment = (body, login = 'web-everything') => ({ body, author: { login } });
+const comment = (body, login = 'web-everything') => ({ body, author: { login, ...gqlAccount(login) } });
 function record({ runId = 'review-pr-1', h = head, file = 'scripts/x.mjs', line = 20,
   summary = 'protected list misses edits', reviewerResult, ...rest } = {}) {
   const seat = 'judgeCorrectnessAdvisory';

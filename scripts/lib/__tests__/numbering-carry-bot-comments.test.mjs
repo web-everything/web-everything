@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { isNumberingTolerableLaterBody, planNumberingRestamp } from '../numbering-carry.mjs';
 import { applyHumanClearanceCarry, latestHumanClearance } from '../human-clearance-carry.mjs';
@@ -15,7 +16,7 @@ const BEFORE = 'diff --git a/backlog/item.md b/backlog/item.md\n--- a/backlog/it
 const AFTER = BEFORE.replace('+xhkw054 xxwio5a', '+#7065 #7066');
 const ON = { value: true, source: 'test' };
 const comment = (body, login, minute = 2) => ({
-  body, author: { login }, createdAt: `2026-10-25T10:0${minute}:00Z`,
+  body, author: { login, ...gqlAccount(login) }, createdAt: `2026-10-25T10:0${minute}:00Z`,
 });
 const retraction = () => buildLandingRetractionComment({
   headSha: FROM, session: 'prevention-card-5759',

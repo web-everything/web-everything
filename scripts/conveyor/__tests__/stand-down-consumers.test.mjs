@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
@@ -15,7 +16,7 @@ import { standDownOf } from '../health-smells/stood-down-prs.mjs';
 const STAND_DOWN_URL = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), '../stand-down.mjs')).href;
 const old = 'a'.repeat(40);
 const head = 'b'.repeat(40);
-const c = (body, hour = 10) => ({ body, author: { login: 'web-everything' }, createdAt: `2026-10-12T${hour}:00:00Z` });
+const c = (body, hour = 10) => ({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: `2026-10-12T${hour}:00:00Z` });
 const hold = c(buildStandDownComment({ reason: 'fix-loop-exhausted', head: old }));
 const pr = (headRefOid = head) => ({ number: 5155, title: 'head moved', headRefOid, labels: [], comments: [hold] });
 afterEach(() => vi.unstubAllEnvs());

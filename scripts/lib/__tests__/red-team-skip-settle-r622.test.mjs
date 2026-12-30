@@ -2,6 +2,7 @@
 // R622: the review side saw "red-team result already on head" while the drain held the same head as
 // unknown run evidence (review-unfinished / scan-capped). A trusted result comment bound to the exact
 // head settles those two reasons; a recorded break still sends back; missing evidence still fails closed.
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { readDrainRedTeamEvidence, settleUnknownEvidenceByComment, UNREAD_SETTLE_MARGIN_MS, RUN_MTIME_SLACK_MS, ABANDONED_REVIEW_AFTER_MS } from '../drain-red-team-evidence.mjs';
 import { createDrainMergeStrategy } from '../drain-merge-strategy.mjs';
@@ -14,7 +15,7 @@ import { redTeamEnqueueHold } from '../drain-queue-safety.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 
 const head = 'a'.repeat(40), other = 'b'.repeat(40), pr = 6244;
-const comment = (rev = head, findings = [], login = 'web-everything') => ({ author: { login }, createdAt: '2026-11-05T12:00:00Z',
+const comment = (rev = head, findings = [], login = 'web-everything') => ({ author: { login, ...gqlAccount(login) }, createdAt: '2026-11-05T12:00:00Z',
   body: renderRedTeamComment({ pr, rev, findings, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: findings.length ? 'changes' : 'accept' }) });
 const broken = [{ summary: 'break', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }];
 const T = Date.parse('2026-11-05T12:00:00Z');
@@ -221,7 +222,7 @@ describe('R622 chronology bounds are strict: a result comment EQUAL to a bound n
 describe('R622 the strategy wires the settlement into BOTH admission paths (prestage and enqueue)', () => {
   const ACCEPTED = ['review:accepted', 'ready-to-merge'];
   const repo = 'web-everything/web-everything', headSha = 'b'.repeat(40), num = 5283;
-  const result = { author: { login: 'web-everything' }, createdAt: '2026-11-05T12:00:00Z',
+  const result = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-05T12:00:00Z',
     body: renderRedTeamComment({ pr: num, rev: headSha, findings: [], provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'accept' }) };
   const harness = (thread, evidence) => {
     const calls = [];

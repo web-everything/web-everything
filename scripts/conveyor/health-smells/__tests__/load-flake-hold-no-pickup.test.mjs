@@ -1,9 +1,10 @@
+import { gqlAccount } from '../../../lib/__tests__/helpers/our-account-facts.mjs';
 import { expect, it } from 'vitest';
 import smell from '../load-flake-hold-no-pickup.mjs';
 import { validateSmellShape } from '../../health-smells-shape.mjs';
 import { buildLoadFlakeHoldComment, buildLoadFlakeResolvedComment } from '../../stand-down.mjs';
 const now = Date.parse('2026-10-06T21:00:00Z');
-const c = (body, createdAt) => ({ body, createdAt, author: { login: 'web-everything' } });
+const c = (body, createdAt) => ({ body, createdAt, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 const hold = (createdAt) => c(buildLoadFlakeHoldComment({ alt: 'lane/x-alt', altSha: 'bbb2222' }), createdAt);
 const pr = (comments) => ({ repo: 'web-everything/web-everything', number: 4017, headRefOid: 'aaa1111', comments });
 const run = (comments, env = {}) => smell.evaluate({ prs: [pr(comments)] }, { now, env });

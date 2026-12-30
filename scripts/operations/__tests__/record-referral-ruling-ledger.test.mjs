@@ -3,6 +3,7 @@
  *   and `send-back` events to the verdict ledger, additively. The PR comment is still posted exactly as before, and
  *   a ledger write failure follows the F4 write-miss posture (#verdict-ledger-pr-state-store).
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,7 @@ import { registerLedgerStore } from '../../lib/verdict-ledger-store.mjs';
 
 const repo = 'o/r';
 const head = 'a'.repeat(40);
-const gh = (body, login = 'web-everything') => ({ body, author: { login } });
+const gh = (body, login = 'web-everything') => ({ body, author: { login, ...gqlAccount(login) } });
 const f = { summary: 'protected list misses edits', file: 'scripts/x.mjs', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' };
 const seat = 'judgeCorrectnessAdvisory';
 const runId = 'review-pr-1';

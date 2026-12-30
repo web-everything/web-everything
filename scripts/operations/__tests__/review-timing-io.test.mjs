@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { it, expect, vi } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -184,7 +185,7 @@ function readDeltaFixture(comments) {
         labels: ['review:pending'], files: [{ path: 'file.txt' }], comments: comments(prior) }) });
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
-const bot = (body, createdAt) => ({ author: { login: 'web-everything' }, body, ...(createdAt ? { createdAt } : {}) });
+const bot = (body, createdAt) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body, ...(createdAt ? { createdAt } : {}) });
 // A full review of `prior`: its basis line anchors the delta chain on `prior` itself.
 const acceptAt = (prior, createdAt) => reviewPrVerdict('accepted', prior,
   renderNetBasisLine({ netBasis: { base: '0'.repeat(40), rev: prior }, netChangedFiles: ['file.txt'] }), createdAt, 'accepted');

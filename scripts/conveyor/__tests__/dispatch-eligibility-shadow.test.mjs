@@ -23,7 +23,7 @@ const entry = (kind = 'fix', prNumber = 6001) => ({ kind, prNumber, why: 'existi
 const pr = (number = 6001, overrides = {}) => ({ number, headRefOid: head, headRefName: 'lane/shadow-fixture',
   state: 'OPEN', isDraft: false, labels: [], comments: [], commentsComplete: true,
   commits: [], statusCheckRollup: [], mergeStateStatus: 'CLEAN', ...overrides });
-const bot = body => ({ author: { login: 'web-everything', type: 'Bot' }, body });
+const bot = body => ({ author: { login: 'web-everything', id: 332649731, type: 'Bot' }, body });
 function sentBackPr(number = 6001, overrides = {}) {
   const result = bot(renderRedTeamComment({ pr: number, rev: head, provider: 'codex', model: 'm',
     recheckStatus: 'ok', foldedVerdict: 'changes', findings: [{ summary: 'Break', category: 'edge-case',

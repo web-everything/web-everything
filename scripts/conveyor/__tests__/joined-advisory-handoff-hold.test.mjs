@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -55,7 +56,7 @@ function planner(names = LABELS) {
     prs: [{ number: 7, state: 'OPEN', headRefOid: H, rowsHead: H, rowsComplete: true,
       headRefName: 'lane/3438-fixture', labels: names.map(name => ({ name })),
       files: [{ path: 'scripts/fixture.mjs' }],
-      comments: [{ author: { login: 'web-everything' }, createdAt: new Date(NOW - 60_000).toISOString(), body }],
+      comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: new Date(NOW - 60_000).toISOString(), body }],
       statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'FAILURE', head_sha: H,
         completedAt: new Date(NOW - 60_000).toISOString() }] }] });
 }

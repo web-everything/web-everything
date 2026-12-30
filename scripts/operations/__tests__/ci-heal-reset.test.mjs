@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { CONTROL_OPS, planOperatorControl, operatorControlOperation, parseOperatorActions } from '../operator-controls.mjs';
 import { createOperatorControlsReader, createOperatorControlsSinks } from '../operator-controls-io.mjs';
@@ -15,7 +16,7 @@ function fixture(rows = [row('target')]) {
   const reader = createOperatorControlsReader({ listAwaitVerify: () => structuredClone(stored), now: () => now,
     runGh: () => JSON.stringify({ state: 'OPEN', labels: [], headRefOid: liveHead }), readComments: () => comments });
   const sink = createOperatorControlsSinks({ readContext: reader, writeAwaitVerify,
-    runGh: argv => { comments.push({ body: argv.at(-1), author: { login: 'chalbert' } }); } })['operator.control'];
+    runGh: argv => { comments.push({ body: argv.at(-1), author: { login: 'chalbert', ...gqlAccount('chalbert') } }); } })['operator.control'];
   return { reader, sink, writeAwaitVerify, stored: () => stored, comments: () => comments, move: sha => { liveHead = sha; },
     plan: (args = input) => planOperatorControl('ci-heal-reset', reader('ci-heal-reset', args), args) };
 }

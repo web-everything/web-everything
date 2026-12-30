@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -16,7 +17,7 @@ vi.hoisted(() => {
 vi.mock('../github-app-identity.mjs', async original => ({ ...await original(), readBotLogins: () => ['plateau-merger', 'fixture-bot'] }));
 const { execFileSync } = await vi.importActual('node:child_process');
 const oldHead = 'a'.repeat(40), head = 'b'.repeat(40), repo = 'web-everything/web-everything', pr = 7827;
-const c = (body, login = 'plateau-merger') => ({ body, author: { login }, createdAt: '2026-12-13T12:00:00Z' });
+const c = (body, login = 'plateau-merger') => ({ body, author: { login, ...gqlAccount(login) }, createdAt: '2026-12-13T12:00:00Z' });
 const exit = (over = {}) => buildExitRulingMark({ repo, pr, head: oldHead, fixRounds: 0, reviewRounds: 1,
   key: 'review.loop.exit.PR7827', setAt: '2026-12-13 12:00 ET', ...over });
 const route = () => buildMqFailureRoute({ repo, pr, head: oldHead, complete: true, failureProven: true,

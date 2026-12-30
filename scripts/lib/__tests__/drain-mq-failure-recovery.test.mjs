@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { drainMqFailureRecovery } from '../drain-mq-failure-recovery.mjs';
 import { parseMqFailureRoute } from '../mq-failure-route.mjs';
@@ -37,7 +38,7 @@ describe('drain mq failure recovery', () => {
     expect(options.io.postComment).toHaveBeenCalledTimes(1);
     const [comment] = options.io.postComment.mock.calls[0];
     expect(comment).toMatchObject({ repo: removal.repo, pr: removal.pr, body: expect.any(String) });
-    expect(parseMqFailureRoute({ comment: { body: comment.body, author: { login: 'chalbert' } }, expected: removal }))
+    expect(parseMqFailureRoute({ comment: { body: comment.body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }, expected: removal }))
       .toMatchObject({ ...removal, ...evidence, stale: false });
     expect(options.io.addLabel).toHaveBeenCalledTimes(1);
     expect(options.io.addLabel).toHaveBeenCalledWith({ repo: removal.repo, pr: removal.pr, label: 'mq-failure-recovery' });

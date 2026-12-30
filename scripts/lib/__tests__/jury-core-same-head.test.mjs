@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,7 +34,7 @@ const world = (over = {}, result = 'not-real') => {
 const carry = (from, target, result = 'not-real', extra = {}) => ({ key: target.key, reason: REFERRAL_CARRY_REASON,
   from: { head, runId: 'run-1', key: from.key }, result, ...(result === 'card' ? { card } : {}), ...extra });
 const serializedGate = (ctx, saved) => {
-  const post = (body, login = 'web-everything') => ({ body, author: { login } });
+  const post = (body, login = 'web-everything') => ({ body, author: { login, ...gqlAccount(login) } });
   const comments = [...ctx.records, saved].map(r => post(renderReferralRecord(r)));
   for (const o of ctx.operatorRulings) comments.push(post(buildOperatorRulingComment({
     version: 1, repo: o.repo, pr: o.pr, head: o.head, actor: 'chalbert', channel: 'test', reason: 'checked',
@@ -262,7 +263,7 @@ describe('sameGapSameHead', () => {
 
 describe('cumulative referral snapshots', () => {
   const readSnapshots = (...snapshots) => readReferralRecords(snapshots.map(snapshot => ({
-    body: renderReferralRecord(snapshot), author: { login: 'web-everything' },
+    body: renderReferralRecord(snapshot), author: { login: 'web-everything', ...gqlAccount('web-everything') },
   })), { head });
   const initialReferrals = () => [referral('judge'), referral('judgeCorrectness')];
 
@@ -442,7 +443,7 @@ describe('mandatory-referral sink same-head persistence', () => {
     try {
       const { ruled, ctx } = world(), target = referral('judgeSecurity', mode === 'judged'
         ? { summary: 'Payload is consumed without validation' } : {}), current = record([ruled, target]);
-      const post = (body, login = 'web-everything') => ({ body, author: { login } });
+      const post = (body, login = 'web-everything') => ({ body, author: { login, ...gqlAccount(login) } });
       const state = { headRefOid: head, body: current.authorBody, labels: [], comments: [post(renderReferralRecord(current))] };
       const operatorPost = (r, result = 'not-real') => post(buildOperatorRulingComment({ version: 1,
         repo: r.repo, pr: r.pr, head: r.head, actor: 'chalbert', channel: 'test', reason: 'checked',

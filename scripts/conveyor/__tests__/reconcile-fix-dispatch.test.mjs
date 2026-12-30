@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { NO_PROMPT_COMMAND_RULES } from '../../lib/no-prompt-command-rules.mjs';
 /**
  * @file scripts/conveyor/__tests__/reconcile-fix-dispatch.test.mjs — #3438: dispatch the fix agent
@@ -4284,7 +4285,7 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
 
     describe('E4 operator send-back eligible route', () => {
       const E4L = ['review:changes', 'review:human', 'red-team:pending'];
-      const E4 = { mode: 'operator-send-back', operatorSendBack: { verdictId: 'SB1', login: 'chalbert', body: 'fix A4' },
+      const E4 = { mode: 'operator-send-back', operatorSendBack: { verdictId: 'SB1', login: 'chalbert', ...gqlAccount('chalbert'), body: 'fix A4' },
         labels: E4L, reviewHuman: true, headRefOid: H, isConflict: false };
       let root;
       beforeEach(() => {
@@ -4763,7 +4764,7 @@ describe('FIX-HOLD-PENDING-JOINED E5', () => {
       baseRefName: 'main', labels: live.labels, mergeStateStatus: 'CLEAN', rowsComplete: true, rowsHead: H,
       statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE' }],
       files: [{ path: 'scripts/fixture.mjs' }],
-      comments: [{ author: { login: 'web-everything' }, createdAt: '2026-11-27T21:59:00Z', body:
+      comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-27T21:59:00Z', body:
         `🔁 review — changes requested\n\nRecorded by juror via ${REVIEW_PR_CHANNEL}.\n\nRepair the unit failure.\n\n---\n\nNet basis: \`0000..${H}\` — 1 net changed file(s) vs current main\n\n_Recorded through ${REVIEW_PR_CHANNEL}._` }] };
     const snapshot = planFreshBounce({ prs: [pr], agents: [], now: Date.parse('2026-11-27T22:00:00Z'), requiredChecks: ['gate'] });
     expect(snapshot.dispatch).toHaveLength(1);

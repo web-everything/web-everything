@@ -5,6 +5,7 @@
  *   same tree. Exercised against a REAL repository with committed cards (a numbered card, a provisional card, and
  *   a landed card carrying `bornAs:` after JIT renumbering); only the GitHub read is injected.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { it, expect } from 'vitest';
 import { renderReferralRecord, mandatoryReferralReviewer, normalizeFinding, referralFindingKey } from '../../lib/jury-core.mjs';
 import { withRealRepo } from './helpers/real-repo.mjs';
@@ -33,7 +34,7 @@ it('resolves --card in a real checkout and plans a ruling the gate would honour'
       referrals: [{ key, seat, original, finding: normalizeFinding(original) }],
       rulings: [{ id: `${runId}:0`, key, reviewerId: reviewer.id, lens: 'correctness', result: 'block', rationale: 'gap', evidence: ['diff'] }] };
     const readJson = (args) => args[0] === 'api' ? { login: 'chalbert', type: 'User' } : ({ headRefOid: head, body: record.authorBody, createdAt: '2026-10-04T00:00:00Z',
-      comments: [{ body: renderReferralRecord(record), author: { login: 'web-everything' } }] });
+      comments: [{ body: renderReferralRecord(record), author: { login: 'web-everything', ...gqlAccount('web-everything') } }] });
     const read = createRecordReferralRulingReader({ root, readJson, now: () => '2026-10-04T14:30:00Z', env: { CLAUDE_CODE_SESSION_ID: 's' } })
       ({ repo: 'o/r', pr: 9, card: 'xvm9vbu' });
     expect(read.open.map((o) => o.state)).toEqual(['blocked']);

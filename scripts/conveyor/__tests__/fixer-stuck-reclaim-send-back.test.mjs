@@ -4,6 +4,7 @@
  * the reclaim stopped the session as "CI owns that verdict", so the harness could not resume the SAME fixer to post
  * the `## Fix evidence` comment. The reclaim now holds such a session while a send-back is still owed.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { planFixerStuckReclaim, runFixerStuckReclaimPass, defaultVerifyRunningFor } from '../fixer-stuck-reclaim.mjs';
 
@@ -74,7 +75,7 @@ describe('a fixer waiting on verify while an operator send-back is open', () => 
 });
 
 describe('the reclaim pass reads the thread before it stops a fixer', () => {
-  const SEND_BACK = { id: 'IC_sb', createdAt: '2026-11-13T21:12:31Z', author: { login: 'chalbert' }, url: 'https://github.com/web-everything/web-everything/pull/6732#issuecomment-1',
+  const SEND_BACK = { id: 'IC_sb', createdAt: '2026-11-13T21:12:31Z', author: { login: 'chalbert', ...gqlAccount('chalbert') }, url: 'https://github.com/web-everything/web-everything/pull/6732#issuecomment-1',
     body: '🔁 review — changes requested\n\nRecorded by chalbert via babysitter.\n\n1. plan.mjs:538 keep the hold.' };
   const pass = (comments) => {
     const stopSession = vi.fn(() => ({ stopped: true }));

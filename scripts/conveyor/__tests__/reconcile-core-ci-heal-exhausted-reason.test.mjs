@@ -5,12 +5,13 @@
  *   attempt count), so a durable PR comment built from it reads "needs your decision: fix attempts exhausted",
  *   WITH the last failure reason — the operator's own brief (we:backlog/4191-*.md).
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { planReconcile, CI_HEAL_ROUND_CAP } from '../reconcile-core.mjs';
 import { buildCiHealComment } from '../ci-heal-mark.mjs';
 
 const NOW = Date.parse('2026-09-26T12:00:00Z');
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 const lbl = (...names) => names.map((name) => ({ name }));
 
 const exhaustedComments = () => Array.from(

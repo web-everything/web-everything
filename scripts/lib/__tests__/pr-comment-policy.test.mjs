@@ -3,6 +3,7 @@
  * @description xadixye — daemons post a PR comment only when state changes or someone must act. Proves the
  *   setting (`prComments.mode`), the status-only note kinds, the repeat check, and the drain's no-action reasons.
  */
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ import {
   isRepeatSuppressibleNote, isNoActionDrainReason, drainReasonCommentSuppressed, visibleCommentText,
 } from '../pr-comment-policy.mjs';
 
-const bot = (body) => ({ body, author: { login: 'web-everything' } });
+const bot = (body) => ({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 const stranger = (body) => ({ body, author: { login: 'random-person' } });
 
 function settingsFile(content) {

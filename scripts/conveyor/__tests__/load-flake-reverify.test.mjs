@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import os from 'node:os';
 import { admit, shadowAdmission } from '../../lib/resource-admission.mjs';
@@ -13,7 +14,7 @@ vi.mock('../../lib/resource-admission.mjs', async (importOriginal) => {
   return { ...actual, admit: vi.fn(actual.admit), shadowAdmission: vi.fn(actual.shadowAdmission) };
 });
 const now = Date.parse('2026-10-04T22:00:00Z');
-const comment = (body, createdAt = '2026-10-04T18:51:50Z') => ({ body, createdAt, author: { login: 'web-everything' } });
+const comment = (body, createdAt = '2026-10-04T18:51:50Z') => ({ body, createdAt, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 const hold = comment(buildLoadFlakeHoldComment({ head: 'aaa1111', alt: 'lane/fix-alt', altSha: 'bbb2222' }));
 function fixture(reds = []) {
   const pr = { number: 3881, state: 'OPEN', headRefName: 'lane/fix', headRefOid: 'aaa1111', comments: [hold, ...reds] };
@@ -106,7 +107,7 @@ import { buildOperatorAnswer } from '../stand-down-answer-core.mjs';
 import { loadFlakeLegacyBody } from './load-flake-fixture.mjs';
 describe('superseded legacy holds and moved heads (PR #3945 review)', () => {
   const legacy = { ...comment(loadFlakeLegacyBody), id: 'IC_legacy_hold' };
-  const answer = { id: 'IC_answer', author: { login: 'web-everything' }, createdAt: '2026-10-04T21:00:00Z',
+  const answer = { id: 'IC_answer', author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-04T21:00:00Z',
     body: buildOperatorAnswer({ standDownId: 'IC_legacy_hold', reason: 'handled by hand', actor: 'chalbert', channel: 'test' }) };
   it('an answered legacy hold on an advanced head is never a candidate', () => {
     const pr = { number: 3881, headRefOid: 'advanced', comments: [legacy, answer] };

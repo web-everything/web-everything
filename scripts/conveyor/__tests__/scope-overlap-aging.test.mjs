@@ -4,6 +4,7 @@
  *   file. "In flight" still means a live claim or a higher-ranked waiter; the new AGING OVERRIDE admits a waiter
  *   whose episode is older than the bound past them — never past a fix accepted earlier in the same pass.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import {
   filterFixesByInFlightScope, resolveScopeOverlapMaxWaitMinutes, DEFAULT_SCOPE_OVERLAP_MAX_WAIT_MINUTES,
@@ -221,7 +222,7 @@ describe('landing-holder-stuck reconcile notes', () => {
       holder: 90, holderHead: headSha || 'observed-head', waitedMinutes: 720, failedClosed: true,
     });
     const comments = [], postComment = vi.fn(({ body }) => {
-      comments.push({ body, viewerDidAuthor: true }); return { ok: true };
+      comments.push({ body, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); return { ok: true };
     }), notify = vi.fn();
     const record = () => dispatchApi.recordLandingHolderEscalation({
       escalation: out.landingEscalations[0], repo: 'owner/repo', readPrComments: () => comments, postComment, notify,
@@ -254,7 +255,7 @@ describe('landing-holder-stuck reconcile notes', () => {
     expect(noteHeadline(note)).toBe('needs your decision: a landing PR has held conflicting fixes past the aging bound');
   });
   it('posts once on the holder, notifies once, and posts again for a new head', () => {
-    const comments = [], postComment = vi.fn(({ body }) => { comments.push({ body, viewerDidAuthor: true }); return { ok: true }; }), notify = vi.fn();
+    const comments = [], postComment = vi.fn(({ body }) => { comments.push({ body, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); return { ok: true }; }), notify = vi.fn();
     const run = e => dispatchApi.recordLandingHolderEscalation({ escalation: e, repo: 'owner/repo', readPrComments: () => comments, postComment, notify });
     run(escalation); run(escalation); run({ ...escalation, holderHead: 'h2' });
     expect(postComment).toHaveBeenCalledTimes(2); expect(notify).toHaveBeenCalledTimes(2);

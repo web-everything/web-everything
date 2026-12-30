@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it } from 'vitest';
 import { planReconcile } from '../reconcile-core.mjs';
 import { buildFixEndComment } from '../fix-procedure.mjs';
@@ -8,14 +9,14 @@ import { REVIEW_PR_FOOTER } from '../mechanical-round-cap.mjs';
 import { openOperatorSendBacks } from '../../lib/operator-send-backs.mjs';
 
 const OLD = 'a'.repeat(40), HEAD = 'b'.repeat(40);
-const author = { login: 'web-everything' };
+const author = { login: 'web-everything', ...gqlAccount('web-everything') };
 const REVIEW_AT = '2026-11-05T10:00:00Z', SEND_AT = '2026-11-05T11:00:00Z';
 const END_AT = '2026-11-05T11:21:00Z';
 const advisory = (head = OLD, extra = {}) => ({ author, createdAt: REVIEW_AT,
   body: `${ADVISORY_NOTE_MARKER}\n\n**Verdict:** changes\n\nRequired repair.\n\n---\n\nNet basis: \`${'c'.repeat(40)}..${head}\` — 1 net changed file(s) vs current main`, ...extra });
 const end = (extra = {}) => ({ author, createdAt: END_AT,
   body: buildFixEndComment({ who: 'fix-session', headSha: HEAD }), ...extra });
-const sendBack = (extra = {}) => ({ id: 'send-back', author: { login: 'chalbert' }, createdAt: SEND_AT,
+const sendBack = (extra = {}) => ({ id: 'send-back', author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: SEND_AT,
   body: `🔁 review — changes requested\n\nRecorded by chalbert via console.\n\nAt head \`${HEAD}\`: fix the export.`, ...extra });
 const pr = (extra = {}) => ({ number: 6360, state: 'OPEN', headRefName: 'lane/r618', headRefOid: HEAD, rowsHead: HEAD, rowsComplete: true,
   labels: ['review:human', 'advisory:changes'], mergeStateStatus: 'CLEAN',

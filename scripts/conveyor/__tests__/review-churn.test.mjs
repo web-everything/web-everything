@@ -1,4 +1,5 @@
 // R365 fix 4: same tree, new head -> no re-review; changed tree -> review; per-PR loop cap parks for a person.
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { planReconcile, REFUSAL_KINDS } from '../reconcile-core.mjs';
 import {
@@ -7,7 +8,7 @@ import {
 import { noteEpisodeKey } from '../reconcile-note-comment.mjs';
 import { REARM_COMMENT_MARKER } from '../rearm-review.mjs';
 
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
 const sha = (c) => c.repeat(40);
 const at = (h) => `2026-10-10T${String(h).padStart(2, '0')}:00:00Z`;
 const accept = (head, h) => ({ author: BOT, createdAt: at(h), body: `✅ review — accepted\n\n<!-- reviewed-sha: ${head} -->` });

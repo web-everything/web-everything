@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { LIVENESS_SWEEP_STANDARD as settings, LIVENESS_SWEEP_VALID, resolveLivenessSettings,
@@ -90,7 +91,7 @@ describe('pure rules and recovery safety', () => {
   it('honours authenticated extensions and matching short reviewed heads', () => {
     const p = { ...pr, headRefOid: 'abcdef1234', labels: [{ name: 'review-round:5' }], comments: [{ createdAt: old, body: '<!-- reviewed-sha: abcdef -->' }] };
     expect(kind({ prs: [p] }, 'pr-past-cap-fix-waiting')).toEqual([]);
-    const grant = { author: { login: 'chalbert' }, createdAt: old, body: buildRoundExtensionComment({ repo: pr.repo, pr: 42, by: 1, actor: 'chalbert', channel: 'cli', reason: 'fix', at: old }) };
+    const grant = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: old, body: buildRoundExtensionComment({ repo: pr.repo, pr: 42, by: 1, actor: 'chalbert', channel: 'cli', reason: 'fix', at: old }) };
     expect(kind({ prs: [{ ...p, headRefOid: '999999', comments: [...p.comments, grant] }] }, 'pr-past-cap-fix-waiting')).toEqual([]);
   });
   it('parses JSONL defensively; merges state and alert refusals; adoption clears them', () => {

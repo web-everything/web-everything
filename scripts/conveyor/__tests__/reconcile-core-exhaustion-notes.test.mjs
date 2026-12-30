@@ -16,6 +16,7 @@
  *   3. `session-overrun` — a `live-process` refusal (never `awaiting-permission`, which already notes) past
  *      `LIVE_SESSION_OVERRUN_MS` also gets a note. STILL REFUSES — this never kills or reaps a session.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,7 +44,7 @@ import { newCompletionRecord, DENIED_MAX_LENGTH } from '../../operations/complet
 import { writeCompletion, tryReadCompletion } from '../../operations/completion-store.mjs';
 
 const NOW = Date.parse('2026-09-26T12:00:00Z');
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 const lbl = (...names) => names.map((name) => ({ name }));
 const greenRollup = [{ name: 'gate', status: 'completed', conclusion: 'success' }];
 const finding = (text = 'a real reviewer finding') => ({ body: `🔁 human review — changes requested\n\n${text}` });
@@ -479,7 +480,7 @@ describe('audited extension lifts the generic fixer cap', () => {
   ])('author %s, actor %s', (author, actor, allowed) => {
     const body = buildRoundExtensionComment({ repo: 'web-everything/web-everything', pr: 3001, by: 2,
       actor, channel: 'console', reason: 'Try two more rounds', at: '2026-10-05T12:00:00Z' });
-    const pr = prBounced({ comments: [finding(), { body, author: { login: author } }] });
+    const pr = prBounced({ comments: [finding(), { body, author: { login: author, ...gqlAccount(author) } }] });
     const plan = planReconcile({ prs: [pr], durableCounts: { 3001: 5 } });
     if (allowed) {
       expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'fix', roundExtensions: 2 })]);

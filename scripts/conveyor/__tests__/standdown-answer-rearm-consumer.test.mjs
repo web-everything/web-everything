@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 import { describe, expect, it } from 'vitest';
 import { countUnresolvedStandDowns, planReconcile } from '../reconcile-core.mjs';
@@ -15,7 +16,7 @@ const N = 'IC_kwDORBt1-c8AAAABsgk0JQ';
 const A = 'IC_kwDORBt1-c8AAAABsglEmQ';
 const HEAD_OPTIONS = { headRefOid: HEAD, headChangedAt: HEAD_CHANGED_AT, lapseOnNewHead: 'on' };
 const comment = (id, createdAt, body, login = 'chalbert') => ({
-  id, createdAt, body, author: { login },
+  id, createdAt, body, author: { login, ...gqlAccount(login) },
 });
 
 // Frozen, trimmed #7483 thread. Every timestamp is after the current head's commit date,

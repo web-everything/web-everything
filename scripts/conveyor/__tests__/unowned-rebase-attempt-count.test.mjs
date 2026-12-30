@@ -4,10 +4,11 @@
  *   (#xu38vlf, epic #4075/#3383). Mirrors `we:scripts/conveyor/__tests__/conflict-fix-round-count.test.mjs`'s
  *   own shape for its sibling counter.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { countUnownedRebaseAttempts, UNOWNED_REBASE_ATTEMPT_MARKER, UNOWNED_REBASE_ATTEMPT_CAP } from '../unowned-rebase-attempt-count.mjs';
 
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 
 describe('countUnownedRebaseAttempts — the durable unowned-population rebase-drop attempt count (#xu38vlf)', () => {
   it('counts one per comment whose LEADING line is the marker', () => {
@@ -37,7 +38,7 @@ describe('countUnownedRebaseAttempts — the durable unowned-population rebase-d
   });
 
   it('an attempt marker posted by the repo operator (a trusted human login) still counts', () => {
-    expect(countUnownedRebaseAttempts([{ body: `${UNOWNED_REBASE_ATTEMPT_MARKER}\nattempted`, author: { login: 'chalbert' } }])).toBe(1);
+    expect(countUnownedRebaseAttempts([{ body: `${UNOWNED_REBASE_ATTEMPT_MARKER}\nattempted`, author: { login: 'chalbert', ...gqlAccount('chalbert') } }])).toBe(1);
   });
 
   it('UNOWNED_REBASE_ATTEMPT_CAP is a small, fixed floor (mirrors CONFLICT_FIX_ROUND_CAP\'s own value)', () => {

@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -13,7 +14,7 @@ import {
 const HEAD = '4687407aa2e4a95188ee4e5f72f936971101b619';
 const MAIN = '0be65caf34925bce962197399643296cdb148e1b';
 const MERGED = 'm3r6ed0000000000000000000000000000000000';
-const comment = (body, createdAt) => ({ body, createdAt, author: { login: 'web-everything' } });
+const comment = (body, createdAt) => ({ body, createdAt, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 
 /** The plateau #220 hold as posted at 12:33:48Z: a re-dispatch hold on the old head. */
 function fixture({ mergeMain } = {}) {
