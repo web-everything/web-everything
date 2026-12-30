@@ -24,7 +24,8 @@ export const samples = [
   'counts a second press from the page asked for', 'sends no event for a press', 'sends each event twice',
   'keeps the event from bubbling', 'makes links without a param', 'does not take up the property page',
   'makes buttons although there is a param', 'drops the rest of the query', 'keeps the part after the number sign',
-  'adds the parameter beside the old one', 'calls the parameter page whatever param says',
+  'adds the parameter beside the old one', 'ends the query at a second question mark',
+  'knows the old parameter only by its plain spelling', 'calls the parameter page whatever param says',
   'sends an event when a link is pressed', 'follows a link that the page cancelled', 'cancels the click itself', 'keeps the click from the page',
   'keeps an address on a control that is not available', 'takes the focus from a link that turns unavailable',
   'says the place at the first drawing', 'says nothing after a change', 'says a change twice',
@@ -226,11 +227,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /** The address that a link to `page` leads to, its query pairs sorted by name. */
   const url = (page: number) => {
     const [whole, hash] = address.split('#');
-    const [path, query = ''] = whole.split('?');
+    const start = is('ends the query at a second question mark') ? whole.split('?').slice(0, 2).join('?') : whole;
+    const at = start.indexOf('?');
+    const [path, query] = at < 0 ? [start, ''] : [start.slice(0, at), start.slice(at + 1)];
     const name = is('calls the parameter page whatever param says') ? 'page' : String(values.param ?? 'page');
-    let pairs = query ? query.split('&').map((pair) => pair.split('=')) : [];
+    const kept = is('knows the old parameter only by its plain spelling')
+      ? query.split('&').filter((pair) => !pair.startsWith(`${name}=`)).map((pair) => [...new URLSearchParams(pair)])
+      : query.split('&').map((pair) => [...new URLSearchParams(pair)].filter(([key]) => key !== name || is('adds the parameter beside the old one')));
+    let pairs: string[][] = kept.flat();
     if (is('drops the rest of the query')) pairs = [];
-    if (!is('adds the parameter beside the old one')) pairs = pairs.filter(([key]) => key !== name);
     pairs.push([name, String(page)]);
     pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     const tail = hash !== undefined && is('keeps the part after the number sign') ? `#${hash}` : '';

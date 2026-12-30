@@ -179,6 +179,12 @@ export const paginationSuite: ConformanceVectorSuite = {
     one('a-parameter-of-another-name', [pager({ page: '2', param: 'p' }, { address: '/orders?page=9' })], {
       goes: { previous: '/orders?p=1&page=9', next: '/orders?p=3&page=9' },
     }),
+    one('a-query-with-signs-in-a-value', [pager({ page: '3', param: 'page' }, { address: '/orders?tag=a?b&page=3&rule=x=y' })], {
+      goes: { previous: '/orders?page=2&rule=x=y&tag=a?b', next: '/orders?page=4&rule=x=y&tag=a?b' },
+    }),
+    one('the-old-parameter-in-another-spelling', [pager({ page: '3', param: 'page' }, { address: '/orders?%70age=3&tag=a' })], {
+      goes: { previous: '/orders?page=2&tag=a', next: '/orders?page=4&tag=a' },
+    }),
     one('following-a-link-sends-no-event', [pager({ page: '3', param: 'page' }, { address }), press('next')], {
       clicks: ['next'], followed: [at(4)], cancelledBefore: [], events: [], range: '41–60 of 500',
     }),

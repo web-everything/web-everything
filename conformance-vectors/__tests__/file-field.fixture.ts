@@ -1,0 +1,476 @@
+/**
+ * A logic model of the file field. It draws nothing: it works out, from the steps of a case, what a right part would let
+ * a driver observe, or what a part with one named fault would. It proves no driver.
+ */
+import type { ConformanceVector } from '../schema.js';
+
+/** The faulty samples, by the words of their line in the harness contract. */
+export const samples = [
+  // FF-1
+  'takes the files in a zone of its own', 'gives the field no name', 'hides every label',
+  'shows a label that is to be hidden', 'does not warn about a missing label', 'does nothing when the label is pressed',
+  'does not show the help under the field', 'does not describe the field with the help',
+  'drops the help while an error is shown', 'does not describe the field with the error',
+  'does not tell that the field is wrong', 'says an error that comes twice', 'says an error that comes as an alert',
+  'keeps the words of an error taken away', 'does not tell that it is required', 'shows no sign of required',
+  'calls an empty required field wrong at once', 'does not call it wrong after it was left',
+  'does not call it wrong after trying to send', 'stays wrong once a file is there', 'keeps required once it was set',
+  'keeps the first name of the field', 'lets a disabled field take files', 'sends a disabled field',
+  'lets a disabled field take the focus', 'takes a disabled field into the Tab order',
+  'stays disabled once it was disabled', 'does not warn about readonly', 'lets readonly stop the choice',
+  'has a second stop for Tab', 'does not pass accept to the dialog', 'does not tell the dialog to take several',
+  'does not pass capture to the dialog', 'keeps what the dialog asks from the start',
+  'drops the attributes it does not know', 'drops the files when words change', 'drops the focus when words change',
+  'draws no focus mark', 'leaves the words of the platform in sight',
+  // FF-2
+  'gives only the first file', 'sends only the first file', 'sends the value under another name',
+  'puts all names on one line', 'does not show the names', 'does not tell the names', 'reads a name as markup', 'cuts a long name off',
+  'lets a long name widen the page', 'lets a long name widen the field', 'lets a long label widen the page',
+  'lets a long label widen the field', 'adds a new choice to the old one', 'keeps the old names after a new choice',
+  'gives the value with a path', 'shows the path the platform gives', 'gives the last name as the value',
+  'sends no input event for a choice', 'sends no change event for a choice', 'sends change twice for a choice',
+  'does not open the dialog by keys',
+  // FF-3
+  'keeps the files on clear', 'does not take an empty value', 'sends events when the page empties the field',
+  'warns when the page empties the field', 'does not warn about another text', 'takes the files away for another text',
+  'does not warn about the name it has', 'takes another text as the value of an empty field',
+  'keeps the files on a reset', 'sends events on a reset', 'keeps the fault after a clear',
+  'keeps the fault after a reset',
+  // FF-4
+  'does not check accept', 'matches endings with their case', 'does not take image/* as any image',
+  'reads only the first entry of accept', 'does not take a file by its type', 'refuses an unknown kind whatever accept names',
+  'lets every unknown kind through', 'refuses every unknown kind', 'refuses a file of exactly the largest size', 'lets one byte too many through',
+  'does not check the size', 'checks only the first file', 'names only the first bad file',
+  'does not name the bad file', 'drops the bad file', 'says a field with a bad file is valid',
+  'says that the check passes', 'sends the form with a bad file', 'sends a bad file when the page gives the words', 'does not say which kinds are allowed',
+  'does not say what size is allowed', 'counts 1 MB as 1,048,576 bytes', 'rounds the size up',
+  'takes a max-size that is no number as a limit', 'takes a max-size below 1 as a limit',
+  'does not warn about a bad max-size', 'does not take 1 as a max-size', 'puts its own words over the error of the page',
+  'checks only when the files are chosen', 'keeps the words after a good choice', 'does not say a fault that comes',
+  // FF-5
+  'shows the button while nothing is chosen', 'never shows a button to take away', 'names the button without the label',
+  'makes the take-away button too small', 'sends no events when the files are taken away',
+  'drops the focus after taking away', 'still sends the files that were taken away', 'keeps the fault after taking away',
+  'keeps the button when disabled', 'does not bring the button back', 'does not take away by keys',
+  // FF-6
+  'sends change when the dialog is closed', 'empties the field when the dialog is closed',
+  // FF-7
+  'draws the one button as an ordinary field', 'writes its own words on the one button',
+  'shows the names beside the one button', 'tells the names beside the one button',
+  'shows a button to take away beside the one button', 'does not empty the one button before the dialog',
+  'keeps the files of the one button after a closed dialog', 'does not say the error on the one button',
+  'does not name the bad file on the one button', 'keeps the words after a closed dialog on the one button',
+  'keeps the words after a clear on the one button', 'drops the error of the page after a closed dialog',
+  'does not show the error of the page on the one button', 'cuts the words of the button off',
+  'lets a long button widen the page', 'does not warn about an unknown as', 'draws every as word as a button',
+  // PP
+  'draws faint words', 'draws faint words on a dark page',
+] as const;
+export type Sample = (typeof samples)[number];
+
+type Attributes = Record<string, string | boolean | null>;
+type File = { name: string; type: string; size: number };
+type Step = {
+  do: string;
+  attributes?: Attributes;
+  files?: File[];
+  by?: 'keys';
+  value?: string;
+  of?: string[];
+  room?: 'narrow';
+  scheme?: 'dark';
+};
+
+const longest = 60;
+
+/** Runs the steps of a case on the model and returns one value for each key of `observeVia`. */
+export function runVector(vector: ConformanceVector, sample?: Sample): Record<string, unknown> {
+  const has = (name: Sample) => sample === name;
+  const attributes: Attributes = {};
+  let page: Step = { do: 'render' };
+  let atStart: Attributes = {};
+  let files: File[] = [];
+  /** What the field still shows or sends of an earlier choice, where a fault keeps it. */
+  let oldNames: string[] = [];
+  let ghost: File[] = [];
+  let stuckFault = '';
+  let checkedAtChoice: File[] | null = null;
+  let focused: 'field' | null = null;
+  let tried = false;
+  let wasWrong = false;
+  let wasDisabled = false;
+  let wasRequired = false;
+  let warned = false;
+  let typedValue = '';
+  const events: string[] = [];
+  const announced: { words: string; politeness: string }[] = [];
+  const readings: Record<string, unknown>[] = [];
+  const submits: (Record<string, string[]> | null)[] = [];
+
+  const on = (name: string) => name in attributes;
+  const text = (name: string) => (on(name) ? String(attributes[name]) : '');
+  const isButton = () => {
+    if (has('draws every as word as a button')) return on('as');
+    return text('as') === 'button' && !has('draws the one button as an ordinary field');
+  };
+  const disabled = () => on('disabled') || (has('stays disabled once it was disabled') && wasDisabled);
+  const required = () => on('required') || (has('keeps required once it was set') && wasRequired);
+  const multiple = () => on('multiple') && !has('does not tell the dialog to take several');
+
+  /** The largest size in bytes, or none. */
+  const limit = (): number | null => {
+    if (!on('max-size') || has('does not check the size')) return null;
+    const number = Number(text('max-size'));
+    if (Number.isNaN(number)) return has('takes a max-size that is no number as a limit') ? 0 : null;
+    if (number === 1 && has('does not take 1 as a max-size')) return null;
+    if (number >= 1) return number;
+    return has('takes a max-size below 1 as a limit') ? number : null;
+  };
+  const badLimit = () => on('max-size') && !(Number(text('max-size')) >= 1);
+
+  const fitsKind = (file: File): boolean => {
+    let entries = text('accept').split(',').map((entry) => entry.trim()).filter(Boolean);
+    if (!entries.length || has('does not check accept')) return true;
+    if (has('reads only the first entry of accept')) entries = entries.slice(0, 1);
+    const cased = (words: string) => (has('matches endings with their case') ? words : words.toLowerCase());
+    const matches = entries.some((entry) => {
+      if (entry.startsWith('.')) return cased(file.name).endsWith(cased(entry));
+      if (has('does not take a file by its type')) return false;
+      if (entry.endsWith('/*') && !has('does not take image/* as any image')) return file.type.startsWith(entry.slice(0, -1));
+      return file.type === entry;
+    });
+    if (file.type === '' && has('refuses every unknown kind')) return false;
+    if (matches) return true;
+    if (file.type !== '') return false;
+    if (has('lets every unknown kind through')) return true;
+    return !has('refuses an unknown kind whatever accept names') && entries.some((entry) => !entry.startsWith('.'));
+  };
+  const fitsSize = (file: File): boolean => {
+    const most = limit();
+    if (most === null) return true;
+    if (has('refuses a file of exactly the largest size')) return file.size < most;
+    if (has('lets one byte too many through')) return file.size <= most + 1;
+    return file.size <= most;
+  };
+  const badFiles = (): File[] => {
+    if (checkedAtChoice) return checkedAtChoice.filter((file) => files.includes(file));
+    const looked = has('checks only the first file') ? files.slice(0, 1) : files;
+    return looked.filter((file) => !fitsKind(file) || !fitsSize(file));
+  };
+  const sizeWords = (bytes: number): string => {
+        const thousand = has('counts 1 MB as 1,048,576 bytes') ? 1024 : 1000;
+    const [per, unit] = bytes >= 1e6 ? [thousand * thousand, 'MB'] : bytes >= 1000 ? [thousand, 'kB'] : [1, 'B'];
+    const round = has('rounds the size up') ? Math.ceil : Math.floor;
+    return `${round((bytes / per) * 10) / 10} ${unit}`;
+  };
+  const ownWords = (): string => {
+    const bad = badFiles();
+    if (!bad.length) return '';
+    const named = has('names only the first bad file') ? bad.slice(0, 1) : bad;
+    const who = has('does not name the bad file')
+      || (isButton() && has('does not name the bad file on the one button')) ? 'A file' : named.map((file) => file.name).join(', ');
+    const allowed = [
+      text('accept') && !has('does not say which kinds are allowed') ? text('accept') : '',
+      limit() !== null && !has('does not say what size is allowed') ? `at most ${sizeWords(limit()!)}` : '',
+    ].filter(Boolean).join(', ');
+    return `${who} can't be used. Allowed: ${allowed}`;
+  };
+  const missing = () => required() && !files.length && !disabled();
+  const calledMissing = () => missing() && (tried || has('calls an empty required field wrong at once'));
+  /** The words that say what is wrong, as seen. */
+  const wrong = (): string => {
+    const own = ownWords();
+    const given = text('error');
+    if (given) return has('puts its own words over the error of the page') && own ? own : given;
+    if (own) return own;
+    if (calledMissing() || (has('stays wrong once a file is there') && wasWrong)) return 'Choose a file';
+    return stuckFault;
+  };
+  const invalid = () => !has('does not tell that the field is wrong') && wrong() !== '';
+  const valid = () => disabled() || (badFiles().length === 0 && !missing()
+    && !(has('stays wrong once a file is there') && wasWrong));
+
+  const names = () => (ghost.length ? ghost : files).map((file) => file.name);
+  const sent = (): Record<string, string[]> => {
+    if (disabled() && !has('sends a disabled field')) return {};
+    let list = names();
+    if (has('sends only the first file')) list = list.slice(0, 1);
+    if (!list.length) return {};
+    let name = text('name');
+    if (has('keeps the first name of the field')) name = String(atStart.name);
+    if (has('sends the value under another name')) name = `${name}-file`;
+    return { [name]: list };
+  };
+  const value = (): string => {
+    if (typedValue) return typedValue;
+    if (!files.length) return '';
+    const file = has('gives the last name as the value') ? files[files.length - 1] : files[0];
+    return has('gives the value with a path') ? `C:\\fakepath\\${file.name}` : file.name;
+  };
+  const buttons = (): string[] => {
+    if (has('never shows a button to take away')) return [];
+    if (isButton() && !has('shows a button to take away beside the one button')) return [];
+    if (has('shows the button while nothing is chosen')) return disabled() ? [] : ['take-away'];
+    if (has('does not bring the button back') && wasDisabled) return [];
+    if (disabled() && !has('keeps the button when disabled')) return [];
+    return files.length ? ['take-away'] : [];
+  };
+  const tabStops = (): string[] => {
+    if (disabled() && !has('takes a disabled field into the Tab order')) return [];
+    const stops = has('has a second stop for Tab') ? ['field', 'field'] : ['field'];
+    return [...stops, ...buttons()];
+  };
+  const nameLines = (): string[] => {
+    if (has('does not show the names')) return [];
+    if (isButton() && !has('shows the names beside the one button')) return [];
+    let list = has('keeps the old names after a new choice') && oldNames.length ? oldNames : files.map((file) => file.name);
+    if (has('reads a name as markup')) list = list.map((name) => name.split('<').map((part) => part.slice(part.indexOf('>') + 1)).join(''));
+    if (has('cuts a long name off')) list = list.map((name) => (name.length > longest ? `${name.slice(0, longest)}…` : name));
+    return has('puts all names on one line') && list.length ? [list.join(', ')] : list;
+  };
+  const labelSeen = () => text('label') !== '' && !has('hides every label')
+    && (!on('label-hidden') || has('shows a label that is to be hidden'));
+  const buttonWords = (): string => {
+    if (!isButton()) return '';
+    if (has('writes its own words on the one button')) return 'Choose a file';
+    const words = text('label');
+    return has('cuts the words of the button off') && words.length > longest ? `${words.slice(0, longest)}…` : words;
+  };
+  const helpSeen = () => (has('drops the help while an error is shown') && wrong() !== '' ? '' : text('help'));
+  const wrongSeen = (): string => {
+    if (isButton() && text('error') && has('does not show the error of the page on the one button')) return '';
+    return wrong();
+  };
+  const platformWords = (): string => {
+    if (!has('leaves the words of the platform in sight')) return '';
+    return files.length === 0 ? 'No file chosen' : files.length > 1 ? `${files.length} files` : files[0].name;
+  };
+  const seen = () => [
+    isButton() ? buttonWords() : labelSeen() ? text('label') : '',
+    helpSeen(), wrongSeen(), ...nameLines(), required() && !has('shows no sign of required') ? '*' : '', platformWords(),
+    has('shows the path the platform gives') && files.length ? `C:\\fakepath\\${files[0].name}` : '',
+  ].join('\n');
+  const name = () => (has('gives the field no name') ? '' : text('label'));
+  const description = () => [
+    has('does not describe the field with the help') ? '' : helpSeen(),
+    has('does not describe the field with the error') || (isButton() && has('does not say the error on the one button'))
+      ? '' : wrongSeen(),
+    ...((isButton() && !has('tells the names beside the one button')) || has('does not tell the names') ? [] : names()),
+  ].join('\n');
+  const told = () => `${name()}\n${description()}`;
+
+  const observe = (key: string, expected: unknown): unknown => {
+    const entries = (Array.isArray(expected) ? expected : []) as string[];
+    const narrow = page.room === 'narrow';
+    const longName = files.some((file) => file.name.length > longest);
+    const longLabel = text('label').length > longest;
+    switch (key) {
+      case 'native': return !has('takes the files in a zone of its own');
+      case 'name': return name();
+      case 'labelSeen': return labelSeen();
+      case 'drawnAs': return isButton() ? 'button' : 'field';
+      case 'buttonWords': return buttonWords();
+      case 'warned': return warned;
+      case 'text': return entries.filter((entry) => seen().includes(entry));
+      case 'noText': return entries.filter((entry) => !seen().includes(entry));
+      case 'seenBelow': return has('does not show the help under the field') ? [] : entries.filter((entry) => seen().includes(entry));
+      case 'descriptionHas': return entries.filter((entry) => description().includes(entry));
+      case 'toldHas': return entries.filter((entry) => told().includes(entry));
+      case 'notSaid': return entries.filter((entry) => !`${seen()}\n${told()}`.includes(entry));
+      case 'invalid': return invalid();
+      case 'valid': return has('says a field with a bad file is valid') ? true : valid();
+      case 'checkPasses': return has('says that the check passes') || has('says a field with a bad file is valid') ? true : valid();
+      case 'wrongWords': return entries.filter((entry) => wrongSeen().includes(entry));
+      case 'saidAllowed': return entries.filter((entry) => wrongSeen().toLowerCase().includes(entry));
+      case 'wrongShown': return wrongSeen() !== '';
+      case 'announced': return [...announced];
+      case 'politely': return entries.filter((entry) => announced.filter(
+        (one) => one.politeness === 'polite' && one.words.includes(entry)).length === 1);
+      case 'requiredTold': return required() && !has('does not tell that it is required');
+      case 'requiredSeen': return required() && !has('shows no sign of required');
+      case 'focused': return focused;
+      case 'focusSeen': return focused === 'field' && !has('draws no focus mark');
+      case 'sent': return sent();
+      case 'submits': return [...submits];
+      case 'files': return (has('gives only the first file') ? files.slice(0, 1) : files).map((file) => ({ ...file }));
+      case 'value': return value();
+      case 'nameLines': return nameLines();
+      case 'events': return [...events];
+      case 'tabStops': return tabStops();
+      case 'buttons': return buttons();
+      case 'namedWithLabel': return has('names the button without the label') ? [] : buttons();
+      case 'largeEnough': return ['field', ...(has('makes the take-away button too small') ? [] : buttons())];
+      case 'dialogAsks': {
+        const from = has('keeps what the dialog asks from the start') ? atStart : attributes;
+        return {
+          accept: from.accept && !has('does not pass accept to the dialog') ? String(from.accept) : '',
+          multiple: from.multiple !== undefined && !has('does not tell the dialog to take several'),
+          capture: from.capture && !has('does not pass capture to the dialog') ? String(from.capture) : '',
+        };
+      }
+      case 'onInput': return has('drops the attributes it does not know') ? {} : { 'data-row': text('data-row') };
+      case 'sideways': return narrow && ((longName && has('lets a long name widen the page'))
+        || (longLabel && has('lets a long label widen the page'))
+        || (longLabel && isButton() && has('lets a long button widen the page')));
+      case 'inPlace': return !(narrow && ((longName && has('lets a long name widen the field'))
+        || (longLabel && has('lets a long label widen the field'))));
+      case 'readable': return !(page.scheme === 'dark' ? has('draws faint words on a dark page') : has('draws faint words'));
+      case 'readings': return [...readings];
+      default: throw new Error(`the model does not know the key ${key}`);
+    }
+  };
+
+  /** What a part says on its own when the words about what is wrong change under the reader. */
+  const say = (before: string) => {
+    const words = wrong();
+    if (!focused || !words || words === before || has('does not say a fault that comes')) return;
+    const politeness = has('says an error that comes as an alert') ? 'assertive' : 'polite';
+    announced.push({ words, politeness });
+    if (has('says an error that comes twice')) announced.push({ words, politeness });
+  };
+
+  /** The reader opens the dialog and gives it these files, or closes it (`null`). */
+  const dialog = (given: File[] | null) => {
+    if (disabled() && !has('lets a disabled field take files')) return;
+    if (on('readonly') && has('lets readonly stop the choice')) return;
+    const before = files;
+    if (isButton() && given === null) {
+      if (has('keeps the words after a closed dialog on the one button')) stuckFault = ownWords();
+      if (has('drops the error of the page after a closed dialog')) delete attributes.error;
+    }
+    if (isButton() && !has('does not empty the one button before the dialog')
+      && !(given === null && has('keeps the files of the one button after a closed dialog'))) files = [];
+    if (given === null) {
+      if (has('empties the field when the dialog is closed')) files = [];
+      if (has('sends change when the dialog is closed')) events.push('change');
+      return;
+    }
+    let taken = multiple() ? given : given.slice(0, 1);
+    if (has('drops the bad file')) taken = taken.filter((file) => fitsKind(file) && fitsSize(file));
+    // The platform sends nothing when the dialog gives what the control already holds.
+    if (files.length && JSON.stringify(files) === JSON.stringify(taken)) return;
+    oldNames = before.map((file) => file.name);
+    files = has('adds a new choice to the old one') ? [...files, ...taken] : taken;
+    ghost = [];
+    typedValue = '';
+    if (checkedAtChoice || has('checks only when the files are chosen')) {
+      checkedAtChoice = null;
+      checkedAtChoice = badFiles();
+    }
+    if (has('keeps the words after a good choice')) {
+      if (ownWords()) stuckFault = ownWords();
+    }
+    if (!has('sends no input event for a choice')) events.push('input');
+    if (!has('sends no change event for a choice')) events.push('change');
+    if (has('sends change twice for a choice')) events.push('change');
+  };
+
+  /** The files are gone by a clear, a reset or the button. */
+  const empty = (keepFault: boolean) => {
+    if (keepFault) stuckFault = ownWords();
+    files = [];
+    oldNames = [];
+    typedValue = '';
+    wasWrong = false;
+  };
+
+  for (const step of vector.steps as unknown as Step[]) {
+    const before = wrong();
+    switch (step.do) {
+      case 'render':
+        page = step;
+        Object.assign(attributes, step.attributes);
+        atStart = { ...attributes };
+        if ((!text('label') && !has('does not warn about a missing label'))
+          || (badLimit() && !has('does not warn about a bad max-size'))
+          || (on('as') && text('as') !== 'button' && !has('does not warn about an unknown as'))) warned = true;
+        break;
+      case 'focus':
+        if (!disabled() || has('lets a disabled field take the focus')) focused = 'field';
+        break;
+      case 'leave':
+        if (focused && !has('does not call it wrong after it was left')) tried = true;
+        focused = null;
+        break;
+      case 'choose':
+        if (step.by !== 'keys' || !has('does not open the dialog by keys')) dialog(step.files!);
+        break;
+      case 'pressLabel':
+        if (!has('does nothing when the label is pressed')) dialog(step.files!);
+        break;
+      case 'dismiss':
+        dialog(null);
+        break;
+      case 'clear':
+        if (!has('keeps the files on clear')) empty(has('keeps the fault after a clear')
+          || (isButton() && has('keeps the words after a clear on the one button')));
+        if (has('sends events when the page empties the field')) events.push('input', 'change');
+        if (has('warns when the page empties the field')) warned = true;
+        break;
+      case 'set':
+        if (step.value === '') {
+          if (!has('does not take an empty value')) empty(false);
+          if (has('sends events when the page empties the field')) events.push('input', 'change');
+          if (has('warns when the page empties the field')) warned = true;
+          break;
+        }
+        if (files.length && step.value === files[0].name) {
+          if (!has('does not warn about the name it has')) warned = true;
+          break;
+        }
+        if (!files.length && has('takes another text as the value of an empty field')) typedValue = step.value!;
+        else if (!has('does not warn about another text')) warned = true;
+        if (has('takes the files away for another text')) empty(false);
+        break;
+      case 'reset':
+        if (!has('keeps the files on a reset')) empty(has('keeps the fault after a reset'));
+        tried = false;
+        if (has('sends events on a reset')) events.push('input', 'change');
+        break;
+      case 'submit':
+        if (!has('does not call it wrong after trying to send')) tried = true;
+        submits.push(valid() || has('sends the form with a bad file')
+          || (has('sends a bad file when the page gives the words') && text('error') !== '') ? sent() : null);
+        break;
+      case 'press': {
+        if (!buttons().includes('take-away') || (step.by === 'keys' && has('does not take away by keys'))) break;
+        if (has('still sends the files that were taken away')) ghost = files;
+        empty(has('keeps the fault after taking away'));
+        if (!has('sends no events when the files are taken away')) events.push('input', 'change');
+        focused = has('drops the focus after taking away') ? null : 'field';
+        break;
+      }
+      case 'change': {
+        for (const [key, to] of Object.entries(step.attributes!)) {
+          if (to === null) {
+            if (key === 'error' && has('keeps the words of an error taken away')) continue;
+            delete attributes[key];
+          } else attributes[key] = to;
+        }
+        if ('disabled' in step.attributes! && on('disabled')) {
+          wasDisabled = true;
+          focused = null;
+        }
+        if ('label' in step.attributes! || 'help' in step.attributes!) {
+          if (has('drops the files when words change')) files = [];
+          if (has('drops the focus when words change')) focused = null;
+        }
+        if (on('readonly') && !has('does not warn about readonly')) warned = true;
+        break;
+      }
+      case 'read': {
+        const expected = (vector.expect.readings as Record<string, unknown>[])[readings.length];
+        readings.push(Object.fromEntries(step.of!.map((key) => [key, observe(key, expected[key])])));
+        break;
+      }
+      default:
+        throw new Error(`the model does not know the step ${step.do}`);
+    }
+    if (on('required')) wasRequired = true;
+    if (on('disabled')) wasDisabled = true;
+    if (calledMissing()) wasWrong = true;
+    say(before);
+  }
+
+  return Object.fromEntries(vector.observeVia.map((key) => [key, observe(key, vector.expect[key])]));
+}

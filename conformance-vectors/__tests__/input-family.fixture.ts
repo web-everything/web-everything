@@ -1,5 +1,5 @@
 /**
- * A logic model of the text, number, date, time, date and time, select and slider fields. It draws nothing: it works out, from the steps of a case, what a
+ * A logic model of the text, number, date, time, date and time, select and slider fields and the text area. It draws nothing: it works out, from the steps of a case, what a
  * right part would let a driver observe, or what a part with one named fault would. It proves no driver.
  */
 import type { ConformanceVector } from '../schema.js';
@@ -95,11 +95,32 @@ export const samples = [
   'turns up and down around on a right to left page', 'makes the thumb too small to press',
   'draws a faint line', 'draws a faint thumb', 'draws a faint line on a dark page',
   'lets long words widen the page', 'lets long words widen the control',
+  'takes the text between the tags over the value attribute', 'takes the text between the tags as the value',
+  'does not warn about text between the tags', 'does not call an empty required field wrong after it was left',
+  'calls a filled required field wrong after it was left', 'does not pass the placeholder to the control',
+  'shows 2 lines without rows', 'does not keep rows as the least', 'does not grow with its text',
+  'grows past max-rows', 'grows without max-rows', 'does not grow when the page sets the value',
+  'does not shrink again', 'lets max-rows win below rows', 'takes a rows that is no number as 1',
+  'takes a rows of 0 as 1', 'grows without limit for a max-rows that is no number',
+  'does not warn about a bad rows', 'does not warn about a bad max-rows', 'counts only the line breaks',
+  'does not grow for a long placeholder', 'keeps the height of the placeholder once there is text',
+  'keeps the height when the width changes', 'keeps the height when the typeface arrives',
+  'cuts off the text that does not fit', 'grows after the reader has pulled it',
+  'shrinks after the reader has pulled it', 'cannot be pulled higher', 'can be pulled wider',
+  'sends the form on Enter', 'sends the form on Enter in a read-only field', 'makes no line on Enter',
+  'takes Tab as a character', 'keeps the carriage returns of the page', 'keeps the carriage returns of a paste',
+  'keeps a carriage return that stands alone', 'joins the lines in what it sends', 'trims the start of the value',
+  'trims the end of the value', 'trims the text when the reader leaves', 'reads the value as markup',
+  'does not scroll a read-only field with the keys', 'keeps the focus out of a read-only field',
+  'does not pass focus() to the control', 'does not pass select() to the control', 'tells the page no selection',
+  'does not pass on the cursor place that the page sets', 'lets a long word widen the page',
+  'lets a long word scroll the field sideways',
 ] as const;
 export type Sample = (typeof samples)[number];
 
 type Attributes = Record<string, string | boolean | null>;
-type Part = 'text-field' | 'number-field' | 'date-field' | 'time-field' | 'datetime-field' | 'select-field' | 'slider';
+type Part = 'text-field' | 'text-area' | 'number-field' | 'date-field' | 'time-field' | 'datetime-field'
+  | 'select-field' | 'slider';
 /** The words a page gives for the value of a slider. */
 type ValueWords = { text?: string; made?: { before: string; add: number; after: string; noted?: boolean } };
 type Choice = { value: string; label: string; group?: string; disabled?: boolean; selected?: boolean };
@@ -110,6 +131,8 @@ type Intent = { from: 'start' | 'reader' | 'nothing' } | { from: 'page'; value: 
 type Spec = {
   part?: Part; attributes?: Attributes; own?: Choice[]; options?: Choice[]; room?: 'narrow'; script?: 'not run';
   valueText?: ValueWords | null; direction?: 'rtl'; scheme?: 'dark';
+  /** A text area: the text written between its tags, and how many lines its long line folds onto. */
+  between?: string; folds?: number;
 };
 type Step = {
   do: string;
@@ -124,7 +147,11 @@ type Step = {
   typed?: boolean;
   text?: string;
   button?: 'less' | 'more';
-  key?: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight';
+  key?: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'Enter' | 'Tab' | 'PageDown';
+  folds?: number;
+  lines?: number;
+  wider?: boolean;
+  method?: 'focus' | 'select';
   valueText?: ValueWords | null;
   same?: boolean;
   value?: string | number;
@@ -198,6 +225,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   const isNumber = spec.part === 'number-field';
   const isSelect = spec.part === 'select-field';
   const isSlider = spec.part === 'slider';
+  const isArea = spec.part === 'text-area';
   const temporal = nativeTypes[spec.part!];
   const lang = first.lang ?? 'en';
   const zone = first.zone ?? 'UTC';
@@ -225,9 +253,33 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     if (!is('does not warn about a text that is no day or time')) valueWarning = true;
     return is('keeps a text that is no day or time') ? given : '';
   };
-  let content = taken(attr('value') ?? '');
+  /** What a text area makes of a text on its way in: every line break is one `\n`. */
+  const broken = (text: string, from: 'page' | 'paste') => {
+    if (!isArea) return text;
+    if (from === 'page' && is('keeps the carriage returns of the page')) return text;
+    if (from === 'paste' && is('keeps the carriage returns of a paste')) return text;
+    const pairs = text.split('\r\n').join('\n');
+    return is('keeps a carriage return that stands alone') ? pairs : pairs.split('\r').join('\n');
+  };
+  const markedUp = (text: string) => (is('reads the value as markup') ? unmarked(text) : text);
+  let content = markedUp(broken(taken(attr('value') ?? ''), 'page'));
   if (attr('value') === undefined) valueWarning = false;
+  if (spec.between !== undefined) {
+    if (is('takes the text between the tags as the value') && attr('value') === undefined) content = spec.between;
+    if (is('takes the text between the tags over the value attribute') && attr('value') !== undefined) {
+      content = spec.between;
+    }
+    if (!is('does not warn about text between the tags')) valueWarning = true;
+  }
   let caret = content.length;
+  /** The end of a selection; `null`: nothing is selected, only the cursor stands. */
+  let until: number | null = null;
+  let submits = 0;
+  let scrolled = false;
+  let widened = false;
+  let pulled: number | undefined;
+  let folds = spec.folds;
+  let height = 0;
   let focused: string | null = null;
   let changed = false;
   let readerTyped = false;
@@ -549,6 +601,112 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     settle(false);
   }
 
+  /** A text as a faulty part hands it on: cut at one of its ends. */
+  const trimmed = (text: string) => {
+    const start = is('trims the start of the value') ? text.trimStart() : text;
+    return is('trims the end of the value') ? start.trimEnd() : start;
+  };
+
+  /* The text area: the lines a text takes, and the lines the field shows. */
+  const longRun = 30;
+  /** How many lines a text takes at the width the field has now. */
+  const linesOf = (words: string) => words.split('\n').reduce((sum, line) => sum + (
+    line.length <= longRun || is('counts only the line breaks') ? 1 : folds ?? Math.ceil(line.length / 20)), 0);
+  const needed = () => {
+    const hint = attr('placeholder');
+    if (hint === undefined) return linesOf(content);
+    if (is('keeps the height of the placeholder once there is text')) return Math.max(linesOf(content), linesOf(hint));
+    if (content !== '' || is('does not grow for a long placeholder')) return linesOf(content);
+    return linesOf(hint);
+  };
+  const leastLines = () => {
+    const given = attr('rows');
+    if (given === undefined) return is('shows 2 lines without rows') ? 2 : 3;
+    const n = Number(given);
+    if (n >= 1) return n;
+    if (!is('does not warn about a bad rows')) valueWarning = true;
+    if (Number.isNaN(n) && is('takes a rows that is no number as 1')) return 1;
+    return n === 0 && is('takes a rows of 0 as 1') ? 1 : 3;
+  };
+  const mostLines = (least: number) => {
+    const given = attr('max-rows');
+    if (given === undefined) return is('grows without max-rows') ? Infinity : undefined;
+    const n = Number(given);
+    if (n >= 1) {
+      if (is('grows past max-rows')) return Infinity;
+      return is('lets max-rows win below rows') ? n : Math.max(n, least);
+    }
+    if (!is('does not warn about a bad max-rows')) valueWarning = true;
+    return Number.isNaN(n) && is('grows without limit for a max-rows that is no number') ? Infinity : undefined;
+  };
+  type Fit = 'start' | 'typed' | 'set' | 'attributes' | 'width' | 'typeface' | 'pull';
+  /** Sets the height of the text area anew; a faulty part leaves some of the reasons out. */
+  const fit = (why: Fit) => {
+    if (!isArea) return;
+    if (why === 'width' && is('keeps the height when the width changes')) return;
+    if (why === 'typeface' && is('keeps the height when the typeface arrives')) return;
+    const least = leastLines();
+    const most = mostLines(least);
+    const need = needed();
+    if (pulled !== undefined) {
+      if (need > pulled && is('grows after the reader has pulled it')) height = Math.min(need, most ?? pulled);
+      else if (need < pulled && is('shrinks after the reader has pulled it')) height = Math.max(need, least);
+      else height = pulled;
+      return;
+    }
+    let next = most === undefined ? least : Math.min(most, Math.max(least, need));
+    if (is('does not keep rows as the least')) next = Math.min(most ?? least, need);
+    if (is('does not grow with its text')) next = least;
+    if (is('does not shrink again')) next = Math.max(height, next);
+    if (why === 'set' && is('does not grow when the page sets the value')) next = Math.min(height, next);
+    height = next;
+  };
+  const tooMuch = () => linesOf(content) > height && !is('cuts off the text that does not fit');
+  const longWord = () => spec.room === 'narrow'
+    && content.split(' ').some((word) => word.length > longRun);
+  /** Puts a text in where the cursor is. */
+  const insert = (words: string) => {
+    content = content.slice(0, caret) + words + content.slice(until ?? caret);
+    caret += words.length;
+    until = null;
+    changed = true;
+    readerTyped = true;
+  };
+  const leaveField = () => {
+    if (focused === 'field') left = true;
+    done();
+    typing = false;
+    if (changed && !is('sends no change event')) send('change');
+    if (changed && is('sends change twice')) send('change');
+    changed = false;
+    focused = null;
+  };
+  /** The reader presses Enter in a text area. */
+  const enterKey = () => {
+    if (!usable()) return;
+    if (is('sends the form on Enter') || (has('readonly') && is('sends the form on Enter in a read-only field'))) {
+      submits++;
+    }
+    if (locked() || is('makes no line on Enter')) return;
+    focused = 'field';
+    insert('\n');
+    send('input');
+  };
+  const areaKey = (name: string) => {
+    if (name === 'Enter') enterKey();
+    else if (focused !== 'field') return;
+    else if (name === 'Tab') {
+      if (!is('takes Tab as a character')) leaveField();
+      else if (!locked()) {
+        insert('\t');
+        send('input');
+      }
+    } else if (name === 'PageDown') {
+      if (has('readonly') && is('does not scroll a read-only field with the keys')) return;
+      if (tooMuch()) scrolled = true;
+    }
+  };
+
   const value = (): string | number | null => {
     if (isSlider) return is('reads the value of a slider as text') ? String(current) : current;
     if (isSelect) {
@@ -561,7 +719,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       if (is('reads a day as it is written on the screen') && temporal !== 'time') return onScreen(content);
       return moved(content);
     }
-    if (!isNumber) return content;
+    if (!isNumber) return trimmed(content);
     if (content === '') return is('reads an empty field as 0') ? 0 : null;
     return numeric.test(content) ? Number(content) : null;
   };
@@ -708,6 +866,10 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     if (outOfRange() === 'between' && is('does not call a number between two steps wrong')) return false;
     if (errorWords() !== undefined || outOfRange() || missingChoice()) return true;
     if (isSlider && has('required') && is('calls a required slider wrong')) return true;
+    if (left && has('required') && !empty() && is('calls a filled required field wrong after it was left')) return true;
+    if (isArea && left && has('required') && empty()) {
+      return !is('does not call an empty required field wrong after it was left');
+    }
     if (has('required') && empty()) return is('calls an empty required field wrong at once');
     return isNumber && content === '' && is('calls an empty number field wrong');
   };
@@ -726,12 +888,18 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       return temporal;
     }
     if (isNumber) return 'number';
+    if (isArea) {
+      if (is('reads every type as text')) return 'text';
+      const word = attr('type');
+      if (word !== undefined && is('takes the type the page gives')) return word;
+      return word !== undefined && !types.includes(word) && is('keeps an unknown type word') ? word : 'textarea';
+    }
     const given = attr('type') ?? 'text';
     if (is('reads every type as text')) return 'text';
     return types.includes(given) || is('keeps an unknown type word') ? given : 'text';
   };
   const validInput = () => !(has('required') && empty())
-    && !(!isNumber && attr('type') === 'email' && content !== '' && !content.includes('@'))
+    && !(!isNumber && !isArea && attr('type') === 'email' && content !== '' && !content.includes('@'))
     && !badInput() && !outOfRange() && !(temporal && content !== '' && !wellFormed(temporal, content));
 
   const usable = () => !has('disabled');
@@ -774,6 +942,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
 
   /** What the field does when the reader is done with what they typed. */
   const done = () => {
+    if (is('trims the text when the reader leaves')) content = content.trim();
     const where = temporal ? outOfRange() : null;
     if ((where === 'above' || where === 'outside') && is('cuts a large number to max')) content = attr('max')!;
     if ((where === 'below' || where === 'outside') && is('raises a small number to min')) content = attr('min')!;
@@ -792,17 +961,37 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     if (step !== undefined && is('rounds a number to the step')) content = String(Math.round(n / step) * step);
   };
 
+  /** Whether the focus can be put on the field. */
+  const takesFocus = () => (usable() || is('lets a disabled field take the focus'))
+    && !(has('readonly') && is('keeps the focus out of a read-only field'));
   const apply = (step: Step) => {
     if (step.do === 'focus') {
-      if (usable() || is('lets a disabled field take the focus')) focused = 'field';
+      if (takesFocus()) focused = 'field';
     } else if (step.do === 'leave') {
-      done();
-      typing = false;
-      if (changed && !is('sends no change event')) send('change');
-      if (changed && is('sends change twice')) send('change');
-      changed = false;
-      focused = null;
-    } else if (step.do === 'pressLabel') {
+      leaveField();
+    } else if (step.do === 'call') {
+      if (step.method === 'focus') {
+        if (takesFocus() && !is('does not pass focus() to the control')) focused = 'field';
+      } else if (!is('does not pass select() to the control')) {
+        caret = 0;
+        until = content.length;
+      }
+    } else if (step.do === 'setCaret') {
+      if (is('does not pass on the cursor place that the page sets')) return;
+      caret = step.at!;
+      until = null;
+    } else if (step.do === 'paste') {
+      if (locked()) return;
+      focused = 'field';
+      insert(broken(step.text!, 'paste'));
+      send('input');
+    } else if (step.do === 'stretch') {
+      if (is('cannot be pulled higher')) return;
+      pulled = step.lines;
+      widened = step.wider === true && is('can be pulled wider');
+    } else if (step.do === 'width' || step.do === 'typefaceArrives') folds = step.folds;
+    else if (step.do === 'key' && isArea) areaKey(step.key!);
+    else if (step.do === 'pressLabel') {
       if (!is('does nothing when the label is pressed')) focused = 'field';
     } else if (step.do === 'enter') {
       if (locked()) return;
@@ -817,19 +1006,24 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     } else if (step.do === 'type') {
       if (locked()) return;
       focused = 'field';
-      content = content.slice(0, caret) + step.text! + content.slice(caret);
-      caret += step.text!.length;
-      changed = true;
-      readerTyped = true;
-      for (const _ of step.text!) send('input');
-    } else if (step.do === 'caret') caret = step.at!;
-    else if (step.do === 'set') {
+      for (const letter of step.text!) {
+        if (isArea && letter === '\n') enterKey();
+        else {
+          insert(letter);
+          send('input');
+        }
+      }
+    } else if (step.do === 'caret') {
+      caret = step.at!;
+      until = null;
+    } else if (step.do === 'set') {
       if (!is('does not show the value the page sets')) {
-        content = taken(String(step.value));
+        content = markedUp(broken(taken(String(step.value)), 'page'));
         partial = false;
         typing = false;
       }
       caret = content.length;
+      until = null;
       if (is('sends events when the page sets the value')) {
         send('input');
         send('change');
@@ -883,7 +1077,8 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       if (on !== null) return { [under]: on };
       return is('sends an empty text when no choice is on') ? { [under]: '' } : {};
     }
-    return { [under]: is('sends the unit with the value') && has('unit') ? `${content} ${attr('unit')}` : sentText() };
+    const out = is('sends the unit with the value') && has('unit') ? `${content} ${attr('unit')}` : sentText();
+    return { [under]: is('joins the lines in what it sends') ? out.split('\n').join(' ') : out };
   };
   const buttons = () => (isNumber && (!has('no-steps') || is('keeps the buttons with no-steps')) ? ['less', 'more'] : []);
   const buttonName = (button: string) => {
@@ -905,7 +1100,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     });
   };
   const sentText = () => {
-    if (!temporal || content === '') return content;
+    if (!temporal || content === '') return trimmed(content);
     return is('sends the value with a zone') ? `${moved(content)}Z` : moved(content);
   };
 
@@ -974,11 +1169,21 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     stray: stray(),
     ownKept: is('moves the options of the page into its control') ? [] : ownPage.map((c) => c.label),
     stillThere: asked('stillThere').filter((words) => drawn.some((d) => d.label === words && marked.get(words) === d.element)),
-    sideways: (longChoice() && is('lets a long choice widen the page'))
+    lines: height,
+    scrollsInside: tooMuch(),
+    scrolled,
+    submits,
+    selected: content.slice(caret, until ?? caret),
+    pageSelection: is('tells the page no selection') ? [0, 0] : [caret, until ?? caret],
+    fieldSideways: longWord() && is('lets a long word scroll the field sideways'),
+    widthChanged: widened,
+    sideways: (longWord() && is('lets a long word widen the page'))
+      || (longChoice() && is('lets a long choice widen the page'))
       || (longLabel() && is('lets a long label widen the page'))
       || (longWords() && is('lets long words widen the page')),
     inPlace: !(longChoice() && (is('lets a long choice widen the page') || is('lets a long choice widen the control')))
-      && !(longWords() && (is('lets long words widen the page') || is('lets long words widen the control'))),
+      && !(longWords() && (is('lets long words widen the page') || is('lets long words widen the control')))
+      && !widened && !(longWord() && is('lets a long word widen the page')),
     textInOrder: inOrder(),
     badInput: badInput() && !is('does not pass on badInput'),
     atEnd: atEnd(),
@@ -996,8 +1201,9 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     typed: content,
     caret,
     events: [...events],
-    onInput: Object.fromEntries(passedOn
-      .filter((k) => has(k) && !is('drops the attributes it does not know'))
+    onInput: Object.fromEntries([...passedOn, ...(isArea ? ['placeholder'] : [])]
+      .filter((k) => has(k) && !is('drops the attributes it does not know')
+        && !(k === 'placeholder' && is('does not pass the placeholder to the control')))
       .map((k) => [k, attributes[k]])),
     copied,
     focusSeen: !is('draws no focus mark'),
@@ -1090,10 +1296,18 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     return true;
   };
 
+  fit('start');
+
+  /** Why the height of a text area is set anew after a step. */
+  const reasons: Record<string, Fit> = {
+    set: 'set', change: 'attributes', width: 'width', typefaceArrives: 'typeface', stretch: 'pull',
+  };
+
   return {
     apply: (step: Step) => {
       if (isSlider) applySlider(step);
       else if (!(isSelect && applySelect(step))) apply(step);
+      fit(reasons[step.do] ?? 'typed');
       if (is('warns at once about a value that is not there')) warn();
     },
     endOfTurn: () => {

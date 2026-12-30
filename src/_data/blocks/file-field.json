@@ -1,0 +1,45 @@
+{
+  "id": "file-field",
+  "name": "File Field",
+  "status": "draft",
+  "type": "Component",
+  "summary": "Files as a field of a form: the platform's own <input type=\"file\"> with a label, help, an error, the names of what is chosen, a button to take it away and a check of kind and size (not built yet). With as=\"button\" it is one button, for a page that takes the file at once. The page's rules FF-1 to FF-8 hold. The part opens, reads and sends no file. A zone for dropping files is the Data Transfer block.",
+  "implementsIntent": "input",
+  "tagName": [
+    { "tag": "we-file-field", "class": "FileFieldElement" }
+  ],
+  "attributes": [
+    { "name": "label", "type": "string", "description": "The name of the field, seen above or beside it; on the one button, its words." },
+    { "name": "label-hidden", "type": "boolean", "description": "The label is only told to assistive technology." },
+    { "name": "help", "type": "string", "description": "Words seen under the field and told as its description." },
+    { "name": "error", "type": "string", "description": "What is wrong, in the page's words." },
+    { "name": "name", "type": "string", "description": "The name a form sends the files under." },
+    { "name": "required", "type": "boolean", "description": "A file must be chosen." },
+    { "name": "disabled", "type": "boolean", "description": "The platform's disabled: not sent, takes no focus." },
+    { "name": "multiple", "type": "boolean", "description": "The platform's: several files can be chosen." },
+    { "name": "accept", "type": "string", "description": "The platform's list of endings and types. The dialog takes it as a hint; the field checks it." },
+    { "name": "capture", "type": "string", "description": "The platform's hint to take a new picture or recording." },
+    { "name": "max-size", "type": "number", "description": "The largest size of one file, in bytes." },
+    { "name": "as", "type": "'button'", "description": "The field is only one button. Another word leaves an ordinary field." }
+  ],
+  "properties": [
+    { "name": "files", "type": "FileList | null", "readonly": true, "description": "The chosen files, as the platform's list (read-only)." },
+    { "name": "value", "type": "string", "description": "The name of the first chosen file, or empty. Only an empty text can be set, and it takes the files away." },
+    { "name": "validity", "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
+    { "name": "clear", "kind": "method", "description": "Takes the chosen files away, without an event." },
+    { "name": "checkValidity", "kind": "method", "description": "The input's own check." },
+    { "name": "reportValidity", "kind": "method", "description": "The input's own check, reported to the reader." }
+  ],
+  "events": [
+    { "name": "input", "class": "Event", "description": "The reader chose files, or took them away." },
+    { "name": "change", "class": "Event", "description": "The reader's choice is done." }
+  ],
+  "webStandards": {
+    "fileInput": {
+      "status": "HTML Living Standard",
+      "pattern": "input type=file",
+      "usage": "The control is the platform's own file input: dialog, form sending and dropping onto it are the platform's",
+      "reference": "https://html.spec.whatwg.org/multipage/input.html#file-upload-state-(type=file)"
+    }
+  }
+}

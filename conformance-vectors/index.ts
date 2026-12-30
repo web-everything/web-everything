@@ -17,6 +17,7 @@ export { slideTransitionReducedMotionSuite } from './slide-transition-reduced-mo
 export { presentationA11ySuite } from './presentation-a11y.vectors.js';
 export { navListA11ySuite } from './nav-list-a11y.vectors.js';
 export { inputFamilySuite } from './input-family.vectors.js';
+export { radioGroupSuite } from './radio-group.vectors.js';
 export { textNodeSuite } from './text-node.vectors.js';
 export { treegridArbitrationSuite } from './treegrid-arbitration.vectors.js';
 export { webpolicySuite } from './webpolicy.vectors.js';
@@ -61,6 +62,7 @@ export { picturePairSuite } from './picture-pair.vectors.js';
 export { liveRegionStatusSuite } from './live-region-status.vectors.js';
 export { oneValueSuite } from './one-value.vectors.js';
 export { tabsSuite } from './tabs.vectors.js';
+export { fileFieldSuite } from './file-field.vectors.js';
 // The Doc Spec suite (#1163) is a pure (manifest, cases) → DocsSite golden-vector suite, a different shape
 // from the interaction-script ConformanceVectorSuite — exported on its own, not in `conformanceSuites`.
 export { webdocsDocSpecSuite, assertDocSpecSuite, DocSpecSchemaError } from './webdocs.vectors.js';
@@ -86,6 +88,7 @@ import { slideTransitionReducedMotionSuite } from './slide-transition-reduced-mo
 import { presentationA11ySuite } from './presentation-a11y.vectors.js';
 import { navListA11ySuite } from './nav-list-a11y.vectors.js';
 import { inputFamilySuite } from './input-family.vectors.js';
+import { radioGroupSuite } from './radio-group.vectors.js';
 import { textNodeSuite } from './text-node.vectors.js';
 import { treegridArbitrationSuite } from './treegrid-arbitration.vectors.js';
 import { webpolicySuite } from './webpolicy.vectors.js';
@@ -129,6 +132,7 @@ import { picturePairSuite } from './picture-pair.vectors.js';
 import { liveRegionStatusSuite } from './live-region-status.vectors.js';
 import { oneValueSuite } from './one-value.vectors.js';
 import { tabsSuite } from './tabs.vectors.js';
+import { fileFieldSuite } from './file-field.vectors.js';
 
 /** The registry of shipped per-standard suites — what the #899 driver enumerates. */
 export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
@@ -139,6 +143,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   presentationA11ySuite,
   navListA11ySuite,
   inputFamilySuite,
+  radioGroupSuite,
   textNodeSuite,
   treegridArbitrationSuite,
   webpolicySuite,
@@ -182,4 +187,5 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   liveRegionStatusSuite,
   oneValueSuite,
   tabsSuite,
+  fileFieldSuite,
 ];

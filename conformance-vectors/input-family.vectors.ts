@@ -1,7 +1,7 @@
 /**
  * Behavioral conformance vectors for the text field and the number field (IN-1 to IN-13) and for the date, time, and
- * date and time fields (DT-1 to DT-6), for the select field (SE-1 to SE-7) and for the slider (SL-1 to SL-7). Steps
- * and keys: `input-family-harness-contract.md`.
+ * date and time fields (DT-1 to DT-6), for the select field (SE-1 to SE-7), for the slider (SL-1 to SL-7) and for the
+ * large text box (TA-1 to TA-6). Steps and keys: `input-family-harness-contract.md`.
  */
 import type { ConformanceStep, ConformanceVectorSuite } from './schema.js';
 
@@ -109,6 +109,19 @@ const letGo: ConformanceStep = { do: 'letGo' };
 const once = ['input', 'change'];
 const heard = (value: number) => ({ value, told: `${value} percent`, shown: `${value} percent` });
 const longWords = 'A very long wording of how loud that is, far longer than a narrow place can hold in one line';
+
+const area = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => ({
+  do: 'render', part: 'text-area', attributes: { label: 'Note', name: 'note', ...attributes }, ...page,
+});
+const bareArea = (attributes: Attributes): ConformanceStep => ({ do: 'render', part: 'text-area', attributes });
+const enterKey: ConformanceStep = { do: 'key', key: 'Enter' };
+const call = (method: 'focus' | 'select'): ConformanceStep => ({ do: 'call', method });
+/** That many short lines, `line 1` and on. */
+const rowsOfText = (count: number) => Array.from({ length: count }, (_, i) => `line ${i + 1}`).join('\n');
+const noteHelp = 'Where to leave the parcel';
+const noteError = 'This note names no place';
+const longLine = 'Please leave the parcel with the neighbour at number twelve if nobody opens the door';
+const longWord = 'a'.repeat(200);
 
 export const inputFamilySuite: ConformanceVectorSuite = {
   standard: 'input-family',
@@ -916,5 +929,174 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('slider-long-label-and-words-in-a-narrow-place', [
       slider({ label: long, value: '30' }, { room: 'narrow', valueText: { text: longWords } }),
     ], { sideways: false, inPlace: true, name: long, shownValue: longWords }),
+
+    // TA-1: the same field
+    field('area-label-seen-and-pressed', [area(), { do: 'pressLabel' }], {
+      inputType: 'textarea', name: 'Note', labelSeen: true, focused: 'field',
+    }),
+    field('area-label-hidden', [area({ 'label-hidden': true })], { name: 'Note', labelSeen: false }),
+    field('area-label-missing', [bareArea({ name: 'note' })], { warned: true }),
+    field('area-placeholder-is-no-label', [bareArea({ name: 'note', placeholder: 'Anything else' })], {
+      warned: true, labelSeen: false,
+    }),
+    field('area-help-and-error-told', [area({ help: noteHelp, error: noteError })], {
+      text: [noteHelp, noteError], seenBelow: [noteHelp], descriptionHas: [noteHelp, noteError], invalid: true,
+    }),
+    field('area-error-comes-while-in-field', [area(), focus, change({ error: noteError })], {
+      announced: [{ words: noteError, politeness: 'polite' }], focused: 'field',
+    }),
+    field('area-error-taken-away', [
+      area({ help: noteHelp, error: noteError }), read('invalid'), change({ error: null }),
+    ], {
+      readings: [{ invalid: true }], noText: [noteError], notSaid: [noteError], invalid: false, text: [noteHelp],
+    }),
+    field('area-required-not-wrong-at-start', [area({ required: true }), focus], {
+      requiredTold: true, requiredSeen: true, invalid: false,
+    }),
+    field('area-required-wrong-after-leaving', [area({ required: true }), focus, read('invalid'), leave], {
+      readings: [{ invalid: false }], invalid: true,
+    }),
+    field('area-required-filled-is-not-wrong', [area({ required: true }), focus, type('a'), leave], {
+      value: 'a', invalid: false,
+    }),
+    field('area-checks-are-the-controls', [
+      area({ required: true }), read('valid', 'checkPasses'), focus, type('a'),
+    ], { readings: [{ valid: false, checkPasses: false }], valid: true, checkPasses: true }),
+    field('area-sent-under-its-name', [area(), focus, type('a\nb'), leave], {
+      sent: { note: 'a\nb' }, value: 'a\nb',
+    }),
+    field('area-disabled-later', [
+      area({ value: 'one' }), focus, read('focused', 'sent'), leave, change({ disabled: true }), focus, type('x'),
+    ], { readings: [{ focused: 'field', sent: { note: 'one' } }], sent: {}, focused: null, typed: 'one' }),
+    field('area-value-set-by-the-page', [area(), set('one\ntwo')], {
+      value: 'one\ntwo', typed: 'one\ntwo', events: [],
+    }),
+    field('area-typing-sends-events', [area(), focus, type('a\nb'), leave], {
+      value: 'a\nb', events: ['input', 'input', 'input', 'change'],
+    }),
+    field('area-other-attributes-reach-the-control', [
+      area({ placeholder: 'Anything else', maxlength: '200' }), change({ maxlength: '300' }),
+    ], { onInput: { maxlength: '300', placeholder: 'Anything else' } }),
+    field('area-type-changes-nothing', [area({ type: 'password' }), read('inputType'), change({ type: 'number' })], {
+      readings: [{ inputType: 'textarea' }], inputType: 'textarea',
+    }),
+    field('area-attributes-change-while-typing', [
+      area(), focus, type('one\ntwo'), { do: 'caret', at: 2 }, read('lines'),
+      change({ label: 'Longer note' }), change({ rows: '5' }),
+    ], {
+      readings: [{ lines: 3 }], typed: 'one\ntwo', caret: 2, focused: 'field', name: 'Longer note', lines: 5,
+    }),
+    field('area-text-between-the-tags', [area({}, { between: 'Written by the page' })], {
+      value: '', typed: '', warned: true,
+    }),
+    field('area-value-attribute-before-the-text-between-the-tags', [
+      area({ value: 'one\ntwo' }, { between: 'Written by the page' }),
+    ], { value: 'one\ntwo', typed: 'one\ntwo', warned: true }),
+    field('area-focus-is-seen', [area(), focus], { focused: 'field', focusSeen: true }),
+
+    // TA-2: height, in lines
+    field('area-rows-without-text', [area({ rows: '5' })], { lines: 5, scrollsInside: false, warned: false }),
+    field('area-three-lines-without-rows', [area()], { lines: 3, warned: false }),
+    field('area-grows-to-max-rows', [
+      area({ rows: '2', 'max-rows': '4' }), read('lines'), focus, type('a\nb'), read('lines'), type('\nc'),
+      read('lines'), type('\nd'), read('lines', 'scrollsInside'), type('\ne'),
+    ], {
+      readings: [{ lines: 2 }, { lines: 2 }, { lines: 3 }, { lines: 4, scrollsInside: false }],
+      lines: 4, scrollsInside: true,
+    }),
+    field('area-does-not-grow-without-max-rows', [area({ rows: '2' }), focus, type('a\nb\nc\nd')], {
+      lines: 2, scrollsInside: true, typed: 'a\nb\nc\nd',
+    }),
+    field('area-grows-and-shrinks-with-the-page', [
+      area({ rows: '2', 'max-rows': '8' }), set(rowsOfText(5)), read('lines'), set('a'),
+    ], { readings: [{ lines: 5 }], lines: 2, value: 'a' }),
+    field('area-max-rows-below-rows', [area({ rows: '4', 'max-rows': '2' }), set(rowsOfText(6))], {
+      lines: 4, scrollsInside: true,
+    }),
+    field('area-rows-not-a-number', [area({ rows: 'many' })], { lines: 3, warned: true }),
+    field('area-rows-below-one', [area({ rows: '0' })], { lines: 3, warned: true }),
+    field('area-max-rows-not-a-number', [area({ rows: '2', 'max-rows': 'many' }), set(rowsOfText(5))], {
+      lines: 2, scrollsInside: true, warned: true,
+    }),
+    field('area-max-rows-below-one', [area({ rows: '2', 'max-rows': '0' }), set(rowsOfText(5))], {
+      lines: 2, scrollsInside: true, warned: true,
+    }),
+    field('area-long-line-wraps', [
+      area({ rows: '2', 'max-rows': '8' }, { folds: 4 }), read('lines'), set(longLine),
+    ], { readings: [{ lines: 2 }], lines: 4 }),
+    field('area-width-changes', [
+      area({ rows: '2', 'max-rows': '8', value: longLine }, { folds: 3 }), read('lines'), { do: 'width', folds: 5 },
+      read('lines'), { do: 'width', folds: 3 },
+    ], { readings: [{ lines: 3 }, { lines: 5 }], lines: 3 }),
+    field('area-typeface-arrives', [
+      area({ rows: '2', 'max-rows': '8', value: longLine }, { folds: 3 }), read('lines'),
+      { do: 'typefaceArrives', folds: 5 },
+    ], { readings: [{ lines: 3 }], lines: 5 }),
+    field('area-long-placeholder-counts', [
+      area({ rows: '2', 'max-rows': '8', placeholder: longLine }, { folds: 4 }), read('lines'), focus, type('a'),
+    ], { readings: [{ lines: 4 }], lines: 2, typed: 'a' }),
+    field('area-pulled-higher-not-wider', [area(), read('lines'), { do: 'stretch', lines: 7, wider: true }], {
+      readings: [{ lines: 3 }], lines: 7, widthChanged: false, inPlace: true,
+    }),
+    field('area-pulled-height-stays', [
+      area({ rows: '2', 'max-rows': '10', value: rowsOfText(4) }), { do: 'stretch', lines: 6 }, read('lines'),
+      set(rowsOfText(9)), read('lines'), set('a'),
+    ], { readings: [{ lines: 6 }, { lines: 6 }], lines: 6, value: 'a' }),
+
+    // TA-3: keys
+    field('area-enter-makes-a-line', [area(), focus, type('a'), enterKey, type('b')], {
+      typed: 'a\nb', value: 'a\nb', submits: 0, focused: 'field',
+    }),
+    field('area-enter-in-read-only-sends-nothing', [
+      area({ readonly: true, value: 'a' }), focus, read('focused'), enterKey,
+    ], { readings: [{ focused: 'field' }], submits: 0, typed: 'a' }),
+    field('area-tab-leaves', [area({ value: 'a' }), focus, read('focused'), { do: 'key', key: 'Tab' }], {
+      readings: [{ focused: 'field' }], focused: null, typed: 'a',
+    }),
+
+    // TA-4: lines in the value
+    field('area-breaks-from-the-page', [area(), set('one\r\ntwo\rthree')], {
+      value: 'one\ntwo\nthree', typed: 'one\ntwo\nthree',
+    }),
+    field('area-breaks-from-the-attribute', [area({ value: 'one\r\ntwo\rthree' })], {
+      value: 'one\ntwo\nthree', typed: 'one\ntwo\nthree',
+    }),
+    field('area-breaks-from-a-paste', [area(), focus, { do: 'paste', text: 'one\r\ntwo\rthree' }], {
+      value: 'one\ntwo\nthree', typed: 'one\ntwo\nthree', events: ['input'],
+    }),
+    field('area-blanks-and-empty-lines-stay', [area(), set('\n\n  one  \n\n')], {
+      value: '\n\n  one  \n\n', sent: { note: '\n\n  one  \n\n' },
+    }),
+    field('area-typed-blanks-stay', [area(), focus, type('  one  \n'), leave], {
+      value: '  one  \n', sent: { note: '  one  \n' },
+    }),
+    field('area-markup-stays-text', [area(), set('<b>one</b> &amp; two')], {
+      value: '<b>one</b> &amp; two', typed: '<b>one</b> &amp; two',
+    }),
+
+    // TA-5: reading and copying
+    field('area-read-only-sent-and-copied', [
+      area({ readonly: true, value: 'one\ntwo' }), focus, type('x'), { do: 'copy' },
+    ], { focused: 'field', typed: 'one\ntwo', sent: { note: 'one\ntwo' }, copied: 'one\ntwo' }),
+    field('area-read-only-later', [area(), focus, type('a'), change({ readonly: true }), type('b')], {
+      value: 'a', typed: 'a',
+    }),
+    field('area-read-only-scrolls-with-keys', [
+      area({ readonly: true, rows: '2', value: rowsOfText(8) }), focus, read('scrolled'), { do: 'key', key: 'PageDown' },
+    ], { readings: [{ scrolled: false }], scrolled: true, typed: rowsOfText(8) }),
+    field('area-page-focuses-and-selects', [
+      area({ value: 'one\ntwo' }), call('focus'), read('focused'), call('select'),
+    ], { readings: [{ focused: 'field' }], selected: 'one\ntwo', pageSelection: [0, 7] }),
+    field('area-page-sets-the-cursor', [
+      area({ value: 'abcd' }), call('focus'), { do: 'setCaret', at: 2 }, read('caret', 'pageSelection'), type('X'),
+    ], { readings: [{ caret: 2, pageSelection: [2, 2] }], typed: 'abXcd' }),
+    field('area-page-reads-the-cursor', [area(), focus, type('abc'), { do: 'caret', at: 1 }], {
+      caret: 1, pageSelection: [1, 1],
+    }),
+
+    // TA-6: shared
+    field('area-long-word-wraps', [
+      area({ rows: '2', 'max-rows': '10', value: longWord }, { room: 'narrow' }),
+    ], { sideways: false, fieldSideways: false, inPlace: true, value: longWord }),
   ],
 };

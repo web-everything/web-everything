@@ -1,8 +1,8 @@
-# Text, number, date, time, select and slider fields: how to grade an implementation
+# Text, number, date, time, select and slider fields and the large text box: how to grade an implementation
 
 Suite: `input-family.vectors.ts`, rules IN-1 to IN-13, DT-1 to DT-6 and SE-1 to SE-7 of the Input Family page, and SL-1
-to SL-7 of the Slider page. A case asks only for what a reader or a
-page can observe. It never asks for class names or a markup shape.
+to SL-7 of the Slider page, and TA-1 to TA-6 (the large text box) of the Input Family page. A case asks only for what a
+reader or a page can observe. It never asks for class names or a markup shape.
 
 ## Words
 
@@ -22,10 +22,13 @@ A **slider** is a field whose input is the platform's own range input. Its **thu
 its **line** is what the thumb runs along. Its **words for the value** are what the page gives to say what the number
 means; in a step or a key that says input, the range input is meant.
 
+A **text area** is the large text box: a field for several lines of text. Where a step or a key says input, the
+platform's own control for several lines is meant. A **line** of its height is one line of the text in that control.
+
 ## Steps
 
 - `render`: build one field and wait until it is drawn. `part` is `text-field`, `number-field`, `date-field`,
-  `time-field`, `datetime-field`, `select-field` or `slider`. `attributes` are its settings; a setting with no value of its own is `true`. Set
+  `time-field`, `datetime-field`, `select-field`, `slider` or `text-area`. `attributes` are its settings; a setting with no value of its own is `true`. Set
   them before the field is connected. The field stands in a form, in a page that is in `en`, or in the language that
   `lang` names; on an `en-GB` page a time is written with a 24-hour clock and two digits for the hour.
   `zone` names the time zone that the machine is in; set it before the page starts. With `second`, a second field with
@@ -97,6 +100,25 @@ ended.
   cases, which are allowed ones, and reports a case as incomplete, naming `move`, when it cannot put the thumb there.
 - `together` and `reset` are as for a select field.
 
+Text areas. After every step, and after `render`, the driver waits until the field is drawn and its height is settled.
+A driver that cannot set up or do one of these as said reports the case as incomplete, naming the step or the setting.
+
+- In `render`: `between` is text that the page writes between the field's opening and its end. `folds` is a number:
+  the place of the field is as wide as makes the long line of the case (its value or its placeholder) take exactly that
+  many lines on the screen, with the typeface the page starts with. A shorter line of a case takes one line.
+  `room: "narrow"` is as for a select field.
+- `type` in a text area: a line break in `text` is the Enter key.
+- `key` in a text area: `Enter`, `Tab` or `PageDown`, pressed in the input that has the focus.
+- `set` in a text area: the text is given as it is, with its `\r` and `\n`.
+- `paste`: the reader pastes that `text`, with its `\r` and `\n`, where the cursor is, from the clipboard.
+- `width`: the page makes the place of the field wider or narrower, so that the long line now takes `folds` lines.
+- `typefaceArrives`: a typeface that the page asked for, and that was not there when the field was drawn, is there
+  now; with it the long line takes `folds` lines at the same width.
+- `stretch`: the reader takes hold of the platform's handle on the control and pulls until it shows `lines` lines; with
+  `wider: true` the pointer also goes well to the right. Then the reader lets go.
+- `call`: the page calls that `method` (`focus` or `select`) on the field itself, not on anything inside it.
+- `setCaret`: the page puts the cursor after `at` characters, through the field itself, with nothing selected.
+
 A step that the platform does not allow, such as typing into a disabled field, is still tried, and then does nothing.
 
 ## What a driver returns
@@ -108,7 +130,7 @@ in the expected order, the entries for which the key holds.
 
 | Key | The driver returns |
 |---|---|
-| `sent` | the names and values that the form would send now, as one name to one value |
+| `sent` | the names and values that the form would send now, as one name to one value. A line break in a value is returned as `\n`, however the platform spells it |
 | `inputType` | the type that the input has, as the platform reports it |
 | `valid` | what the validity that the field passes on says of the whole value: valid or not |
 | `checkPasses` | what the field's method that checks without telling the reader returns |
@@ -157,6 +179,14 @@ in the expected order, the entries for which the key holds.
 | `thumbAt` | where the middle of the thumb stands on its way, from the left end (0) to the right end (1), measured on what is drawn and rounded to one decimal |
 | `target` | whether a press anywhere in an area of 24 by 24 CSS pixels around the middle of the thumb (or the platform's own unit) takes the thumb |
 | `standsOut` | which of `line` and `thumb`, in this order, have at least 3 to 1 contrast against what is behind them, measured on what is drawn |
+| `lines` | how many whole lines of text the input has room for, measured on what is drawn: its height inside its padding and border, divided by the height of one of its lines, rounded to the nearest whole number |
+| `scrollsInside` | whether the text is taller than the room the input has and the reader can scroll inside the input to the rest of it, measured on what is drawn |
+| `scrolled` | whether the text in the input has moved up from where it stood when the field was first drawn, measured on what is drawn |
+| `submits` | how many times the form has been sent since the field was built. The form has a button that sends it; the driver counts each sending and keeps the page where it is |
+| `selected` | the text that is selected in the input; an empty text: nothing |
+| `pageSelection` | the two numbers that the page reads from the field itself as the start and the end of the selection, counted in characters of `value`; with nothing selected both are the place of the cursor. Web: `selectionStart` and `selectionEnd` |
+| `fieldSideways` | whether what is inside the input can be scrolled sideways, measured on what is drawn |
+| `widthChanged` | whether the input is now wider or narrower than when the field was first drawn, measured on what is drawn |
 
 Inside `readings`: a key of the table as said there; `badInput` is what the validity that the field passes on says of
 an entry that is no number, or no whole day or time; `atEnd` is which of `less` and `more` say that they can do
@@ -171,6 +201,10 @@ written as a word (`March`; `März` on a `de` page, `มีนาคม` on a `t
 `valid`, `checkPasses`, `onInput`, `badInput`, `limits`. On another platform a driver maps them to what that platform has. A case
 with a key that a driver cannot read is reported as incomplete, with the name of each such key, and never as passed. A
 platform may itself tell that an empty required field is wrong; a driver reports what it reads.
+
+`lines`, `scrollsInside`, `scrolled`, `selected`, `fieldSideways`, `widthChanged`, `stretch`, `folds` and
+`typefaceArrives` need a real browser or a screen. **Web only:** `pageSelection` and the `inputType` of a text area, which
+is `textarea`.
 
 ## Where the slider's expectations come from
 
@@ -1120,6 +1154,166 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | writes the day in English on every page | `date-limit-in-thai` | `text` |
 | does not take a limit that the page changes | `date-limit-comes-while-half-entered` | `invalid` `text` |
 | tells only the second field of a span wrong | `span-limit-comes-while-from-is-half-entered` | `wrongFields` |
+| sends the value under another name | `area-sent-under-its-name` | `sent` |
+| sends the value under another name | `area-typed-blanks-stay` | `sent` |
+| reads every type as text | `area-label-seen-and-pressed` | `inputType` |
+| reads every type as text | `area-type-changes-nothing` | `readings` `inputType` |
+| says an invalid input is valid | `area-checks-are-the-controls` | `readings` |
+| says that the check passes | `area-checks-are-the-controls` | `readings` |
+| keeps an unknown type word | `area-type-changes-nothing` | `inputType` |
+| gives the field no name | `area-label-seen-and-pressed` | `name` |
+| gives the field no name | `area-attributes-change-while-typing` | `name` |
+| does nothing when the label is pressed | `area-label-seen-and-pressed` | `focused` |
+| hides every label | `area-label-seen-and-pressed` | `labelSeen` |
+| shows a label that is to be hidden | `area-label-hidden` | `labelSeen` |
+| names a hidden label to nobody | `area-label-hidden` | `name` |
+| does not warn about a missing label | `area-label-missing` | `warned` |
+| takes the placeholder as the label | `area-placeholder-is-no-label` | `warned` `labelSeen` |
+| does not show the help under the field | `area-help-and-error-told` | `seenBelow` |
+| drops the help while an error is shown | `area-help-and-error-told` | `text` `seenBelow` `descriptionHas` |
+| does not describe the field with the error | `area-help-and-error-told` | `descriptionHas` |
+| does not tell that the field is wrong | `area-help-and-error-told` | `invalid` |
+| does not tell that the field is wrong | `area-error-taken-away` | `readings` |
+| says an error that comes twice | `area-error-comes-while-in-field` | `announced` |
+| says an error that comes as an alert | `area-error-comes-while-in-field` | `announced` |
+| keeps the words of an error taken away | `area-error-taken-away` | `noText` `notSaid` |
+| keeps telling that the field is wrong | `area-error-taken-away` | `invalid` |
+| does not tell that it is required | `area-required-not-wrong-at-start` | `requiredTold` |
+| shows no sign of required | `area-required-not-wrong-at-start` | `requiredSeen` |
+| calls an empty required field wrong at once | `area-required-not-wrong-at-start` | `invalid` |
+| calls an empty required field wrong at once | `area-required-wrong-after-leaving` | `readings` |
+| sends events when the page sets the value | `area-value-set-by-the-page` | `events` |
+| does not show the value the page sets | `area-value-set-by-the-page` | `value` `typed` |
+| does not show the value the page sets | `area-grows-and-shrinks-with-the-page` | `readings` `value` |
+| does not show the value the page sets | `area-max-rows-below-rows` | `scrollsInside` |
+| does not show the value the page sets | `area-max-rows-not-a-number` | `scrollsInside` |
+| does not show the value the page sets | `area-max-rows-below-one` | `scrollsInside` |
+| does not show the value the page sets | `area-long-line-wraps` | `lines` |
+| does not show the value the page sets | `area-pulled-height-stays` | `value` |
+| does not show the value the page sets | `area-breaks-from-the-page` | `value` `typed` |
+| does not show the value the page sets | `area-blanks-and-empty-lines-stay` | `value` `sent` |
+| does not show the value the page sets | `area-markup-stays-text` | `value` `typed` |
+| sends no change event | `area-typing-sends-events` | `events` |
+| sends change twice | `area-typing-sends-events` | `events` |
+| builds the input anew when words change | `area-disabled-later` | `typed` |
+| builds the input anew when words change | `area-attributes-change-while-typing` | `typed` `caret` |
+| builds the input anew when words change | `area-read-only-later` | `value` `typed` |
+| moves the cursor to the end when words change | `area-attributes-change-while-typing` | `caret` |
+| drops the focus when words change | `area-attributes-change-while-typing` | `focused` |
+| drops the attributes it does not know | `area-other-attributes-reach-the-control` | `onInput` |
+| lets a read-only field be typed in | `area-enter-in-read-only-sends-nothing` | `typed` |
+| lets a read-only field be typed in | `area-read-only-sent-and-copied` | `typed` `sent` `copied` |
+| lets a read-only field be typed in | `area-read-only-later` | `value` `typed` |
+| does not send a read-only field | `area-read-only-sent-and-copied` | `sent` |
+| makes read-only text impossible to copy | `area-read-only-sent-and-copied` | `copied` |
+| sends a disabled field | `area-disabled-later` | `sent` |
+| lets a disabled field take the focus | `area-disabled-later` | `focused` |
+| draws no focus mark | `area-focus-is-seen` | `focusSeen` |
+| takes the type the page gives | `area-type-changes-nothing` | `readings` `inputType` |
+| stays wrong once it was wrong | `area-error-taken-away` | `invalid` |
+| takes the text between the tags over the value attribute | `area-value-attribute-before-the-text-between-the-tags` | `value` `typed` |
+| takes the text between the tags as the value | `area-text-between-the-tags` | `value` `typed` |
+| does not warn about text between the tags | `area-text-between-the-tags` | `warned` |
+| does not warn about text between the tags | `area-value-attribute-before-the-text-between-the-tags` | `warned` |
+| does not call an empty required field wrong after it was left | `area-required-wrong-after-leaving` | `invalid` |
+| calls a filled required field wrong after it was left | `select-required-filled-in` | `invalid` |
+| calls a filled required field wrong after it was left | `area-required-filled-is-not-wrong` | `invalid` |
+| does not pass the placeholder to the control | `area-other-attributes-reach-the-control` | `onInput` |
+| shows 2 lines without rows | `area-attributes-change-while-typing` | `readings` |
+| shows 2 lines without rows | `area-three-lines-without-rows` | `lines` |
+| shows 2 lines without rows | `area-pulled-higher-not-wider` | `readings` |
+| does not keep rows as the least | `area-attributes-change-while-typing` | `readings` `lines` |
+| does not keep rows as the least | `area-rows-without-text` | `lines` |
+| does not keep rows as the least | `area-three-lines-without-rows` | `lines` |
+| does not keep rows as the least | `area-grows-to-max-rows` | `readings` |
+| does not keep rows as the least | `area-grows-and-shrinks-with-the-page` | `lines` |
+| does not keep rows as the least | `area-rows-not-a-number` | `lines` |
+| does not keep rows as the least | `area-rows-below-one` | `lines` |
+| does not keep rows as the least | `area-long-line-wraps` | `readings` |
+| does not keep rows as the least | `area-long-placeholder-counts` | `lines` |
+| does not keep rows as the least | `area-pulled-higher-not-wider` | `readings` |
+| does not grow with its text | `area-grows-to-max-rows` | `readings` `lines` |
+| does not grow with its text | `area-grows-and-shrinks-with-the-page` | `readings` |
+| does not grow with its text | `area-long-line-wraps` | `lines` |
+| does not grow with its text | `area-width-changes` | `readings` `lines` |
+| does not grow with its text | `area-typeface-arrives` | `readings` `lines` |
+| does not grow with its text | `area-long-placeholder-counts` | `readings` |
+| grows past max-rows | `area-grows-to-max-rows` | `lines` `scrollsInside` |
+| grows past max-rows | `area-max-rows-below-rows` | `lines` `scrollsInside` |
+| grows without max-rows | `area-does-not-grow-without-max-rows` | `lines` `scrollsInside` |
+| grows without max-rows | `area-read-only-scrolls-with-keys` | `scrolled` |
+| does not grow when the page sets the value | `area-grows-and-shrinks-with-the-page` | `readings` |
+| does not grow when the page sets the value | `area-long-line-wraps` | `lines` |
+| does not shrink again | `area-grows-and-shrinks-with-the-page` | `lines` |
+| does not shrink again | `area-width-changes` | `lines` |
+| does not shrink again | `area-long-placeholder-counts` | `lines` |
+| lets max-rows win below rows | `area-max-rows-below-rows` | `lines` |
+| takes a rows that is no number as 1 | `area-rows-not-a-number` | `lines` |
+| takes a rows of 0 as 1 | `area-rows-below-one` | `lines` |
+| grows without limit for a max-rows that is no number | `area-max-rows-not-a-number` | `lines` `scrollsInside` |
+| does not warn about a bad rows | `area-rows-not-a-number` | `warned` |
+| does not warn about a bad rows | `area-rows-below-one` | `warned` |
+| does not warn about a bad max-rows | `area-max-rows-not-a-number` | `warned` |
+| does not warn about a bad max-rows | `area-max-rows-below-one` | `warned` |
+| counts only the line breaks | `area-long-line-wraps` | `lines` |
+| counts only the line breaks | `area-width-changes` | `readings` `lines` |
+| counts only the line breaks | `area-typeface-arrives` | `readings` `lines` |
+| counts only the line breaks | `area-long-placeholder-counts` | `readings` |
+| does not grow for a long placeholder | `area-long-placeholder-counts` | `readings` |
+| keeps the height of the placeholder once there is text | `area-long-placeholder-counts` | `lines` |
+| keeps the height when the width changes | `area-width-changes` | `readings` |
+| keeps the height when the typeface arrives | `area-typeface-arrives` | `lines` |
+| cuts off the text that does not fit | `area-grows-to-max-rows` | `scrollsInside` |
+| cuts off the text that does not fit | `area-does-not-grow-without-max-rows` | `scrollsInside` |
+| cuts off the text that does not fit | `area-max-rows-below-rows` | `scrollsInside` |
+| cuts off the text that does not fit | `area-max-rows-not-a-number` | `scrollsInside` |
+| cuts off the text that does not fit | `area-max-rows-below-one` | `scrollsInside` |
+| cuts off the text that does not fit | `area-read-only-scrolls-with-keys` | `scrolled` |
+| grows after the reader has pulled it | `area-pulled-height-stays` | `readings` |
+| shrinks after the reader has pulled it | `area-pulled-higher-not-wider` | `lines` |
+| shrinks after the reader has pulled it | `area-pulled-height-stays` | `readings` `lines` |
+| cannot be pulled higher | `area-pulled-higher-not-wider` | `lines` |
+| cannot be pulled higher | `area-pulled-height-stays` | `readings` `lines` |
+| can be pulled wider | `area-pulled-higher-not-wider` | `widthChanged` `inPlace` |
+| sends the form on Enter | `area-enter-makes-a-line` | `submits` |
+| sends the form on Enter | `area-enter-in-read-only-sends-nothing` | `submits` |
+| sends the form on Enter in a read-only field | `area-enter-in-read-only-sends-nothing` | `submits` |
+| makes no line on Enter | `area-sent-under-its-name` | `sent` `value` |
+| makes no line on Enter | `area-typing-sends-events` | `value` `events` |
+| makes no line on Enter | `area-attributes-change-while-typing` | `typed` |
+| makes no line on Enter | `area-grows-to-max-rows` | `readings` `lines` `scrollsInside` |
+| makes no line on Enter | `area-does-not-grow-without-max-rows` | `scrollsInside` `typed` |
+| makes no line on Enter | `area-enter-makes-a-line` | `typed` `value` |
+| makes no line on Enter | `area-typed-blanks-stay` | `value` `sent` |
+| takes Tab as a character | `area-tab-leaves` | `focused` `typed` |
+| keeps the carriage returns of the page | `area-breaks-from-the-page` | `value` `typed` |
+| keeps the carriage returns of the page | `area-breaks-from-the-attribute` | `value` `typed` |
+| keeps the carriage returns of a paste | `area-breaks-from-a-paste` | `value` `typed` |
+| keeps a carriage return that stands alone | `area-breaks-from-the-page` | `value` `typed` |
+| keeps a carriage return that stands alone | `area-breaks-from-the-attribute` | `value` `typed` |
+| keeps a carriage return that stands alone | `area-breaks-from-a-paste` | `value` `typed` |
+| joins the lines in what it sends | `area-sent-under-its-name` | `sent` |
+| joins the lines in what it sends | `area-blanks-and-empty-lines-stay` | `sent` |
+| joins the lines in what it sends | `area-typed-blanks-stay` | `sent` |
+| joins the lines in what it sends | `area-read-only-sent-and-copied` | `sent` |
+| trims the start of the value | `area-blanks-and-empty-lines-stay` | `value` `sent` |
+| trims the start of the value | `area-typed-blanks-stay` | `value` `sent` |
+| trims the end of the value | `area-blanks-and-empty-lines-stay` | `value` `sent` |
+| trims the end of the value | `area-typed-blanks-stay` | `value` `sent` |
+| trims the text when the reader leaves | `area-typed-blanks-stay` | `value` `sent` |
+| reads the value as markup | `area-markup-stays-text` | `value` `typed` |
+| does not scroll a read-only field with the keys | `area-read-only-scrolls-with-keys` | `scrolled` |
+| keeps the focus out of a read-only field | `area-enter-in-read-only-sends-nothing` | `readings` |
+| keeps the focus out of a read-only field | `area-read-only-sent-and-copied` | `focused` |
+| keeps the focus out of a read-only field | `area-read-only-scrolls-with-keys` | `scrolled` |
+| does not pass focus() to the control | `area-page-focuses-and-selects` | `readings` |
+| does not pass select() to the control | `area-page-focuses-and-selects` | `selected` `pageSelection` |
+| tells the page no selection | `area-page-focuses-and-selects` | `pageSelection` |
+| tells the page no selection | `area-page-sets-the-cursor` | `readings` |
+| tells the page no selection | `area-page-reads-the-cursor` | `pageSelection` |
+| does not pass on the cursor place that the page sets | `area-page-sets-the-cursor` | `readings` `typed` |
+| lets a long word widen the page | `area-long-word-wraps` | `sideways` `inPlace` |
+| lets a long word scroll the field sideways | `area-long-word-wraps` | `fieldSideways` |
 
 ## Running them against an implementation
 
@@ -1167,6 +1361,12 @@ need a real browser; elsewhere report those cases as not run.
 | SL-5 | `slider-max-grows` `slider-max-falls-below-the-value` `slider-min-rises-above-the-value` `slider-min-moves-by-half-a-step` `slider-max-grows-during-a-pull` `slider-max-falls-during-a-pull` | where the thumb and the value stand while a pull goes on after a limit has changed: a part may hold the new limit until the reader lets go |
 | SL-6 | `slider-right-to-left-starts-on-the-right` `slider-right-to-left-up-and-down` | which of ArrowLeft and ArrowRight makes more on a right-to-left page: browsers differ |
 | SL-7 | `slider-thumb-large-enough` `slider-line-and-thumb-stand-out` `slider-line-and-thumb-stand-out-on-a-dark-page` `slider-long-label-in-a-narrow-place` `slider-long-words-in-a-narrow-place` `slider-long-label-and-words-in-a-narrow-place` | that the slider's words are never hidden by the page (PP-3): the page's duty |
+| TA-1 | `area-label-seen-and-pressed` `area-label-hidden` `area-label-missing` `area-placeholder-is-no-label` `area-help-and-error-told` `area-error-comes-while-in-field` `area-error-taken-away` `area-required-not-wrong-at-start` `area-required-wrong-after-leaving` `area-required-filled-is-not-wrong` `area-checks-are-the-controls` `area-sent-under-its-name` `area-disabled-later` `area-value-set-by-the-page` `area-typing-sends-events` `area-other-attributes-reach-the-control` `area-type-changes-nothing` `area-attributes-change-while-typing` `area-text-between-the-tags` `area-value-attribute-before-the-text-between-the-tags` `area-focus-is-seen` | autofill and undo; the method that reports a check to the reader; what a warning says; a change of `disabled` or `required` while the reader types |
+| TA-2 | `area-rows-without-text` `area-three-lines-without-rows` `area-grows-to-max-rows` `area-does-not-grow-without-max-rows` `area-grows-and-shrinks-with-the-page` `area-max-rows-below-rows` `area-rows-not-a-number` `area-rows-below-one` `area-max-rows-not-a-number` `area-max-rows-below-one` `area-long-line-wraps` `area-width-changes` `area-typeface-arrives` `area-long-placeholder-counts` `area-pulled-height-stays` | a number that is not whole; a number below 0; `rows` or `max-rows` changed to a bad number later |
+| TA-3 | `area-enter-makes-a-line` `area-enter-in-read-only-sends-nothing` `area-tab-leaves` | Enter or Tab with another key held; an input method that uses Enter to take a word |
+| TA-4 | `area-breaks-from-the-page` `area-breaks-from-the-attribute` `area-breaks-from-a-paste` `area-blanks-and-empty-lines-stay` `area-typed-blanks-stay` `area-markup-stays-text` | how the platform spells a line break in what a form really sends |
+| TA-5 | `area-read-only-sent-and-copied` `area-read-only-later` `area-read-only-scrolls-with-keys` `area-page-focuses-and-selects` `area-page-sets-the-cursor` `area-page-reads-the-cursor` | scrolling with other keys than PageDown; selecting part of the text with the pointer or the keys: the platform's own |
+| TA-6 | `area-long-word-wraps` `area-pulled-higher-not-wider` | PP-3 to PP-5: a person looks |
 
 Also not graded: dark pages (but for the slider's line and thumb), the size of a button (PP-4) and colours (PP-5, but
 for the contrast of the slider's line and thumb).

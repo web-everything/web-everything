@@ -1,9 +1,10 @@
 <h2>Input Family</h2>
 <p>Native-first over the text-ish <code>&lt;input&gt;</code> family. The elements described by rules below are the
-<strong>text field</strong> (<code>we-text-field</code>), the <strong>number field</strong>
+<strong>text field</strong> (<code>we-text-field</code>), the <a href="#input-rules-area">large text box</a>
+(<code>we-text-area</code>), the <strong>number field</strong>
 (<code>we-number-input</code>), the fields for <a href="#input-rules-date">date and time</a> and the
 <a href="#input-rules-select">select field</a> (<code>we-select-field</code>): each is the platform's own control,
-an <code>&lt;input&gt;</code> or a <code>&lt;select&gt;</code>, with words around it.
+an <code>&lt;input&gt;</code>, a <code>&lt;textarea&gt;</code> or a <code>&lt;select&gt;</code>, with words around it.
 Currency, phone and masked fields are <a href="#input-planned">planned</a>. It realizes the
 <a href="/intents/input/">input</a> intent. Sliced from the
 <a href="/backlog/468-form-control-block-inventory-datepicker-timepicker-input-fam/">form-control
@@ -85,8 +86,23 @@ should all be seen, the page takes the segmented control.</p>
 </script>
 {% endhighlight %}
 
+<h4 id="input-rules-area">Several lines of text</h4>
+<ul>
+  <li id="ta-1"><strong>TA-1 The same field.</strong> <code>we-text-area</code> is a field like the text field: <a href="#in-1">IN-1</a> to <a href="#in-8">IN-8</a> hold word for word. The control is the platform's own <code>&lt;textarea&gt;</code>, where they say input; a <code>type</code> given by the page changes nothing. With <code>required</code>, an empty one is told to be wrong once the reader has left it. It starts at the <code>value</code> attribute, as the text field does. Text between the tags is no value; the developer is warned.</li>
+  <li id="ta-2"><strong>TA-2 Height.</strong> It shows <code>rows</code> lines at least (3 without it) and grows with the text up to <code>max-rows</code>, then it scrolls inside. Without <code>max-rows</code> it doesn't grow. It grows also when the page sets the value, and shrinks again. A <code>max-rows</code> below <code>rows</code> counts as <code>rows</code>. A number that is none, or below 1, counts as not given, and the developer is warned. A long <code>placeholder</code> counts as text for the height, because it must be readable. The height is right again when the width changes and when the typeface has arrived. Once the reader has pulled the field, it keeps that height and no longer grows or shrinks by itself.</li>
+  <li id="ta-3"><strong>TA-3 Keys.</strong> <kbd>Enter</kbd> makes a new line and never sends the form. <kbd>Tab</kbd> leaves the field.</li>
+  <li id="ta-4"><strong>TA-4 Lines in the value.</strong> <code>value</code> has <code>\n</code> for each line break, whatever the page or the clipboard gave; what a form sends is the platform's own spelling. Spaces and empty lines at the start and the end stay.</li>
+  <li id="ta-5"><strong>TA-5 Reading and copying.</strong> With <code>readonly</code> the reader can go in, scroll with the keys, select and copy. <code>focus()</code>, <code>select()</code> and the place of the cursor reach the platform's control.</li>
+  <li id="ta-6"><strong>TA-6 Shared.</strong> <a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a> hold. A long word without a blank wraps; neither the field nor the page scrolls sideways. The reader may pull it higher, not wider.</li>
+</ul>
+<p>A note of two lines that grows up to eight:</p>
+{% highlight "html" %}
+<we-text-area label="Note for the driver" name="note" rows="2" max-rows="8" help="Where to leave the parcel"></we-text-area>
+{% endhighlight %}
+
 <h3 id="input-left-out">Left out for now</h3>
-<p>Several lines of text, currency, phone and other masks, a formatted read-out beside the number, showing a
+<p>A count of what is left in the large text box, a limit with words of its own there (<code>maxlength</code> goes to
+the platform, which cuts a pasted text), formatted text, colours in code, currency, phone and other masks, a formatted read-out beside the number, showing a
 password, a counter, async checks, a summary of a form's errors, a clear button and <kbd>Escape</kbd> in search
 fields, which decimal sign is taken (the browser decides), and a place for the page's own content beside the field.</p>
 

@@ -58,7 +58,7 @@ taken from `expect`. Prove the driver first: for each key, one sample that break
 | `roles` | for `previous` and for `next`: what the control is told as, `button` or `link`; `null` when it is not there |
 | `unavailable` | of `previous` and `next`, those that are there and are told as not available, in that order |
 | `stops` | after the last step, the driver puts the focus on `before` and presses `Tab` until `after` has it: what of the part had the focus, in order, by name (`gap` for the sign) |
-| `goes` | for `previous` and for `next`: the address that the control leads to, written as its path, then `?` and its query pairs sorted by name (pairs of one name keep their order), then `#` and what follows it if there is any; `null` when it has no address |
+| `goes` | for `previous` and for `next`: the address that the control leads to, written as its path, then `?` and its query pairs sorted by name (pairs of one name keep their order), each name and value as the platform reads it out of the address (decoded; on the web, as `URLSearchParams` gives it), then `#` and what follows it if there is any; `null` when it has no address |
 | `numberGoes` | for each number control drawn, in order, its address, written as for `goes`; `null` for one that has none |
 | `places` | what is seen of the numbers, in order: each page number as a number, and `gap` for each sign; empty: no numbers |
 | `numberNames` | the accessible names of the number controls, in order |
@@ -513,6 +513,14 @@ The case names are short for `pagination/pages/<name>`.
 | gives next no name for styling | `the-names-for-styling` | `readings` |
 | gives the numbers no name for styling | `the-names-for-styling` | `readings` |
 | gives the sign no name for styling | `the-names-for-styling` | `readings` |
+| makes buttons although there is a param | `a-query-with-signs-in-a-value` | `goes` |
+| makes buttons although there is a param | `the-old-parameter-in-another-spelling` | `goes` |
+| drops the rest of the query | `a-query-with-signs-in-a-value` | `goes` |
+| drops the rest of the query | `the-old-parameter-in-another-spelling` | `goes` |
+| adds the parameter beside the old one | `a-query-with-signs-in-a-value` | `goes` |
+| adds the parameter beside the old one | `the-old-parameter-in-another-spelling` | `goes` |
+| ends the query at a second question mark | `a-query-with-signs-in-a-value` | `goes` |
+| knows the old parameter only by its plain spelling | `the-old-parameter-in-another-spelling` | `goes` |
 
 ## Running them against an implementation
 
@@ -529,7 +537,7 @@ browser; elsewhere report those cases as not run.
 | PG-2 | `the-first-page` `a-middle-page` `the-last-page` `one-page` `a-total-of-0` `no-label` `the-focus-on-next-when-it-turns-unavailable` `the-focus-on-previous-when-it-turns-unavailable` `the-controls-that-go-take-the-focus-with-them` `a-total-of-0-takes-the-focus-with-it` `the-last-page-without-a-total` `last-counts-for-nothing-with-a-total` `the-size-of-the-controls` | where the parts stand among one another; a part that was never drawn because its total was 0 and gets one later; a one-page part without `label`; that several on one page have a `label` each: the page's duty |
 | PG-3 | `a-full-page` `a-short-last-page` `one-record-on-the-last-page` `a-page-without-a-total` `the-last-page-without-a-total-says-from` `one-page-without-a-total` `thousands-in-english` `thousands-in-german` | the words for "of" and "from" in other languages; which dash another language writes |
 | PG-4 | `a-press-asks-and-changes-nothing` `previous-asks-for-the-page-before` `two-presses-before-the-host-answers` `the-host-sets-the-page` `the-event-bubbles` | `Space` on a button; a press on the number control of the page asked for and not yet shown |
-| PG-5 | `the-controls-are-links` `a-link-without-a-query` `a-parameter-of-another-name` `following-a-link-sends-no-event` `the-page-cancels-the-click` `a-link-that-is-not-available` `the-focus-on-a-link-that-turns-unavailable` | a modifier key, a new tab and the middle button, which are the platform's; a router that follows a link in place; a press on the current number in link form |
+| PG-5 | `the-controls-are-links` `a-link-without-a-query` `a-parameter-of-another-name` `a-query-with-signs-in-a-value` `the-old-parameter-in-another-spelling` `following-a-link-sends-no-event` `the-page-cancels-the-click` `a-link-that-is-not-available` `the-focus-on-a-link-that-turns-unavailable` | a modifier key, a new tab and the middle button, which are the platform's; a router that follows a link in place; a press on the current number in link form |
 | PG-6 | `the-first-drawing-says-nothing` `a-change-is-said-once` `the-same-value-says-nothing` `a-new-page-size-is-said` `a-new-total-is-said` `a-change-without-a-total-is-said` `the-focus-stays-on-next-to-the-last-page` `the-focus-elsewhere-stays` `the-focus-on-a-number-that-stays` `the-focus-on-a-number-that-goes` | the words of what is said without a total, beyond its numbers; what is said when a change leaves only the range or nothing, or when only `last` changes |
 | PG-7 | `two-pages` `seven-pages-at-the-start` `seven-pages-at-the-end` `eight-pages-at-the-start` `eight-pages-past-the-middle` `a-hundred-pages-at-the-start` `a-hundred-pages-near-the-start` `a-hundred-pages-in-the-middle` `a-hundred-pages-near-the-end` `a-hundred-pages-at-the-end` `as-many-places-on-every-page` `one-page-has-no-numbers` `a-number-asks-for-its-page` `a-press-on-the-current-number-and-on-the-sign` `the-numbers-are-links` `a-row-of-numbers-that-just-fits` `no-room-for-the-numbers` `room-again` `the-focus-when-the-numbers-go` `the-focus-when-the-numbers-go-on-the-last-page` `numbered-without-a-total` | the order of the controls with `Tab` beyond Previous, the numbers, Next; a place that changes while the text size or the typeface changes; a width within one unit of `needed`; how the sign looks |
 | PG-8 | `a-label-with-markup-stays-words` `the-size-of-the-controls` `the-names-for-styling` `a-hundred-pages-in-the-middle` | that nothing is hidden by the page (PP-3), and colours and dark pages (PP-5): both are asked of the page that styles the part, and need the page's theme |
