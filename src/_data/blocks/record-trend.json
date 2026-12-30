@@ -4,6 +4,11 @@
   "status": "draft",
   "type": "Component",
   "summary": "A read-only trend: the readings of one number in their order as a small line without axes, with the last reading as text beside it. The line is one picture with one name. The shared record value rules are on the Record Table page.",
+  "implementedBy": "@frontierui/blocks/record-trend/index.ts",
+  "exports": [
+    "RecordTrendElement",
+    "registerRecordTrend"
+  ],
   "tagName": "we-record-trend",
   "relatedProject": "webblocks",
   "dependsOn": [],

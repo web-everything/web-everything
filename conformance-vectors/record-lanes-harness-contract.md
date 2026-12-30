@@ -197,7 +197,7 @@ those cases as not run.
 | RV-5 | `tones/*` | |
 | RV-6 | `links/*` | link objects, lane links; the record table's suite holds the detail |
 | RV-7 | `links/only-a-web-address-is-linked-and-says-where-it-leads` | link objects and their warnings |
-| RV-8 | `links/a-refused-link-keeps-its-label-and-says-so` | whether an address that is not for the web, given as a text, is also said to be not allowed |
+| RV-8 | `links/a-refused-link-keeps-its-label-and-says-so`, `links/a-refused-address-is-not-followed`, `links/only-a-web-address-is-linked-and-says-where-it-leads` | |
 | RV-9 | | the lanes take no duration |
 | RV-10 | `text/host-text-is-never-markup` | a second text, lane notes and the `empty` text as markup |
 | RV-11 | | the form of a date or a number in a language, and the language of the part's own words |
