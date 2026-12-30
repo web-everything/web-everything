@@ -149,12 +149,85 @@ describe('the locked build: what each container gets', () => {
     // Whole and exact: `set -e` first, and nothing that swallows a failure.
     expect(script('fetch packages')).toBe(`set -e\ncd ${HOME}/frontierui\nnpm ci --ignore-scripts\n`
       + `cd ${HOME}/web-everything\nnpm ci --ignore-scripts`);
-    expect(script('install scripts')).toBe(`set -e\ncd ${HOME}/frontierui\nnpm rebuild\ncd ${HOME}/web-everything\nnpm rebuild`);
+    const install = 'npm rebuild\n'
+      + 'npm run --if-present --ignore-scripts prepublish\n'
+      + 'npm run --if-present --ignore-scripts preprepare\n'
+      + 'npm run --if-present --ignore-scripts prepare\n'
+      + 'npm run --if-present --ignore-scripts postprepare';
+    for (const mode of ['site', 'visual']) {
+      expect(planOf(mode).find(step => step.name === 'install scripts').argv.at(-1))
+        .toBe(`set -e\ncd ${HOME}/frontierui\n${install}\ncd ${HOME}/web-everything\n${install}`);
+    }
     expect(planOf('visual').find(step => step.name === 'fetch packages').argv.at(-1))
       .toContain(`npm install --no-save --ignore-scripts --prefix ${HOME}/serve serve@14.2.4`);
     expect(script('page build')).toBe(`set -e\ncd ${HOME}/frontierui\nnpm run build:tools\n`
       + `cd ${HOME}/web-everything\nnpm run build:docs\ncp -R _site/. /out/`);
   });
+
+  const rootLifecycle = (hooks, failIn) => {
+    const repositories = ['frontierui', 'web-everything'];
+    const env = {
+      ...process.env, HOME: dir, npm_config_cache: join(dir, 'cache'), npm_config_offline: 'true',
+      npm_config_audit: 'false', npm_config_fund: 'false', npm_config_ignore_scripts: 'false',
+    };
+    const execute = (step, expectedStatus = 0) => {
+      const script = planOf('site').find(item => item.name === step).argv.at(-1);
+      const done = spawnSync('sh', ['-c', script.replaceAll(HOME, `'${dir.replaceAll("'", "'\\''")}'`)], {
+        cwd: dir, env, encoding: 'utf8', timeout: 30_000,
+      });
+      expect(done.status, done.stderr || done.stdout).toBe(expectedStatus);
+    };
+    for (const name of repositories) {
+      const root = join(dir, name);
+      mkdirSync(root);
+      writeFileSync(join(root, 'package.json'), JSON.stringify({
+        name, version: '1.0.0',
+        scripts: Object.fromEntries(hooks.map(hook => [hook, 'node lifecycle.cjs'])),
+      }));
+      writeFileSync(join(root, 'package-lock.json'), JSON.stringify({
+        name, version: '1.0.0', lockfileVersion: 3, requires: true,
+        packages: { '': { name, version: '1.0.0', hasInstallScript: true } },
+      }));
+    }
+    execute('fetch packages');
+    for (const name of repositories) {
+      expect(existsSync(join(dir, name, 'hooks.log'))).toBe(false);
+      // Only now do the sources arrive; every hook needs this file to run.
+      writeFileSync(join(dir, name, 'lifecycle.cjs'), `
+require('node:fs').appendFileSync('hooks.log', process.env.npm_lifecycle_event + '\\n');
+if (${JSON.stringify(name === failIn)} && process.env.npm_lifecycle_event === 'prepare') process.exit(7);
+`);
+    }
+    const logged = name => existsSync(join(dir, name, 'hooks.log'))
+      ? readFileSync(join(dir, name, 'hooks.log'), 'utf8').trim().split('\n') : [];
+    return { execute, logged, repositories };
+  };
+
+  const ROOT_HOOKS = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'];
+  it('replays the root install lifecycle after sources arrive', () => {
+    const { execute, logged, repositories } = rootLifecycle(ROOT_HOOKS);
+    execute('install scripts');
+    for (const name of repositories) {
+      expect(logged(name), name).toEqual(ROOT_HOOKS);
+    }
+  }, 60_000);
+
+  it.each([
+    ['no root hooks', []],
+    ['prepare companions without prepare', ['prepublish', 'preprepare', 'postprepare']],
+  ])('replays the offline install with %s', (_label, hooks) => {
+    const { execute, logged, repositories } = rootLifecycle(hooks);
+    execute('install scripts');
+    for (const name of repositories) expect(logged(name), name).toEqual(hooks);
+  }, 60_000);
+
+  it.each(['frontierui', 'web-everything'])('stops the offline phase when %s prepare fails', failIn => {
+    const { execute, logged } = rootLifecycle(ROOT_HOOKS, failIn);
+    execute('install scripts', 7);
+    expect(logged(failIn)).toEqual(ROOT_HOOKS.slice(0, -1));
+    if (failIn === 'frontierui') expect(logged('web-everything')).toEqual([]);
+    else expect(logged('frontierui')).toEqual(ROOT_HOOKS);
+  }, 60_000);
 
   it('visual: takes the screenshots anew, in the pinned Playwright image, and hands them out', () => {
     const { argv } = planOf('visual').at(-1);
