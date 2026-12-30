@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { planRulingNeededLabel, sweepRulingNeededLabels } from '../ruling-needed-sweep.mjs';
 import { rulingNeededRow } from '../../operations/operator-queue.mjs';
@@ -20,7 +21,7 @@ describe('advisory:ruling-needed label', () => {
   });
   it('the operator sending the PR back after the record is a ruling: the label comes off, no row (live #3771, #3881, #3833)', () => {
     const sendBack = { body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\n## Operator ruling: send back to fix (block)',
-      createdAt: '2026-10-03T09:00:00Z', author: { login: 'chalbert' } };
+      createdAt: '2026-10-03T09:00:00Z', author: { login: 'chalbert', ...gqlAccount('chalbert') } };
     const labelled = parked({ labels: [{ name: 'review:human' }, { name: RULING_NEEDED_LABEL }], comments: [...parked().comments, sendBack] });
     expect(planRulingNeededLabel(labelled).action).toBe('remove');
     expect(rulingNeededRow(repo, labelled)).toBeNull();

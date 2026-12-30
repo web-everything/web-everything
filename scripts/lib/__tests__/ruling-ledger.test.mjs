@@ -1,3 +1,4 @@
+import { gqlAccount, numberOurAccounts } from './helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -28,7 +29,7 @@ function record({ head, runId, summary = SUMMARY, file, rulings = [], extra }) {
       result: r.result, rationale: r.rationale ?? 'no', evidence: r.evidence ?? ['e'], ...(r.card ? { card: r.card } : {}),
       ...(r.supersedes ? { supersedes: r.supersedes } : {}) })) };
 }
-const comment = (rec, n, login = 'web-everything') => ({ body: renderReferralRecord(rec), createdAt: t(n), author: { login } });
+const comment = (rec, n, login = 'web-everything') => ({ body: renderReferralRecord(rec), createdAt: t(n), author: { login, ...gqlAccount(login) } });
 const block = { result: 'block', rationale: 'pointer files must be listed; do not ship without them' };
 
 describe('rulingNeeded', () => {
@@ -38,7 +39,7 @@ describe('rulingNeeded', () => {
       actor: 'chalbert', channel: 'test', reason: 'not a defect', at: t(6), clearerId: '',
       rulings: [{ runId: r.runId, key: r.referrals[0].key, result: 'not-real' }] });
     expect(rulingNeeded({ headRefOid: H1, comments: [comment(r, 5),
-      { body, author: { login: 'chalbert' } }] })).toBeNull();
+      { body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }] })).toBeNull();
   });
   it('lists pending findings of the current head with file and summary, and when it began', () => {
     const need = rulingNeeded({ headRefOid: H1, comments: [comment(record({ head: H1, runId: 'run-1' }), 5)] });
@@ -136,12 +137,12 @@ describe('ignoredRulings', () => {
     const overrule = buildOperatorRulingComment({ version: 1, repo, pr: r2.pr, head: H2, actor: 'chalbert',
       channel: 'test', reason: 'fixed', at: t(12), clearerId: '',
       rulings: [{ runId: r2.runId, key: r2.referrals[0].key, result: 'not-real' }] });
-    const comments = [...history, comment(r2, 10), { body: overrule, author: { login: 'chalbert' }, createdAt: t(12) },
+    const comments = [...history, comment(r2, 10), { body: overrule, author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: t(12) },
       comment(record({ head: H3, runId: 'run-3' }), 20)];
     expect(ignoredRulings({ headRefOid: H3, comments })).toBeNull();
   });
   describe('what an operator overrule does NOT overrule', () => {
-    const opNotReal = (rec, n) => ({ author: { login: 'chalbert' }, createdAt: t(n),
+    const opNotReal = (rec, n) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: t(n),
       body: buildOperatorRulingComment({ version: 1, repo, pr: rec.pr, head: rec.head, actor: 'chalbert', channel: 'test',
         reason: 'not a defect', at: t(n), clearerId: '', rulings: [{ runId: rec.runId, key: rec.referrals[0].key, result: 'not-real' }] }) });
     it('a reviewer block recorded AFTER the operator overrule stands (ordering)', () => {
@@ -178,7 +179,7 @@ describe('ignoredRulings', () => {
     // reviewer block -> operator not-real -> operator block: the LATEST operator ruling decides, so the block stands.
     it.each([false, true])('a later operator block withdraws an intervening operator not-real overrule (carried block: %s)', (carriedBlock) => {
       const r1 = record({ head: H1, runId: 'run-1' });
-      const opBlock = (rec, n) => ({ author: { login: 'chalbert' }, createdAt: t(n),
+      const opBlock = (rec, n) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: t(n),
         body: buildOperatorRulingComment({ version: 1, repo, pr: rec.pr, head: rec.head, actor: 'chalbert', channel: 'test',
           reason: 'it is real after all', at: t(n), clearerId: '', rulings: [{ runId: rec.runId, key: rec.referrals[0].key, result: 'block' }] }) });
       const r3 = record({ head: H3, runId: 'run-3' });
@@ -200,7 +201,7 @@ describe('ignoredRulings', () => {
   });
   // {reviewer block on an earlier head} x {what settles the finding on THIS head}.
   describe('a finding the operator settled on this head is never an ignored ruling', () => {
-    const opComment = (rec, head, result, n) => ({ author: { login: 'chalbert' }, createdAt: t(n),
+    const opComment = (rec, head, result, n) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: t(n),
       body: buildOperatorRulingComment({ version: 1, repo, pr: rec.pr, head, actor: 'chalbert', channel: 'test',
         reason: 'settled', at: t(n), clearerId: '', rulings: [{ runId: rec.runId, key: rec.referrals[0].key, result }] }) });
     const r1 = () => record({ head: H1, runId: 'run-1' });
@@ -230,7 +231,7 @@ describe('ignoredRulings', () => {
         const key = record({ head: H2, runId: 'run-2' }).referrals[0].key;
         const r2 = { ...record({ head: H2, runId: 'run-2' }), carried: [{ key, reason: REFERRAL_CARRY_REASON,
           from: { head: H1, runId: 'run-1', key }, result, ...(result === 'card' ? { card: 'we:backlog/1234-x.md' } : {}) }] };
-        const op = { author: { login: 'chalbert' }, createdAt: t(2),
+        const op = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: t(2),
           body: buildOperatorRulingComment({ version: 1, repo, pr: r1().pr, head: H1, actor: 'chalbert', channel: 'test',
             reason: 'settled', at: t(2), clearerId: '',
             rulings: [{ runId: 'run-1', key, result, ...(result === 'card' ? { card: 'we:backlog/1234-x.md' } : {}) }] }) };
@@ -255,7 +256,7 @@ describe('ignoredRulings', () => {
       const key = record({ head: H2, runId: 'run-2' }).referrals[0].key;
       const r2 = { ...record({ head: H2, runId: 'run-2' }), carried: [{ key, reason: REFERRAL_CARRY_REASON,
         from: { head: H1, runId: 'run-1', key }, result: was, ...(wasCard ? { card: wasCard } : {}) }] };
-      const op = (result, card, n) => ({ author: { login: 'chalbert' }, createdAt: t(n),
+      const op = (result, card, n) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: t(n),
         body: buildOperatorRulingComment({ version: 1, repo, pr: r1().pr, head: H1, actor: 'chalbert', channel: 'test',
           reason: 'settled', at: t(n), clearerId: '', rulings: [{ runId: 'run-1', key, result, ...(card ? { card } : {}) }] }) });
       const [first, blockRecord] = history;
@@ -313,7 +314,7 @@ describe('ignoredRulings', () => {
     const comments = [...history, comment(record({ head: H2, runId: 'run-2' }), 20)];
     const ig = ignoredRulings({ headRefOid: H2, comments });
     expect(ig.sentBack).toBe(false);
-    const notice = { body: renderRulingNotAddressed(ig), createdAt: t(21), author: { login: 'web-everything' } };
+    const notice = { body: renderRulingNotAddressed(ig), createdAt: t(21), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     expect(ignoredRulings({ headRefOid: H2, comments: [...comments, notice] }).sentBack).toBe(true);
     expect(hasSentBack([{ ...notice, author: { login: 'stranger' } }], H2)).toBe(false);
     expect(hasSentBack([notice], H3)).toBe(false);
@@ -333,8 +334,8 @@ describe('ignoredRulings', () => {
 // ruled not-real (fixed) with line evidence. A block from an older head is satisfied by such a ruling; only a block
 // genuinely re-raised on the current head (unruled, or ruled block again) counts as "came back".
 describe('ignoredRulings — an older-head block the current-head reviewer ruled not-real with evidence (held item 141)', () => {
-  const fixture = (name) => JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'conveyor', '__tests__', 'fixtures', name), 'utf8'));
-  const autoBlock = (rec, n) => ({ author: { login: 'web-everything' }, createdAt: t(n),
+  const fixture = (name) => numberOurAccounts(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'conveyor', '__tests__', 'fixtures', name), 'utf8')));
+  const autoBlock = (rec, n) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: t(n),
     body: buildOperatorRulingComment({ version: 1, repo, pr: rec.pr, head: rec.head, actor: AUTO_POLICY_ACTOR, channel: 'review daemon',
       reason: 'auto-blocked by policy review.referralDefault=auto-block', at: t(n), clearerId: '',
       rulings: [{ runId: rec.runId, key: rec.referrals[0].key, result: 'block' }] }) });
@@ -389,7 +390,7 @@ describe('ignoredRulings — an older-head block the current-head reviewer ruled
   it('an OPERATOR block on the current head is them looking at it: settled, not came back (control)', () => {
     const r1 = record({ head: H1, runId: 'run-1' });
     const r2 = record({ head: H2, runId: 'run-2' });
-    const operatorBlock = { author: { login: 'chalbert' }, createdAt: t(12),
+    const operatorBlock = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: t(12),
       body: buildOperatorRulingComment({ version: 1, repo, pr: r2.pr, head: H2, actor: 'chalbert', channel: 'review cli',
         reason: 'still blocked', at: t(12), clearerId: '', rulings: [{ runId: 'run-2', key: r2.referrals[0].key, result: 'block' }] }) };
     expect(ignoredRulings({ headRefOid: H2, comments: [comment(r1, 1), autoBlock(r1, 3), comment(r2, 10), operatorBlock] })).toBeNull();
@@ -479,7 +480,7 @@ describe('similarity', () => {
 describe('#4770 mechanical restack after an auto-policy block', () => {
   const thread = () => {
     const r1 = record({ head: H1, runId: 'restack-before' });
-    const auto = { author: { login: 'web-everything' }, createdAt: t(3),
+    const auto = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: t(3),
       body: buildOperatorRulingComment({ version: 1, repo, pr: r1.pr, head: H1,
         actor: AUTO_POLICY_ACTOR, channel: 'test', reason: block.rationale, at: t(3), clearerId: '',
         rulings: [{ runId: r1.runId, key: r1.referrals[0].key, result: 'block' }] }) };
@@ -498,7 +499,7 @@ describe('#4770 mechanical restack after an auto-policy block', () => {
   it.each([true, false])('checks only the latest standing block after a re-block (%s)', (equivalent) => {
     const pr = thread();
     const r2 = record({ head: H2, runId: 'restack-after' });
-    pr.comments.push({ author: { login: 'web-everything' }, createdAt: t(21),
+    pr.comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: t(21),
       body: buildOperatorRulingComment({ version: 1, repo, pr: r2.pr, head: H2,
         actor: AUTO_POLICY_ACTOR, channel: 'test', reason: block.rationale, at: t(21), clearerId: '',
         rulings: [{ runId: r2.runId, key: r2.referrals[0].key, result: 'block' }] }) },

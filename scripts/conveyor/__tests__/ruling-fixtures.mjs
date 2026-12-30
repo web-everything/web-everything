@@ -1,4 +1,5 @@
 /** Shared builders for the ruling-needed / ruling-not-addressed tests: real, valid referral records on a PR thread. */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { mandatoryReferralReviewer, normalizeFinding, referralFindingKey, renderReferralRecord } from '../../lib/jury-core.mjs';
 
 export const repo = 'web-everything/web-everything';
@@ -20,7 +21,7 @@ export function record({ head, runId, summary = SUMMARY, file = 'policy/pointer.
       result: r.result, rationale: r.rationale ?? 'ruled', evidence: ['e'] })) };
 }
 export const recordComment = (rec, min, login = 'web-everything') =>
-  ({ body: renderReferralRecord(rec), createdAt: iso(min), author: { login } });
+  ({ body: renderReferralRecord(rec), createdAt: iso(min), author: { login, ...gqlAccount(login) } });
 export const BLOCK = { result: 'block', rationale: 'pointer files must be listed; do not ship without them' };
 
 /** The live shape of PR #3794: ruled `block` on H1, fixer pushed H2, the re-review reports the same finding. */

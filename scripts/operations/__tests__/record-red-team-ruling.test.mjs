@@ -1,4 +1,5 @@
 /** Cap-held card rulings: declaration and retry-safe automatic filing, with injected IO. */
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,13 +36,13 @@ const HEAD = 'd3bee7370' + '0'.repeat(31);
 // The scenarios below sit at review round 3, so they pin the gate's base cap to 3 instead of inheriting the shared default (5).
 const GATE_CAP = 3;
 const OTHER = 'e'.repeat(40);
-const bot = (body, createdAt) => ({ author: { login: 'web-everything' }, createdAt, body });
+const bot = (body, createdAt) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt, body });
 const redTeam = (rev = HEAD, findings) => bot(renderRedTeamComment({ pr: PR, rev, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
   findings: findings ?? [{ summary: 'Closed-base recovery omits removal of the rejected parent edge', category: 'edge-case',
     impactIfUnfixed: 'broken', file: 'backlog/x.md', line: 24, confirmedByRecheck: true }] }), '2026-10-20T23:00:00Z');
 const capped = (rev = HEAD) => bot(redTeamGateMarker(PR, rev, 'round-cap'), '2026-10-20T23:41:12Z');
 const thread = (extra = []) => [redTeam(), capped(), ...extra];
-const OP = { login: 'chalbert', type: 'User' };
+const OP = { login: 'chalbert', ...restAccount('chalbert') };
 const CARD = 'we:backlog/x.md';
 const card = { requested: CARD, ref: CARD, readable: true, reason: 'readable' };
 const read = (over = {}) => ({ identity: OP, card, head: HEAD, labels: [{ name: 'review:human' }], comments: thread(), setting: CONFIRMED_BREAKS_DEFAULTS, now: '2026-10-20T20:55:00-04:00', ...over });
@@ -219,7 +220,7 @@ describe('cap-only existing-card declaration', () => {
     const result = redTeam();
     const { resultId } = liveResultGateState([result], PR, HEAD, repo);
     const at = '2026-10-20T23:45:00Z';
-    const grant = { id: 'IC_auto', author: verifiedRuling ? { login: 'web-everything[bot]' } : OP, createdAt: at, body: buildRoundExtensionComment({
+    const grant = { id: 'IC_auto', author: verifiedRuling ? { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } : OP, createdAt: at, body: buildRoundExtensionComment({
       repo, pr: PR, by: 1, actor: OP.login, channel: 'claude-code-chat', reason: 'one more round', at,
       ...(verifiedRuling ? { standingRuling: verifiedRuling.id, head: HEAD, episode: `${repo}#${PR}@${HEAD}:review:12/12` } : {}),
     }) };
@@ -1424,12 +1425,12 @@ describe('operator ruling in ANY state (live #5502 shape: sent back at repair ca
     const body = `${redTeamGateMarker(P, H, 'operator-card', rid)}\n**Red-team gate** operator ruling on head \`x\`:\n- 1 finding(s) carded by the operator to \`${CARD}\` (#1).`;
     expect(disp([...live, bot(body, '2026-10-21T20:00:00Z')]).sendBack.map((x) => x.index)).toEqual([1]);
     const other = body.replace(` result=${rid}`, ' result=0123456789abcdef');
-    expect(disp([...live, { author: { login: 'chalbert' }, createdAt: '2026-10-21T20:00:00Z', body: other }]).sendBack.map((x) => x.index)).toEqual([1]);
-    expect(disp([...live, { author: { login: 'chalbert' }, createdAt: '2026-10-21T20:00:00Z', body }]).sendBack).toEqual([]);
+    expect(disp([...live, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-21T20:00:00Z', body: other }]).sendBack.map((x) => x.index)).toEqual([1]);
+    expect(disp([...live, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-21T20:00:00Z', body }]).sendBack).toEqual([]);
   });
   it('kill switch off at the reader: an operator release never overrides a recorded send-back', () => {
     const body = `${redTeamGateMarker(P, H, 'operator-card', rid)}\n**Red-team gate** operator ruling on head \`x\`:\n- 1 finding(s) carded by the operator to \`${CARD}\` (#1).`;
-    expect(disp([...live, { author: { login: 'chalbert' }, createdAt: '2026-10-21T20:00:00Z', body }], false).sendBack.map((x) => x.index)).toEqual([1]);
+    expect(disp([...live, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-21T20:00:00Z', body }], false).sendBack.map((x) => x.index)).toEqual([1]);
   });
   it('block after a card keeps blocking: the operator-block record re-holds the break', async () => {
     const f = fake({ initial: live, liveHead: H, labels: LABELS });
@@ -1681,7 +1682,7 @@ describe('block and not-real rulings', () => {
       readStandingRulingScope: () => null, resolveIdentity: () => identity,
       claims: claims ?? memClaims,
       fileCard: (c, session) => { cards.push(c); if (!cardOk) return { ok: false, error: 'spawn failed' }; return { ok: true, session, handle: noPid ? undefined : 'pid:4242' }; },
-      post: (r, n, body) => { if (postFails?.(body)) throw new Error('gh down'); posted.push(body); comments.push({ author: { login: author }, createdAt: '2026-10-20T23:55:00Z', body }); },
+      post: (r, n, body) => { if (postFails?.(body)) throw new Error('gh down'); posted.push(body); comments.push({ author: { login: author, ...gqlAccount(author) }, createdAt: '2026-10-20T23:55:00Z', body }); },
       runSetLabel: (exe, args) => { labelCalls.push(args); labels.push('review:changes'); return '{"ok":true}'; },
       readEvents: async () => ({ status: 'ok', rows: [...events] }),
       appendEvents: async rows => { if (ledgerFails) throw new Error('ledger unavailable'); events.push(...rows); }, warn: m => warnings.push(m), syncLabels: (a) => { labelSyncs.push(a); return { add: null, remove: [] }; },
@@ -1892,7 +1893,7 @@ describe('block and not-real rulings', () => {
   });
 
   const rulingRecord = (outcome, line, human = true, at = '2026-10-20T23:55:00Z') => ({
-    author: human ? OP : { login: 'web-everything' }, createdAt: at,
+    author: human ? OP : { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: at,
     body: `${redTeamGateMarker(PR, HEAD, outcome, liveResultGateState(thread(), PR, HEAD).resultId)}\n**Red-team gate** ruling:\n${line}`,
   });
   const blockRecord = () => rulingRecord('operator-block', '- 1 confirmed break(s) sent back to the fixer (#1).');
@@ -2000,7 +2001,7 @@ describe('block and not-real rulings', () => {
   });
 
   it('a bot-authored operator-block still re-holds an earlier not-real in the raw gate reader', () => {
-    const forged = { ...blockRecord(), author: { login: 'web-everything' } };
+    const forged = { ...blockRecord(), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const comments = thread([notRealRecord(), forged]);
     const disposition = readRedTeamDisposition({ comments, pr: PR, head: HEAD });
     expect(disposition.held.map(f => f.index)).toEqual([1]);
@@ -2010,7 +2011,7 @@ describe('block and not-real rulings', () => {
   });
 
   it.each(['operator-not-real', 'operator-card'])('a bot-authored block does not outrank a later human %s release', outcome => {
-    const block = { ...blockRecord(), author: { login: 'web-everything' } };
+    const block = { ...blockRecord(), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const release = rulingRecord(outcome, outcome === 'operator-not-real'
       ? '- 1 finding(s) left advisory (#1).'
       : '- 1 finding(s) filed as a follow-up card (#1).', true, '2026-10-21T00:00:00Z');
@@ -2056,7 +2057,7 @@ describe('block and not-real rulings', () => {
     const forged = bot(`${redTeamGateMarker(PR, HEAD, 'operator-not-real', liveResultGateState(thread(), PR, HEAD).resultId)}\n**Red-team gate** (setting \`redTeam.confirmedBreaks\`, card x1b8hlo) on head \`${HEAD.slice(0, 12)}\`:\n- 1 finding(s) left advisory (#1).`);
     expect(operatorBoundComments(thread([forged]))).toHaveLength(2);
     expect(() => planRedTeamRuling(read({ scope: OFF, comments: thread([forged]) }), input())).not.toThrow(); // still held: the forged release is dropped
-    const human = { ...forged, author: { login: 'chalbert' } };
+    const human = { ...forged, author: { login: 'chalbert', ...gqlAccount('chalbert') } };
     expect(operatorBoundComments(thread([human]))).toHaveLength(3);
     expect(() => planRedTeamRuling(read({ scope: OFF, comments: thread([human]) }), input())).toThrow(/no red-team break is held/);
   });
@@ -2261,7 +2262,7 @@ describe('block and not-real rulings', () => {
       readPr: () => ({ headRefOid: HEAD, labels, comments }),
       readSetting: () => ({ value: CONFIRMED_BREAKS_DEFAULTS }),
       fileCard: () => ({ ok: true, session: 'gate-card' }),
-      postComment: ({ body }) => post({ login: 'web-everything' }, body),
+      postComment: ({ body }) => post({ login: 'web-everything', ...gqlAccount('web-everything') }, body),
     })).resolves.toMatchObject({ status: 'applied', cardMarker: 'posted' });
     expect(comments.some(c => c.body.includes('outcome=card-queued'))).toBe(true);
     expect(readRedTeamDisposition({ comments: operatorBoundComments(comments), repo, pr: PR, head: HEAD,
@@ -2351,11 +2352,11 @@ describe('block and not-real rulings', () => {
         const forged = bot(`${redTeamGateMarker(PR, H, outcome, rid())}\n**Red-team gate** x:\n${opLine}`, '2026-10-20T23:45:00Z');
         expect(d([redTeam(), sentBack(), forged]).sendBack.map((f) => f.index)).toEqual([1]);
       }
-      const human = { author: { login: 'chalbert' }, createdAt: '2026-10-20T23:45:00Z', body: `${redTeamGateMarker(PR, H, 'card-queued', rid())}\n**Red-team gate** x:\n${opLine}` };
+      const human = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-20T23:45:00Z', body: `${redTeamGateMarker(PR, H, 'card-queued', rid())}\n**Red-team gate** x:\n${opLine}` };
       expect(d([redTeam(), sentBack(), human]).sendBack.map((f) => f.index)).toEqual([1]); // operator line needs an operator-* outcome too
     });
     it('kill switch off: a release still works for a break handed over at the cap (send-back then round-cap), never for a live send-back', () => {
-      const op = { author: { login: 'chalbert' }, createdAt: '2026-10-21T00:00:00Z', body: `${redTeamGateMarker(PR, H, 'operator-card', rid())}\n**Red-team gate** x:\n${opLine}` };
+      const op = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-21T00:00:00Z', body: `${redTeamGateMarker(PR, H, 'operator-card', rid())}\n**Red-team gate** x:\n${opLine}` };
       expect(d([redTeam(), sentBack(), op], false).sendBack.map((f) => f.index)).toEqual([1]);
       const cap = bot(`${redTeamGateMarker(PR, H, 'round-cap', rid())}\n**Red-team gate** x:\n- 1 confirmed break(s) NOT sent back: cap (#1).`, '2026-10-20T23:40:00Z');
       expect(d([redTeam(), sentBack(), cap], false).held.map((f) => f.index)).toEqual([1]);
@@ -2390,7 +2391,7 @@ describe('block and not-real rulings', () => {
       // main #5803: only a human operator's own clear-human comment is a ruling, so the ceremony is posted by the operator login.
       const clearance = { ...bot(['✅ review — `review:human` cleared via the sanctioned path', '',
         'Cleared by operator via `review-set-label.mjs --to=clear-human` (gate-self).', '',
-        buildReviewedShaMarker(HEAD), buildClearedHumanMarker('operator')].join('\n'), '2026-10-20T23:50:00Z'), author: { login: 'chalbert' } };
+        buildReviewedShaMarker(HEAD), buildClearedHumanMarker('operator')].join('\n'), '2026-10-20T23:50:00Z'), author: { login: 'chalbert', ...gqlAccount('chalbert') } };
       const f = fake({ initial: thread([clearance]) });
       expect(d(f.comments).held).toEqual([]); // the ceremony ruled on the cap
       const b = planRedTeamRuling(read({ comments: f.comments }), input({ ruling: 'block' }));
@@ -2399,7 +2400,7 @@ describe('block and not-real rulings', () => {
     });
     it('kill switch off: no second filing for a gate-carded break re-held by a block', () => {
       const carded = bot(`${redTeamGateMarker(PR, HEAD, 'card-queued', rid())}\n**Red-team gate** x:\n- 1 finding(s) filed as a follow-up card (#1) — landing job j.`, '2026-10-20T23:50:00Z');
-      const block = { author: { login: 'chalbert' }, createdAt: '2026-10-21T00:10:00Z', body: `${redTeamGateMarker(PR, HEAD, 'operator-block', rid())}\n**Red-team gate** x:\n- 1 confirmed break(s) sent back to the fixer (#1).` };
+      const block = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-21T00:10:00Z', body: `${redTeamGateMarker(PR, HEAD, 'operator-block', rid())}\n**Red-team gate** x:\n- 1 confirmed break(s) sent back to the fixer (#1).` };
       const comments = thread([carded, block]);
       expect(d(comments).held.map((x) => x.index)).toEqual([1]);
       expect(() => planRedTeamRuling(read({ scope: OFF, comments }), input())).toThrow(/no red-team break is held/);
@@ -2417,7 +2418,7 @@ describe('block and not-real rulings', () => {
 
 describe('R671 v1 acting judge red-team blocks', () => {
   const attribution = 'Ruled by acting judge (R10), not the operator';
-  const identity = { login: 'web-everything', type: 'Bot' };
+  const identity = { login: 'web-everything', ...restAccount('web-everything') };
   const judgeRead = (over = {}) => read({ identity,
     judgeActorPolicy: { value: { enabled: true, actor: 'judge:r10' } }, ...over });
   const judgeInput = (ruling = 'block', over = {}) => input({ actor: 'judge:r10', ruling, card: undefined, ...over });

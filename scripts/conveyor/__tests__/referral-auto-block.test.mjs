@@ -2,6 +2,7 @@
  * @file referral-auto-block.test.mjs — review.referralDefault=auto-block (operator ruling 2026-10-08).
  *   Red on the old code: no auto-policy actor, no sweep, no structured-block dispute.
  */
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { planAutoBlock, sweepAutoBlock, AUTO_BLOCK_REASON } from '../referral-auto-block.mjs';
 import { sweepReviewHoldLabels } from '../review-hold-reconcile.mjs';
@@ -27,7 +28,7 @@ function autoPolicyComment(pr, { actor = AUTO_POLICY_ACTOR, ruling = 'block' } =
   const read = { identity: { login: 'chalbert', type: 'User' }, head: pr.headRefOid, open: o.open, ruled: o.ruled, disputed: o.disputed, malformed: o.malformed, card: null,
     now: '2026-10-08T12:00:00.000Z', clearerId: 's' };
   const plan = planOperatorRuling(read, { repo, pr: pr.number, finding: 'all-open', ruling, actor, channel: 'review daemon', reason: AUTO_BLOCK_REASON });
-  return { plan, comment: { body: plan.body, createdAt: '2026-10-08T12:00:00.000Z', author: { login: 'web-everything' } } };
+  return { plan, comment: { body: plan.body, createdAt: '2026-10-08T12:00:00.000Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } } };
 }
 
 describe('the setting', () => {
@@ -52,7 +53,7 @@ describe('auto-block plan', () => {
     const withClearance = (headSha) => parked({ headRefOid: H2, comments: [
       recordComment(record({ head: H2, runId: 'run-2' }), 5),
       { id: 'IC_human_clearance', body: buildVerdictComment({ to: 'clear-human', actor: 'Nicolas Gilbert', headSha }),
-        createdAt: iso(10), author: { login: 'chalbert' } },
+        createdAt: iso(10), author: { login: 'chalbert', ...gqlAccount('chalbert') } },
     ] });
     const opts = { mode: 'auto-block', cardReadable, isJudgment: () => false };
     const older = withClearance(H1);
@@ -66,15 +67,15 @@ describe('auto-block plan', () => {
   it('clear-human then a same-head plain accept remains protected from auto-block', () => {
     const pr = parked();
     pr.comments.push(
-      { id: 'IC_human_clearance', body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: H1 }), author: { login: 'chalbert' } },
-      { body: buildVerdictComment({ to: 'accepted', actor: 'reviewer', headSha: H1 }), author: { login: 'web-everything' } },
+      { id: 'IC_human_clearance', body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: H1 }), author: { login: 'chalbert', ...gqlAccount('chalbert') } },
+      { body: buildVerdictComment({ to: 'accepted', actor: 'reviewer', headSha: H1 }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     );
     expect(parseLatestHumanClearedSha(pr.comments)).toBeNull();
     expect(planAutoBlock(pr, { mode: 'auto-block', cardReadable, isJudgment: () => false })).toBeNull();
   });
   it.each([
-    ['trusted current-head clearance', H2, { login: 'chalbert' }, true],
-    ['trusted stale-head clearance', H1, { login: 'chalbert' }, false],
+    ['trusted current-head clearance', H2, { login: 'chalbert', ...gqlAccount('chalbert') }, true],
+    ['trusted stale-head clearance', H1, { login: 'chalbert', ...gqlAccount('chalbert') }, false],
     ['untrusted current-head marker', H2, { login: 'drive-by' }, false],
     ['current-head marker with no author', H2, undefined, false],
   ])('auto-block respects %s with a mixed-case live head', (_name, headSha, author, final) => {
@@ -252,7 +253,7 @@ describe('operator-mode ledger is unchanged', () => {
     const o = openReferralFindings({ comments: base.comments, repo, pr: 3794, head: H1, cardReadable });
     const read = { identity: { login: 'chalbert', type: 'User' }, head: H1, open: o.open, ruled: o.ruled, disputed: o.disputed, malformed: o.malformed, card: null, now: '2026-10-08T12:00:00.000Z', clearerId: 's' };
     const plan = planOperatorRuling(read, { repo, pr: 3794, finding: 'all-open', ruling: 'block', actor: OPERATOR_LOGINS[0], channel: 'chat', reason: 'fix it' });
-    const comment = { body: plan.body, createdAt: '2026-10-08T12:00:00.000Z', author: { login: OPERATOR_LOGINS[0] } };
+    const comment = { body: plan.body, createdAt: '2026-10-08T12:00:00.000Z', author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) } };
     const comments = [...base.comments, comment, recordComment(record({ head: H2, runId: 'run-2' }), 20)];
     expect(ignoredRulings({ number: 3794, state: 'OPEN', headRefOid: H2, labels: [], comments })).toBeNull();
   });
@@ -286,7 +287,7 @@ describe('labels around an auto-block (review-hold sweep)', () => {
 describe('coroner', () => {
   it('classifies an automatic policy ruling comment as a policy-send-back round, the operator one as operator-send-back', () => {
     const body = (title) => `${title} on mandatory referrals\n\n1. **block** — pointer files must be listed (run \`run-1\`)\n`;
-    const c = (title) => normalizeComment({ created_at: '2026-10-08T12:00:00Z', user: { login: 'web-everything[bot]' }, body: body(title) });
+    const c = (title) => normalizeComment({ created_at: '2026-10-08T12:00:00Z', user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: body(title) });
     expect(classifyEvent(c('## Automatic policy ruling'))).toMatchObject({ type: 'round', trigger: 'policy-send-back' });
     expect(classifyEvent(c('## Operator ruling'))).toMatchObject({ type: 'round', trigger: 'operator-send-back' });
   });
@@ -308,7 +309,7 @@ describe('fresh complete auto-block decisions (#5955)', () => {
     let fresh = snapshot;
     if (kind === 'ruling') fresh = { ...snapshot, comments: [...snapshot.comments,
       ...Array.from({ length: 118 }, () => ({ body: 'discussion' })),
-      { ...autoPolicyComment(snapshot, { actor: OPERATOR_LOGINS[0] }).comment, author: { login: OPERATOR_LOGINS[0] } }] };
+      { ...autoPolicyComment(snapshot, { actor: OPERATOR_LOGINS[0] }).comment, author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) } }] };
     if (kind === 'judgment') fresh = { ...prWith([J]), comments: [...Array.from({ length: 119 }, () => ({ body: 'discussion' })), ...prWith([J]).comments] };
     if (kind === 'dispute') {
       fresh = { ...snapshot, headRefOid: H4, comments: [...snapshot.comments, autoPolicyComment(snapshot).comment,

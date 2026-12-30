@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { readFileSync } from 'node:fs';
 import { REPO_FIX_SETTINGS_PATH } from '../takeover-budget.mjs';
 import { describe, expect, it, vi } from 'vitest';
@@ -17,7 +18,7 @@ const plan = (headRefOid, comments) => {
   const [pr] = enrichPrsWithIgnoredRulings([basePr(headRefOid, comments)]);
   return planReconcile({ repo: 'we', prs: [pr], agents: [], now: Date.parse('2026-10-04T12:00:00Z'), requiredChecks: ['test'] });
 };
-const trusted = (body, min) => ({ body, createdAt: iso(min), author: { login: 'web-everything' } });
+const trusted = (body, min) => ({ body, createdAt: iso(min), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 
 describe('ruling not addressed — the send-back', () => {
   it('goes straight to the fixer with the original ruling attached, and is not parked or re-reviewed', () => {
@@ -126,7 +127,7 @@ describe('operator ruling with a direction on the blocked-findings round cap (#4
   const blocked = [recA, recB].map((r) => ({ key: r.referrals[0].key, findingId: null, finding: { file: r.referrals[0].original.file, line: 12, summary: r.referrals[0].original.summary } }));
   const rulingOn = (rec, { min = 80, head = H4, login = 'chalbert', actor = 'chalbert', reason = DIRECTION, result = 'block' } = {}) => {
     const r = { version: 1, repo, pr: 3794, head, rulings: [{ runId: rec.runId, key: rec.referrals[0].key, result }], actor, channel: 'claude-code-chat', reason, at: iso(min), clearerId: 'sess' };
-    return { body: buildOperatorRulingComment(r), createdAt: iso(min), author: { login } };
+    return { body: buildOperatorRulingComment(r), createdAt: iso(min), author: { login, ...gqlAccount(login) } };
   };
   const marker = (min, head = H4) => trusted(takeoverMarkerBody({ pr: 3794, head, attempts: 6, cap: 5, rung: { id: 'stronger-model' }, n: 1, budget: 1 }), min);
   const base = [recordComment(recA, 60), recordComment(recB, 61)];
@@ -235,7 +236,7 @@ describe('operator ruling with a direction on the blocked-findings round cap (#4
 
   it('a forged ruling (not the operator\'s login) or an auto-policy block grants nothing', () => {
     expect(planAt([...base, rulingOn(recA, { login: 'stranger' }), rulingOn(recB, { login: 'stranger' })]).dispatch).toEqual([]);
-    const auto = [rulingOn(recA, { actor: 'auto-policy', login: 'web-everything' }), rulingOn(recB, { actor: 'auto-policy', login: 'web-everything' })];
+    const auto = [rulingOn(recA, { actor: 'auto-policy', login: 'web-everything', ...gqlAccount('web-everything') }), rulingOn(recB, { actor: 'auto-policy', login: 'web-everything', ...gqlAccount('web-everything') })];
     expect(planAt([...base, ...auto]).dispatch).toEqual([]);
   });
 

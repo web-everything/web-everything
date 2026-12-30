@@ -1,3 +1,4 @@
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { enrichPrsWithCompleteComments, readCompletePrComments, readCompletePrCommentEditHistory, LIST_COMMENTS_PAGE_SIZE } from '../pr-comments-complete.mjs';
 import { countGrantedRoundExtensions, buildRoundExtensionComment } from '../round-extension-mark.mjs';
@@ -8,8 +9,8 @@ import { buildClearedHumanMarker, buildReviewedShaMarker } from '../../lib/revie
 import * as prCommentsList from '../pr-comments-list.mjs';
 
 const repo = 'web-everything/web-everything';
-const filler = (n) => Array.from({ length: n }, (_, i) => ({ author: { login: 'web-everything' }, body: `drain park-reason spam ${i} ${'x'.repeat(10_000)}` }));
-const grant = (by) => ({ author: { login: 'chalbert' }, body: buildRoundExtensionComment({ repo, pr: 4017, by, actor: 'chalbert', channel: 'test', reason: 'more', at: '2026-10-06T10:44:55Z' }) });
+const filler = (n) => Array.from({ length: n }, (_, i) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `drain park-reason spam ${i} ${'x'.repeat(10_000)}` }));
+const grant = (by) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildRoundExtensionComment({ repo, pr: 4017, by, actor: 'chalbert', channel: 'test', reason: 'more', at: '2026-10-06T10:44:55Z' }) });
 const note = { kind: 'round-cap-exhausted', prNumber: 4017, attempts: 6, cap: 5, text: 'PR #4017: review auto-repair rounds exhausted (6/5)' };
 
 describe('complete PR comment count proof', () => {
@@ -42,13 +43,13 @@ describe('complete PR comment count proof', () => {
     ['missing body', { body: undefined }], ['null body', { body: null }], ['non-string body', { body: 42 }],
     ['missing author', { author: undefined }], ['null author', { author: null }],
     ['missing login', { author: {} }], ['empty login', { author: { login: '' } }],
-    ['blank login', { author: { login: ' ' } }], ['non-string login', { author: { login: 42 } }],
+    ['blank login', { author: { login: ' ' } }], ['non-string login', { author: { login: 42, ...gqlAccount(42) } }],
     ['empty user login', { author: undefined, user: { login: '' } }],
   ])('rejects a parsed comment with %s despite an equal count and unique ids', (_name, fields) => {
     // TSV cannot distinguish a missing body from an empty string; exercise verification after parsing.
     const read = vi.spyOn(prCommentsList, 'defaultListPrComments').mockReturnValueOnce([
-      { id: 'IC_1', body: 'valid discussion', author: { login: 'chalbert' } },
-      { id: 'IC_2', body: 'discussion', author: { login: 'chalbert' }, ...fields },
+      { id: 'IC_1', body: 'valid discussion', author: { login: 'chalbert', ...gqlAccount('chalbert') } },
+      { id: 'IC_2', body: 'discussion', author: { login: 'chalbert', ...gqlAccount('chalbert') }, ...fields },
     ]);
     try {
       expect(() => readCompletePrComments(7, { repo, exec: () => countResponse(2) })).toThrow(/string body|author login/);
@@ -122,10 +123,10 @@ describe('complete PR comments', () => {
     ['Web-Everything[bot]', 'web-everything'],
   ])('accepts a complete 201-comment bot thread with GraphQL %s and REST %s', (listedLogin, fullLogin) => {
     const comments = Array.from({ length: 201 }, (_, i) => ({
-      id: `IC_bot_${i}`, body: `bot discussion ${i}`, user: { login: fullLogin },
+      id: `IC_bot_${i}`, body: `bot discussion ${i}`, user: { login: fullLogin, ...restAccount(fullLogin) },
     }));
     const listed = comments.slice(0, LIST_COMMENTS_PAGE_SIZE).map(({ id, body }) => ({
-      id, body, author: { login: listedLogin },
+      id, body, author: { login: listedLogin, ...gqlAccount(listedLogin) },
     }));
     const onError = vi.fn();
     const pr = { number: 4017, comments: listed };
@@ -142,7 +143,7 @@ describe('complete PR comments', () => {
   });
 
   it('does not re-post a note that exists late in the thread', () => {
-    const posted = { author: { login: 'web-everything' }, body: planNoteComment(note, []).body };
+    const posted = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: planNoteComment(note, []).body };
     const truncated = { number: 4017, comments: firstPage };
     expect(planNoteComment(note, truncated.comments).alreadyPosted).toBe(false);
     const [pr] = enrichPrsWithCompleteComments([truncated], { repo, readComments: () => [...full, posted] });
@@ -176,7 +177,7 @@ describe('complete PR comments', () => {
     ['url', { url: 'https://github.com/o/n/issues/4017#issuecomment-1' },
       { html_url: 'https://github.com/o/n/issues/4017#issuecomment-1' }],
   ])('drops a matching %s read whose stale body omits the embedded human clearance', (_name, listedIds, fullIds) => {
-    const listed = { ...listedIds, author: { login: 'web-everything' },
+    const listed = { ...listedIds, author: { login: 'web-everything', ...gqlAccount('web-everything') },
       body: `${buildReviewedShaMarker('a'.repeat(40))}\n${buildClearedHumanMarker('chalbert')}` };
     const pr = { number: 4017, comments: [listed, ...firstPage.slice(1)] };
     const onError = vi.fn();
@@ -193,10 +194,10 @@ describe('complete PR comments', () => {
     const complete = { ...(identity === 'id' ? { node_id: 'IC_author' } : { created_at: listed.createdAt }), body: listed.body };
 
     it.each([
-      ['author missing', { author: { login: 'web-everything' } }, {}],
-      ['user missing', { user: { login: 'web-everything' } }, {}],
-      ['author changed to another user', { author: { login: 'web-everything' } }, { user: { login: 'other' } }],
-      ['user changed to another author', { user: { login: 'web-everything' } }, { author: { login: 'other' } }],
+      ['author missing', { author: { login: 'web-everything', ...gqlAccount('web-everything') } }, {}],
+      ['user missing', { user: { login: 'web-everything', ...restAccount('web-everything') } }, {}],
+      ['author changed to another user', { author: { login: 'web-everything', ...gqlAccount('web-everything') } }, { user: { login: 'other' } }],
+      ['user changed to another author', { user: { login: 'web-everything', ...restAccount('web-everything') } }, { author: { login: 'other' } }],
     ])('fails closed and skips annotation when the complete comment has its %s', (_name, listedAuthor, fullAuthor) => {
       const pr = { number: 4017, comments: [{ ...listed, ...listedAuthor }, ...firstPage.slice(1)] };
       const onError = vi.fn();
@@ -213,14 +214,14 @@ describe('complete PR comments', () => {
     });
 
     it.each([
-      ['normalized author / user', { author: { login: 'Web-Everything' } }, { user: { login: 'web-everything[bot]' } }],
-      ['normalized user / author', { user: { login: 'Web-Everything[bot]' } }, { author: { login: 'web-everything' } }],
-      ['author / author', { author: { login: 'web-everything' } }, { author: { login: 'web-everything' } }],
-      ['author / user', { author: { login: 'web-everything' } }, { user: { login: 'web-everything' } }],
-      ['user / author', { user: { login: 'web-everything' } }, { author: { login: 'web-everything' } }],
-      ['user / user', { user: { login: 'web-everything' } }, { user: { login: 'web-everything' } }],
+      ['normalized author / user', { author: { login: 'Web-Everything', ...gqlAccount('Web-Everything') } }, { user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') } }],
+      ['normalized user / author', { user: { login: 'Web-Everything[bot]', ...restAccount('Web-Everything[bot]') } }, { author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
+      ['author / author', { author: { login: 'web-everything', ...gqlAccount('web-everything') } }, { author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
+      ['author / user', { author: { login: 'web-everything', ...gqlAccount('web-everything') } }, { user: { login: 'web-everything', ...restAccount('web-everything') } }],
+      ['user / author', { user: { login: 'web-everything', ...restAccount('web-everything') } }, { author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
+      ['user / user', { user: { login: 'web-everything', ...restAccount('web-everything') } }, { user: { login: 'web-everything', ...restAccount('web-everything') } }],
       ['neither has an author', {}, {}],
-      ['only the complete comment has an author', {}, { user: { login: 'web-everything' } }],
+      ['only the complete comment has an author', {}, { user: { login: 'web-everything', ...restAccount('web-everything') } }],
     ])('accepts complete coverage with %s', (_name, listedAuthor, fullAuthor) => {
       const pr = { number: 4017, comments: [{ ...listed, ...listedAuthor }, ...firstPage.slice(1)] };
       const comments = [...firstPage.slice(1), { ...complete, ...fullAuthor }, { body: 'later discussion' }];
@@ -312,7 +313,7 @@ it('annotates short and complete threads through the injected reader', () => {
 });
 it('lapses a #5045 short thread before the reconciler reads it', () => {
   const body = '🛑 conveyor fix — stood down, human judgment needed\nHead: 27dfad20a631ff4a3ea0d60fe8da01f6e18fe07d.\n<!-- stand-down reason=fix-loop-exhausted -->';
-  const [pr] = enrichPrsWithCompleteComments([{ number: 5045, headRefOid: '922a19a18cd6f25f6838b98b79127277247bd5bc', comments: [{ body, author: { login: 'web-everything' } }] }]);
+  const [pr] = enrichPrsWithCompleteComments([{ number: 5045, headRefOid: '922a19a18cd6f25f6838b98b79127277247bd5bc', comments: [{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] }]);
   expect(pr.comments[0].standDownLapsed?.toHead).toBe(pr.headRefOid);
   expect(countUnresolvedStandDowns(pr.comments)).toBe(0);
   expect(standDownOf({ ...pr, labels: ['review-status:stood-down'] })).toBeNull();
@@ -320,7 +321,7 @@ it('lapses a #5045 short thread before the reconciler reads it', () => {
 
 it('builds red-main context once, lazily, including markers on complete threads', () => {
   const head = 'a'.repeat(40);
-  const comment = { body: `🛑 conveyor fix — stood down, human judgment needed\n<!-- stand-down reason=fix-loop-exhausted head=${head} -->`, author: { login: 'web-everything' } };
+  const comment = { body: `🛑 conveyor fix — stood down, human judgment needed\n<!-- stand-down reason=fix-loop-exhausted head=${head} -->`, author: { login: 'web-everything', ...gqlAccount('web-everything') } };
   const readRows = vi.fn(() => [5195, 5196].flatMap(pr => ['ci-heal', 'park'].map(kind => ({
     v: 1, repo: 'we', pr, head, kind, reason: 'budget', at: '2026-10-13T22:04:33Z',
   }))));
@@ -350,7 +351,7 @@ describe('direct legacy stand-down head evidence', async () => {
   const { enrichStandDownHeadChange } = await import('../pr-comments-complete.mjs');
   const head = 'a'.repeat(40), at = '2026-11-25T12:51:49Z', date = '2026-11-25T13:02:59Z';
   const now = () => Date.parse('2026-11-27T00:00:00Z');
-  const comment = { author: { login: 'web-everything' }, createdAt: at, body: sd.buildStandDownComment({ reason: 'needs-judgment' }) };
+  const comment = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: at, body: sd.buildStandDownComment({ reason: 'needs-judgment' }) };
   const pr = { number: 225, headRefOid: head, comments: [comment] };
   const transport = (dateValue = date, live = head) => vi.fn((_f, args) => {
     if (args[0] === 'repo') return 'o/n\n';

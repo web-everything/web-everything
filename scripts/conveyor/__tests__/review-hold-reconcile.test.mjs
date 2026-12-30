@@ -1,5 +1,6 @@
 /** @file The review-hold reconcile sweep (#x01u7az) — drops a stray review:pending beside a live review:human,
  *  and a stray advisory:* left behind once review:human is gone. No `gh`. */
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -202,7 +203,7 @@ describe('sweepReviewHoldLabels', () => {
     // No restoreStamps seam: injected listings must retain their existing no-GitHub behavior.
     vi.mocked(sweepAuthorStamps).mockClear();
     const results = sweepFixture({ repo: 'o/n', provider: provider(),
-      listPrs: () => [{ ...pr(6244, ['review:human']), body: 'unstamped fixture', author: { login: 'plateau-worker' } }] });
+      listPrs: () => [{ ...pr(6244, ['review:human']), body: 'unstamped fixture', author: { login: 'plateau-worker', ...gqlAccount('plateau-worker') } }] });
     expect(results).toEqual([]);
     expect(sweepAuthorStamps).not.toHaveBeenCalled();
   });
@@ -268,7 +269,7 @@ describe('sweepReviewHoldLabels', () => {
 
   // #2766/#2767 shapes below all carry the SAME real label set observed live 2026-09-26.
   const LIVE_LABELS = ['review:accepted', 'review:human', 'review-round:1', 'review:awaiting-advisory'];
-  const bot = { login: 'web-everything' };
+  const bot = { login: 'web-everything', ...gqlAccount('web-everything') };
   const LIVE_2767_COMMENTS = [
     { body: '<!-- drain-park-reason -->\nheld — a review hold (review:pending) stands', author: bot },
     { body: '✅ review — accepted\n\nRecorded by agent (unattended review-loop)', author: bot },
@@ -290,7 +291,7 @@ describe('sweepReviewHoldLabels', () => {
   });
 
   it('FLAGS (never heals) when the PR\'s own comments prove a GENUINE current human clearance', () => {
-    const p = provider({ readPrState: () => ({ headRefOid: 'aaa1111', comments: [{ id: 'IC_human_clearance', body: '<!-- reviewed-sha: aaa1111 -->\n<!-- cleared-human: Ada -->', author: { login: 'chalbert' } }] }) });
+    const p = provider({ readPrState: () => ({ headRefOid: 'aaa1111', comments: [{ id: 'IC_human_clearance', body: '<!-- reviewed-sha: aaa1111 -->\n<!-- cleared-human: Ada -->', author: { login: 'chalbert', ...gqlAccount('chalbert') } }] }) });
     const results = sweepFixture({
       repo: 'web-everything/web-everything', provider: p,
       listPrs: () => [pr(2767, LIVE_LABELS)],
@@ -435,7 +436,7 @@ describe('fresh complete review-hold decisions (#5955)', () => {
   const labels = ['review:human', 'review:accepted'];
   const head = 'a'.repeat(40);
   const filler = () => ({ body: 'discussion', author: { login: 'stranger' } });
-  const clearance = { id: 'IC_human_clearance', body: `<!-- reviewed-sha: ${head} -->\n<!-- cleared-human: Ada -->`, author: { login: 'chalbert' } };
+  const clearance = { id: 'IC_human_clearance', body: `<!-- reviewed-sha: ${head} -->\n<!-- cleared-human: Ada -->`, author: { login: 'chalbert', ...gqlAccount('chalbert') } };
   const live = (extra = {}) => ({ state: 'OPEN', labels, headRefOid: head, comments: [], ...extra });
   const run = ({ snapshot = { number: 7, labels, comments: [] }, state = live(), comments = [], dryRun = false } = {}) => {
     const p = provider({ readPrState: () => state });
@@ -560,7 +561,7 @@ describe('fresh complete review-hold decisions (#5955)', () => {
 describe('#5045 pending with a stale accept', () => {
   const head = '922a19a18cd6f25f6838b98b79127277247bd5bc';
   for (const current of [false, true]) it(current ? 'flags same-head acceptance' : 'posts evidence and removes only stale accepted', () => {
-    const p = provider({ readPrState: () => ({ labels: ['review:pending', 'review:accepted'], headRefOid: head, comments: [{ author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${current ? head : '9db3d19825465e7da28c4e179833e2c799bb94e4'} -->` }] }) });
+    const p = provider({ readPrState: () => ({ labels: ['review:pending', 'review:accepted'], headRefOid: head, comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${current ? head : '9db3d19825465e7da28c4e179833e2c799bb94e4'} -->` }] }) });
     const results = sweepFixture({ listPrs: () => [pr(5045, ['review:pending', 'review:accepted'])], provider: p, repo: 'o/n' });
     const r = results.find((r) => r.num === 5045 && (r.healed || r.flagged));
     if (current) {
@@ -589,7 +590,7 @@ it.each([false, true])('preserves the numbering carry kill switch with injected 
   vi.stubEnv('WE_ACCEPT_CARRY_FORWARD', 'off');
   try {
     const runner = vi.fn();
-    const p = provider({ readPrState: () => ({ comments: [{ author: { login: 'chalbert' },
+    const p = provider({ readPrState: () => ({ comments: [{ author: { login: 'chalbert', ...gqlAccount('chalbert') },
       body: `✅ review — accepted\n<!-- reviewed-sha: ${'b'.repeat(40)} -->` }] }) });
     p.readPrReviews = () => [];
     const result = sweepFixture({ repo: 'o/n', provider: p,
@@ -604,7 +605,7 @@ it.each([false, true])('preserves the numbering carry kill switch with injected 
   } finally { vi.unstubAllEnvs(); }
 });
 describe('resolveAcceptCarryForward() is the only source of the hold-reconcile numbering carry setting', () => {
-  const accepted = () => provider({ readPrState: () => ({ comments: [{ author: { login: 'chalbert' },
+  const accepted = () => provider({ readPrState: () => ({ comments: [{ author: { login: 'chalbert', ...gqlAccount('chalbert') },
     body: `✅ review — accepted\n<!-- reviewed-sha: ${'b'.repeat(40)} -->` }] }) });
   const sweep = (env) => {
     for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
@@ -640,7 +641,7 @@ it('still proves and plans numbering carry with an injected accept runner', () =
   vi.stubEnv('WE_ACCEPT_CARRY_FORWARD', 'on');
   _resetNumberingRestampMemo();
   try {
-    const p = provider({ readPrState: () => ({ comments: [{ author: { login: 'chalbert' },
+    const p = provider({ readPrState: () => ({ comments: [{ author: { login: 'chalbert', ...gqlAccount('chalbert') },
       body: `✅ review — accepted\n<!-- reviewed-sha: ${'b'.repeat(40)} -->` }] }) });
     p.readPrReviews = () => [];
     const proof = vi.fn(() => ({ ok: true, reason: 'verified' }));
@@ -655,8 +656,8 @@ it('still proves and plans numbering carry with an injected accept runner', () =
 it('keeps an unsatisfied mandatory referral held on the daemon numbering path', () => {
   _resetNumberingRestampMemo();
   const p = provider({ readPrState: () => ({ comments: [
-    { author: { login: 'chalbert' }, body: '<!-- mandatory-referrals-v1: truncated -->' },
-    { author: { login: 'chalbert' }, body: `✅ review — human cleared\n<!-- reviewed-sha: ${'b'.repeat(40)} -->\n<!-- cleared-human: chalbert -->` },
+    { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: '<!-- mandatory-referrals-v1: truncated -->' },
+    { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `✅ review — human cleared\n<!-- reviewed-sha: ${'b'.repeat(40)} -->\n<!-- cleared-human: chalbert -->` },
   ] }) });
   const result = sweepFixture({ repo: 'o/n', provider: p, listPrs: () => [pr(5025, ['review:pending'])],
     numberingRestamp: (opts) => restampAfterNumbering({ ...opts, enabled: true, acceptCarry: 'on',
@@ -685,9 +686,9 @@ it('passes unreadable reviews as null and keeps numbering failures isolated per 
 
 it('re-reads the PR before posting, so an objection made during the numbering proof keeps the hold (red team #5233)', () => {
   _resetNumberingRestampMemo();
-  const accept = { author: { login: 'chalbert' }, createdAt: '2026-10-12T10:00:00Z',
+  const accept = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-12T10:00:00Z',
     body: `✅ review — human cleared\n<!-- reviewed-sha: ${'b'.repeat(40)} -->\n<!-- cleared-human: chalbert -->` };
-  const objection = { author: { login: 'chalbert' }, body: 'Do not land this. I found a bug and am preparing findings.' };
+  const objection = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'Do not land this. I found a bug and am preparing findings.' };
   let proved = false;
   const p = provider({ readPrState: () => ({ comments: proved ? [accept, objection] : [accept] }) });
   p.readPrReviews = () => [];
@@ -705,10 +706,10 @@ it('re-reads the PR before posting, so an objection made during the numbering pr
 // whatever its labels — a changes verdict or a human park would otherwise keep the sweep away from it for good.
 describe('numbering re-stamp withdrawal on label-held PRs', () => {
   const FROM = 'b'.repeat(40);
-  const accept = { author: { login: 'chalbert' }, createdAt: '2026-10-12T10:00:00Z',
+  const accept = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-12T10:00:00Z',
     body: `✅ review — human cleared\n<!-- reviewed-sha: ${FROM} -->\n<!-- cleared-human: chalbert -->` };
-  const objection = { author: { login: 'chalbert' }, body: 'Do not land this. I found a bug and am preparing findings.' };
-  const record = { author: { login: 'chalbert' }, id: 'IC_stranded', body: buildNumberingRestampBody({
+  const objection = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'Do not land this. I found a bug and am preparing findings.' };
+  const record = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, id: 'IC_stranded', body: buildNumberingRestampBody({
     fromSha: FROM, toSha: 'a'.repeat(40), human: true, actor: 'chalbert', proofReason: 'verified', writer: 'review-daemon' }) };
   it.each([[['review:changes']], [['review:human']], [['review:pending', 'review:held-mechanical']]])(
     'reaches a stranded record under %j', (labels) => {
@@ -754,7 +755,7 @@ describe('numbering re-stamp withdrawal on label-held PRs', () => {
     afterEach(() => { _resetStrandedCheckMemo(); _resetNumberingRestampMemo(); });
     const timedAccept = { ...accept, createdAt: '2026-10-12T10:00:00Z' };
     const timedRecord = { ...record, createdAt: '2026-10-12T12:00:00Z' };
-    const between = [{ state: 'COMMENTED', submittedAt: '2026-10-12T11:00:00Z', user: { login: 'chalbert' }, body: 'Hold on.' }];
+    const between = [{ state: 'COMMENTED', submittedAt: '2026-10-12T11:00:00Z', user: { login: 'chalbert', ...restAccount('chalbert') }, body: 'Hold on.' }];
     const sweepWith = (labels, reviews, p = provider({ readPrState: () => ({ labels: labels.map((name) => ({ name })),
       comments: [timedAccept, timedRecord] }) })) => {
       p.readPrReviews = () => reviews;

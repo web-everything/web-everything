@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount, restAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,7 @@ import { renderRedTeamComment } from '../operations/review-extra-seats.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS, GATE_OUTCOMES,readRedTeamDisposition, redTeamGateMarker, redTeamRulingNeeded } from '../lib/red-team-gate.mjs';
 const head = 'a'.repeat(40);
 const labels = ['review:accepted', 'ready-to-merge'];
-const clearance = { author: { login: 'chalbert' }, body: `${buildReviewedShaMarker(head)}\n${buildClearedHumanMarker('operator')}` };
+const clearance = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `${buildReviewedShaMarker(head)}\n${buildClearedHumanMarker('operator')}` };
 
 describe('verdict head binding during clearance', () => {
   const other = 'b'.repeat(40);
@@ -32,13 +33,13 @@ describe('verdict head binding during clearance', () => {
     ...['✅', '🔁', '📌'].map(emoji => [`carried under ${emoji} heading without reviewed-sha`, sha => `${emoji} review — verdict\n${carried(sha)}`]),
   ];
   it.each(formats)('%s detects matching-head additions and ignores explicitly different-head additions', (_name, body) => {
-    const reports = sha => newRulingsSince({ first: [], fresh: [{ author: { login: 'web-everything' }, id: 'IC_verdict', body: body(sha) }], pr: 7, headSha: head });
+    const reports = sha => newRulingsSince({ first: [], fresh: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, id: 'IC_verdict', body: body(sha) }], pr: 7, headSha: head });
     expect(reports(head).map(r => r.id)).toEqual(['IC_verdict']);
     expect(reports(other)).toEqual([]);
   });
   it.each(['', '✅ review — accepted\n'])('counts an unreadable carried marker conservatively with prefix %j', prefix => {
     const body = `${prefix}<!-- review-verdict-carried from=unknown -->\n${buildReviewedShaMarker(other)}`;
-    expect(newRulingsSince({ first: [], fresh: [{ author: { login: 'web-everything' }, id: 'IC_verdict', body }], pr: 7, headSha: head })).toHaveLength(1);
+    expect(newRulingsSince({ first: [], fresh: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, id: 'IC_verdict', body }], pr: 7, headSha: head })).toHaveLength(1);
   });
 });
 
@@ -84,7 +85,7 @@ describe('clear-human CLI hold ceremony', () => {
     vi.stubEnv('WE_VERDICT_LEDGER_BOARD', '');
   });
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); rmSync(dir, { recursive: true, force: true }); });
-  function run(hold, currentLabels = labels, comments = [], thread = comments, identity = { login: 'chalbert', type: 'User' }, extraArgv = [], heads = []) {
+  function run(hold, currentLabels = labels, comments = [], thread = comments, identity = { login: 'chalbert', ...restAccount('chalbert') }, extraArgv = [], heads = []) {
     const provider = {
       currentRepo: () => 'o/n', name: 'stub',
       readPostingIdentity: vi.fn(() => { if (identity instanceof Error) throw identity; return identity; }),
@@ -123,8 +124,8 @@ describe('clear-human CLI hold ceremony', () => {
   it.each([
     ['automation credentials', { login: 'web-everything', type: 'User' }],
     ['an allowlisted Bot', { login: 'chalbert', type: 'Bot' }],
-    ['an allowlisted is_bot account', { login: 'chalbert', is_bot: true }],
-    ['a bot suffix', { login: 'chalbert[bot]' }],
+    ['an allowlisted is_bot account', { login: 'chalbert', ...gqlAccount('chalbert'), is_bot: true }],
+    ['a bot suffix', { login: 'chalbert[bot]', ...gqlAccount('chalbert[bot]') }],
     ['an unreadable identity', new Error('identity unavailable')],
     ['missing identity metadata', {}],
   ])('refuses %s before writing a clearance or swapping labels', (_name, identity) => {
@@ -148,7 +149,7 @@ describe('clear-human CLI hold ceremony', () => {
   // PR #5482 red team: RULING NEEDED advertises `--to=clear-human` as the not-real ruling for a red-team break held
   // at the round cap, on an accepted PR that carries no review:human. That command must work and must release it.
   describe('a red-team round-cap ruling on an accepted PR', () => {
-    const bot = { author: { login: 'web-everything' } };
+    const bot = { author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const result = { ...bot, id: 'IC_first_result', createdAt: '2026-10-18T01:00:00Z', body: renderRedTeamComment({ pr: 7, rev: head, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: [{ summary: 'two writers', category: 'edge-case', impactIfUnfixed: 'broken', file: 'a.mjs', line: 1, confirmedByRecheck: true }] }) };
     const capped = { ...bot, id: 'IC_first_cap', createdAt: '2026-10-18T02:00:00Z', body: redTeamGateMarker(7, head, 'round-cap') };
@@ -158,7 +159,7 @@ describe('clear-human CLI hold ceremony', () => {
       const r = run(false, labels, [result, capped]);
       expect(r.exitCode).toBe(0);
       expect(r.provider.setLabels).toHaveBeenCalled();
-      const ruling = { author: { login: 'chalbert' }, createdAt: '2026-10-18T03:00:00Z', body: r.provider.postComment.mock.calls[0][2] };
+      const ruling = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-18T03:00:00Z', body: r.provider.postComment.mock.calls[0][2] };
       expect(redTeamRulingNeeded(pr([result, capped, ruling]))).toBeNull();
       expect(readRedTeamDisposition({ comments: [result, capped, ruling], pr: 7, head, setting: CONFIRMED_BREAKS_DEFAULTS }).held).toEqual([]);
     });
@@ -179,14 +180,14 @@ describe('clear-human CLI hold ceremony', () => {
     });
   });
   describe('a clearance counts only for what it has seen', () => {
-    const bot = { author: { login: 'web-everything' } };
+    const bot = { author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const result = (id, at, summary = 'two writers') => ({ ...bot, id, createdAt: at, body: renderRedTeamComment({ pr: 7, rev: head, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: [{ summary, category: 'edge-case', impactIfUnfixed: 'broken', file: 'a.mjs', line: 1, confirmedByRecheck: true }] }) });
     const cap = (id, at) => ({ ...bot, id, createdAt: at, body: redTeamGateMarker(7, head, 'round-cap') });
     const seen = [result('IC_result', '2026-10-18T01:00:00Z'), cap('IC_cap', '2026-10-18T02:00:00Z')];
     const late = cap('IC_late', '2026-10-18T02:30:00Z');
     const held = comments => redTeamRulingNeeded({ number: 7, headRefOid: head, labels, comments });
-    const asRuling = body => ({ author: { login: 'chalbert' }, id: 'IC_ruling', createdAt: '2026-10-18T03:00:00Z', body });
+    const asRuling = body => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, id: 'IC_ruling', createdAt: '2026-10-18T03:00:00Z', body });
 
     // `arrive(written, ledger)` answers whether the late record is in the thread, given what was written so far.
     // `state(written)` overrides a PR read (or throws); `post` runs before a comment is recorded.
@@ -199,7 +200,7 @@ describe('clear-human CLI hold ceremony', () => {
       const thread = () => [...first, ...posted, ...(arrive(written, ledger) ? [extra] : [])];
       const provider = {
         currentRepo: () => 'o/n', name: 'stub',
-        readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
+        readPostingIdentity: () => ({ login: 'chalbert', ...restAccount('chalbert') }),
         readPrState: () => ({ state: 'OPEN', headRefOid: head, headRefName: 'lane/x', baseRefName: 'release', labels: [...live], comments: thread(), body: '', ...state(written) }),
         readComments: vi.fn(() => (comments ? comments() : thread())), readLabels: () => [...live],
         setLabels: vi.fn((_r, _n, { add, remove = [] }) => { swap(); written.push('labels'); live = [...new Set([...live.filter(l => !remove.includes(l)), ...String(add).split(',')])]; swapped(); }),
@@ -386,7 +387,7 @@ describe('clear-human CLI hold ceremony', () => {
     it('refuses a second clearance when the first one is past the first page of comments', () => {
       const page = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({ ...bot, body: `note ${i}` }));
       const provider = {
-        currentRepo: () => 'o/n', name: 'stub', readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
+        currentRepo: () => 'o/n', name: 'stub', readPostingIdentity: () => ({ login: 'chalbert', ...restAccount('chalbert') }),
         readPrState: () => ({ state: 'OPEN', headRefOid: head, labels, comments: page, body: '' }),
         readComments: () => [...page, clearance], readLabels: () => labels, setLabels: vi.fn(), postComment: vi.fn(),
       };
@@ -399,7 +400,7 @@ describe('clear-human CLI hold ceremony', () => {
     // Runs a clearance that would pass, over the given two reads; answers what it wrote.
     function refused(readComments, page) {
       const provider = {
-        currentRepo: () => 'o/n', name: 'stub', readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
+        currentRepo: () => 'o/n', name: 'stub', readPostingIdentity: () => ({ login: 'chalbert', ...restAccount('chalbert') }),
         readPrState: () => ({ state: 'OPEN', headRefOid: head, labels: ['review:human'], comments: page(), body: '' }),
         readComments, readLabels: () => ['review:human'], setLabels: vi.fn(), postComment: vi.fn(),
       };
@@ -550,7 +551,7 @@ describe('clear-human CLI hold ceremony', () => {
     const thread = [];
     const repark = () => {
       // The sweep posts its marked comment, then swaps labels.
-      if (marked) thread.push({ author: { login: 'web-everything' }, body: buildHumanSurfaceReparkComment({ headSha: head, hits: [{ file: '.github/workflows/ci.yml', category: 'workflow' }] }) });
+      if (marked) thread.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildHumanSurfaceReparkComment({ headSha: head, hits: [{ file: '.github/workflows/ci.yml', category: 'workflow' }] }) });
       live = [...new Set([...live.filter(l => keepAccepted || l !== 'review:accepted'), ...park])];
     };
     const provider = {
@@ -562,14 +563,14 @@ describe('clear-human CLI hold ceremony', () => {
         return { state: 'OPEN', headRefOid: head, headRefName: 'lane/x', baseRefName: 'release', labels: [...live], comments: [], body: '' };
       },
       readComments: () => [...thread],
-      readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
+      readPostingIdentity: () => ({ login: 'chalbert', ...restAccount('chalbert') }),
       readLabels: () => [...live],
       setLabels: vi.fn((_r, _n, { add, remove = [] }) => {
         // `inside-swap`: the park lands between the swap's own fresh read and its write.
         if (when === 'inside-swap' && ++swaps === 1) repark();
         live = [...new Set([...live.filter(l => !remove.includes(l)), add])];
       }),
-      postComment: vi.fn((_r, _n, body) => { thread.push({ author: { login: 'web-everything' }, body }); if (when === 'during-comment') repark(); }),
+      postComment: vi.fn((_r, _n, body) => { thread.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }); if (when === 'during-comment') repark(); }),
     };
     vi.spyOn(process, 'exit').mockImplementation(code => { throw Object.assign(new Error('exit'), { exitCode: code }); });
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -595,14 +596,14 @@ describe('clear-human CLI hold ceremony', () => {
   it('recognises exactly the marker the sweep stamps', () => {
     const body = buildHumanSurfaceReparkComment({ headSha: head, hits: [] });
     expect([...body.matchAll(HUMAN_SURFACE_REPARK_RE)].map(m => m[1])).toEqual([head]);
-    expect(isHumanSurfacePark({ provider: {}, labels: ['review:human'], headSha: head, comments: [{ author: { login: 'web-everything' }, body }] })).toBe(true);
-    expect(isHumanSurfacePark({ provider: {}, labels: ['review:human'], headSha: 'b'.repeat(40), comments: [{ author: { login: 'web-everything' }, body }] })).toBe(false);
+    expect(isHumanSurfacePark({ provider: {}, labels: ['review:human'], headSha: head, comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }] })).toBe(true);
+    expect(isHumanSurfacePark({ provider: {}, labels: ['review:human'], headSha: 'b'.repeat(40), comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }] })).toBe(false);
     expect(isHumanSurfacePark({ provider: {}, labels: ['review:human'], headSha: head, comments: [{ author: { login: 'outsider' }, body }] })).toBe(false);
-    expect(isHumanSurfacePark({ provider: { readComments: () => { throw new Error('offline'); } }, labels: ['review:human'], headSha: head, comments: [{ author: { login: 'web-everything' }, body }] })).toBe(false);
+    expect(isHumanSurfacePark({ provider: { readComments: () => { throw new Error('offline'); } }, labels: ['review:human'], headSha: head, comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }] })).toBe(false);
   });
   it('recognises the mechanical-hold hand-off park by its marker', () => {
     const body = `🧑‍⚖️ review — mechanical hold handed to the operator\n\n${buildMechanicalHandoffMarker(head)}`;
-    expect(isHumanSurfacePark({ provider: {}, labels: ['review:human'], headSha: head, comments: [{ author: { login: 'web-everything' }, body }] })).toBe(true);
+    expect(isHumanSurfacePark({ provider: {}, labels: ['review:human'], headSha: head, comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }] })).toBe(true);
   });
   describe('post-park clearance re-check (the park side of the race)', () => {
     const state = (l, comments = [clearance]) => ({ readPrState: () => ({ headRefOid: head, labels: l, comments }), setLabels: vi.fn() });
@@ -681,10 +682,10 @@ describe('clear-human on a test-gaming hold', () => {
 
   const accepted = ['ready-to-merge', 'review:accepted'];
   const read = (headSha, extra = {}) => defaultReadTestGamingHold({ headSha, headRefName: 'lane/x', labels: accepted, comments: [], cwd: dir, ...extra });
-  const human = { login: 'chalbert', type: 'User' };
+  const human = { login: 'chalbert', ...restAccount('chalbert') };
 
   // The review's own record that its acceptance covers one head.
-  const acceptedAt = head => ({ author: { login: 'web-everything' }, body: buildReviewedShaMarker(head) });
+  const acceptedAt = head => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker(head) });
 
   // As on GitHub, a posted comment is in every later reading (`later` still replaces what it names).
   function ceremony({ headSha, prLabels = accepted, comments = [acceptedAt(headSha)], thread = comments, later = null, identity = human, heads = [], to = 'clear-human', extra = {} }) {
@@ -695,7 +696,7 @@ describe('clear-human on a test-gaming hold', () => {
       readPostingIdentity: () => identity,
       readPrState: () => ({ state: 'OPEN', headRefOid: heads.length ? heads.shift() : headSha, headRefName: 'lane/x', baseRefName: 'main', labels: prLabels, comments: [...comments, ...posted], body: '', ...(reads++ ? later?.() : null) }),
       readComments: () => [...thread, ...posted], readLabels: () => prLabels,
-      setLabels: vi.fn(), postComment: vi.fn((_r, _n, body) => posted.push({ author: { login: 'chalbert' }, body })),
+      setLabels: vi.fn(), postComment: vi.fn((_r, _n, body) => posted.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body })),
     };
     const chunks = [];
     const exit = vi.spyOn(process, 'exit').mockImplementation(code => { throw Object.assign(new Error('exit'), { exitCode: code }); });
@@ -739,11 +740,11 @@ describe('clear-human on a test-gaming hold', () => {
     expect(after['review-acceptance'].status).toBe('pass');
   });
   const sendBack = head => [
-    { author: { login: 'web-everything' }, body: renderRedTeamComment({
+    { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: renderRedTeamComment({
       pr: 7, rev: head, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: [{ summary: 'confirmed break', category: 'edge-case', impactIfUnfixed: 'broken', file: 'src/a.js', line: 1, confirmedByRecheck: true }],
     }) },
-    { author: { login: 'web-everything' }, body: redTeamGateMarker(7, head, GATE_OUTCOMES.SENT_BACK) },
+    { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: redTeamGateMarker(7, head, GATE_OUTCOMES.SENT_BACK) },
   ];
   it.each([
     ['no review label at all', () => ({ prLabels: ['ready-to-merge'] })],
@@ -840,7 +841,7 @@ describe('clear-human on a test-gaming hold', () => {
   });
   it('refuses a head that is not a full commit id', () => expect(read('lane/x')).toBe(false));
   it('counts a clearance of the head only beside review:accepted, as the gate does', () => {
-    const cleared = [{ author: { login: 'chalbert' }, body: `${buildReviewedShaMarker(removing)}\n${buildClearedHumanMarker('operator')}` }];
+    const cleared = [{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `${buildReviewedShaMarker(removing)}\n${buildClearedHumanMarker('operator')}` }];
     expect(read(removing, { comments: cleared })).toBe(false);
     expect(read(removing, { comments: cleared, labels: ['ready-to-merge'] })).toBe(true);
   });

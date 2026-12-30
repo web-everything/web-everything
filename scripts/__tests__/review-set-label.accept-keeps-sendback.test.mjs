@@ -1,3 +1,4 @@
+import { gqlAccount, restAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../conveyor/soak/policy-fixture.mjs';
 // @repo-scanning-test scope=files
 import { describe, it, expect, vi } from 'vitest';
@@ -20,7 +21,7 @@ const PR = 7031;
 const HEAD = 'a'.repeat(40);
 const NEW_HEAD = 'b'.repeat(40);
 const record = (outcome = GATE_OUTCOMES.SENT_BACK, rev = HEAD, login = 'web-everything') => ({
-  author: { login }, body: redTeamGateMarker(PR, rev, outcome),
+  author: { login, ...gqlAccount(login) }, body: redTeamGateMarker(PR, rev, outcome),
 });
 const sentBack = (comments, head = HEAD) => sendBackStepOutcome(gateOutcomesForHead(comments, PR, head)) === GATE_OUTCOMES.SENT_BACK;
 const apply = (labels, decision) => [...new Set([...labels.filter(l => !decision.removeLabels.includes(l)), decision.addLabel])];
@@ -69,7 +70,7 @@ function expectRefused(result, labels = ['review:changes']) {
 }
 
 function operatorReleaseThread({ count = 1, releaseLine, summary = 'confirmed break' } = {}) {
-  const result = { author: { login: 'web-everything' }, body: renderRedTeamComment({
+  const result = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: renderRedTeamComment({
     pr: PR, rev: HEAD, provider: 'codex', model: 'gpt-6.1-sol', recheckStatus: 'ok', foldedVerdict: 'changes',
     findings: Array.from({ length: count }, (_, i) => ({ summary: `${summary} ${i + 1}`, category: 'edge-case', impactIfUnfixed: 'broken',
       file: 'scripts/review-set-label.mjs', line: 1521 + i, confirmedByRecheck: true })),
@@ -78,8 +79,8 @@ function operatorReleaseThread({ count = 1, releaseLine, summary = 'confirmed br
   expect(resultId).toBeTruthy();
   const indices = Array.from({ length: count }, (_, i) => `#${i + 1}`).join(', ');
   return [result,
-    { author: { login: 'web-everything' }, body: `${redTeamGateMarker(PR, HEAD, 'sent-back', resultId)}\n- ${count} confirmed break(s) sent back to the fixer (${indices}).` },
-    { author: { login: OPERATOR_LOGINS[0] }, body: `${redTeamGateMarker(PR, HEAD, 'operator-card', resultId)}\n${releaseLine ?? `- ${count} finding(s) carded by the operator to \`we:backlog/x1b8hlo-follow-up.md@pr7031\` (${indices}).`}` },
+    { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `${redTeamGateMarker(PR, HEAD, 'sent-back', resultId)}\n- ${count} confirmed break(s) sent back to the fixer (${indices}).` },
+    { author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) }, body: `${redTeamGateMarker(PR, HEAD, 'operator-card', resultId)}\n${releaseLine ?? `- ${count} finding(s) carded by the operator to \`we:backlog/x1b8hlo-follow-up.md@pr7031\` (${indices}).`}` },
   ];
 }
 
@@ -293,7 +294,7 @@ describe('accept refuses a red-team send-back without writes', () => {
 
   it.each(['mallory', 'web-everything', 'web-everything[bot]'])('rejects an operator-card authored by %s', login => {
     const comments = operatorReleaseThread();
-    comments[2].author.login = login;
+    comments[2].author = { login: login, ...gqlAccount(login) };
     expectRefused(accept({ comments }));
   });
 
@@ -317,7 +318,7 @@ describe('accept refuses a red-team send-back without writes', () => {
 
   it('does not let an operator card override an operator block', () => {
     const [result, sendBack, ruling] = operatorReleaseThread();
-    const block = { author: { login: OPERATOR_LOGINS[0] }, body: sendBack.body.replace('outcome=sent-back', 'outcome=operator-block') };
+    const block = { author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) }, body: sendBack.body.replace('outcome=sent-back', 'outcome=operator-block') };
     expectRefused(accept({ comments: [result, sendBack, block, ruling] }));
   });
 
@@ -463,8 +464,8 @@ describe('accept refuses a red-team send-back without writes', () => {
   });
 
   it('reads the full thread so a send-back beyond the embedded page still holds', () => {
-    const comments = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({ author: { login: 'web-everything' }, body: `ordinary comment ${i}` }));
-    const thread = [...comments.map(c => ({ ...c, author: { login: 'web-everything[bot]' } })), ...withResult([record()])];
+    const comments = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `ordinary comment ${i}` }));
+    const thread = [...comments.map(c => ({ ...c, author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } })), ...withResult([record()])];
     const readGrantScope = vi.fn(() => null);
     expectRefused(accept({ comments, readComments: () => thread, readGrantScope }));
     expect(readGrantScope).toHaveBeenCalledWith({ repo: 'o/n', pr: { number: PR, headRefOid: HEAD, comments: thread } });
@@ -477,7 +478,7 @@ describe('accept refuses a red-team send-back without writes', () => {
       ['author', 'WEB-EVERYTHING'],
     ])('accepts a complete thread with REST %s login %s and no send-back', (field, login) => {
       const comments = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({
-        author: { login: 'web-everything' }, body: `ordinary comment ${i}`,
+        author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `ordinary comment ${i}`,
       }));
       const thread = comments.map(c => ({ body: c.body, [field]: { login } }));
       const result = accept({ comments: stage === 'initial' ? comments : [], freshComments: comments, readComments: () => thread });
@@ -488,9 +489,9 @@ describe('accept refuses a red-team send-back without writes', () => {
 
     it.each(['body', 'author'])('still refuses a full-length thread with a missing %s match', mismatch => {
       const comments = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({
-        author: { login: 'web-everything' }, body: `ordinary comment ${i}`,
+        author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `ordinary comment ${i}`,
       }));
-      const thread = comments.map(c => ({ ...c, author: { login: 'web-everything[bot]' } }));
+      const thread = comments.map(c => ({ ...c, author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } }));
       thread[0] = mismatch === 'body' ? { ...thread[0], body: 'different comment' } : { ...thread[0], author: { login: 'mallory' } };
       expectRefused(accept({ comments: stage === 'initial' ? comments : [], freshComments: comments, readComments: () => thread }));
     });
@@ -498,9 +499,9 @@ describe('accept refuses a red-team send-back without writes', () => {
 
   it('accepts a complete normalized thread on the post-comment re-read', () => {
     const comments = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({
-      author: { login: 'web-everything' }, body: `ordinary comment ${i}`,
+      author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `ordinary comment ${i}`,
     }));
-    const thread = comments.map(c => ({ body: c.body, user: { login: 'Web-Everything[bot]' } }));
+    const thread = comments.map(c => ({ body: c.body, user: { login: 'Web-Everything[bot]', ...restAccount('Web-Everything[bot]') } }));
     const result = accept({ comments: [], postCommentState: { comments }, readComments: () => thread });
     expect(result.exitCode).toBe(0);
     expect(result.labels).toEqual(['review:accepted']);
@@ -509,7 +510,7 @@ describe('accept refuses a red-team send-back without writes', () => {
   });
 
   it('a superseded cap plus a grant and later send-back still refuses', () => {
-    const grant = { author: { login: OPERATOR_LOGINS[0] }, body: buildRoundExtensionComment({
+    const grant = { author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) }, body: buildRoundExtensionComment({
       repo: 'o/n', pr: PR, by: 1, actor: OPERATOR_LOGINS[0], channel: 'test', reason: 'one more fix', at: '2026-11-20T00:00:00Z',
     }) };
     const comments = withResult([record(GATE_OUTCOMES.ROUND_CAP), grant, record()]);
@@ -519,7 +520,7 @@ describe('accept refuses a red-team send-back without writes', () => {
   });
 
   it('a stale cap posted after the granted send-back cannot override its snapshot', () => {
-    const grant = { author: { login: OPERATOR_LOGINS[0] }, body: buildRoundExtensionComment({
+    const grant = { author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) }, body: buildRoundExtensionComment({
       repo: 'o/n', pr: PR, by: 1, actor: OPERATOR_LOGINS[0], channel: 'test', reason: 'one more fix', at: '2026-11-20T00:00:00Z',
     }) };
     const [result] = operatorReleaseThread();
@@ -527,8 +528,8 @@ describe('accept refuses a red-team send-back without writes', () => {
     const grantIds = gateRoundGrants([grant], PR, 'o/n').map(g => g.id);
     expect(grantIds).toHaveLength(1);
     const comments = [result, grant,
-      { author: { login: 'web-everything' }, body: redTeamGateMarker(PR, HEAD, GATE_OUTCOMES.SENT_BACK, resultId, grantIds) },
-      { author: { login: 'web-everything' }, body: redTeamGateMarker(PR, HEAD, GATE_OUTCOMES.ROUND_CAP, resultId, []) },
+      { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: redTeamGateMarker(PR, HEAD, GATE_OUTCOMES.SENT_BACK, resultId, grantIds) },
+      { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: redTeamGateMarker(PR, HEAD, GATE_OUTCOMES.ROUND_CAP, resultId, []) },
     ];
     expectRefused(accept({ comments }));
   });
@@ -536,7 +537,7 @@ describe('accept refuses a red-team send-back without writes', () => {
   it('a cap for a different result cannot override a send-back', () => {
     const [result, sendBack] = operatorReleaseThread();
     const comments = [result,
-      { author: { login: 'web-everything' }, body: redTeamGateMarker(PR, HEAD, GATE_OUTCOMES.ROUND_CAP, '1'.repeat(16)) },
+      { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: redTeamGateMarker(PR, HEAD, GATE_OUTCOMES.ROUND_CAP, '1'.repeat(16)) },
       sendBack,
     ];
     expectRefused(accept({ comments }));
@@ -582,7 +583,7 @@ describe('accept refuses a red-team send-back without writes', () => {
     const referral = { version: 1, repo: 'o/n', pr: PR, head: HEAD, runId: 'run-late-referral',
       reviewer: mandatoryReferralReviewer('run-late-referral'), authorBody: '<!-- authored-by-actor: author -->', attempted: true,
       referrals: [{ key: referralFindingKey('judgeAdvisory', original), seat: 'judgeAdvisory', original, finding: normalizeFinding(original) }], rulings: [] };
-    const comments = [{ author: { login: 'web-everything' }, body: renderReferralRecord(referral) }];
+    const comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: renderReferralRecord(referral) }];
     const result = accept({ comments: [], postCommentState: { comments } });
     expect(result.exitCode).toBe(1);
     expect(result.result.error).toMatch(/mandatory referral hold/i);
@@ -620,7 +621,7 @@ describe('accept refuses a red-team send-back without writes', () => {
   it('(a) a carry comment with card-queued then sent-back for the same result is refused', () => {
     const [result] = operatorReleaseThread();
     const resultId = liveResultGateState([result], PR, HEAD).resultId;
-    const carry = { author: { login: 'web-everything' }, body: [
+    const carry = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: [
       redTeamGateMarker(PR, HEAD, 'card-queued', resultId),
       redTeamGateMarker(PR, HEAD, GATE_OUTCOMES.SENT_BACK, resultId),
       buildVerdictCarriedMarker({ fromSha: NEW_HEAD, toSha: HEAD, patchId: 'c'.repeat(40) }),

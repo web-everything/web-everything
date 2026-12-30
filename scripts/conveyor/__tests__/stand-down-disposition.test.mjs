@@ -5,6 +5,7 @@
  *   answer that opens with "close … as superseded"), planned as `close-superseded` (never a fix), and executed
  *   mechanically by the promote-draft pass. The fixture is #3850's own two live comments.
  */
+import { gqlAccount, numberOurAccounts } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
@@ -23,7 +24,7 @@ import {
   runReconcilePromoteDraftDispatch, closeSupersededComment, CLOSE_SUPERSEDED_MARKER, defaultReadCardsOnMain, PR_FILES_JSON_CAP, ownedCards,
 } from '../../operations/promote-draft-pr-dispatch.mjs';
 
-const comments3850 = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', '3850-stand-down-answer.json'), 'utf8'));
+const comments3850 = numberOurAccounts(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', '3850-stand-down-answer.json'), 'utf8')));
 const pr3850 = {
   number: 3850, state: 'OPEN', isDraft: false, headRefName: 'lane/prepare-org-move-xvgqv8h', headRefOid: '1e9fa9be3',
   labels: [{ name: 'review:changes' }, { name: 'review-round:1' }], comments: comments3850, commits: [],
@@ -54,7 +55,7 @@ describe('#3850 — structured dispositions', () => {
   it('an explicit disposition round-trips through the record, and an unknown one is refused', () => {
     const body = buildOperatorAnswer({ standDownId: 'IC_x', reason: 'drop it', actor: 'chalbert', channel: 'chat', disposition: 'close-superseded' });
     expect(body).toContain('**Disposition:** `close-superseded`');
-    const parsed = parseOperatorAnswer({ author: { login: 'chalbert' }, body });
+    const parsed = parseOperatorAnswer({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body });
     expect(parsed.disposition).toBe('close-superseded');
     expect(answerDisposition(parsed)).toBe('close-superseded');
     expect(() => buildOperatorAnswer({ standDownId: 'IC_x', reason: 'r', actor: 'a', channel: 'c', disposition: 'delete-files' })).toThrow(/disposition/);
@@ -63,7 +64,7 @@ describe('#3850 — structured dispositions', () => {
 
   it('rearm-review round-trips and never becomes a close instruction or close dispatch', () => {
     const record = { standDownId: 'IC_rearm', reason: 'No code is owed', actor: 'chalbert', channel: 'chat', disposition: 'rearm-review' };
-    const comment = { author: { login: 'chalbert' }, body: buildOperatorAnswer(record) };
+    const comment = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildOperatorAnswer(record) };
     expect(parseOperatorAnswer(comment)).toEqual(record);
     expect(answerDisposition(record)).toBe('rearm-review');
     expect(withOperatorAnswer('BRIEF', record)).not.toContain('The conveyor closes it mechanically');
@@ -73,16 +74,16 @@ describe('#3850 — structured dispositions', () => {
   });
 
   it('a rearm-review answer resolves only the stand-down it names; a newer unanswered one stays held', () => {
-    const mk = (id) => ({ id, author: { login: 'chalbert' }, body: buildStandDownComment({ reason: 'needs-judgment', detail: id }) });
-    const answer = { author: { login: 'chalbert' }, body: buildOperatorAnswer({ standDownId: 'IC_a', reason: 'No code is owed', actor: 'chalbert', channel: 'chat', disposition: 'rearm-review' }) };
+    const mk = (id) => ({ id, author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildStandDownComment({ reason: 'needs-judgment', detail: id }) });
+    const answer = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildOperatorAnswer({ standDownId: 'IC_a', reason: 'No code is owed', actor: 'chalbert', channel: 'chat', disposition: 'rearm-review' }) };
     const comments = [mk('IC_a'), mk('IC_b'), answer];
     expect(isOperatorAnswerStandDownSuperseded(comments, 0)).toBe(true);
     expect(isOperatorAnswerStandDownSuperseded(comments, 1)).toBe(false);
   });
 
   it('a rearm-review answer leaves an older unnamed stand-down held', () => {
-    const mk = (id) => ({ id, author: { login: 'chalbert' }, body: buildStandDownComment({ reason: 'needs-judgment', detail: id }) });
-    const answer = { author: { login: 'chalbert' }, body: buildOperatorAnswer({ standDownId: 'IC_b', reason: 'No code is owed', actor: 'chalbert', channel: 'chat', disposition: 'rearm-review' }) };
+    const mk = (id) => ({ id, author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildStandDownComment({ reason: 'needs-judgment', detail: id }) });
+    const answer = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildOperatorAnswer({ standDownId: 'IC_b', reason: 'No code is owed', actor: 'chalbert', channel: 'chat', disposition: 'rearm-review' }) };
     const comments = [mk('IC_a'), mk('IC_b'), answer];
     expect(isOperatorAnswerStandDownSuperseded(comments, 0)).toBe(false);
     expect(isOperatorAnswerStandDownSuperseded(comments, 1)).toBe(true);
@@ -108,7 +109,7 @@ describe('#3850 — structured dispositions', () => {
   });
 
   it('idempotent: once the conveyor\'s close comment postdates the answer, a REOPENED PR is not re-closed', () => {
-    const closed = { author: { login: 'web-everything' }, body: closeSupersededComment({ reason: 'Close as superseded: x', actor: 'chalbert', channel: 'chat' }) };
+    const closed = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: closeSupersededComment({ reason: 'Close as superseded: x', actor: 'chalbert', channel: 'chat' }) };
     const reopened = { ...pr3850, comments: [...comments3850, closed] };
     const plan = planReconcile({ prs: [reopened], agents: [], durableCounts: {}, now: Date.parse('2026-10-04T17:40:00Z') });
     expect(plan.dispatch.filter((d) => d.prNumber === 3850)).toEqual([]);
@@ -119,7 +120,7 @@ describe('#3850 — structured dispositions', () => {
     const reanswered = [...comments3850, closed, comments3850.find((c) => c.body.startsWith('<!-- conveyor-stand-down-answer:v1 -->'))];
     expect(isCloseSupersededExecuted(reanswered)).toBe(false);
     // a stray well-formed answer naming NO stand-down after the marker does not move the boundary
-    const stray = { author: { login: 'chalbert' }, body: buildOperatorAnswer({ standDownId: 'IC_nothing', reason: 'x', actor: 'chalbert', channel: 'chat' }) };
+    const stray = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildOperatorAnswer({ standDownId: 'IC_nothing', reason: 'x', actor: 'chalbert', channel: 'chat' }) };
     expect(isCloseSupersededExecuted([...reopened.comments, stray])).toBe(true);
   });
 
@@ -177,7 +178,7 @@ describe('#4522 — a close-superseded ruling resolves EVERY earlier stand-down,
   // Live 2026-10-09: #4522 carried TWO stand-downs (a fix agent's at 04:36Z, supersede-watch's at 05:38Z). The
   // operator's `--disposition=close-superseded` answer named the LATEST one, so the earlier stand-down still
   // counted as unresolved, REFUSAL 1 (`stood-down`) fired before the disposition branch, and the PR stayed open.
-  const comments4522 = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', '4522-two-stand-downs-close-superseded.json'), 'utf8'));
+  const comments4522 = numberOurAccounts(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', '4522-two-stand-downs-close-superseded.json'), 'utf8')));
   const pr4522 = {
     number: 4522, isDraft: false, headRefName: 'lane/main-red-soak', headRefOid: '22052c0d1',
     labels: [{ name: 'review:changes' }, { name: 'merge-status:conflicting' }, { name: 'review-status:stood-down' }, { name: 'superseded' }],
@@ -221,7 +222,7 @@ describe('#4522 — a close-superseded ruling resolves EVERY earlier stand-down,
 });
 
 describe('#4522 — the widened resolution keeps the answer trust boundary', () => {
-  const comments4522 = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', '4522-two-stand-downs-close-superseded.json'), 'utf8'));
+  const comments4522 = numberOurAccounts(JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', '4522-two-stand-downs-close-superseded.json'), 'utf8')));
   const answerAt = comments4522.findIndex((c) => String(c.body).startsWith('<!-- conveyor-stand-down-answer:v1 -->'));
   const firstStandDownAt = comments4522.findIndex((c) => /stood down, human judgment needed/.test(String(c.body)));
   const pr = (comments) => ({ number: 4522, headRefName: 'lane/main-red-soak', headRefOid: '22052c0d1', labels: [{ name: 'review:changes' }], comments, commits: [], statusCheckRollup: [], mergeStateStatus: 'DIRTY' });
@@ -238,7 +239,7 @@ describe('#4522 — the widened resolution keeps the answer trust boundary', () 
   });
 
   it('a disposition answer naming no earlier terminal comment widens nothing', () => {
-    const orphan = { author: { login: 'chalbert' }, body: buildOperatorAnswer({ standDownId: 'IC_nowhere', reason: 'drop it', actor: 'chalbert', channel: 'chat', disposition: 'close-superseded' }) };
+    const orphan = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildOperatorAnswer({ standDownId: 'IC_nowhere', reason: 'drop it', actor: 'chalbert', channel: 'chat', disposition: 'close-superseded' }) };
     const thread = [...comments4522.slice(0, answerAt), orphan];
     expect(isOperatorAnswerStandDownSuperseded(thread, firstStandDownAt)).toBe(false);
     expect(kinds(thread).refusals).toContain('stood-down');
@@ -253,8 +254,8 @@ describe('plateau #220 — an operator answer clears every blocking stand-down/e
   // Live 2026-10-10: stood down 2026-10-09T18:57Z; three quiet-host redispatches; "Retry cap reached" (exhausted) at
   // 04:27Z. Answered at 12:16Z → one re-dispatch → its load-flake hold was declared exhausted AGAIN at 12:37Z, because
   // the attempt count still included the three pre-answer redispatches. Answered again at 12:47Z.
-  const bot = { login: 'web-everything' };
-  const op = { login: 'chalbert' };
+  const bot = { login: 'web-everything', ...gqlAccount('web-everything') };
+  const op = { login: 'chalbert', ...gqlAccount('chalbert') };
   const resolved = (id, createdAt, result) => ({ id, createdAt, author: op, body: buildLoadFlakeRedispatchResolvedComment({ result }) });
   const hold = (id, createdAt) => ({ id, createdAt, author: bot, body: buildLoadFlakeRedispatchComment({ detail: 'timing' }) });
   const answer = (id, createdAt, standDownId, reason) => ({ id, createdAt, author: op, body: buildOperatorAnswer({ standDownId, reason, actor: 'chalbert', channel: 'claude-code-chat' }) });
