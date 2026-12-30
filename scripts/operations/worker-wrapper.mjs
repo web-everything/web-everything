@@ -38,7 +38,7 @@ import {
   defaultDraftsDir, defaultOperationsDir, envelopeFromLegacy, legacyOutcomeWord, resolvePostmortemMode, routeWorkerResult, settleWorkerResult,
   writeProductFixDraft,
 } from './worker-result-router.mjs';
-import { CODEX_OUTSIDE_ACCESS_OFF, codexStartEnv } from '../lib/codex-model-routing.mjs';
+import { CODEX_OUTSIDE_ACCESS_OFF, checkedCodexExecArgs, codexStartEnv } from '../lib/codex-model-routing.mjs';
 import { sanitizeSpawnEnv } from '../lib/gh-app-shim.mjs';
 import { withCodexUsage } from '../lib/codex-usage-ledger.mjs';
 import { spawnToCompletion } from '../lib/spawn-to-completion.mjs';
@@ -122,34 +122,16 @@ export const STRUCTURED_OUTPUT_SUFFIX = [
 /** What a Codex worker's commands read on top of the shared variable list: the worker mark and the two record folders. */
 export const CODEX_WORKER_ENV_NAMES = Object.freeze(['WE_CONVEYOR_WORKER', 'OPERATION_COMPLETIONS_DIR', 'WE_OPERATIONS_DIR']);
 
-/** The `codex exec` options whose next argument is their value, whatever it reads. */
-const CODEX_EXEC_VALUE_OPTIONS = new Set([
-  '-c', '--config', '--enable', '--disable', '-i', '--image', '-m', '--model', '--local-provider', '-s', '--sandbox',
-  '-p', '--profile', '-C', '--cd', '--add-dir', '--output-schema', '--color', '-o', '--output-last-message',
-]);
-
-/** PURE. The arguments without the bare flags the shared list already holds. A value and all after `--` stay. */
-function withoutRepeatedFlags(args) {
-  const out = [];
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--') return [...out, ...args.slice(i)];
-    if (args[i] === '--strict-config' || args[i] === '--ignore-user-config') continue;
-    out.push(args[i]);
-    if (CODEX_EXEC_VALUE_OPTIONS.has(args[i]) && i + 1 < args.length) out.push(args[++i]);
-  }
-  return out;
-}
-
 /**
- * A Codex worker runs without web search and connected apps: the shared list stands directly after `exec`. Codex
- * accepts its two bare flags only once, so a copy further along the argv is left out. Arguments that do not begin with
- * `exec` are refused: the list has no place to stand in them.
+ * A Codex worker runs without web search and connected apps: the shared list stands directly after `exec`. What the
+ * spec adds after it goes through the one check beside that list (a sandbox mode: read-only or workspace-write only). Arguments that do not begin with `exec` are refused:
+ * the list has no place to stand in them.
  */
 export function codexExecArgv(argv) {
   if (!Array.isArray(argv) || argv[0] !== 'exec') {
     throw new TypeError('operations: a codex-exec worker needs arguments that begin with `exec`; Codex was not started');
   }
-  return ['exec', ...CODEX_OUTSIDE_ACCESS_OFF, ...withoutRepeatedFlags(argv.slice(1))];
+  return ['exec', ...CODEX_OUTSIDE_ACCESS_OFF, ...checkedCodexExecArgs(argv.slice(1))];
 }
 
 /** The child's environment: hygiene and the worker mark for every launcher, and for Codex the listed variables only. */

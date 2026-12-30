@@ -10,7 +10,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CODEX_CLI, codexBuildEnv } from '../codex-direct-task.mjs';
+import { CODEX_CLI, buildCodexDirectTaskArgv, codexBuildEnv } from '../codex-direct-task.mjs';
 import { CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF } from '../lib/codex-model-routing.mjs';
 
 const env = codexBuildEnv(process.env);
@@ -18,11 +18,11 @@ const codex = (args, options = {}) => spawnSync(CODEX_CLI, args, { env, encoding
 const missing = codex(['--version']).status !== 0 ? 'no codex on PATH' : false;
 const signedOut = !missing && codex(['login', 'status']).status !== 0 ? 'codex is not signed in' : false;
 
-function start(extra, { list = CODEX_OUTSIDE_ACCESS_OFF, startEnv = env } = {}) {
+function start(extra, { list = CODEX_OUTSIDE_ACCESS_OFF, startEnv = env, prompt = 'Reply with the word ok.' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'codex-real-check-'));
   try {
     return codex(['exec', ...list, ...extra, '--json', '-s', 'read-only', '--skip-git-repo-check',
-      '--ephemeral', '-C', dir, '-m', CODEX_MODEL, '-c', 'model_reasoning_effort=low', '-'], { input: 'Reply with the word ok.', env: startEnv });
+      '--ephemeral', '-C', dir, '-m', CODEX_MODEL, '-c', 'model_reasoning_effort=low', '-'], { input: prompt, env: startEnv });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -37,6 +37,15 @@ function startWithMadeUpSettings(list) {
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
+/** The command of a run succeeded and its output ends in `value`. It may print warnings of its own first. */
+function assertLastLine(run, value) {
+  const command = run.stdout.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line).item)
+    .find((item) => item && typeof item.aggregated_output === 'string' && item.exit_code !== null);
+  assert.ok(command, run.stdout);
+  assert.equal(command.aggregated_output.trimEnd().split('\n').at(-1), value, command.aggregated_output);
+  assert.equal(command.exit_code, 0);
+}
+
 describe('the shared start list, with the real Codex', { skip: missing }, () => {
   it('starts and answers', { skip: signedOut }, () => {
     const run = start([]);
@@ -49,6 +58,23 @@ describe('the shared start list, with the real Codex', { skip: missing }, () => 
     assert.notEqual(run.status, 0);
     assert.doesNotMatch(run.stdout, /"turn\.completed"/);
     assert.match(run.stderr, /made_up_setting_for_this_check/);
+  });
+
+  // Codex may keep some variables from its commands by their name. Then git in a run would get half of its settings.
+  it('a command inside a run gets the git settings whole', { skip: signedOut }, () => {
+    const run = start([], { prompt: 'Run the command `git config --get core.fsmonitor` once, then reply with the word ok.' });
+    assert.equal(run.status, 0, run.stderr);
+    assertLastLine(run, 'false');
+  });
+
+  it('a command inside a direct-task start has git hooks off', { skip: signedOut }, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-real-check-'));
+    try {
+      const args = buildCodexDirectTaskArgv({ cwd: dir, model: CODEX_MODEL, effort: 'low', env, ephemeral: true });
+      const run = codex(args, { input: 'Run the command `git config --get core.hooksPath` once, then reply with the word ok.' });
+      assert.equal(run.status, 0, run.stderr);
+      assertLastLine(run, '/dev/null');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   it('without the flag that ignores it, a user setting is read and refused', () => {

@@ -127,7 +127,7 @@ import { dirname, join } from 'node:path';
 
 import { spawnToCompletion } from '../lib/spawn-to-completion.mjs';
 import {
-  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, assertCodexModel, resolveCodexEffort, codexStartEnv,
+  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, assertCodexModel, assertCodexOperand, resolveCodexEffort, codexStartEnv,
 } from '../lib/codex-model-routing.mjs';
 import { buildNativeDenyCodexArgs } from '../lib/isolation-provider.mjs';
 import { REPO_ROOT } from './minimal-context-provider.mjs';
@@ -361,6 +361,10 @@ export function buildCodexDeliveryArgv({
   if (typeof cwd !== 'string' || !cwd.trim()) {
     throw new TypeError('codex-delivery-provider: `cwd` must be the resolved lane clone path');
   }
+  // The prompt, the folder and the thread id stand in the argv: none of them may read as an option.
+  assertCodexOperand(prompt, 'prompt');
+  assertCodexOperand(cwd, 'cwd');
+  if (resumeThreadId) assertCodexOperand(String(resumeThreadId), 'resumeThreadId');
   const pinnedModel = assertCodexModel(model, 'codex-delivery-provider');
   if (!CODEX_DELIVERY_EFFORT_LEVELS.includes(effort)) {
     throw new TypeError(

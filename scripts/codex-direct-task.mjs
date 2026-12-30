@@ -127,7 +127,7 @@ import { withCodexUsage } from './lib/codex-usage-ledger.mjs';
 import { admissionLockRoot } from './readiness/heavy-admission.mjs';
 
 import {
-  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, CODEX_START_ENV_ALLOWLIST, codexStartEnv,CODEX_TIER_EFFORT, assertCodexModel, resolveCodexEffort, parseRolloutUsageBucket,
+  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, CODEX_START_ENV_ALLOWLIST, assertCodexOperand, codexStartEnv,CODEX_TIER_EFFORT, assertCodexModel, resolveCodexEffort, parseRolloutUsageBucket,
 } from './lib/codex-model-routing.mjs';
 import { resolveCodexTaskRoute } from './lib/codex-task-route.mjs';
 
@@ -289,6 +289,12 @@ export function buildCodexDirectTaskArgv({
   if (typeof cwd !== 'string' || !cwd.trim()) {
     throw new TypeError('codex-direct-task: `cwd` must be a non-empty path');
   }
+  // A path that starts with a dash would be read as an option, and could undo the list.
+  assertCodexOperand(cwd, 'cwd');
+  for (const [what, value] of [['outputSchemaFile', outputSchemaFile], ['outputLastMessageFile', outputLastMessageFile]]) {
+    if (value) assertCodexOperand(value, what);
+  }
+  for (const dir of addDirs) if (dir) assertCodexOperand(dir, 'addDirs');
   route ??= resolveCodexTaskRoute({ kind: taskKind ?? (review ? 'review' : 'worker'), size, epic, decision, care, mandatoryLens,
     model, effort: effort !== undefined || tier !== undefined ? resolveCodexEffort({ tier, effort }) : undefined, env, log: false });
   ({ model, effort } = route);
@@ -1698,6 +1704,10 @@ export async function startDetachedJob({
   scriptPath = fileURLToPath(import.meta.url), env = process.env, readStart = readPidStart,
 } = {}) {
   const flags = parseFlags(args);
+  // Before any folder, file or child: a name in WE_CODEX_PASS_ENV that may not pass refuses the job here.
+  codexStartEnv(env);
+  if (typeof flags['output-schema-file'] === 'string') assertCodexOperand(flags['output-schema-file'], 'output-schema-file');
+  if (typeof flags.dir === 'string' && flags.dir.startsWith('-')) assertCodexOperand(flags.dir, 'dir');
   const taskFile = flags['task-file'] ? resolve(flags['task-file']) : null;
   // The launcher never reads the brief (a large, stalled or FIFO file must not delay the job id); the worker fills sha/head.
   const task = taskFile ? undefined : flags.task;

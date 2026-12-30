@@ -379,15 +379,33 @@ describe('codexLoadedContextTokens — Codex\'s own usage key names, distinct fr
 });
 
 describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2 review, security finding, PR #2115)', () => {
+  /** The git settings every start gets, written out. `own` checks they are there and gives back the rest. */
+  const PINS = {
+    GIT_CONFIG_COUNT: '4', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null',
+    GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'commit.gpgSign', GIT_CONFIG_VALUE_2: 'false',
+    GIT_CONFIG_KEY_3: 'core.attributesFile', GIT_CONFIG_VALUE_3: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1',
+  };
+  const own = (...args) => {
+    const out = defaultCodexSpawnEnv(...args);
+    expect(out).toMatchObject(PINS);
+    for (const name of Object.keys(PINS)) delete out[name];
+    return out;
+  };
+
+  it('the git settings are the start\'s own, never the source\'s', () => {
+    const out = defaultCodexSpawnEnv({ GIT_CONFIG_COUNT: '9', GIT_CONFIG_PARAMETERS: "'a.b=c'", GIT_NO_REPLACE_OBJECTS: '0' });
+    expect(out).toEqual(PINS);
+  });
+
   it('keeps only the allowlisted keys present in the source env', () => {
-    const out = defaultCodexSpawnEnv({
+    const out = own({
       HOME: '/home/x', PATH: '/usr/bin', GITHUB_TOKEN: 'secret-token', ANTHROPIC_API_KEY: 'secret-key',
     });
     expect(out).toEqual({ HOME: '/home/x', PATH: '/usr/bin' });
   });
 
   it('drops any credential-shaped var not on the allowlist, whatever it is named', () => {
-    const out = defaultCodexSpawnEnv({ AWS_SECRET_ACCESS_KEY: 'x', NPM_TOKEN: 'y', SOME_FUTURE_SECRET: 'z' });
+    const out = own({ AWS_SECRET_ACCESS_KEY: 'x', NPM_TOKEN: 'y', SOME_FUTURE_SECRET: 'z' });
     expect(out).toEqual({});
   });
 
@@ -405,21 +423,21 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
   };
 
   it('a bot list of our own accounts and an operator list of only commas go on as they are', () => {
-    expect(defaultCodexSpawnEnv({ WE_AUTOMATION_LOGINS: 'web-everything,web-everything[bot]', WE_OPERATOR_LOGINS: ' , ' })).toEqual({ WE_AUTOMATION_LOGINS: 'web-everything,web-everything[bot]', WE_OPERATOR_LOGINS: ' , ' });
+    expect(own({ WE_AUTOMATION_LOGINS: 'web-everything,web-everything[bot]', WE_OPERATOR_LOGINS: ' , ' })).toEqual({ WE_AUTOMATION_LOGINS: 'web-everything,web-everything[bot]', WE_OPERATOR_LOGINS: ' , ' });
   });
 
-  it.each([['WE_AUTOMATION_LOGINS', 'made-up-bot'], ['WE_OPERATOR_LOGINS', 'made-up-person']])('%s=%s is handed on as a list that names nobody', (name, value) => {
-    expect(defaultCodexSpawnEnv({ PATH: '/usr/bin', [name]: value })).toEqual({ PATH: '/usr/bin', [name]: ',' });
-    expect(defaultCodexSpawnEnv({ [name]: value }, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s', [name]: ',' });
+  it.each([['WE_AUTOMATION_LOGINS', 'made-up-bot', ','], ['WE_OPERATOR_LOGINS', 'made-up-person', ','], ['WE_DELIVERY_BOT_LOGINS', 'made-up-bot', '-nobody']])('%s=%s is handed on as a list that names nobody', (name, value, handed) => {
+    expect(own({ PATH: '/usr/bin', [name]: value })).toEqual({ PATH: '/usr/bin', [name]: handed });
+    expect(own({ [name]: value }, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s', [name]: handed });
   });
 
   it('CI and LANE_SESSION are not handed on, nor are config-directory names to the judge', () => {
     const source = { CI: 'true', LANE_SESSION: 'made-up-lane', CLAUDE_CONFIG_DIR: '/made-up/claude', GH_CONFIG_DIR: '/made-up/gh', XDG_CONFIG_HOME: '/made-up/config' };
-    expect(defaultCodexSpawnEnv(source)).toEqual({});
+    expect(own(source)).toEqual({});
   });
 
   it.each([['as it is', {}], ['with a scratch HOME', { scratchHome: '/tmp/s' }]])('%s: names that make a tool stricter are handed on', (_way, options) => {
-    expect(defaultCodexSpawnEnv(STRICTER, options)).toMatchObject(STRICTER);
+    expect(own(STRICTER, options)).toMatchObject(STRICTER);
   });
 
   it.each([
@@ -430,14 +448,14 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
     ['WE_PLATFORM_PREFERENCES_FILE','/made-up/preferences.json'],
     ['WE_GUARD_ORIGIN', 'made-up-origin'],
   ])('%s=%s is not handed on', (name, value) => {
-    expect(defaultCodexSpawnEnv({ PATH: '/usr/bin', [name]: value })).toEqual({ PATH: '/usr/bin' });
-    expect(defaultCodexSpawnEnv({ [name]: value }, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s' });
+    expect(own({ PATH: '/usr/bin', [name]: value })).toEqual({ PATH: '/usr/bin' });
+    expect(own({ [name]: value }, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s' });
   });
 
   it('the extra placeholder names are handed on unchanged', () => {
     const source = { WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'made-up-name' };
-    expect(defaultCodexSpawnEnv(source)).toEqual(source);
-    expect(defaultCodexSpawnEnv(source, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s', ...source });
+    expect(own(source)).toEqual(source);
+    expect(own(source, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s', ...source });
   });
 
   it.each([
@@ -445,7 +463,7 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
     ['WE_DISPATCH_SUPERVISION_ENFORCE', ' ON ', 'on'], ['WE_DISPATCH_SUPERVISION_ENFORCE', 'TRUE', 'true'],
     ['WE_DISPATCH_SUPERVISION_ENFORCE', 'ture', 'ture'],
   ])('%s=%s is handed on as %s', (name, value, handed) => {
-    expect(defaultCodexSpawnEnv({ [name]: value })).toEqual({ [name]: handed });
+    expect(own({ [name]: value })).toEqual({ [name]: handed });
   });
 
   it('the judge list is this one, name for name', () => {
@@ -458,7 +476,7 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
       'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
       'WE_AUTOMATION_LOGINS', 'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR','WE_JUDGE_ACTOR_ENABLED',
       'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
-      'WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS',
+      'WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', 'WE_DELIVERY_BOT_LOGINS',
     ]);
   });
 
@@ -467,11 +485,11 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
       try { codexStartEnv({ WE_CODEX_PASS_ENV: name }); return false; } catch { return true; }
     });
     expect(refused).toEqual(['WE_GH_AUTH_PERSONAL_FALLBACK', 'WE_GITHUB_AUTH']);
-    for (const name of refused) expect(defaultCodexSpawnEnv({ [name]: 'made-up-secret' }), name).toEqual({});
+    for (const name of refused) expect(own({ [name]: 'made-up-secret' }), name).toEqual({});
   });
 
   it('none of those names is made up when the source has none', () => {
-    expect(defaultCodexSpawnEnv({ PATH: '/usr/bin' })).toEqual({ PATH: '/usr/bin' });
+    expect(own({ PATH: '/usr/bin' })).toEqual({ PATH: '/usr/bin' });
   });
 
   it('never returns the source object itself', () => {
@@ -485,17 +503,17 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
   });
 
   it('with a scratchHome, HOME points at the scratch dir and CODEX_HOME at the source\'s real Codex dir (~-relative reads of ~/.aws etc. no longer resolve to the real home)', () => {
-    expect(defaultCodexSpawnEnv({ HOME: '/home/x', PATH: '/usr/bin', GITHUB_TOKEN: 's' }, { scratchHome: '/tmp/scratch' }))
-      .toEqual({ HOME: '/tmp/scratch', PATH: '/usr/bin', CODEX_HOME: '/home/x/.codex' });
+    expect(own({ HOME: '/made-up', PATH: '/usr/bin', GITHUB_TOKEN: 's' }, { scratchHome: '/tmp/scratch' }))
+      .toEqual({ HOME: '/tmp/scratch', PATH: '/usr/bin', CODEX_HOME: '/made-up/.codex' });
   });
 
   it('an explicit source CODEX_HOME wins', () => {
-    expect(defaultCodexSpawnEnv({ HOME: '/home/x', CODEX_HOME: '/opt/codex' }, { scratchHome: '/tmp/s' }))
+    expect(own({ HOME: '/made-up', CODEX_HOME: '/opt/codex' }, { scratchHome: '/tmp/s' }))
       .toEqual({ HOME: '/tmp/s', CODEX_HOME: '/opt/codex' });
   });
 
   it('no HOME and no CODEX_HOME in source -> result has HOME \'/tmp/s\' and NO CODEX_HOME key', () => {
-    const out = defaultCodexSpawnEnv({}, { scratchHome: '/tmp/s' });
+    const out = own({}, { scratchHome: '/tmp/s' });
     expect(out).toEqual({ HOME: '/tmp/s' });
     expect('CODEX_HOME' in out).toBe(false);
   });

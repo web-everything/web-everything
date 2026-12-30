@@ -91,7 +91,7 @@ export const AUTOMATION_LOGINS = Object.freeze(
 export const SOURCE_OPERATOR_LOGINS = Object.freeze(['chalbert']);
 export const OPERATOR_LOGINS_ENV_OVERRIDDEN = Object.hasOwn(process.env, 'WE_OPERATOR_LOGINS');
 export const OPERATOR_LOGINS = Object.freeze(
-  readLoginList('WE_OPERATOR_LOGINS', ['chalbert']),
+  readLoginList('WE_OPERATOR_LOGINS', SOURCE_OPERATOR_LOGINS),
 );
 
 /** Body of one comment (`gh --json comments` shape or a bare string) — same tolerant read every sibling counter

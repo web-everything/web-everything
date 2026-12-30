@@ -510,6 +510,40 @@ describe('resolveGitIdentityPlaceholders — a cascade setting that can only wid
     expect(r.emailDomains).toContain('realcorp.local');
     expect(r.sources.extraNames).toBe('env');
   });
+  const CONFIGURED = { extraNames: ['Made Up Bot'], extraEmails: ['ci@made-up.io'], extraEmailDomains: ['made-up.lan'] };
+  const LISTS = ['names', 'emails', 'emailDomains'];
+  it.each([
+    ['a name', 'other-made-up', 'names', 'other-made-up'],
+    ['an address', 'other@made-up.io', 'emails', 'other@made-up.io'],
+    ['a domain', '@other.made-up.lan', 'emailDomains', 'other.made-up.lan'],
+  ])('%s from env is added to the configured lists, which all stay', (_what, value, key, added) => {
+    const env = { WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: value };
+    const configured = resolveGitIdentityPlaceholders({ env: {}, tool: CONFIGURED, readSettings: noSettings });
+    const r = resolveGitIdentityPlaceholders({ env, tool: CONFIGURED, readSettings: noSettings });
+    for (const list of LISTS) expect(r[list], list).toEqual(list === key ? [...configured[list], added] : configured[list]);
+    expect(checkGitIdentity({ name: 'Made Up Bot', email: 'a@realcorp.io' }, r).status).toBe('placeholder');
+    expect(checkGitIdentity({ name: 'Ann Real', email: 'ci@made-up.io' }, r).status).toBe('placeholder');
+    expect(checkGitIdentity({ name: 'Ann Real', email: 'a@made-up.lan' }, r).status).toBe('placeholder');
+  });
+  it('an env entry that is already configured is not listed twice', () => {
+    const env = { WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'MADE UP BOT, Ci@made-up.io, @Made-Up.lan, test' };
+    const r = resolveGitIdentityPlaceholders({ env, tool: CONFIGURED, readSettings: noSettings });
+    for (const list of LISTS) expect(new Set(r[list]).size, list).toBe(r[list].length);
+    expect(r.names).toEqual([...BUILTIN_PLACEHOLDERS.names, 'made up bot']);
+  });
+  it.each(['', ' ', ',', ' , ,', '@', '@ , x@made-up.io'])('env value %j takes no configured entry away', (value) => {
+    const configured = resolveGitIdentityPlaceholders({ env: {}, tool: CONFIGURED, readSettings: noSettings });
+    const r = resolveGitIdentityPlaceholders({ env: { WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: value }, tool: CONFIGURED, readSettings: noSettings, warn: () => {} });
+    for (const list of LISTS) for (const entry of configured[list]) expect(r[list], list).toContain(entry);
+    expect(r.emailDomains).not.toContain('');
+  });
+  it('env entries still apply when the settings cannot be read', () => {
+    const r = resolveGitIdentityPlaceholders({
+      env: { WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'other-made-up' }, tool: null, warn: () => {},
+      readSettings: () => { throw new Error('boom'); },
+    });
+    expect(r.names).toContain('other-made-up');
+  });
   it('a throwing settings read still yields the floor', () => {
     const r = resolveGitIdentityPlaceholders({ env: {}, readSettings: () => { throw new Error('boom'); }, warn: () => {} });
     expect(r.names).toEqual([...BUILTIN_PLACEHOLDERS.names]);
