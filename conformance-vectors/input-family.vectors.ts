@@ -1,7 +1,7 @@
 /**
  * Behavioral conformance vectors for the text field and the number field (IN-1 to IN-13) and for the date, time, and
- * date and time fields (DT-1 to DT-6), for the select field (SE-1 to SE-7) and for the slider (SL-1 to SL-7). Steps
- * and keys: `input-family-harness-contract.md`.
+ * date and time fields (DT-1 to DT-6), for the select field (SE-1 to SE-7), for the slider (SL-1 to SL-7) and for the
+ * large text box (TA-1 to TA-6). Steps and keys: `input-family-harness-contract.md`.
  */
 import type { ConformanceStep, ConformanceVectorSuite } from './schema.js';
 
@@ -9,8 +9,8 @@ const contract = '@webeverything/input-family';
 
 type Attributes = Record<string, string | boolean | null>;
 
-const text = (attributes: Attributes = {}): ConformanceStep => ({
-  do: 'render', part: 'text-field', attributes: { label: 'Email', name: 'email', ...attributes },
+const text = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => ({
+  do: 'render', part: 'text-field', attributes: { label: 'Email', name: 'email', ...attributes }, ...page,
 });
 const number = (attributes: Attributes = {}): ConformanceStep => ({
   do: 'render', part: 'number-field', attributes: { label: 'Seats', name: 'seats', ...attributes },
@@ -19,6 +19,7 @@ const bare = (attributes: Attributes): ConformanceStep => ({ do: 'render', part:
 const focus: ConformanceStep = { do: 'focus' };
 const leave: ConformanceStep = { do: 'leave' };
 const scroll: ConformanceStep = { do: 'scroll' };
+const checkForm: ConformanceStep = { do: 'checkForm' };
 const type = (words: string): ConformanceStep => ({ do: 'type', text: words });
 const press = (button: 'less' | 'more'): ConformanceStep => ({ do: 'press', button });
 const key = (name: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'): ConformanceStep => ({ do: 'key', key: name });
@@ -52,6 +53,37 @@ const limits = { min: '2027-03-11', max: '2027-03-24' };
 /** A night: the span from 22:00 to 06:00. */
 const night = { min: '22:00', max: '06:00' };
 const british = { lang: 'en-GB' };
+/** Settings of a time field and of a date and time field whose words hold markup. */
+const marked = { label: '<b>Start</b>', help: '<i>Local</i> time', error: '<u>Too</u> late' };
+const markedExpected = {
+  name: '<b>Start</b>', text: ['<b>Start</b>', '<i>Local</i> time', '<u>Too</u> late'],
+  descriptionHas: ['<i>Local</i> time', '<u>Too</u> late'],
+};
+const halfExpected = {
+  value: '', valid: false, checkPasses: false, invalid: true, text: ['complete'], descriptionHas: ['complete'],
+  noText: ['missing'],
+};
+/** A day or time that the platform does not take, as the value: the field stays empty and the developer is warned. */
+const nothingTaken = { value: '', typed: '', warned: true };
+/** A limit that no day or time is: the platform takes no limit from it. */
+const noLimit = (value: string) => ({ value, invalid: false, valid: true, checkPasses: true });
+
+/**
+ * Two attributes that the field does not know: both are set after the field is there, one then changes and is taken
+ * away, and the other stays.
+ */
+const passed = (
+  render: ConformanceStep, name: 'maxlength' | 'autocomplete', from: string, to: string,
+): [ConformanceStep[], Record<string, unknown>] => {
+  const on = (value: string) => ({ onInput: { [name]: value, 'data-row': '1' } });
+  return [
+    [
+      render, read('onInput'), change({ [name]: from, 'data-row': '1' }), read('onInput'),
+      change({ [name]: to }), read('onInput'), change({ [name]: null }),
+    ],
+    { readings: [{ onInput: {} }, on(from), on(to)], onInput: { 'data-row': '1' } },
+  ];
+};
 
 const field = (id: string, steps: ConformanceStep[], expect: Record<string, unknown>) => {
   const deep = Object.keys(expect).filter((k) => typeof expect[k] === 'object' && expect[k] !== null);
@@ -67,7 +99,7 @@ const field = (id: string, steps: ConformanceStep[], expect: Record<string, unkn
 const help = 'We only write about your order';
 const error = 'This address has no at sign';
 
-type Choice = { value: string; label: string; group?: string; disabled?: boolean; selected?: boolean };
+type Choice = { value: string; label: string; group?: string; disabled?: boolean; selected?: boolean; hidden?: boolean };
 const apple: Choice = { value: 'a', label: 'Apple' };
 const banana: Choice = { value: 'b', label: 'Banana' };
 const cherry: Choice = { value: 'c', label: 'Cherry' };
@@ -87,12 +119,27 @@ const addOwn = (choice: Choice): ConformanceStep => ({ do: 'addOwn', choice });
 const removeOwn = (words: string): ConformanceStep => ({ do: 'removeOwn', words });
 const rewordOwn = (words: string, to: string): ConformanceStep => ({ do: 'rewordOwn', words, to });
 const reset: ConformanceStep = { do: 'reset' };
+const rewriteOwn = (...choices: Choice[]): ConformanceStep => ({ do: 'rewriteOwn', choices });
+const turnOffOwn = (words: string): ConformanceStep => ({ do: 'turnOffOwn', words });
+const moveOwn = (words: string, to: number): ConformanceStep => ({ do: 'moveOwn', words, to });
+const turnOnOwn = (words: string): ConformanceStep => ({ do: 'turnOnOwn', words });
+const kiwi: Choice = { value: 'k', label: 'Kiwi' };
+const fig: Choice = { value: 'f', label: 'Fig' };
+/** A first choice whose value is an empty text. */
+const anyFruit: Choice = { value: '', label: 'Any fruit' };
+const bananas: Choice = { value: 'b', label: 'Bananas' };
+const browserPutsBack = (value: string): ConformanceStep => ({ do: 'browserPutsBack', value });
+const setThroughForm = (value: string): ConformanceStep => ({ do: 'setThroughForm', value });
+const secondFinger: ConformanceStep = { do: 'secondFinger' };
+const date: Choice = { value: 'd', label: 'Date' };
+const unlisted: Choice = { value: 'n', label: 'None yet', hidden: true, selected: true };
 const mark: ConformanceStep = { do: 'mark' };
 const pick = 'Pick one';
 const long = 'A very long name of a fruit that does not fit into a narrow place, however hard it tries';
 
 /** The words a page gives for the value of a slider: a plain text, or a function as the contract describes it. */
-type ValueWords = { text: string } | { made: { before: string; add: number; after: string; noted?: boolean } };
+type ValueWords = { text: string } | { made: { before: string; add: number; after: string; noted?: boolean } }
+  | { broken: 'throws' | 'nothing' | 'number' };
 const slider = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => ({
   do: 'render', part: 'slider', attributes: { label: 'Volume', name: 'volume', ...attributes }, ...page,
 });
@@ -111,6 +158,35 @@ const letGo: ConformanceStep = { do: 'letGo' };
 const once = ['input', 'change'];
 const heard = (value: number) => ({ value, told: `${value} percent`, shown: `${value} percent` });
 const longWords = 'A very long wording of how loud that is, far longer than a narrow place can hold in one line';
+/** Words that work, then a function the slider cannot use, then two keys: the number, and one warning. */
+const badWords = (broken: 'throws' | 'nothing' | 'number'): [ConformanceStep[], Record<string, unknown>] => [
+  [
+    worded(), read('told', 'shownValue', 'warnings'), giveWords({ broken }), read('told', 'shownValue', 'warnings'),
+    focus, key('ArrowRight'), key('ArrowRight'),
+  ],
+  {
+    readings: [
+      { told: '30 percent', shownValue: '30 percent', warnings: 0 }, { told: '30', shownValue: '30', warnings: 1 },
+    ],
+    value: 32, told: '32', shownValue: '32', warnings: 1, events: [...once, ...once],
+  },
+];
+/** A value and a limit that the page changes as settings, on a slider that is in the page. */
+const past = (...steps: ConformanceStep[]): ConformanceStep[] => [bounded({ value: '50' }), read('value'), ...steps];
+const pastExpected = { readings: [{ value: 50 }], value: 150, limits: [{ min: '0', max: '200' }], events: [] };
+
+const area = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => ({
+  do: 'render', part: 'text-area', attributes: { label: 'Note', name: 'note', ...attributes }, ...page,
+});
+const bareArea = (attributes: Attributes): ConformanceStep => ({ do: 'render', part: 'text-area', attributes });
+const enterKey: ConformanceStep = { do: 'key', key: 'Enter' };
+const call = (method: 'focus' | 'select'): ConformanceStep => ({ do: 'call', method });
+/** That many short lines, `line 1` and on. */
+const rowsOfText = (count: number) => Array.from({ length: count }, (_, i) => `line ${i + 1}`).join('\n');
+const noteHelp = 'Where to leave the parcel';
+const noteError = 'This note names no place';
+const longLine = 'Please leave the parcel with the neighbour at number twelve if nobody opens the door';
+const longWord = 'a'.repeat(200);
 
 export const inputFamilySuite: ConformanceVectorSuite = {
   standard: 'input-family',
@@ -156,6 +232,8 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       text({ maxlength: '40', autocomplete: 'email', inputmode: 'email', 'data-row': '1' }),
       change({ maxlength: '60' }),
     ], { onInput: { maxlength: '60', autocomplete: 'email', inputmode: 'email', 'data-row': '1' } }),
+    field('other-attributes-come-change-and-go', ...passed(text(), 'autocomplete', 'email', 'off')),
+    field('number-other-attributes-come-change-and-go', ...passed(number(), 'autocomplete', 'off', 'one-time-code')),
     field('read-only-sent-and-copied', [
       text({ readonly: true, value: 'ada@example.org' }), focus, type('x'), { do: 'copy' },
     ], { typed: 'ada@example.org', sent: { email: 'ada@example.org' }, copied: 'ada@example.org' }),
@@ -344,6 +422,24 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       readings: [{ value: '', badInput: true, invalid: true }], value: '2027-04-16', invalid: true, text: ['24', 'March'],
     }),
 
+    field('time-half-entered', [time(), focus, half('07:40', 'minute'), leave], halfExpected),
+    field('datetime-half-entered', [moment(), focus, half('2026-12-30T07:40', 'hour'), leave], halfExpected),
+    field('date-half-entered-is-not-valid', [day(), focus, half('2026-12-30', 'month'), leave], {
+      value: '', valid: false, checkPasses: false,
+    }),
+    field('date-impossible-day-as-attribute', [day({ value: '2027-02-30' })], nothingTaken),
+    field('date-impossible-month-as-property', [day(), set('2027-02-28'), read('value'), set('2027-13-01')], {
+      readings: [{ value: '2027-02-28' }], ...nothingTaken,
+    }),
+    field('time-impossible-hour-as-attribute', [time({ value: '25:00' })], nothingTaken),
+    field('time-impossible-minute-as-property', [time(), set('12:30'), read('value'), set('12:60')], {
+      readings: [{ value: '12:30' }], ...nothingTaken,
+    }),
+    field('datetime-impossible-day-as-attribute', [moment({ value: '2027-02-30T10:00' })], nothingTaken),
+    field('datetime-impossible-hour-as-property', [
+      moment(), set('2027-03-11T10:00'), read('value'), set('2027-03-11T25:00'),
+    ], { readings: [{ value: '2027-03-11T10:00' }], ...nothingTaken }),
+
     // DT-3: no time zone
     field('date-min-comes-while-half-entered', [
       day(), focus, half('2027-03-05', 'year'), leave, change({ min: '2027-03-11' }),
@@ -453,6 +549,45 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       invalid: true, text: ['11', 'มีนาคม', '2027'], noText: ['2570'],
     }),
 
+    field('time-steps-from-a-min-with-minutes', [
+      time({ min: '09:05', step: '900' }, british), focus, enter('09:20'), leave, read('value', 'invalid'), focus,
+      enter('09:30'), leave,
+    ], {
+      readings: [{ value: '09:20', invalid: false }], value: '09:30', invalid: true, text: ['15'],
+      descriptionHas: ['15'],
+    }),
+    field('time-before-a-min-with-minutes', [time({ min: '09:05' }, british), focus, enter('09:02'), leave], {
+      value: '09:02', invalid: true, text: ['09:05'], descriptionHas: ['09:05'],
+    }),
+    field('time-on-steps-and-past-max', [
+      time({ min: '09:05', max: '09:50', step: '900' }, british), focus, enter('09:50'), leave,
+      read('value', 'invalid'), focus, enter('10:05'), leave,
+    ], {
+      readings: [{ value: '09:50', invalid: false }], value: '10:05', invalid: true, text: ['09:50'],
+      descriptionHas: ['09:50'],
+    }),
+    field('date-between-two-steps', [
+      day({ min: '2027-03-12', step: '9' }), focus, enter('2027-03-21'), leave, read('value', 'invalid'), focus,
+      enter('2027-03-25'), leave,
+    ], {
+      readings: [{ value: '2027-03-21', invalid: false }], value: '2027-03-25', invalid: true, text: ['9'],
+      descriptionHas: ['9'],
+    }),
+    field('datetime-between-two-steps', [
+      moment({ min: '2027-03-11T09:05', step: '900' }), focus, enter('2027-03-12T09:20'), leave,
+      read('value', 'invalid'), focus, enter('2027-03-12T09:30'), leave,
+    ], {
+      readings: [{ value: '2027-03-12T09:20', invalid: false }], value: '2027-03-12T09:30', invalid: true,
+      text: ['15'], descriptionHas: ['15'],
+    }),
+    field('date-impossible-min', [day({ min: '2027-02-30' }), focus, enter('2027-02-28'), leave], noLimit('2027-02-28')),
+    field('date-impossible-max', [day({ max: '2027-13-01' }), focus, enter('2028-02-01'), leave], noLimit('2028-02-01')),
+    field('time-impossible-min', [time({ min: '12:60' }), focus, enter('12:30'), leave], noLimit('12:30')),
+    field('time-impossible-max', [time({ max: '25:00' }), focus, enter('23:00'), leave], noLimit('23:00')),
+    field('datetime-impossible-max', [
+      moment({ max: '2027-02-30T10:00' }), focus, enter('2027-03-01T10:00'), leave,
+    ], noLimit('2027-03-01T10:00')),
+
     // DT-5: two fields for a span
     field('span-two-named-fields', [stay()], { group: { name: 'Stay', inputs: ['From', 'To'] }, wrongFields: [] }),
     field('span-no-limit-of-its-own', [stay(), enter('2027-03-20'), enter('2027-03-11', 2), leave], {
@@ -487,6 +622,9 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       name: '<b>Arrival</b>', text: ['<b>Arrival</b>', '<i>Local</i> day', '<u>Full</u> that day'],
       descriptionHas: ['<i>Local</i> day', '<u>Full</u> that day'],
     }),
+
+    field('time-markup-stays-words', [time(marked)], markedExpected),
+    field('datetime-markup-stays-words', [moment(marked)], markedExpected),
 
     // SE-1: the same field
     field('select-label-seen-and-pressed', [select(), { do: 'pressLabel' }], {
@@ -527,6 +665,29 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('select-required-words-in-german', [
       select({ required: true, placeholder: 'Bitte wählen' }, { own: fruit, lang: 'de' }), focus, leave,
     ], { invalid: true, noText: ['Choose one'] }),
+    field('select-required-words-there-in-german', [
+      select({ required: true, placeholder: 'Noch nichts' }, { own: fruit, lang: 'de' }), focus,
+      read('wordsOfItsOwn'), leave,
+    ], {
+      readings: [{ wordsOfItsOwn: false }], wordsOfItsOwn: true, invalid: true, noText: ['Choose one', 'missing'],
+    }),
+    field('select-required-empty-first-choice', [
+      select({ required: true }, { own: [anyFruit, apple, banana] }), read('value', 'valid', 'checkPasses', 'invalid'),
+      focus, choose('Apple'), leave, read('value', 'valid', 'checkPasses', 'invalid'), focus, choose('Any fruit'), leave,
+    ], {
+      readings: [
+        { value: '', valid: false, checkPasses: false, invalid: false },
+        { value: 'a', valid: true, checkPasses: true, invalid: false },
+      ],
+      value: '', valid: false, checkPasses: false, invalid: true, text: ['Choose one'],
+      descriptionHas: ['Choose one'],
+    }),
+    field('select-empty-first-choice-not-required', [
+      select({}, { own: [anyFruit, apple, banana] }), focus, leave,
+    ], { value: '', valid: true, checkPasses: true, invalid: false }),
+    field('select-required-empty-choice-that-is-not-first', [
+      select({ required: true }, { own: [apple, { value: '', label: 'Any' }] }), focus, choose('Any'), leave,
+    ], { value: '', valid: true, checkPasses: true, invalid: false }),
     field('select-disabled-later', [
       select({ value: 'b' }), focus, read('focused', 'sent'), leave, change({ disabled: true }), focus, choose('Cherry'),
     ], {
@@ -589,7 +750,97 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       stillThere: ['Banana', 'Cherry'], events: [], stray: [],
     }),
 
+    field('select-content-written-anew', [
+      select(), focus, choose('Banana'), read('value'), rewriteOwn(date, banana, apple),
+      read('value', 'shown', 'list', 'stray'), choose('Date'),
+    ], {
+      readings: [{ value: 'b' }, { value: 'b', shown: 'Banana', list: listed(date, banana, apple), stray: [] }],
+      value: 'd', shown: 'Date', sent: { fruit: 'd' }, events: [...once, ...once],
+    }),
+    field('select-content-written-anew-without-the-choice', [
+      select({ value: 'c' }), focus, choose('Banana'), read('value'), rewriteOwn(apple, cherry, date),
+      read('value', 'shown', 'list', 'stray'), choose('Date'),
+    ], {
+      readings: [{ value: 'b' }, { value: 'c', shown: 'Cherry', list: listed(apple, cherry, date), stray: [] }],
+      value: 'd', shown: 'Date', sent: { fruit: 'd' }, events: [...once, ...once],
+    }),
+    field('select-hidden-option-is-the-start', [
+      select({}, { own: [apple, unlisted, banana] }), read('value', 'shown', 'sent', 'list'), focus, choose('Banana'),
+      choose('None yet'),
+    ], {
+      readings: [{ value: 'n', shown: 'None yet', sent: { fruit: 'n' }, list: listed(apple, banana) }],
+      value: 'b', shown: 'Banana', list: listed(apple, banana), events: once,
+    }),
+
+    field('select-chosen-own-option-turned-off', [
+      select(), focus, choose('Banana'), read('value', 'list'), turnOffOwn('Banana'),
+    ], {
+      readings: [{ value: 'b', list: listed(apple, banana, cherry) }],
+      list: listed(apple, { ...banana, disabled: true }, cherry), value: 'b', shown: 'Banana', events: once,
+    }),
+    field('select-chosen-own-option-moved', [
+      select(), focus, choose('Banana'), read('value', 'list'), moveOwn('Banana', 0),
+    ], {
+      readings: [{ value: 'b', list: listed(apple, banana, cherry) }], list: listed(banana, apple, cherry),
+      value: 'b', shown: 'Banana', events: once,
+    }),
+    field('select-own-option-moved-before-the-chosen-one', [
+      select(), focus, choose('Banana'), read('value', 'list'), moveOwn('Cherry', 0),
+    ], {
+      readings: [{ value: 'b', list: listed(apple, banana, cherry) }], list: listed(cherry, apple, banana),
+      value: 'b', shown: 'Banana', events: once,
+    }),
+    field('select-own-option-reworded-touches-one', [select(), mark, rewordOwn('Banana', 'Bananas')], {
+      list: listed(apple, bananas, cherry), touched: ['b'],
+    }),
+    field('select-own-option-added-touches-one', [select(), mark, addOwn(date)], {
+      list: listed(apple, banana, cherry, date), touched: ['d'],
+    }),
+    field('select-own-option-removed-touches-one', [select(), read('list'), mark, removeOwn('Cherry')], {
+      readings: [{ list: listed(apple, banana, cherry) }], list: listed(apple, banana), touched: ['c'],
+    }),
+    field('select-own-option-turned-off-touches-one', [select(), read('list'), mark, turnOffOwn('Banana')], {
+      readings: [{ list: listed(apple, banana, cherry) }],
+      list: listed(apple, { ...banana, disabled: true }, cherry), touched: ['b'],
+    }),
+    field('select-own-content-written-anew-touches-one', [select(), mark, rewriteOwn(apple, bananas, cherry)], {
+      list: listed(apple, bananas, cherry), touched: ['b'],
+    }),
+    field('select-one-choice-changed-touches-one', [select({}, { options: fruit }), mark, offer(apple, bananas, cherry)], {
+      list: listed(apple, bananas, cherry), touched: ['b'],
+    }),
+    field('select-label-help-and-error-markup-stays-words', [
+      select({ label: '<b>Fruit</b>', help: '<i>Ripe</i> ones', error: '<u>Sold</u> out' }),
+    ], {
+      name: '<b>Fruit</b>', text: ['<b>Fruit</b>', '<i>Ripe</i> ones', '<u>Sold</u> out'],
+      descriptionHas: ['<i>Ripe</i> ones', '<u>Sold</u> out'],
+    }),
+    field('select-own-option-markup-stays-words', [select({}, { own: [{ value: 'x', label: '<b>Bold</b>' }, apple] })], {
+      list: listed({ value: 'x', label: '<b>Bold</b>' }, apple), shown: '<b>Bold</b>',
+    }),
+    field('select-group-name-markup-stays-words', [select({}, { own: [{ ...lemon, group: '<b>Citrus</b>' }] })], {
+      list: [{ group: '<b>Citrus</b>', choices: listed(lemon) }],
+    }),
+    field('select-placeholder-markup-stays-words', [select({ placeholder: '<b>Pick</b> one' })], {
+      shown: '<b>Pick</b> one', value: null,
+    }),
+
     // SE-3: the value and the start
+    field('select-start-with-the-options-set-first', [
+      select({ placeholder: pick, required: true }, { options: fruit, optionsFirst: true }),
+    ], { value: null, shown: pick, sent: {}, checkPasses: false }),
+    field('select-start-with-settings-in-one-turn', [
+      select({}, {}), read('value'), together(offer(...fruit), change({ placeholder: pick, required: true })),
+    ], {
+      readings: [{ value: null }], value: null, shown: pick, sent: {}, checkPasses: false,
+      list: listed(apple, banana, cherry),
+    }),
+    field('select-reset-and-read-in-one-turn', [
+      select({ value: 'b' }), focus, choose('Cherry'), read('value', 'sent'), together(reset, read('value', 'sent')),
+    ], {
+      readings: [{ value: 'c', sent: { fruit: 'c' } }, { value: 'b', sent: { fruit: 'b' } }], value: 'b',
+      shown: 'Banana', events: once,
+    }),
     field('select-starts-at-the-value-attribute', [select({ value: 'b' })], {
       value: 'b', shown: 'Banana', sent: { fruit: 'b' },
     }),
@@ -663,6 +914,19 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       select({}, { options: [apple, banana] }), { do: 'set', value: 'c' }, { do: 'set', value: 'b' },
       offer(apple, banana, cherry),
     ], { value: 'b', shown: 'Banana' }),
+
+    field('select-browser-puts-back', [
+      select({ value: 'a' }, { options: fruit }), browserPutsBack('c'), change({ help: 'Pick well' }),
+      read('value', 'shown', 'sent'), offer(...fruit, date), read('value', 'shown'), offer(apple, banana),
+    ], {
+      readings: [{ value: 'c', shown: 'Cherry', sent: { fruit: 'c' } }, { value: 'c', shown: 'Cherry' }],
+      value: 'a', shown: 'Apple', warned: false,
+    }),
+    field('select-value-set-through-the-form', [
+      select({ value: 'a' }), setThroughForm('b'), read('value', 'shown'), change({ help: 'Pick well' }),
+    ], {
+      readings: [{ value: 'b', shown: 'Banana' }], value: 'b', shown: 'Banana', sent: { fruit: 'b' }, events: [],
+    }),
 
     // SE-5: choices set anew
     field('select-same-value-with-new-words', [
@@ -807,7 +1071,20 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       together(change({ step: '1' }), setNumber(27)),
     ], { readings: [{ value: 20 }, { value: 25 }], value: 27, events: [] }),
 
+    field('slider-max-then-value-setting-in-one-turn', past(
+      together(change({ max: '200' }), change({ value: '150' })),
+    ), pastExpected),
+    field('slider-value-setting-before-max-in-one-turn', past(
+      together(change({ value: '150' }), change({ max: '200' })),
+    ), pastExpected),
+    field('slider-value-setting-in-a-later-turn', past(
+      change({ max: '200' }), change({ value: '150' }),
+    ), pastExpected),
+
     // SL-3: what the value means
+    field('slider-words-function-that-throws', ...badWords('throws')),
+    field('slider-words-function-that-gives-nothing', ...badWords('nothing')),
+    field('slider-words-function-that-gives-no-text', ...badWords('number')),
     field('slider-words-from-a-function', [worded()], {
       value: 30, told: '30 percent', shownValue: '30 percent',
     }),
@@ -944,6 +1221,14 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       value: 0, events: ['input', 'input', 'change'], limits: [{ min: '0', max: '50' }], focused: 'field',
     }),
 
+    field('slider-second-finger-during-a-pull', [
+      bounded({ value: '20' }), focus, take, move(40), change({ max: '200' }), secondFinger, read('limits', 'value'),
+      move(60), letGo,
+    ], {
+      readings: [{ limits: [{ min: '0', max: '100' }], value: 40 }], value: 60, events: ['input', 'input', 'change'],
+      limits: [{ min: '0', max: '200' }], focused: 'field',
+    }),
+
     // SL-6: right to left
     field('slider-right-to-left-starts-on-the-right', [
       slider({ value: '0' }, { direction: 'rtl' }), read('thumbAt'), setNumber(80),
@@ -971,5 +1256,320 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('slider-long-label-and-words-in-a-narrow-place', [
       slider({ label: long, value: '30' }, { room: 'narrow', valueText: { text: longWords } }),
     ], { sideways: false, inPlace: true, name: long, shownValue: longWords }),
+
+    // TA-1: the same field
+    field('area-label-seen-and-pressed', [area(), { do: 'pressLabel' }], {
+      inputType: 'textarea', name: 'Note', labelSeen: true, focused: 'field',
+    }),
+    field('area-label-hidden', [area({ 'label-hidden': true })], { name: 'Note', labelSeen: false }),
+    field('area-label-missing', [bareArea({ name: 'note' })], { warned: true }),
+    field('area-placeholder-is-no-label', [bareArea({ name: 'note', placeholder: 'Anything else' })], {
+      warned: true, labelSeen: false,
+    }),
+    field('area-help-and-error-told', [area({ help: noteHelp, error: noteError })], {
+      text: [noteHelp, noteError], seenBelow: [noteHelp], descriptionHas: [noteHelp, noteError], invalid: true,
+    }),
+    field('area-error-comes-while-in-field', [area(), focus, change({ error: noteError })], {
+      announced: [{ words: noteError, politeness: 'polite' }], focused: 'field',
+    }),
+    field('area-error-taken-away', [
+      area({ help: noteHelp, error: noteError }), read('invalid'), change({ error: null }),
+    ], {
+      readings: [{ invalid: true }], noText: [noteError], notSaid: [noteError], invalid: false, text: [noteHelp],
+    }),
+    field('area-required-not-wrong-at-start', [area({ required: true }), focus], {
+      requiredTold: true, requiredSeen: true, invalid: false,
+    }),
+    field('area-required-wrong-after-leaving', [area({ required: true }), focus, read('invalid'), leave], {
+      readings: [{ invalid: false }], invalid: true,
+    }),
+    field('area-required-filled-is-not-wrong', [area({ required: true }), focus, type('a'), leave], {
+      value: 'a', invalid: false,
+    }),
+    field('area-checks-are-the-controls', [
+      area({ required: true }), read('valid', 'checkPasses'), focus, type('a'),
+    ], { readings: [{ valid: false, checkPasses: false }], valid: true, checkPasses: true }),
+    field('area-sent-under-its-name', [area(), focus, type('a\nb'), leave], {
+      sent: { note: 'a\nb' }, value: 'a\nb',
+    }),
+    field('area-disabled-later', [
+      area({ value: 'one' }), focus, read('focused', 'sent'), leave, change({ disabled: true }), focus, type('x'),
+    ], { readings: [{ focused: 'field', sent: { note: 'one' } }], sent: {}, focused: null, typed: 'one' }),
+    field('area-value-set-by-the-page', [area(), set('one\ntwo')], {
+      value: 'one\ntwo', typed: 'one\ntwo', events: [],
+    }),
+    field('area-typing-sends-events', [area(), focus, type('a\nb'), leave], {
+      value: 'a\nb', events: ['input', 'input', 'input', 'change'],
+    }),
+    field('area-other-attributes-reach-the-control', [
+      area({ placeholder: 'Anything else', maxlength: '200' }), change({ maxlength: '300' }),
+    ], { onInput: { maxlength: '300', placeholder: 'Anything else' } }),
+    field('area-other-attributes-come-change-and-go', ...passed(area(), 'maxlength', '200', '300')),
+    field('area-type-changes-nothing', [area({ type: 'password' }), read('inputType'), change({ type: 'number' })], {
+      readings: [{ inputType: 'textarea' }], inputType: 'textarea',
+    }),
+    field('area-attributes-change-while-typing', [
+      area(), focus, type('one\ntwo'), { do: 'caret', at: 2 }, read('lines'),
+      change({ label: 'Longer note' }), change({ rows: '5' }),
+    ], {
+      readings: [{ lines: 3 }], typed: 'one\ntwo', caret: 2, focused: 'field', name: 'Longer note', lines: 5,
+    }),
+    field('area-text-between-the-tags', [area({}, { between: 'Written by the page' })], {
+      value: '', typed: '', warned: true,
+    }),
+    field('area-value-attribute-before-the-text-between-the-tags', [
+      area({ value: 'one\ntwo' }, { between: 'Written by the page' }),
+    ], { value: 'one\ntwo', typed: 'one\ntwo', warned: true }),
+    field('area-focus-is-seen', [area(), focus], { focused: 'field', focusSeen: true }),
+
+    // TA-2: height, in lines
+    field('area-rows-without-text', [area({ rows: '5' })], { lines: 5, scrollsInside: false, warned: false }),
+    field('area-three-lines-without-rows', [area()], { lines: 3, warned: false }),
+    field('area-grows-to-max-rows', [
+      area({ rows: '2', 'max-rows': '4' }), read('lines'), focus, type('a\nb'), read('lines'), type('\nc'),
+      read('lines'), type('\nd'), read('lines', 'scrollsInside'), type('\ne'),
+    ], {
+      readings: [{ lines: 2 }, { lines: 2 }, { lines: 3 }, { lines: 4, scrollsInside: false }],
+      lines: 4, scrollsInside: true,
+    }),
+    field('area-does-not-grow-without-max-rows', [area({ rows: '2' }), focus, type('a\nb\nc\nd')], {
+      lines: 2, scrollsInside: true, typed: 'a\nb\nc\nd',
+    }),
+    field('area-grows-and-shrinks-with-the-page', [
+      area({ rows: '2', 'max-rows': '8' }), set(rowsOfText(5)), read('lines'), set('a'),
+    ], { readings: [{ lines: 5 }], lines: 2, value: 'a' }),
+    field('area-max-rows-below-rows', [area({ rows: '4', 'max-rows': '2' }), set(rowsOfText(6))], {
+      lines: 4, scrollsInside: true,
+    }),
+    field('area-rows-not-a-number', [area({ rows: 'many' })], { lines: 3, warned: true }),
+    field('area-rows-below-one', [area({ rows: '0' })], { lines: 3, warned: true }),
+    field('area-max-rows-not-a-number', [area({ rows: '2', 'max-rows': 'many' }), set(rowsOfText(5))], {
+      lines: 2, scrollsInside: true, warned: true,
+    }),
+    field('area-max-rows-below-one', [area({ rows: '2', 'max-rows': '0' }), set(rowsOfText(5))], {
+      lines: 2, scrollsInside: true, warned: true,
+    }),
+    field('area-long-line-wraps', [
+      area({ rows: '2', 'max-rows': '8' }, { folds: 4 }), read('lines'), set(longLine),
+    ], { readings: [{ lines: 2 }], lines: 4 }),
+    field('area-width-changes', [
+      area({ rows: '2', 'max-rows': '8', value: longLine }, { folds: 3 }), read('lines'), { do: 'width', folds: 5 },
+      read('lines'), { do: 'width', folds: 3 },
+    ], { readings: [{ lines: 3 }, { lines: 5 }], lines: 3 }),
+    field('area-typeface-arrives', [
+      area({ rows: '2', 'max-rows': '8', value: longLine }, { folds: 3 }), read('lines'),
+      { do: 'typefaceArrives', folds: 5 },
+    ], { readings: [{ lines: 3 }], lines: 5 }),
+    field('area-long-placeholder-counts', [
+      area({ rows: '2', 'max-rows': '8', placeholder: longLine }, { folds: 4 }), read('lines'), focus, type('a'),
+    ], { readings: [{ lines: 4 }], lines: 2, typed: 'a' }),
+    field('area-pulled-higher-not-wider', [area(), read('lines'), { do: 'stretch', lines: 7, wider: true }], {
+      readings: [{ lines: 3 }], lines: 7, widthChanged: false, inPlace: true,
+    }),
+    field('area-pulled-height-stays', [
+      area({ rows: '2', 'max-rows': '10', value: rowsOfText(4) }), { do: 'stretch', lines: 6 }, read('lines'),
+      set(rowsOfText(9)), read('lines'), set('a'),
+    ], { readings: [{ lines: 6 }, { lines: 6 }], lines: 6, value: 'a' }),
+
+    field('area-width-in-a-table-cell', [area({}, { place: 'cell' }), focus, type(longLine)], {
+      typed: longLine, widthChanged: false, asWideAsText: true,
+    }),
+    field('area-width-in-a-shared-row', [area({}, { place: 'row' }), focus, type(longLine)], {
+      typed: longLine, widthChanged: false, asWideAsText: true,
+    }),
+
+    // TA-3: keys
+    field('area-enter-makes-a-line', [area(), focus, type('a'), enterKey, type('b')], {
+      typed: 'a\nb', value: 'a\nb', submits: 0, focused: 'field',
+    }),
+    field('area-enter-in-read-only-sends-nothing', [
+      area({ readonly: true, value: 'a' }), focus, read('focused'), enterKey,
+    ], { readings: [{ focused: 'field' }], submits: 0, typed: 'a' }),
+    field('area-tab-leaves', [area({ value: 'a' }), focus, read('focused'), { do: 'key', key: 'Tab' }], {
+      readings: [{ focused: 'field' }], focused: null, typed: 'a',
+    }),
+
+    // TA-4: lines in the value
+    field('area-breaks-from-the-page', [area(), set('one\r\ntwo\rthree')], {
+      value: 'one\ntwo\nthree', typed: 'one\ntwo\nthree',
+    }),
+    field('area-breaks-from-the-attribute', [area({ value: 'one\r\ntwo\rthree' })], {
+      value: 'one\ntwo\nthree', typed: 'one\ntwo\nthree',
+    }),
+    field('area-breaks-from-a-paste', [area(), focus, { do: 'paste', text: 'one\r\ntwo\rthree' }], {
+      value: 'one\ntwo\nthree', typed: 'one\ntwo\nthree', events: ['input'],
+    }),
+    field('area-blanks-and-empty-lines-stay', [area(), set('\n\n  one  \n\n')], {
+      value: '\n\n  one  \n\n', sent: { note: '\n\n  one  \n\n' },
+    }),
+    field('area-typed-blanks-stay', [area(), focus, type('  one  \n'), leave], {
+      value: '  one  \n', sent: { note: '  one  \n' },
+    }),
+    field('area-markup-stays-text', [area(), set('<b>one</b> &amp; two')], {
+      value: '<b>one</b> &amp; two', typed: '<b>one</b> &amp; two',
+    }),
+
+    // TA-5: reading and copying
+    field('area-read-only-sent-and-copied', [
+      area({ readonly: true, value: 'one\ntwo' }), focus, type('x'), { do: 'copy' },
+    ], { focused: 'field', typed: 'one\ntwo', sent: { note: 'one\ntwo' }, copied: 'one\ntwo' }),
+    field('area-read-only-later', [area(), focus, type('a'), change({ readonly: true }), type('b')], {
+      value: 'a', typed: 'a',
+    }),
+    field('area-read-only-scrolls-with-keys', [
+      area({ readonly: true, rows: '2', value: rowsOfText(8) }), focus, read('scrolled'), { do: 'key', key: 'PageDown' },
+    ], { readings: [{ scrolled: false }], scrolled: true, typed: rowsOfText(8) }),
+    field('area-page-focuses-and-selects', [
+      area({ value: 'one\ntwo' }), call('focus'), read('focused'), call('select'),
+    ], { readings: [{ focused: 'field' }], selected: 'one\ntwo', pageSelection: [0, 7] }),
+    field('area-page-sets-the-cursor', [
+      area({ value: 'abcd' }), call('focus'), { do: 'setCaret', at: 2 }, read('caret', 'pageSelection'), type('X'),
+    ], { readings: [{ caret: 2, pageSelection: [2, 2] }], typed: 'abXcd' }),
+    field('area-page-reads-the-cursor', [area(), focus, type('abc'), { do: 'caret', at: 1 }], {
+      caret: 1, pageSelection: [1, 1],
+    }),
+
+    // TA-6: shared
+    field('area-long-word-wraps', [
+      area({ rows: '2', 'max-rows': '10', value: longWord }, { room: 'narrow' }),
+    ], { sideways: false, fieldSideways: false, inPlace: true, value: longWord }),
+
+    // IN-5: a check by the page that isn't meant to be reported
+    field('check-by-the-page-shows-nothing', [text({ required: true }), checkForm], {
+      formChecks: [false], invalid: false, announced: [], wordsOfItsOwn: false,
+    }),
+    field('select-check-by-the-page-shows-nothing', [select({ required: true, placeholder: pick }), checkForm], {
+      formChecks: [false], invalid: false, noText: ['Choose one'], notSaid: ['Choose one'], announced: [], shown: pick,
+    }),
+
+    // IN-6, SE-4: the page's own listener sets the value back
+    field('value-set-back-by-a-listener-of-the-page', [
+      text({ value: 'ada' }, { setsBack: 'ada' }), focus, type('m'), read('value', 'typed'), change({ help }),
+    ], {
+      readings: [{ value: 'ada', typed: 'ada' }], value: 'ada', typed: 'ada', sent: { email: 'ada' }, events: ['input'],
+      text: [help],
+    }),
+    field('select-value-set-back-by-a-listener-of-the-page', [
+      select({ value: 'a' }, { own: fruit, setsBack: 'a' }), focus, choose('Banana'), read('value', 'shown'),
+      change({ help }),
+    ], {
+      readings: [{ value: 'a', shown: 'Apple' }], value: 'a', shown: 'Apple', sent: { fruit: 'a' }, events: once,
+      text: [help],
+    }),
+
+    // IN-1: the field passes on both of the input's methods for checking
+    ...([
+      ['text-field', text({ required: true })],
+      ['number-field', number({ required: true })],
+      ['date-field', day({ required: true })],
+      ['select-field', select({ required: true, placeholder: pick })],
+      ['area', area({ required: true })],
+    ] as const).map(([name, render]) => field(`${name}-reports-its-check`, [
+      render, callCheck('checkValidity'), read('focused'), callCheck('reportValidity'),
+    ], { readings: [{ focused: null }], answers: [false, false], focused: 'field' })),
+
+    // IN-1: each known type
+    field('known-types-are-kept', [
+      text({ type: 'search' }), read('inputType'), change({ type: 'url' }), read('inputType'), change({ type: 'tel' }),
+      read('inputType'), change({ type: 'password' }),
+    ], { readings: [{ inputType: 'search' }, { inputType: 'url' }, { inputType: 'tel' }], inputType: 'password' }),
+
+    // IN-5: the other fields at a check by the page
+    field('date-check-by-the-page-shows-nothing', [day({ required: true }), checkForm], {
+      formChecks: [false], invalid: false, announced: [], wordsOfItsOwn: false,
+    }),
+    field('area-check-by-the-page-shows-nothing', [area({ required: true }), checkForm], {
+      formChecks: [false], invalid: false, announced: [], wordsOfItsOwn: false,
+    }),
+
+    // DT-1: the settings on the time field and on the date and time field
+    ...([
+      ['time', time, 'Start', 'start', '07:40', '08:15', 'time-field'],
+      ['datetime', moment, 'Meeting', 'meeting', '2026-12-30T07:40', '2027-01-05T08:15', 'datetime-field'],
+    ] as const).flatMap(([kind, render, label, key, value, other, part]) => [
+      field(`${kind}-required-not-wrong-at-start`, [render({ required: true }), focus], {
+        requiredTold: true, requiredSeen: true, invalid: false,
+      }),
+      field(`${kind}-disabled-later`, [
+        render({ value }), focus, read('focused', 'sent'), leave, change({ disabled: true }), focus, enter(other),
+      ], { readings: [{ focused: 'field', sent: { [key]: value } }], sent: {}, focused: null, value }),
+      field(`${kind}-read-only-later`, [
+        render(), focus, enter(value), read('value'), change({ readonly: true }), focus, enter(other),
+      ], { readings: [{ value }], value, sent: { [key]: value } }),
+      field(`${kind}-label-hidden`, [render({ 'label-hidden': true })], {
+        name: label, labelSeen: false, warned: false,
+      }),
+      field(`${kind}-label-missing`, [{ do: 'render', part, attributes: { name: key } }], { warned: true }),
+    ]),
+
+    // DT-4: a time typed past a limit, before the reader has left
+    field('time-typed-past-max-not-left', [time({ max: '17:00' }, british), focus, typed('18:30')], {
+      value: '18:30', invalid: false, noText: ['17:00'],
+    }),
+
+    // SE-1: a hidden label
+    field('select-label-hidden', [select({ 'label-hidden': true })], {
+      name: 'Fruit', labelSeen: false, warned: false,
+    }),
+
+    // SE-2: the property also wins over later changes, and an option that is turned on again
+    field('select-property-wins-when-own-options-change', [
+      select(), offer(kiwi, fig), read('list'), addOwn(date),
+    ], { readings: [{ list: listed(kiwi, fig) }], list: listed(kiwi, fig), value: 'k', stray: [] }),
+    field('select-own-option-turned-on', [
+      select({}, { own: [apple, { ...banana, disabled: true }, cherry] }), read('list'), turnOnOwn('Banana'), focus,
+      choose('Banana'),
+    ], {
+      readings: [{ list: listed(apple, { ...banana, disabled: true }, cherry) }], list: listed(apple, banana, cherry),
+      value: 'b', shown: 'Banana',
+    }),
+
+    // SE-3: an empty text set by the page, and a reset to the two other starts
+    field('select-empty-value-set-by-the-page', [
+      select({}, { own: [apple, { value: '', label: 'Any' }] }), { do: 'set', value: '' },
+    ], { value: '', shown: 'Any', sent: { fruit: '' }, warned: false }),
+    field('select-reset-goes-back-to-the-selected', [
+      select({}, { own: [apple, { ...banana, selected: true }, cherry] }), focus, choose('Cherry'), read('value'), reset,
+    ], { readings: [{ value: 'c' }], value: 'b', shown: 'Banana', sent: { fruit: 'b' } }),
+    field('select-reset-goes-back-to-the-first-that-is-not-off', [
+      select({}, { own: [{ ...apple, disabled: true }, banana, cherry] }), focus, choose('Cherry'), read('value'), reset,
+    ], { readings: [{ value: 'c' }], value: 'b', shown: 'Banana', sent: { fruit: 'b' } }),
+
+    // SL-3: hidden words stay hidden at the next value
+    field('slider-words-stay-hidden-after-a-key', [worded({ 'value-hidden': true }), focus, key('ArrowRight')], {
+      value: 31, told: '31 percent', shownValue: '',
+    }),
+
+    // SL-5: `min` as well as `max`
+    field('slider-min-falls-below-the-value', [bounded({ value: '60' }), focus, change({ min: '-100' })], {
+      value: 60, thumbAt: 0.8, limits: [{ min: '-100', max: '100' }], focused: 'field', events: [],
+    }),
+    field('slider-min-rises-during-a-pull', [
+      bounded({ value: '80' }), focus, take, move(60), change({ min: '50' }), read('value'), move('end'), letGo,
+    ], {
+      readings: [{ value: 60 }], value: 100, events: ['input', 'input', 'change'], limits: [{ min: '50', max: '100' }],
+      focused: 'field',
+    }),
+
+    // TA-1: a placeholder is not the name
+    field('area-placeholder-beside-a-label', [area({ placeholder: 'Anything else' })], { name: 'Note' }),
+
+    // TA-2: a height that the reader has set holds through the other reasons to set it anew
+    field('area-pulled-height-stays-when-the-place-changes', [
+      area({ rows: '2', 'max-rows': '10', value: longLine }, { folds: 3 }), { do: 'stretch', lines: 6 }, read('lines'),
+      { do: 'width', folds: 5 }, read('lines'), { do: 'typefaceArrives', folds: 4 }, read('lines'), focus,
+      type('\nb\nc\nd\ne\nf\ng'),
+    ], { readings: [{ lines: 6 }, { lines: 6 }, { lines: 6 }], lines: 6 }),
+
+    // TA-4: blanks and empty lines from the attribute
+    field('area-blanks-from-the-attribute-stay', [area({ value: '\n\n  one  \n\n' })], {
+      value: '\n\n  one  \n\n', typed: '\n\n  one  \n\n', sent: { note: '\n\n  one  \n\n' },
+    }),
+
+    // TA-5: the page sets a selection
+    field('area-page-sets-a-selection', [
+      area({ value: 'abcd' }), call('focus'), { do: 'setCaret', at: 1, to: 3 }, read('selected', 'pageSelection'),
+      type('X'),
+    ], { readings: [{ selected: 'bc', pageSelection: [1, 3] }], typed: 'aXd' }),
   ],
 };

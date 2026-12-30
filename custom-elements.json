@@ -4060,7 +4060,7 @@
         {
           "kind": "class",
           "name": "TextFieldElement",
-          "description": "Native-first over the text-ish `<input>` family: a text field and a number field, each the platform's own input with a label, help, an error and, for numbers, less and more buttons and a unit around it; and a select field, the platform's own `<select>` with the same words (not built yet). Realizes the `input` intent. The platform input carries semantics, keyboard, form sending and validation for free; the part never replaces it and adds no validation engine. Currency, phone and masked fields are planned: an opt-in display-format layer (Intl) and input mask over a raw value. Sliced from #468 (form-control inventory).",
+          "description": "Native-first over the text-ish `<input>` family: a text field and a number field, each the platform's own input with a label, help, an error and, for numbers, less and more buttons and a unit around it; a select field, the platform's own `<select>` with the same words (not built yet); and a large text box for several lines, the platform's own `<textarea>` with the same words (not built yet). Realizes the `input` intent. The platform input carries semantics, keyboard, form sending and validation for free; the part never replaces it and adds no validation engine. Currency, phone and masked fields are planned: an opt-in display-format layer (Intl) and input mask over a raw value. Sliced from #468 (form-control inventory).",
           "customElement": true,
           "tagName": "we-text-field",
           "attributes": [
@@ -4196,6 +4196,178 @@
             "blockType": "Component",
             "status": "draft"
           }
+        },
+        {
+          "kind": "class",
+          "name": "TextAreaElement",
+          "customElement": true,
+          "tagName": "we-text-area",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen above or beside it."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "The value the field starts with."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The field must be filled in."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "readonly",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's read-only: sent, can be read and copied."
+            },
+            {
+              "name": "placeholder",
+              "type": {
+                "text": "string"
+              },
+              "description": "Seen in the field while nothing is on or written. A select field then starts with no choice, unless `value` or an own `<option selected>` names one, and the words can't be picked; in a large text box a long one counts as text for the height."
+            },
+            {
+              "name": "rows",
+              "type": {
+                "text": "number"
+              },
+              "description": "The fewest lines the field shows.",
+              "default": "3"
+            },
+            {
+              "name": "max-rows",
+              "type": {
+                "text": "number"
+              },
+              "description": "The most lines the field grows to with its text. Without it the field doesn't grow."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the field holds, with `\\n` for each line break. Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "selectionStart",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "Where the selection starts, or the place of the cursor: the control's own."
+            },
+            {
+              "kind": "field",
+              "name": "selectionEnd",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "Where the selection ends: the control's own."
+            },
+            {
+              "kind": "method",
+              "name": "select",
+              "privacy": "public",
+              "description": "Selects all of the text in the control."
+            },
+            {
+              "kind": "method",
+              "name": "setSelectionRange",
+              "privacy": "public",
+              "description": "Sets the selection or the place of the cursor in the control."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed what the field holds."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader's change is done."
+            }
+          ]
         },
         {
           "kind": "class",
@@ -4419,7 +4591,7 @@
               "type": {
                 "text": "string"
               },
-              "description": "Seen in the field while nothing is on; it can't be picked. With it the field starts with no choice."
+              "description": "Seen in the field while nothing is on or written. A select field then starts with no choice, unless `value` or an own `<option selected>` names one, and the words can't be picked; in a large text box a long one counts as text for the height."
             }
           ],
           "members": [
@@ -10032,7 +10204,7 @@
         {
           "kind": "class",
           "name": "SliderElement",
-          "description": "A field for choosing a number by its place along a line: the platform's own <input type=\"range\"> with a label, help, an error and the page's words for the value (not built yet). The page's rules SL-1 to SL-7 hold for this one thumb. It realizes the Selection Intent's range variant and composes the Input, Locale and Translation intents. A dual-thumb (from-to) range, marks along the line and an upright slider are a draft without rules.",
+          "description": "A field for choosing a number by its place along a line: the platform's own <input type=\"range\"> with a label, help, an error and the page's words for the value. The page's rules SL-1 to SL-7 hold for this one thumb. It realizes the Selection Intent's range variant and composes the Input, Locale and Translation intents. A dual-thumb (from-to) range, marks along the line and an upright slider are a draft without rules.",
           "customElement": true,
           "tagName": "we-slider",
           "attributes": [
@@ -10197,9 +10369,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Slider",
+          "name": "SliderElement",
           "declaration": {
-            "name": "Slider",
+            "name": "SliderElement",
+            "module": "@frontierui/blocks/slider/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerSlider",
+          "declaration": {
+            "name": "registerSlider",
             "module": "@frontierui/blocks/slider/index.ts"
           }
         }
