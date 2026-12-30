@@ -187,10 +187,19 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
       '<template is="if"><b title="</template>">{{a}}</b>',
       '<template is="if"></template></template><template>',
       '<template is="if"><!-- </template>',
+      '<template is="if"><textarea></template></textarea>',
+      '<template is="if"><script>"</template>"</script>',
+      '<template is="if"><textarea></template>',
+      '<template is="if"><textarea></textarea data-x="</template>">',
+      '<template is="if"><textarea></textarea data-x="></template>',
     ]) expect(load(input), input).toThrow(SsrWireSchemaError);
     for (const input of [
       '<template is="if" data-type="x">{{a}}</template>',
       '<template is="if"><!-- <template> -->{{a}}</template>',
+      '<template is="if"><textarea title=">"><!--</textarea>{{a}}</template>',
+      '<template is="if"><TITLE><template></title >{{a}}</template>',
+      '<template is="if"><textarea></textarea data-x="<template>">{{a}}</template>',
+      '<template is="if"><style>/* <template> </styled> */</style>{{a}}</template>',
       '<template is="if"><b title="<template>">{{a}}</b></template>',
     ]) expect(load(input), input).not.toThrow();
   });

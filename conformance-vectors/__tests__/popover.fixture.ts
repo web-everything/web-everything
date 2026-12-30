@@ -224,6 +224,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (on === 'before' || on === 'after') return outside(on);
     if (on === 'button') {
       if (open && isSheet()) return outside(null);
+      focused = 'button'; // a press gives a button the focus, whatever the part does with the press
       if (!is('does not open on a press') || open) byButton();
       return;
     }

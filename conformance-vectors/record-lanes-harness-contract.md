@@ -30,7 +30,7 @@ order shown. A list "per lane" has one entry per lane that the part lists, in or
 | `rowLabels` | per row, the label as written, or `null` where it is said to be missing or unreadable |
 | `reasonsSaid` | the reason that the visible words of each row without a label give, in order: `hidden`, `unknown`, `none` (no value) or `unreadable` |
 | `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws |
-| `linkTargets` | per row that has a link, the full address that a press on it would follow |
+| `linkTargets` | per row that has a link, the full address that a press on it would follow. On the web it is read from the link's `href` and then pressed, as the Record Table's contract says of the same key: `not as pressed` and `refused, but followed` count here too |
 | `originsShown` | per row, the origin (scheme, host and port) written beside its link, or `null` |
 | `refusedSaid` | per row, whether visible words say that the link is not allowed |
 | `leftOut` | the numbers that visible words give for records not shown, each under what they are said to be: `outside` (outside the period), `unreadable`, `hidden` or `no-lane` (in no lane of the list); a kind that is not said is not there |

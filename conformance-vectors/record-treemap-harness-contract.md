@@ -70,7 +70,7 @@ record numbers written as text.
 | `unitWritten` | whether every amount written in the rows has the text of the unit with it |
 | `shares` | by record, the share of the level written in its row, in whole per cent; a row without one is not in the answer |
 | `notes` | by record, the note written in its row; a row without one is not in the answer |
-| `linkTargets` | by record, the full address that a press on the link of its row would follow; a row without a link is not in the answer |
+| `linkTargets` | by record, the full address that a press on the link of its row would follow; a row without a link is not in the answer. On the web it is read from the link's `href` and then pressed, as the Record Table's contract says of the same key: `not as pressed` and `refused, but followed` count here too, so a row with a refused link that is followed is in the answer |
 | `rowOrigins` | by record, the origin (scheme, host and port) written beside the link of its row; a row with none written is not in the answer |
 | `rowWarnings` | the records whose row says that the text of its link names another address, smallest number first |
 | `rowRefused` | the records whose row says that its link is not allowed, smallest number first |

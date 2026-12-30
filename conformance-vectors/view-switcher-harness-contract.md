@@ -65,7 +65,8 @@ start of the case, and every one is listed: two that are equal are two entries, 
 Before the case, the driver builds the part with the views of `render`, in a place far wider than they need, and
 measures the width of what the part draws for the row, from its one end to the other. That width, `needed`, holds for
 the whole case. `room` is one of these, and the place keeps it until a `room` step, also when views, names, text or
-typeface change. Without `room` it is `wide`.
+typeface change. Without `room` it is `wide`, but not with `width: narrow`: the window is then 320 CSS pixels wide, the
+place is as wide as the window, and the names of the case MUST need more than that.
 
 | `room` | Width of the place |
 |---|---|

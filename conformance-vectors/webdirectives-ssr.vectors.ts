@@ -1414,18 +1414,23 @@ const unescapeValue = (text: string): string =>
     .replace(/&lt;/g, '<')
     .replace(/&amp;/g, '&');
 
+/** The elements in which a tag or a comment is text. */
+const textOnly = /^(?:textarea|title|script|style|xmp|iframe|noembed|noframes)$/i;
+
 /**
  * Whether every `<template>` of a source is opened and closed, in pairs. Comments and quoted attribute values are
- * skipped, so a tag written inside one counts for nothing. An unclosed comment or tag hides all that follows it.
+ * skipped, so a tag written inside one counts for nothing, and so is what stands in an element that holds text only, such
+ * as `<textarea>` or `<script>`. An unclosed comment, tag or element of that kind hides all that follows it.
  */
 function templatesPaired(input: string): boolean {
-  // In order: a comment (`<!-->` closes itself), an unclosed one, a tag with its quoted values, other `<!`/`<?`/`</`
-  // text up to `>`, and any other character.
+  // In order: a comment (`<!-->` closes itself), an unclosed one, an element that holds text only, up to its end tag, a
+  // tag with its quoted values, other `<!`/`<?`/`</` text up to `>`, and any other character.
   const token =
-    /<!--(?:-?>|[\s\S]*?--!?>)|(<!--)|<(\/?)([A-Za-z][^\s/>]*)(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*(>)?|<[!?/][^>]*>|[\s\S]/g;
+    /<!--(?:-?>|[\s\S]*?--!?>)|(<!--)|<(textarea|title|script|style|xmp|iframe|noembed|noframes)(?=[\s/>])(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*>[\s\S]*?<\/\2(?=[\s/>])(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*>|<(\/?)([A-Za-z][^\s/>]*)(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*(>)?|<[!?/][^>]*>|[\s\S]/gi;
   let open = 0;
-  for (const [, unclosed, slash, name, end] of input.matchAll(token)) {
+  for (const [, unclosed, , slash, name, end] of input.matchAll(token)) {
     if (unclosed || (name && !end)) return false;
+    if (!slash && name && textOnly.test(name)) return false; // it has no end tag
     if (name?.toLowerCase() !== 'template') continue;
     open += slash ? -1 : 1;
     if (open < 0) return false;

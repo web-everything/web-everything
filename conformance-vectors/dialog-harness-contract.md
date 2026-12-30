@@ -79,7 +79,7 @@ key MUST fail.
 | `returnValue` | what the page reads as `returnValue` of `first`; empty: nothing |
 | `submitted` | the send buttons whose forms the page saw sent, in order |
 | `inSight` | of `title`, `close` and the actions of the dialog on top, those that are seen without scrolling; `null`: no dialog is shown |
-| `reachable` | the content items of the dialog on top of which the reader can bring every part into view, not necessarily all at once, by looking or by scrolling inside the dialog; `null`: no dialog is shown |
+| `reachable` | the content items of the dialog on top of which the reader can bring every part into view, not necessarily all at once, by looking or by scrolling inside the dialog. Each line of a text MUST be whole in sight at some moment, and no text may need a sideways scroll; `null`: no dialog is shown |
 | `inWindow` | whether the whole dialog on top lies inside the window, so that nothing needs a sideways scroll; `null`: no dialog is shown |
 | `smallTargets` | of `close` and the actions, those smaller than 24 by 24 CSS pixels (or the platform's own unit) that no exception of the rule allows; `null`: no dialog is shown |
 | `moved` | whether anything moved or faded while a dialog opened or closed |

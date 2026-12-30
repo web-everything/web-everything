@@ -88,7 +88,7 @@ key MUST fail.
 | `pageMoved` | whether anything of the page outside the panel changed place or size when the panel opened |
 | `cutOff` | whether any of the panel is cut off by what the part stands in; `null`: not shown |
 | `inWindow` | whether the whole panel lies inside the window; `null`: not shown |
-| `reachable` | the content items of which the reader can bring every part into view, not necessarily all at once, by looking or by scrolling inside the panel; `null`: not shown |
+| `reachable` | the content items of which the reader can bring every part into view, not necessarily all at once, by looking or by scrolling inside the panel. Each line of a text MUST be whole in sight at some moment, and no text may need a sideways scroll; `null`: not shown |
 | `inSight` | of `title` (the heading) and `close`, those seen without scrolling; `null`: not shown |
 | `typed` | the text that is in the field `note`; empty: none |
 | `scrollPlace` | the content item that stands at the top of what is seen after a `scroll` step; empty: the panel was not scrolled |
@@ -265,7 +265,7 @@ The case names are short for `popover/panel/<name>`.
 | does not open on a press | `the-window-becomes-narrow-while-it-is-open` | `readings` `form` `shown` `typed` `scrollPlace` `focused` `pointerReaches` `events` |
 | does not open on a press | `the-window-becomes-wide-while-it-is-open` | `readings` `form` `shown` `typed` `scrollPlace` `focused` `events` |
 | does not open on a press | `narrow-the-focus-goes-from-the-button-to-the-heading` | `readings` `form` `focused` `events` |
-| does not open on a press | `wide-the-focus-goes-from-the-heading-to-the-button` | `readings` `form` `focused` `events` |
+| does not open on a press | `wide-the-focus-goes-from-the-heading-to-the-button` | `readings` `form` `events` |
 | does not open on a press | `wide-the-focus-goes-from-close-to-the-button` | `readings` `form` `focused` `events` |
 | does not open on a press | `the-window-changes-while-it-is-closed` | `readings` `form` `events` |
 | does not open on a press | `wide-it-lies-over-the-page-beside-its-button` | `shown` `onTop` `byButton` |
@@ -279,24 +279,24 @@ The case names are short for `popover/panel/<name>`.
 | does not open on a press | `the-sheet-stands-at-the-lower-edge-with-close` | `role` `atLowerEdge` `closeSeen` |
 | does not open on a press | `tab-stays-in-the-sheet` | `readings` `focused` `shown` |
 | does not open on a press | `long-content-scrolls-inside-the-sheet` | `inSight` `reachable` `inWindow` |
-| does not open on a press | `a-press-opens-and-the-focus-stays-on-the-button` | `shown` `focused` `events` |
+| does not open on a press | `a-press-opens-and-the-focus-stays-on-the-button` | `shown` `events` |
 | does not open on a press | `autofocus-takes-the-focus-at-the-buttons-opening` | `shown` `focused` |
 | does not open on a press | `in-the-sheet-the-focus-goes-to-the-heading` | `shown` `focused` |
 | does not open on a press | `in-the-sheet-autofocus-takes-the-focus` | `shown` `focused` |
-| does not open on a press | `escape-closes-the-panel-and-not-what-it-stands-in` | `readings` `outerOpen` `focused` `events` |
-| does not open on a press | `escape-closes-the-sheet` | `readings` `focused` `events` |
+| does not open on a press | `escape-closes-the-panel-and-not-what-it-stands-in` | `readings` `outerOpen` `events` |
+| does not open on a press | `escape-closes-the-sheet` | `readings` `events` |
 | does not open on a press | `wide-a-press-beside-leaves-the-focus-where-it-put-it` | `readings` `events` |
 | does not open on a press | `narrow-a-press-beside-gives-the-focus-to-the-button` | `readings` `focused` `events` |
-| does not open on a press | `it-closes-when-the-focus-goes-on-at-the-end` | `readings` `events` |
-| does not open on a press | `it-closes-when-the-focus-goes-back-past-the-button` | `readings` `focused` `events` |
+| does not open on a press | `it-closes-when-the-focus-goes-on-at-the-end` | `readings` `focused` `events` |
+| does not open on a press | `it-closes-when-the-focus-goes-back-past-the-button` | `readings` `events` |
 | does not open on a press | `another-window-does-not-close-it` | `shown` `events` |
-| does not open on a press | `a-link-followed-in-place-closes-it` | `readings` `focused` `focusAtClick` `followed` `events` |
+| does not open on a press | `a-link-followed-in-place-closes-it` | `readings` `focusAtClick` `followed` `events` |
 | does not open on a press | `the-page-can-move-the-focus-on-from-a-link` | `readings` `focused` `events` |
 | does not open on a press | `a-link-with-a-modifier-key-leaves-it-open` | `shown` `followed` `events` |
 | does not open on a press | `a-link-that-opens-a-new-tab-leaves-it-open` | `shown` `followed` `events` |
 | does not open on a press | `a-click-that-the-page-cancels-leaves-it-open` | `shown` `clicks` `events` |
 | does not open on a press | `another-press-inside-leaves-it-open` | `readings` `shown` `events` |
-| does not open on a press | `close-closes-the-sheet` | `readings` `focused` `events` |
+| does not open on a press | `close-closes-the-sheet` | `readings` `events` |
 | does not open on a press | `escape-closes-only-what-was-opened-from-inside` | `readings` `shown` `events` |
 | does not open on a press | `a-press-closes-only-what-was-opened-from-inside` | `readings` `shown` `events` |
 | does not open on a press | `each-change-sends-one-event-after-it` | `readings` `events` `openAtEvent` |
