@@ -1,10 +1,11 @@
 // REPAIR-OLD-VERDICT: a borrowed repair's push posts the fix-end the planner reads. Made-up data; nothing asks GitHub.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runFixCli, defaultPendingRearm } from '../fix-run.mjs';
+import { runFixCli, defaultPendingRearm, escalationComment } from '../fix-run.mjs';
+import { REARM_COMMENT_MARKER } from '../../conveyor/rearm-round-count.mjs';
 import { buildFixEndComment, FIX_END_MARKER } from '../../conveyor/fix-procedure.mjs';
 import { planReconcile } from '../../conveyor/reconcile-core.mjs';
 import { ADVISORY_NOTE_MARKER } from '../../conveyor/advisory-round-count.mjs';
@@ -630,6 +631,57 @@ describe('the debt of a borrowed repair', () => {
       expect(out.paid).toBeNull();
       expect(fixture.posted).toEqual([]);
     });
+
+    // What the tools themselves post when they run with the operator's login.
+    it.each([
+      ['a re-arm', `${REARM_COMMENT_MARKER}\n\nA fresh review is owed.`],
+      ['a repair mark', buildAdvisoryFixComment({ actor: 'fixture-fixer' })],
+      ['fix evidence', `## Fix evidence\n\nHead: \`${NEW}\``],
+      ['a dropped hand-back', `${DROPPED}\n\nCheck that the current head has its review.`],
+      ['an unproductive repair note', escalationComment(NEW, [{ outcome: 'no-change' }])],
+      ['a size note', 'pr-size-over-cap: 400 non-test lines.'],
+    ])('does not read %s under the operator login as a fresh word', async (_name, body) => {
+      await push({ readFails: true });
+      expect((await pay({ thread: [verdict(OLD, 10), byOperator(body)] })).out).toMatchObject({ newJob: false });
+    });
+
+    it.each(forms)('counts a newer request against a record %s', async (_name, kind) => {
+      seedOld(kind);
+      expect((await pay({ thread: [verdict(OLD, 10), laterReview()] })).out).toMatchObject({ paid: true, newJob: true });
+    });
+
+    it.each(forms)('reports no new work for a record %s with only older requests', async (_name, kind) => {
+      seedOld(kind);
+      expect((await pay()).out).toMatchObject({ paid: true, newJob: false });
+    });
+  });
+
+  // Records from before the list of requests seen: only the head, the time and (later) the kind.
+  const forms = [['with a kind', 'push'], ['from before kinds', undefined]];
+  const seedOld = kind => writeFileSync(join(dir, 'fixture_example-7.json'), JSON.stringify({ sha: NEW, at: Date.now(), ...(kind && { kind }) }));
+  const soon = () => new Date(Date.now() + 60_000).toISOString();
+  const byOperator = body => ({ author: { login: 'chalbert' }, createdAt: soon(), body });
+  const laterReview = () => ({ author, createdAt: soon(), body: '🔁 review — changes requested\n\nThe import is wrong too.' });
+  const resume = async thread => {
+    const fixture = borrowedRepair({ store, heads: [NEW, THIRD], shown: [NEW, THIRD], thread });
+    expect((await fixture.run()).code).toBe(0);
+    return fixture;
+  };
+
+  it.each(forms)('repairs what came in after a record %s', async (_name, kind) => {
+    seedOld(kind);
+    expect((await resume([verdict(OLD, 10), laterReview()])).pushes()).toBe(1);
+  });
+
+  it('repairs a newer advisory note found against an old record, within the round limit', async () => {
+    seedOld('push');
+    expect((await resume([verdict(OLD, 10), { ...verdict(NEW, 12), createdAt: soon() }])).pushes()).toBe(1);
+  });
+
+  it('only finishes an old record when nothing is newer', async () => {
+    seedOld('push');
+    expect((await resume([verdict(OLD, 10)])).pushes()).toBe(0);
+    expect(owedNow()).toBeNull();
   });
 
   it('saves what the pushing run was started for, and keeps the time of the push', async () => {

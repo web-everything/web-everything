@@ -116,7 +116,8 @@ describe('runFixCli', () => {
     const spawn = vi.fn(async () => {});
     const owed = { sha: null };
     const pendingRearm = {
-      read: vi.fn(() => (owed.sha ? { sha: owed.sha, at: 0 } : null)),
+      // A record the store would still hand out: written just now, after every request in these threads.
+      read: vi.fn(() => (owed.sha ? { sha: owed.sha, at: Date.now() } : null)),
       write: vi.fn((_r, _p, sha) => { owed.sha = sha; }),
       clear: vi.fn(() => { owed.sha = null; }),
     };

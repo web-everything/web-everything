@@ -197,7 +197,7 @@ function namesSendBack(text, item, { carry = false } = {}) {
 }
 
 /** Recognize a fix comment, not reviewer prose quoting the evidence format. */
-function isFixEvidence(text) {
+export function isFixEvidence(text) {
   // Preserve indentation: four leading spaces make a Markdown code example, not a heading.
   const start = text.replace(/\r\n?/g, '\n').replace(/^(?:[ \t]*\n)*/, '');
   return /^ {0,3}(?:#{1,6}[ \t]+)?(?:🔧[ \t]+)?(?:\*\*)?fix(?:-agent)? evidence(?:\*\*)?[ \t]*(?:[—–-][^\n]*|\n|$)/i.test(start)

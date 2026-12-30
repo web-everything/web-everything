@@ -59,7 +59,9 @@ import { collapseRollupToLatestPerName, isFailedCheckRow } from '../lib/rollup-c
 import { riskyLaneConfig, LANE_CONFIG_LIST_ARGS, laneGitConfigArgs, laneGitHardeningEnv } from '../lib/lane-git-hardening.mjs';
 import { LEASE_FILENAME, renewedLease } from '../lib/lane-lease.mjs';
 import { cascadePolicy } from '../lib/policy-cascade.mjs';
-import { openOperatorSendBacks } from '../lib/operator-send-backs.mjs';
+import { openOperatorSendBacks, isFixEvidence } from '../lib/operator-send-backs.mjs';
+import { isKnownMachineBody } from '../lib/accept-carry-forward.mjs';
+import { REARM_COMMENT_MARKER } from '../conveyor/rearm-round-count.mjs';
 import { buildFixEvidenceComment, sendBackItems, renderRequiredCitations } from '../lib/fix-evidence-post.mjs';
 import { fenceUntrusted, FENCED_DATA_RULE } from '../lib/mandate-fence.mjs';
 import { resolveCoordinationRoot } from './coordination-root.mjs';
@@ -85,6 +87,7 @@ export { riskyLaneConfig } from '../lib/lane-git-hardening.mjs';
 
 const PENDING_REARM_MAX_AGE_MS = 7 * 24 * 3_600_000;
 const DROPPED_DEBT_HEADING = '⚠️ repair hand-back dropped';
+const ESCALATION_HEADING = '**fix-run: codex repair unproductive on ';
 const pendingRearmDir = () => join(homedir(), '.claude', 'conveyor', 'fix-run-pending');
 const pendingKey = (repo, pr) => `${String(repo ?? 'we').replace(/[^\w.-]/g, '_')}-${String(pr).replace(/[^\w.-]/g, '_')}.json`;
 
@@ -407,7 +410,7 @@ export function escalationComment(head, entries) {
   // Notes contain the agent's final message or the launcher's own error, never raw child-process errors.
   // Both use the same sanitising and 200-character cap.
   const lines = entries.map(o => `- ${clean(o.outcome)}: ${clean(o.note || o.outcome).slice(0, 200)}`).join('\n');
-  return `**fix-run: codex repair unproductive on ${String(head).slice(0, 9)}**\n\n\`\`\`text\n${lines}\n\`\`\`\n\nThe next repair falls back to Claude.`;
+  return `${ESCALATION_HEADING}${String(head).slice(0, 9)}**\n\n\`\`\`text\n${lines}\n\`\`\`\n\nThe next repair falls back to Claude.`;
 }
 
 function withMessageFile(message, action) {
@@ -443,6 +446,28 @@ function askKeys(comments, withIds = false) {
     const note = latestAdvisory([c]);
     return note ? note.outcome === ADVISORY_OUTCOMES.CHANGES : /changes requested/i.test(String(c?.body ?? '').trimStart().split('\n')[0]);
   }).map(c => createHash('sha256').update(`${withIds ? `${c.id ?? ''}\n` : ''}${c.createdAt}\n${c.body}`).digest('hex'));
+}
+
+/**
+ * PURE. The requests for changes the pushing run did not see. A record that lists what it saw is compared with that
+ * list; an older record has no list, so every request newer than the record is one it did not see.
+ */
+function unseenAsks(comments, { asks, asksVersion, at }) {
+  return comments.filter(c => {
+    const [key] = askKeys([c], asksVersion === 2);
+    return key !== undefined && (Array.isArray(asks) ? !asks.includes(key) : Date.parse(c.createdAt) > Number(at));
+  });
+}
+
+/**
+ * PURE. A comment the operator wrote themselves. Our tools post under that login too when they run with it, so a
+ * comment opening with a mark they write is not the operator's word. One that cannot be told apart counts as theirs.
+ */
+function personWrote(comment) {
+  if (!isOperatorAuthored(comment)) return false;
+  const text = String(comment?.body ?? '').trimStart();
+  return !(isKnownMachineBody(text, comment) || isFixEvidence(text) || /^pr-size-(?:over-cap|unmeasurable): /.test(text)
+    || [REARM_COMMENT_MARKER, DROPPED_DEBT_HEADING, ESCALATION_HEADING].some(mark => text.startsWith(mark)));
 }
 
 /** PURE. How many trusted advisory repair marks the thread holds. */
@@ -1198,8 +1223,8 @@ export async function runFixCli(argv = [], {
       const checks = view.statusCheckRollup ?? [];
       const newJob = sentBack || view.mergeable === 'CONFLICTING' || view.reviewDecision === 'CHANGES_REQUESTED'
         || checks.length >= 100 || collapseRollupToLatestPerName(checks).some(isFailedCheckRow)
-        || (Array.isArray(pending.asks) && askKeys(comments, pending.asksVersion === 2).some(key => !pending.asks.includes(key)))
-        || comments.some(c => isOperatorAuthored(c) && Date.parse(c.createdAt) > Number(pending.at));
+        || unseenAsks(comments, pending).length > 0
+        || comments.some(c => personWrote(c) && Date.parse(c.createdAt) > Number(pending.at));
       // A carried push past its seven days is dropped, not paid: the asking fixer is told of no payment.
       const lapsed = pending.kind === 'evidence' && Date.now() - pending.push?.at >= PENDING_REARM_MAX_AGE_MS;
       let settled;
@@ -1219,8 +1244,7 @@ export async function runFixCli(argv = [], {
     if (recoverPending) {
       // What came in while the debt was open is this start's own job: a request for changes the pushing run did not
       // see, a CI repair or a merge of the base. Finishing the earlier push must not stand in for it.
-      const askedSince = Array.isArray(pending.asks)
-        && askKeys(await readComments(pr, { repo: launch.repo }), pending.asksVersion === 2).some(key => !pending.asks.includes(key));
+      const askedSince = unseenAsks(await readComments(pr, { repo: launch.repo }), pending).length > 0;
       const newJob = askedSince || launch.repairKind === 'ci-heal' || Boolean(mergeOnto);
       let settled = true;
       if (pendingEvidence) { rearmReview(); settled = await payCarried(pending, before); }
@@ -1234,7 +1258,7 @@ export async function runFixCli(argv = [], {
         const thread = await readComments(pr, { repo: launch.repo });
         const others = thread.filter(c => !latestAdvisory([c]));
         const { ADVISORY_FIX_ROUND_CAP } = await import('../conveyor/reconcile-core.mjs');
-        atLimit = !askKeys(others, pending.asksVersion === 2).some(key => !pending.asks.includes(key))
+        atLimit = !unseenAsks(others, pending).length
           && countCompletedAdvisoryEpisodes(thread) >= ADVISORY_FIX_ROUND_CAP;
         if (atLimit) write(`fix-run: PR #${pr} has used its advisory repair rounds; the planner decides on the newer note\n`);
       }
