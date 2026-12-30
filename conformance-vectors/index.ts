@@ -33,6 +33,7 @@ export { timeTrackSuite } from './time-track.vectors.js';
 export { badgeSuite } from './badge.vectors.js';
 export { buttonSuite } from './button.vectors.js';
 export { cardSuite } from './card.vectors.js';
+export { paginationSuite } from './pagination.vectors.js';
 export { progressSuite } from './progress.vectors.js';
 export { meterSuite } from './meter.vectors.js';
 export { disclosureSuite } from './disclosure.vectors.js';
@@ -41,6 +42,8 @@ export { checkboxSuite } from './checkbox.vectors.js';
 export { segmentedControlSuite } from './segmented-control.vectors.js';
 export { menuSuite } from './menu.vectors.js';
 export { viewSwitcherSuite } from './view-switcher.vectors.js';
+export { breadcrumbSuite } from './breadcrumb.vectors.js';
+export { stepperSuite } from './stepper.vectors.js';
 export { detailPanelSuite, judgeDetailPanel } from './detail-panel.vectors.js';
 export { queryRefreshSuite } from './query-refresh.vectors.js';
 export { judgePicturePair } from './picture-pair.vectors.js';
@@ -99,6 +102,7 @@ import { timeTrackSuite } from './time-track.vectors.js';
 import { badgeSuite } from './badge.vectors.js';
 import { buttonSuite } from './button.vectors.js';
 import { cardSuite } from './card.vectors.js';
+import { paginationSuite } from './pagination.vectors.js';
 import { progressSuite } from './progress.vectors.js';
 import { meterSuite } from './meter.vectors.js';
 import { disclosureSuite } from './disclosure.vectors.js';
@@ -107,6 +111,8 @@ import { checkboxSuite } from './checkbox.vectors.js';
 import { segmentedControlSuite } from './segmented-control.vectors.js';
 import { menuSuite } from './menu.vectors.js';
 import { viewSwitcherSuite } from './view-switcher.vectors.js';
+import { breadcrumbSuite } from './breadcrumb.vectors.js';
+import { stepperSuite } from './stepper.vectors.js';
 import { detailPanelSuite } from './detail-panel.vectors.js';
 import { queryRefreshSuite } from './query-refresh.vectors.js';
 import { recordHeatSuite } from './record-heat.vectors.js';
@@ -149,6 +155,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   badgeSuite,
   buttonSuite,
   cardSuite,
+  paginationSuite,
   progressSuite,
   meterSuite,
   disclosureSuite,
@@ -157,6 +164,8 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   segmentedControlSuite,
   menuSuite,
   viewSwitcherSuite,
+  breadcrumbSuite,
+  stepperSuite,
   detailPanelSuite,
   queryRefreshSuite,
   recordHeatSuite,

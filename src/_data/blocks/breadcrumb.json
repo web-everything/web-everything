@@ -13,6 +13,24 @@
     "isSafeHref"
   ],
   "implementsIntent": "navigation",
+  "tagName": "we-breadcrumb",
+  "relatedProject": "webblocks",
+  "dependsOn": [],
+  "attributes": [
+    { "name": "items", "type": "string", "description": "The trail from the top to the current page, as a list in JSON; each entry has a label and, optionally, an href." },
+    { "name": "label", "type": "string", "description": "The name of the navigation landmark; without it, the part's own word." }
+  ],
+  "properties": [
+    { "name": "items", "type": "{ label: string; href?: string }[]", "reflects": false, "description": "The trail from the top to the current page. With fewer than two items nothing is drawn." },
+    { "name": "label", "type": "string", "reflects": false, "description": "The name of the navigation landmark." }
+  ],
+  "cssParts": [
+    { "name": "breadcrumb", "description": "The trail (data-piece)." },
+    { "name": "item", "description": "An item before the current one (data-piece)." },
+    { "name": "current", "description": "The current item (data-piece)." },
+    { "name": "separator", "description": "What stands between two things of the trail (data-piece)." },
+    { "name": "button", "description": "The button that stands for the folded items (data-piece)." }
+  ],
   "composesIntents": [
     "navigation",
     "typography"
@@ -20,7 +38,7 @@
   "designDecisions": [
     "A breadcrumb IS a nav landmark wrapping an ordered list — enhance the native markup, don't replace it. The accessible baseline is <nav aria-label=\"Breadcrumb\"><ol><li><a>…</a></li>…</ol></nav> with the last item a non-link carrying aria-current=\"page\". This is zero-JS and fully accessible on its own, so the block defaults to it and adds code only for the two things the markup can't do alone: overflow collapse and responsible label truncation. Reinventing it as a custom widget would discard the free landmark + list semantics for nothing.",
     "The separator is presentational, never content. The visual divider between crumbs (›, /, →) is rendered via CSS (li ::before) or marked aria-hidden, so assistive tech reads 'Home, Products, Widgets' — the list structure conveys order — not 'Home slash Products slash Widgets'. A separator baked into the DOM as text is an accessibility anti-pattern this block forbids.",
-    "Overflow is collapse, not wrap or scroll. When the trail exceeds its container the middle is collapsed behind a single disclosure (an ellipsis crumb that reveals the hidden ancestors), keeping the first (root) and last (current) crumbs visible — the two a user needs most. The per-crumb label truncation is the Typography Intent's responsible-truncation paradigm (shared with tabs, chips, table cells), not a breadcrumb-specific mechanism.",
+    "Overflow folds before it cuts. When the trail doesn't fit on one line, items fold behind one button that stands in their place: first the second item, then the third and so on, only as many as needed; the item before the current one and the current one stay, and if that isn't enough the first item folds too. After that the current item is cut off with its whole words still readable; the item before it is never cut, and if even that is too wide the reader can scroll the trail. A press on the button shows every item, on more lines where needed. Cutting off words is the Typography Intent's responsible-truncation paradigm (shared with tabs, chips, table cells), not a breadcrumb-specific mechanism.",
     "Location, not navigation menu and not process — distinct from nav-list, tabs, and stepper. A breadcrumb answers 'where am I in the hierarchy?' (a trail of ancestors), which is a different question from nav-list's 'what can I navigate to?' (a disclosure menu), tabs' 'which panel is shown?' (sibling panels), and a stepper's 'how far through this process?' (linear steps). It composes the Navigation Intent like nav-list but is its own pattern with its own ARIA (aria-current=\"page\", ordered list), cross-referenced rather than folded into nav-list."
   ],
   "webStandards": {

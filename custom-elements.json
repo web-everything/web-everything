@@ -826,6 +826,66 @@
           "kind": "class",
           "name": "BreadcrumbElement",
           "description": "A structured trail showing the user's location within a site or data hierarchy, as an ordered list of links from root to current. Native-first: it IS a <nav aria-label=\"Breadcrumb\"> wrapping an ordered list of <a> elements, with the current page a plain non-link node carrying aria-current=\"page\" — the block adds only what the bare markup cannot express alone: overflow collapse when the trail is too wide for its container, and a separator that is presentational (CSS ::before / aria-hidden), never an announced character. It composes the Navigation Intent (it is a navigation landmark) and the Typography Intent (the responsible-truncation paradigm for a long crumb label). Deliberately distinct from nav-list (APG Disclosure Navigation menus), from tabs (panel switching), and from a stepper (a linear process, not a location).",
+          "customElement": true,
+          "tagName": "we-breadcrumb",
+          "attributes": [
+            {
+              "name": "items",
+              "type": {
+                "text": "string"
+              },
+              "description": "The trail from the top to the current page, as a list in JSON; each entry has a label and, optionally, an href."
+            },
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the navigation landmark; without it, the part's own word."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "items",
+              "privacy": "public",
+              "type": {
+                "text": "{ label: string; href?: string }[]"
+              },
+              "description": "The trail from the top to the current page. With fewer than two items nothing is drawn."
+            },
+            {
+              "kind": "field",
+              "name": "label",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the navigation landmark."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "breadcrumb",
+              "description": "The trail (data-piece)."
+            },
+            {
+              "name": "item",
+              "description": "An item before the current one (data-piece)."
+            },
+            {
+              "name": "current",
+              "description": "The current item (data-piece)."
+            },
+            {
+              "name": "separator",
+              "description": "What stands between two things of the trail (data-piece)."
+            },
+            {
+              "name": "button",
+              "description": "The button that stands for the folded items (data-piece)."
+            }
+          ],
           "x-webeverything": {
             "implementsIntent": "navigation",
             "composesIntents": [
@@ -4753,110 +4813,71 @@
         {
           "kind": "class",
           "name": "PaginationModule",
-          "description": "The blocks-layer home for the Collection Operations `page` stage. Renders paged controls inside a `<nav aria-label=\"pagination\">` landmark with `aria-current=\"page\"`, syncs the active page to a shareable self-canonical `?page=n` URL via the History API (Navigation API as enhancement; cross-document View Transitions for zero-JS server-rendered transitions), and wires `advance:auto` to an IntersectionObserver scroll sentinel. Numbered / prev-next / load-more presentations over the orthogonal `pageMode` × `advance` axes; infinite scroll = append + auto, never a peer mode. Ships a consumable `PaginationBehavior` (and a `<page-nav>` element) that mounts the verified renderer, delegates page / load-more clicks, clamps + advances the page state, and emits `pagination-change`; first consumer is the loan-origination pipeline (#317).",
+          "description": "Previous and next with the range of the records shown, and page numbers with shortening when the total is known. The part changes nothing by itself: a press asks the host for a page with `page-change`, or, with `param`, the controls are links. The paged form of the Collection Operations `page` stage.",
           "customElement": true,
           "tagName": "we-pagination",
           "attributes": [
             {
-              "name": "page:nav",
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the navigation landmark."
+            },
+            {
+              "name": "page",
+              "type": {
+                "text": "number"
+              },
+              "description": "The page shown, counted from 1."
+            },
+            {
+              "name": "page-size",
+              "type": {
+                "text": "number"
+              },
+              "description": "The number of records on a page."
+            },
+            {
+              "name": "total",
+              "type": {
+                "text": "number"
+              },
+              "description": "The number of records; left out when it is not known."
+            },
+            {
+              "name": "last",
               "type": {
                 "text": "boolean"
               },
-              "description": "Behavior selector that attaches PaginationBehavior to the control container, rendering the nav landmark."
+              "description": "Without a total: this is the last page."
             },
             {
-              "name": "aria-label",
+              "name": "numbered",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Page numbers between Previous and Next, when the total is known."
+            },
+            {
+              "name": "param",
               "type": {
                 "text": "string"
               },
-              "description": "Labels the pagination nav landmark (\"pagination\"); each landmark gets a unique label when more than one exists."
-            },
-            {
-              "name": "aria-current",
-              "type": {
-                "text": "string"
-              },
-              "description": "Set to \"page\" on the active page link to mark the current page."
-            },
-            {
-              "name": "data-url-sync",
-              "type": {
-                "text": "string"
-              },
-              "description": "Selects URL-state sync ('none' | 'query-param'); 'query-param' writes a self-canonical ?page=n via the History API.",
-              "default": "none",
-              "fieldName": "urlSync"
-            },
-            {
-              "name": "data-page-mode",
-              "type": {
-                "text": "string"
-              },
-              "description": "Selects the page mode ('paged' | 'append'); append grows the list, paged replaces the slice.",
-              "default": "paged",
-              "fieldName": "mode"
-            },
-            {
-              "name": "data-advance",
-              "type": {
-                "text": "string"
-              },
-              "description": "Selects the advance trigger ('manual' | 'auto'); 'auto' wires an IntersectionObserver scroll sentinel.",
-              "default": "manual",
-              "fieldName": "advance"
+              "description": "The query parameter for the page. With it the controls are links."
             }
           ],
           "members": [
             {
               "kind": "field",
-              "name": "mode",
-              "privacy": "public",
-              "type": {
-                "text": "'paged' | 'append'"
-              },
-              "description": "Gets or sets the page mode — whether advancing replaces the slice (paged) or grows the list (append).",
-              "reflects": true,
-              "attribute": "data-page-mode"
-            },
-            {
-              "kind": "field",
-              "name": "advance",
-              "privacy": "public",
-              "type": {
-                "text": "'manual' | 'auto'"
-              },
-              "description": "Gets or sets the advance trigger — next slice requested by click (manual) or automatically at the scroll boundary (auto). Default 'manual'.",
-              "reflects": true,
-              "attribute": "data-advance"
-            },
-            {
-              "kind": "field",
-              "name": "urlSync",
-              "privacy": "public",
-              "type": {
-                "text": "'none' | 'query-param'"
-              },
-              "description": "Gets or sets URL-state sync — 'query-param' writes a self-canonical ?page=n URL.",
-              "reflects": true,
-              "attribute": "data-url-sync"
-            },
-            {
-              "kind": "field",
-              "name": "rangeLabel",
-              "privacy": "public",
-              "type": {
-                "text": "'none' | 'range'"
-              },
-              "description": "Gets or sets the result-range label mode — 'range' surfaces 'showing 21–40 of 500' and requires a known total (offset/page protocol only)."
-            },
-            {
-              "kind": "field",
-              "name": "pageIndex",
+              "name": "page",
               "privacy": "public",
               "type": {
                 "text": "number"
               },
-              "description": "Gets or sets the zero-based active page index in the page-state model."
+              "description": "Reads and sets the page shown, counted from 1.",
+              "reflects": true,
+              "attribute": "page"
             },
             {
               "kind": "field",
@@ -4865,25 +4886,66 @@
               "type": {
                 "text": "number"
               },
-              "description": "Gets or sets the number of items per slice (selector defaults pending #060)."
-            },
-            {
-              "kind": "field",
-              "name": "pageCount",
-              "privacy": "public",
-              "type": {
-                "text": "number"
-              },
-              "description": "Gets the total number of pages; absent under a cursor protocol (no total)."
+              "description": "Reads and sets the number of records on a page.",
+              "reflects": true,
+              "attribute": "page-size"
             },
             {
               "kind": "field",
               "name": "total",
               "privacy": "public",
               "type": {
-                "text": "number"
+                "text": "number | null"
               },
-              "description": "Gets the total item count; absent under a cursor protocol."
+              "description": "Reads and sets the number of records; null when it is not known.",
+              "reflects": true,
+              "attribute": "total"
+            },
+            {
+              "kind": "field",
+              "name": "last",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Reads and sets whether this is the last page, without a total.",
+              "reflects": true,
+              "attribute": "last"
+            }
+          ],
+          "events": [
+            {
+              "name": "page-change",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "A reader asked for a page by pressing a button; `detail.page` is the page asked for. It bubbles. Links send no event."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "pagination",
+              "description": "The whole part (data-piece)."
+            },
+            {
+              "name": "range",
+              "description": "The words that say which records are shown."
+            },
+            {
+              "name": "previous",
+              "description": "Previous."
+            },
+            {
+              "name": "next",
+              "description": "Next."
+            },
+            {
+              "name": "page",
+              "description": "A page number."
+            },
+            {
+              "name": "gap",
+              "description": "The sign for numbers left out."
             }
           ],
           "x-webeverything": {
@@ -4891,66 +4953,37 @@
             "traits": [
               {
                 "name": "withRangeLabel",
-                "description": "Surfaces the slice as a 'showing 21-40 of 500' result-range label. Requires a known total -> offset/page protocol only.",
+                "description": "The range of the records shown, such as '21-40 of 500'; without a total only '21-40' or 'from 41'.",
                 "intentDimension": "rangeLabel"
               },
               {
-                "name": "withPageSizeSelect",
-                "description": "Adds a page-size selector (e.g. 10 / 25 / 50 / 100). Recommended options and persistence pending #060.",
+                "name": "withPageNumbers",
+                "description": "Page numbers with shortening, when the total is known (`numbered`).",
                 "intentDimension": "page"
               },
               {
-                "name": "withAutoAdvance",
-                "description": "Turns append into infinite scroll by fetching the next slice at an IntersectionObserver scroll sentinel (advance:auto).",
-                "intentDimension": "advance"
-              },
-              {
                 "name": "withUrlSync",
-                "description": "Reflects the active page in a shareable, back-button-restorable ?page=n URL via the History API.",
+                "description": "With `param`, the controls are links to an address for each page.",
                 "intentDimension": "urlSync"
               }
             ],
             "webStandards": {
               "paginationNavLandmark": {
                 "status": "W3C WAI-ARIA APG",
-                "pattern": "Pagination controls wrapped in a `<nav aria-label=\"pagination\">` landmark; the active page link marked `aria-current=\"page\"`",
-                "adoption": "PaginationBehavior renders the nav landmark and projects the active page as aria-current='page'; each landmark gets a unique label when more than one exists",
+                "pattern": "Pagination controls in a navigation landmark with a name of its own",
+                "adoption": "The part is a navigation landmark named by `label`",
                 "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/landmark-regions/"
               },
               "ariaCurrent": {
                 "status": "WAI-ARIA 1.1",
-                "pattern": "aria-current='page' marks the active page within the pagination nav",
-                "adoption": "Set on the active page link; the companion sortDirection->aria-sort projection on table headers is deferred to the grid block",
+                "pattern": "aria-current='page' marks the current page number",
+                "adoption": "Set on the current number when the part has numbers",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-current"
-              },
-              "historyApi": {
-                "status": "Baseline 2020",
-                "pattern": "pushState/popstate/scrollRestoration sync ?page=n to a shareable, back-button-restorable URL",
-                "adoption": "The native-first baseline for urlSync='query-param'; the active page is a self-canonical ?page=n and restores on back/forward",
-                "reference": "https://developer.mozilla.org/en-US/docs/Web/API/History/pushState"
-              },
-              "navigationApi": {
-                "status": "Baseline 2026",
-                "pattern": "A single navigate event intercepts same-origin same-document navigations",
-                "adoption": "Progressive enhancement over the History API baseline — used when available, never required",
-                "reference": "https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API"
-              },
-              "crossDocumentViewTransitions": {
-                "status": "Progressive enhancement",
-                "pattern": "@view-transition { navigation: auto; } animates full-page navigation between server-rendered ?page=n pages with zero JS",
-                "adoption": "The MPA/server-rendered branch opts in via the CSS rule on both pages; no script required",
-                "reference": "https://developer.chrome.com/docs/web-platform/view-transitions/cross-document"
-              },
-              "intersectionObserver": {
-                "status": "Baseline",
-                "pattern": "A scroll sentinel observed by IntersectionObserver requests the next slice at the scroll boundary",
-                "adoption": "Wires advance:auto (append + auto = infinite scroll); rendering delegates to Windowed Collection, lifecycle to Loader",
-                "reference": "https://developer.mozilla.org/en-US/docs/Web/API/IntersectionObserver"
               },
               "selfCanonicalUrls": {
                 "status": "Google Search Central",
-                "pattern": "Each page is its own unique self-referencing canonical ?page=n; rel=next/prev is deprecated (2019) and never emitted as primary machinery",
-                "adoption": "Server-rendered <a href> page links are the indexable default; load-more/auto content provides a crawlable paginated path alongside the interactive UI",
+                "pattern": "Each page has its own address, which names itself as canonical",
+                "adoption": "With `param` the controls are links to the address of each page",
                 "reference": "https://developers.google.com/search/docs/specialty/ecommerce/pagination-and-incremental-page-loading"
               }
             },
@@ -9329,12 +9362,12 @@
         {
           "kind": "class",
           "name": "renderStatusIndicator",
-          "description": "Reference render for the Status Indicator intent (#354), the visual member of the Web Lifecycle protocol. `renderStatusIndicator` projects an entity's current lifecycle state onto a semantic status token across the intent's `tone` (neutral|info|progress|positive|caution|critical), `shape` (badge|pill|dot|text), and `affordance` (display-only|actionable) dimensions. It owns the display, not the rules: tone maps to a theme token (never a bespoke hex), the label text carries the state (never colour-only), and `role=\"status\"` marks the standing indicator while a transition announcement composes the Live Region Status intent. Ships an element form and a string form (`statusIndicatorHTML`) for table/innerHTML contexts.",
+          "description": "Reference render for the Status Indicator intent (#354), the visual member of the Web Lifecycle protocol. `renderStatusIndicator` projects an entity's current lifecycle state onto a semantic status token across the intent's `tone` (neutral|info|progress|positive|caution|critical), `shape` (badge|pill|dot|text), and `affordance` (display-only|actionable) dimensions. It owns the display, not the rules: tone maps to a theme token (never a bespoke hex), the label text carries the state (never colour-only). A state that just stands there is not announced; only a change is, by the live region of the Live Region Status intent. A state without moves is a Badge. Ships an element form and a string form (`statusIndicatorHTML`) for table/innerHTML contexts.",
           "x-webeverything": {
             "implementsIntent": "status-indicator",
             "webStandards": {
               "ariaStatusRegion": {
-                "usage": "Projects an entity’s lifecycle status as a labelled badge; status changes are surfaced through a `role=\"status\"` live region.",
+                "usage": "Projects an entity’s lifecycle status as a labelled badge; only a change of status is announced, through a `role=\"status\"` live region.",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Roles/status_role"
               }
             },
@@ -9369,49 +9402,88 @@
         {
           "kind": "class",
           "name": "StepperElement",
-          "description": "Linear, locked-progression navigation — the Wizard / multi-step-form flow. Realizes the navigation intent's third structure value (`linear`, alongside `lateral`/Tabs and `hierarchical`/Router): a fixed sequence of steps where only the current step is shown, advancing replaces rather than stacks history, and leaving mid-flow can prompt to preserve progress. The block that exercises the navigation intent's `session` persistence value (a step that survives Back/Forward but isn't a fresh shareable link). Reference runtime: `StepperBehavior` (locked progression, `aria-current=\"step\"`, the Step N of M announcement, step-change / step-advance-blocked / flow-complete events); first consumer is the auto-insurance quote wizard (#318).",
+          "description": "The steps of a flow, one at a time, in the page's order. The page's own buttons move, each step is checked before it goes on, and the marks say where the reader is and what is done.",
+          "customElement": true,
+          "tagName": "we-stepper",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the group that the part is."
+            },
+            {
+              "name": "progression",
+              "type": {
+                "text": "'locked' | 'free'"
+              },
+              "description": "`locked`, the default: on from a step only when it is all right. `free`: any step at any time."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "step",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "Reads and sets the current step, counted from 1. Setting it follows the same rule as the buttons; a number that is no step does nothing and warns."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The page's own steps (`data-step`), its buttons (`data-step-next`, `data-step-prev`, `data-step-show`) and its place element (`data-step-place`)."
+            }
+          ],
+          "events": [
+            {
+              "name": "step-request",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Before the part goes forward; `detail.from` and `detail.to`. The page can cancel it to say no."
+            },
+            {
+              "name": "step-change",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Once, after the new step stands; `detail.from` and `detail.to`."
+            },
+            {
+              "name": "step-blocked",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The step stays; `detail.from`, `detail.to` and `detail.reason`, one of `fields`, `page` or `locked`."
+            },
+            {
+              "name": "flow-complete",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Next on the last step, all right; once for each press."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "state",
+              "description": "The part's own word on the mark of a step that is done."
+            }
+          ],
           "x-webeverything": {
             "implementsIntent": "navigation",
-            "traits": [
-              {
-                "name": "withFreeStepNavigation",
-                "description": "Relaxes locked progression so any step may be selected at any time (non-gated flows)",
-                "intentDimension": null
-              },
-              {
-                "name": "withResumableState",
-                "description": "Reflects the current step in the URL so the flow is deep-linkable / resumable",
-                "intentDimension": "persistence"
-              },
-              {
-                "name": "withStepValidation",
-                "description": "Gates advancing on the current step's validity — composes Form validation as the progression gate",
-                "intentDimension": null
-              },
-              {
-                "name": "withOptionalSteps",
-                "description": "Marks steps that may be skipped without blocking completion",
-                "intentDimension": null
-              }
-            ],
             "webStandards": {
               "ariaCurrentStep": {
-                "usage": "The current step's indicator carries aria-current=\"step\"; the step list is an ordered <ol>/<nav> so assistive tech reports position in the sequence",
+                "usage": "The mark of the current step carries aria-current=\"step\"",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-current"
               },
               "multiPageForms": {
-                "usage": "Follows the WAI tutorial for multi-page forms — a labelled step region, a visible progress indicator, and a status message announcing 'Step N of M' on each change",
+                "usage": "Each step is a group named by place and name, after the WAI tutorial for multi-page forms",
                 "reference": "https://www.w3.org/WAI/tutorials/forms/multi-page/"
-              },
-              "navigationAPI": {
-                "usage": "Step advance uses Navigation API navigate with history: 'replace' so the Back button exits the flow rather than walking step-by-step; the resumable variant writes the step index to History state (NavigationHistoryEntry.getState)",
-                "reference": "https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API",
-                "adoption": "Fallback to History API replaceState for Safari <17.2"
-              },
-              "invokerCommands": {
-                "usage": "Next/Back/Go-to-step controls use the commandfor/command pattern",
-                "command": "--step-next / --step-prev / --step-show",
-                "reference": "https://developer.mozilla.org/en-US/docs/Web/API/Invoker_Commands_API"
               }
             },
             "blockType": "Component",
