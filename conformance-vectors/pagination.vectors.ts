@@ -251,6 +251,10 @@ export const paginationSuite: ConformanceVectorSuite = {
     }),
     one('a-hundred-pages-near-the-end', [pages(100, 97)], { places: [1, G, 96, 97, 98, 99, 100], current: [97] }),
     one('a-hundred-pages-at-the-end', [pages(100, 100)], { places: [1, G, 96, 97, 98, 99, 100], current: [100] }),
+    one('a-very-large-total', [numbered({ page: '2147483648', 'page-size': '1', total: '4294967296' })], {
+      form: 'controls', range: '2,147,483,648 of 4,294,967,296',
+      places: [1, G, 2147483647, 2147483648, 2147483649, G, 4294967296], warned: false,
+    }),
     one('as-many-places-on-every-page', [
       pages(100, 1), read('places'), set({ page: '4' }), read('places'), set({ page: '5' }), read('places'),
       set({ page: '97' }),

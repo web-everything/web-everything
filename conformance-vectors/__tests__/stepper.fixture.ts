@@ -140,9 +140,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
   const currentMarks = () => {
     if (!outer.current || is('marks no step as current')) return [];
-    const marks = [`mark${at(outer)}`];
-    if (is('marks two steps as current') && at(outer) > 1) marks.unshift(`mark${at(outer) - 1}`);
-    return marks;
+    const marks = [at(outer)];
+    if (is('marks two steps as current') && at(outer) > 1) marks.unshift(at(outer) - 1);
+    // Only a mark that the page has can be told as the current step.
+    return marks.filter((n) => n <= (first.marks?.length ?? 0)).map((n) => `mark${n}`);
   };
   const place = () => {
     if (!first.place || !outer.current || is('does not write the place')) return '';
@@ -226,8 +227,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const forward = to > from;
     const next = how === 'next' || (how === 'page' && to === from + 1 && !is('holds a step set to the next one as locked'));
     if (forward) {
-      const within = is('lets the reader go no further than one step') ? to <= from + 1
-        : reachable(part, to) && !(is('does not let a step be taken again') && how === 'mark' && to > from + 1);
+      const within = reachable(part, to)
+        && !(is('lets the reader go no further than one step') && to > from + 1)
+        && !(is('does not let a step be taken again') && how === 'mark' && to > from + 1);
       const through = next
         || within
         || (how === 'page' && is('lets the page jump ahead when locked'))
@@ -323,12 +325,19 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       else if (on.startsWith('mark') && !is('does not take a mark')) {
         const to = Number(on.slice(4));
         if (to > counted(one).length) return;
-        if (to < at(one) || reachable(one, to) || is('lets a mark jump ahead when locked')
-          || is('lets the reader go no further than one step')) go(one, to, 'mark');
+        if (to < at(one) || reachable(one, to) || is('lets a mark jump ahead when locked')) go(one, to, 'mark');
       }
     };
     act(part);
     if (both) act(outer);
+  };
+
+  /** The browser sends a form only when its own check finds no fault in any field, also in a step that is not seen. */
+  const sendForm = () => {
+    const fields = [...outer.pages, ...(nested?.pages ?? [])].flatMap((p) => p.fields ?? []);
+    const faulty = fields.some((f) => (values[f.id] === '' ? f.required
+      : f.check === 'mail' && !/^[^@\s]+@[^@\s]+$/.test(values[f.id])));
+    if (!faulty) formSent += 1;
   };
 
   const order = () => {
@@ -381,13 +390,19 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const doneMarks = list.map((p, i) => ({ p, mark: `mark${i + 1}`, i }))
       .filter(({ p, i }) => i < marks.length && (done.has(p.id) || (is('counts the current step as done') && p === current)))
       .map(({ mark }) => mark);
-    const spoken = is('shows done by colour only') ? [] : doneMarks;
+    // A word written over the page's words does not stand after them.
+    const over = is('writes done over the words of the page');
+    const spoken = is('shows done by colour only') || over ? [] : doneMarks;
+    const told = () => (!current ? [] : is('keeps the other steps in the accessibility tree') ? list : [current]);
+    /** One name for each step that is told. */
     const stepName = () => {
-      if (!current || is('does not tell the steps as groups')) return [];
-      if (is('does not name the steps')) return [''];
-      const name = current.name === null ? null : is('reads a name as HTML') ? current.name.split('<')[0] : current.name;
-      const words = `Step ${at(outer)} of ${total(outer)}`;
-      return [name === null ? words : `${words}: ${name}`];
+      if (is('does not tell the steps as groups')) return [];
+      return told().map((p) => {
+        if (is('does not name the steps')) return '';
+        const name = p.name === null ? null : is('reads a name as HTML') ? p.name.split('<')[0] : p.name;
+        const words = `Step ${p === current ? at(outer) : list.indexOf(p) + 1} of ${total(outer)}`;
+        return name === null ? words : `${words}: ${name}`;
+      });
     };
     const partName = () => {
       if (is('does not name the part') || outer.label === null) return '';
@@ -403,7 +418,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
     return {
       shown: shownOf(outer),
-      told: !current ? [] : is('keeps the other steps in the accessibility tree') ? list.map((p) => p.id) : [current.id],
+      told: told().map((p) => p.id),
       partName: partName(),
       stepName: stepName(),
       warned: warned
@@ -422,9 +437,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       place: place(),
       typed: Object.fromEntries(Object.entries(values).filter(([id]) => allFields.includes(id))),
       formSent,
-      parts: is('gives the done word no name for styling') || is('writes done over the words of the page') ? [] : spoken,
-      markWords: marks.map((words, i) => (is('writes done over the words of the page') && spoken.includes(`mark${i + 1}`)
-        ? 'Done' : words)),
+      parts: is('gives the done word no name for styling') ? [] : spoken,
+      markWords: marks.map((words, i) => (over && doneMarks.includes(`mark${i + 1}`) ? '' : words)),
       markTold: marks.map(() => (is('does not tell a mark as a button') ? 'tab' : 'button')),
       headings: shownOf(outer).map((id) => (current?.id === id ? current : list.find((p) => p.id === id)!))
         .filter((p) => p.heading !== undefined)
@@ -454,7 +468,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         const part = partOf(on);
         if (field.as === 'line') {
           if (!is('ignores Enter in a one-line field')) next(part);
-          if (first.form && (is('lets Enter send the form') || is('ignores Enter in a one-line field'))) formSent += 1;
+          if (first.form && (is('lets Enter send the form') || is('ignores Enter in a one-line field'))) sendForm();
         } else if (is('takes Enter in a many-line field as Next')) next(part);
         else values[on] += '\n';
       } else if (is('takes Enter on a button as Next')) {

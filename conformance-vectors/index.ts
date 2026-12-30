@@ -27,7 +27,9 @@ export { webcomplianceSuite } from './webcompliance.vectors.js';
 export { intlSuite } from './intl.vectors.js';
 export { codeViewSuite } from './code-view.vectors.js';
 export { dialogSuite } from './dialog.vectors.js';
+export { drawerSuite } from './drawer.vectors.js';
 export { popoverSuite } from './popover.vectors.js';
+export { appShellSuite } from './app-shell.vectors.js';
 export { analyticsSuite } from './analytics.vectors.js';
 export { reliabilitySuite } from './reliability.vectors.js';
 export { webthemeSuite } from './webtheme.vectors.js';
@@ -100,7 +102,9 @@ import { webcomplianceSuite } from './webcompliance.vectors.js';
 import { intlSuite } from './intl.vectors.js';
 import { codeViewSuite } from './code-view.vectors.js';
 import { dialogSuite } from './dialog.vectors.js';
+import { drawerSuite } from './drawer.vectors.js';
 import { popoverSuite } from './popover.vectors.js';
+import { appShellSuite } from './app-shell.vectors.js';
 import { analyticsSuite } from './analytics.vectors.js';
 import { reliabilitySuite } from './reliability.vectors.js';
 import { webthemeSuite } from './webtheme.vectors.js';
@@ -157,7 +161,9 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   intlSuite,
   codeViewSuite,
   dialogSuite,
+  drawerSuite,
   popoverSuite,
+  appShellSuite,
   analyticsSuite,
   reliabilitySuite,
   webthemeSuite,

@@ -1,25 +1,62 @@
-<h3 id="overview">Overview</h3>
-<p>
-    Chrome layout primitive that frames a page the way hand-written site shells do: a (sticky)
-    <code>&lt;header&gt;</code> with a brand lockup and a header-controls region, an optional
-    <code>&lt;nav&gt;</code> landmark, the <code>&lt;main&gt;</code> content region, and an optional
-    <code>&lt;footer&gt;</code>. A skip link is emitted as the first focusable element so keyboard users
-    can bypass the chrome.
-</p>
-<p>
-    Built for the must-build chrome set (<a href="/backlog/870-build-the-must-build-fui-chrome-blocks-app-shell-sectioned-d/">#870</a>)
-    so the WE-docs chrome dogfood (<a href="/backlog/865-migrate-we-docs-site-chrome-to-fui-components-header-nav-foo/">#865</a>)
-    can mount it directly in the host document via the in-document (mode&nbsp;C) embed path.
-</p>
+<h2>App Shell — the frame of a page: header, navigation, content, footer</h2>
+<p>The <strong>app shell</strong> frames a page the way hand-written site shells do: a header with the brand and the page's
+own controls, the navigation beside the content or behind a button, the content, and a footer. It composes the
+<a href="/blocks/sectioned-nav/">sectioned navigation</a> (or any other navigation of the page) and, in a small window,
+the <a href="/blocks/drawer/">drawer</a>. It was built for the must-build chrome set
+(<a href="/backlog/870-build-the-must-build-fui-chrome-blocks-app-shell-sectioned-d/">#870</a>)
+so that the WE-docs chrome dogfood (<a href="/backlog/865-migrate-we-docs-site-chrome-to-fui-components-header-nav-foo/">#865</a>)
+can mount it directly in the host document (mode&nbsp;C).</p>
 
-<h3 id="usage">Usage</h3>
+<h3 id="app-shell-rules">Rules</h3>
+<p><a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a> hold, on light and dark pages. The rules are for
+<code>we-app-shell</code>. A part is built; it is still to be changed to them.</p>
+<ul>
+  <li id="as-1"><strong>AS-1 Regions.</strong> <code>we-app-shell</code> has the slots <code>brand</code>, <code>controls</code>, <code>nav</code>, <code>footer</code> and the content (no slot). It is drawn as the page's header, its content region and its footer, each told as what it is; without <code>footer</code> there is no footer. The part draws no navigation landmark of its own round <code>nav</code>: what the page puts there is one (<a href="/blocks/sectioned-nav/#sn-1">SN-1</a>). The property <code>config</code> (finished nodes) stays as the older way. A page uses one or the other. When a child of the page names one of the slots <code>brand</code>, <code>controls</code>, <code>nav</code> or <code>footer</code>, the slots win over <code>config</code> and the developer is warned; content without a slot name is not a use of the slots, so that <code>config.slotMain</code> still draws it. The words of <code>config.brand</code> are text, never HTML (<a href="/blocks/record-table/#rv-10">RV-10</a>), and its address is checked as <a href="/blocks/record-table/#rv-6">RV-6</a> says: a refused one leaves the brand without a link, and the developer is warned.</li>
+  <li id="as-2"><strong>AS-2 Skip.</strong> The first stop for <kbd>Tab</kbd> is a link in the page's language, "Skip to content". It is seen while it has the focus, and moves the focus to the content region. Nothing is added to the address or to the history, and a router doesn't see the skip as a visit. The content region is not a stop for <kbd>Tab</kbd>.</li>
+  <li id="as-3"><strong>AS-3 Two forms.</strong> <code>narrow-below</code>, in CSS pixels, says below which width of the window the navigation goes away from the side (default 800). A value that is no number counts as the default, and the developer is warned. <code>nav-place</code> is <code>side</code> (without it) or <code>header</code>; another word counts as <code>side</code>, and the developer is warned. Wide, with <code>side</code>, the navigation stands beside the content, scrolls by itself and stays in sight; with <code>header</code> it stands in the header's row. Narrow, a button in the header, with the name that <code>nav-label</code> gives ("Menu" in the page's language without it), opens it as a <a href="/blocks/drawer/">drawer</a> at the <code>start</code> edge (<a href="/blocks/drawer/#dw-1">DW-1</a> to <a href="/blocks/drawer/#dw-5">DW-5</a>, so that a link in it closes it, <a href="/blocks/drawer/#dw-4">DW-4</a>). The button is told as closed or open, and the drawer's title is the button's name; the landmark inside keeps its own name. <code>controls</code> stand in the header beside the button; what doesn't fit wraps. Without <code>nav</code> there is neither button nor column.</li>
+  <li id="as-4"><strong>AS-4 Changing form.</strong> No element of the page is moved or made anew. What was opened in the navigation, its scroll place and typed words stay, in both directions, and the part puts the focus back. When the window becomes wide while the drawer is open, the drawer closes without an event to be answered, the page behind can be used and scrolls again in the same turn, and a focus inside stays on its element; a focus on something that is only there when narrow (the button, the drawer's title or its Close) goes to the first thing in the navigation that can take it, never to nowhere. When the window becomes narrow with the focus in the navigation, the focus goes to the button; a focus elsewhere stays.</li>
+  <li id="as-5"><strong>AS-5 Header.</strong> It stays at the top while the page scrolls, unless <code>scroll-header</code>. It never covers what has the focus, nor the target of a link within the page. For this the part may set <code>scroll-padding</code> on the page's root; it gives back what stood there when it goes, and while the header scrolls away (<code>scroll-header</code>, or <a href="#as-7">AS-7</a>) it sets nothing.</li>
+  <li id="as-6"><strong>AS-6 Without script.</strong> The page writes the header parts (<code>brand</code>, <code>controls</code>), the navigation, the content and the footer in that order. Without script they stand so, all of it there, and can be used.</li>
+  <li id="as-7"><strong>AS-7 Shared.</strong> Long words wrap, and the page never scrolls sideways. At 400 percent zoom the header takes no more than a quarter of the window's height, else it scrolls away with the page. This is measured whenever the window or the header changes its size, and the header doesn't flicker between the two. In print the header doesn't stand on each printed page.</li>
+</ul>
+<p>The page can style the named parts <code>skip</code>, <code>header</code>, <code>brand</code>, <code>controls</code>, <code>menu</code>,
+<code>nav</code>, <code>main</code> and <code>footer</code>.</p>
+<p>Not covered: a bar at the bottom of a phone, a second column at the end, hiding the navigation when wide, following links without loading (the router's), and a title that changes with the page.</p>
+
+<h3 id="example">Example</h3>
+<p>The addresses of the sections are checked by <code>we-sectioned-nav</code> itself
+(<a href="/blocks/sectioned-nav/#sn-3">SN-3</a>).</p>
+{% highlight "html" %}
+<we-app-shell nav-label="Sections">
+  <a slot="brand" href="/">Web Everything</a>
+  <a slot="controls" href="/search/">Search</a>
+  <we-sectioned-nav slot="nav" label="Main"></we-sectioned-nav>
+  <h1>Blocks</h1>
+  <p>The content of the page.</p>
+  <p slot="footer">The web is the platform.</p>
+</we-app-shell>
+<script type="module">
+  document.querySelector('we-sectioned-nav').sections = [
+    { id: 'catalog', label: 'Catalog', links: [
+      { href: '/blocks/', label: 'Blocks', current: true },
+      { href: '/intents/', label: 'Intents' },
+    ] },
+  ];
+</script>
+{% endhighlight %}
+
+<h3 id="usage">Usage with <code>config</code> (the older way)</h3>
+<p><code>config</code> takes finished nodes. Setting it again redraws the shell. With <code>config.slotMain</code> the element's own
+content, written by the page, is drawn in the content region instead of <code>config.main</code> (it stays in the page's own
+document tree). The header stays at the top unless the configuration turns that off. A navigation given this way must be a
+navigation itself (<a href="#as-1">AS-1</a>).</p>
 {% highlight "typescript" %}
 import { mountAppShell } from '@frontierui/blocks/app-shell';
 
 // mode-C mount: render the shell into a host shadow root
 mountAppShell(shadowRoot, {
   brand: { title: 'Web Everything', href: '/', tagline: 'The web is the platform' },
-  headerControls: [navToggle, githubLink],
+  headerControls: [githubLink],
   nav: sectionedNav,
   main: pageContent,
   footer: footerContent,
@@ -28,7 +65,9 @@ mountAppShell(shadowRoot, {
 
 <h3 id="exports">Exports</h3>
 <ul>
+    <li><code>AppShellElement</code>, <code>registerAppShell</code> — the element and its registration</li>
     <li><code>createAppShell(config)</code> — builds the shell <code>DocumentFragment</code></li>
     <li><code>mountAppShell(root, config)</code> — mounts into a shadow root, returns a teardown fn</li>
+    <li><code>mountAppShellLight</code> — the same in the page's own document tree</li>
     <li><code>mountInDocument(root)</code> — the mode-C contract entry point (default config)</li>
 </ul>

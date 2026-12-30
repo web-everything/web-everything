@@ -57,8 +57,8 @@ taken from `expect`. Prove the driver first: for each key, one sample that break
 | `landmark` | the accessible name of the navigation landmark of the part; empty: a landmark with no name; `null`: no landmark |
 | `roles` | for `previous` and for `next`: what the control is told as, `button` or `link`; `null` when it is not there |
 | `unavailable` | of `previous` and `next`, those that are there and are told as not available, in that order |
-| `stops` | after the last step, the driver puts the focus on `before` and presses `Tab` until `after` has it: what of the part had the focus, in order, by name (`gap` for the sign) |
-| `goes` | for `previous` and for `next`: the address that the control leads to, written as its path, then `?` and its query pairs sorted by name (pairs of one name keep their order), each name and value as the platform reads it out of the address (decoded; on the web, as `URLSearchParams` gives it), then `#` and what follows it if there is any; `null` when it has no address |
+| `stops` | after the last step, the driver puts the focus on `before` and presses `Tab` until `after` has it: what of the part had the focus, in order, by name (`gap` for the sign). A walk also ends after 50 presses, or when something has the focus for the second time; the driver then returns what it met, with `stuck` at the end |
+| `goes` | for `previous` and for `next`: the address that the control leads to, written as its path, then `?` and its query pairs sorted by name (pairs of one name keep their order), each name and value as the platform reads it out of the address (decoded; on the web, as `URLSearchParams` gives it), then `#` and what follows it if there is any; an address on another origin than the page's is written in full, with its scheme, host and port before the path; `null` when it has no address |
 | `numberGoes` | for each number control drawn, in order, its address, written as for `goes`; `null` for one that has none |
 | `places` | what is seen of the numbers, in order: each page number as a number, and `gap` for each sign; empty: no numbers |
 | `numberNames` | the accessible names of the number controls, in order |
@@ -131,6 +131,7 @@ The case names are short for `pagination/pages/<name>`.
 | warns although all is well | `a-total-of-0` | `readings` `warned` |
 | warns although all is well | `a-press-asks-and-changes-nothing` | `warned` |
 | warns although all is well | `the-same-value-says-nothing` | `warned` |
+| warns although all is well | `a-very-large-total` | `warned` |
 | draws after every value that is set | `page-and-total-set-in-one-turn` | `drawnBetween` `warned` |
 | draws after every value that is set | `total-and-page-set-in-one-turn` | `drawnBetween` `said` `warned` |
 | warns about what stood in between | `page-and-total-set-in-one-turn` | `warned` |
@@ -209,6 +210,7 @@ The case names are short for `pagination/pages/<name>`.
 | ends the range beyond the total | `a-short-last-page` | `range` |
 | ends the range beyond the total | `one-record-on-the-last-page` | `range` |
 | writes a page of one record as a span | `one-record-on-the-last-page` | `range` |
+| writes a page of one record as a span | `a-very-large-total` | `range` |
 | counts the records without a total | `without-a-total` | `range` |
 | counts the records without a total | `the-last-page-without-a-total` | `readings` `range` |
 | counts the records without a total | `a-page-without-a-total` | `range` |
@@ -224,6 +226,7 @@ The case names are short for `pagination/pages/<name>`.
 | writes numbers without grouping | `a-number-asks-for-its-page` | `range` |
 | writes numbers without grouping | `a-row-of-numbers-that-just-fits` | `range` |
 | writes numbers without grouping | `no-room-for-the-numbers` | `range` |
+| writes numbers without grouping | `a-very-large-total` | `range` |
 | leaves the total off the range | `with-a-total` | `range` |
 | leaves the total off the range | `a-page-past-the-end` | `range` |
 | leaves the total off the range | `page-and-total-set-in-one-turn` | `range` `said` |
@@ -249,6 +252,7 @@ The case names are short for `pagination/pages/<name>`.
 | leaves the total off the range | `a-number-asks-for-its-page` | `range` |
 | leaves the total off the range | `a-row-of-numbers-that-just-fits` | `range` |
 | leaves the total off the range | `no-room-for-the-numbers` | `range` |
+| leaves the total off the range | `a-very-large-total` | `range` |
 | changes the page by itself on a press | `a-press-asks-and-changes-nothing` | `range` `said` |
 | changes the page by itself on a press | `previous-asks-for-the-page-before` | `range` |
 | changes the page by itself on a press | `two-presses-before-the-host-answers` | `events` `range` |
@@ -392,6 +396,7 @@ The case names are short for `pagination/pages/<name>`.
 | shows every page | `the-focus-when-the-numbers-go` | `readings` |
 | shows every page | `the-size-of-the-controls` | `places` |
 | shows every page | `the-names-for-styling` | `readings` |
+| shows every page | `a-very-large-total` | `form` `range` `places` |
 | does not fill up to seven places | `eight-pages-at-the-start` | `places` |
 | does not fill up to seven places | `a-hundred-pages-at-the-start` | `places` `numberNames` |
 | does not fill up to seven places | `a-hundred-pages-at-the-end` | `places` |
@@ -416,6 +421,7 @@ The case names are short for `pagination/pages/<name>`.
 | shows no sign | `the-focus-when-the-numbers-go` | `readings` |
 | shows no sign | `the-size-of-the-controls` | `places` |
 | shows no sign | `the-names-for-styling` | `readings` |
+| shows no sign | `a-very-large-total` | `places` |
 | shows two pages on each side of the current one | `the-focus-on-a-number-that-stays` | `places` |
 | shows two pages on each side of the current one | `the-focus-on-a-number-that-goes` | `places` |
 | shows two pages on each side of the current one | `eight-pages-at-the-start` | `places` |
@@ -432,6 +438,7 @@ The case names are short for `pagination/pages/<name>`.
 | shows two pages on each side of the current one | `room-again` | `places` |
 | shows two pages on each side of the current one | `the-focus-when-the-numbers-go` | `readings` |
 | shows two pages on each side of the current one | `the-size-of-the-controls` | `places` |
+| shows two pages on each side of the current one | `a-very-large-total` | `places` |
 | shows numbers for a single page | `one-page-has-no-numbers` | `places` |
 | shows numbers for a single page | `the-names-for-styling` | `pieces` |
 | tells the sign | `a-hundred-pages-at-the-start` | `gapsTold` |
@@ -505,6 +512,7 @@ The case names are short for `pagination/pages/<name>`.
 | never shows numbers | `numbered-without-a-total` | `warned` |
 | never shows numbers | `the-size-of-the-controls` | `places` |
 | never shows numbers | `the-names-for-styling` | `readings` |
+| never shows numbers | `a-very-large-total` | `places` |
 | reads the label as markup | `a-label-with-markup-stays-words` | `landmark` `noElement` |
 | draws what is pressed smaller than a control | `the-size-of-the-controls` | `smallTargets` |
 | gives the part no name for styling | `the-names-for-styling` | `readings` `pieces` |
@@ -521,6 +529,21 @@ The case names are short for `pagination/pages/<name>`.
 | adds the parameter beside the old one | `the-old-parameter-in-another-spelling` | `goes` |
 | ends the query at a second question mark | `a-query-with-signs-in-a-value` | `goes` |
 | knows the old parameter only by its plain spelling | `the-old-parameter-in-another-spelling` | `goes` |
+| draws nothing for a very large total | `a-very-large-total` | `form` `range` `places` |
+| makes links that lead to another site | `the-controls-are-links` | `goes` |
+| makes links that lead to another site | `a-link-without-a-query` | `goes` |
+| makes links that lead to another site | `a-parameter-of-another-name` | `goes` |
+| makes links that lead to another site | `a-query-with-signs-in-a-value` | `goes` |
+| makes links that lead to another site | `the-old-parameter-in-another-spelling` | `goes` |
+| makes links that lead to another site | `following-a-link-sends-no-event` | `followed` |
+| makes links that lead to another site | `a-link-that-is-not-available` | `goes` |
+| makes links that lead to another site | `the-focus-on-a-link-that-turns-unavailable` | `readings` `goes` |
+| makes links that lead to another site | `the-numbers-are-links` | `numberGoes` |
+| holds the focus when Tab is pressed | `the-first-page` | `stops` |
+| holds the focus when Tab is pressed | `a-middle-page` | `stops` |
+| holds the focus when Tab is pressed | `the-last-page` | `stops` |
+| holds the focus when Tab is pressed | `a-link-that-is-not-available` | `stops` |
+| holds the focus when Tab is pressed | `a-press-on-the-current-number-and-on-the-sign` | `stops` |
 
 ## Running them against an implementation
 
@@ -539,5 +562,5 @@ browser; elsewhere report those cases as not run.
 | PG-4 | `a-press-asks-and-changes-nothing` `previous-asks-for-the-page-before` `two-presses-before-the-host-answers` `the-host-sets-the-page` `the-event-bubbles` | `Space` on a button; a press on the number control of the page asked for and not yet shown |
 | PG-5 | `the-controls-are-links` `a-link-without-a-query` `a-parameter-of-another-name` `a-query-with-signs-in-a-value` `the-old-parameter-in-another-spelling` `following-a-link-sends-no-event` `the-page-cancels-the-click` `a-link-that-is-not-available` `the-focus-on-a-link-that-turns-unavailable` | a modifier key, a new tab and the middle button, which are the platform's; a router that follows a link in place; a press on the current number in link form |
 | PG-6 | `the-first-drawing-says-nothing` `a-change-is-said-once` `the-same-value-says-nothing` `a-new-page-size-is-said` `a-new-total-is-said` `a-change-without-a-total-is-said` `the-focus-stays-on-next-to-the-last-page` `the-focus-elsewhere-stays` `the-focus-on-a-number-that-stays` `the-focus-on-a-number-that-goes` | the words of what is said without a total, beyond its numbers; what is said when a change leaves only the range or nothing, or when only `last` changes |
-| PG-7 | `two-pages` `seven-pages-at-the-start` `seven-pages-at-the-end` `eight-pages-at-the-start` `eight-pages-past-the-middle` `a-hundred-pages-at-the-start` `a-hundred-pages-near-the-start` `a-hundred-pages-in-the-middle` `a-hundred-pages-near-the-end` `a-hundred-pages-at-the-end` `as-many-places-on-every-page` `one-page-has-no-numbers` `a-number-asks-for-its-page` `a-press-on-the-current-number-and-on-the-sign` `the-numbers-are-links` `a-row-of-numbers-that-just-fits` `no-room-for-the-numbers` `room-again` `the-focus-when-the-numbers-go` `the-focus-when-the-numbers-go-on-the-last-page` `numbered-without-a-total` | the order of the controls with `Tab` beyond Previous, the numbers, Next; a place that changes while the text size or the typeface changes; a width within one unit of `needed`; how the sign looks |
+| PG-7 | `two-pages` `seven-pages-at-the-start` `seven-pages-at-the-end` `eight-pages-at-the-start` `eight-pages-past-the-middle` `a-hundred-pages-at-the-start` `a-hundred-pages-near-the-start` `a-hundred-pages-in-the-middle` `a-hundred-pages-near-the-end` `a-hundred-pages-at-the-end` `as-many-places-on-every-page` `one-page-has-no-numbers` `a-number-asks-for-its-page` `a-press-on-the-current-number-and-on-the-sign` `the-numbers-are-links` `a-row-of-numbers-that-just-fits` `no-room-for-the-numbers` `room-again` `the-focus-when-the-numbers-go` `the-focus-when-the-numbers-go-on-the-last-page` `numbered-without-a-total` `a-very-large-total` | the order of the controls with `Tab` beyond Previous, the numbers, Next; a place that changes while the text size or the typeface changes; a width within one unit of `needed`; how the sign looks |
 | PG-8 | `a-label-with-markup-stays-words` `the-size-of-the-controls` `the-names-for-styling` `a-hundred-pages-in-the-middle` | that nothing is hidden by the page (PP-3), and colours and dark pages (PP-5): both are asked of the page that styles the part, and need the page's theme |

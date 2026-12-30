@@ -28,8 +28,12 @@
 
 &lt;script&gt;
   const pager = document.querySelector('we-pagination');
+  let latest = 0;
   pager.addEventListener('page-change', async (event) =&gt; {
-    await showOrders(event.detail.page); // the page's own function
+    const press = ++latest;
+    const orders = await fetchOrders(event.detail.page); // the page's own function
+    if (press !== latest) return; // an answer to an older press
+    showOrders(orders); // the page's own function
     pager.page = event.detail.page;
   });
 &lt;/script&gt;</code></pre>

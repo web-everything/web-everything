@@ -1,54 +1,62 @@
-<h2>Overview</h2>
+<h2>Drawer — a dialog at an edge of the window</h2>
 <p>
-  <strong>Drawer</strong> is the edge-anchored, sliding <em>concrete member</em> of the
-  <a href="/blocks/dialog/">dialog family</a> — a panel that enters from a viewport edge (a navigation
-  drawer, a filter panel, a detail pane). It mirrors <code>dropdown</code>'s relationship to
-  <code>droplist</code>: a concrete member, not a standalone widget and not a flag on one widget.
-</p>
-<p>
-  It <strong>extends the dialog substrate</strong> and re-implements none of its machinery —
-  focus containment, escape/outside/backdrop dismissal, scroll-lock, modal/non-modal mode, and the
-  native-first top-layer mount are all <em>inherited</em>. The drawer's whole job is to fix the
-  configuration to an edge.
+  A <strong>drawer</strong> is a <a href="/blocks/dialog/">dialog</a> that stands at an edge of the window: navigation, filters,
+  the details of one thing. It is the dialog with an edge, and takes everything else from it. At the lower edge it is often called a
+  sheet; that is a drawer too. A small panel with any content that a button opens over the page is a
+  <a href="/blocks/popover/">Popover</a>.
 </p>
 
-<p>A small panel with any content that a button opens over the page is a <a href="/blocks/popover/">Popover</a>.</p>
+<h3 id="drawer-rules">Rules</h3>
+<p>The rules are for <code>we-drawer</code>. It is not built yet.</p>
+<ul>
+  <li id="dw-1"><strong>DW-1 A dialog at an edge.</strong> <code>we-drawer</code> is a dialog: <a href="/blocks/dialog/#dg-1">DG-1</a> to <a href="/blocks/dialog/#dg-11">DG-11</a> hold word for word, with the same attributes, slots, events and part names.</li>
+  <li id="dw-2"><strong>DW-2 Edge.</strong> <code>side</code> is <code>start</code> (without it), <code>end</code> or <code>bottom</code>. <code>start</code> and <code>end</code> follow the direction of writing. The panel touches its edge over the full height (<code>bottom</code>: over the full width). With another word it is <code>start</code>, and the developer is warned. The edge can change while the drawer is open; the focus and the scroll place stay, and no event is sent.</li>
+  <li id="dw-3"><strong>DW-3 Room.</strong> At <code>start</code> and <code>end</code>, from a window width of 320 CSS pixels on, a strip at least 44 pixels wide of what lies behind stays in sight to press on. At <code>bottom</code> the drawer is as high as its content, and at most nine tenths of the window. With the on-screen keyboard open the field with the focus stays in sight. What the device covers (a notch, the bar at the bottom) covers no word and no control.</li>
+  <li id="dw-4"><strong>DW-4 Links.</strong> A link inside that is followed in place closes the drawer, as <a href="/blocks/popover/#po-7">PO-7</a> and <a href="/blocks/view-switcher/#vs-6">VS-6</a> say: the drawer is closed and the focus is back before the page hears the click, so that the page can move the focus on. <code>dialog-closed</code> has the reason <code>link</code>, and <code>dialog-cancel</code> isn't sent. A click that the page then cancels, as a router does to follow the link itself, has closed it all the same (in the <a href="/blocks/popover/#po-7">popover</a> it stays open). With a modifier key, or in a new tab, the drawer stays open.</li>
+  <li id="dw-5"><strong>DW-5 Movement.</strong> It may slide in; when the reader asks for less movement it is there at once. It can be used from the first moment, also while it slides.</li>
+</ul>
+<p>Not covered: closing by a swipe (Close, <kbd>Escape</kbd>, a press beside and the system's own way back close it, and a swipe fights with scrolling), a drawer that pushes the page aside, a part of it that stays in sight while it is closed, and a step in the history for Back (that is the page's, as on the <a href="/blocks/view-switcher/">view switcher's</a> page).</p>
 
-<h2>What the drawer fixes (everything else is inherited)</h2>
-<we-data-table>
-<table class="data-table">
-  <tr><th>Aspect</th><th>Source</th></tr>
-  <tr><td>Placement — a viewport inline edge</td><td><strong>Fixed here:</strong> Modal Intent <code>placement: start | end</code> (RTL-aware). A <code>side</code> attribute picks the edge.</td></tr>
-  <tr><td>Motion — slide-in / slide-out along the edge</td><td><strong>Added here:</strong> <a href="/intents/motion/">Motion Intent</a> (the visual signature of a drawer vs. a fading modal).</td></tr>
-  <tr><td>Swipe-to-dismiss</td><td><strong>Added here:</strong> an edge-swipe gesture, layered <em>on top of</em> the inherited dismissal — never replacing the accessible keyboard/pointer baseline.</td></tr>
-  <tr><td>Focus containment, dismissal, backdrop, scroll-lock, mode, top-layer</td><td><strong>Inherited</strong> from the <a href="/blocks/dialog/">dialog substrate</a> (native <code>&lt;dialog&gt;</code> + Popover).</td></tr>
-</table>
-</we-data-table>
+<h3>Example</h3>
+<p>A button that opens the navigation of a site, made up for this page. A link followed in place closes the drawer (<a href="#dw-4">DW-4</a>); the page does nothing for that.</p>
+{% highlight "html" %}
+<button type="button" id="menu">Menu</button>
+<we-drawer label="Menu">
+  <nav aria-label="Main">
+    <a href="/orders/">Orders</a>
+    <a href="/customers/">Customers</a>
+  </nav>
+</we-drawer>
+<script type="module">
+  const drawer = document.querySelector('we-drawer');
+  document.querySelector('#menu').addEventListener('click', () => { drawer.open = true; });
+</script>
+{% endhighlight %}
 
-<h2>Web Standards Alignment</h2>
+<h3>Web Standards Alignment</h3>
 <we-data-table>
 <table class="data-table">
   <tr><th>Standard</th><th>Status</th><th>How We Adopt It</th></tr>
-  <tr><td><a href="https://developer.mozilla.org/docs/Web/HTML/Element/dialog">&lt;dialog&gt;</a> (via the dialog substrate)</td><td>Baseline 2022</td><td>The drawer is a <code>&lt;dialog&gt;</code> positioned at an inline edge; focus-trap, backdrop, and Escape come from the substrate.</td></tr>
-  <tr><td><a href="https://developer.mozilla.org/docs/Web/CSS/CSS_logical_properties">CSS logical properties</a> (inset-inline-start/end)</td><td>Baseline</td><td>Edge placement uses logical insets so <code>start</code>/<code>end</code> mirror correctly under RTL.</td></tr>
-  <tr><td><a href="https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/">WAI-ARIA APG Dialog</a></td><td>WAI-ARIA 1.2</td><td>Inherited from the substrate — a drawer is a dialog, so the same modal semantics apply.</td></tr>
+  <tr><td><a href="https://developer.mozilla.org/docs/Web/HTML/Element/dialog">&lt;dialog&gt;</a> (as the dialog)</td><td>Baseline 2022</td><td>The drawer is a modal <code>&lt;dialog&gt;</code> at an edge; the page behind is out of reach, and <kbd>Escape</kbd> closes it, as for the dialog.</td></tr>
+  <tr><td><a href="https://developer.mozilla.org/docs/Web/CSS/CSS_logical_properties">CSS logical properties</a> (inset-inline-start, inset-inline-end)</td><td>Baseline</td><td><code>start</code> and <code>end</code> follow the direction of writing.</td></tr>
+  <tr><td><a href="https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/">WAI-ARIA APG Dialog</a></td><td>WAI-ARIA 1.2</td><td>A drawer is a dialog, so the same applies.</td></tr>
 </table>
 </we-data-table>
 
-<h2>Framework / Library Research</h2>
+<h3>Framework / Library Research</h3>
 <we-data-table>
 <table class="data-table">
-  <tr><th>Source</th><th>Key Patterns Adopted</th></tr>
-  <tr><td><a href="https://m3.material.io/components/navigation-drawer/overview">Material 3 Navigation Drawer</a></td><td>Standard / modal drawer split, edge anchoring, scrim, swipe.</td></tr>
-  <tr><td><a href="https://ant.design/components/drawer">Ant Drawer</a> / <a href="https://www.radix-ui.com/primitives/docs/components/dialog">Radix Dialog</a></td><td>Side/size configuration; a drawer as a positioned dialog rather than a separate primitive.</td></tr>
-  <tr><td><a href="https://vaul.emilkowal.ski/">Vaul</a></td><td>Swipe-to-dismiss + drag gesture as an enhancement over keyboard dismissal.</td></tr>
+  <tr><th>Source</th><th>What was looked at</th></tr>
+  <tr><td><a href="https://m3.material.io/components/navigation-drawer/overview">Material 3 Navigation Drawer</a></td><td>A drawer at an edge with a scrim; adopted. The drawer that stays beside the page is not covered.</td></tr>
+  <tr><td><a href="https://ant.design/components/drawer">Ant Drawer</a> / <a href="https://www.radix-ui.com/primitives/docs/components/dialog">Radix Dialog</a></td><td>A drawer as a dialog with a side rather than a separate primitive; adopted.</td></tr>
+  <tr><td><a href="https://vaul.emilkowal.ski/">Vaul</a></td><td>Closing by dragging; not adopted (see "Not covered").</td></tr>
 </table>
 </we-data-table>
 
-<h2>Family</h2>
+<h3>Family</h3>
 <p>
-  A concrete member of the <a href="/blocks/dialog/">dialog family</a>
-  (<code>droplist : dropdown :: dialog : drawer</code>). Its siblings are the centered <em>modal</em>
-  (<code>placement: center</code>) and the bottom <em>sheet</em> (<code>placement: bottom</code>) — distinct
-  members, distinct placements, one shared substrate.
+  A member of the <a href="/blocks/dialog/">dialog family</a>
+  (<code>droplist : dropdown :: dialog : drawer</code>). The dialog in the middle of the page is <code>we-dialog</code>; at an edge,
+  also the lower one, it is <code>we-drawer</code>. How a modal surface can be placed is the
+  <a href="/intents/modal/">Modal Intent's</a> <code>placement</code>.
 </p>

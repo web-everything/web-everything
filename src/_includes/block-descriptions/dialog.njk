@@ -21,6 +21,7 @@
   <tr><td>Bottom sheet</td><td><code>placement: bottom</code></td><td>future member</td></tr>
 </table>
 </we-data-table>
+<p>The <a href="/blocks/drawer/#drawer-rules">Drawer's rules</a> are newer than this table and differ from it: a panel at the lower edge is a drawer too, and a drawer is not closed by a swipe.</p>
 
 <h2 id="dg-rules">Rules — the dialog in the middle</h2>
 <p>These rules are for the dialog in the middle of the page that holds the reader until it is closed. The tag is <code>we-dialog</code>, with the attributes <code>label</code> and <code>open</code>; the page reads and sets the property <code>open</code>, and reads <code>returnValue</code>. The content goes in the slot without a name, the buttons at the end in the slot <code>actions</code>. The events are <code>dialog-opened</code>, <code>dialog-closed</code> with its <code>reason</code> (<code>escape</code>, <code>outside</code>, <code>explicit</code>), and <code>dialog-cancel</code> before the reader closes it, which the page can stop. The reason stands in <code>detail.reason</code>; none of the three events bubbles.</p>

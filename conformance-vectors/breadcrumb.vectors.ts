@@ -219,6 +219,9 @@ export const breadcrumbSuite: ConformanceVectorSuite = {
     one('shorter-items-unfold', [folded(), read('button'), items(three)], {
       readings: [{ button: true }], button: false, drawn: ids(three),
     }),
+    one('a-focused-link-that-folds-away-gives-the-button-the-focus', [
+      trail(five, { room: 'just' }), focus('tools'), read('focused', 'drawn'), room('most'),
+    ], { readings: [{ focused: 'tools', drawn: all }], focused: 'button', button: true, drawn: mostFolded }),
 
     // BC-7 Button.
     one('the-button-says-closed-and-then-open', [folded(), read('expanded', 'drawn'), press('button')], {
@@ -290,11 +293,21 @@ export const breadcrumbSuite: ConformanceVectorSuite = {
     one('the-items-fit-while-open', [
       folded(), press('button'), focus('button'), read('expanded', 'focused'), items(three),
     ], { readings: [{ expanded: true, focused: 'button' }], button: false, focused: 'home', drawn: ids(three) }),
+    one('an-open-trail-that-is-taken-away-comes-back-folded', [
+      trail(five, { room: 'most' }), press('button'), focus('button'), read('expanded', 'focused'), items([home]),
+      read('drawn', 'button', 'focused'), items(three),
+    ], {
+      readings: [{ expanded: true, focused: 'button' }, { drawn: [], button: false, focused: null }],
+      expanded: false, drawn: ['button', 'tools', 'blade'], focused: null,
+    }),
 
     // BC-8 Changes.
     one('the-focused-link-that-is-still-there-keeps-the-focus', [
-      trail(), focus('tools'), read('focused'), items(three),
-    ], { readings: [{ focused: 'tools' }], focused: 'tools', drawn: ids(three) }),
+      trail(), focus('tools'), read('focused'), items([home, tools, saws, blade]),
+    ], { readings: [{ focused: 'tools' }], focused: 'tools', drawn: ['home', 'tools', 'saws', 'blade'] }),
+    one('new-items-fold-the-focused-link-and-the-button-gets-the-focus', [
+      trail(three, { room: 'just' }), focus('tools'), read('focused', 'button'), items(five),
+    ], { readings: [{ focused: 'tools', button: false }], focused: 'button', drawn: mostFolded }),
     one('without-the-focused-link-the-last-link-gets-it', [
       trail(), focus('tools'), read('focused'), items([home, products, saws, blade]),
     ], { readings: [{ focused: 'tools' }], focused: 'saws', drawn: ['home', 'products', 'saws', 'blade'] }),

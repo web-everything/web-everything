@@ -27,7 +27,7 @@ the fields of the shown step, `prev`, `next`. The page's language is English.
   many-line field; `required` means that the browser's own check calls it faulty while it is empty; `check` is another rule of that check: `mail` calls it faulty while it holds something that is no mail address (on the web, an input of type `email`), and not while it is empty; `value` is what it
   holds at the start. `inner` is a stepper that stands in the step, with a `label` and `steps` of its own. `marks` is the
   words of the page's marks, the first one leading to step 1; without it there are no marks. `place` means that the page
-  has an element in which the part writes the place. `form` means that a form of the page stands around the whole part.
+  has an element in which the part writes the place. `form` means that a form of the page stands around the whole part, with one button of its own after `after` that sends it, so that `Enter` in a field can send the form as the platform does it; the page's other buttons are then plain buttons (on the web, `type="button"`).
   `cancels` says which `step-request` events the page cancels: `all`, `first` (only the first of the case) or `later`
   (all but the first), or a number: only the one with that number in the case, counted from 1. Set everything before the part is connected. At the start the focus is on `before`.
 - `press`: give the thing named in `on` the focus and press it, as a reader does with a pointer or a keyboard. When it
@@ -163,9 +163,16 @@ The case names are short for `stepper/steps/<name>`.
 | shows every step | `the-current-step-turned-off` | `shown` |
 | shows every step | `the-last-step-removed` | `shown` |
 | shows every step | `no-step-left` | `readings` |
-| keeps the other steps in the accessibility tree | `the-first-drawing` | `told` |
+| keeps the other steps in the accessibility tree | `the-first-drawing` | `told` `stepName` |
 | keeps the other steps in the accessibility tree | `what-was-typed-stays` | `told` |
 | keeps the other steps in the accessibility tree | `next-goes-one-on` | `told` |
+| keeps the other steps in the accessibility tree | `a-step-without-a-name-is-counted` | `stepName` |
+| keeps the other steps in the accessibility tree | `the-focus-goes-to-the-step` | `stepName` |
+| keeps the other steps in the accessibility tree | `a-step-added-before` | `stepName` |
+| keeps the other steps in the accessibility tree | `a-step-added-after` | `stepName` |
+| keeps the other steps in the accessibility tree | `a-step-turned-off-and-on` | `readings` |
+| keeps the other steps in the accessibility tree | `a-step-that-is-off-from-the-start` | `stepName` |
+| keeps the other steps in the accessibility tree | `names-with-markup-stay-words` | `stepName` |
 | does not name the part | `the-first-drawing` | `partName` |
 | does not name the part | `names-with-markup-stay-words` | `partName` |
 | does not warn about a part with no name | `no-label-warns` | `warned` |
@@ -280,7 +287,6 @@ The case names are short for `stepper/steps/<name>`.
 | does not let a step be taken again | `free-a-jump-asks-nothing` | `shown` `events` |
 | does not let a step be taken again | `a-jump-forward-over-done-steps-asks` | `focused` `events` |
 | lets the reader go no further than one step | `a-mark-goes-to-its-step` | `shown` `step` `events` `current` |
-| lets the reader go no further than one step | `locked-a-mark-ahead-does-nothing` | `events` |
 | lets the reader go no further than one step | `locked-forward-again-to-the-first-not-left` | `shown` `step` `events` |
 | lets the reader go no further than one step | `locked-not-beyond-the-first-not-left` | `shown` `unavailable` `events` |
 | lets the reader go no further than one step | `free-any-step-at-any-time` | `readings` `events` |
@@ -388,11 +394,10 @@ The case names are short for `stepper/steps/<name>`.
 | sends the request before it asks the fields | `enter-with-a-faulty-field` | `events` |
 | ignores Enter in a one-line field | `enter-in-a-one-line-field-means-next` | `shown` `formSent` `events` |
 | ignores Enter in a one-line field | `enter-on-the-last-step-finishes` | `formSent` `events` |
-| ignores Enter in a one-line field | `enter-with-a-faulty-field` | `formSent` `events` |
+| ignores Enter in a one-line field | `enter-with-a-faulty-field` | `events` |
 | ignores Enter in a one-line field | `enter-in-a-field-of-an-inner-stepper` | `innerShown` `innerEvents` |
 | lets Enter send the form | `enter-in-a-one-line-field-means-next` | `formSent` |
 | lets Enter send the form | `enter-on-the-last-step-finishes` | `formSent` |
-| lets Enter send the form | `enter-with-a-faulty-field` | `formSent` |
 | takes Enter in a many-line field as Next | `enter-in-a-many-line-field` | `typed` `shown` `events` |
 | takes Enter on a button as Next | `enter-on-previous-goes-back` | `shown` `events` |
 | finishes without asking the fields | `a-faulty-last-step-does-not-finish` | `events` `focused` |
@@ -420,8 +425,20 @@ The case names are short for `stepper/steps/<name>`.
 | shows done by colour only | `flow-complete-once-for-each-press` | `done` |
 | shows done by colour only | `a-step-added-before` | `done` |
 | shows done by colour only | `the-name-for-styling` | `parts` |
-| writes done over the words of the page | `done-says-so-in-words` | `markWords` `parts` |
+| writes done over the words of the page | `done-says-so-in-words` | `done` `markWords` `parts` |
 | writes done over the words of the page | `the-name-for-styling` | `parts` |
+| writes done over the words of the page | `step-set-by-the-page-goes-one-on` | `done` |
+| writes done over the words of the page | `cancel-and-set-the-step-later` | `done` |
+| writes done over the words of the page | `the-page-brings-the-reader-back` | `done` |
+| writes done over the words of the page | `done-stays-after-going-back` | `done` |
+| writes done over the words of the page | `a-step-left-by-a-mark-is-not-done` | `done` |
+| writes done over the words of the page | `a-blocked-step-is-not-done` | `done` |
+| writes done over the words of the page | `flow-complete-once-for-each-press` | `done` |
+| writes done over the words of the page | `a-step-added-before` | `done` |
+| writes done over the words of the page | `redrawn-steps-are-the-same-steps` | `done` |
+| writes done over the words of the page | `redrawn-with-a-step-more-before` | `done` |
+| writes done over the words of the page | `redrawn-with-the-focus-elsewhere` | `done` |
+| writes done over the words of the page | `another-step-in-the-place-of-the-current` | `done` |
 | gives the done word no name for styling | `done-says-so-in-words` | `parts` |
 | gives the done word no name for styling | `the-name-for-styling` | `parts` |
 | counts a step left by a mark as done | `a-step-left-by-a-mark-is-not-done` | `done` |
