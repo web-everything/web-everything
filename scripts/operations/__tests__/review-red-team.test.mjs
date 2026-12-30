@@ -13,6 +13,8 @@ import { classAction } from '../../lib/finding-class-policy.mjs';
 import { normalizeFinding, foldRedTeamVerdict } from '../../lib/jury-core.mjs';
 import { parseRedTeamComment, planRedTeamActions, redTeamResultId } from '../../lib/red-team-gate.mjs';
 import { scrubPublish } from '../../lib/secret-scrub.mjs';
+import { hadSecurityFinding } from '../../lib/review-security-history.mjs';
+import { redTeamBrokePr } from '../../lib/review-red-team-policy.mjs';
 
 import {
   createRedTeamIo, speculateRedTeam, completeRedTeam, finishSpeculativeRedTeam, runRedTeam, redTeamEnabled, redTeamMarker, redTeamCommentPosted, redTeamAlreadyRan, resolveBuilder,
@@ -488,7 +490,7 @@ describe('x00g3tt — a clean seat row never strands an unfinished effect (PR #2
 
   it.each([
     ['a short text keeps a stored yes', 'f(0) returns Infinity', true, 'possible'],
-    ['a long text keeps a stored no', `f(0) ${'returns Infinity '.repeat(40)}`, false, 'none'],
+    ['a stored no', 'f(0) returns Infinity', false, 'none'],
   ])('a resumed comment repeats the stored security answer: %s', async (_name, summary, stored, shown) => {
     const prior = {
       dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: RED_TEAM_SEAT.seat, status: 'ok',
@@ -502,15 +504,34 @@ describe('x00g3tt — a clean seat row never strands an unfinished effect (PR #2
   });
 
   // The category and every other field are harmless; only one reviewer's class basis names security.
+  const basis = (findingClass, classBasis) => ({ findingClass, classBasis });
+  const PRINTED = 'the token is printed';
   it.each([
-    ['the red team, with a re-check that gives no basis', { findingClass: 'live-reproduced', classBasis: 'the token is printed' }, {}],
-    ['the re-check, whose stricter class wins', { findingClass: 'theoretical-race', classBasis: 'a rare order' },
-      { findingClass: 'live-reproduced', classBasis: 'the token is printed' }],
+    ['the red team, with a re-check that gives no basis', basis('live-reproduced', PRINTED), {}],
+    ['the re-check, whose stricter class wins', basis('theoretical-race', 'a rare order'), basis('live-reproduced', PRINTED)],
+    ['the re-check, whose class ties', basis('live-reproduced', 'a rare order'), basis('live-reproduced', PRINTED)],
+    ['the re-check, whose class is weaker', basis('live-reproduced', 'a rare order'), basis('theoretical-race', PRINTED)],
+    ['the re-check, when the red team gave no basis', {}, basis('live-reproduced', PRINTED)],
+    ['the red team, under a class nobody knows', basis('security-hole', 'a rare order'), {}],
   ])('a security word in the class basis of %s marks the stored finding', async (_name, own, checked) => {
     const { io, rows } = fakeIo({ runSeat: seatSays([{ ...BREAK, ...own }]),
       runRecheck: async () => ({ checks: [{ index: 0, confirmed: false, reason: 'not reproduced', filesRead: ['x.mjs'], ...checked }] }) });
-    await run(io);
+    const r = await run(io);
     expect(rows[0].findings[0].couldBeSecurity).toBe(true);
+    expect(r.comment.body).toContain('   - Security: possible\n');
+  });
+
+  it.each([[12, false], [13, true]])('%i findings: one past the bound still counts as security', async (count, counts) => {
+    const found = Array.from({ length: count }, (_, i) => (i === 12 ? { ...BREAK, summary: 'the token is printed' } : BREAK));
+    const { io, rows } = fakeIo({ runSeat: seatSays(found),
+      runRecheck: async () => ({ checks: found.slice(0, 12).map((_f, index) => ({ index, confirmed: false, reason: 'not reproduced', filesRead: ['x.mjs'] })) }) });
+    const r = await run(io);
+    expect(rows[0].findings).toHaveLength(12);
+    expect(rows[0].droppedFindings).toBe(counts ? 1 : undefined);
+    expect(rows[0].findings.every(f => f.couldBeSecurity === counts)).toBe(true);
+    expect(r.comment.body).toContain(`   - Security: ${counts ? 'possible' : 'none'}\n`);
+    expect(hadSecurityFinding([{ author: { login: 'web-everything' }, body: r.comment.body }])).toBe(counts);
+    expect(redTeamBrokePr(rows, 5, REPO)).toBe(counts);
   });
 
   it('a failed comment post is retried on the next run, without re-running the model or spending a call', async () => {

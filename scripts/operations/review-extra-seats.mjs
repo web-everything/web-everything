@@ -17,7 +17,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, mayBeCut, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, answerCouldBeSecurity, couldBeSecurity, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
@@ -493,6 +493,8 @@ export function parseSeatAnswer(text, seats) {
       || !['accept', 'changes'].includes(entry.verdict) || !Array.isArray(entry.findings)) {
       out[s.key] = { ok: false, verdict: null, findings: [] }; continue;
     }
+    // Normalizing may leave out text (a class it does not know): a yes on the answer as written stays with the finding.
+    const keepSecurity = (raw, out) => (out && couldBeSecurity(raw) && !couldBeSecurity(out) ? { ...out, couldBeSecurity: true } : out);
     const findings = entry.findings.map((finding) => isObject(finding)
       && Object.keys(finding).every((key) => findingKeys.has(key) || (s.key === RED_TEAM_SEAT.key && classificationKeys.has(key)))
       && [...findingKeys].every((key) => Object.hasOwn(finding, key))
@@ -500,11 +502,12 @@ export function parseSeatAnswer(text, seats) {
       && typeof finding.impactIfUnfixed === 'string' && finding.impactIfUnfixed.trim().length > 0
       && ['category', 'file', 'failure_scenario'].every((key) => finding[key] === null || typeof finding[key] === 'string')
       && (s.key !== RED_TEAM_SEAT.key || (typeof finding.category === 'string' && typeof finding.failure_scenario === 'string'))
-      && (finding.line === null || Number.isInteger(finding.line)) ? normalizeFinding(finding) : null);
+      && (finding.line === null || Number.isInteger(finding.line)) ? keepSecurity(finding, normalizeFinding(finding)) : null);
     if (findings.some((finding) => finding === null)) {
       out[s.key] = { ok: false, verdict: null, findings: [] }; continue;
     }
-    out[s.key] = { ok: true, verdict: entry.verdict, findings: findings.slice(0, MAX_FINDINGS_PER_SEAT) };
+    const dropped = Math.max(0, findings.length - MAX_FINDINGS_PER_SEAT);
+    out[s.key] = { ok: true, verdict: entry.verdict, findings: findings.slice(0, MAX_FINDINGS_PER_SEAT), ...(dropped ? { droppedFindings: dropped } : {}) };
   }
   return out;
 }
@@ -623,6 +626,7 @@ export function buildSeatRows({
       seatVerdict: status === 'ok' ? seatParse.verdict : null,
       claudeVerdict,
       findingsCount: findings.length,
+      ...(status === 'ok' && seatParse.droppedFindings ? { droppedFindings: seatParse.droppedFindings } : {}),
       confirmedCount: confirmed,
       // A finding-bearing seat whose every finding Claude also raised adds nothing new; one with an unconfirmed
       // finding is the interesting case (a real catch Claude missed, or noise) — the record keeps both.
@@ -1555,6 +1559,10 @@ export function applyRecheck(findings, value) {
   }
   return findings.map((f, i) => {
     const c = byIndex.get(i);
+    // Asked here of every answer about this finding as written: the merge below keeps one class basis at most, and
+    // shortens or replaces the rest. The finding's own words are asked later.
+    const checkedSecurity = (Array.isArray(value?.checks) ? value.checks : [])
+      .some(a => a && Number(a.index) === i && answerCouldBeSecurity(a));
     const filesRead = publishableFilesRead(c?.filesRead);
     // Each reviewer's class stands only with that reviewer's own non-empty basis. A reviewer without one blocks under
     // any policy (classAction), and the merged record keeps a single basis, so the merge is unclassified (fix-now)
@@ -1571,7 +1579,8 @@ export function applyRecheck(findings, value) {
     return { ...f, findingClass, classBasis, ...(alsoClasses.length ? { alsoClasses } : { alsoClasses: undefined }), ...(securityReachableToday ? { securityReachableToday: true } : {}), confirmedByRecheck: !unverifiable && c?.confirmed === true,
       ...(!isSecurityFinding({ findingClass, alsoClasses, securityReachableToday }) && reportedClass !== undefined ? { reportedSecurityClass: reportedClass } : {}),
       recheckOutcome: unverifiable ? 'unverifiable' : c.confirmed ? 'confirmed' : 'not confirmed',
-      filesRead, recheckReason: c ? publishableRecheckReason(c.reason) : 'insufficient evidence' };
+      filesRead, recheckReason: c ? publishableRecheckReason(c.reason) : 'insufficient evidence',
+      ...(checkedSecurity ? { couldBeSecurity: true } : {}) };
   });
 }
 
@@ -1639,8 +1648,8 @@ export function renderRedTeamComment({ pr, rev, provider, model, findings, reche
     const at = Number.isInteger(f.line) ? ':' + f.line : '';
     const where = f.file ? ' ' + BT + file + at + BT : '';
     const cls = (v, fallback) => one(publishable(v)).replace(CLASS_UNSAFE, ' ').trim() || fallback;
-    // The reader of this comment sees cut text, so a cut finding states the answer taken from the full one.
-    const asked = mayBeCut(f) ? (f.couldBeSecurity === false ? 'none' : 'possible') : f.couldBeSecurity === true ? 'possible' : null;
+    // The reader of this comment sees shortened text, so it states the answer taken from the full one.
+    const asked = f.couldBeSecurity === undefined ? null : f.couldBeSecurity === false ? 'none' : 'possible';
     return `${i + 1}. [${tag}] (${cls(f.category, 'uncategorised')}, ${cls(f.impactIfUnfixed, 'impact?')})${where} — ${one(publishable(f.summary))}`
       + `${FINDING_CLASSES.includes(f.findingClass) ? `\n   - Class: ${one(publishable(f.findingClass))} → ${classAction(f, findingClasses)}${typeof f.classBasis === 'string' ? ` (basis: ${one(publishable(f.classBasis))})` : ''}` : ''}`
       + `${validAlsoClasses(f.alsoClasses, f.findingClass).length && f.findingClass ? `\n   - Also class: ${validAlsoClasses(f.alsoClasses, f.findingClass).join(', ')}` : ''}`
@@ -2229,7 +2238,10 @@ export async function completeRedTeam({ pr, repo, loopPayload, pass, post = true
     // confirmed break in the fold: an accepting jury may have waived its own finding.
     // Security is asked here, of the text as written: everything stored or posted below is cut.
     const written = parsed?.[RED_TEAM_SEAT.key]?.findings ?? [];
-    const findings = pass.findings.map((f, i) => ({ ...withFileReadEvidence(f), couldBeSecurity: [written[i] ?? f, f].some(couldBeSecurity),
+    // With findings left out, no kept one can say "no" for the pass.
+    const dropped = Boolean(parsed?.[RED_TEAM_SEAT.key]?.droppedFindings);
+    const findings = pass.findings.map((f, i) => ({ ...withFileReadEvidence(f),
+      couldBeSecurity: dropped || f.couldBeSecurity === true || [written[i] ?? f, f].some(couldBeSecurity),
       confirmedByClaude: claudeFindings ? Boolean(findingCorroboratedBy(f, claudeFindings)) : null }));
     let records = [];
     try { records = io.readRecords(); } catch (e) { io.log(`red team: could not read the scorecard store (${e.message}) — treating it as empty`); }

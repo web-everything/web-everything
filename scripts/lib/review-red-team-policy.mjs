@@ -24,21 +24,14 @@ const mayBeBreak = f => !f || typeof f !== 'object' || Array.isArray(f) || f.con
 /** The most text of one finding's field that is stored or posted. */
 export const STORED_TEXT_LIMIT = 600;
 
-/** Older comments were cut at the limit first and had their white space joined after, so a cut text reads shorter. */
-export const CUT_UNSURE_LENGTH = STORED_TEXT_LIMIT - 100;
-
-/** A field this long may have lost its end. PURE. */
-export const mayBeCut = f => [f.summary, f.failure_scenario, f.scenario, f.classBasis, f.category]
-  .some(v => typeof v === 'string' && v.length >= CUT_UNSURE_LENGTH);
-
 /** The security question of a finding read back from a row or comment. `couldBeSecurity` on it is the answer taken from
- *  the full text; without one, a text that may be cut is unsure. PURE. */
-export const storedCouldBeSecurity = f => couldBeSecurity(f)
-  || (f.couldBeSecurity === undefined ? mayBeCut(f) : f.couldBeSecurity !== false);
+ *  the full text; a stored text may be shortened, so without a stored "no" the finding is unsure. PURE. */
+export const storedCouldBeSecurity = f => f.couldBeSecurity !== false || couldBeSecurity(f);
 
 /** A finished row may still hold a break: its second check did not end well, or it lists a finding that may be one.
  *  A row that names no second check is judged by its count and verdict alone. PURE. */
-const heldByDetail = r => (r.recheckStatus !== undefined && r.recheckStatus !== 'ok'
+const heldByDetail = r => (r.droppedFindings !== undefined && r.droppedFindings !== 0)
+  || (r.recheckStatus !== undefined && r.recheckStatus !== 'ok'
     && !(r.recheckStatus === 'not-needed' && Array.isArray(r.findings) && !r.findings.length))
   || (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.some(mayBeBreak)));
 
@@ -186,6 +179,9 @@ export function couldBeSecurity(f) {
  *  as in the panel's list. Ask before the finding is shortened. PURE. */
 export const rawCouldBeSecurity = (raw, lens) => !raw || typeof raw !== 'object' || Array.isArray(raw)
   || couldBeSecurity({ ...raw, category: raw.category ? `${lens}/${raw.category}` : lens, reviewerCategory: [raw.reviewerCategory, raw.category] });
+
+/** The same question of a re-check's answer about a finding: it has no category of its own. */
+export const answerCouldBeSecurity = answer => couldBeSecurity({ ...answer, category: 'check' });
 
 /** The sentence a review comment's `Net basis` line carries to say whether that round raised a security finding. It is
  *  read back by we:scripts/lib/review-security-history.mjs. */
