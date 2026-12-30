@@ -1,0 +1,70 @@
+# Trial branch only, never merged: the steps of deploy.yml without the Cloudflare key and without a deploy.
+name: Try the locked build
+on:
+  push:
+    branches: [lane/deploy-locked-try-3]
+permissions:
+  contents: read
+jobs:
+  site:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { path: web-everything, persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { path: clean, persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: frontier-ui/frontierui
+          token: ${{ secrets.FUI_READ_TOKEN }}
+          persist-credentials: false
+          path: frontierui
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version-file: clean/.nvmrc }
+      - run: node clean/scripts/ci/locked-build.mjs site web-everything frontierui locked-out
+      - run: node clean/scripts/ci/copy-build-output.mjs site locked-out clean/_site
+      - working-directory: clean
+        run: node scripts/check-site-asset-size.mjs _site
+      - name: What page code could reach
+        run: node -e 'console.log(JSON.stringify(JSON.parse(require("fs").readFileSync("clean/_site/zz-probe.json","utf8")),null,1))'
+      - run: |
+          mkdir publish
+          cp clean/worker.js clean/wrangler.toml publish/
+          mv clean/_site publish/_site
+      - working-directory: publish
+        run: npm install --no-save wrangler@4.106.0
+      - name: Wrangler reads the folder, no deploy
+        working-directory: publish
+        run: npx --no-install wrangler deploy --dry-run
+      - name: The same build as before, for comparing
+        run: |
+          (cd frontierui && npm ci && npm run build:tools) > /dev/null 2>&1
+          (cd web-everything && npm ci && npm run build:docs) > /dev/null 2>&1
+      - name: Compare (names and numbers only)
+        run: |
+          echo "before: $(find web-everything/_site -type f | wc -l) files, locked: $(find publish/_site -type f | wc -l) files"
+          grep -o '"id":"[^"]*"' web-everything/_site/build-id.json publish/_site/build-id.json || true
+          grep -rlE 'name="build-id"' --include='*.html' web-everything/_site publish/_site | xargs sed -i -E 's/(name="build-id" content=")[^"]*/\1X/'
+          diff -rq web-everything/_site publish/_site | sed 's/ and .* differ/ differs/' > differs.txt || true
+          sed -E 's/^Files ([^ ]*) differs$/\1/' differs.txt | head -6 | while read -r f; do diff "$f" "publish/${f#web-everything/}" | cut -c1-200 | head -6; done
+          echo "different: $(wc -l < differs.txt)"; head -20 differs.txt
+  visual:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { path: web-everything, persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: frontier-ui/frontierui
+          token: ${{ secrets.FUI_READ_TOKEN }}
+          persist-credentials: false
+          path: frontierui
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22 }
+      - run: node web-everything/scripts/ci/locked-build.mjs visual web-everything frontierui locked-out
+        env:
+          PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.58.1-jammy@sha256:1b52a0833ae13c3bb16f728eec5f9216db29f3cd5eec21a9cbd33e7623723c0e
+      - run: node web-everything/scripts/ci/copy-build-output.mjs images locked-out images
+      - run: ls images | wc -l; ls web-everything/tests/visual/rendered-site-visual.spec.ts-snapshots | wc -l
