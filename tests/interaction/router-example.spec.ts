@@ -359,6 +359,42 @@ test('a guard that answers with a refused address counts as a no', async ({ page
   expect(errors.get(page)!.join()).not.toContain('secret');
 });
 
+test('an address with a login is not followed, and an address with another @ is', async ({ page }) => {
+  await open(page, '/app/leave');
+  await shows(page, 'leave');
+  await page.evaluate(() => { (window as any).before = document.querySelector('h1'); });
+  const logins = [
+    'https://secret@example.org/', 'HTTP://secret:word@example.org', '//secret@example.org/', 'https:secret@example.org',
+    'https:/\\secret@example.org', '\\\\secret@example.org/', '/\t/secret@example.org/', 'https://@example.org/secret',
+  ];
+  for (const how of ['navigate', 'prefetch']) for (const address of logins) {
+    const before = errors.get(page)!.length;
+    await page.evaluate(([name, to]) => { (document.querySelector('route-view') as any)[name](to); }, [how, address]);
+    await poll(() => errors.get(page)!.length, `${how} ${address}`).toBe(before + 1);
+  }
+  await set(page, 'leave', '() => "//secret@example.org/"');
+  await go(page, '/app/a');
+  await set(page, 'leave', '() => true');
+  await set(page, 'answer', '() => "//secret@example.org/"');
+  await start(page, '/app/asked');
+  await poll(() => errors.get(page)!.length).toBe(2 * logins.length + 2);
+  await poll(() => path(page)).toBe('/app/leave');
+  await shows(page, 'leave');
+  expect(errors.get(page)!.join()).not.toContain('secret');
+  const others = [
+    '/u/sam@example.org', '/sam@example.org', 'sam@example.org', '?mail=sam@example.org', 'https://example.org/@sam', 'mailto:sam@example.org',
+    'https://example.org?m=@sam', 'https://example.org#@sam', 'https://example.org\\@sam', '//example.org/@sam',
+  ];
+  expect(await page.evaluate((addresses) => { // here nothing opens them
+    const { navigation } = window as any;
+    const went: string[] = [];
+    navigation.navigate = (to: string) => { went.push(to); };
+    for (const to of addresses) (document.querySelector('route-view') as any).navigate(to);
+    delete navigation.navigate;
+    return went;
+  }, others)).toEqual(others);
+});
+
 test('no message shows a query or a login', async ({ page }) => {
   await open(page);
   await page.evaluate(() => {
@@ -367,15 +403,15 @@ test('no message shows a query or a login', async ({ page }) => {
     t.answer = ({ query }: any) => {
       if (query.has('plain')) return 'mailto:secret@example.com';
       if (query.has('same')) return location.href.replace('//', '//secret@');
+      if (query.has('login')) return `http://secret:secret@${location.host}/app/b`;
       t.count += 1;
-      return `http://secret:secret@${location.host}/app/asked?secret=${t.count}`;
+      return `/app/asked?secret=${t.count}`;
     };
   });
-  for (const query of ['plain&secret', 'same&secret']) await go(page, `/app/asked?${query}`);
+  for (const query of ['plain&secret', 'same&secret', 'login&secret']) await go(page, `/app/asked?${query}`);
+  expect(errors.get(page)!.length).toBeGreaterThan(2);
   await start(page, '/app/asked?secret');
-  // For an address with a login Chromium loads a new document; in WebKit the router goes on, up to the limit.
-  await page.waitForFunction((limit) => { const { t } = window as any; return document.readyState === 'complete' && (t?.asked[0]?.[1] === null || t?.count > limit); }, inARow);
-  expect(errors.get(page)!.length).toBeGreaterThan(1);
+  await poll(() => errors.get(page)!.join()).toContain('too many redirects');
   expect(errors.get(page)!.join()).not.toContain('secret');
 });
 

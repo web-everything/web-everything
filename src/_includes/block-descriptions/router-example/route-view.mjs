@@ -25,10 +25,13 @@ const report = (...words) => console.error('[router]', ...words);
 const isEmpty = ({ content }) => !content.firstElementChild && !content.textContent.trim(); // a template with nothing to show
 const samePage = (a, b) => a.origin === b.origin && a.pathname === b.pathname && a.search === b.search;
 
-/** The address rules: no scheme or one of these four, and the browser can read it. The warning does not show the address. */
+/** The address rules: no scheme or one of these four, no login, and the browser can read it. The warning does not show the address. */
 function allowed(address) {
-  const scheme = /^([^/?#:]*):/.exec(address.replace(/[\p{Cc} ]/gu, ''))?.[1];
-  const fine = (scheme === undefined || /^(https?|mailto|tel)$/i.test(scheme)) && URL.canParse(address, document.baseURI);
+  const copy = address.replace(/[\p{Cc} ]/gu, '');
+  const scheme = /^([^/?#:]*):/.exec(copy)?.[1];
+  const site = scheme === undefined ? /^[/\\]{2}/.test(copy) && copy : /^https?$/i.test(scheme) && copy.slice(scheme.length + 1);
+  const login = site && /^[/\\]*[^/\\?#]*@/.test(site);
+  const fine = (scheme === undefined || /^(https?|mailto|tel)$/i.test(scheme)) && !login && URL.canParse(address, document.baseURI);
   if (!fine) console.warn('[router] an address was refused, and is not followed');
   return fine;
 }
