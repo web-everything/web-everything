@@ -4,13 +4,14 @@
 // they print, and what the copy of its output refuses. Docker is a stand-in here; nothing is started.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync,
+  symlinkSync, writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { crc32, deflateSync } from 'node:zlib';
+import { deflateSync } from 'node:zlib';
 import yaml from 'js-yaml';
 import { HOME, NODE_IMAGE, labelOf, plan, volumeOf } from '../locked-build.mjs';
 import { LIMITS, STEERING_NAMES, copyOutput, isWholePng, refusedName, screenshotNames } from '../copy-build-output.mjs';
@@ -25,6 +26,16 @@ const DEPLOY = workflow('deploy.yml').jobs.deploy;
 const VISUAL = workflow('update-visual-baselines.yml').jobs['update-baselines'];
 const PLAYWRIGHT = VISUAL.steps.find(step => step.env?.PLAYWRIGHT_IMAGE).env.PLAYWRIGHT_IMAGE;
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+// The chunk checksum, bit by bit: a second way to the value the program takes from its table. Not zlib's, which an
+// older Node 22 lacks.
+const crc32 = data => {
+  let value = 0xffffffff;
+  for (const byte of data) {
+    value ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) value = (value >>> 1) ^ (0xedb88320 & -(value & 1));
+  }
+  return (value ^ 0xffffffff) >>> 0;
+};
 const chunk = (type, body = Buffer.alloc(0)) => {
   const inner = Buffer.concat([Buffer.from(type, 'latin1'), body]);
   const length = Buffer.alloc(4);
@@ -34,16 +45,24 @@ const chunk = (type, body = Buffer.alloc(0)) => {
   return Buffer.concat([length, inner, check]);
 };
 // One red pixel, eight bits RGB: the header, the packed row (filter byte and three colour bytes) and the end mark.
-const IHDR = chunk('IHDR', Buffer.from([0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]));
+const header = ({ width = 1, height = 1, depth = 8, colour = 2, compression = 0, filter = 0, interlace = 0 } = {}) => {
+  const body = Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, depth, colour, compression, filter, interlace]);
+  body.writeUInt32BE(width, 0);
+  body.writeUInt32BE(height, 4);
+  return chunk('IHDR', body);
+};
+const IHDR = header();
 const PACKED = deflateSync(Buffer.from([0, 255, 0, 0]));
 const IDAT = chunk('IDAT', PACKED);
-const IEND = chunk('IEND');
+// The end mark as every PNG has it, written out with its known checksum, ae426082.
+const IEND = Buffer.from('0000000049454e44ae426082', 'hex');
 const png = (...chunks) => Buffer.concat([SIGNATURE, ...chunks]);
 const PNG = png(IHDR, IDAT, IEND);
 const SHOT = 'home-chromium-linux.png';
 
 let dir;
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'locked-build-')); });
+// The real path: on a Mac the temporary folder is reached through a link, which the copy of screenshots refuses.
+beforeEach(() => { dir = realpathSync(mkdtempSync(join(tmpdir(), 'locked-build-'))); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
 const planOf = (mode, run = 'r1') => plan({ mode, we: '/w/web-everything', fui: '/w/frontierui', out: '/w/out', sha: 'abc123def', playwrightImage: PLAYWRIGHT, run });
@@ -197,7 +216,7 @@ if (argv[0] === 'run') {
   console.error('"made up value"\\nmade up line two');
   if (argv.at(-1).includes(process.env.FAIL_AT || '\\0')) process.exit(3);
   if (process.env.HANG_AT && argv.at(-1).includes(process.env.HANG_AT)) {
-    process.kill(process.ppid, 'SIGTERM');
+    process.kill(process.ppid, process.env.HANG_SIGNAL || 'SIGTERM');
     ${keepAliveScript({ maxLifetimeMs: 20_000 })}
   }
 }
@@ -219,11 +238,11 @@ if (argv[0] === 'ps') process.stdout.write(process.env.LEFT || '');
     writeFileSync(join(dir, tree, '.git', 'made-up'), 'made-up-git-config');
     for (const name of LOCAL) writeFileSync(join(dir, tree, name), 'made-up-local');
   };
-  const run = (extra = {}, args = [], trees = ['web-everything', 'frontierui']) => {
+  const run = (extra = {}, args = [], trees = ['web-everything', 'frontierui'], program) => {
     writeFileSync(join(dir, 'docker'), DOCKER);
     chmodSync(join(dir, 'docker'), 0o755);
     for (const tree of trees) repository(tree);
-    const done = spawnSync(process.execPath, [BUILD, 'site', 'web-everything', 'frontierui', 'out', ...args], {
+    const done = spawnSync(process.execPath, program ?? [BUILD, 'site', 'web-everything', 'frontierui', 'out', ...args], {
       cwd: dir, encoding: 'utf8', timeout: 30_000,
       env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, CALLS: join(dir, 'calls'), ...extra },
     });
@@ -265,6 +284,16 @@ if (argv[0] === 'ps') process.stdout.write(process.env.LEFT || '');
     expect(calls).toEqual([]);
   });
 
+  it.each(['node_modules/made-up/index.js', 'parts/Node_Modules/index.js', 'parts/node_modules'])(
+    'starts nothing when a tracked file lies in node_modules: %s', file => {
+      mkdirSync(dirname(join(dir, 'frontierui', file)), { recursive: true });
+      writeFileSync(join(dir, 'frontierui', file), 'made-up-code');
+      const { exit, said, calls } = run();
+      expect(exit).toBe(2);
+      expect(said).toContain('one lies in node_modules');
+      expect(calls).toEqual([]);
+    });
+
   it('removes its own volume and containers only, under a name no other run has', () => {
     const first = run({ LEFT: 'abc\n' }).calls;
     rmSync(join(dir, 'calls'));
@@ -281,10 +310,39 @@ if (argv[0] === 'ps') process.stdout.write(process.env.LEFT || '');
     expect(label(first)).not.toBe(label(second));
   });
 
-  it('removes what it made when it is told to stop', () => {
-    const { exit, calls } = run({ HANG_AT: 'build:docs' });
+  it.each(['SIGTERM', 'SIGINT', 'SIGHUP'])('on %s it ends its step at once and removes what it made', signal => {
+    const from = Date.now();
+    const { exit, calls } = run({ HANG_AT: 'build:docs', HANG_SIGNAL: signal });
     expect(exit).toBe(1);
+    // The stand-in would end by itself only after 20 seconds.
+    expect(Date.now() - from).toBeLessThan(12_000);
     expect(calls.slice(-2).map(call => call.argv[0])).toEqual(['ps', 'volume']);
+  });
+
+  it.each([['fetch packages', 3], ['page build', 7]])(
+    'a stop after "%s ok", between steps, starts no further step and ends with exit 1', (name, started) => {
+      for (const tree of ['web-everything', 'frontierui']) repository(tree);
+      // The signal is handed to the program while it says that the step ended, when no container runs.
+      writeFileSync(join(dir, 'between.mjs'), `
+const { main } = await import(${JSON.stringify(pathToFileURL(BUILD).href)});
+process.exitCode = await main(['site', 'web-everything', 'frontierui', 'out'], {}, line => {
+  if (line === ${JSON.stringify(`locked build: ${name} ok`)}) process.emit('SIGTERM');
+});
+`);
+      const { exit, calls } = run({}, [], undefined, [join(dir, 'between.mjs')]);
+      expect(exit).toBe(1);
+      expect(calls.map(call => call.argv[0])).toEqual([...Array(started).fill('run'), 'ps', 'volume']);
+    });
+
+  it('pipes nothing from a folder that took the place of a tracked file', () => {
+    for (const tree of ['web-everything', 'frontierui']) repository(tree);
+    const swapped = join(dir, 'web-everything', 'page.njk');
+    rmSync(swapped);
+    mkdirSync(swapped);
+    writeFileSync(join(swapped, 'untracked'), 'made-up-local');
+    const { exit, said, calls } = run();
+    expect(exit, said).toBe(0);
+    expect(calls.filter(call => call.untracked)).toHaveLength(0);
   });
 
   it.each(['npm ci', 'npm rebuild', 'build:docs'])('a failure at %s ends it, says how to find the cause, and shows nothing else', at => {
@@ -451,6 +509,78 @@ describe('the copy of the build output', () => {
     put(SHOT, data);
     expect(() => copy('images')).toThrow('not a screenshot');
     expect(readdirSync(join(dir, 'to'))).toEqual([]);
+  });
+
+  it.each([
+    ['a 16-bit header', png(header({ depth: 16 }), IDAT, IEND)],
+    ['a wrong compression method', png(header({ compression: 1 }), IDAT, IEND)],
+    ['a wrong filter method', png(header({ filter: 1 }), IDAT, IEND)],
+    ['an interlaced picture', png(header({ interlace: 1 }), IDAT, IEND)],
+    ['a row filter byte of 5', png(IHDR, chunk('IDAT', deflateSync(Buffer.from([5, 255, 0, 0]))), IEND)],
+    ['less picture data than the size says', png(IHDR, chunk('IDAT', deflateSync(Buffer.from([0, 255]))), IEND)],
+  ])('refuses, with all checksums right, %s', (_label, data) => {
+    put(SHOT, data);
+    expect(() => copy('images')).toThrow('not a screenshot');
+    expect(readdirSync(join(dir, 'to'))).toEqual([]);
+  });
+
+  it('refuses a picture of more than 64 million pixels, though its data fills the size', () => {
+    const [width, height] = [8001, 8000];
+    put(SHOT, png(header({ width, height }), chunk('IDAT', deflateSync(Buffer.alloc((1 + width * 3) * height))), IEND));
+    expect(() => copy('images')).toThrow('not a screenshot');
+    expect(readdirSync(join(dir, 'to'))).toEqual([]);
+  }, 30_000);
+
+  it('needs no checksum function from zlib, which Node has only from 22.2 on', () => {
+    writeFileSync(join(dir, 'older.mjs'), `
+import zlib from 'node:zlib';
+import { syncBuiltinESMExports } from 'node:module';
+zlib.crc32 = undefined;
+syncBuiltinESMExports();
+const { isWholePng } = await import(${JSON.stringify(pathToFileURL(COPY).href)});
+console.log(isWholePng(Buffer.from(process.argv[2], 'base64')));
+`);
+    const done = spawnSync(process.execPath, [join(dir, 'older.mjs'), PNG.toString('base64')], { encoding: 'utf8' });
+    expect(done.stdout, done.stderr).toBe('true\n');
+  });
+
+  // As the baselines job lays it out: the program's own checkout beside the one the pictures go into, the whole
+  // reached through a link.
+  const workspace = () => {
+    for (const file of ['scripts/ci/copy-build-output.mjs', 'tests/visual/pages.json']) {
+      mkdirSync(join(dir, 'ws/trusted', file, '..'), { recursive: true });
+      copyFileSync(join(ROOT, file), join(dir, 'ws/trusted', file));
+    }
+    mkdirSync(join(dir, 'ws/web-everything/tests'), { recursive: true });
+    mkdirSync(join(dir, 'ws/locked-out'));
+    writeFileSync(join(dir, 'ws/locked-out', SHOT), PNG);
+    symlinkSync(join(dir, 'ws'), join(dir, 'linked'));
+    return to => spawnSync(process.execPath, [
+      join(dir, 'linked/trusted/scripts/ci/copy-build-output.mjs'), 'images', join(dir, 'linked/locked-out'),
+      join(dir, 'linked', to),
+    ], { encoding: 'utf8' });
+  };
+
+  it.each(['web-everything/tests/shots', 'trusted/tests/shots'])(
+    'copies into %s when the checkout itself is reached through a link', to => {
+      const done = workspace()(to);
+      expect(done.status, done.stdout).toBe(0);
+      expect(readFileSync(join(dir, 'ws', to, SHOT))).toEqual(PNG);
+    });
+
+  it.each([
+    ['the parent folder', 'web-everything/tests/visual', '../../elsewhere', 'web-everything/tests/visual/shots'],
+    ['a folder further up', 'web-everything/tests/visual', '../../elsewhere', 'web-everything/tests/visual/deeper/shots'],
+    ['into the program\'s own checkout', 'web-everything/tests/visual', '../../trusted/tests', 'web-everything/tests/visual/shots'],
+    ['back to the folder it stands in', 'back', '.', 'back/shots'],
+  ])('refuses a link as %s on the way to the screenshot folder', (_label, at, leadsTo, to) => {
+    const into = workspace();
+    mkdirSync(join(dir, 'ws/elsewhere/deeper'), { recursive: true });
+    symlinkSync(leadsTo, join(dir, 'ws', at));
+    const done = into(to);
+    expect(done.stdout).toBe('copy refused: a link on the way to the screenshot folder\n');
+    expect(done.status).toBe(1);
+    expect(existsSync(join(dir, 'ws', to, SHOT))).toBe(false);
   });
 
   it('stops listing a folder as soon as there are too many entries', () => {

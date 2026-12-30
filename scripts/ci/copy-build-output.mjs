@@ -11,9 +11,9 @@
 import {
   closeSync, constants, fstatSync, lstatSync, mkdirSync, opendirSync, openSync, readFileSync, writeFileSync, realpathSync,
 } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { crc32, inflateSync } from 'node:zlib';
+import { inflateSync } from 'node:zlib';
 
 const MIB = 1024 * 1024;
 export const LIMITS = Object.freeze({ entries: 100_000, fileBytes: 100 * MIB, totalBytes: 2048 * MIB, depth: 32 });
@@ -22,7 +22,19 @@ export const LIMITS = Object.freeze({ entries: 100_000, fileBytes: 100 * MIB, to
 // from the clean checkout.
 export const STEERING_NAMES = Object.freeze(['_headers', '_redirects', '_worker.js', '_routes.json', '.assetsignore', '.wrangler']);
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const PAGES = fileURLToPath(new URL('../../tests/visual/pages.json', import.meta.url));
+const CHECKOUT = fileURLToPath(new URL('../../', import.meta.url));
+const PAGES = join(CHECKOUT, 'tests/visual/pages.json');
+// A PNG chunk's checksum (CRC-32). Node's zlib has it only from 22.2 on, and .nvmrc allows every 22.
+const CRC_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
+  let value = n;
+  for (let bit = 0; bit < 8; bit += 1) value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+  return value;
+});
+const crc32 = data => {
+  let value = 0xffffffff;
+  for (const byte of data) value = CRC_TABLE[(value ^ byte) & 0xff] ^ (value >>> 8);
+  return (value ^ 0xffffffff) >>> 0;
+};
 const MAX_PIXELS = 64_000_000;
 /** Bytes per pixel of the two colour types a screenshot has: RGB and RGBA. */
 const CHANNELS = { 2: 3, 6: 4 };
@@ -109,6 +121,40 @@ const statOrNone = path => {
   }
 };
 
+const realOrNone = path => {
+  try {
+    return realpathSync(path);
+  } catch (error) {
+    if (error.code === 'ENOENT') return undefined;
+    throw error;
+  }
+};
+
+/**
+ * Refuses a link on the way from this program's checkout to `target`. The folders `target` shares with the checkout,
+ * told by their real paths, may be reached through links; no folder after them may be one.
+ */
+function refuseLinksTo(target) {
+  const checkout = realpathSync(CHECKOUT);
+  const [start, ...names] = target.split(sep);
+  let path = start || sep;
+  let shared = realpathSync(path);
+  let apart = false;
+  for (const name of names.filter(Boolean)) {
+    path = join(path, name);
+    if (!apart) {
+      const real = realOrNone(path);
+      // Shared as long as each step leads further down the checkout's own real path.
+      if (real && real.length > shared.length && `${checkout}${sep}`.startsWith(`${real}${sep}`)) {
+        shared = real;
+        continue;
+      }
+      apart = true;
+    }
+    if (statOrNone(path)?.isSymbolicLink()) throw new Refused('a link on the way to the screenshot folder');
+  }
+}
+
 export function copyOutput(mode, from, to, limits = LIMITS) {
   const images = mode === 'images';
   if (!images && mode !== 'site') throw new Refused('an unknown kind of output');
@@ -118,6 +164,7 @@ export function copyOutput(mode, from, to, limits = LIMITS) {
   const there = statOrNone(target);
   if (there && !images) throw new Refused('the target folder is there already');
   if (there && !there.isDirectory()) throw new Refused('the target is not a folder');
+  if (images) refuseLinksTo(target);
   if (!there) mkdirSync(target);
   const known = images ? screenshotNames() : undefined;
   let entries = 0;

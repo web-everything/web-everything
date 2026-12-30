@@ -123,13 +123,15 @@ const there = path => {
   }
 };
 
-/** The files git tracks in `source` that are in its folder now. Throws when git gives no list. */
+/** The files git tracks in `source` that are in its folder now. Throws when git gives no list, or one with node_modules. */
 export function trackedFiles(source) {
   const listed = spawnSync('git', ['ls-files', '-z'], {
     cwd: source, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
   });
   const files = listed.status === 0 ? listed.stdout.split('\0').filter(Boolean) : [];
   if (!files.length) throw new Error('git gave no list of tracked files');
+  // The sources come in after the packages: such a file would lie over what the lock file installed.
+  if (files.some(file => file.split('/').some(part => part.toLowerCase() === 'node_modules'))) throw new Error('a tracked file lies in node_modules');
   return files.filter(file => there(join(source, file)));
 }
 
@@ -210,7 +212,7 @@ export async function main(argv = process.argv.slice(2), env = process.env, say 
   try {
     for (const source of sources) tracked.set(source, trackedFiles(source));
   } catch {
-    say('locked build: could not start (git could not list the tracked files of both repositories)');
+    say('locked build: could not start (git could not list the tracked files of both repositories, or one lies in node_modules)');
     return 2;
   }
   const run = randomUUID();
