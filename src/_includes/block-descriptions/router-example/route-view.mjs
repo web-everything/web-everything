@@ -63,6 +63,7 @@ export class RouteViewElement extends HTMLElement {
   #stop = null; // ends the visit of that run, as long as it runs
   #where = null; // the last visit and where it leads to, until its page is drawn and told, or cleared
   #coming = null; // a navigation that is intercepted, and whose handler has not run yet
+  #newest = null; // the last step of any kind, also one that is left to the browser
   #gone = false; // it was taken out and gave up its content, and no visit has begun since
 
   connectedCallback() {
@@ -166,12 +167,19 @@ export class RouteViewElement extends HTMLElement {
   }
 
   #onNavigate(event) {
-    // A form sent with POST and a download go their normal way.
+    // Whatever kind of step it is, it has ended the visit under way. A later listener may still cancel it, before its
+    // handler runs, and also when the router leaves it to the browser.
+    this.#newest = event;
+    let runs = false;
+    event.signal.addEventListener('abort', () => {
+      if (runs) return;
+      if (this.#coming === event) this.#coming = null;
+      if (event.defaultPrevented) this.#recover(event); // else a newer step has ended it, or somebody has stopped the page
+    });
+    // An earlier listener has cancelled it, or it leads to no page: a download, or an address for another program, as mailto:
+    if (event.defaultPrevented || event.downloadRequest != null || /^(?!https?:|file:|blob:|about:)/.test(event.destination.url)) { this.#recover(event); return; }
+    // A form sent with POST and a step to another site go their normal way.
     if (!event.canIntercept || event.formData) return;
-    if (event.defaultPrevented || event.downloadRequest != null) { // an earlier listener has cancelled it, or it is a download
-      if (this.#latest.signal?.aborted) this.#recover(this.#latest);
-      return;
-    }
     const { first } = this.#latest;
     this.#latest = event;
     first?.abort(); // it overtakes the first load
@@ -225,27 +233,24 @@ export class RouteViewElement extends HTMLElement {
       scroll: 'manual', // the router moves the page itself, once it is drawn
       focusReset: stays || (url.hash && type !== 'traverse') ? 'manual' : 'after-transition', // at a '#' see #toStart
       handler: async () => {
+        runs = true;
         if (this.#coming === event) this.#coming = null;
         if (type === 'traverse') this.#moved = true;
         if (type === 'reload') this.#throwAway();
         await this.#visit(event, to, visit, { stays, place, goes: true }).finally(() => { if (this.#latest === event) this.#stay(); });
       },
     });
-    // A later listener may cancel it, and no handler runs.
-    event.signal.addEventListener('abort', () => {
-      if (this.#coming !== event) return;
-      this.#coming = null;
-      this.#recover(event);
-    });
   }
 
   /**
    * After a step that came to nothing. The visit that it has ended still owes the page of the present address, and so does a
-   * view that gave up its content: that page is loaded, unless something newer than `latest` comes in the same step.
+   * view that gave up its content: that page is loaded, unless something newer has begun: only the newest `step` counts.
    */
-  #recover(latest) {
+  #recover(step) {
+    const latest = this.#latest;
+    if (!latest.signal?.aborted) return; // nothing was ended
     queueMicrotask(() => {
-      if (this.#latest === latest && this.isConnected && (this.#gone || (this.#where ? !this.#where.failed : !this.#drawn))) this.#load();
+      if (this.#newest === step && this.#latest === latest && this.isConnected && (this.#gone || (this.#where ? !this.#where.failed : !this.#drawn))) this.#load();
     });
   }
 
