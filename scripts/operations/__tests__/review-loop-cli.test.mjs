@@ -47,6 +47,7 @@ import {
   runReviewLoopOnce as driveReviewLoopOnceRaw, UNATTENDED_REVIEW_ACTOR,
   writeErrorDebugLog,
 } from '../review-loop-cli.mjs';
+import { createMemoryOutbox } from '../../lib/follow-up-outbox.mjs';
 import { roundCardsFindingKeys, splitRoundCardsFilingInput } from '../../lib/review-loop-policy.mjs';
 import { recordPostAcceptAdvisoryShadow, recordPostAcceptAdvisoryLoops, recordPostAcceptAdvisoryRating, createReviewPrSinks, readReviewRound } from '../review-pr-io.mjs';
 import { planRedTeamOnSkip } from '../../lib/review-red-team-on-skip.mjs';
@@ -1323,10 +1324,12 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
     const registry = createRegistry();
     registry.register(declaration);
     const store = createMemoryRunStore();
-    const filed = [];
+    const filed = [], dead = new Set();
+    // The first jobs are alive until the last start finds them gone.
+    const outbox = createMemoryOutbox({ alive: (pid) => !dead.has(pid) });
     const fileItem = async (input) => {
       filed.push(input.title);
-      return { code: 0, lines: [JSON.stringify({ queued: true, handle: 'pid:4242' })] };
+      return { code: 0, lines: [JSON.stringify({ queued: true, handle: `pid:${4242 + dead.size}` })] };
     };
     let landedSet = null;
     const landedFirst = (input, o) => {
@@ -1335,13 +1338,14 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
     };
     const stopped = { ...recordingSinks([]), [REVIEW_EFFECTS.LABEL]: async () => { throw new Error('gh label edit failed: network error'); } };
     const drive = (id, sinks, now) => driveReviewLoopOnce({ declaration, registry, argv: BASE_ARGV, store, sinks,
-      makeJudge: cannedJudge(MANY_ANSWER), mintRunId: () => id, fileItem, findFiledRoundCards: landedFirst, ...(now ? { now } : {}),
+      makeJudge: cannedJudge(MANY_ANSWER), mintRunId: () => id, fileItem, outbox, findFiledRoundCards: landedFirst, ...(now ? { now } : {}),
       readAcceptancePr: () => ({ headRefOid: HEAD_A, comments: [] }) });
     expect((await drive('review-pr-part-1', stopped)).stopped).toBe('effect-halted');
     const queuedParts = [...filed];
     expect(queuedParts.length).toBeGreaterThan(0);
     await drive('review-pr-part-2', stopped);
     expect(filed).toEqual(queuedParts);
+    dead.add(4242);
     await drive('review-pr-part-3', recordingSinks([]), () => new Date(Date.now() + QUEUED_RECEIPT_TTL_MS + 60_000).toISOString());
     expect(filed).toEqual([...queuedParts, ...queuedParts]);
     expect(filed.join()).not.toMatch(/part 1 of/);
@@ -1445,7 +1449,9 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
   describe('what never answers for a finding', () => {
     const repo = 'web-everything/web-everything', query = { repo, pr: 1234, head: HEAD_A };
     const card = ({ head = HEAD_A, pr = 1234, from = repo, status = 'open' } = {}) => `---\nstatus: ${status}\n---\n\n`
-      + `# Review follow-ups (round-budget, round 4) from ${from}#${pr}\n\nreviewed head \`${head}\` (finding ids \`abc.0\`)\n`;
+      + `# Review follow-ups (round-budget, round 4) from ${from}#${pr}\n\n${opening(from, pr, head)}\n\n1. \`we:a.mjs:3\` — correctness, degraded: x\n`;
+    const opening = (from, pr, head) => `Filed mechanically by the unattended review loop: ${from}#${pr}'s review (reviewed head \`${head}\`) `
+      + '(finding set `f`) (finding ids `abc.0`) was accepted because it was.';
     const found = (text, q = query) => {
       const root = mkdtempSync(join(tmpdir(), 'held-refusal-'));
       mkdirSync(join(root, 'backlog'));
@@ -1455,6 +1461,11 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
 
     it('the card that does answer', () => {
       expect(found(card())).toHaveLength(1);
+    });
+
+    it('an id without its finding line does not count', () => {
+      expect(found(card().replace(/^1\. .*$/m, ''))).toEqual([]);
+      expect(found(card().replace('\n\nFiled mechanically', '\n\nA note.\n\nFiled mechanically'))).toEqual([]);
     });
 
     it.each([
@@ -1515,6 +1526,28 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
     const lines = filed.join('\n').split('\n').filter((l) => /the (first|second) one here/.test(l));
     const held = new Set(lines.map((l) => `${/— ([a-z-]+),/.exec(l)[1]} ${/the (first|second) one/.exec(l)[1]}`));
     expect(held.size).toBe(4);
+  });
+
+  it('findings that share a place and span several cards are all on a card after a failed part and a reversed retry', async () => {
+    // More of one place and kind than one card holds.
+    const findings = Array.from({ length: 30 }, (_, i) => ({ ...MANY_ANSWER.findings[0], summary: `place word ${10 + i} ${'x'.repeat(260)}` }));
+    const filed = [];
+    let calls = 0;
+    // Only the first part is filed; on the retry the first filing fails too.
+    const drive = roundFour(async (input) => {
+      calls += 1;
+      if (calls >= 2 && calls <= 4) return { code: 1, lines: ['lane pool exhausted'] };
+      filed.push(input.digest);
+      return { code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/${7000 + calls}-part.md` } })] };
+    });
+    const carded = () => new Set(filed.join('\n').split('\n').filter((l) => l.includes('place word'))
+      .map((l) => `${/— ([a-z-]+),/.exec(l)[1]} ${/place word (\d+)/.exec(l)[1]}`)).size;
+    expect((await drive('review-pr-span-1', findings)).stopped).toBe('confirm');
+    let out = await drive('review-pr-span-2', [...findings].reverse());
+    if (out.stopped !== 'complete') out = await drive('review-pr-span-3', [...findings].reverse());
+    expect(out.stopped).toBe('complete');
+    // Each of the two seats raises all 30, under its own lens.
+    expect(carded()).toBe(60);
   });
 
   it('an earlier card that holds none of the current findings is not reported as theirs', async () => {
@@ -1619,6 +1652,13 @@ describe('findFiledRoundCardsCard — the real lookup against a temp backlog (PR
     });
   });
 
+  it('a card without its finding lines does not answer', () => {
+    const input = inputOf([A, B]);
+    withBacklog((root) => write(root, 'x1-card.md', { title: input.title, digest: input.digest.replace(/^2\. .*$/m, '') }), (root) => {
+      expect(lookup(root, [A, B])).toBeNull();
+    });
+  });
+
   it('rejects an existing same-head card that omits a current finding (a changed finding set is filed again)', () => {
     withBacklog((root) => write(root, 'x1-card.md', inputOf([A])), (root) => {
       expect(lookup(root, [A])).toEqual({ num: 'x1', path: 'backlog/x1-card.md' });
@@ -1637,9 +1677,10 @@ describe('runReviewLoopOnce — a retry after a queued round-card filing never f
     summary: 'a changed late finding set',
     findings: [...DEGRADED.findings, { summary: 'a second, new finding', file: NET_PATHS[0], line: 8, disposition: 'blocker', impactIfUnfixed: 'degraded' }],
   };
-  const queuedFileItem = (calls) => async (input) => {
+  // The job is alive (this process) unless a pid is given for that start.
+  const queuedFileItem = (calls, pids = []) => async (input) => {
     calls.push(input);
-    return { code: 0, lines: [JSON.stringify({ queued: true, handle: 'pid:4242' })] };
+    return { code: 0, lines: [JSON.stringify({ queued: true, handle: `pid:${pids.shift() ?? process.pid}` })] };
   };
   const throwingLabelSinks = () => ({
     ...recordingSinks([]),
@@ -1661,15 +1702,15 @@ describe('runReviewLoopOnce — a retry after a queued round-card filing never f
     const first = await drive({ answer: DEGRADED, store, sinks: throwingLabelSinks(), fileItem: queuedFileItem(calls), id: 'review-pr-queued' });
     expect(first.stopped).toBe('effect-halted');
     expect(calls).toHaveLength(1);
-    expect(store.read('review-pr-queued').input.roundCardsFiling).toMatchObject({ queued: true, handle: 'pid:4242' });
+    expect(store.read('review-pr-queued').input.roundCardsFiling).toMatchObject({ queued: true, handle: `pid:${process.pid}` });
     // The halted run cannot be resumed (its label swap is not idempotent): the real retry is a FRESH run, new id, same head.
     const second = await drive({ answer: DEGRADED, store, sinks: recordingSinks([]), fileItem: queuedFileItem(calls), id: 'review-pr-queued-2' });
     expect(calls).toHaveLength(1);
     expect(second.code).toBe(0);
     expect(second.stopped).toBe('complete');
     expect(second.run.findings.confirm).toBe('accept');
-    expect(second.lines.join('\n')).toMatch(/queued for landing \(pid:4242\).*\(already filed\)/);
-    expect(second.run.input.reason).toMatch(/queued for landing \(pid:4242\)/);
+    expect(second.lines.join('\n')).toMatch(new RegExp(`queued for landing \\(pid:${process.pid}\\).*\\(already filed\\)`));
+    expect(second.run.input.reason).toContain(`queued for landing (pid:${process.pid})`);
   });
 
   it('a fresh jury that WORDS the same findings differently still reuses the receipt (identity is the cited place, not prose)', async () => {
@@ -1685,7 +1726,8 @@ describe('runReviewLoopOnce — a retry after a queued round-card filing never f
   it('an expired queued receipt (the landing job never landed) is not trusted: the findings are filed again', async () => {
     const calls = [];
     const store = createMemoryRunStore();
-    await drive({ answer: DEGRADED, store, sinks: throwingLabelSinks(), fileItem: queuedFileItem(calls), id: 'review-pr-e1' });
+    // The first job's process is gone.
+    await drive({ answer: DEGRADED, store, sinks: throwingLabelSinks(), fileItem: queuedFileItem(calls, [2147483646]), id: 'review-pr-e1' });
     const later = () => new Date(Date.now() + QUEUED_RECEIPT_TTL_MS + 60_000).toISOString();
     const declaration = reviewPrOperation({ readPr: stubReader({ rev: HEAD_A, extra: { roundBudget: 3, reviewRound: 4 } }) });
     const registry = createRegistry();

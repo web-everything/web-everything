@@ -21,7 +21,7 @@ const KEY = hash(LOCK).toString('hex').slice(0, 16);
 const PINS = {
   'scripts/lib/daemon-job-snapshots.mjs': 'd76d13de90035010ffe59924799cf6c07987371d',
   'scripts/lib/daemon-rebuild/deps-job.mjs': '14e4eca0f3f6cd3248046924d1d0d378eaba14f7',
-  'scripts/operations/needs-you-feed.mjs': 'deebc79e20c181409f3fd6c33e319de780e32b02',
+  'scripts/operations/needs-you-feed.mjs': '3e9134534dec6dd5d986f7224cb12a103ae4a139',
 };
 const MENTIONS = [
   'scripts/conveyor/__tests__/health-watch-jobs.test.mjs',

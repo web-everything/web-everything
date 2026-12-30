@@ -12,11 +12,12 @@ import { judgeOutcome } from '../cli-adapter.mjs';
 import { REVIEW_EFFECTS, reviewPrOperation, shapeReadFinding } from '../review-pr.mjs';
 import { fileItemForPreventionViaLandingJob, runReviewLoopOnce } from '../review-loop-cli.mjs';
 import { runLandPreventionCardCli } from '../land-prevention-card.mjs';
+import { createMemoryOutbox } from '../../lib/follow-up-outbox.mjs';
 import { spawnPreventionLandingJob } from '../../lib/prevention-landing-job.mjs';
 import { validateEntry } from '../../conveyor/learnings-drop.mjs';
 import { applyRedTeamGate } from '../red-team-gate-apply.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
-import { buildRoundCardsFilingInput, roundCardsFindingsFingerprint, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
+import { buildRoundCardsFilingInput, roundCardsByKeyLine, roundCardsFindingKeys, roundCardsFindingsFingerprint, roundCardsHeldKeys, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
 import { SECURITY_MARKS, couldBeSecurity, missingTestOnly, redTeamNoWayIn, securityMark } from '../../lib/review-red-team-policy.mjs';
 
@@ -330,7 +331,7 @@ describe('review: ordinary findings become follow-ups', () => {
 });
 
 describe('review loop: the follow-up card never stands before the merge', () => {
-  async function loop(fileItem, { json = false, appendLearning = vi.fn(() => ({ path: 'pool.jsonl' })), first = BLOCKING, store = createMemoryRunStore(), resume = false, findFiledRoundCards = () => null, now } = {}) {
+  async function loop(fileItem, { json = false, appendLearning = vi.fn(() => ({ path: 'pool.jsonl' })), first = BLOCKING, store = createMemoryRunStore(), resume = false, findFiledRoundCards = () => null, findHeldRoundFindings, now, outbox } = {}) {
     const publishNeedsYou = vi.fn();
     const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
     const registry = createRegistry();
@@ -340,7 +341,7 @@ describe('review loop: the follow-up card never stands before the merge', () => 
     const out = await runReviewLoopOnce({ declaration, registry, argv: resume ? ['--resume=r-follow-up'] : ['--pr=1234', `--repo=${repo}`, ...(json ? ['--json'] : [])], store, appendLearning, publishNeedsYou,
       sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async payload => { seen.push({ type, payload }); return { ok: true }; }])),
       makeJudge: () => async () => judgeOutcome(calls++ === 0 ? first : CLEAN, {}), mintRunId: () => 'r-follow-up', fileItem,
-      findFiledRoundCards, ...(now ? { now } : {}), findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
+      findFiledRoundCards, ...(findHeldRoundFindings ? { findHeldRoundFindings } : {}), ...(now ? { now } : {}), ...(outbox ? { outbox } : {}), findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
       advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null });
     return { out, seen, appendLearning, publishNeedsYou };
   }
@@ -548,19 +549,22 @@ describe('review loop: the follow-up card never stands before the merge', () => 
   });
 
   it('part 1 landed, the others queued: a resume after the receipts expire files only the queued parts again', async () => {
-    const store = createMemoryRunStore(), filed = [];
-    const fileItem = vi.fn(async input => { filed.push(input.title); return { code: 0, lines: [JSON.stringify({ queued: true, handle: 'pid:4242' })] }; });
+    const store = createMemoryRunStore(), filed = [], dead = new Set();
+    // The first jobs are alive until the last resume finds them gone.
+    const outbox = createMemoryOutbox({ alive: pid => !dead.has(pid) });
+    const fileItem = vi.fn(async input => { filed.push(input.title); return { code: 0, lines: [JSON.stringify({ queued: true, handle: `pid:${4242 + dead.size}` })] }; });
     let landedSet = null;
     const findFiledRoundCards = (input, o) => {
       if (/part 1 of/.test(input.title)) landedSet ??= o.fingerprint;
       return o.fingerprint === landedSet ? { num: 7001, path: 'backlog/7001-part.md' } : null;
     };
-    await loop(fileItem, { store, first: many, findFiledRoundCards });
+    await loop(fileItem, { store, first: many, findFiledRoundCards, outbox });
     const queuedParts = [...filed];
     expect(queuedParts.length).toBeGreaterThan(0);
-    await loop(fileItem, { store, resume: true, findFiledRoundCards });
+    await loop(fileItem, { store, resume: true, findFiledRoundCards, outbox });
+    dead.add(4242);
     expect(filed).toEqual(queuedParts);
-    await loop(fileItem, { store, resume: true, findFiledRoundCards, now: () => new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString() });
+    await loop(fileItem, { store, resume: true, findFiledRoundCards, outbox, now: () => new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString() });
     expect(filed).toEqual([...queuedParts, ...queuedParts]);
     expect(filed.join()).not.toMatch(/part 1 of/);
   });
@@ -655,6 +659,110 @@ describe('review loop: the follow-up card never stands before the merge', () => 
   it('names an owed guard on the card', async () => {
     const input = buildRoundCardsFilingInput({ repo, pr: 7, head, decision: { rule: ROUND_CARD_RULES.NO_WAY_IN, cards: [finding({ prevention: 'a test for the branch' })] } });
     expect(input.digest).toContain('Guard owed: a test for the branch');
+  });
+
+  it.each([
+    ['web-everything/web-everything', 'webeverything:'],
+    ['frontier-ui/frontierui', 'frontierui:'],
+    ['plateauapp/plateau-app', 'plateau-app:'],
+  ])('a long repository prefix on a file at the root of %s is kept as it is, never prefixed again', (reviewed, long) => {
+    const input = buildRoundCardsFilingInput({ repo: reviewed, pr: 7, head, decision: { rule: ROUND_CARD_RULES.NO_WAY_IN,
+      cards: [finding({ file: `${long}package.json`, line: 3, summary: `the name in ${long}package.json is wrong` })] } });
+    expect(input.digest).toContain(`\`${long}package.json:3\``);
+    expect(input.digest).toContain(`the name in ${long}package.json is wrong`);
+    expect(input.digest).not.toMatch(new RegExp(`${long}(?:we|fui|plateau):`));
+  });
+
+  it('two later-round findings at one place with the same words but different kinds both reach the filing', () => {
+    const readPr = args => ({ ...reader()(args), latestFix: { priorHead: 'b'.repeat(40), head, files: {} } });
+    const declaration = reviewPrOperation({ readPr, codexAdvisory: true, minNonClaudeSeats: 0 });
+    const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+    const later = category => finding({ summary: 'the label wraps', line: 8, disposition: 'nit', impactIfUnfixed: 'cosmetic', category });
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: CLEAN, judgeSecurity: CLEAN, judgeAdvisory: { summary: 's', findings: [later('style'), later('layout'), later('style')] } } });
+    expect(v.verdict).toBe('accept');
+    expect(v.followUps.map(f => f.category.split('/').at(-1))).toEqual(['style', 'layout']);
+  });
+
+  it('a card as built reads back its own ids and no others', () => {
+    const text = '(finding ids `dead.0,beef.1`)';
+    const cards = [finding({ summary: text, category: text, verdict: text, impactIfUnfixed: text, prevention: text })];
+    const build = keys => `# a card\n\n${buildRoundCardsFilingInput({ repo, pr: 7, head, keys, decision: { rule: ROUND_CARD_RULES.NO_WAY_IN, cards } }).digest}`;
+    expect(build()).toContain('dead.0');
+    expect(roundCardsHeldKeys(build())).toEqual([]);
+    const real = roundCardsFindingKeys(cards);
+    expect(roundCardsHeldKeys(build(real))).toEqual(real);
+  });
+
+  it('two later-round findings that differ only in the guard still owed both reach the filing', () => {
+    const readPr = args => ({ ...reader()(args), latestFix: { priorHead: 'b'.repeat(40), head, files: {} } });
+    const declaration = reviewPrOperation({ readPr, codexAdvisory: true, minNonClaudeSeats: 0 });
+    const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+    const later = prevention => finding({ summary: 'the label wraps', line: 8, disposition: 'nit', impactIfUnfixed: 'cosmetic', prevention });
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: CLEAN, judgeSecurity: CLEAN, judgeAdvisory: { summary: 's', findings: [later('a wrap test'), later('a width check'), later('a wrap test')] } } });
+    expect(v.followUps.map(f => f.prevention)).toEqual(['a wrap test', 'a width check']);
+  });
+
+  const lots = { summary: 'many small findings', findings: Array.from({ length: 100 }, (_, i) => finding({ impactIfUnfixed: 'cosmetic',
+    summary: `layout issue number ${i} ${'x'.repeat(260)}`, line: i + 1 })) };
+
+  it('one start files a bounded number of cards; the rest stays owed and the next start files it', async () => {
+    const store = createMemoryRunStore(), outbox = createMemoryOutbox(), cards = [];
+    const fileItem = vi.fn(async input => { cards.push(input); return { code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/x-${cards.length}.md` } })] }; });
+    const { out, appendLearning } = await loop(fileItem, { store, outbox, first: lots });
+    expect(cards).toHaveLength(3);
+    const owed = outbox.list().records.length;
+    expect(owed).toBeGreaterThan(0);
+    expect(out.lines.join('\n')).toContain(`${owed} of ${3 + owed} follow-up cards are still owed`);
+    expect(appendLearning).not.toHaveBeenCalled();
+    expect(store.read(out.run.id).input.roundCardsFiling).toBeUndefined();
+    for (let i = 0; i < 3 && outbox.list().records.length; i += 1) await loop(fileItem, { store, outbox, resume: true });
+    expect(outbox.list().records).toEqual([]);
+    expect(cards).toHaveLength(3 + owed);
+    expect(cards.reduce((n, card) => n + (card.digest.match(/^\d+\. /gm) ?? []).length, 0)).toBe(100);
+  });
+
+  it('one start reads each earlier run and the backlog once, not once per card', async () => {
+    const memory = createMemoryRunStore(), seen = [];
+    const old = { id: 'review-pr-old', op: 'review-pr', input: { repo, pr: 9999 } };
+    let reads = 0;
+    const store = { ...memory, list: () => [old.id, ...memory.list()], write: run => memory.write(run),
+      read: id => { if (id !== old.id) return memory.read(id); reads += 1; return old; } };
+    await loop(async () => ({ code: 0, lines: ['{}'] }), { store, first: lots, findFiledRoundCards: (_input, o) => { seen.push(o.cards); return null; } });
+    expect(reads).toBe(1);
+    expect(new Set(seen).size).toBe(1);
+    expect(seen[0]()).toBe(seen[0]());
+  });
+
+  it('the follow-up route says which findings count as filed by their key alone', async () => {
+    const other = finding({ summary: 'the second thing', line: 9, impactIfUnfixed: 'cosmetic' });
+    const identities = roundCardsFindingKeys([finding({ category: 'correctness/style' })]);
+    const fileItem = vi.fn(async () => ({ code: 0, lines: ['{}'] }));
+    const { out } = await loop(fileItem, { first: { summary: 's', findings: [finding(), other] },
+      findHeldRoundFindings: () => [{ num: '7001', path: 'backlog/7001-card.md', queued: false, identities }] });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(out.lines.join('\n')).toContain(roundCardsByKeyLine(1));
+  });
+
+  it('a finding too large for any card goes the unfiled way with no receipt; the rest is filed', async () => {
+    const store = createMemoryRunStore(), cards = [];
+    const huge = finding({ summary: 'the huge one', file: `blocks/${'d'.repeat(2100)}/f.ts`, impactIfUnfixed: 'cosmetic' });
+    const small = finding({ summary: 'the small one', impactIfUnfixed: 'cosmetic' });
+    const fileItem = vi.fn(async input => { cards.push(input); return { code: 0, lines: [JSON.stringify({ verdict: { rel: 'backlog/x-1.md' } })] }; });
+    const { out, appendLearning } = await loop(fileItem, { store, first: { summary: 's', findings: [huge, small] } });
+    for (const card of cards) expect(card.scope.length).toBeLessThanOrEqual(2000);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].digest).toContain('the small one');
+    expect(out.lines.join('\n')).toContain('follow-up card NOT filed (a follow-up finding is too large for a card)');
+    expect(appendLearning).toHaveBeenCalledTimes(1);
+    // The pool entry is cut to its own length, so the long path is what shows which finding it took.
+    expect(appendLearning.mock.calls[0][0].suggestion).toContain(`blocks/${'d'.repeat(100)}`);
+    expect(appendLearning.mock.calls[0][0].suggestion).not.toContain('the small one');
+    const saved = store.read(out.run.id).input;
+    expect(saved.roundCardsFiling).toBeUndefined();
+    expect(saved.roundCardsParts.flatMap(r => r.identities))
+      .toEqual(roundCardsFindingKeys([{ ...small, category: 'correctness/style' }]));
   });
 
   const FAILED_FILINGS = [

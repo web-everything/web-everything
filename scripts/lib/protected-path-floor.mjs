@@ -115,7 +115,9 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   // Direct import of scripts/operations/mq-requeue-timed-out-io.mjs (the operator-only timed-out re-entry reads the shared freeze).
   'scripts/lib/red-main-freeze-shared.mjs',
   // Direct import of the same io: the card-only judgement of a standing ruling reads the net diff through it.
-  'scripts/lib/human-surface-net-diff.mjs']);
+  'scripts/lib/human-surface-net-diff.mjs',
+  // The follow-up filings owed: written by the review loop before it publishes an accept.
+  'scripts/lib/follow-up-outbox.mjs', 'scripts/lib/pid-alive.mjs']);
 /**
  * JSON files the floor modules decide with (PR #6381 self-review: red-team.json was read by red-team-gate.mjs but
  * unprotected). A test reads every floor module and pins each tracked scripts/ JSON file whose NAME it quotes, in any
@@ -292,6 +294,8 @@ export const LOCK_API = /^(?:reserve|(?:with|acquire|release|refresh|heartbeat|r
 export const LOCK_USERS = Object.freeze([
   // Main-red alert publication serializes durable deduplication with withFileLock.
   'scripts/conveyor/health-watch-main-red.mjs',
+  // The follow-up outbox claims a filing under withFileLock.
+  'scripts/lib/follow-up-outbox.mjs',
   // The fast review pass owns both its singleton lease and the ordinary dispatch lease.
   'scripts/lib/review-fast-pass-cli.mjs',
   // Remote discovery imports the remote-exec lock holder for its execution adapter.
