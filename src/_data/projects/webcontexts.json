@@ -6,7 +6,7 @@
   "status": "poc",
   "category": "standard",
   "tier": "contextual",
-  "tierEvidence": "Frontier UI blocks consume hierarchical context provision (blocks/tabs/TabsElement.ts, blocks/resource-cache/) via the provide/consume protocol — shipped constellation use.",
+  "tierEvidence": "Frontier UI blocks look values up through the injectors of their ancestors (blocks/for-each/ForEachBehavior.ts, blocks/router/elements/RouteViewElement.ts, blocks/view/).",
   "icon": "/assets/icons/webcontexts.svg",
   "isSvg": true
 }

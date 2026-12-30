@@ -108,6 +108,9 @@ export const appShellSuite: ConformanceVectorSuite = {
     frame('config-words-are-words', [render({}, { slots: [], config: { title: '<em>Atlas</em>', href: '/' } })], {
       brandWords: '<em>Atlas</em>', warned: false,
     }),
+    frame('config-address-empty', [render({}, { slots: [], config: { title: 'Atlas', href: '' } })], {
+      brandWords: 'Atlas', brandLink: null, warned: false,
+    }),
     frame('config-address-refused', [
       render({}, { slots: [], config: { title: 'Atlas', href: 'javascript:alert(1)' } }),
     ], { brandWords: 'Atlas', brandLink: null, warned: true }),

@@ -1,7 +1,7 @@
 {
   "id": "element-insertion-patch",
   "name": "Element",
-  "status": "active",
+  "status": "experimental",
   "type": "Patch",
   "summary": "Patches DOM insertion methods (append, prepend, after, before, replaceChildren, replaceWith) for lazy element upgrade.",
   "projects": [

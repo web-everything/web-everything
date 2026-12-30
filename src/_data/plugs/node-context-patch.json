@@ -1,7 +1,7 @@
 {
   "id": "node-context-patch",
   "name": "Node",
-  "status": "active",
+  "status": "experimental",
   "type": "Patch",
   "summary": "Adds context methods to Node prototype: createContext(), getContext(), ensureContext(), getOwnContext(), hasContext(), hasOwnContext(), queryContext().",
   "projects": [

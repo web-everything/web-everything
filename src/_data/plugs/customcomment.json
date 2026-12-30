@@ -1,7 +1,7 @@
 {
   "id": "customcomment",
   "name": "CustomComment",
-  "status": "active",
+  "status": "experimental",
   "type": "Global",
   "summary": "Base class for enhanced comment nodes with lifecycle callbacks, used by comment-based directives. Extends Comment, stores parsed options and declares optional connected and disconnected callbacks invoked by the customComments registry. optionsChangedCallback is declared but is not invoked by the registry.",
   "projects": [
