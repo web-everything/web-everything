@@ -908,7 +908,8 @@ export function createFakeGithub({ root, repos, actor = 'we-daemon-bot' }) {
   return {
     env,
 
-    openPr({ repo, head, base = 'main', title, body = '(body)', labels = [], author = 'agent', isDraft = false,
+    // A scenario's request is opened by our own app unless it says otherwise: nothing starts for anybody else's.
+    openPr({ repo, head, base = 'main', title, body = '(body)', labels = [], author = 'web-everything', isDraft = false,
       checks = [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }] }) {
       return withRepo(repo, (repoState) => {
         if (!branchExists(repoState.originPath, head)) {

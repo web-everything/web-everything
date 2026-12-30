@@ -86,7 +86,7 @@ export default {
           const events = [];
           const out = runReviewJob({ repo, pr, redTeamOnly, expectedHead: head }, {
             liveHead: () => head, root: sourceRoot, now: () => 1000, newActorId: () => 'soak-skip',
-            readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
+            readRequestOwner: () => 'ours', readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
             acquireLane: () => ({ lanePath: sourceRoot }), releaseLane: () => {}, prepareLane: () => ({ head }),
             report: () => {}, log: () => {},
             runLoop: () => ({ status: 0, stdout: JSON.stringify(loopPayload), stderr: '' }),
@@ -189,7 +189,7 @@ export default {
         };
         let dispatches = 0, runnerCalls = 0, job;
         const arc = { liveHead: () => head, root: scratch, now: Date.now, newActorId: () => 'soak-skip-daemon',
-          readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
+          readRequestOwner: () => 'ours', readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
           acquireLane: () => ({ lanePath: scratch }), releaseLane: () => {}, report: () => {}, log: () => {},
           prepareLane: () => ({ head }), fetchRedTeamHead: () => ({ head }),
           readRedTeamOnlyPayload: production.readRedTeamOnlyPayload,
