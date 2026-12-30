@@ -95,6 +95,15 @@ export const samples = [
   'turns up and down around on a right to left page', 'makes the thumb too small to press',
   'draws a faint line', 'draws a faint thumb', 'draws a faint line on a dark page',
   'lets long words widen the page', 'lets long words widen the control',
+  // a half entry and the limits that come, words after a limit, markup, the checks of a slider
+  'loses a half-entered day when min comes', 'loses a half-entered day when step comes',
+  'keeps holding a limit after the day is filled in', 'keeps holding a limit after the field is emptied',
+  'keeps holding a limit after the page writes the value',
+  'keeps the words after a new max moves the value', 'keeps the words after a new min moves the value',
+  'keeps the words after a new step moves the value', 'reads a plain text of words as markup',
+  'calls a slider given a value outside its limits invalid', 'takes the error of the page as the validity of a slider',
+  'does not pass checkValidity on to a slider', 'does not pass reportValidity on to a slider',
+  'sends an invalid event at a check of a valid slider', 'moves the focus to a valid slider at reportValidity',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -113,6 +122,7 @@ type Spec = {
 };
 type Step = {
   do: string;
+  method?: 'checkValidity' | 'reportValidity';
   part?: Part;
   attributes?: Attributes;
   lang?: string;
@@ -211,6 +221,17 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
 
   /** A half-entered day or time: the input holds no value and is not empty for the reader. */
   let partial = false;
+  /** The limits that a half entry holds back. */
+  let heldBack: Attributes = {};
+  const letIn = (by: 'day is filled in' | 'field is emptied' | 'page writes the value') => {
+    if (is(`keeps holding a limit after the ${by}`)) return;
+    attributes = { ...attributes, ...heldBack };
+    heldBack = {};
+  };
+  /** The limit that a change of the page has just moved on a slider. */
+  let movedBy: 'min' | 'max' | 'step' | null = null;
+  const answers: (boolean | null)[] = [];
+  let invalidEvents = 0;
   /** The reader has typed in a date or time field and has not left it since: the part says nothing of its own yet. */
   let typing = false;
   let valueWarning = false;
@@ -371,7 +392,9 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       const got: number | string = is('gives the function the value as text') ? String(n) : n;
       out = `${made.before}${(got as number) + made.add}${made.after}${made.noted ? note : ''}`;
     } else out = given.text!;
-    return is('reads the words for the value as markup') ? unmarked(out) : out;
+    const asMarkup = is('reads the words for the value as markup')
+      || (!made && is('reads a plain text of words as markup'));
+    return asMarkup ? unmarked(out) : out;
   };
   function told(): string {
     if (is('tells the number though the page gives words')) return String(current);
@@ -394,7 +417,8 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     const old = shownValue();
     const kept = (why === 'key' && is('keeps the words after a key'))
       || (why === 'pull' && is('keeps the words after a pull'))
-      || (why === 'set' && is('keeps the words after the page sets the value'));
+      || (why === 'set' && is('keeps the words after the page sets the value'))
+      || (why === 'set' && movedBy !== null && is(`keeps the words after a new ${movedBy} moves the value`));
     if (!kept) said = ask(is('tells the words of the value before') && why !== 'words' && why !== 'start' ? before : current);
     if (why !== 'start' && shownValue() !== old && is('announces the seen words')) {
       announced.push({ words: shownValue(), politeness: 'polite' });
@@ -412,6 +436,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       started = true;
       refresh('start');
     } else if (current !== before) refresh(why, before);
+    movedBy = null;
   }
   /* A part that cuts at once takes the value while the limits are still the platform's own. */
   if (isSlider && wanted !== null && is('cuts a value to the limit of before')) {
@@ -495,6 +520,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       if (is('builds the input anew when words change')) wanted = null;
       const moved = lowest() !== min || highest() !== max;
       if (!moved && !('step' in step.attributes!)) return;
+      movedBy = lowest() !== min ? 'min' : highest() !== max ? 'max' : 'step';
       if (highest() > max && is('moves the value to the end when max grows')) wanted = highest();
       if (highest() < max && current > highest() && is('keeps a value above a max that falls')) keepOver = true;
       if (moved && is('starts in the middle again when a limit changes')) wanted = null;
@@ -730,6 +756,14 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     if (is('reads every type as text')) return 'text';
     return types.includes(given) || is('keeps an unknown type word') ? given : 'text';
   };
+  /** Whether a faulty slider calls itself invalid; a right one never does. */
+  const sliderRefused = () => {
+    if (!isSlider) return false;
+    const given = num('value');
+    if (given !== undefined && (given > highest() || given < lowest())
+      && is('calls a slider given a value outside its limits invalid')) return true;
+    return has('error') && is('takes the error of the page as the validity of a slider');
+  };
   const validInput = () => !(has('required') && empty())
     && !(!isNumber && attr('type') === 'email' && content !== '' && !content.includes('@'))
     && !badInput() && !outOfRange() && !(temporal && content !== '' && !wellFormed(temporal, content));
@@ -793,6 +827,22 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   };
 
   const apply = (step: Step) => {
+    if (step.do === 'call' && (step.method === 'checkValidity' || step.method === 'reportValidity')) {
+      const passed = !sliderRefused();
+      answers.push(is(`does not pass ${step.method} on to a slider`) ? null : passed);
+      if (!passed || is('sends an invalid event at a check of a valid slider')) invalidEvents++;
+      if (step.method === 'reportValidity' && is('moves the focus to a valid slider at reportValidity')) focused = 'field';
+      return;
+    }
+    if (step.do === 'empty') {
+      if (locked()) return;
+      focused = 'field';
+      changed = true;
+      partial = false;
+      content = '';
+      letIn('field is emptied');
+      return;
+    }
     if (step.do === 'focus') {
       if (usable() || is('lets a disabled field take the focus')) focused = 'field';
     } else if (step.do === 'leave') {
@@ -813,7 +863,10 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       typing = (partial || step.typed === true || is('says nothing of a picked day until it is left'))
         && !is('complains while a day is typed');
       content = partial ? '' : String(step.value);
-      if (!partial) send('input');
+      if (!partial) {
+        letIn('day is filled in');
+        send('input');
+      }
     } else if (step.do === 'type') {
       if (locked()) return;
       focused = 'field';
@@ -828,6 +881,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
         content = taken(String(step.value));
         partial = false;
         typing = false;
+        letIn('page writes the value');
       }
       caret = content.length;
       if (is('sends events when the page sets the value')) {
@@ -841,11 +895,24 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
         || (partial && is('drops a limit that comes while a day is half entered'))
         ? Object.fromEntries(Object.entries(step.attributes!).filter(([k]) => k !== 'min' && k !== 'max'))
         : step.attributes;
-      attributes = { ...attributes, ...kept };
+      const limits = ['min', 'max', 'step'];
+      const coming = Object.entries(kept!);
+      if (partial) {
+        heldBack = { ...heldBack, ...Object.fromEntries(coming.filter(([k]) => limits.includes(k))) };
+        attributes = { ...attributes, ...Object.fromEntries(coming.filter(([k]) => !limits.includes(k))) };
+      } else attributes = { ...attributes, ...kept };
+      if ('min' in step.attributes! && is('loses a half-entered day when min comes')) partial = false;
+      if ('step' in step.attributes! && is('loses a half-entered day when step comes')) partial = false;
       if (limitComes && is('loses a half-entered day when a limit changes')) partial = false;
       if (is('loses a half-entered value when words change')) partial = false;
       if (is('drops the attributes it does not know')) attributes = { ...attributes, maxlength: null };
       const after = attr('error');
+      /* A faulty part that has dropped the half entry holds nothing back any more. */
+      const dropped = !partial || is('builds the input anew when words change');
+      if (dropped) {
+        attributes = { ...attributes, ...heldBack };
+        heldBack = {};
+      }
       if (before !== undefined && after === undefined
         && (is('keeps the words of an error taken away') || is('keeps telling that the field is wrong'))) {
         stale = is('keeps the words of an error taken away') ? before : '';
@@ -957,9 +1024,11 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
 
   /** What a driver would read from this field now. */
   const observe = (): Record<string, unknown> => ({
+    answers: [...answers],
+    invalidEvents,
     sent: sent(),
     inputType: inputType(),
-    valid: validInput() || is('says an invalid input is valid'),
+    valid: (validInput() && !sliderRefused()) || is('says an invalid input is valid'),
     checkPasses: validInput() || is('says that the check passes'),
     name: name(),
     labelSeen: labelSeen(),

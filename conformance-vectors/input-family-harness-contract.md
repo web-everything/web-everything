@@ -96,6 +96,10 @@ ended.
   what is drawn: the two ends of the thumb's way, and the share of it that the value has. It takes the values of the
   cases, which are allowed ones, and reports a case as incomplete, naming `move`, when it cannot put the thumb there.
 - `together` and `reset` are as for a select field.
+- `empty`: the reader takes out everything typed in a date or time field, every part by keys, so that the field is
+  empty. A driver that cannot do that reports the case as incomplete, naming `empty`.
+- `call` with the `method` `checkValidity` or `reportValidity`: the page calls that method on the field itself, not
+  on anything inside it.
 
 A step that the platform does not allow, such as typing into a disabled field, is still tried, and then does nothing.
 
@@ -141,6 +145,8 @@ in the expected order, the entries for which the key holds.
 | `values` | what the page reads as `value` of each field, in their order |
 | `wrongFields` | the places (1, 2) of the fields that are told to be wrong |
 | `limits` | for each field in order, the `min` and the `max` that its input has; `null`: none |
+| `answers` | for each `call` of `checkValidity` or `reportValidity`, in order, what it returned: `true` or `false`; `null`: the field has no such method or it returned neither |
+| `invalidEvents` | how many `invalid` events the page has heard on the field, or on anything inside it, since the start of the case. **Web only** |
 | `group` | the `name`, which is the accessible name of the group that holds the inputs, and `inputs`, the accessible names of the inputs inside that group, in order; `null`: the page made no group |
 | `native` | whether the thing that has the name, takes the focus and sends the value is the platform's own list control for one choice, not one drawn by the field; for a slider, the platform's own range input |
 | `shown` | the words that the closed control shows as its content, whole even where they are cut off on the screen; an empty text: none |
@@ -1120,6 +1126,101 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | writes the day in English on every page | `date-limit-in-thai` | `text` |
 | does not take a limit that the page changes | `date-limit-comes-while-half-entered` | `invalid` `text` |
 | tells only the second field of a span wrong | `span-limit-comes-while-from-is-half-entered` | `wrongFields` |
+| loses a half-entered day when a limit changes | `date-min-comes-while-half-entered` | `readings` |
+| loses a half-entered day when a limit changes | `time-step-comes-while-half-entered` | `readings` |
+| loses a half-entered day when a limit changes | `date-limit-let-in-when-emptied` | `readings` |
+| drops a limit that comes while a day is half entered | `date-min-comes-while-half-entered` | `invalid` `text` |
+| drops a limit that comes while a day is half entered | `date-limit-let-in-when-emptied` | `limits` |
+| gives the field no name | `slider-label-help-and-error-markup-stays-words` | `name` |
+| hides every label | `slider-label-help-and-error-markup-stays-words` | `text` |
+| drops the help while an error is shown | `slider-label-help-and-error-markup-stays-words` | `text` `descriptionHas` |
+| does not describe the field with the error | `slider-label-help-and-error-markup-stays-words` | `descriptionHas` |
+| does not tell that the field is wrong | `slider-error-of-the-page-is-not-its-validity` | `invalid` |
+| does not show the value the page sets | `time-step-comes-while-half-entered` | `value` `text` |
+| builds the input anew when words change | `date-min-comes-while-half-entered` | `readings` |
+| builds the input anew when words change | `time-step-comes-while-half-entered` | `readings` |
+| builds the input anew when words change | `date-limit-let-in-when-emptied` | `readings` |
+| builds the input anew when words change | `slider-words-after-a-max-cuts-the-value` | `value` `told` `shownValue` |
+| builds the input anew when words change | `slider-words-after-a-min-raises-the-value` | `value` `told` `shownValue` |
+| builds the input anew when words change | `slider-words-after-a-step-moves-the-value` | `value` `told` `shownValue` |
+| reads an empty field as 0 | `date-min-comes-while-half-entered` | `readings` |
+| reads an empty field as 0 | `time-step-comes-while-half-entered` | `readings` |
+| reads an empty field as 0 | `date-limit-let-in-when-emptied` | `readings` `value` |
+| does not pass on badInput | `date-min-comes-while-half-entered` | `readings` |
+| does not pass on badInput | `time-step-comes-while-half-entered` | `readings` |
+| does not pass on badInput | `date-limit-let-in-when-emptied` | `readings` |
+| does not call no number wrong | `date-min-comes-while-half-entered` | `readings` |
+| does not call no number wrong | `time-step-comes-while-half-entered` | `readings` |
+| raises a small number to min | `date-min-comes-while-half-entered` | `value` `invalid` `text` |
+| does not call a number between two steps wrong | `time-step-comes-while-half-entered` | `invalid` |
+| does not say what is allowed below min | `date-min-comes-while-half-entered` | `text` |
+| does not say what is allowed between steps | `time-step-comes-while-half-entered` | `text` |
+| loses a half-entered value when words change | `date-min-comes-while-half-entered` | `readings` |
+| loses a half-entered value when words change | `time-step-comes-while-half-entered` | `readings` |
+| loses a half-entered value when words change | `date-limit-let-in-when-emptied` | `readings` |
+| reads a day as it is written on the screen | `date-min-comes-while-half-entered` | `value` |
+| writes the month as a number | `date-min-comes-while-half-entered` | `text` |
+| does not take a limit that the page changes | `date-min-comes-while-half-entered` | `invalid` `text` |
+| does not take a limit that the page changes | `date-limit-let-in-when-emptied` | `limits` |
+| does not take a limit that the page changes | `slider-words-after-a-max-cuts-the-value` | `value` `told` `shownValue` |
+| does not take a limit that the page changes | `slider-words-after-a-min-raises-the-value` | `value` `told` `shownValue` |
+| stays wrong once it was wrong | `date-limit-let-in-when-emptied` | `invalid` |
+| reads the label as markup | `slider-label-help-and-error-markup-stays-words` | `name` `text` |
+| reads the help as markup | `slider-label-help-and-error-markup-stays-words` | `text` `descriptionHas` |
+| reads the error as markup | `slider-label-help-and-error-markup-stays-words` | `text` `descriptionHas` |
+| reads the value of a slider as text | `slider-words-after-a-max-cuts-the-value` | `value` |
+| reads the value of a slider as text | `slider-words-after-a-min-raises-the-value` | `value` |
+| reads the value of a slider as text | `slider-words-after-a-step-moves-the-value` | `value` |
+| reads the value of a slider as text | `slider-given-outside-its-limits-is-valid` | `value` |
+| keeps a value outside the limits | `slider-words-after-a-max-cuts-the-value` | `value` `told` `shownValue` |
+| keeps a value outside the limits | `slider-words-after-a-min-raises-the-value` | `value` `told` `shownValue` |
+| keeps a value outside the limits | `slider-given-outside-its-limits-is-valid` | `value` |
+| keeps a value between two steps | `slider-words-after-a-step-moves-the-value` | `value` `told` `shownValue` |
+| does not show the words | `slider-words-after-a-max-cuts-the-value` | `readings` `shownValue` |
+| does not show the words | `slider-words-after-a-min-raises-the-value` | `readings` `shownValue` |
+| does not show the words | `slider-words-after-a-step-moves-the-value` | `readings` `shownValue` |
+| does not show the words | `slider-plain-words-with-markup-stay-words` | `shownValue` |
+| tells the number though the page gives words | `slider-words-after-a-max-cuts-the-value` | `readings` `told` |
+| tells the number though the page gives words | `slider-words-after-a-min-raises-the-value` | `readings` `told` |
+| tells the number though the page gives words | `slider-words-after-a-step-moves-the-value` | `readings` `told` |
+| tells the number though the page gives words | `slider-plain-words-with-markup-stay-words` | `told` |
+| shows the number though the page gives words | `slider-words-after-a-max-cuts-the-value` | `readings` `shownValue` |
+| shows the number though the page gives words | `slider-words-after-a-min-raises-the-value` | `readings` `shownValue` |
+| shows the number though the page gives words | `slider-words-after-a-step-moves-the-value` | `readings` `shownValue` |
+| shows the number though the page gives words | `slider-plain-words-with-markup-stay-words` | `shownValue` |
+| tells the words of the value before | `slider-words-after-a-max-cuts-the-value` | `told` `shownValue` |
+| tells the words of the value before | `slider-words-after-a-min-raises-the-value` | `told` `shownValue` |
+| tells the words of the value before | `slider-words-after-a-step-moves-the-value` | `told` `shownValue` |
+| keeps the words after the page sets the value | `slider-words-after-a-max-cuts-the-value` | `told` `shownValue` |
+| keeps the words after the page sets the value | `slider-words-after-a-min-raises-the-value` | `told` `shownValue` |
+| keeps the words after the page sets the value | `slider-words-after-a-step-moves-the-value` | `told` `shownValue` |
+| gives the function the value as text | `slider-words-after-a-max-cuts-the-value` | `readings` `told` `shownValue` |
+| gives the function the value as text | `slider-words-after-a-min-raises-the-value` | `readings` `told` `shownValue` |
+| gives the function the value as text | `slider-words-after-a-step-moves-the-value` | `readings` `told` `shownValue` |
+| reads the words for the value as markup | `slider-plain-words-with-markup-stay-words` | `told` `shownValue` |
+| keeps a value above a max that falls | `slider-words-after-a-max-cuts-the-value` | `value` `told` `shownValue` |
+| starts in the middle again when a limit changes | `slider-words-after-a-max-cuts-the-value` | `value` `told` `shownValue` |
+| starts in the middle again when a limit changes | `slider-words-after-a-min-raises-the-value` | `value` `told` `shownValue` |
+| loses a half-entered day when min comes | `date-min-comes-while-half-entered` | `readings` |
+| loses a half-entered day when step comes | `time-step-comes-while-half-entered` | `readings` |
+| keeps holding a limit after the day is filled in | `date-limit-comes-while-half-entered` | `invalid` `text` |
+| keeps holding a limit after the day is filled in | `date-min-comes-while-half-entered` | `invalid` `text` |
+| keeps holding a limit after the field is emptied | `date-limit-let-in-when-emptied` | `limits` |
+| keeps holding a limit after the page writes the value | `time-step-comes-while-half-entered` | `invalid` `text` |
+| keeps the words after a new max moves the value | `slider-words-after-a-max-cuts-the-value` | `told` `shownValue` |
+| keeps the words after a new min moves the value | `slider-words-after-a-min-raises-the-value` | `told` `shownValue` |
+| keeps the words after a new step moves the value | `slider-words-after-a-step-moves-the-value` | `told` `shownValue` |
+| reads a plain text of words as markup | `slider-plain-words-with-markup-stay-words` | `told` `shownValue` |
+| calls a slider given a value outside its limits invalid | `slider-given-outside-its-limits-is-valid` | `valid` `answers` `invalidEvents` |
+| takes the error of the page as the validity of a slider | `slider-error-of-the-page-is-not-its-validity` | `valid` `answers` `invalidEvents` |
+| does not pass checkValidity on to a slider | `slider-given-outside-its-limits-is-valid` | `answers` |
+| does not pass checkValidity on to a slider | `slider-error-of-the-page-is-not-its-validity` | `answers` |
+| does not pass reportValidity on to a slider | `slider-given-outside-its-limits-is-valid` | `answers` |
+| does not pass reportValidity on to a slider | `slider-error-of-the-page-is-not-its-validity` | `answers` |
+| sends an invalid event at a check of a valid slider | `slider-given-outside-its-limits-is-valid` | `invalidEvents` |
+| sends an invalid event at a check of a valid slider | `slider-error-of-the-page-is-not-its-validity` | `invalidEvents` |
+| moves the focus to a valid slider at reportValidity | `slider-given-outside-its-limits-is-valid` | `focused` |
+| moves the focus to a valid slider at reportValidity | `slider-error-of-the-page-is-not-its-validity` | `focused` |
 
 ## Running them against an implementation
 
@@ -1147,7 +1248,7 @@ need a real browser; elsewhere report those cases as not run.
 | IN-13 | `unit-beside-the-number` | where beside the number the unit stands |
 | The focus is seen | `focus-is-seen` | how strong the mark is: a person looks |
 | DT-1 | `date-label-seen-and-pressed` `time-label-seen-and-pressed` `datetime-label-seen-and-pressed` `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-type-from-the-page` `time-type-from-the-page` `datetime-type-from-the-page` `date-help-and-error-told` `date-error-comes-while-in-field` `date-error-taken-away` `date-required-not-wrong-at-start` `date-disabled-later` `date-read-only-later` `date-words-change-while-in-field` `date-label-missing` `date-aria-label-names` `date-label-hidden` `date-other-attributes-reach-the-input` | autofill, undo and copying; the method that reports a check to the reader; help, error, required, off and read-only on the time and the date and time field |
-| DT-2 | `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-set-by-the-page` `time-set-by-the-page` `datetime-set-by-the-page` `date-no-day-as-attribute` `date-no-day-as-property` `time-no-time-as-property` `datetime-no-moment-as-property` `date-emptied-by-the-page` `date-half-entered` `date-half-entered-required` `date-half-entered-not-left` `date-limit-comes-while-half-entered` | a half-entered time, or date and time; what the warning says |
+| DT-2 | `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-set-by-the-page` `time-set-by-the-page` `datetime-set-by-the-page` `date-no-day-as-attribute` `date-no-day-as-property` `time-no-time-as-property` `datetime-no-moment-as-property` `date-emptied-by-the-page` `date-half-entered` `date-half-entered-required` `date-half-entered-not-left` `date-limit-comes-while-half-entered` `date-min-comes-while-half-entered` `time-step-comes-while-half-entered` `date-limit-let-in-when-emptied` | a half-entered date and time; what a half-entered time says and sends, beyond what is asked while a limit comes; what the warning says |
 | DT-3 | `date-east-of-utc` `date-west-of-utc` `datetime-east-of-utc` `datetime-hour-the-clocks-leave-out` | that a page which means a moment says so in `help`: the page's duty |
 | DT-4 | `date-before-min` `date-after-max` `date-on-the-limits` `date-limit-in-german` `date-page-error-wins` `datetime-before-min` `time-between-two-steps` `time-late-in-a-night` `time-early-in-a-night` `time-outside-a-night` `date-limit-changed-by-the-page` `date-typed-past-max-not-left` `date-typed-past-max-and-left` `date-picked-past-max` `date-limit-in-thai` | whether words that stand from before go or stay while the reader types anew; `step` on a date, or a date and time; `max` on a date and time; a span of times within one day |
 | DT-5 | `span-two-named-fields` `span-no-limit-of-its-own` `span-from-later-than-to` `span-one-limit-set` `span-limit-comes-while-from-is-half-entered` |  |
@@ -1160,9 +1261,9 @@ need a real browser; elsewhere report those cases as not run.
 | SE-6 | `select-choice-sends-events` `select-choice-that-is-on-sends-none` `select-choice-by-keys` `select-script-sends-no-events` | |
 | SE-7 | `select-long-choice-in-a-narrow-place` `select-long-label-in-a-narrow-place` | how the cut off words look, and that the platform's open list shows them whole on the screen: a person looks; PP-3 to PP-5: a person looks |
 
-| SL-1 | `slider-label-seen-and-pressed` `slider-label-hidden` `slider-label-missing` `slider-moved-and-sent` `slider-help-and-error-told` `slider-error-comes-and-goes` `slider-disabled-later` `slider-words-change-while-in-field` `slider-required-warns` `slider-read-only-warns` `slider-reset-goes-back-to-the-start` `slider-reset-goes-back-to-the-middle` | what the warning says; autofill; the field's validity and its methods for checking |
+| SL-1 | `slider-label-seen-and-pressed` `slider-label-hidden` `slider-label-missing` `slider-moved-and-sent` `slider-help-and-error-told` `slider-error-comes-and-goes` `slider-disabled-later` `slider-words-change-while-in-field` `slider-required-warns` `slider-read-only-warns` `slider-reset-goes-back-to-the-start` `slider-reset-goes-back-to-the-middle` `slider-given-outside-its-limits-is-valid` `slider-error-of-the-page-is-not-its-validity` `slider-label-help-and-error-markup-stays-words` | what the warning says; autofill; what `validity`, `checkValidity` and `reportValidity` say of a slider that is not valid: a range input always is, and no setting of the slider makes it otherwise |
 | SL-2 | `slider-starts-in-the-middle` `slider-starts-in-the-middle-of-its-limits` `slider-starts-at-the-value` `slider-start-above-max` `slider-start-below-min` `slider-start-between-two-steps` `slider-page-sets-outside-and-between` `slider-start-far-above-100` `slider-value-before-limits-in-one-turn` `slider-limits-before-value-in-one-turn` `slider-lower-limits-and-value-in-one-turn` `slider-step-and-value-in-one-turn` | a `max` below `min`, and a step that is no number above 0: the platform's own |
-| SL-3 | `slider-words-from-a-function` `slider-words-as-a-plain-text` `slider-words-hidden-from-sight` `slider-number-without-words` `slider-words-taken-away` `slider-words-after-a-key` `slider-words-after-a-pull` `slider-words-after-a-set` `slider-words-heard-with-a-key` `slider-words-heard-during-a-pull` `slider-same-function-asked-anew` `slider-another-plain-text` `slider-function-gets-a-number` `slider-words-with-markup-stay-words` `slider-seen-words-are-not-announced` | that the function uses nothing but the number: the page's duty |
+| SL-3 | `slider-words-from-a-function` `slider-words-as-a-plain-text` `slider-words-hidden-from-sight` `slider-number-without-words` `slider-words-taken-away` `slider-words-after-a-key` `slider-words-after-a-pull` `slider-words-after-a-set` `slider-words-heard-with-a-key` `slider-words-heard-during-a-pull` `slider-same-function-asked-anew` `slider-another-plain-text` `slider-function-gets-a-number` `slider-words-with-markup-stay-words` `slider-seen-words-are-not-announced` `slider-words-after-a-max-cuts-the-value` `slider-words-after-a-min-raises-the-value` `slider-words-after-a-step-moves-the-value` `slider-plain-words-with-markup-stay-words` | that the function uses nothing but the number: the page's duty |
 | SL-4 | `slider-arrow-keys` `slider-pull` `slider-key-at-the-upper-end` `slider-key-at-the-lower-end` `slider-script-sends-no-events` | the keys Home, End, Page Up and Page Down, and a press on the line: the platform's own; a pull by touch |
 | SL-5 | `slider-max-grows` `slider-max-falls-below-the-value` `slider-min-rises-above-the-value` `slider-min-moves-by-half-a-step` `slider-max-grows-during-a-pull` `slider-max-falls-during-a-pull` | where the thumb and the value stand while a pull goes on after a limit has changed: a part may hold the new limit until the reader lets go |
 | SL-6 | `slider-right-to-left-starts-on-the-right` `slider-right-to-left-up-and-down` | which of ArrowLeft and ArrowRight makes more on a right-to-left page: browsers differ |

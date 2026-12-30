@@ -43,6 +43,8 @@ const enter = (value: string, which?: 2): ConformanceStep => ({ do: 'enter', val
 const half = (value: string, leaveOut: string): ConformanceStep => ({ do: 'enter', value, leaveOut });
 const typed = (value: string): ConformanceStep => ({ do: 'enter', value, typed: true });
 const set = (value: string): ConformanceStep => ({ do: 'set', value });
+const emptyOut: ConformanceStep = { do: 'empty' };
+const callCheck = (method: 'checkValidity' | 'reportValidity'): ConformanceStep => ({ do: 'call', method });
 const changeSecond = (attributes: Attributes): ConformanceStep => ({ do: 'change', field: 2, attributes });
 
 /** A day outside these two is outside the limits of the date cases. */
@@ -343,6 +345,26 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     }),
 
     // DT-3: no time zone
+    field('date-min-comes-while-half-entered', [
+      day(), focus, half('2027-03-05', 'year'), leave, change({ min: '2027-03-11' }),
+      read('value', 'badInput', 'invalid'), focus, enter('2027-03-05'), leave,
+    ], {
+      readings: [{ value: '', badInput: true, invalid: true }], value: '2027-03-05', invalid: true,
+      text: ['11', 'March'],
+    }),
+    field('time-step-comes-while-half-entered', [
+      time({ min: '09:00' }, british), focus, half('09:20', 'minute'), leave, change({ step: '900' }),
+      read('value', 'badInput', 'invalid'), set('09:20'),
+    ], {
+      readings: [{ value: '', badInput: true, invalid: true }], value: '09:20', invalid: true, text: ['15'],
+    }),
+    field('date-limit-let-in-when-emptied', [
+      day(), focus, half('2027-04-16', 'year'), leave, change({ max: '2027-03-24' }), read('value', 'badInput'), focus,
+      emptyOut, leave,
+    ], {
+      readings: [{ value: '', badInput: true }], value: '', invalid: false,
+      limits: [{ min: null, max: '2027-03-24' }],
+    }),
     field('date-east-of-utc', [
       day({ value: '2026-12-30' }, { zone: 'Pacific/Auckland' }), read('value', 'sent'), focus, enter('2027-01-01'), leave,
     ], {
@@ -838,6 +860,39 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     }),
 
     // SL-4: events
+    field('slider-words-after-a-max-cuts-the-value', [
+      worded({ value: '60' }), read('told', 'shownValue'), change({ max: '40' }),
+    ], {
+      readings: [{ told: '60 percent', shownValue: '60 percent' }], value: 40, told: '40 percent',
+      shownValue: '40 percent',
+    }),
+    field('slider-words-after-a-min-raises-the-value', [
+      worded(), read('told', 'shownValue'), change({ min: '70' }),
+    ], {
+      readings: [{ told: '30 percent', shownValue: '30 percent' }], value: 70, told: '70 percent',
+      shownValue: '70 percent',
+    }),
+    field('slider-words-after-a-step-moves-the-value', [
+      worded({ value: '37' }), read('told', 'shownValue'), change({ step: '10' }),
+    ], {
+      readings: [{ told: '37 percent', shownValue: '37 percent' }], value: 40, told: '40 percent',
+      shownValue: '40 percent',
+    }),
+    field('slider-plain-words-with-markup-stay-words', [worded({}, { text: '<b>Half</b>' })], {
+      told: '<b>Half</b>', shownValue: '<b>Half</b>',
+    }),
+    field('slider-label-help-and-error-markup-stays-words', [
+      slider({ label: '<b>Volume</b>', help: '<i>Room</i> only', error: '<u>Too</u> loud' }),
+    ], {
+      name: '<b>Volume</b>', text: ['<b>Volume</b>', '<i>Room</i> only', '<u>Too</u> loud'],
+      descriptionHas: ['<i>Room</i> only', '<u>Too</u> loud'],
+    }),
+    field('slider-given-outside-its-limits-is-valid', [
+      slider({ min: '10', max: '30', step: '5', value: '150' }), callCheck('checkValidity'), callCheck('reportValidity'),
+    ], { value: 30, valid: true, answers: [true, true], invalidEvents: 0, focused: null }),
+    field('slider-error-of-the-page-is-not-its-validity', [
+      slider({ error: 'Too loud at night' }), callCheck('checkValidity'), callCheck('reportValidity'),
+    ], { invalid: true, valid: true, answers: [true, true], invalidEvents: 0, focused: null }),
     field('slider-arrow-keys', [
       slider({ value: '30' }), focus, key('ArrowRight'), read('value'), key('ArrowUp'), read('value'), key('ArrowLeft'),
       read('value'), key('ArrowDown'),
