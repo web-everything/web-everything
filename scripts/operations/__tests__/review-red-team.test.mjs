@@ -545,10 +545,11 @@ describe('x00g3tt — a clean seat row never strands an unfinished effect (PR #2
   });
 
   it.each([[12, false], [13, true]])('%i findings: one past the bound still counts as security', async (count, counts) => {
-    const found = Array.from({ length: count }, (_, i) => (i === 12 ? { ...BREAK, summary: 'the token is printed' } : BREAK));
+    const whole = { ...BREAK, findingClass: 'live-reproduced', classBasis: 'read' };
+    const found = Array.from({ length: count }, (_, i) => (i === 12 ? { ...whole, summary: 'the token is printed' } : whole));
     const { io, rows } = fakeIo({ runSeat: seatSays(found),
       runRecheck: async () => ({ checks: found.slice(0, 12).map((_f, index) => ({ index, confirmed: false, unverifiable: false,
-        reason: 'not reproduced', filesRead: ['x.mjs'], findingClass: 'live-reproduced', classBasis: 'not reproduced' })) }) });
+        reason: 'relevant code refutes claim', filesRead: ['x.mjs'], findingClass: 'live-reproduced', classBasis: 'not reproduced' })) }) });
     const r = await run(io);
     expect(rows[0].findings).toHaveLength(12);
     expect(rows[0].droppedFindings).toBe(counts ? 1 : undefined);

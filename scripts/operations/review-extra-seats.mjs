@@ -10,14 +10,14 @@ import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { publishStoredRedTeamResult } from '../lib/red-team-withheld-publish.mjs';
 import { redTeamCheckRunIsEvidence, readRedTeamRecoveryFact, resolveWeAppId, withRedTeamCheckLock } from '../lib/red-team-check-run.mjs';
 import { normalizeRedTeamResult } from '../lib/review-red-team-on-skip.mjs';
-import { failedRedTeamRetry, completedRedTeamSeat, redTeamStatusWithoutRun, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate, storedRedTeamSecurity, isSecurityFinding } from '../lib/red-team-run-result.mjs';
+import { failedRedTeamRetry, redTeamStatusWithoutRun, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate, storedRedTeamSecurity, isSecurityFinding } from '../lib/red-team-run-result.mjs';
 import { sealedFromStatus } from '../lib/red-team-sealed-status.mjs';
 import { fenceUntrusted, FENCED_DATA_RULE } from '../lib/mandate-fence.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamRowUnfinished, seatFindingSaysNo } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
@@ -600,7 +600,9 @@ export function buildSeatRows({
     : pickAgyEvidence(evidence);
   return seats.map((s) => {
     const seatParse = parsed?.[s.key] ?? { ok: false, verdict: null, findings: [] };
-    const status = call.status === 'ok' && !seatParse.ok ? 'unparseable' : call.status;
+    // A red team that says "changes" and lists nothing contradicts itself: no answer.
+    const contradicts = s.seat === RED_TEAM_SEAT.seat && seatParse.verdict === 'changes' && !seatParse.findings.length;
+    const status = call.status === 'ok' && (!seatParse.ok || contradicts) ? 'unparseable' : call.status;
     const findings = (status === 'ok' ? seatParse.findings : []).map((f) => {
       const hit = claudeFindings ? findingCorroboratedBy(f, claudeFindings) : null;
       return {
@@ -1379,10 +1381,11 @@ export function redTeamCommentPosted(comments, pr, rev) {
  *  completed pass: it is not published and the pass runs again, once, since the new row is whole. PURE. */
 export function priorRedTeamRow(records, pr, rev, repo) {
   if (typeof repo !== 'string' || !repo.trim()) return null;
-  const last = seatRows(records).filter((r) => r.seat === RED_TEAM_SEAT.seat && r.repo === repo && r.pr === Number(pr) && r.rev === rev && completedRedTeamSeat(r)).at(-1);
-  // Only the newest is asked: an older clean one never stands in for it.
-  return last && !redTeamRowUnfinished(last) ? last : null;
+  return wholeRedTeamPass(headRedTeamRows(records, pr, rev, repo));
 }
+
+const headRedTeamRows = (records, pr, rev, repo) => seatRows(records)
+  .filter((r) => r.seat === RED_TEAM_SEAT.seat && r.repo === repo && r.pr === Number(pr) && r.rev === rev);
 
 export { redTeamBrokePr };
 
@@ -1905,8 +1908,8 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, e
   }
   if (redTeamForHead(comments, pr, head) && !ruled) return refuse('red-team result already on head', true);
   if (redTeamMode === 'fresh') {
-    const retry = ruled || failedRedTeamRetry(status, { failedSeatCount: rows.filter(row => !completedRedTeamSeat(row)).length,
-      completedRecorded: rows.some(completedRedTeamSeat) });
+    const retry = ruled || failedRedTeamRetry(status, { failedSeatCount: rows.filter(row => !finishedWholeRedTeamSeat(row)).length,
+      completedRecorded: Boolean(wholeRedTeamPass(rows)) });
     // The status reader folds a surviving retry marker into retryCount. Check the admitted record too:
     // admission may have replaced a restored placeholder prior with null while the marker still stands.
     if (!retry && [status, admittedStatus].some(row => row?.retryCount !== undefined && row.retryCount !== 0)) return refuse('red-team retry already spent');
@@ -1976,6 +1979,9 @@ export async function speculateRedTeam({
     // reports the row and the job's sequential pass resumes it if, and only if, the review accepts.
     if (prior && !resume) return { status: 'prior-row', reason: `a completed red-team seat row already exists for #${pr} at ${rev.slice(0, 12)}` };
     if (prior) return await resumeRedTeam({ pr, repo, rev, title: read.title, prior, records, post, record }, io);
+    if (!ruledResult && redTeamUnfinishedTwice(headRedTeamRows(records, pr, rev, repo))) {
+      return { status: 'error', reason: `two red-team passes on #${pr} at ${rev.slice(0, 12)} came out unfinished; inspect stored evidence — no call launched` };
+    }
     // Launch policy applies only to new calls: a recorded pass must finish its effects even if policy changed.
     // The net path list names only rename/copy destinations. Include sources so
     // moving executable code into backlog/ cannot turn the probe off. Unknown

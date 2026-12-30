@@ -74,35 +74,72 @@ const WRITER_SUB_ORDER = Object.freeze([
   RED_TEAM_SUB_LINES[1], RED_TEAM_SUB_LINES[2], /^ {3}- Security class: security-reachable-today$/, RED_TEAM_SUB_LINES[3],
   /^ {3}- Scenario: [^\r\n]*$/, /^ {3}- Re-check: [^\r\n]*$/, /^ {3}- Files read: [^\r\n]*$/,
 ]);
-const WRITER_HEAD_LINE_RE = /^Advisory only: this comment changes no label itself; the red-team gate \(setting `redTeam\.confirmedBreaks`\) sends a confirmed broken break back to the fixer\. Head `[0-9a-f]{12}` · red team [^\n`]+ · recorded verdict `(?:accept|changes|needs-human|null)`\.$/;
+/** Captures: the head's short sha, the second check's status, the recorded verdict. */
+const WRITER_HEAD_LINE_RE = /^Advisory only: this comment changes no label itself; the red-team gate \(setting `redTeam\.confirmedBreaks`\) sends a confirmed broken break back to the fixer\. Head `([0-9a-f]{12})` · red team [^\s`]+\/[^\s`]+(?: · re-check (ok|pending|not-needed|error))? · recorded verdict `(accept|changes|needs-human|null)`\.$/;
 
 /**
- * Is this body, from its first line to its last, what `renderRedTeamComment` writes? A reader may take a "no" only from
- * such a comment: a missing, added, repeated, moved or shortened line is none. PURE.
+ * All sub-lines of a `not confirmed` finding, the only kind a "no" can rest on: its class with a basis, a "none" for
+ * security, the scenario, a refutation and at least one file read. Only `Also class` may be absent.
  */
-export function isWriterRedTeamComment(body) {
+const REFUTED_SUB_LINES_RE = new RegExp('^'
+  + ` {3}- Class: (?:${FINDING_CLASSES.join('|')}) → (?:fix-now|defer-card) \\(basis: [^\\n]*\\S[^\\n]*\\)\\n`
+  + '(?: {3}- Also class: [a-z-]+(?:, [a-z-]+)*\\n)?'
+  + ' {3}- Security: none\\n'
+  + ' {3}- Scenario: [^\\n]*\\S[^\\n]*\\n'
+  + ' {3}- Re-check: relevant code refutes claim\\n'
+  + ' {3}- Files read: (?!none$)[\\w./@+-]+(?:, [\\w./@+-]+)*$');
+
+/** Reads a comment in the writer's line order, or null: a missing, added, repeated, moved or shortened line. PURE. */
+function writerShape(body) {
   const lines = String(body ?? '').replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n');
   const marker = MARKER_RE.exec(lines[0]);
+  const head = WRITER_HEAD_LINE_RE.exec(lines[3] ?? '');
   if (!marker || lines[0] !== redTeamMarker(marker[1], marker[2]) || lines[2] !== '' || lines[4] !== ''
-    || !WRITER_HEAD_LINE_RE.test(lines[3] ?? '')) return false;
+    || !head) return null;
   let count = 0, confirmed = 0, next = 0;
+  const refuted = [];
+  let subLines = null;
   const found = lines.length > 6;
   for (const line of found ? lines.slice(5, -2) : []) {
     const f = FINDING_RE.exec(line);
     if (f) {
-      if (Number(f[1]) !== ++count) return false;
+      if (Number(f[1]) !== ++count) return null;
       if (f[2] === RED_TEAM_CONFIRMED_TAG) confirmed += 1;
+      subLines = f[2] === RED_TEAM_UNCONFIRMED_TAG ? [] : null;
+      if (subLines) refuted.push(subLines);
       next = 0;
       continue;
     }
     const at = WRITER_SUB_ORDER.findIndex((re, i) => i >= next && re.test(line));
-    if (!count || at < 0) return false;
+    if (!count || at < 0) return null;
+    subLines?.push(line);
     next = at + 1;
   }
   const heading = count ? `${count} possible break(s), ${confirmed} confirmed by Claude's re-check` : 'no break found';
-  if (lines[1] !== `### Post-accept red team — ${heading}`) return false;
-  if (!found) return lines.length === 6 && lines[5] === 'The red team tried to break this change and reported nothing.';
-  return count > 0 && lines.at(-2) === '' && lines.at(-1) === "A confirmed break is recorded as a miss for the accepting review and for the builder's model.";
+  if (lines[1] !== `### Post-accept red team — ${heading}`) return null;
+  const shape = { rev: marker[2], head, count, confirmed, refuted };
+  if (!found) return lines.length === 6 && lines[5] === 'The red team tried to break this change and reported nothing.' ? shape : null;
+  return count > 0 && lines.at(-2) === '' && lines.at(-1) === "A confirmed break is recorded as a miss for the accepting review and for the builder's model." ? shape : null;
+}
+
+/** Is this body, from its first line to its last, laid out as `renderRedTeamComment` writes it? PURE. */
+export function isWriterRedTeamComment(body) {
+  return writerShape(body) !== null;
+}
+
+/**
+ * The only red-team comment a "no" may be read from: the writer's layout, whole and agreeing with itself. The head line
+ * names the marker's head; the second check is named exactly when there are findings, and a ruled finding needs one
+ * that ran; with nothing confirmed the verdict is `accept`; every `not confirmed` finding has all its sub-lines. PURE.
+ */
+export function isWholeRedTeamComment(body) {
+  const shape = writerShape(body);
+  if (!shape) return false;
+  const { rev, head: [, shown, recheck, verdict], count, confirmed, refuted } = shape;
+  return shown === rev.slice(0, 12) && (recheck !== undefined) === count > 0
+    && ((confirmed === 0 && refuted.length === 0) || recheck === 'ok')
+    && (confirmed > 0 || verdict === 'accept')
+    && refuted.every(subs => REFUTED_SUB_LINES_RE.test(subs.join('\n')));
 }
 // The reason excludes every control and line/paragraph separator, so a line other readers split never counts as one.
 const POLICY_CLEAR_LINE_RE = /^Red team not required on this head: [^\p{Cc}\p{Zl}\p{Zp}]*[^\s\p{Cc}][^\p{Cc}\p{Zl}\p{Zp}]*$/u;

@@ -29,8 +29,13 @@ const SEAT_FINDING = { summary: named, category: named, file: textOrNull, line: 
 const SEAT_FINDING_OPTIONAL = { findingClass: v => FINDING_CLASSES.includes(v), classBasis: isText };
 export const seatFindingSaysNo = raw => inForm(raw, SEAT_FINDING, SEAT_FINDING_OPTIONAL) && !couldBeSecurity(raw);
 
+/** The one re-check reason that agrees with "not confirmed". */
+const REFUTED = 'relevant code refutes claim';
+/** The two that contradict it; a stored row carrying one is no "no". */
+const CONTRADICTS_REFUTAL = ['demonstrated break', 'insufficient evidence'];
+
 /** One re-check answer as written: every field of the answer shape, both negatives explicit. */
-const RECHECK_ENTRY = { index: Number.isInteger, confirmed: v => v === false, unverifiable: v => v === false, reason: isText,
+const RECHECK_ENTRY = { index: Number.isInteger, confirmed: v => v === false, unverifiable: v => v === false, reason: v => v === REFUTED,
   filesRead: v => Array.isArray(v) && Array.from(v).every(isText), findingClass: v => FINDING_CLASSES.includes(v), classBasis: isText };
 export const recheckEntrySaysNo = entry => inForm(entry, RECHECK_ENTRY) && !answerCouldBeSecurity(entry);
 
@@ -43,7 +48,7 @@ export const recheckSaysNo = (value, count) => inForm(value, { checks: Array.isA
 const STORED_FINDING = { summary: named, category: named, confirmedByRecheck: v => v === false, couldBeSecurity: v => v === false,
   filesRead: Array.isArray };
 const STORED_FINDING_OPTIONAL = { file: optionalText, line: v => v === null || v === undefined || Number.isInteger(v),
-  impactIfUnfixed: optionalText, failure_scenario: optionalText, recheckReason: optionalText, classBasis: optionalText,
+  impactIfUnfixed: optionalText, failure_scenario: optionalText, recheckReason: v => (v === undefined || v === null || isText(v)) && !CONTRADICTS_REFUTAL.includes(v), classBasis: optionalText,
   recheckOutcome: v => v === undefined || v === 'not confirmed', confirmed: v => v === undefined || v === false,
   unverifiable: v => v === undefined || v === false, confirmedByClaude: v => v === undefined || v === null || typeof v === 'boolean',
   findingClass: v => v === undefined || FINDING_CLASSES.includes(v), alsoClasses: v => v === undefined || Array.isArray(v),
@@ -69,6 +74,8 @@ export const storedCouldBeSecurity = f => f.couldBeSecurity !== false || couldBe
  *  lists a finding that may be one. A row that names no second check is judged by count, list and verdict. PURE. */
 const heldByDetail = r => !(Number.isSafeInteger(r.findingsCount) && r.findingsCount >= 0 && r.findingsCount === r.findings?.length)
   || (r.droppedFindings !== undefined && r.droppedFindings !== 0)
+  // "changes" with nothing listed contradicts itself.
+  || (r.seatVerdict === 'changes' && !r.findings?.length)
   || (r.recheckStatus !== undefined && r.recheckStatus !== 'ok'
     && !(r.recheckStatus === 'not-needed' && Array.isArray(r.findings) && !r.findings.length))
   || (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.some(mayBeBreak)));
@@ -82,6 +89,21 @@ export const redTeamRowUnfinished = r => Array.isArray(r?.findings)
     || r.findings.some(f => f?.confirmedByRecheck === true) || r.ruledResult != null || !r.findings.every(plainObject))
   && !(r.findingsCount === r.findings.length
     && (r.findings.length > 0 || (!heldByDetail(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept')));
+
+/** THE question "is this pass finished and whole?", for one seat row. Planner, guard and resume all ask it. PURE. */
+export const finishedWholeRedTeamSeat = row => completedRedTeamSeat(row) && !redTeamRowUnfinished(row);
+
+/** The finished and whole pass among one head's red-team rows, or null. The newest finished row decides: an older one
+ *  never stands in for it. PURE. */
+export const wholeRedTeamPass = rows => {
+  const last = rows.filter(completedRedTeamSeat).at(-1);
+  return last && finishedWholeRedTeamSeat(last) ? last : null;
+};
+
+/** Two passes on one head came out unfinished (unreadable answer, or a row that does not hold up): no further one is
+ *  started. A call that failed (quota, timeout, error) is not one. PURE. */
+export const redTeamUnfinishedTwice = rows => rows.filter(row => row?.status === 'unparseable'
+  || (completedRedTeamSeat(row) && !finishedWholeRedTeamSeat(row))).length >= 2;
 
 /** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. Only a finished
  *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list, and a row that cannot be read,

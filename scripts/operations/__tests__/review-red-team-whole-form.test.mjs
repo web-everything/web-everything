@@ -6,6 +6,7 @@ import { redTeamBrokePr } from '../../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../../lib/review-security-history.mjs';
 import { isKnownMachineBody } from '../../lib/accept-carry-forward.mjs';
 import { informationalProvenance } from '../../lib/carried-provenance.mjs';
+import { planRedTeamRecovery } from '../../lib/review-red-team-on-skip.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from '../../lib/provider-routing.mjs';
 
 const REPO = 'web-everything/web-everything', PR = 5, REV = 'a'.repeat(40);
@@ -14,11 +15,12 @@ const check = (index = 0) => ({ index, confirmed: false, unverifiable: false, re
   findingClass: 'live-reproduced', classBasis: 'read' });
 const stored = { summary: 'the loop is wrong', category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', couldBeSecurity: false,
   confirmedByRecheck: false, recheckOutcome: 'not confirmed', filesRead: ['a.ts'] };
+const rendered = { ...stored, findingClass: 'live-reproduced', classBasis: 'read', failure_scenario: 'x', recheckReason: 'relevant code refutes claim' };
 const row = (over = {}) => ({ dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: RED_TEAM_SEAT.seat, status: 'ok', provider: 'codex', model: 'm',
   callId: 'c', rev: REV, pr: PR, repo: REPO, recheckStatus: 'ok', confirmedMissCount: 0, foldedVerdict: 'accept', findingsCount: 1, findings: [stored], ...over });
 const trusted = { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } };
 const comment = () => renderRedTeamComment({ pr: PR, rev: REV, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'accept',
-  findings: [{ ...stored, recheckReason: 'relevant code refutes claim' }] });
+  findings: [rendered] });
 const clean = () => renderRedTeamComment({ pr: PR, rev: REV, provider: 'codex', model: 'm', findings: [], recheckStatus: 'not-needed', foldedVerdict: 'accept' });
 const answerNo = value => applyRecheck([found], value)[0].couldBeSecurity === undefined;
 const seatNo = finding => {
@@ -142,6 +144,11 @@ describe('the four places', () => {
     expect(priorRedTeamRow([broke], PR, REV, REPO)).toBe(broke);
   });
 
+  it('a row with a non-empty list whose count does not match is not published', () => {
+    expect(priorRedTeamRow([row({ findingsCount: 2 })], PR, REV, REPO)).toBeNull();
+    expect(rowNo(row({ findingsCount: 2 }))).toBe(false);
+  });
+
   it('a Security line with no finding of its own is no "no" for the history or the carry readers', () => {
     const body = comment().replace('\n1. ', '\n   - Security: possible\n1. ');
     expect(commentNo(body)).toBe(false);
@@ -150,4 +157,118 @@ describe('the four places', () => {
     expect(isKnownMachineBody(comment(), trusted)).toBe(true);
     expect(informationalProvenance(comment(), REV, PR)).toBe(true);
   });
+});
+
+const lineNames = comment().split('\n').map((line, index) => [index, line.slice(0, 40)]).slice(1);
+const without_ = (body, index) => body.split('\n').filter((_, i) => i !== index).join('\n');
+
+describe('only the whole comment is a "no"', () => {
+  it.each(lineNames)('without line %i (%s)', (index) => {
+    expect(commentNo(without_(comment(), index))).toBe(false);
+  });
+
+  it.each([
+    ['no file read', b => b.replace('Files read: a.ts', 'Files read: none')],
+    ['a failed second check', b => b.replace('re-check ok', 're-check error')],
+    ['a pending second check', b => b.replace('re-check ok', 're-check pending')],
+    ['a changes verdict with nothing confirmed', b => b.replace('verdict `accept`', 'verdict `changes`')],
+    ['a needs-human verdict with nothing confirmed', b => b.replace('verdict `accept`', 'verdict `needs-human`')],
+    ['another head in the head line', b => b.replace(`Head \`${'a'.repeat(12)}\``, `Head \`${'b'.repeat(12)}\``)],
+    ['words after the model', b => b.replace('codex/m ·', 'codex/m (partial) ·')],
+    ['another second-check reason', b => b.replace('relevant code refutes claim', 'demonstrated break')],
+    ['no basis for the class', b => b.replace(' (basis: read)', '')],
+  ])('%s', (_name, change) => {
+    const body = change(comment());
+    expect(body).not.toBe(comment());
+    expect(commentNo(body)).toBe(false);
+  });
+
+  it('a clean comment with a changes verdict', () => {
+    expect(commentNo(clean().replace('verdict `accept`', 'verdict `changes`'))).toBe(false);
+  });
+});
+
+describe('an answer that contradicts itself is no "no"', () => {
+  it('"changes" with no finding: the fresh answer publishes nothing', async () => {
+    const w = world({ records: [], verdict: 'changes' });
+    const out = await w.run();
+    expect(out.status, out.reason).toBe('failed');
+    expect(rowNo(w.records[0])).toBe(false);
+    expect(w.posted).toEqual([]);
+  });
+
+  it('"changes" with no finding: the stored row', () => {
+    const bad = row({ findings: [], findingsCount: 0, recheckStatus: 'not-needed', seatVerdict: 'changes', confirmedMissCount: 0 });
+    expect(rowNo(bad)).toBe(false);
+    expect(priorRedTeamRow([bad], PR, REV, REPO)).toBeNull();
+  });
+
+  it.each(['demonstrated break', 'insufficient evidence'])('not confirmed with "%s": the second check and the stored row', reason => {
+    expect(answerNo({ checks: [{ ...check(), reason }] })).toBe(false);
+    expect(rowNo(row({ findings: [{ ...stored, recheckReason: reason }] }))).toBe(false);
+  });
+});
+
+// The real planner, guard and writer; only the outside world is made up.
+const sensitive = { repo: REPO, title: 't', body: '', diffText: 'diff --git a/x b/x\n+x\n', netChangedFiles: ['.github/workflows/ci.yml'],
+  netRenameSources: [], netBasis: { rev: REV } };
+const payload = { verdict: { verdict: 'accept' }, findings: { read: sensitive } };
+const world = ({ records, verdict = 'accept', findings = [] }) => {
+  let status = { repo: REPO, pr: PR, head: REV, status: 'finished', result: 'ran' };
+  const posted = [];
+  const asked = vi.fn(async () => ({ report: { lastMessage: JSON.stringify({ lenses: { 'red-team': { verdict, findings } } }) } }));
+  const io = { env: {}, now: () => Date.parse('2026-12-30T12:00:00Z'), log: () => {},
+    readRecords: () => [...records], append: r => records.push(r),
+    readRedTeamStatus: () => status, readRecoveryComments: () => [], listComments: () => [],
+    redTeamStatus: next => { status = { ...status, ...next, head: REV }; },
+    postComment: ({ body }) => posted.push(body), cliAvailable: () => true,
+    reserveCalls: () => ({ callIds: [`call-${records.length}`], used: 0 }),
+    makeScratch: () => '/nowhere/scratch', writeFile: () => {}, removeScratch: () => {}, readHeadMessage: () => '',
+    writeRawAnswer: () => '/nowhere/raw', runSeat: asked, logTrial: () => true,
+    runRecheck: async () => ({ checks: findings.map((_, i) => check(i)) }) };
+  const run = extra => runRedTeam({ pr: PR, repo: REPO, lanePath: '/lane', env: {}, loopPayload: payload, ...extra }, io);
+  const plan = () => planRedTeamRecovery({ repo: REPO, pr: PR, head: REV, rawWriter: { parsed: status, sha256: 'a'.repeat(64) },
+    newest: payload, evidenceSha256: 'b'.repeat(64), seats: [...records], markers: { retry: false, redispatch: null } },
+  { now: io.now(), env: {}, probe: {}, comments: [], setting: { retryCooldownMin: 30 } });
+  return { io, run, plan, posted, asked, records };
+};
+const stuck = () => row({ findings: [], findingsCount: 1, recheckStatus: 'not-needed', confirmedMissCount: 0 });
+
+describe('an unfinished pass gets one more pass', () => {
+  it('through the planner and the guard; the written row then starts nothing', async () => {
+    const w = world({ records: [stuck()] });
+    expect(w.plan()).toMatchObject({ mode: 'fresh', retry: true });
+    const out = await w.run({ redTeamMode: 'fresh' });
+    expect(out.status, out.reason).toBe('ran');
+    expect(w.asked).toHaveBeenCalledTimes(1);
+    expect(w.records).toHaveLength(2);
+    expect(priorRedTeamRow(w.records, PR, REV, REPO)).toBe(w.records[1]);
+    await w.run();
+    await w.run({ redTeamMode: 'fresh' });
+    w.plan();
+    expect(w.asked).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['through the recovery path', { redTeamMode: 'fresh' }], ['through a normal review', {}]])(
+    'and not a third one when that comes out unfinished too, %s', async (_name, extra) => {
+      const w = world({ records: [stuck()], verdict: 'changes' });
+      const first = await w.run(extra);
+      expect(first.status, first.reason).toBe('failed');
+      await w.run(extra);
+      await w.run();
+      expect(w.asked).toHaveBeenCalledTimes(1);
+      expect(w.plan().mode).toBe('skip');
+      expect(w.posted).toEqual([]);
+    });
+
+  it.each([['a refuted finding', 'changes', [{ ...found, findingClass: 'live-reproduced', classBasis: 'read' }]], ['nothing found', 'accept', []]])(
+    'the real writer and reader keep a genuine "no": %s', async (_name, verdict, findings) => {
+      const w = world({ records: [], verdict, findings });
+      const out = await w.run();
+      expect(out.status, out.reason).toBe('ran');
+      expect(rowNo(w.records[0])).toBe(true);
+      expect(w.posted).toHaveLength(1);
+      expect(commentNo(w.posted[0])).toBe(true);
+      expect(priorRedTeamRow(w.records, PR, REV, REPO)).toBe(w.records[0]);
+    });
 });

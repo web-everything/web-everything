@@ -5,7 +5,7 @@
 import { BOUNCE_PREFIX, basisLineOf } from '../conveyor/mechanical-round-cap.mjs';
 import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
 import { CONVERTED_ADVISORY_NOTE_MARKER } from './review-escalation.mjs';
-import { isWriterRedTeamComment, parseRedTeamComment } from './red-team-gate.mjs';
+import { isWholeRedTeamComment, parseRedTeamComment } from './red-team-gate.mjs';
 import { storedCouldBeSecurity } from './review-red-team-policy.mjs';
 
 /** What a review comment looks like, with or without its mark. */
@@ -30,7 +30,7 @@ const MARK = / Security findings: (none|seen)\.(?: Full-review anchor: `[0-9a-f]
  *  unverifiable, unrated or security finding. A re-check that could not run is a possible break, as the stored row with
  *  `recheckStatus: 'error'` is. */
 const redTeamCommentCounts = (p, body) => Boolean(p.shapedLines.length)
-  || !(p.policyClear || (p.completedReview && isWriterRedTeamComment(body)))
+  || !(p.policyClear || (p.completedReview && isWholeRedTeamComment(body)))
   || p.findings.some(f => f.confirmed || f.recheckOutcome === 'unverifiable' || f.category === 'uncategorised' || storedCouldBeSecurity(f));
 
 /**

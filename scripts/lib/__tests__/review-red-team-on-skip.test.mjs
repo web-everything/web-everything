@@ -133,7 +133,7 @@ const SECURITY_SCAN_FILES = [
 const SECURITY_SCAN_ALLOWLIST = [
   { file: "scripts/lib/red-team-run-result.mjs", text: "const [category, , , , , , findingClass, , alsoClasses, securityReachableToday] = parsed;", reason: "predicate-input" },
   { file: "scripts/lib/red-team-run-result.mjs", text: "return isSecurityFinding({ category, findingClass, alsoClasses, securityReachableToday });", reason: "predicate-input" },
-  { file: "scripts/operations/review-extra-seats.mjs", text: "import { failedRedTeamRetry, completedRedTeamSeat, redTeamStatusWithoutRun, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate, storedRedTeamSecurity, isSecurityFinding } from '../lib/red-team-run-result.mjs';", reason: "predicate-input" },
+  { file: "scripts/operations/review-extra-seats.mjs", text: "import { failedRedTeamRetry, redTeamStatusWithoutRun, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate, storedRedTeamSecurity, isSecurityFinding } from '../lib/red-team-run-result.mjs';", reason: "predicate-input" },
   { file: "scripts/operations/review-extra-seats.mjs", text: "export const CLAUDE_SEAT_FOR_CATEGORY = Object.freeze({ security: 'judgeSecurity' });", reason: "miss-attribution" },
   { file: "scripts/operations/review-extra-seats.mjs", text: "const CLAUDE_SEAT_LENS = Object.freeze({ judge: 'correctness', judgeSecurity: 'security' });", reason: "enum-constant" },
   { file: "scripts/operations/review-extra-seats.mjs", text: "export const RED_TEAM_CATEGORIES = Object.freeze(['failing-input', 'edge-case', 'security']);", reason: "enum-constant" },

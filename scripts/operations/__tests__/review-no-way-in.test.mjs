@@ -482,7 +482,8 @@ describe('a security finding and a possible break are remembered', () => {
     const { confirmedByRecheck: _c, ...unchecked } = BREAK;
     const states = [
       ['confirmed', { ...unchecked, confirmedByRecheck: true }, 'ok', true],
-      ['not confirmed', { ...unchecked, couldBeSecurity: false, confirmedByRecheck: false, filesRead: ['a.ts'], recheckReason: 'did not happen' }, 'ok', false],
+      ['not confirmed', { ...unchecked, couldBeSecurity: false, confirmedByRecheck: false, filesRead: ['a.ts'], recheckReason: 'relevant code refutes claim',
+        findingClass: 'live-reproduced', classBasis: 'read', failure_scenario: 'it stops' }, 'ok', false],
       ['unverifiable', { ...unchecked, unverifiable: true }, 'error', true],
       ['nothing found', null, 'not-needed', false],
     ];
@@ -697,7 +698,8 @@ describe('a security finding and a possible break are remembered', () => {
 
   /** Finish a red-team pass over one unconfirmed finding, keeping what it stores and posts. */
   async function storePass(summary) {
-    const found = { summary, category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', failure_scenario: 'x' };
+    const found = { summary, category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', failure_scenario: 'x',
+      findingClass: 'live-reproduced', classBasis: 'read' };
     const rows = [], posted = [];
     const io = { env: ON, log: vi.fn(), readRecords: () => [], append: r => rows.push(r), listComments: () => [],
       postComment: ({ body }) => posted.push({ body }) };
@@ -733,7 +735,10 @@ describe('a security finding and a possible break are remembered', () => {
     expect(hadSecurityFinding([redTeam([finding])])).toBe(true);
     const no = { ...finding, couldBeSecurity: false };
     expect(redTeamBrokePr(rows([no]), pr, repo)).toBe(false);
-    expect(hadSecurityFinding([redTeam([no])])).toBe(false);
+    // A comment is read as a "no" only when whole: every sub-line there.
+    const whole = { classBasis: 'read', failure_scenario: 'it stops', recheckReason: 'relevant code refutes claim', ...no };
+    expect(hadSecurityFinding([redTeam([no])])).toBe(true);
+    expect(hadSecurityFinding([redTeam([whole])])).toBe(false);
   });
 
   it('an older row or comment with no findings stays a no', () => {
