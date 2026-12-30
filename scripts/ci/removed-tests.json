@@ -39,10 +39,6 @@
     "reason": "The script it tests was used by nothing and is gone.",
     "replacedBy": null
   },
-  "scripts/lib/__tests__/micro-decision-surface.test.mjs": {
-    "reason": "The script it tests was used by nothing and is gone.",
-    "replacedBy": null
-  },
   "scripts/lib/__tests__/never-public.test.mjs": {
     "reason": "The script it tests was used by nothing and is gone.",
     "replacedBy": null
