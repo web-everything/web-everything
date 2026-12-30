@@ -189,6 +189,8 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
       '<template is="if"><!-- </template>',
       '<template is="if"><textarea></template></textarea>',
       '<template is="if"><textarea\u00a0></template></textarea></template>',
+      '<template is="if"><noscript></template></noscript>',
+      '<template is="if"><svg><![CDATA[ > </template>]]></svg>',
       '<template is="if"><script>"</template>"</script>',
       '<template is="if"><textarea></template>',
       '<template is="if"><textarea></textarea x="></template></textarea></template>',
@@ -208,6 +210,8 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
       '<template is="if"><textarea></textarea data-x="<template>">{{a}}</template>',
       '<template is="if"><style>/* <template> </styled> */</style>{{a}}</template>',
       '<template is="if"><b title="<template>">{{a}}</b></template>',
+      '<template is="if"><p>10\u00a0€, 1\u202f000</p></template>',
+      '<template is="if"><b title="a\u00a0b">{{a}}</b></template>',
     ]) expect(load(input), input).not.toThrow();
   });
 

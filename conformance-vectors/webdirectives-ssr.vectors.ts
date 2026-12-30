@@ -1426,12 +1426,13 @@ const textOnly = /^(?:textarea|title|script|style|xmp|iframe|noembed|noframes)$/
  */
 function templatesPaired(input: string): boolean {
   // In order: a comment (`<!-->` closes itself), an unclosed one, an element that holds text only, up to its end tag, a
-  // tag with its quoted values, other `<!`/`<?`/`</` text up to `>`, and any other character.
+  // tag with its quoted values, other `<!`/`<?`/`</` text up to `>`, and any other character. Between the parts of a tag
+  // only HTML's own spaces count: `\s` would also take a no-break space.
   const token =
-    /<!--(?:-?>|[\s\S]*?--!?>)|(<!--)|<(textarea|title|script|style|xmp|iframe|noembed|noframes)(?=[\s/>])(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*>([\s\S]*?)<\/\2(?=[\s/>])(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*>|<(\/?)([A-Za-z][^\s/>]*)(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*(>)?|<[!?/][^>]*>|[\s\S]/gi;
-  // `\s` also takes spaces that are none in HTML, such as a no-break space.
-  if (/[^\S\t\n\f\r ]/.test(input)) return false;
-  const drawn = /<(?:svg|math)(?=[\s/>])/i.test(input);
+    /<!--(?:-?>|[\s\S]*?--!?>)|(<!--)|<(textarea|title|script|style|xmp|iframe|noembed|noframes)(?=[\t\n\f\r />])(?:=[\t\n\f\r ]*"[^"]*"|=[\t\n\f\r ]*'[^']*'|=(?![\t\n\f\r ]*["'])|[^>=])*>([\s\S]*?)<\/\2(?=[\t\n\f\r />])(?:=[\t\n\f\r ]*"[^"]*"|=[\t\n\f\r ]*'[^']*'|=(?![\t\n\f\r ]*["'])|[^>=])*>|<(\/?)([A-Za-z][^\t\n\f\r />]*)(?:=[\t\n\f\r ]*"[^"]*"|=[\t\n\f\r ]*'[^']*'|=(?![\t\n\f\r ]*["'])|[^>=])*(>)?|<[!?/][^>]*>|[\s\S]/gi;
+  // Forms that a parser reads by rules of their own. `<plaintext>` stays allowed: a case of a refusal is about it.
+  if (/<noscript(?=[\t\n\f\r />])|<!\[CDATA\[/i.test(input)) return false;
+  const drawn = /<(?:svg|math)(?=[\t\n\f\r />])/i.test(input);
   let open = 0;
   for (const [, unclosed, holder, text, slash, name, end] of input.matchAll(token)) {
     if (unclosed || (name && !end)) return false;
@@ -1439,7 +1440,7 @@ function templatesPaired(input: string): boolean {
     // A comment in a script can hide its end tag, a first end tag can be broken, and in a drawing or a formula these
     // elements hold tags after all.
     if (holder && ((drawn && text.includes('<')) || (/^script$/i.test(holder) && text.includes('<!--'))
-      || new RegExp(`</${holder}(?=[\\s/>])`, 'i').test(text))) return false;
+      || new RegExp(`</${holder}(?=[\\t\\n\\f\\r />])`, 'i').test(text))) return false;
     if (name?.toLowerCase() !== 'template') continue;
     open += slash ? -1 : 1;
     if (open < 0) return false;
