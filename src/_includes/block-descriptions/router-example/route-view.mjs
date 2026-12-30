@@ -43,6 +43,9 @@ function addressFrom(answer, here) {
   return null;
 }
 
+/** The answer of a leave guard: does the person stay? An address counts as a no to this step. */
+const isNo = (answer) => answer === false || typeof answer === 'string';
+
 /** The view that holds this element, under whatever element name it is registered. */
 function viewAround(element) {
   let at = element;
@@ -64,7 +67,7 @@ export class RouteViewElement extends HTMLElement {
   #where = null; // the last visit and where it leads to, until its page is drawn and told, or cleared
   #coming = null; // a navigation that is intercepted, and whose handler has not run yet
   #newest = null; // the last step of any kind, also one that is left to the browser
-  #asking = null; // the step that the leave guard is asked about right now
+  #asking = null; // the open question of the leave guard, one also when the guard navigates and is asked again within it: see #ask
   #gone = true; // new, or taken out with its content given up, and no visit has begun since
 
   connectedCallback() {
@@ -78,7 +81,7 @@ export class RouteViewElement extends HTMLElement {
     // Moved between a navigation and its handler, as at currententrychange: the handler draws the page, once.
     if (this.#coming && !this.#coming.signal.aborted) { this.#latest = this.#coming; return; }
     // Moved by the leave guard: nothing is loaded before its answer is known. After a no, the page stays as it is.
-    if (this.#asking && !this.#asking.signal.aborted) { this.#latest = this.#asking; return; }
+    if (this.#asking) { this.#asking.moved = true; this.#latest = this.#asking.event; return; }
     this.#load();
   }
 
@@ -184,6 +187,7 @@ export class RouteViewElement extends HTMLElement {
     if (this.#newest !== event) return; // a listener to route-load-end has navigated on
     // An earlier listener has cancelled it, or it leads to no page: a download, or an address for another program, as mailto:
     if (event.defaultPrevented || event.downloadRequest != null || /^(?!https?:|file:|blob:|about:)/.test(event.destination.url)) { this.#recover(event); return; }
+    if (this.#asking) this.#asking.moved = false; // this step brings the page, or #recover does once it comes to nothing
     // A form sent with POST and a step to another site go their normal way.
     if (!event.canIntercept || event.formData) return;
     this.#latest = event;
@@ -210,15 +214,11 @@ export class RouteViewElement extends HTMLElement {
     // person and its page is on the screen.
     const leave = own || !event.cancelable || !this.#nodes.length ? undefined : this.#named(guards, shown?.definition.guardLeave, 'route:guard-leave');
     if (leave) {
-      this.#asking = event;
-      let answer;
-      try { answer = leave({ ...to.target, info: event.info }, shown.target); } finally { this.#asking = null; }
-      if (event.signal.aborted) return; // the guard has navigated on by itself
+      const answer = this.#ask(event, () => leave({ ...to.target, info: event.info }, shown.target));
+      if (event.signal.aborted) return; // the guard has begun a step by itself: that one counts, also when it leads to no page
       if (typeof answer?.then === 'function') report('a leave guard answers at once; a promise cannot hold the person');
-      if (answer === false || typeof answer === 'string') {
+      if (isNo(answer)) {
         event.preventDefault();
-        // The visit that this step has ended is over: started again, it would take away the page that the person stays on.
-        if (this.#where) this.#where.failed = true;
         if (!this.isConnected) return; // the guard has taken the view out: nobody is sent on, and the page does not move
         this.#stay();
         const address = addressFrom(answer, left);
@@ -245,6 +245,38 @@ export class RouteViewElement extends HTMLElement {
         await this.#visit(event, to, visit, { stays, place, goes: true }).finally(() => { if (this.#latest === event) this.#stay(); });
       },
     });
+  }
+
+  /**
+   * Asks the leave guard. A guard that navigates by itself may be asked again before it has answered: all that is one
+   * question. A no hangs on the visit that the step has ended: it never starts again, whoever asks. Only when the first
+   * call has answered is it decided, here, whether a view that was moved meanwhile loads the page of the present address.
+   */
+  #ask(event, call) {
+    const first = !this.#asking;
+    const asking = this.#asking ??= { event, moved: false, no: false };
+    const [outer, ended] = [asking.event, this.#where];
+    asking.event = event;
+    try {
+      const answer = call();
+      if (isNo(answer)) {
+        asking.no = true;
+        if (ended) ended.failed = true;
+      }
+      return answer;
+    } finally { // also when the guard throws
+      asking.event = outer;
+      if (first) this.#asking = null;
+      // As long as a step goes on, that one counts. A no to this very step ends it only after this.
+      if (first && this.isConnected && (event.signal.aborted ? this.#latest.signal?.aborted : asking.no)) {
+        const shown = !asking.no && this.#shown?.target.url;
+        // Owed is a visit that no no has ended, a page that was moved before all of it was drawn, and that of an address
+        // that has changed while the view was out.
+        const owed = this.#where ? !this.#where.failed || this.#where.drawing : shown && !samePage(new URL(location.href), shown);
+        if (!owed) this.#stay();
+        else if (asking.moved) this.#load();
+      }
+    }
   }
 
   /**

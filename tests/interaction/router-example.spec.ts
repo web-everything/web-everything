@@ -1370,6 +1370,25 @@ test.describe('a step ends the visit under way and comes to nothing: the visit s
     });
   });
 
+  test('the person chooses to stay when the browser asks: a first load stays ended until the next step', async ({ page }) => {
+    await open(page, '/app/asked', { first: () => { (window as any).prepare = (t: any) => { t.answer = t.wait; }; } });
+    await waiting(page, 1);
+    await page.evaluate(() => {
+      addEventListener('beforeunload', (event) => event.preventDefault(), { once: true });
+      document.body.insertAdjacentHTML('afterbegin', '<a id="out" href="https://other.example/slow">out</a>');
+    });
+    const kinds: string[] = [];
+    page.once('dialog', (dialog) => { kinds.push(dialog.type()); void dialog.dismiss(); });
+    await page.locator('#out').click({ noWaitAfter: true }); // a real click: the browser asks only a person who has used the page
+    await poll(() => kinds).toEqual(['beforeunload']);
+    await settled(page);
+    await answer(page, 0, true); // too late: this visit is over
+    await settled(page);
+    expect([await opened(page), await views(page), await path(page)]).toEqual([1, [''], '/app/asked']);
+    await go(page, '/app/b');
+    await shows(page, 'b');
+  });
+
   test('a download', async ({ page }) => {
     await visiting(page);
     await pressLink(page, { href: '/app/file', download: 'x.txt' });
@@ -3656,6 +3675,349 @@ test.describe('a view that is taken out of the document', () => {
       expect([await views(page), await page.locator('#typed').count()]).toEqual([['leave'], 1]);
     });
   }
+
+  for (const moves of [false, true]) {
+    for (const says of ['false', '"/app/b"', 'true']) {
+      for (const under of ['/app/asked', '/app/loaded']) {
+        test(`a leave guard starts a download${moves ? ', moves the view' : ''} and answers ${says}: ${under} under way`, async ({ page }) => {
+          await open(page, '/app/leave');
+          await shows(page, 'leave');
+          await page.evaluate(() => { document.querySelector('route-view h1')!.insertAdjacentHTML('beforeend', '<b id="typed"></b>'); });
+          await set(page, 'answer', 't.wait');
+          await set(page, 'load', 't.wait');
+          await start(page, under);
+          await waiting(page, 1);
+          const before = await path(page);
+          await set(page, 'leave', `() => {
+            t.asked2 = (t.asked2 ?? 0) + 1;
+            const link = Object.assign(document.createElement('a'), { href: '/app/file', download: 'x.txt' });
+            document.body.append(link); link.click(); link.remove();
+            ${moves ? 'document.body.append(document.querySelector("route-view"));' : ''}
+            return ${says};
+          }`);
+          await start(page, '/app/a');
+          await settled(page);
+          expect(await read(page, 'asked2')).toBe(1);
+          expect([await views(page), await path(page), await page.locator('#typed').count()]).toEqual([['leave'], before, 1]);
+          const again = says === 'true'; // after a yes the ended visit starts again, as after any download
+          expect(await opened(page)).toBe(again ? 2 : 1);
+          await page.evaluate((value) => { for (const one of (window as any).t.open) one.resolve(value); }, under === '/app/asked' ? true : 'late');
+          await settled(page);
+          if (again) await shows(page, under.slice(5));
+          else expect([await views(page), await page.locator('#typed').count()]).toEqual([['leave'], 1]);
+        });
+      }
+    }
+  }
+
+  /** /app/asked is under way over the page /app/leave. The guard runs `code`, and then answers `says`. */
+  const leaving = async (page: Page, code: string, says: string) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await set(page, 'answer', 't.wait');
+    await start(page, '/app/asked');
+    await waiting(page, 1);
+    await page.evaluate(() => {
+      const { navigation } = window as any;
+      (window as any).move = () => document.body.append(document.querySelector('route-view')!);
+      (window as any).file = () => { const a = Object.assign(document.createElement('a'), { href: '/app/file', download: 'x.txt' }); document.body.append(a); a.click(); a.remove(); };
+      (window as any).none = () => {
+        // Added now, it comes after the view's own listener, also when the view was put back before.
+        navigation.addEventListener('navigate', (event: any) => event.preventDefault(), { once: true });
+        navigation.navigate('/app/none').committed.catch(() => {});
+      };
+    });
+    await set(page, 'leave', `() => { ${code}; ${says} }`);
+    await start(page, '/app/a');
+    await settled(page);
+  };
+
+  for (const [how, code] of [
+    ['begins a step that a listener cancels, and moves the view', 'none(); move()'],
+    ['moves the view, and begins a step that a listener cancels', 'move(); none()'],
+    ['starts a download while the view is out', 'const view = document.querySelector("route-view"); view.remove(); file(); document.body.append(view)'],
+  ]) {
+    for (const says of ['return true', 'return false', 'throw new Error("no answer")']) {
+      test(`a leave guard ${how}: ${says}`, async ({ page }) => {
+        await leaving(page, code, says);
+        const again = says !== 'return false';
+        expect([await opened(page), await views(page), await path(page)]).toEqual([again ? 2 : 1, ['leave'], '/app/asked']);
+        await page.evaluate(() => { for (const one of (window as any).t.open) one.resolve(true); });
+        await settled(page);
+        await shows(page, again ? 'asked' : 'leave');
+      });
+    }
+  }
+
+  for (const [how, code] of [['', 'navigation.navigate("/app/b"); move()'], [' after that', 'move(); navigation.navigate("/app/b")']]) {
+    for (const says of ['true', 'false']) {
+      test(`a leave guard that moves the view and navigates by itself${how}, and answers ${says}: that page is shown`, async ({ page }) => {
+        await leaving(page, `if (t.sent) return true; t.sent = true; ${code}`, `return ${says}`);
+        await shows(page, 'b');
+        await answer(page, 0, true); // too late: this visit is over
+        await settled(page);
+        expect([await opened(page), await views(page), await path(page)]).toEqual([1, ['b'], '/app/b']);
+      });
+    }
+  }
+
+  for (const says of ['true', 'false']) {
+    test(`a leave guard navigates by itself to a page that is still loading, moves the view, and answers ${says}: that page comes`, async ({ page }) => {
+      await leaving(page, `if (t.sent) return true; t.sent = true; t.load = t.wait; navigation.navigate('/app/loaded').finished.catch(() => {}); t.before = t.open.length; move()`, `return ${says}`);
+      expect(await read(page, 'before')).toBe(2); // its loader runs already when the view is moved
+      const last = await opened(page) - 1; // started again after the move, or the one from before
+      expect(await page.evaluate((at) => (window as any).t.open[at].signal.aborted, last)).toBe(false);
+      await answer(page, last, 'data');
+      await shows(page, 'loaded');
+      await answerOthers(page, last, true); // too late: these visits are over
+      await settled(page);
+      expect([await views(page), await path(page)]).toEqual([['loaded'], '/app/loaded']);
+    });
+  }
+
+  for (const under of [true, false]) {
+    test(`a leave guard says no to a step of its own, moves the view, and then says yes: the page stays${under ? '' : ', with no visit under way'}`, async ({ page }) => {
+      await open(page, '/app/leave');
+      await shows(page, 'leave');
+      if (under) {
+        await set(page, 'answer', 't.wait');
+        await start(page, '/app/asked');
+        await waiting(page, 1);
+      }
+      await page.evaluate(() => { document.querySelector('route-view h1')!.insertAdjacentHTML('beforeend', '<b id="typed"></b>'); });
+      await set(page, 'leave', `() => {
+        if (t.sent) return false;
+        t.sent = true;
+        navigation.navigate('/app/b').committed.catch(() => {});
+        document.body.append(document.querySelector('route-view'));
+        return true;
+      }`);
+      await start(page, '/app/a');
+      await settled(page);
+      expect([await opened(page), await views(page), await page.locator('#typed').count()]).toEqual([under ? 1 : 0, ['leave'], 1]);
+    });
+  }
+
+  for (const says of ['true', 'false']) {
+    test(`a leave guard is asked within its own question, starts a download there and moves the view; the outer answer ${says} counts`, async ({ page }) => {
+      await leaving(page, `if (t.sent) { file(); move(); return true; }
+        t.sent = true;
+        navigation.navigate('/app/b').committed.catch(() => {});
+        t.before = t.open.length`, `return ${says}`);
+      expect(await read(page, 'before')).toBe(1); // nothing is loaded before the outer answer
+      const again = says === 'true';
+      expect([await opened(page), await views(page), await path(page)]).toEqual([again ? 2 : 1, ['leave'], '/app/asked']);
+      await page.evaluate(() => { for (const one of (window as any).t.open) one.resolve(true); });
+      await settled(page);
+      await shows(page, again ? 'asked' : 'leave');
+    });
+  }
+
+  test('a no at the third step within one question counts for the first: the page with unsaved text stays', async ({ page }) => {
+    await leaving(page, `t.level = (t.level ?? 0) + 1;
+      if (t.level === 1) { navigation.navigate('/app/b').committed.catch(() => {}); move(); return true; }
+      if (t.level === 2) { navigation.navigate('/app/part').committed.catch(() => {}); return true; }
+      file()`, 'return false');
+    expect(await read(page, 'level')).toBe(3);
+    await answer(page, 0, true); // too late: this visit is over
+    await settled(page);
+    expect([await opened(page), await views(page), await path(page)]).toEqual([1, ['leave'], '/app/asked']);
+  });
+
+  test('a leave guard navigates by itself to a page that is still loading, and says no: that page starts again after a later download', async ({ page }) => {
+    await leaving(page, `if (t.sent) return true; t.sent = true; t.load = t.wait; navigation.navigate('/app/loaded').finished.catch(() => {})`, 'return false');
+    expect(await opened(page)).toBe(2);
+    await pressLink(page, { href: '/app/file', download: 'x.txt' });
+    await waiting(page, 3);
+    await answer(page, 2, 'data');
+    await shows(page, 'loaded');
+  });
+
+  for (const says of ['true', 'false']) {
+    test(`a leave guard moves the view, navigates by itself to a page with a loader, and answers ${says}: the loader runs once`, async ({ page }) => {
+      await leaving(page, `if (t.sent) return true; t.sent = true; t.load = t.wait; file(); move(); navigation.navigate('/app/loaded').finished.catch(() => {})`, `return ${says}`);
+      expect([await opened(page), await page.evaluate(() => (window as any).t.loads.length)]).toEqual([2, 1]);
+      await answer(page, 1, 'data');
+      await shows(page, 'loaded');
+    });
+  }
+
+  test('a leave guard moves the view when it is asked again within its question, and says yes to both: the loader of the new page runs once', async ({ page }) => {
+    await leaving(page, `if (t.sent) { move(); return true; } t.sent = true; t.load = t.wait; navigation.navigate('/app/loaded').finished.catch(() => {})`, 'return true');
+    expect([await opened(page), await page.evaluate(() => (window as any).t.loads.length)]).toEqual([2, 1]);
+    await answer(page, 1, 'data');
+    await shows(page, 'loaded');
+  });
+
+  test('a leave guard moves the view, goes to another site and says yes: nothing is loaded while that step goes on', async ({ page }) => {
+    const held: Route[] = [];
+    await page.route('https://other.example/slow', (route) => { held.push(route); });
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await set(page, 'answer', 't.wait');
+    await start(page, '/app/asked');
+    await waiting(page, 1);
+    await set(page, 'leave', `() => {
+      document.body.append(document.querySelector('route-view'));
+      location.href = 'https://other.example/slow';
+      return true;
+    }`);
+    // The spec cannot ask the page while it is being left: the page tells it.
+    const seen = page.waitForEvent('console', (message) => message.text().startsWith('seen'));
+    await page.evaluate(() => {
+      setTimeout(async () => {
+        const { t, navigation } = window as any;
+        const { committed, finished } = navigation.navigate('/app/a');
+        committed.catch(() => {}); finished.catch(() => {});
+        for (let turn = 0; turn < 8; turn += 1) await new Promise((next) => { setTimeout(next); });
+        console.info('seen', t.open.length, t.views()[0]);
+      });
+    });
+    expect((await seen).text()).toBe('seen 1 leave');
+    await poll(() => held.length).toBe(1);
+    await held[0].fulfill({ status: 204 }).catch(() => {});
+  });
+
+  test('a page that is moved by its leave guard while it is drawn, and stays after a no, is drawn anew', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => {
+      let once = true;
+      customElements.define('goes-on', class extends HTMLElement { // it navigates as its page goes, before the new one stands
+        disconnectedCallback() { if (once) { once = false; (window as any).navigation.navigate('/app/a').committed.catch(() => {}); } }
+      });
+    });
+    await add(page, '<template route="/app/x"><h1>x</h1><goes-on></goes-on></template><template route="/app/y" route:guard-leave="leave"><h1>y</h1></template>');
+    await go(page, '/app/x');
+    await set(page, 'leave', '() => { document.body.append(document.querySelector("route-view")); return false; }');
+    await start(page, '/app/y');
+    await shows(page, 'y');
+    await settled(page);
+    expect([await views(page), await path(page)]).toEqual([['y'], '/app/y']);
+  });
+
+  for (const says of ['true', 'false']) {
+    test(`a leave guard takes the view out, writes another address and puts it back, and answers ${says}: ${says === 'true' ? 'the page of that address comes' : 'the page stays'}`, async ({ page }) => {
+      await open(page, '/app/leave');
+      await shows(page, 'leave');
+      await set(page, 'leave', `() => { const view = document.querySelector('route-view'); view.remove(); history.pushState(null, '', '/app/b'); document.body.append(view); return ${says}; }`);
+      await start(page, '/app/a');
+      await settled(page);
+      expect([await views(page), await path(page)]).toEqual([[says === 'true' ? 'b' : 'leave'], '/app/b']);
+    });
+  }
+
+  /**
+   * Every order of at most two of: navigate, move the view, a step that comes to nothing; then yes or no. A step to
+   * another page asks the guard again, up to three deep. What must come out is worked out here from the rules alone.
+   */
+  type Plan = { does: ('go' | 'move' | 'nothing')[]; yes: boolean; next?: Plan };
+  const plans = (depth: number): Plan[] => {
+    const one = ['go', 'move', 'nothing'] as const;
+    const orders: Plan['does'][] = [[], ...one.map((a) => [a]), ...one.flatMap((a) => one.filter((b) => b !== a).map((b) => [a, b]))];
+    return orders.flatMap((does) => [true, false].flatMap((yes): Plan[] => {
+      if (!does.includes('go')) return [{ does, yes }];
+      return depth === 1 ? [] : plans(depth - 1).map((next) => ({ does, yes, next }));
+    }));
+  };
+  for (const under of [true, false]) {
+    for (const first of [...new Set(plans(3).map((plan) => `${plan.does.join(', ') || 'only answer'}: ${plan.yes ? 'yes' : 'no'}`))]) {
+      test(`after a no the page stays, in every order up to three steps deep${under ? ', with a visit under way' : ''}: ${first}`, async ({ page }) => {
+        await open(page, '/app/leave', { first: cancelling });
+        await shows(page, 'leave');
+        await set(page, 'answer', 't.wait');
+        const chosen = plans(3).filter((plan) => `${plan.does.join(', ') || 'only answer'}: ${plan.yes ? 'yes' : 'no'}` === first);
+        expect(chosen.length).toBeGreaterThan(0);
+        const wrong = await page.evaluate(async ([all, busy]) => {
+          const { t, navigation } = window as any;
+          const pages = ['a', 'b', 'part'];
+          const { port1, port2 } = new MessageChannel(); // many turns: a timer would wait longer each time
+          const rest = async () => { for (let turn = 0; turn < 6; turn += 1) await new Promise((next) => { port1.onmessage = next; port2.postMessage(0); }); };
+          const to = (name: string) => { const { committed, finished } = navigation.navigate(`/app/${name}`); committed.catch(() => {}); finished.catch(() => {}); };
+          const faults: string[] = [];
+          for (const plan of all) {
+            t.leave = () => true;
+            to('b');
+            await rest();
+            to('leave');
+            await rest();
+            document.querySelector('route-view h1')!.insertAdjacentHTML('beforeend', '<b id="typed"></b>');
+            if (busy) { to('asked'); await rest(); }
+            const [opened, asks] = [t.open.length, { was: 0, due: 0 }];
+
+            // What the rules say: the visit that counts, and whether a no has ended it.
+            let visit = busy ? { page: 'asked', over: false } : null;
+            const steps: { ended: boolean }[] = [];
+            const expected = (now: any, depth: number) => {
+              steps.forEach((step) => { step.ended = true; });
+              const step = { ended: false };
+              steps.push(step);
+              const under = visit;
+              asks.due += 1;
+              for (const what of now.does) {
+                if (what === 'nothing') steps.forEach((one) => { one.ended = true; });
+                if (what === 'go') { if (visit?.page === 'leave' || !visit || visit.page === 'asked') expected(now.next, depth + 1); }
+              }
+              if (!now.yes) { if (under) under.over = true; } else if (!step.ended) visit = { page: pages[depth], over: false };
+            };
+            expected(plan, 0);
+            const end = visit as null | { page: string; over: boolean };
+
+            const levels: any[] = [];
+            for (let at = plan as any; at; at = at.next) levels.push(at);
+            let level = 0;
+            t.leave = () => {
+              asks.was += 1;
+              const depth = level;
+              level += 1;
+              for (const what of levels[depth].does) {
+                if (what === 'move') document.body.append(document.querySelector('route-view')!);
+                if (what === 'go') to(pages[depth + 1]);
+                if (what === 'nothing') { (window as any).cancel = 'earlier'; to('none'); (window as any).cancel = null; }
+              }
+              return levels[depth].yes;
+            };
+            to('a');
+            await rest();
+            const again = end?.page === 'asked' && !end.over ? 1 : 0; // the ended visit starts again, once
+            const restarted = t.open.length - opened;
+            t.open.forEach((one: any) => { if (!one.ended) one.resolve(true); }); // also the ones that are over
+            await rest();
+            const shown = !end || end.over ? 'leave' : end.page;
+            const typed = document.querySelectorAll('#typed').length;
+            const got = [t.views()[0], location.pathname, typed, restarted, asks.was];
+            const right = [shown, `/app/${end?.page ?? 'leave'}`, shown === 'leave' ? 1 : 0, again, asks.due];
+            if (JSON.stringify(got) !== JSON.stringify(right)) faults.push(`${JSON.stringify(plan)}: ${JSON.stringify(got)}, not ${JSON.stringify(right)}`);
+          }
+          return faults;
+        }, [chosen, under] as const);
+        expect(wrong.slice(0, 5)).toEqual([]);
+      });
+    }
+  }
+
+  test('a leave guard starts a download and says no during a step back: the page stays at its place', async ({ page }) => {
+    await open(page, '/app/asked');
+    await go(page, '/app/leave');
+    await shows(page, 'leave');
+    await page.evaluate(() => {
+      const tall = document.createElement('div');
+      tall.style.height = '9000px';
+      document.body.append(tall);
+    });
+    await scroll(page, 400);
+    await set(page, 'answer', 't.wait');
+    await startStep(page, -1);
+    await waiting(page, 1);
+    await page.evaluate(() => scrollTo({ top: 100, behavior: 'instant' })); // as a browser may do for the step back
+    await set(page, 'leave', `() => {
+      const a = Object.assign(document.createElement('a'), { href: '/app/file', download: 'x.txt' });
+      document.body.append(a); a.click(); a.remove();
+      return false;
+    }`);
+    await start(page, '/app/a');
+    await settled(page);
+    expect([await views(page), await place(page)]).toEqual([['leave'], 400]);
+  });
 
   test('starts the visit under way again when the leave guard moves it and says yes, and the step is then cancelled', async ({ page }) => {
     await open(page, '/app/leave');
