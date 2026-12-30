@@ -1,11 +1,12 @@
 // Synthetic, producer-checked threads; these are not captured incident threads.
+import { gqlAccount } from '../helpers/our-account-facts.mjs';
 import { buildNoteComment } from '../../../conveyor/reconcile-note-comment.mjs';
 import { buildExhaustedRetryRecoveredComment } from '../../../conveyor/exhausted-retry-recovered-comment.mjs';
 import { buildVerdictCarriedMarker } from '../../review-verdict-carried-marker.mjs';
 import { redTeamGateMarker } from '../../red-team-gate.mjs';
 
 export const A = '1'.repeat(40), B = '2'.repeat(40), C = '3'.repeat(40), D = '4'.repeat(40);
-export const trusted = body => ({ body, viewerDidAuthor: true, author: { login: 'web-everything' } });
+export const trusted = body => ({ body, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 export const accepted = (sha = A) => trusted(`✅ review — accepted\n<!-- reviewed-sha: ${sha} -->`);
 export const note = (kind = 'referral-hold-auto-resolved', text, prNumber = 9) => {
   text ??= kind === 'timeout-retry-fallback-heal' ? `PR #${prNumber}: timeout retry ineligible (log-unreadable); falling back to ordinary ci-heal (1 of 3 attempts spent)` : `referral hold auto-resolved — no referral finding exists on head ${A.slice(0, 9)}; no ruling is owed; the head's one finished review is resumed once`;

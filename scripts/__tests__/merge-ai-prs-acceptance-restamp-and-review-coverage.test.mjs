@@ -8,6 +8,7 @@
  *   question (#3343) — all exported from `scripts/merge-ai-prs.mjs` (plus one from
  *   `scripts/lib/review-escalation.mjs`).
  */
+import { gqlAccount, restAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -394,7 +395,7 @@ describe('#3184 — the drain records a fingerprint READ MISS instead of collaps
 
   it('a marker-less accept never reports an owed fingerprint read', () => {
     const view = acceptanceView();
-    view.comments = [{ viewerDidAuthor: true, body: `<!-- reviewed-sha: ${REVIEWED} -->` }];
+    view.comments = [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${REVIEWED} -->` }];
     const netDiff = vi.fn();
     expect(readDrainAcceptance({ ...acceptanceOptions(view), netDiff, carrySetting: 'off' }).headReadFailed).toBe(false);
     expect(netDiff).not.toHaveBeenCalled();
@@ -553,7 +554,7 @@ const REVIEWED = 'a'.repeat(40);
 const REBASED = 'b'.repeat(40);
 const REVIEWED_DIFF = 'diff --git a/example.js b/example.js\n--- a/example.js\n+++ b/example.js\n@@ -1 +1 @@\n-old\n+new\n';
 function acceptanceView() {
-  return { headRefOid: REBASED, headRefName: 'lane/3432', comments: [{ viewerDidAuthor: true,
+  return { headRefOid: REBASED, headRefName: 'lane/3432', comments: [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') },
     body: `✅ review — accepted\n<!-- reviewed-sha: ${REVIEWED} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(REVIEWED_DIFF)} -->\n<!-- reviewed-contribution: ${normalizeContributionFingerprint(REVIEWED_DIFF)} -->`,
   }] };
 }
@@ -579,7 +580,7 @@ const viewerCarryDisabled = {
   mechanicalCarry: { value: 'refuse', source: 'fixture' }, log: () => {},
 };
 const viewerAcceptRow = (overrides = {}) => ({
-  id: 'IC_fake_1', author: { login: UNLISTED_VIEWER }, createdAt: VIEWER_TIME,
+  id: 'IC_fake_1', author: { login: UNLISTED_VIEWER, ...gqlAccount(UNLISTED_VIEWER) }, createdAt: VIEWER_TIME,
   body: `review:accepted\n<!-- reviewed-sha: ${VIEWER_HEAD} -->`, ...overrides,
 });
 function useViewerTrustRoot() {
@@ -698,7 +699,7 @@ describe('readDrainAcceptance — viewer authorship survives the complete read (
     ['unmatched id, view row viewerDidAuthor true, unlisted login: the flag is not inherited and the gate parks', 'IC_other', true, UNLISTED_VIEWER, null, 'park'],
     ['unmatched id, allowlisted login: trusted by login only and the gate merges', 'IC_other', true, AUTOMATION_LOGINS[0], VIEWER_HEAD, 'merge'],
   ])('%s', (_name, id, viewerDidAuthor, login, acceptedSha, action) => {
-    const thread = [viewerAcceptRow({ author: { login } })];
+    const thread = [viewerAcceptRow({ author: { login, ...gqlAccount(login) } })];
     const options = viewerReadOptions(root(), thread, { comments: [{ id, viewerDidAuthor }] });
     expect(readDrainAcceptance(options).acceptedSha).toBe(acceptedSha);
     expect(decideDrainReviewGate(viewerGateInputs, options).action).toBe(action);
@@ -721,8 +722,8 @@ describe('readDrainAcceptance — viewer authorship survives the complete read (
       viewerAcceptRow({ id: 'IC_fake_2', body: 'Another complete row.' })];
     const before = structuredClone(thread);
     const view = [{ id: 'IC_fake_1', viewerDidAuthor, body: `<!-- reviewed-sha: ${VIEWER_HEAD} -->`,
-      author: { login: AUTOMATION_LOGINS[0] }, createdAt: '2026-02-01T00:00:00Z', url: 'https://example.invalid/view' },
-    { id: 'IC_view_only', viewerDidAuthor: true, body: `<!-- reviewed-sha: ${VIEWER_HEAD} -->`, author: { login: AUTOMATION_LOGINS[0] } }];
+      author: { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) }, createdAt: '2026-02-01T00:00:00Z', url: 'https://example.invalid/view' },
+    { id: 'IC_view_only', viewerDidAuthor: true, body: `<!-- reviewed-sha: ${VIEWER_HEAD} -->`, author: { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) } }];
     const result = mergeAiPrs.withViewerAuthorship(thread, view);
     expect(result).toEqual([{ ...thread[0], viewerDidAuthor }, thread[1]]);
     expect(result).toHaveLength(thread.length);
@@ -762,9 +763,9 @@ describe('readDrainAcceptance — viewer authorship never makes a human clearanc
   });
   it('matching viewerDidAuthor true cannot override a lapse', async () => {
     const { buildVerdictComment } = await import('../review-set-label.mjs');
-    const original = viewerAcceptRow({ id: 'IC_original', author: { login: OPERATOR_LOGINS[0] },
+    const original = viewerAcceptRow({ id: 'IC_original', author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) },
       body: buildVerdictComment({ to: 'clear-human', actor: 'Fixture operator', headSha: REVIEWED }) });
-    const accepted = viewerAcceptRow({ id: 'IC_accept', author: { login: AUTOMATION_LOGINS[0] } });
+    const accepted = viewerAcceptRow({ id: 'IC_accept', author: { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) } });
     const forged = viewerAcceptRow({ id: 'IC_forged', createdAt: '2026-01-02T00:00:00Z',
       body: buildVerdictComment({ to: 'clear-human', actor: 'Unlisted viewer', headSha: VIEWER_HEAD }) });
     const baseline = readDrainAcceptance(viewerReadOptions(root(), [original, accepted], {}));
@@ -783,7 +784,7 @@ describe('readDrainAcceptance — viewer authorship never makes a human clearanc
 // formal review state first — for the merge gate and for the pending → accepted re-accept alike.
 describe('PR #4631 round 11 — the drain never covers a moved head past a standing CHANGES_REQUESTED review', () => {
   const labels = [REVIEW_LABELS.accepted, REVIEW_LABELS.pending];
-  const standing = (login = 'plateau-reviewer[bot]') => () => [{ state: 'CHANGES_REQUESTED', submitted_at: '2020-01-01T00:00:00Z', user: { login } }];
+  const standing = (login = 'plateau-reviewer[bot]') => () => [{ state: 'CHANGES_REQUESTED', submitted_at: '2020-01-01T00:00:00Z', user: { login, ...restAccount(login) } }];
   it.each(['plateau-reviewer[bot]', 'chalbert'])('a standing review by %s drops the diff coverage: no merge, no re-accept', (login) => {
     const options = { ...acceptanceOptions(), readReviews: standing(login) };
     const evidence = readDrainAcceptance(options);
@@ -798,7 +799,7 @@ describe('PR #4631 round 11 — the drain never covers a moved head past a stand
     // The accept is timed (an untimed accept counts every non-approving review as later: fail closed).
     const view = acceptanceView();
     view.comments[0].createdAt = '2020-01-03T00:00:00Z';
-    for (const readReviews of [() => [], () => [...standing()(), { state: 'APPROVED', submitted_at: '2020-01-02T00:00:00Z', user: { login: 'plateau-reviewer[bot]' } }]]) {
+    for (const readReviews of [() => [], () => [...standing()(), { state: 'APPROVED', submitted_at: '2020-01-02T00:00:00Z', user: { login: 'plateau-reviewer[bot]', ...restAccount('plateau-reviewer[bot]') } }]]) {
       const options = { ...acceptanceOptions(view), readReviews };
       expect(acceptanceCoversHead(readDrainAcceptance(options)).covers).toBe(true);
       expect(decideDrainReviewGate({ labels: [REVIEW_LABELS.accepted], escalate: true }, options).action).toBe('merge');
@@ -910,7 +911,7 @@ describe('PR #3432 — drain acceptance verification and pending reconciliation'
     const inputs = { labels: [REVIEW_LABELS.accepted], escalate: true, deviation: 'changed delivery scope' };
     expect(decideDrainReviewGate(inputs, acceptanceOptions(view)).action).toBe('park');
     view.comments[0].body += '\n<!-- cleared-human: operator -->';
-    view.comments[0].author = { login: 'chalbert' };
+    view.comments[0].author = { login: 'chalbert', ...gqlAccount('chalbert') };
     expect(decideDrainReviewGate(inputs, acceptanceOptions(view)).action).toBe('merge');
     view.comments[0].viewerDidAuthor = false;
     view.comments[0].author = { login: 'untrusted-worker' };
@@ -958,7 +959,7 @@ describe('PR #4446 — permission-change hold: score -> drain gate hand-off', ()
   it('merges once a trusted head-bound human clearance is recorded', () => {
     const view = reviewedView();
     view.comments[0].body += '\n<!-- cleared-human: operator -->';
-    view.comments[0].author = { login: 'chalbert' };
+    view.comments[0].author = { login: 'chalbert', ...gqlAccount('chalbert') };
     expect(drain(scoreOf([WF], diff4318), view).action).toBe('merge');
   });
 
@@ -1171,7 +1172,7 @@ describe('clearance carry holes on main — production drain reader', () => {
   afterEach(() => { vi.restoreAllMocks(); rmSync(cwd, { recursive: true, force: true }); });
   const C = 'a'.repeat(40), H = 'b'.repeat(40), C2 = 'c'.repeat(40);
   const comment = (sha, { human = false, id = 'IC_accept', extra = '', login = null } = {}) => ({ id,
-    author: { login: login ?? (human ? 'chalbert' : 'web-everything[bot]') },
+    author: { login: login ?? (human ? 'chalbert' : 'web-everything[bot]'), ...gqlAccount(login ?? (human ? 'chalbert' : 'web-everything[bot]')) },
     body: `✅ review — accepted\n<!-- reviewed-sha: ${sha} -->\n${human ? '<!-- cleared-human: Nicolas -->' : ''}\n${extra}` });
   const original = () => comment(C, { human: true, id: 'IC_original' });
   const disabledCarry = { setting: { value: false, source: 'fixture' }, equivalence: 'strict',
@@ -1197,7 +1198,7 @@ describe('clearance carry holes on main — production drain reader', () => {
     [name, 'keeps H cleared'], [name, 'refuses a reset to C plus plain accept'],
   ]))('quoted %s in a clearance reason %s', async (name, scenario) => {
     const { buildVerdictComment } = await import('../review-set-label.mjs');
-    const latest = { id: 'IC_latest', author: { login: 'chalbert' },
+    const latest = { id: 'IC_latest', author: { login: 'chalbert', ...gqlAccount('chalbert') },
       body: buildVerdictComment({ to: 'clear-human', actor: 'Nicolas', headSha: H,
         reason: `Checked the earlier \`${name}:\` receipt.` }) };
     const thread = [original(), latest];
@@ -1208,7 +1209,7 @@ describe('clearance carry holes on main — production drain reader', () => {
       expect(decide(thread, H)).toMatchObject({ action: 'merge' });
       return;
     }
-    const plainAccept = { id: 'IC_reset_accept', author: { login: 'web-everything[bot]' },
+    const plainAccept = { id: 'IC_reset_accept', author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') },
       body: buildVerdictComment({ to: 'accepted', actor: 'agent', headSha: C }) };
     const reset = decide([...thread, plainAccept], C);
     expect(reset).toMatchObject({ action: 'park', applyLabel: 'review:human', humanClearanceLapsed: true });
@@ -1222,7 +1223,7 @@ describe('clearance carry holes on main — production drain reader', () => {
     ['lapse: proven carrier on H', () => {
       const fp = normalizeDiffFingerprint(REVIEWED_DIFF);
       const source = original(); source.body += `\n<!-- reviewed-diff: ${fp} -->`;
-      return [source, comment(H, { human: true, login: 'web-everything[bot]', extra: `<!-- cleared-from: IC_original -->\n<!-- reviewed-diff: ${fp} -->` })];
+      return [source, comment(H, { human: true, login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]'), extra: `<!-- cleared-from: IC_original -->\n<!-- reviewed-diff: ${fp} -->` })];
     }],
     ['lapse: clearance fingerprint covers moved head', () => {
       const source = original(); source.body += `\n<!-- reviewed-diff: ${normalizeDiffFingerprint(REVIEWED_DIFF)} -->`; return [source];

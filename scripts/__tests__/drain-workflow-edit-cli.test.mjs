@@ -1,3 +1,4 @@
+import { gqlAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -12,7 +13,7 @@ import { completeCommentReadFixture } from './fixtures/complete-comment-read-fix
 const source = join(dirname(fileURLToPath(import.meta.url)), '../..');
 const sha = '07a3f88b3754b6d514d839a671ca102d770b92d0';
 const clearedSha = 'c'.repeat(40);
-const clearance = (head) => ({ id: 'IC_clearance', author: { login: 'chalbert' },
+const clearance = (head) => ({ id: 'IC_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') },
   createdAt: '2026-11-28T12:00:00Z', body: `<!-- reviewed-sha: ${head} -->\n<!-- cleared-human: chalbert -->` });
 const ordinaryFiles = [{ path: 'README.md', changeType: 'MODIFIED' }];
 

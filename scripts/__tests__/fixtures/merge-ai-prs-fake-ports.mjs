@@ -42,7 +42,7 @@ if (a[0] === 'api') {
     }
     if (path.includes('/comments') && a.some(x => x.includes('@tsv'))) {
       const esc = value => String(value ?? '').replace(/\\/g, '\\\\').replace(/\t/g, '\\t').replace(/\r/g, '\\r').replace(/\n/g, '\\n');
-      out(pr.comments.map((c, i) => [c.body, c.createdAt, c.author.login, 'IC_fixture_' + i, ''].map(esc).join('\t')).join('\n'));
+      out(pr.comments.map((c, i) => [c.body, c.createdAt, c.author.login, 'IC_fixture_' + i, '', c.author.__typename, c.author.databaseId].map(esc).join('\t')).join('\n'));
     }
     if (path.includes('/compare/')) out({status:'ahead',behind_by:0});
     if (path.includes('/actions/runs?')) out({total_count:1,workflow_runs:[{id:701,event:'merge_group',head_sha:pr.mqTimeline[0].beforeCommit.oid,

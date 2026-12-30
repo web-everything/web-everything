@@ -44,6 +44,7 @@
  * `pr list` fixture is one of this generation's own required tests for exactly that second reason.
  */
 
+import { gqlAccount } from '../../../lib/__tests__/helpers/our-account-facts.mjs';
 import {
   mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, renameSync, chmodSync, rmSync, statSync, readdirSync,
   unlinkSync, rmdirSync, existsSync,
@@ -459,7 +460,7 @@ export function removeLabelsPure(repoState, number, names, { actor = 'we-daemon-
 export function addCommentPure(repoState, number, body, { author = 'we-daemon-bot', now = Date.now() } = {}) {
   const pr = requirePr(repoState, number);
   const id = repoState.nextCommentId++;
-  const comment = { id, author: { login: author }, body, createdAt: isoNow(now) };
+  const comment = { id, author: { login: author, ...gqlAccount(author) }, body, createdAt: isoNow(now) };
   pr.comments.push(comment);
   pr.updatedAt = isoNow(now);
   return comment;
@@ -543,7 +544,7 @@ export function openPrPure(repoState, {
   const number = repoState.nextPrNumber++;
   const nowIso = isoNow(now);
   const pr = {
-    number, title: title ?? `PR #${number}`, body, author: { login: author },
+    number, title: title ?? `PR #${number}`, body, author: { login: author, ...gqlAccount(author) },
     headRefName: head, baseRefName: base || repoState.defaultBranch, isDraft,
     state: 'OPEN', createdAt: nowIso, updatedAt: nowIso, closedAt: null, mergedAt: null,
     labels: [], comments: [],

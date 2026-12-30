@@ -17,5 +17,7 @@ export function completeCommentReadFixture(prs, argv) {
     .replaceAll('\n', '\\n').replaceAll('\r', '\\r');
   return pr.comments.map((comment, index) => [comment.body, comment.createdAt ?? comment.created_at,
     comment.author?.login ?? comment.user?.login, comment.node_id ?? comment.id ?? `IC_fixture_${number}_${index}`,
-    comment.url ?? comment.html_url].map(escape).join('\t')).join('\n');
+    comment.url ?? comment.html_url,
+    comment.author?.type ?? comment.author?.__typename ?? comment.user?.type,
+    comment.author?.id ?? comment.author?.databaseId ?? comment.user?.id].map(escape).join('\t')).join('\n');
 }

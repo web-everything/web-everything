@@ -1,3 +1,4 @@
+import { gqlAccount, restAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { normalizeFinding, referralFindingKey, mandatoryReferralReviewer, renderReferralRecord } from '../lib/jury-core.mjs';
 import { assertMandatoryReferralsCleared } from '../review-set-label.mjs';
 /**
@@ -483,7 +484,7 @@ describe('decideSetLabel — clear-human (#2895, the ONE target that drops revie
     const { restoreClearanceOverRacedPark } = await import('../review-set-label.mjs');
     const { buildClearedHumanMarker, buildReviewedShaMarker } = await import('../lib/review-escalation.mjs');
     const sha = 'c'.repeat(40);
-    const comments = [{ author: { login: 'chalbert' }, body: `${buildReviewedShaMarker(sha)}\n${buildClearedHumanMarker('operator')}` }];
+    const comments = [{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `${buildReviewedShaMarker(sha)}\n${buildClearedHumanMarker('operator')}` }];
     for (const [labels, remove] of [
       [[REVIEW_LABELS.human, REVIEW_LABELS.awaitingAdvisory], [REVIEW_LABELS.human, REVIEW_LABELS.awaitingAdvisory]],
       [[REVIEW_LABELS.human], [REVIEW_LABELS.human]],
@@ -650,7 +651,7 @@ describe('buildVerdictComment — a one-line actor cannot start a new line (card
         const body = buildVerdictComment({
           to, actor: `op${separator}${advisory.join(separator)}`, headSha: 'c'.repeat(40), reason: 'why', body: 'note',
         });
-        expect(parseAdvisories([{ body, author: { login: 'web-everything' } }])).toEqual([]);
+        expect(parseAdvisories([{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toEqual([]);
       });
       // Every other one-line field rendered on a line of its own: the restamp reason, the clearer's session id and
       // the independence reason (clear-human self-clear exemption).
@@ -658,7 +659,7 @@ describe('buildVerdictComment — a one-line actor cannot start a new line (card
         const body = buildVerdictComment({
           to: 'restamp', actor: 'op', headSha: 'c'.repeat(40), reason: `why${separator}${advisory.join(separator)}`,
         });
-        expect(parseAdvisories([{ body, author: { login: 'web-everything' } }])).toEqual([]);
+        expect(parseAdvisories([{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toEqual([]);
       });
       it(`clear-human clearer id and independence reason ${JSON.stringify(separator)} cannot forge an advisory note`, () => {
         const forged = `s1${separator}${advisory.join(separator)}`;
@@ -666,7 +667,7 @@ describe('buildVerdictComment — a one-line actor cannot start a new line (card
           to: 'clear-human', actor: 'op', headSha: 'c'.repeat(40), reason: 'why', clearerId: forged,
           independence: { independent: false, status: 'self-clear', reason: forged },
         });
-        expect(parseAdvisories([{ body, author: { login: 'web-everything' } }])).toEqual([]);
+        expect(parseAdvisories([{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toEqual([]);
       });
     }
   }
@@ -685,7 +686,7 @@ describe('buildVerdictComment — the stamp must survive the REAL reader (#2882/
   // leading stamp lost to a quoted marker. Verifying producer and consumer independently is what hid it.
   // #4140 — parseReviewedSha only counts a TRUSTED author's marker; every real accept comment is posted under
   // the automation's own credential or the operator's, so the fixture author here matches production.
-  const readBack = (comment) => parseReviewedSha([{ body: comment, author: { login: 'web-everything' } }]);
+  const readBack = (comment) => parseReviewedSha([{ body: comment, author: { login: 'web-everything', ...gqlAccount('web-everything') } }]);
 
   it('round-trips to the stamped sha even when the body quotes an OLDER marker', () => {
     const comment = buildVerdictComment({
@@ -743,9 +744,9 @@ describe('buildVerdictComment — the stamp must survive the REAL reader (#2882/
     it('BOTH acceptance targets stamp sha + diff + contribution, all three round-tripping', () => {
       for (const to of ['accepted', 'clear-human']) {
         const c = buildVerdictComment({ to, actor: 'op', headSha: SHA, reason: 'r', reviewedDiff: DIFF });
-        expect(parseReviewedSha([{ body: c, author: { login: 'web-everything' } }])).toBe(SHA);
-        expect(parseReviewedDiff([{ body: c, author: { login: 'web-everything' } }])).toBe(normalizeDiffFingerprint(DIFF));
-        expect(parseReviewedContribution([{ body: c, author: { login: 'web-everything' } }])).toBe(normalizeContributionFingerprint(DIFF));
+        expect(parseReviewedSha([{ body: c, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(SHA);
+        expect(parseReviewedDiff([{ body: c, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(normalizeDiffFingerprint(DIFF));
+        expect(parseReviewedContribution([{ body: c, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(normalizeContributionFingerprint(DIFF));
       }
     });
 
@@ -755,12 +756,12 @@ describe('buildVerdictComment — the stamp must survive the REAL reader (#2882/
 
     it('a `changes` verdict stamps neither, and an unreadable diff stamps no contribution marker', () => {
       const bounce = buildVerdictComment({ to: 'changes', actor: 'op', headSha: SHA, reviewedDiff: DIFF });
-      expect(parseReviewedContribution([{ body: bounce, author: { login: 'web-everything' } }])).toBe(null);
+      expect(parseReviewedContribution([{ body: bounce, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(null);
       // The fail-soft path: `computeNetDiffText` missed, so `reviewedDiff` is '' — the sha still stamps and the
       // gate falls back to SHA identity, which is the STRICTER behaviour.
       const noDiff = buildVerdictComment({ to: 'clear-human', actor: 'op', headSha: SHA, reason: 'r' });
-      expect(parseReviewedSha([{ body: noDiff, author: { login: 'web-everything' } }])).toBe(SHA);
-      expect(parseReviewedContribution([{ body: noDiff, author: { login: 'web-everything' } }])).toBe(null);
+      expect(parseReviewedSha([{ body: noDiff, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(SHA);
+      expect(parseReviewedContribution([{ body: noDiff, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(null);
     });
 
     it('the size pre-flight counts the markers it now posts — never an under-count (#1056 M2 class)', () => {
@@ -1011,7 +1012,7 @@ describe('buildVerdictComment — NO free text reaches the comment unsanitized (
     //     #4140 — read AS the automation's own login (what `buildVerdictComment`'s output is actually posted
     //     under): the content parsers are trusted-author gated, so an author-less read would short-circuit to
     //     `null` and this check would silently stop exercising the real parse at all.
-    const asPosted = [{ body: comment, author: { login: 'web-everything' } }];
+    const asPosted = [{ body: comment, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
     const read = {
       reviewedSha: parseReviewedSha(asPosted),
       reviewedDiff: parseReviewedDiff(asPosted),
@@ -1090,9 +1091,9 @@ describe('buildVerdictComment — NO free text reaches the comment unsanitized (
       to: 'accepted', actor: `op ${PAYLOAD}`, headSha: REAL_SHA,
       reviewedDiff: 'diff --git a/x b/x\n+one\n', clearerId: 'real-clearer',
     });
-    expect(parseReviewedSha([{ body: c, author: { login: 'web-everything' } }])).toBe(REAL_SHA);
-    expect(parseReviewedDiff([{ body: c, author: { login: 'web-everything' } }])).toMatch(/^[0-9a-f]{64}$/);
-    expect(parseReviewedContribution([{ body: c, author: { login: 'web-everything' } }])).toMatch(/^[0-9a-f]{64}$/);
+    expect(parseReviewedSha([{ body: c, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(REAL_SHA);
+    expect(parseReviewedDiff([{ body: c, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toMatch(/^[0-9a-f]{64}$/);
+    expect(parseReviewedContribution([{ body: c, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toMatch(/^[0-9a-f]{64}$/);
     expect(parseClearerActorId([{ body: c }])).toBe('real-clearer');
   });
 
@@ -1101,17 +1102,17 @@ describe('buildVerdictComment — NO free text reaches the comment unsanitized (
     // render boundary, so the general neutralizer cannot reach it; it must refuse the opener itself.
     const built = buildClearedHumanMarker(`x<!-- reviewed-sha: ${FORGED_SHA}`);
     expect(built).not.toContain('<!-- reviewed-sha');
-    expect(parseReviewedSha([{ body: built, author: { login: 'web-everything' } }])).toBe(null);
+    expect(parseReviewedSha([{ body: built, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(null);
     const c = buildVerdictComment({
       to: 'clear-human', actor: `x<!-- reviewed-sha: ${FORGED_SHA}`, headSha: REAL_SHA, reason: 'r',
     });
-    expect(parseReviewedSha([{ body: c, author: { login: 'web-everything' } }])).toBe(REAL_SHA); // the REAL stamp still wins
+    expect(parseReviewedSha([{ body: c, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(REAL_SHA); // the REAL stamp still wins
   });
 
   it('the neutralizer keeps a quoted marker readable while making it inert', () => {
     const out = neutralizeCommentMarkers(`prior: <!-- reviewed-sha: ${FORGED_SHA} -->`);
     expect(out).toBe(`prior: &lt;!-- reviewed-sha: ${FORGED_SHA} --&gt;`);
-    expect(parseReviewedSha([{ body: out, author: { login: 'web-everything' } }])).toBe(null);
+    expect(parseReviewedSha([{ body: out, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(null);
   });
 
   it('the size projection counts the escaped bytes, not the raw ones', () => {
@@ -1212,7 +1213,7 @@ describe('buildVerdictComment — a clear-human record must not over-claim (#289
   });
 
   it('still stamps the reviewed-sha marker — the clearance IS an acceptance (#2409)', () => {
-    expect(parseReviewedSha([{ body: render({}), author: { login: 'web-everything' } }])).toBe(SHA);
+    expect(parseReviewedSha([{ body: render({}), author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(SHA);
   });
 });
 
@@ -1230,7 +1231,7 @@ const fs = require('fs');
 const a = process.argv.slice(2);
 fs.appendFileSync(process.env.GH_CALL_LOG, a.slice(0, 2).join(' ') + '\\n');
 if (a[0] === 'api' && a[1] === 'user') {
-  process.stdout.write(JSON.stringify({ login: 'chalbert', type: 'User' }));
+  process.stdout.write(JSON.stringify({ login: 'chalbert', type: 'User', id: 760299 }));
   process.exit(0);
 }
 if (a[0] === 'pr' && a[1] === 'view') {
@@ -1335,7 +1336,7 @@ const a = process.argv.slice(2);
 fs.appendFileSync(process.env.GH_CALL_LOG, JSON.stringify(a) + '\\n');
 if (a[0] === 'api' && a[1] === 'user') {
   const routedAway = process.env.GH_REPO !== 'o/n' || process.env.WE_GH_THROTTLE_PERSONAL_ROUTE === '1';
-  process.stdout.write(JSON.stringify({ login: process.env.GH_TOKEN === 'fixture-automation-token' && !routedAway ? 'web-everything' : 'chalbert', type: 'User' }));
+  process.stdout.write(JSON.stringify({ login: process.env.GH_TOKEN === 'fixture-automation-token' && !routedAway ? 'web-everything' : 'chalbert', type: 'User', id: process.env.GH_TOKEN === 'fixture-automation-token' && !routedAway ? 332649731 : 760299 }));
   process.exit(0);
 }
 if (a[0] === 'pr' && a[1] === 'view') {
@@ -1441,7 +1442,7 @@ process.exit(0);
     expect(comment).toContain('## Findings');
     // A well-formed marker, proven through the REAL reader rather than a substring check. #4140 — the reader
     // now also requires a trusted author; this comment is what `gh` would show as posted by the automation.
-    expect(parseReviewedSha([{ body: comment, author: { login: 'web-everything' } }])).toBe(SHA);
+    expect(parseReviewedSha([{ body: comment, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(SHA);
   });
 
   // THE NEGATIVE CONTROL for the size pre-flight (dropped, not replaced, when the ceremony block was deleted —
@@ -1566,7 +1567,7 @@ describe('runReviewLabelCli — the write ORDER is the safety property (#2964)',
   const NEW_SHA = '2222222222222222222222222222222222222222';
   const ACTOR = 'Nicolas Gilbert';
   /** The marker the PR ALREADY carries from an earlier accept — the "durable record" the hazard is about. */
-  const PRIOR_ACCEPT_COMMENT = { body: `✅ review — accepted\n\n<!-- reviewed-sha: ${OLD_SHA} -->`, author: { login: 'web-everything' } };
+  const PRIOR_ACCEPT_COMMENT = { body: `✅ review — accepted\n\n<!-- reviewed-sha: ${OLD_SHA} -->`, author: { login: 'web-everything', ...gqlAccount('web-everything') } };
 
   // `GH_FAIL_ON` names a verb pair ('pr edit' / 'pr comment') that exits 1 with a transient-looking stderr — the
   // 5xx / rate-limit / network blip the item is about. `pr view` is always honest so the run gets that far, and
@@ -1705,7 +1706,7 @@ exit 0
   // author before counting a marker.
   const posted = () => (existsSync(join(dir, 'comments'))
     ? readdirSync(join(dir, 'comments')).sort((a, b) => Number.parseInt(a, 10) - Number.parseInt(b, 10))
-      .map((f) => ({ body: readFileSync(join(dir, 'comments', f), 'utf8'), author: { login: 'web-everything' } }))
+      .map((f) => ({ body: readFileSync(join(dir, 'comments', f), 'utf8'), author: { login: 'web-everything', ...gqlAccount('web-everything') } }))
     : []);
   /** What the drain would decide, reading the PR exactly as `merge-ai-prs.mjs` does. */
   const drainVerdict = ({ labels, comments, headSha }) => decideReviewGate({
@@ -1952,7 +1953,7 @@ Review write-up.`],
     expect(before).toMatchObject({ actor: 'operator', reviewedSha: input.headSha });
     expect(parseClearedHumanProse(current)).toEqual(before);
     for (const body of [historical, current]) {
-      const comments = [{ body, author: { login: 'web-everything' } }];
+      const comments = [{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
       expect(parseOperatorClearance(comments)).toEqual({ actor: 'operator' });
       expect(parseClearerActorId(comments)).toBe(input.clearerId);
       expect(parseReviewedShaMarker(body)).toBe(input.headSha);
@@ -1982,7 +1983,7 @@ const fs = require('fs');
 const a = process.argv.slice(2);
 fs.appendFileSync(process.env.GH_CALL_LOG, JSON.stringify(a) + '\\n');
 if (a[0] === 'api' && a[1] === 'user') {
-  process.stdout.write(JSON.stringify({ login: 'chalbert', type: 'User' }));
+  process.stdout.write(JSON.stringify({ login: 'chalbert', type: 'User', id: 760299 }));
   process.exit(0);
 }
 if (a[0] === 'pr' && a[1] === 'view') {
@@ -2229,7 +2230,7 @@ process.exit(0);
         state: 'OPEN', comments: [], ...state };
       const provider = {
         readPrState: vi.fn(() => { if (readFailure) throw new Error('gh pr view failed: fixture PR unavailable'); return pr; }),
-        readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
+        readPostingIdentity: () => ({ login: 'chalbert', type: 'User', id: 760299 }),
         readLabels: () => pr.labels,
         setLabels: vi.fn(), postComment: vi.fn(),
       };
@@ -2432,7 +2433,7 @@ describe('the write arc and its #2964 ordering', () => {
       calls,
       name: 'stub',
       currentRepo: () => 'o/n',
-      readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
+      readPostingIdentity: () => ({ login: 'chalbert', type: 'User', id: 760299 }),
       readPrState: () => {
         calls.push('readPrState');
         return { labels: labels.map((name) => ({ name })), comments: [], headRefOid: 'a'.repeat(40), headRefName: 'lane/x', state: 'OPEN', body, title };
@@ -3005,10 +3006,10 @@ describe('buildVerdictComment — a restamp carries a human clearance forward (#
     // The SHA marker it stamps is the NEW head — this comment vouches for THIS tree, and
     // `parseLatestHumanClearedSha` (which binds reviewed-sha + cleared-human to the SAME comment) must read
     // the marker as covering the new head, never the pre-rebase one it was originally granted against.
-    const source = { id: 'IC_original', author: { login: 'chalbert' }, body: buildVerdictComment({
+    const source = { id: 'IC_original', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildVerdictComment({
       to: 'clear-human', actor: 'chalbert', headSha: OLD_SHA, reviewedDiff: 'd'.repeat(64),
     }) };
-    expect(parseLatestHumanClearedSha([source, { body: out, author: { login: 'web-everything' } }])).toBe(NEW_HEAD.toLowerCase());
+    expect(parseLatestHumanClearedSha([source, { body: out, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(NEW_HEAD.toLowerCase());
   });
 
   it('R706 — an unproven restamp omits cleared-from and is refused by the parser', () => {
@@ -3016,7 +3017,7 @@ describe('buildVerdictComment — a restamp carries a human clearance forward (#
       reviewedDiff: 'd'.repeat(64), humanClearance: { actor: 'chalbert', sha: OLD_SHA } });
     expect(body).toContain(buildClearedHumanMarker('chalbert'));
     expect(body).not.toContain('cleared-from');
-    expect(parseLatestHumanClearedSha([{ body, author: { login: 'web-everything' } }])).toBeNull();
+    expect(parseLatestHumanClearedSha([{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBeNull();
   });
 
   it('R706 — projection includes the source citation alongside the carried clearance', () => {
@@ -3070,7 +3071,7 @@ describe('decideRestampHumanClearance (#x9krtkb — is a restamp carrying a huma
     // repaired dda3ff327..f2247f0ab. The first two match; the source-literal repair changes the third.
     const original = '95cb216548ba6b8e702c49527745ccd50355a7d6';
     const contribution = '27381bade5815ad928b373dff9ead23134402e24f9ea2a69dbc3405164c182dc';
-    const comments = [{ author: { login: 'chalbert' }, body: [
+    const comments = [{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: [
       buildReviewedShaMarker(original),
       buildReviewedDiffMarker('be21b72e986d883b6ac7ab615b855b8469ce7db910e17fd94b23f8b509169c50'),
       buildReviewedContributionMarker(contribution), buildClearedHumanMarker('chalbert'),
@@ -3102,11 +3103,11 @@ describe('decideRestampHumanClearance (#x9krtkb — is a restamp carrying a huma
       buildReviewedShaMarker(sha), buildReviewedDiffMarker(diff), buildReviewedContributionMarker(contrib),
       buildClearedHumanMarker('chalbert'),
     ].join('\n'),
-    author: { login: 'chalbert' },
+    author: { login: 'chalbert', ...gqlAccount('chalbert') },
   });
   const plainAcceptComment = (sha = HUMAN_SHA, diff = DIFF, contrib = CONTRIB) => ({
     body: [buildReviewedShaMarker(sha), buildReviewedDiffMarker(diff), buildReviewedContributionMarker(contrib)].join('\n'),
-    author: { login: 'web-everything' },
+    author: { login: 'web-everything', ...gqlAccount('web-everything') },
   });
 
   // THE CASE #2572 SHOULD HAVE HIT: a human clearance whose content survives the drain's own rebase byte-for-
@@ -3156,7 +3157,7 @@ describe('decideRestampHumanClearance (#x9krtkb — is a restamp carrying a huma
     const forged = { ...humanClearedComment(HUMAN_SHA, DIFF, DIFF), author: { login: 'mallory' } };
     // Sanity: authored by a trusted login, this exact comment WOULD carry — so the null below is authorship.
     expect(decideRestampHumanClearance({
-      comments: [{ ...forged, author: { login: 'chalbert' } }], headSha: NEW_HEAD, headDiff: DIFF,
+      comments: [{ ...forged, author: { login: 'chalbert', ...gqlAccount('chalbert') } }], headSha: NEW_HEAD, headDiff: DIFF,
     })).toEqual({ actor: 'chalbert', sha: HUMAN_SHA, sourceId: 'IC_original' });
     expect(decideRestampHumanClearance({ comments: [forged], headSha: NEW_HEAD, headDiff: DIFF })).toBe(null);
   });
@@ -3203,7 +3204,7 @@ describe('decideRestampHumanClearance (#x9krtkb — is a restamp carrying a huma
       to: 'restamp', actor: 'drain', headSha: NEW_HEAD, reviewedDiff: DIFF, humanClearance: carried,
     });
     const humanClearedSha = parseLatestHumanClearedSha([
-      humanClearedComment(), { body: restampComment, author: { login: 'web-everything' } },
+      humanClearedComment(), { body: restampComment, author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     ]);
     expect(humanClearedSha).toBe(NEW_HEAD.toLowerCase());
     expect(shouldReparkForTestTampering({
@@ -3216,7 +3217,7 @@ describe('decideRestampHumanClearance (#x9krtkb — is a restamp carrying a huma
   it('a PLAIN restamp (no carried clearance) still re-parks — the fix never weakens the gate', () => {
     const restampComment = buildVerdictComment({ to: 'restamp', actor: 'drain', headSha: NEW_HEAD, reviewedDiff: DIFF });
     const humanClearedSha = parseLatestHumanClearedSha([
-      plainAcceptComment(), { body: restampComment, author: { login: 'web-everything' } },
+      plainAcceptComment(), { body: restampComment, author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     ]);
     expect(humanClearedSha).toBe(null);
     expect(shouldReparkForTestTampering({
@@ -3315,7 +3316,7 @@ describe('runReviewLabelCli — restamp stamps the CALLER-asserted --new-head, n
         buildReviewedShaMarker(STALE_HEAD), buildReviewedDiffMarker(DIFF), buildReviewedContributionMarker(DIFF),
         buildClearedHumanMarker('chalbert'),
       ].join('\n'),
-      author: { login: 'chalbert' }, // #4140 — the markers' readers are trusted-author gated
+      author: { login: 'chalbert', ...gqlAccount('chalbert') }, // #4140 — the markers' readers are trusted-author gated
     };
     const captured = [];
     // `reviewedDiff` inside `runReviewLabelCli` comes from `computeNetDiffText`, a REAL git call this stub
@@ -3338,7 +3339,7 @@ describe('runReviewLabelCli — restamp stamps the CALLER-asserted --new-head, n
   // an uncited carrier as), never a `cleared-human` record nobody proved. With a citable id the same restamp carries it.
   it.each([[undefined, null], ['IC_human', 'IC_human']])('restamp of a human clearance with source id %s carries source %s', (id, want) => {
     const DIFF = 'd'.repeat(64);
-    const human = { ...(id ? { id } : {}), author: { login: 'chalbert' }, body: [
+    const human = { ...(id ? { id } : {}), author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: [
       buildReviewedShaMarker(STALE_HEAD), buildReviewedDiffMarker(DIFF), buildReviewedContributionMarker(DIFF),
       buildClearedHumanMarker('chalbert'),
     ].join('\n') };
@@ -3476,7 +3477,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
     ['missing-only', ['--only-if=missing', `--expect-head=${'a'.repeat(40)}`], []],
   ])('%s rearm binds even a custom comment to the initial verdict, not the fresh send-back', (_name, args, labels) => {
     const verdict = { id: 'IC_initial', body: '🔁 review — changes requested\nOriginal findings',
-      createdAt: '2026-10-25T12:00:00Z', author: { login: 'web-everything' } };
+      createdAt: '2026-10-25T12:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const newer = { ...verdict, id: 'IC_newer', createdAt: '2026-10-25T13:00:00Z' };
     const result = run(['9', '--repo=o/n', ...args], labels, {
       comments: [verdict], freshState: { comments: [verdict, newer] },
@@ -3507,8 +3508,8 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
   });
 
   it.each([
-    ['trusted current-head clearance', 'a'.repeat(40), { login: 'chalbert' }, false],
-    ['trusted stale-head clearance', 'b'.repeat(40), { login: 'chalbert' }, true],
+    ['trusted current-head clearance', 'a'.repeat(40), { login: 'chalbert', ...gqlAccount('chalbert') }, false],
+    ['trusted stale-head clearance', 'b'.repeat(40), { login: 'chalbert', ...gqlAccount('chalbert') }, true],
     ['untrusted current-head marker', 'a'.repeat(40), { login: 'drive-by' }, true],
     ['current-head marker with no author', 'a'.repeat(40), undefined, true],
   ])('CLI rearm respects %s with a mixed-case live head', (_name, headSha, author, allowed) => {
@@ -3524,7 +3525,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
 
   it('CLI rearm preserves human clearance after a same-head plain accept', () => {
     const comments = ['clear-human', 'accepted'].map((to) => ({
-      body: buildVerdictComment({ to, actor: 'operator', headSha: 'a'.repeat(40) }), author: { login: to === 'clear-human' ? 'chalbert' : 'web-everything' },
+      body: buildVerdictComment({ to, actor: 'operator', headSha: 'a'.repeat(40) }), author: { login: to === 'clear-human' ? 'chalbert' : 'web-everything', ...gqlAccount(to === 'clear-human' ? 'chalbert' : 'web-everything') },
     }));
     const result = run(['9', '--repo=o/n'], [REVIEW_LABELS.changes], { comments });
     expect(result.exitCode).toBe(1);
@@ -3534,7 +3535,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
 
   it('CLI rearm preserves human clearance with a whitespace-padded valid head', () => {
     const comments = [{ body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: 'a'.repeat(40) }),
-      author: { login: 'chalbert' } }];
+      author: { login: 'chalbert', ...gqlAccount('chalbert') } }];
     const result = run(['9', '--repo=o/n'], [REVIEW_LABELS.changes], { comments, headRefOid: ` \t${'A'.repeat(40)}\n` });
     expect(result.exitCode).toBe(1);
     expect(result.calls).toEqual([]);
@@ -3552,7 +3553,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
   it('CLI rearm preserves a trusted current-head clearance beyond the initial comment page', () => {
     const comments = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, () => ({ body: 'discussion' }));
     const clearance = { body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: 'a'.repeat(40) }),
-      author: { login: 'chalbert' } };
+      author: { login: 'chalbert', ...gqlAccount('chalbert') } };
     const readComments = vi.fn(() => [...comments, clearance]);
     const result = run(['9', '--repo=o/n'], [REVIEW_LABELS.changes], { comments, readComments });
     expect(readComments).toHaveBeenCalledTimes(1);
@@ -3611,6 +3612,18 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
         { readComments, freshState: { comments, headRefOid: freshHead } })
       : run(['9', '--repo=o/n'], [REVIEW_LABELS.changes], { comments, readComments });
 
+    it('refuses rearm when the embedded page proves a clearance and the full read does not', () => {
+      const body = buildVerdictComment({ to: 'clear-human', actor: 'chalbert', headSha: 'a'.repeat(40), reviewedDiff: 'd'.repeat(64) });
+      const comments = [{ id: 'IC_clear', body, author: { login: 'chalbert', ...gqlAccount('chalbert') } },
+        ...Array.from({ length: PR_COMMENTS_PAGE_SIZE - 1 }, (_, i) => ({ id: `IC_${i}`, body: `discussion ${i}` }))];
+      const full = comments.map((c, i) => (i === 0 ? { ...c, author: { login: 'chalbert', type: 'User', id: 5 } } : c));
+      const result = attempt(comments, vi.fn(() => full), 'a'.repeat(40));
+      expect(result.exitCode).toBe(1);
+      expect(result.payload.reason).toBe('head carries a human clearance — a rearm never undoes it');
+      expect(result.calls).toEqual([]);
+      expect(result.ledgerWrites).toEqual([]);
+    });
+
     it('refuses rearm for a carried clearance when the page and the full read name the same writers differently', () => {
       // Tied to the projection: `projected` mirrors this exact text.
       expect(GH_ARGV.readComments('o/n', '9').at(-1)).toBe(
@@ -3629,7 +3642,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
         ...Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => row(i, APP, `discussion ${i}`)),
       ];
       // The `gh pr view --json comments` shape: a login only, without the App suffix.
-      const listed = rest.slice(0, PR_COMMENTS_PAGE_SIZE).map(r => ({ id: r.node_id, author: { login: r.user.login.replace(/\[bot\]$/, '') },
+      const listed = rest.slice(0, PR_COMMENTS_PAGE_SIZE).map(r => ({ id: r.node_id, author: { login: r.user.login.replace(/\[bot\]$/, ''), ...gqlAccount(r.user.login.replace(/\[bot\]$/, '')) },
         authorAssociation: 'NONE', body: r.body, createdAt: r.created_at, includesCreatedEdit: false, isMinimized: false,
         minimizedReason: '', reactionGroups: [], url: r.html_url, viewerDidAuthor: false }));
       const result = attempt(listed, vi.fn(() => rest.map(projected)), 'a'.repeat(40));
@@ -3659,10 +3672,10 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
       ['Web-Everything[bot]', 'web-everything'],
     ])('rearms a complete 201-comment bot thread with GraphQL %s and REST %s', (listedLogin, fullLogin) => {
       const full = Array.from({ length: 201 }, (_, i) => ({
-        node_id: `IC_bot_${i}`, body: `bot discussion ${i}`, user: { login: fullLogin },
+        node_id: `IC_bot_${i}`, body: `bot discussion ${i}`, user: { login: fullLogin, ...restAccount(fullLogin) },
       }));
       const comments = full.slice(0, PR_COMMENTS_PAGE_SIZE).map(c => ({
-        id: c.node_id, body: c.body, author: { login: listedLogin },
+        id: c.node_id, body: c.body, author: { login: listedLogin, ...gqlAccount(listedLogin) },
       }));
       const readComments = vi.fn(() => full);
       const result = fresh
@@ -3678,9 +3691,9 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
 
     it('refuses matching ids with a stale body lacking an embedded older-head clearance', () => {
       const comments = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({
-        id: `IC_${i}`, body: `discussion ${i}`, author: { login: 'web-everything' },
+        id: `IC_${i}`, body: `discussion ${i}`, author: { login: 'web-everything', ...gqlAccount('web-everything') },
       }));
-      comments[0].author = { login: 'chalbert' };
+      comments[0].author = { login: 'chalbert', ...gqlAccount('chalbert') };
       comments[0].body = buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: 'c'.repeat(40) });
       const readComments = vi.fn(() => [
         ...comments.map((c, i) => i === 0 ? { ...c, body: 'stale discussion' } : c),
@@ -3702,10 +3715,10 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
       }))];
 
       it.each([
-        ['author missing', { author: { login: 'web-everything' } }, {}],
-        ['user missing', { user: { login: 'web-everything' } }, {}],
-        ['author changed to another user', { author: { login: 'web-everything' } }, { user: { login: 'other' } }],
-        ['user changed to another author', { user: { login: 'web-everything' } }, { author: { login: 'other' } }],
+        ['author missing', { author: { login: 'web-everything', ...gqlAccount('web-everything') } }, {}],
+        ['user missing', { user: { login: 'web-everything', ...restAccount('web-everything') } }, {}],
+        ['author changed to another user', { author: { login: 'web-everything', ...gqlAccount('web-everything') } }, { user: { login: 'other' } }],
+        ['user changed to another author', { user: { login: 'web-everything', ...restAccount('web-everything') } }, { author: { login: 'other' } }],
       ])('fails closed without writes when the complete comment has its %s', (_name, listedAuthor, fullAuthor) => {
         const comments = page(listedAuthor);
         const readComments = vi.fn(() => [...comments.slice(1), { ...complete, ...fullAuthor }, { body: 'later discussion' }]);
@@ -3718,14 +3731,14 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
       });
 
       if (!fresh) it.each([
-        ['normalized author / user', { author: { login: 'Web-Everything' } }, { user: { login: 'web-everything[bot]' } }],
-        ['normalized user / author', { user: { login: 'Web-Everything[bot]' } }, { author: { login: 'web-everything' } }],
-        ['author / author', { author: { login: 'web-everything' } }, { author: { login: 'web-everything' } }],
-        ['author / user', { author: { login: 'web-everything' } }, { user: { login: 'web-everything' } }],
-        ['user / author', { user: { login: 'web-everything' } }, { author: { login: 'web-everything' } }],
-        ['user / user', { user: { login: 'web-everything' } }, { user: { login: 'web-everything' } }],
+        ['normalized author / user', { author: { login: 'Web-Everything', ...gqlAccount('Web-Everything') } }, { user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') } }],
+        ['normalized user / author', { user: { login: 'Web-Everything[bot]', ...restAccount('Web-Everything[bot]') } }, { author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
+        ['author / author', { author: { login: 'web-everything', ...gqlAccount('web-everything') } }, { author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
+        ['author / user', { author: { login: 'web-everything', ...gqlAccount('web-everything') } }, { user: { login: 'web-everything', ...restAccount('web-everything') } }],
+        ['user / author', { user: { login: 'web-everything', ...restAccount('web-everything') } }, { author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
+        ['user / user', { user: { login: 'web-everything', ...restAccount('web-everything') } }, { user: { login: 'web-everything', ...restAccount('web-everything') } }],
         ['neither has an author', {}, {}],
-        ['only the complete comment has an author', {}, { user: { login: 'web-everything' } }],
+        ['only the complete comment has an author', {}, { user: { login: 'web-everything', ...restAccount('web-everything') } }],
       ])('allows complete coverage with %s', (_name, listedAuthor, fullAuthor) => {
         const comments = page(listedAuthor);
         const readComments = vi.fn(() => [...comments.slice(1), { ...complete, ...fullAuthor }, { body: 'later discussion' }]);
@@ -3773,7 +3786,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
 
   it('ordinary rearm refuses the label swap when the second read carries a current-head clearance', () => {
     const comments = [{ body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: 'a'.repeat(40) }),
-      author: { login: 'chalbert' } }];
+      author: { login: 'chalbert', ...gqlAccount('chalbert') } }];
     const result = run(['9', '--repo=o/n'], [REVIEW_LABELS.changes], { freshState: { comments } });
     expect(result.readPrState).toHaveBeenCalledTimes(2);
     expect(result.exitCode).toBe(1);
@@ -3784,7 +3797,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
   const missingArgs = ['9', '--repo=o/n', '--only-if=missing', `--expect-head=${'a'.repeat(40)}`];
   it('missing-only rearm refuses the label swap when clearance arrives during the comment write', () => {
     const comments = [{ body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: 'a'.repeat(40) }),
-      author: { login: 'chalbert' } }];
+      author: { login: 'chalbert', ...gqlAccount('chalbert') } }];
     const result = run(missingArgs, [], { swapState: { comments } });
     expect(result.readPrState).toHaveBeenCalledTimes(3);
     expect(result.exitCode).toBe(1);
@@ -3809,7 +3822,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
 
   it('rearm preserves embedded-page clearance when pagination is empty or partial on initial and missing-only fresh reads', () => {
     const clearance = { body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: 'a'.repeat(40) }),
-      author: { login: 'chalbert' } };
+      author: { login: 'chalbert', ...gqlAccount('chalbert') } };
     const comments = [clearance, ...Array.from({ length: PR_COMMENTS_PAGE_SIZE - 1 }, () => ({ body: 'discussion' }))];
     for (const fresh of [false, true]) {
       for (const pagedComments of [[], [{ body: 'partial discussion' }]]) {
@@ -3833,9 +3846,9 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
       const fresh = read === 'fresh changed-head reread';
       const head = (fresh ? 'b' : 'a').repeat(40);
       const comments = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, (_, i) => ({
-        id: `IC_${i}`, body: `discussion ${i}`, author: { login: 'web-everything' },
+        id: `IC_${i}`, body: `discussion ${i}`, author: { login: 'web-everything', ...gqlAccount('web-everything') },
       }));
-      comments[0].author = { login: 'chalbert' };
+      comments[0].author = { login: 'chalbert', ...gqlAccount('chalbert') };
       comments[0].body = buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: head });
       const readComments = vi.fn(() => comments.map(c => ({ ...c, body: 'stale discussion' })));
       const result = fresh
@@ -3853,7 +3866,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
       'refuses rearm without label, comment or ledger writes when pagination is %s', shape => {
         const fresh = read === 'fresh changed-head reread';
         const head = (fresh ? 'b' : 'a').repeat(40);
-        const comments = [{ id: 'IC_clearance', author: { login: 'chalbert' },
+        const comments = [{ id: 'IC_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') },
           body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: head }) },
         ...Array.from({ length: PR_COMMENTS_PAGE_SIZE - 1 }, (_, i) => ({ id: `IC_${i}`, body: `discussion ${i}` }))];
         const pagedComments = shape === 'empty' ? [] : shape === 'shorter' ? comments.slice(1)
@@ -3885,7 +3898,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
   it('missing-only rearm refuses without writes when clearance arrives beyond the fresh embedded comment page', () => {
     const comments = Array.from({ length: PR_COMMENTS_PAGE_SIZE }, () => ({ body: 'discussion' }));
     const clearance = { body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: 'a'.repeat(40) }),
-      author: { login: 'chalbert' } };
+      author: { login: 'chalbert', ...gqlAccount('chalbert') } };
     const readComments = vi.fn().mockReturnValueOnce([...comments, { body: 'later discussion' }]).mockReturnValue([...comments, clearance]);
     const result = run(missingArgs, [], { comments, readComments, freshState: { comments } });
     expect(result.readPrState).toHaveBeenCalledTimes(2);
@@ -3914,14 +3927,14 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
   });
 
   it.each([
-    ['trusted current-head clearance', 'a'.repeat(40), { login: 'chalbert' }, false],
-    ['trusted stale-head clearance', 'b'.repeat(40), { login: 'chalbert' }, true],
+    ['trusted current-head clearance', 'a'.repeat(40), { login: 'chalbert', ...gqlAccount('chalbert') }, false],
+    ['trusted stale-head clearance', 'b'.repeat(40), { login: 'chalbert', ...gqlAccount('chalbert') }, true],
     ['untrusted current-head marker', 'a'.repeat(40), { login: 'drive-by' }, true],
     ['current-head marker with no author', 'a'.repeat(40), undefined, true],
   ])('missing-only rearm rechecks fresh %s before any write, even after a plain accept', (_name, headSha, author, allowed) => {
     const comments = [
       { body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha }), author },
-      { body: buildVerdictComment({ to: 'accepted', actor: 'reviewer', headSha: 'a'.repeat(40) }), author: { login: 'web-everything' } },
+      { body: buildVerdictComment({ to: 'accepted', actor: 'reviewer', headSha: 'a'.repeat(40) }), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     ];
     const result = run(missingArgs, [], { freshState: { comments } });
     if (allowed) expect(result.readPrState.mock.calls.length).toBeGreaterThanOrEqual(2); // the post-write verify read adds one
@@ -3945,7 +3958,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
   describe('crash-safe pinned plain rearm', () => {
     const argv = ['9', '--repo=o/n', `--expect-head=${'a'.repeat(40)}`];
     const verdict = { id: 'IC_crash', body: '🔁 review — changes requested\nFindings',
-      createdAt: '2026-10-25T12:00:00Z', author: { login: 'web-everything' } };
+      createdAt: '2026-10-25T12:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const marker = { body: REARM_COMMENT_MARKER + buildRearmVerdictBinding(verdict),
       createdAt: verdict.createdAt, author: verdict.author };
     const options = { comments: [verdict], buildComment: () => REARM_COMMENT_MARKER };
@@ -3958,11 +3971,11 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
         for (const humanHeld of [false, true]) {
           const head = 'a'.repeat(40);
           let labels = ['review:changes', ...(humanHeld ? ['review:human'] : [])];
-          const trusted = (id, body) => ({ id, body, author: { login: 'web-everything' } });
+          const trusted = (id, body) => ({ id, body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
           const claim = id => trusted(id, `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/x\` at \`${head}\``);
           const comments = [verdict, claim('initial'), trusted('stop', buildStandDownComment({
             reason: 'needs-judgment', detail: 'Is code owed?', head,
-          })), { id: 'answer', author: { login: 'chalbert' }, body: buildOperatorAnswer({
+          })), { id: 'answer', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildOperatorAnswer({
             standDownId: 'stop', actor: 'chalbert', channel: 'fixture', reason: 'No code owed',
             disposition: 'rearm-review', noCodeOwed: true, head,
           }) }, claim('resume')];
@@ -4089,7 +4102,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
 
     it('refuses rollback when a same-head human clearance arrives during the third failed comment attempt', () => {
       const clearance = { body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: 'a'.repeat(40) }),
-        author: { login: 'chalbert' } };
+        author: { login: 'chalbert', ...gqlAccount('chalbert') } };
       const labels = [REVIEW_LABELS.accepted, READY_TO_MERGE_LABEL];
       const result = run(argv, [REVIEW_LABELS.changes], { ...options, postCommentFailures: 3,
         postCommentFailureState: vi.fn().mockReturnValueOnce(null).mockReturnValueOnce(null)
@@ -4210,7 +4223,7 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
     });
 
     it('refuses resume if a human clearance arrives before the marker write', () => {
-      const clearance = { body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: 'a'.repeat(40) }), author: { login: 'chalbert' } };
+      const clearance = { body: buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: 'a'.repeat(40) }), author: { login: 'chalbert', ...gqlAccount('chalbert') } };
       const result = run(argv, [REVIEW_LABELS.pending], { ...options, freshState: { comments: [verdict, clearance] } });
       expect(result.exitCode).toBe(1);
       expect(result.calls).toEqual([]);
@@ -4927,7 +4940,7 @@ describe('#3334 route 3/3 — the credential-less transport refuses before a req
 
 describe('#4315 direct acceptance boundary', () => {
   // A PR comment as `gh` returns it: referral records are read only from the automation's/operator's comments.
-  const gh = (body, login = 'web-everything') => ({ body, author: { login } });
+  const gh = (body, login = 'web-everything') => ({ body, author: { login, ...gqlAccount(login) } });
   function referralState() {
     const original = { summary: 'broken', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' };
     const record = { version: 1, repo: 'o/r', pr: 7, head: 'a'.repeat(40), runId: 'run-label-referral',
@@ -4944,7 +4957,7 @@ describe('#4315 direct acceptance boundary', () => {
     try {
       expect(() => runReviewLabelCli({ argv: ['7', '--repo=o/r', `--to=${to}`, ...(to === 'clear-human' ? [`--expect-head=${state.headRefOid}`] : []), '--actor=operator', '--reason=generic clearance'],
         allowClearHuman: true, defaultActor: 'operator', emit: x => output.push(x),
-        provider: { readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }), readPrState: () => state, postComment: () => writes.push('post'), setLabels: () => writes.push('label') },
+        provider: { readPostingIdentity: () => ({ login: 'chalbert', type: 'User', id: 760299 }), readPrState: () => state, postComment: () => writes.push('post'), setLabels: () => writes.push('label') },
         buildComment: () => 'accept', successResult: x => x, refusalResult: x => x,
       })).toThrow();
       expect(output.join('')).toContain('mandatory referral hold');
@@ -5010,7 +5023,10 @@ if (a[0] === 'pr' && a[1] === 'view') {
 } else if (a[0] === 'api' && a.includes('GET') && a.some(x => /\\/pulls\\/\\d+\\/reviews$/.test(x))) {
  for (const r of (s.reviews || [])) console.log(JSON.stringify(r));
 } else if (a[0] === 'pr' && a[1] === 'comment') {
- s.comments.push({author:{login:'web-everything'}, body: fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8')});
+ s.comments.push({id:'IC_posted_' + s.comments.length, author:{login:'web-everything', type:'Bot', id:332649731}, body: fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8')});
+} else if ((${isAccountRead})(a)) {
+ const account = id => s.comments.find(c => c.id === id)?.author?.login === 'chalbert' ? {__typename:'User', databaseId:760299} : {__typename:'Bot', databaseId:332649731};
+ console.log(JSON.stringify({data:{nodes:a.filter(x => x.startsWith('ids[]=')).map(x => ({id:x.slice(6), author:account(x.slice(6))}))}}));
 } else { console.error('unexpected forge mutation', a); process.exit(1); }
 fs.writeFileSync('state.json', JSON.stringify(s));
 `);
@@ -5028,10 +5044,10 @@ fs.writeFileSync('state.json', JSON.stringify(s));
 
   function run({ mode = 'plain', expected = healedHead, labels = ['review:accepted'], race, state = 'OPEN', extra = [], reviews = [] } = {}) {
     // R706: a human carry proves the same net reviewed diff, not contribution identity alone.
-    let comment = { id: 'IC_original', author: { login: mode === 'human' ? 'chalbert' : 'web-everything' }, body: buildVerdictComment({
+    let comment = { id: 'IC_original', author: { login: mode === 'human' ? 'chalbert' : 'web-everything', ...gqlAccount(mode === 'human' ? 'chalbert' : 'web-everything') }, body: buildVerdictComment({
       to: mode === 'human' ? 'clear-human' : 'accepted', actor: 'original reviewer', headSha: reviewedHead, reviewedDiff,
     }) };
-    if (mode === 'untrusted') comment.author.login = 'mallory';
+    if (mode === 'untrusted') comment.author = { login: 'mallory' };
     if (mode === 'no-digests') comment.body = buildReviewedShaMarker(reviewedHead);
     let comments = mode === 'missing' ? [] : [comment];
     if (mode === 'older-digest') comments.push({ author: comment.author, body: buildReviewedShaMarker(reviewedHead) });
@@ -5048,12 +5064,26 @@ fs.writeFileSync('state.json', JSON.stringify(s));
     const calls = existsSync(join(dir, 'calls.jsonl')) ? readFileSync(join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse) : [];
     return { r, original, final, ledger, calls, added: final.comments.slice(comments.length + (race === 'acceptance' && final.reads >= 2 ? 1 : 0)) };
   }
+  // The query that reads the account GitHub names with each comment's login, and nothing else: one query, no mutation,
+  // and no other argument than the comment ids and the repository. The stand-in `gh` above answers by the same rule.
+  function isAccountRead(a) {
+    return a[0] === 'api' && a[1] === 'graphql' && a[2] === '-f'
+      && /^query=query\(\$ids:\[ID!\]!/.test(a[3]) && a[3].includes('nodes(ids:$ids)') && !/mutation/i.test(a[3])
+      && a.slice(4).every((x, i) => (i % 2 ? /^(?:ids\[\]|owner|name)=/.test(x) : x === '-f'));
+  }
+  it('knows the account read from any other GraphQL call', () => {
+    const read = ['api', 'graphql', '-f', 'query=query($ids:[ID!]!){nodes(ids:$ids){id}}', '-f', 'ids[]=IC_1'];
+    expect(isAccountRead(read)).toBe(true);
+    expect(isAccountRead(['api', 'graphql', '-f', 'query=mutation{x(body:"nodes(ids:$ids)"){id}}'])).toBe(false);
+    expect(isAccountRead(['api', 'graphql', '-f', 'query=query($ids:[ID!]!){nodes(ids:$ids){id}} mutation m{x}', '-f', 'ids[]=IC_1'])).toBe(false);
+    expect(isAccountRead([...read, '-f', 'body=nodes(ids:$ids)'])).toBe(false);
+  });
   function refused(result) {
     expect(result.r.status, result.r.stdout + result.r.stderr).not.toBe(0);
     expect(result.added).toEqual([]);
     expect(result.ledger).toEqual([]);
     // Reads only: PR views, and (a carried operator clearance, PR #4631 round 11) the formal-reviews GET.
-    expect(result.calls.every(a => a[1] === 'view' || (a[0] === 'api' && a.includes('GET')))).toBe(true);
+    expect(result.calls.every(a => a[1] === 'view' || isAccountRead(a) || (a[0] === 'api' && a.includes('GET')))).toBe(true);
   }
 
   it.each(['plain', 'human'])('carries %s acceptance through base movement with exact proven-head markers', mode => {
@@ -5077,7 +5107,7 @@ fs.writeFileSync('state.json', JSON.stringify(s));
     expect(result.ledger).toHaveLength(1);
     expect(result.ledger[0].coverage.headSha).toBe(healedHead);
     // Every carry reads the formal reviews first (PR #4631 round 11), agent accept or operator clearance alike.
-    expect(result.calls.map(a => a[0] === 'api' ? 'reviews' : a[1])).toEqual(['view', 'reviews', 'view', 'comment', 'reviews', 'view']); // the extra read is the post-restamp merge-gate refresh's check-run read (fake gh: refresh fails closed, loud)
+    expect(result.calls.filter(a => !isAccountRead(a)).map(a => a[0] === 'api' ? 'reviews' : a[1])).toEqual(['view', 'reviews', 'view', 'comment', 'reviews', 'view']); // the extra read is the post-restamp merge-gate refresh's check-run read (fake gh: refresh fails closed, loud)
   });
 
   it('refuses a human clearance when base movement changes the net reviewed diff under the default', () => {
@@ -5093,7 +5123,7 @@ fs.writeFileSync('state.json', JSON.stringify(s));
   // PR #4631 round 11 (operator ruling 2026-10-10 ~19:25 ET): the CI-heal carry is a carry too — a standing native
   // CHANGES_REQUESTED review (the bot or the operator) refuses it, for an agent accept and an operator clearance alike.
   it.each([['plain', 'plateau-reviewer[bot]'], ['plain', 'chalbert'], ['human', 'plateau-reviewer[bot]'], ['human', 'chalbert']])('refuses to carry a %s acceptance past a standing CHANGES_REQUESTED review by %s', (mode, login) => {
-    refused(run({ mode, reviews: [{ state: 'CHANGES_REQUESTED', submitted_at: '2020-01-01T00:00:00Z', user: { login } }] }));
+    refused(run({ mode, reviews: [{ state: 'CHANGES_REQUESTED', submitted_at: '2020-01-01T00:00:00Z', user: { login, ...restAccount(login) } }] }));
   });
 
   it.each(['source.js', 'source.test.js', 'README.md', 'config.json', 'data.json'])('refuses an actual contribution change in %s', file => {
@@ -5164,7 +5194,7 @@ if (a[0] === 'pr' && a[1] === 'view') {
  if (s.race === 'head' && s.reads >= 2) s.headRefOid = s.racedHead;
  console.log(JSON.stringify(s));
 } else if (a[0] === 'pr' && a[1] === 'comment') {
- s.comments.push({author:{login:'web-everything'}, body: fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8')});
+ s.comments.push({id:'IC_posted_' + s.comments.length, author:{login:'web-everything', type:'Bot', id:332649731}, body: fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8')});
 } else if (a[0] === 'pr' && a[1] === 'edit') {
  const add = a.flatMap((x, i) => (x === '--add-label' ? [a[i + 1]] : []));
  const rm = a.flatMap((x, i) => (x === '--remove-label' ? [a[i + 1]] : []));
@@ -5282,7 +5312,7 @@ describe('#5649 — approval rows at the label home', () => {
     const calls = [];
     return {
       calls, name: 'stub', currentRepo: () => 'o/n',
-      readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }),
+      readPostingIdentity: () => ({ login: 'chalbert', type: 'User', id: 760299 }),
       readPrState: () => ({ labels: labels.map((name) => ({ name })), comments: [], headRefOid: 'a'.repeat(40), headRefName: 'lane/x', state: 'OPEN', body: '' }),
       readLabels: () => labels.map((name) => ({ name })),
       setLabels: () => { calls.push('setLabels'); },

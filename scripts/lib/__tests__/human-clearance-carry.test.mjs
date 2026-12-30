@@ -3,6 +3,7 @@
  * Pure decision, the real-git mechanical proof, the drain gate wiring (permission-change PR), and the replay of
  * WE PR #4722's e125ac999 → 1e48ae9a4 → de961efb5 sequence from its recorded markers and commit graph.
  */
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -63,10 +64,10 @@ const quiet = () => {};
 
 const clearHumanComment = (sha, fp = FP) => ({
   id: 'IC_clearance',
-  author: { login: 'chalbert' },
+  author: { login: 'chalbert', ...gqlAccount('chalbert') },
   body: `✅ review — \`review:human\` cleared via the sanctioned path\n\n<!-- reviewed-sha: ${sha} -->\n${fp ? `<!-- reviewed-diff: ${fp} -->\n` : ''}<!-- cleared-human: chalbert -->`,
 });
-const plainAccept = (sha, fp = FP) => ({ viewerDidAuthor: true, body: `✅ review — accepted\n<!-- reviewed-sha: ${sha} -->\n<!-- reviewed-diff: ${fp} -->` });
+const plainAccept = (sha, fp = FP) => ({ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `✅ review — accepted\n<!-- reviewed-sha: ${sha} -->\n<!-- reviewed-diff: ${fp} -->` });
 
 describe('decideHumanClearanceCarry (pure)', () => {
   const clearance = { sha: CLEARED, diff: FP, actor: 'chalbert' };
@@ -103,7 +104,7 @@ describe('latestHumanClearance', () => {
     expect(latestHumanClearance([clearHumanComment(CLEARED)])).toEqual({ sha: CLEARED, diff: FP, contribution: null, actor: 'chalbert', sourceId: 'IC_clearance' });
   });
   it('R706: an uncited automation comment with a changed fingerprint never supplies the clearance metadata', () => {
-    const rejected = { author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${HEAD} -->\n<!-- reviewed-diff: ${'e'.repeat(64)} -->\n<!-- cleared-human: mallory -->` };
+    const rejected = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${HEAD} -->\n<!-- reviewed-diff: ${'e'.repeat(64)} -->\n<!-- cleared-human: mallory -->` };
     // The rejected carrier is invisible: the original human clearance still stands, with ITS fingerprint and actor.
     expect(latestHumanClearance([clearHumanComment(CLEARED), rejected])).toMatchObject({ sha: CLEARED, diff: FP, actor: 'chalbert' });
   });
@@ -117,7 +118,7 @@ describe('latestHumanClearance', () => {
     expect(latestHumanClearance([plainAccept(PR4722.r1), clearHumanComment(CLEARED, null)])).toEqual({ sha: CLEARED, diff: null, contribution: null, actor: 'chalbert', sourceId: 'IC_clearance' });
   });
   it('a clearance with an empty actor is not an attributed clearance', () => {
-    const c = { author: { login: 'chalbert' }, body: `<!-- reviewed-sha: ${CLEARED} -->\n<!-- reviewed-diff: ${FP} -->\n<!-- cleared-human: -->` };
+    const c = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `<!-- reviewed-sha: ${CLEARED} -->\n<!-- reviewed-diff: ${FP} -->\n<!-- cleared-human: -->` };
     expect(latestHumanClearance([c])).toBe(null);
   });
   it('a short or mixed-case sha is not compared or fed to git', () => {
@@ -417,7 +418,7 @@ const graphExec = ({ parents, main, onComment = () => {}, view = null, tip = vie
     return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: view.comments.length } } } } });
   }
   if (cmd === 'gh' && args[0] === 'api') return args.some(a => a.includes('/comments'))
-    ? view.comments.map((c, i) => [c.body.replaceAll('\n', '\\n'), c.createdAt || '', c.author?.login || 'chalbert', c.id ?? `IC_${i}`].join('\t')).join('\n') : '';
+    ? view.comments.map((c, i) => [c.body.replaceAll('\n', '\\n'), c.createdAt || '', c.author?.login || 'chalbert', c.id ?? `IC_${i}`, '', c.author?.__typename ?? c.author?.type ?? '', c.author?.databaseId ?? c.author?.id ?? ''].join('\t')).join('\n') : '';
   if (cmd !== 'git') throw new Error(`unexpected ${cmd}`);
   const ancestors = (sha) => { const seen = new Set(); const st = [sha]; while (st.length) { const s = st.pop(); if (seen.has(s)) continue; seen.add(s); st.push(...(parents[s] || [])); } return seen; };
   const mainSet = new Set([...main].flatMap((m) => [...ancestors(m)]));
@@ -451,7 +452,7 @@ const pr4722Graph = {
   [PR4722.r1]: [PR4722.main1, PR4722.e125], [PR4722.head]: [PR4722.main2, PR4722.r1],
   [PR4722.main2]: [PR4722.main1], [PR4722.e125]: ['c67450aff'], [PR4722.main1]: ['c67450aff'],
 };
-const restampComment = { author: { login: 'web-everything' }, body: `📌 review — acceptance re-stamped after a rebase (no new review)\n<!-- reviewed-sha: ${PR4722.r1} -->\n<!-- reviewed-diff: ${PR4722.fp} -->\n<!-- cleared-human: chalbert -->\n<!-- cleared-from: IC_clearance -->` };
+const restampComment = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `📌 review — acceptance re-stamped after a rebase (no new review)\n<!-- reviewed-sha: ${PR4722.r1} -->\n<!-- reviewed-diff: ${PR4722.fp} -->\n<!-- cleared-human: chalbert -->\n<!-- cleared-from: IC_clearance -->` };
 
 describe('replay WE PR #4722 (e125ac999 → de961efb5)', () => {
   for (const [name, comments, from] of [
@@ -470,7 +471,7 @@ describe('replay WE PR #4722 (e125ac999 → de961efb5)', () => {
       expect(posted).toHaveLength(1);
       expect(posted[0]).toContain(`<!-- ${HUMAN_CLEARANCE_CARRIED_MARKER}: from=${from} to=${PR4722.head} diff=${PR4722.fp} -->`);
       // Every reader of the binding (drain, review-hold reconcile, operator queue) now sees the live head cleared.
-      expect(parseLatestHumanClearedSha([...comments, { viewerDidAuthor: true, author: { login: 'web-everything' }, body: posted[0] }])).toBe(PR4722.head);
+      expect(parseLatestHumanClearedSha([...comments, { viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: posted[0] }])).toBe(PR4722.head);
     });
   }
 
@@ -621,7 +622,7 @@ describe('buildCarryRecordBody', () => {
     expect(prose).not.toMatch(/@|<|>|\]\(|`c`/);
     expect(body).not.toContain('@victim');
     expect(body.split('\n').filter((l) => l.includes('cleared-human:'))).toHaveLength(1);
-    expect(parseLatestHumanClearedSha([clearHumanComment(CLEARED), { viewerDidAuthor: true, author: { login: 'web-everything' }, body }])).toBe(HEAD);
+    expect(parseLatestHumanClearedSha([clearHumanComment(CLEARED), { viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }])).toBe(HEAD);
   });
 });
 
@@ -794,7 +795,7 @@ describe('tamper-park callback through the durable human carry writer', () => {
         exec: (cmd, args) => { if (cmd === 'git') throw Error('no general git proof in fixture'); posted.push(args); return ''; },
         proveNumbering: () => ({ ok: shape !== 'mixed change', reason: shape === 'mixed change' ? 'unrelated byte' : 'exact numbering' }),
         readNumberingLiveEvidence: () => ({ headSha: HEAD, comments: shape === 'live hold'
-          ? [...comments, { author: { login: 'chalbert' }, body: 'Do not land this.' }] : comments, reviews: [] }),
+          ? [...comments, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'Do not land this.' }] : comments, reviews: [] }),
       }),
     });
     expect(result).toMatchObject({ carried: shape === 'valid', humanClearedSha: shape === 'valid' ? HEAD : CLEARED });
@@ -828,7 +829,7 @@ describe('human clearance numbering tier', () => {
   });
   // Red team #5233 (sibling writer): the slow proof runs between the drain's evidence read and its record write.
   describe('re-reads the PR before posting the carry record', () => {
-    const objection = { author: { login: 'chalbert' }, body: 'Do not land this. I found a bug and am preparing findings.' };
+    const objection = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'Do not land this. I found a bug and am preparing findings.' };
     const apply = (over = {}) => {
       const posted = [];
       const exec = (cmd, args) => { if (cmd === 'gh') posted.push(args); return ''; };
@@ -905,7 +906,7 @@ describe('#5403 clearance → prevention notice → numbering-only move', () => 
   {
     "id": "IC_kwDORBt1-c8AAAABc9nsTA",
     "author": {
-      "login": "chalbert"
+      "login": "chalbert", ...gqlAccount("chalbert")
     },
     "authorAssociation": "MEMBER",
     "body": "✅ review — `review:human` cleared via the sanctioned path\n\nCleared by chalbert via `review-set-label.mjs --to=clear-human` (#2895).\n\n> operator: Yes to all\n\nWhat this record proves: the clearance went through the sanctioned tool, so the label swap, the `reviewed-sha` stamp and this comment exist and agree. What it does NOT prove: that a human performed it. The actor name and the reason above are free text and nothing verifies who supplied them — #2895 deferred the unforgeable actor signal (no local construct survives an agent with shell access on the same machine), and #2946 is the durable fix.\n\nOperator approval (human review ceremony), 2026-10-17, at head 1847d5a. Operator: \"Yes to all\".\n\nBoth operator blocks are fixed with tests: main's literal-variable fallback is restored when HOME is unknown (hook-level deny rows), and home-derived ordinary variables are expanded (including +=, HOME rebinding and subshell isolation). 3d8763b restores main's orchestrator delegation, heredoc hardening and exec baseline that the branch had lost. The scope stays inside leading-cd home handling (all-landings is card x5tbryq). The advisory review accepted this head, and all gates pass.\n\n<!-- reviewed-sha: 1847d5a95180c890b12066d321c86492f69b800f -->\n<!-- reviewed-diff: 4cefa20412e79463ce05cd4952f23182f35ed300261a0c486756f1e05f8b4cf5 -->\n<!-- reviewed-contribution: f9e10e90488b8716889ce8ed521ee44f7fe96d30359e2aaa71c2fc55b9998810 -->\n<!-- cleared-human: chalbert -->\n<!-- cleared-by-actor: bd616854-1f67-4f80-8be5-40fe1456e3bf -->",
@@ -920,7 +921,7 @@ describe('#5403 clearance → prevention notice → numbering-only move', () => 
   {
     "id": "IC_kwDORBt1-c8AAAABc9n1JA",
     "author": {
-      "login": "chalbert"
+      "login": "chalbert", ...gqlAccount("chalbert")
     },
     "authorAssociation": "MEMBER",
     "body": "<!-- approval-prevention-filed:1847d5a95180c890b12066d321c86492f69b800f --> <!-- approval-prevention-job:prevention-card-mvcqhmu8-c1s2fd -->\nFiled the prevention guard(s) owed by web-everything/web-everything#5403's independent review, mechanically, on approval (operator rule, 2026-09-27) — queued for landing via a lane (tracking pid:15819).",
@@ -1005,7 +1006,7 @@ describe('R711 writer and parser agree on mechanical carry policy', () => {
     const f = fixture('strict');
     expect(applyHumanClearanceCarry(f.options)).toMatchObject({ carried: { tier: 'strict', recorded: true } });
     expect(f.posted).toHaveLength(1);
-    expect(parseLatestHumanClearedSha([f.comment, { author: { login: 'web-everything' }, body: f.posted[0] }])).toBe(HEAD);
+    expect(parseLatestHumanClearedSha([f.comment, { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: f.posted[0] }])).toBe(HEAD);
   });
   it('a configured automation login (WE_AUTOMATION_LOGINS=custom-conveyor) still records a strict unchanged carry', async () => {
     vi.stubEnv('WE_AUTOMATION_LOGINS', 'custom-conveyor');
@@ -1025,7 +1026,7 @@ describe('R711 writer and parser agree on mechanical carry policy', () => {
     const f = fixture(tier);
     expect(applyHumanClearanceCarry({ ...f.options, mechanicalCarry: TRUST_DRAIN })).toMatchObject({ carried: { tier, recorded: true } });
     expect(f.posted).toHaveLength(1);
-    const carrier = { author: { login: 'web-everything' }, body: f.posted[0] };
+    const carrier = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: f.posted[0] };
     const policy = { mechanicalCarry: 'trust-drain-record' };
     expect(parseLatestHumanClearedSha([f.comment, carrier], policy)).toBe(HEAD);
     expect(parseLatestHumanClearedSha([f.comment, carrier])).toBe(CLEARED);
@@ -1044,7 +1045,7 @@ describe('R711 writer and parser agree on mechanical carry policy', () => {
       expect(applyHumanClearanceCarry({ ...f.options, mechanicalCarry: TRUST_DRAIN }))
         .toMatchObject({ carried: { tier: 'numbering', fromSha: CLEARED, toSha: HEAD, recorded: true } });
       expect(f.posted).toHaveLength(1);
-      const first = { id: 'IC_first_carry', author: { login: 'web-everything' }, body: f.posted[0] };
+      const first = { id: 'IC_first_carry', author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: f.posted[0] };
       const thread = [f.comment, first];
       const carriedClearance = latestHumanClearance(thread);
       expect(carriedClearance).toMatchObject({ sha: HEAD, sourceId: 'IC_clearance', diff: normalizeDiffFingerprint(f.options.evidence.headDiff) });
@@ -1057,7 +1058,7 @@ describe('R711 writer and parser agree on mechanical carry policy', () => {
         readLiveEvidence: () => ({ headSha: nextHead, comments: thread, reviews: [] }) }))
         .toMatchObject({ carried: { tier: 'numbering', fromSha: HEAD, toSha: nextHead, recorded: true } });
       expect(f.posted).toHaveLength(2);
-      const second = { id: 'IC_second_carry', author: { login: 'web-everything' }, body: f.posted[1] };
+      const second = { id: 'IC_second_carry', author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: f.posted[1] };
       expect(second.body).toContain(`human-clearance-carried: from=${HEAD} to=${nextHead}`);
       expect(second.body).toContain('<!-- cleared-from: IC_clearance -->');
       expect(parseLatestHumanClearedSha([...thread, second])).toBe(nextHead);

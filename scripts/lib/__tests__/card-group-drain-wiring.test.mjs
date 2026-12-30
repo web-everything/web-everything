@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -72,7 +73,7 @@ function world(fn) {
       labels: [{ name: 'review:accepted' }, { name: 'ready-to-merge' }], files: [{ path: 'README.md', changeType: 'MODIFIED' }],
       commits: [{ oid: sha, messageHeadline: 'Update readme', authors: [{ name: 'Claude', email: 'noreply@anthropic.com' }] }],
       statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', head_sha: sha }],
-      comments: [{ author: { login: 'chalbert' }, body: `<!-- reviewed-sha: ${sha} -->`, createdAt: new Date().toISOString() }], reviews: [] };
+      comments: [{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `<!-- reviewed-sha: ${sha} -->`, createdAt: new Date().toISOString() }], reviews: [] };
     const run = ({ role = 'source', grouped = true, only = true, queue = true, heal = false, rebase = false, unreadable = false, combinedState = '', preserveGroup = false, closeFail = false } = {}) => {
       const group = { id: 'fixture', repo: slug, pr: role === 'combined' ? 42 : 77,
         branch: role === 'combined' ? pr.headRefName : 'lane/card-group-fixture', createdAt: Date.now(),
