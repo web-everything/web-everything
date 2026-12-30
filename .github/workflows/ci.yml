@@ -156,7 +156,13 @@ jobs:
               fi
             fi
           fi
-          node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" --standards-tier="$STANDARDS_TIER_ARG" >> "$GITHUB_OUTPUT"
+          # The answer counts only in one of its known forms, and a tier only where this step allowed it.
+          DECIDED=$(unset GITHUB_OUTPUT; node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" --standards-tier="$STANDARDS_TIER_ARG")
+          case "$DECIDED/$SPEC_TIER_ARG/$STANDARDS_TIER_ARG" in
+            light=false/*|light=true/*|$'light=true\ntier=spec/1/'*|$'light=true\ntier=standards/'?/1) ;;
+            *) echo "ci-card-only: answer not allowed here; full suite" >&2; DECIDED=light=false ;;
+          esac
+          printf '%s\n' "$DECIDED" >> "$GITHUB_OUTPUT"
       - name: Reuse the merge-queue result for this exact sha (main push only)
         id: reuse
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

@@ -73,7 +73,8 @@ export const STANDARDS_PATHS = Object.freeze([
   { why: 'the element manifest', match: (p) => p === 'custom-elements.json' },
   { why: 'conformance vectors, their harness contracts and their own tests', match: (p) => /^conformance-vectors\/(?:[^/]+\/)*[^/]+\.(?:ts|json|md)$/.test(p) },
   { why: 'tests of blocks (not block code)', match: (p) => /^blocks\/(?:[^/]+\/)*__tests__\/(?:[^/]+\/)*[^/]+\.tsx?$/.test(p) },
-  { why: 'description templates, checked by the docs build', match: (p) => /^src\/_includes\/(?:[^/]+\/)*[^/]+\.njk$/.test(p) },
+  // Not every template: the shared ones (backlog lists, toolbars) are held by tests in scripts/ that this tier leaves out.
+  { why: 'description templates, checked by the docs build', match: (p) => /^src\/_includes\/(?:[a-z-]+-descriptions\/(?:[^/]+\/)*[^/]+|project-[a-z-]+)\.njk$/.test(p) },
   { why: 'the router example, run by its interaction test', match: (p) => /^src\/_includes\/block-descriptions\/router-example\/[^/]+\.mjs$/.test(p) },
   { why: 'interaction tests', match: (p) => /^tests\/interaction\/[^/]+\.spec\.ts$/.test(p) },
   { why: 'interaction test pages and their helpers', match: (p) => /^tests\/interaction\/fixtures\/[^/]+\.(?:html|mjs|ts)$/.test(p) },
@@ -93,8 +94,15 @@ export function isStandardsPath(path) {
 }
 
 /**
+ * Pages that our tools and agents work from: docs, but never beside a standards change. AGENTS.md is not here: it holds
+ * the count of blocks that a new page changes, and check:standards compares it before landing.
+ */
+const isAgentDocsPath = (p) => /^(?:docs\/agent\/|CLAUDE\.md$)/i.test(p);
+
+/**
  * Parse --raw -z --no-renames --no-abbrev output (a rename is a delete plus an add, so both names are judged).
- * Plain 100644 files only. At least one standards path; cards and docs may ride along. Any doubt is false.
+ * Plain 100644 files only. At least one standards path; cards and docs may ride along, but not the pages our tools and
+ * agents work from. Any doubt is false.
  */
 export function isStandardsOnlyRawDiff(raw) {
   if (typeof raw !== 'string' || !raw || Buffer.byteLength(raw, 'utf8') > SPEC_DIFF_MAX_BYTES || !raw.endsWith('\0')) return false;
@@ -107,7 +115,7 @@ export function isStandardsOnlyRawDiff(raw) {
     if (!header || header[2].length !== header[3].length || header[1] !== modes[header[4]]) return false;
     const path = fields[i + 1];
     const standards = isStandardsPath(path);
-    if (!standards && !isCardPath(path) && !isDocsPath(path)) return false;
+    if (!standards && !isCardPath(path) && (!isDocsPath(path) || isAgentDocsPath(path))) return false;
     hasStandards ||= standards;
   }
   return hasStandards;
