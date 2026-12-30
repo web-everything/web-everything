@@ -14,8 +14,10 @@ import { DEFERRED_SCAN_TESTS, REPO_SCAN_TESTS, scopedScanFiles, selectScanTests 
 
 const { jobs } = yaml.load(workflowText);
 const detect = jobs.changes.steps.find(s => s.id === 'detect');
-const specCondition = "${{ needs.changes.result == 'success' && needs.changes.outputs.tier == 'spec' }}";
-const smokeCondition = "${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}";
+const specCondition = "${{ needs.changes.result == 'success' && (needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards') }}";
+const smokeCondition = "${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}";
+// The standards tier's own guard: one more `git diff` on the two events it can apply to.
+const DECIDER_GUARD = 'git diff --quiet --no-ext-diff --no-textconv HEAD^1 HEAD -- scripts .github package.json package-lock.json vitest.config.ts';
 
 function fixture(run) {
   const root = mkdtempSync(join(tmpdir(), 'ci-spec-tier-'));
@@ -65,20 +67,21 @@ describe('spec tier detect interlock', () => {
     for (const value of [undefined, '', '0', '1', 'all', 'PR', ' pr', 'pr']) {
       const calls = runDetect({ value });
       expect(calls.at(-1)).toContain(`--spec-tier=${value === 'pr' ? 1 : 0}`);
-      expect(calls.filter(c => c.startsWith('git '))).toHaveLength(value === 'pr' ? 1 : 0);
+      expect(calls.filter(c => c.startsWith('git '))).toHaveLength(value === 'pr' ? 2 : 1);
     }
   });
 
   it('binds the repository variable via env and pins the guard before any checkout script', () => {
     expect(jobs.changes.outputs.tier).toBe('${{ steps.detect.outputs.tier }}');
+    // The tests are picked for the tier this run decided on, not for a fixed one.
+    const pick = jobs['spec-tests'].steps.find((s) => s.run?.includes('scripts/ci/spec-tests.mjs'));
+    expect(pick.env).toEqual({ TIER: '${{ needs.changes.outputs.tier }}' });
+    expect(pick.run).toContain('node scripts/ci/spec-tests.mjs --part=${{ matrix.part }}/5 --tier="$TIER"');
     expect(detect.env.SPEC_TIER).toBe('${{ vars.WE_SPEC_LIGHT_TIER }}');
     expect(detect.run).not.toContain('${{');
     expect(detect.run.trimStart()).toMatch(/^SPEC_TIER_ARG=0\n/);
     const calls = runDetect({ value: 'pr' });
-    expect(calls.slice(0, 2)).toEqual([
-      'timeout 20 git diff --quiet --no-ext-diff --no-textconv HEAD^1 HEAD -- scripts .github package.json package-lock.json vitest.config.ts',
-      'git diff --quiet --no-ext-diff --no-textconv HEAD^1 HEAD -- scripts .github package.json package-lock.json vitest.config.ts',
-    ]);
+    expect(calls.slice(0, 4)).toEqual([`timeout 20 ${DECIDER_GUARD}`, DECIDER_GUARD, `timeout 20 ${DECIDER_GUARD}`, DECIDER_GUARD]);
     expect(detect.run.indexOf('SPEC_TIER_ARG=0')).toBeLessThan(detect.run.indexOf('sh scripts/ci/fetch-main-history.sh'));
     expect(detect.run).toContain('--base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA"');
     expect(detect.run).toContain('--head=HEAD --spec-tier="$SPEC_TIER_ARG"');
@@ -90,11 +93,53 @@ describe('spec tier detect interlock', () => {
   ])('keeps the tier off for %s', (_name, gitStatus, timeoutStatus) => {
     const calls = runDetect({ value: 'pr', gitStatus, timeoutStatus });
     expect(calls.at(-1)).toContain('--spec-tier=0');
-    expect(calls.filter(c => c.startsWith('git '))).toHaveLength(timeoutStatus ? 0 : 1);
+    expect(calls.filter(c => c.startsWith('git '))).toHaveLength(timeoutStatus ? 0 : 2);
+    expect(calls.at(-1)).toContain('--standards-tier=0');
   });
 
   it.each(['merge_group', 'push', 'workflow_dispatch'])('keeps the tier off for event=%s', event => {
-    expect(runDetect({ value: 'pr', event })).toEqual([expect.stringContaining('--spec-tier=0')]);
+    expect(runDetect({ value: 'pr', event }).at(-1)).toContain('--spec-tier=0');
+    if (event !== 'merge_group') expect(runDetect({ value: 'pr', event })).toHaveLength(1);
+  });
+});
+
+describe('standards tier detect interlock', () => {
+  const sha = 'c'.repeat(40);
+  // git stub: the two `diff --quiet` guards are told apart by their left side (HEAD^1 or the merge base with main).
+  function detectStandards({ event = 'merge_group', firstParent = 0, fromMain = 0, fetch = 0, bases = sha, mgRef = 'refs/heads/main' } = {}) {
+    return fixture(({ env, program, shell, trace }) => {
+      Object.assign(env, { EVENT_NAME: event, BASE_REF: event === 'pull_request' ? 'main' : '', MG_BASE_REF: mgRef,
+        FIRST: String(firstParent), MAIN: String(fromMain), FETCH: String(fetch), BASES: bases, SHA: sha });
+      program('git', ['printf "git %s\\n" "$*" >> "$TRACE"', 'case "$*" in',
+        '  *fetch*) exit "$FETCH" ;;', '  rev-parse*) printf "%s\\n" "$SHA" ;;', '  merge-base*) printf "%s\\n" "$BASES" ;;',
+        '  *"HEAD^1"*) exit "$FIRST" ;;', '  diff*) exit "$MAIN" ;;', 'esac'].join('\n'));
+      program('timeout', 'shift\nexec "$@"');
+      program('sh', 'printf "sh %s\\n" "$*" >> "$TRACE"\nexit "$FETCH"');
+      program('node', 'printf "node %s\\n" "$*" >> "$TRACE"');
+      const result = shell(detect.run);
+      expect(result.status, result.stderr).toBe(0);
+      return trace();
+    });
+  }
+
+  it.each(['pull_request', 'merge_group'])('turns the tier on for %s with untouched deciding files', (event) => {
+    expect(detectStandards({ event }).at(-1)).toContain('--standards-tier=1');
+  });
+
+  it('runs no checkout script in a merge group before the group is checked', () => {
+    expect(detectStandards().some(c => c.startsWith('sh '))).toBe(false);
+  });
+
+  it.each([
+    ['deciding files changed by the last entry', { firstParent: 1 }],
+    ['deciding files changed anywhere in the group', { fromMain: 1 }],
+    ['unfetchable main', { fetch: 1 }],
+    ['several merge bases', { bases: `${sha}\n${sha}` }],
+    ['no merge base', { bases: '' }],
+    ['a queue for another branch', { mgRef: 'refs/heads/lane/x' }],
+    ['a push', { event: 'push' }],
+  ])('keeps the tier off for %s', (_name, options) => {
+    expect(detectStandards(options).at(-1)).toContain('--standards-tier=0');
   });
 });
 
@@ -136,17 +181,17 @@ describe('spec-tests job', () => {
     const step = job.steps.find(s => s.run?.includes('node scripts/ci/spec-tests.mjs'));
     expect(step).toBeDefined();
     fixture(({ env, program, shell, trace }) => {
-      Object.assign(env, { PICK_LIST: list, PICK_STATUS: String(pickStatus), NPM_STATUS: String(npmStatus), QUARANTINE_STATUS: String(quarantineStatus) });
+      Object.assign(env, { TIER: 'standards', PICK_LIST: list, PICK_STATUS: String(pickStatus), NPM_STATUS: String(npmStatus), QUARANTINE_STATUS: String(quarantineStatus) });
       program('node', 'printf "node %s\\n" "$*" >> "$TRACE"\ncase "$1" in\nscripts/ci/spec-tests.mjs) printf "%s" "$PICK_LIST"; exit "$PICK_STATUS" ;;\nscripts/ci/quarantine-skip.mjs) printf "%s" "--exclude=scripts/quarantined.test.mjs"; exit "$QUARANTINE_STATUS" ;;\n*) exit 99 ;;\nesac');
       program('npm', 'printf "npm %s\\n" "$*" >> "$TRACE"\nexit "$NPM_STATUS"');
       const result = shell(step.run.replaceAll('${{ matrix.part }}', '3'));
       expect(result.status, result.stderr).toBe(expected);
-      expect(trace()[0]).toBe('node scripts/ci/spec-tests.mjs --part=3/5');
+      expect(trace()[0]).toBe('node scripts/ci/spec-tests.mjs --part=3/5 --tier=standards');
       if (pickStatus || !list) {
         expect(trace()).toHaveLength(1);
         expect(result.stdout + result.stderr).toContain('::error::');
       } else if (quarantineStatus) {
-        expect(trace()).toEqual(['node scripts/ci/spec-tests.mjs --part=3/5', 'node scripts/ci/quarantine-skip.mjs']);
+        expect(trace()).toEqual(['node scripts/ci/spec-tests.mjs --part=3/5 --tier=standards','node scripts/ci/quarantine-skip.mjs']);
         expect(result.stdout + result.stderr).toContain('::error::');
       } else {
         expect(trace().at(-1)).toBe(`npm run test:unit -- ${list.replaceAll('\n', ' ')} --exclude=scripts/quarantined.test.mjs`);
@@ -162,14 +207,17 @@ describe('spec smoke and reader interlocks', () => {
     expect(work.length).toBeGreaterThanOrEqual(8);
     for (const step of work) expect(step.if).toBe(smokeCondition);
     const gate = jobs.smoke.steps[0].run;
-    for (const [light, tier, omitted] of [['true', 'spec', false], ['true', '', true], ['false', '', false]]) {
-      fixture(({ shell }) => {
-        const result = shell(gate.replaceAll('${{ needs.changes.result }}', 'success')
-          .replaceAll('${{ needs.changes.outputs.light }}', light).replaceAll('${{ needs.changes.outputs.tier }}', tier));
-        expect(result.status, result.stderr).toBe(0);
-        expect(result.stdout.includes('intentionally not run')).toBe(omitted);
-      });
+    const run = (changes, light, tier) => fixture(({ shell }) => shell(gate.replaceAll('${{ needs.changes.result }}', changes)
+      .replaceAll('${{ needs.changes.outputs.light }}', light).replaceAll('${{ needs.changes.outputs.tier }}', tier)));
+    for (const [light, tier, omitted] of [['true', 'spec', false], ['true', 'standards', false], ['true', '', true], ['false', '', false]]) {
+      const result = run('success', light, tier);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout.includes('intentionally not run')).toBe(omitted);
     }
+    // Fails closed: no decision, an unknown tier, or a tier without light=true.
+    for (const changes of ['failure', 'cancelled', 'skipped', '']) expect(run(changes, 'true', 'standards').status).toBe(1);
+    expect(run('success', 'true', 'unknown').status).toBe(1);
+    for (const light of ['false', '']) expect(run('success', light, 'standards').status).toBe(1);
   });
 
   it('workflow-generated spec check names cannot certify full CI to either S1 reader', () => {
