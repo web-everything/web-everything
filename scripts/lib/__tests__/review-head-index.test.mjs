@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as nodeFs from 'node:fs';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
@@ -478,10 +479,10 @@ for (let n = 0; n < 6; n++) recordReview({ dir: d, repo: 'o/r', pr: 7, head: Str
   });
   it('pre-index PR: a one-line changes-requested comment with no trailing newline withdraws an earlier accept', () => {
     const A = '1'.repeat(40);
-    const accept = { viewerDidAuthor: true, body: `✅ review — accepted\n\n<!-- reviewed-sha: ${A} -->\n` };
+    const accept = { viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `✅ review — accepted\n\n<!-- reviewed-sha: ${A} -->\n` };
     const idx = readHeadIndex({ dir });
     for (const body of ['review — changes requested', '🔁 review — changes requested', 'human review — changes requested\r\n', 'review — changes requested\n']) {
-      const seed = seedFromReviewComments([accept, { viewerDidAuthor: true, body }]);
+      const seed = seedFromReviewComments([accept, { viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }]);
       expect(seed, body).toBeNull();
       expect(headReviewOwed({ index: idx, repo: 'o/r', pr: 5, head: A, seed }).owed, body).toBe(true);
     }
@@ -489,7 +490,7 @@ for (let n = 0; n < 6; n++) recordReview({ dir: d, repo: 'o/r', pr: 7, head: Str
   });
   it('pre-index PR: a reviewed-sha marker inside pre/code/script/style/textarea is example text and never replaces the reviewed head', () => {
     const [A, B] = ['1'.repeat(40), '2'.repeat(40)];
-    const mk = body => [{ viewerDidAuthor: true, body }];
+    const mk = body => [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }];
     const m = s => `<!-- reviewed-sha: ${s} -->`;
     const head = `✅ review — accepted\n\n${m(A)}\n`;
     const idx = readHeadIndex({ dir });
@@ -506,7 +507,7 @@ for (let n = 0; n < 6; n++) recordReview({ dir: d, repo: 'o/r', pr: 7, head: Str
   });
   it('pre-index PR: a mismatched closing tag never closes another container, so a quoted marker cannot suppress review', () => {
     const [A, B] = ['1'.repeat(40), '2'.repeat(40)];
-    const mk = body => [{ viewerDidAuthor: true, body }];
+    const mk = body => [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }];
     const m = s => `<!-- reviewed-sha: ${s} -->`;
     const head = `✅ review — accepted\n\n${m(A)}\n`;
     const idx = readHeadIndex({ dir });
@@ -524,7 +525,7 @@ for (let n = 0; n < 6; n++) recordReview({ dir: d, repo: 'o/r', pr: 7, head: Str
   });
   it('pre-index PR: a reviewed-sha marker inside an HTML blockquote is quoted text and never seeds the head', () => {
     const [A, B] = ['1'.repeat(40), '2'.repeat(40)];
-    const mk = body => [{ viewerDidAuthor: true, body }];
+    const mk = body => [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }];
     const m = s => `<!-- reviewed-sha: ${s} -->`;
     const head = `✅ review — accepted\n\nRecorded by bot.\n`;
     const idx = readHeadIndex({ dir });
@@ -551,7 +552,7 @@ for (let n = 0; n < 6; n++) recordReview({ dir: d, repo: 'o/r', pr: 7, head: Str
     expect(seedFromReviewComments(mk(`${head}<blockquotes>\n${m(A)}\n`))?.lastReviewedHead).toBe(A);
   });
   it('pre-index PR: seeds only from an accept-shaped verdict with a whole-line marker; anything else is owed', () => {
-    const mk = body => [{ viewerDidAuthor: true, body }];
+    const mk = body => [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }];
     const good = `✅ review — accepted\n\nRecorded by bot.\n<!-- reviewed-sha: ${H(3)} -->\n`;
     const idx = readHeadIndex({ dir });
     const base = { index: idx, repo: 'o/r', pr: 5 };
@@ -606,7 +607,7 @@ for (let n = 0; n < 6; n++) recordReview({ dir: d, repo: 'o/r', pr: 7, head: Str
     expect(headReviewOwed({ index: { ok: false }, repo: 'o/r', pr: 5, head: H(3), seed })).toMatchObject({ owed: null, held: true });
   });
   it('seed markers after line 12 never suppress review; line 12 still seeds', () => {
-    const mk = body => [{ viewerDidAuthor: true, body }];
+    const mk = body => [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }];
     const marker = `<!-- reviewed-sha: ${H(3)} -->`;
     // the accept heading is line 1, so `filler` more non-empty lines put the marker on line filler + 2
     const withMarkerOnLine = n => `✅ review — accepted\n${Array.from({ length: n - 2 }, (_, i) => `note ${i}`).join('\n')}\n${marker}\n`;
@@ -620,7 +621,7 @@ for (let n = 0; n < 6; n++) recordReview({ dir: d, repo: 'o/r', pr: 7, head: Str
     expect(seedFromReviewComments(mk(`✅ review — accepted\n${marker}\n${'x\n'.repeat(12)}<!-- reviewed-sha: ${H(4)} -->\n`))?.lastReviewedHead).toBe(H(3));
   });
   it('an acceptance heading with any prefix is not accept-shaped and leaves review owed', () => {
-    const mk = body => [{ viewerDidAuthor: true, body }];
+    const mk = body => [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }];
     const tail = `\n\nRecorded by bot.\n<!-- reviewed-sha: ${H(3)} -->\n`;
     expect(seedFromReviewComments(mk(`✅ review — accepted${tail}`))?.lastReviewedHead).toBe(H(3)); // positive control
     for (const prefix of [' ', '\n', 'note: ', 'Re: ', '> ', '**', String.fromCharCode(0xfeff), String.fromCharCode(0x200b), '🔁 ']) {

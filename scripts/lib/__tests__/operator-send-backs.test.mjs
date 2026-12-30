@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it } from 'vitest';
 import { operatorSendBacks, openOperatorSendBacks, renderOperatorSendBackBrief,
   renderOperatorSendBackReviewBlock, sendBackNotAddressed } from '../operator-send-backs.mjs';
@@ -11,7 +12,7 @@ import { buildVerdictComment } from '../../review-set-label.mjs';
 
 const OLD = 'e5ed9cb74' + 'a'.repeat(31), HEAD = '245c40542' + 'b'.repeat(31);
 const MUST_FIX = 'MUST FIX: preserve the operator’s original requested repair.';
-const comment = (id, login, at, body) => ({ id, author: { login }, createdAt: `2026-10-14T${at}:00Z`,
+const comment = (id, login, at, body) => ({ id, author: { login, ...gqlAccount(login) }, createdAt: `2026-10-14T${at}:00Z`,
   url: `https://github.com/web-everything/web-everything/pull/5243#issuecomment-${id}`, body });
 const original = comment('1001', 'chalbert', '20:07', `🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nOperator send-back (human review ceremony), 2026-10-14 ~16:20 ET, at head e5ed9cb74.\n\n${MUST_FIX}\n<!-- private metadata -->`);
 const mechanical = comment('1002', 'web-everything', '21:06', '🔁 review — changes requested\n\nRecorded by parked-pr-conflict-watch via automation.\n\nResolve the merge conflict.');
@@ -170,7 +171,7 @@ describe('operator send-backs, PR #5243 replay', () => {
     expect(openOperatorSendBacks(pr)).toEqual([]);
   });
   it('never counts mechanical Recorded-by lines even under an operator credential', () => {
-    expect(operatorSendBacks([{ ...mechanical, author: { login: 'chalbert' } },
+    expect(operatorSendBacks([{ ...mechanical, author: { login: 'chalbert', ...gqlAccount('chalbert') } },
       { ...original, author: { login: 'stranger' } }])).toEqual([]);
   });
   it('waits for a fixer chance; accepts a trusted later fix-end even without a head change', () => {
@@ -255,7 +256,7 @@ describe('operator re-rulings and legacy fixer evidence', () => {
   });
   it('authenticates accept ceremonies', () => {
     const accept = comment('accept', 'chalbert', '23:00', '✅ review — accepted\n\nRecorded by chalbert via claude-code-chat.');
-    for (const impostor of [{ ...accept, author: { login: 'stranger' } }, { ...accept, author: { login: 'web-everything' } },
+    for (const impostor of [{ ...accept, author: { login: 'stranger' } }, { ...accept, author: { login: 'web-everything', ...gqlAccount('web-everything') } },
       { ...accept, body: accept.body.replace('by chalbert', 'by stranger') }]) {
       expect(openOperatorSendBacks(fixture({ comments: [original, impostor] }))).toHaveLength(1);
     }

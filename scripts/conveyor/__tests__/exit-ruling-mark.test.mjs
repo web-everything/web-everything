@@ -1,10 +1,11 @@
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 
 vi.hoisted(() => {
-  process.env.WE_OPERATOR_LOGINS = 'fixture-operator';
-  process.env.WE_AUTOMATION_LOGINS = 'fixture-bot';
+  process.env.WE_OPERATOR_LOGINS = 'chalbert';
+  process.env.WE_AUTOMATION_LOGINS = 'web-everything';
 });
-vi.mock('../../lib/github-app-identity.mjs', () => ({ readBotLogins: () => ['fixture-bot'] }));
+vi.mock('../../lib/github-app-identity.mjs', async (importOriginal) => ({ ...await importOriginal(), readBotLogins: () => ['web-everything'] }));
 
 import {
   EXIT_RULING_MARKER, EXIT_RULING_ALLOWED_FIX_MODES, buildExitRulingMark, parseExitRulingMark,
@@ -15,7 +16,7 @@ const fields = { repo: 'web-everything/web-everything', pr: 7586,
   head: '71fa2e3259b4f021f2d773ee02ee78d542453229', fixRounds: 0, reviewRounds: 0,
   key: 'review.loop.exit.PR7586', setAt: '2026-12-02 16:19 ET' };
 const scope = { repo: 'we', pr: 7586 };
-const comment = (over = {}, login = 'fixture-operator') => ({ author: { login },
+const comment = (over = {}, login = 'chalbert') => ({ author: { login, ...gqlAccount(login) },
   createdAt: '2026-12-02T21:19:00Z', body: buildExitRulingMark({ ...fields, ...over }) });
 const hold = comments => exitRulingHold(comments, { ...scope, isReviewAccept: c => c.accept === true });
 const golden = [
@@ -35,7 +36,7 @@ describe('operator exit-ruling marker contract', () => {
   it('P2 builder output equals the golden string byte for byte, and CRLF parses', () => {
     expect(buildExitRulingMark(fields)).toBe(golden);
     expect(parseExitRulingMark({ ...comment(), body: golden.replaceAll('\n', '\r\n') }, scope).ok).toBe(true);
-    expect(parseExitRulingMark({ ...comment(), author: undefined, user: { login: 'FIXTURE-OPERATOR' } }, scope).ok).toBe(true);
+    expect(parseExitRulingMark({ ...comment(), author: undefined, user: { login: 'CHALBERT', ...restAccount('chalbert') } }, scope).ok).toBe(true);
   });
   it('P3 the newest marker comment wins', () => {
     expect(hold([comment({ fixRounds: 2 }), comment()]).hold.fix).toBe(true);
@@ -45,9 +46,9 @@ describe('operator exit-ruling marker contract', () => {
   it('P4 a hold covers later heads and later advisory-changes notes', () => {
     expect(hold([comment(), { head: 'b'.repeat(40), accept: false }]).hold.head).toBe(fields.head);
   });
-  it.each(['stranger', 'fixture-bot', undefined])('N1 an untrusted or automation author is ignored: %s', login => {
+  it.each(['stranger', 'web-everything', undefined])('N1 an untrusted or automation author is ignored: %s', login => {
     const c = comment();
-    c.author = login ? { login } : undefined;
+    c.author = login ? { login, ...gqlAccount(login) } : undefined;
     c.viewerDidAuthor = true;
     expect(parseExitRulingMark(c, scope)).toBeNull();
     expect(hold([c])).toEqual({ hold: null, ignored: [] });

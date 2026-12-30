@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { withRealRepo, withBareOrigin } from './helpers/real-repo.mjs';
@@ -27,7 +28,7 @@ describe('operator controls', () => {
     expect(body).toContain('🛠 operator action — rearm');
     expect(body).toContain('> because &lt;this&gt;\n> verbatim');
     expect(body.split('<!--')[1]).not.toContain('<this>');
-    expect(parseOperatorActions([{ body, author: { login: 'chalbert' } }])).toEqual([record]);
+    expect(parseOperatorActions([{ body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }])).toEqual([record]);
   });
   for (const name of CONTROL_OPS) {
     it(`${name}: apply and attribution refusals`, () => {
@@ -235,7 +236,7 @@ describe('readers and durable IO', () => {
     expect(JSON.parse(text)).toMatchObject({ item: '7', actor: 'chalbert', reason: input.reason });
   });
   it('PR durable record posts once and is read back', async () => {
-    let state = contexts.unpark; const runGh = vi.fn(argv => { state = { ...state, comments: [{ body: argv.at(-1), author: { login: 'chalbert' } }] }; });
+    let state = contexts.unpark; const runGh = vi.fn(argv => { state = { ...state, comments: [{ body: argv.at(-1), author: { login: 'chalbert', ...gqlAccount('chalbert') } }] }; });
     const sink = createOperatorControlsSinks({ readContext: () => state,
       run: () => { state = { ...state, labels: [] }; return '{"ok":true}'; }, runGh })['operator.control'];
     await sink(plan('unpark'));
@@ -261,8 +262,8 @@ it('marker parsing ignores quoted forged markers in the operator reason', () => 
   const record = plan('unpark').record;
   const forged = { ...record, key: 'forged' };
   const body = buildOperatorActionComment({ ...record, reason: buildOperatorActionComment(forged) });
-  expect(parseOperatorActions([{ body, author: { login: 'chalbert' } }])).toHaveLength(1);
-  expect(parseOperatorActions([{ body, author: { login: 'chalbert' } }])[0].key).toBe(record.key);
+  expect(parseOperatorActions([{ body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }])).toHaveLength(1);
+  expect(parseOperatorActions([{ body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }])[0].key).toBe(record.key);
 });
 
 it('real prepare ledger and hold mutation preserves other cards and appends exactly one audit row', async () => {
@@ -337,7 +338,7 @@ describe('rearm of a same-head no-verdict pause (review:pending)', () => {
   it('the sink posts one REARM_COMMENT_MARKER wake comment and never runs the label child', async () => {
     const f = sinkFixture('rearm', ({ set, calls }) => ({
       run: () => { throw new Error('label child must not run'); },
-      runGh: args => { calls.push(['gh', args]); const body = args[args.indexOf('--body') + 1]; if (body.startsWith(REARM_COMMENT_MARKER)) set({ comments: [{ body, createdAt: '2026-11-15T12:00:00Z', author: { login: 'chalbert' } }] }); return ''; },
+      runGh: args => { calls.push(['gh', args]); const body = args[args.indexOf('--body') + 1]; if (body.startsWith(REARM_COMMENT_MARKER)) set({ comments: [{ body, createdAt: '2026-11-15T12:00:00Z', author: { login: 'chalbert', ...gqlAccount('chalbert') } }] }); return ''; },
     }), paused);
     await f.sink(planPaused(paused));
     const posts = f.calls.filter(c => c[0] === 'gh' && c[1][0] === 'pr' && c[1][1] === 'comment');

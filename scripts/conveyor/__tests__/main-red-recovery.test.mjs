@@ -8,6 +8,7 @@
  *   (#2636) whose failure completed hours after `main` recovered, its own. See the module's own file header for
  *   the mid-build correction from `gh run rerun` (measured NOT to work) to a branch refresh onto `main`.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import {
   MAIN_RED_CONCLUSIONS, computeMainRedWindows, isWithinRedWindow, isMainCurrentlyRed,
@@ -419,7 +420,7 @@ describe('main-red-recovery — planMainRedRebases, the landing-freeze-fix green
 
 // ── OWED-CI-RERUN MECHANICAL-REBASE RETRY CAP (x5uqim1 follow-up, #4075/#3383) ─────────────────────────────────
 describe('main-red-recovery — countRebaseOntoMainComments / buildRebaseOntoMainComment', () => {
-  const AUTOMATION = { login: 'web-everything' };
+  const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 
   it('counts a trusted marker scoped to the given head sha, ignoring an unrelated sha', () => {
     const comments = [
@@ -807,7 +808,7 @@ describe('main-red-recovery — buildMissingRunCandidates / isMissingRunOverdue 
 });
 
 describe('main-red-recovery — countMissingRunComments / buildMissingRunComment', () => {
-  const AUTOMATION = { login: 'web-everything' };
+  const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 
   it('counts a trusted marker scoped to the given head sha, ignoring an unrelated sha', () => {
     const comments = [

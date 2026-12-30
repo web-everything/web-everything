@@ -5,6 +5,7 @@
  *   kind), the per-PR cap (ledger seeded from existing grants + reservations), idempotency, the expected-head check
  *   right before the write, redaction, and the daemon hook.
  */
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterAll, describe, it, expect, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
@@ -41,10 +42,10 @@ let ids = 0;
 const scope = (heads = { [HEAD]: true }, over = {}) => ({ ...RULING, cardOnlyHeads: heads, uneditedComments: [...Array(10000).keys()].map((i) => `IC_${i}`), ...over });
 let eps = 0;
 const autoGrant = ({ head = HEAD, login = 'web-everything[bot]', ruling = RULING_ID, by = 1, pr = 5654, repo = WE, actor = 'chalbert', episode = `${WE}#${pr}@${head}:review:${++eps}/0` } = {}) => ({
-  id: `IC_${++ids}`, author: { login }, createdAt: '2026-10-20T12:00:00Z',
+  id: `IC_${++ids}`, author: { login, ...gqlAccount(login) }, createdAt: '2026-10-20T12:00:00Z',
   body: buildRoundExtensionComment({ repo, pr, by, actor, channel: AUTO_GRANT_CHANNEL, reason: 'r', at: '2026-10-20T00:00:00Z', standingRuling: ruling, head, episode }),
 });
-const manualGrant = (login = 'chalbert') => ({ author: { login },
+const manualGrant = (login = 'chalbert') => ({ author: { login, ...gqlAccount(login) },
   body: buildRoundExtensionComment({ repo: WE, pr: 5654, by: 1, actor: 'chalbert', channel: 'claude-code-chat', reason: 'r', at: '2026-10-20T00:00:00Z' }) });
 
 // PR #5758 review: every test injected its own gh, so dropping `personalRoute: false` reddened nothing.
@@ -76,9 +77,10 @@ describe('App identity only, personal read routing off', () => {
 
 describe('complete App thread reads', () => {
   it('includes grants beyond the first page using the same App transport', () => {
-    const grant = autoGrant();
-    const comments = [...Array.from({ length: 100 }, (_, i) => `filler\t2026-10-20T12:00:00Z\tweb-everything[bot]\tIC_filler_${i}`),
-      `${grant.body.replace(/\n/g, '\\n')}\t${grant.createdAt}\t${grant.author.login}\t${grant.id}`];
+    const bot = restAccount('web-everything[bot]');
+    const grant = { ...autoGrant(), author: { login: 'web-everything[bot]', ...bot } };
+    const comments = [...Array.from({ length: 100 }, (_, i) => `filler\t2026-10-20T12:00:00Z\tweb-everything[bot]\tIC_filler_${i}\t\t${bot.type}\t${bot.id}`),
+      `${grant.body.replace(/\n/g, '\\n')}\t${grant.createdAt}\t${grant.author.login}\t${grant.id}\t\t${bot.type}\t${bot.id}`];
     const gh = vi.fn((args) => {
       if (args[0] === 'pr') return JSON.stringify({ state: 'OPEN', headRefOid: HEAD });
       if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: comments.length } } } } });
@@ -120,9 +122,9 @@ describe('the operator ruling record', () => {
     expect(verifyStandingRuling(rulingIssue(), { repo: WE })).toMatchObject({ ok: true, id: RULING_ID, by: 1, maxPerPr: 3, repos: [WE], author: 'chalbert' });
   });
   it.each([
-    ['App-authored', { author: { login: 'web-everything[bot]' } }],
+    ['App-authored', { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } }],
     ['closed (revoked)', { state: 'CLOSED' }],
-    ['edited by a non-operator', { lastEditedAt: '2026-10-21T00:00:00Z', editor: { login: 'web-everything[bot]' } }],
+    ['edited by a non-operator', { lastEditedAt: '2026-10-21T00:00:00Z', editor: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } }],
     ['no marker', { body: rulingBody.replace('🧭', '') }],
     ['two records', { body: `${rulingBody}\n<!-- standing-ruling: {} -->` }],
     ['bigger by', { body: rulingBody.replace('"by":1', '"by":2') }],
@@ -151,7 +153,7 @@ describe('trust rule for grants (round-extension-mark)', () => {
     expect(citedGrantHeads([grant])).toEqual([HEAD]);
     expect(countStandingRulingGrantRecords([grant], { repo: WE, pr: 5654 })).toBe(1);
     expect(standingRulingGrantEpisodes([grant], { repo: WE, pr: 5654 }).episodes).toHaveLength(1);
-    const operator = { ...grant, author: { login: 'chalbert' } };
+    const operator = { ...grant, author: { login: 'chalbert', ...gqlAccount('chalbert') } };
     expect(citedGrantHeads([operator])).toEqual([HEAD]);
     expect(countStandingRulingGrantRecords([operator], { repo: WE, pr: 5654 })).toBe(0);
     expect(standingRulingGrantEpisodes([operator], { repo: WE, pr: 5654 })).toEqual({ episodes: [], unrecoverable: 0 });
@@ -219,7 +221,7 @@ describe('read-time scope (standing-ruling-io)', () => {
   });
   // PR #5758 review: the ruling lookup read only the 30 newest open operator issues.
   it('finds the ruling behind any number of newer operator issues (pagination), and fails closed at the page bound', () => {
-    const newer = Array.from({ length: 250 }, (_, i) => ({ number: 7000 + i, state: 'OPEN', body: 'x', author: { login: 'chalbert' } }));
+    const newer = Array.from({ length: 250 }, (_, i) => ({ number: 7000 + i, state: 'OPEN', body: 'x', author: { login: 'chalbert', ...gqlAccount('chalbert') } }));
     const all = [...newer, rulingIssue()];
     const calls = [];
     const gh = (args) => {
@@ -285,7 +287,7 @@ const tmpLedger = () => { const dir = tmpDir(); return (slug, pr, fn) => withPrL
 const fakeGh = ({ comments = [], head = HEAD, state = 'OPEN' } = {}) => {
   const t = { comments: [...comments], head, state };
   return { t, readThread: vi.fn(() => ({ state: t.state, headRefOid: t.head, comments: t.comments })),
-    post: vi.fn((repo, pr, body) => { t.comments.push({ id: `IC_${++ids}`, author: { login: 'web-everything[bot]' }, createdAt: '2026-10-20T12:00:00Z', body }); }) };
+    post: vi.fn((repo, pr, body) => { t.comments.push({ id: `IC_${++ids}`, author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') }, createdAt: '2026-10-20T12:00:00Z', body }); }) };
 };
 const deps = (gh = fakeGh(), over = {}) => ({
   settings: ON, readRuling: () => RULING, readThread: gh.readThread, post: gh.post, ledger: tmpLedger(),
@@ -414,7 +416,7 @@ describe('concurrency and durable-before-post, on the real file lock and ledger'
   const worker = (dir, lockOpts = { timeoutMs: 150, pollMs: 10 }) =>
     (slug, pr, fn) => withPrLedger(slug, pr, fn, { dir, lock: (p, f) => withFileLock(p, f, lockOpts) });
   const later = { ...note, attempts: 9, cap: 8 };
-  const landed = (gh, body) => gh.t.comments.push({ id: `IC_${++ids}`, author: { login: 'web-everything[bot]' }, createdAt: '2026-10-20T12:00:00Z', body });
+  const landed = (gh, body) => gh.t.comments.push({ id: `IC_${++ids}`, author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') }, createdAt: '2026-10-20T12:00:00Z', body });
 
   it('every checkout resolves the same ledger directory from the coordination root, never from its cwd', () => {
     expect(claimDir({ [COORDINATION_ROOT_ENV]: '/coord' })).toBe(join('/coord', 'auto-round-grant'));

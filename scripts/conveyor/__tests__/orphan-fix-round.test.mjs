@@ -3,6 +3,7 @@
  * re-arming, the next round was a restack that by design never touched labels, and the PR then sat `review:changes`
  * with no owner. These fixtures are that thread's real comment shapes.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync, openSync, readSync, closeSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
@@ -67,7 +68,7 @@ afterEach(() => {
   rmSync(sandbox.root, { recursive: true, force: true });
 });
 
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
 // Never-edited comments, as a live `gh pr view --json comments` read reports them; an unstamped automation-posted
 // operator ruling needs that proof to clear (PR #6529).
 const c = (createdAt, body, author = BOT) => ({ createdAt, includesCreatedEdit: false, body, author });
@@ -940,7 +941,7 @@ describe('planOrphanFixRound — the #4715 shapes', () => {
   it.each([
     ['not bounced', pr4715([], { labels: [] })],
     ['human-cleared head', pr4715([
-      c('2026-10-10T15:22:00Z', buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: HEAD }), { login: 'chalbert' }),
+      c('2026-10-10T15:22:00Z', buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: HEAD }), { login: 'chalbert', ...gqlAccount('chalbert') }),
     ])],
     ['no trusted changes verdict', pr4715([])],
     ['no fix round since the latest verdict', pr4715([VERDICT])],
@@ -956,7 +957,7 @@ describe('planOrphanFixRound — the #4715 shapes', () => {
 
   it('a trusted human clearance prevents rearm only when it names the current head', () => {
     const withClearance = (headSha) => pr4715([VERDICT, EVIDENCE, BEGIN, RESTACK, END,
-      { ...c('2026-10-10T15:22:00Z', buildVerdictComment({ to: 'clear-human', actor: 'Nicolas Gilbert', headSha }), { login: 'chalbert' }), id: 'IC_human_clearance' },
+      { ...c('2026-10-10T15:22:00Z', buildVerdictComment({ to: 'clear-human', actor: 'Nicolas Gilbert', headSha }), { login: 'chalbert', ...gqlAccount('chalbert') }), id: 'IC_human_clearance' },
     ]);
     const olderHead = 'd9829f557f3f264ac885722cb9afef18bd91ca7f';
     const older = withClearance(olderHead);
@@ -970,7 +971,7 @@ describe('planOrphanFixRound — the #4715 shapes', () => {
 
   it('clear-human then a same-head plain accept remains protected from orphan rearm', () => {
     const pr = pr4715([VERDICT, EVIDENCE, BEGIN, RESTACK, END,
-      { ...c('2026-10-10T15:22:00Z', buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: HEAD }), { login: 'chalbert' }), id: 'IC_human_clearance' },
+      { ...c('2026-10-10T15:22:00Z', buildVerdictComment({ to: 'clear-human', actor: 'operator', headSha: HEAD }), { login: 'chalbert', ...gqlAccount('chalbert') }), id: 'IC_human_clearance' },
       c('2026-10-10T15:23:00Z', buildVerdictComment({ to: 'accepted', actor: 'reviewer', headSha: HEAD })),
     ]);
     expect(parseLatestHumanClearedSha(pr.comments)).toBeNull();
@@ -978,8 +979,8 @@ describe('planOrphanFixRound — the #4715 shapes', () => {
   });
 
   it.each([
-    ['trusted current-head clearance', HEAD, { login: 'chalbert' }, 'none'],
-    ['trusted stale-head clearance', 'd9829f557f3f264ac885722cb9afef18bd91ca7f', { login: 'chalbert' }, 'rearm'],
+    ['trusted current-head clearance', HEAD, { login: 'chalbert', ...gqlAccount('chalbert') }, 'none'],
+    ['trusted stale-head clearance', 'd9829f557f3f264ac885722cb9afef18bd91ca7f', { login: 'chalbert', ...gqlAccount('chalbert') }, 'rearm'],
     ['untrusted current-head marker', HEAD, { login: 'drive-by' }, 'rearm'],
     ['current-head marker with no author', HEAD, null, 'rearm'],
   ])('orphan guard respects %s with a mixed-case live head', (_name, headSha, author, decision) => {
@@ -1052,7 +1053,7 @@ describe('planOrphanFixRound — #5608 operator referral rulings', () => {
     attempted: true, referrals, rulings: referrals.map(({ key }, i) => ({ id: `review-pr-5608:${i}`, key,
       reviewerId: reviewer.id, lens: 'correctness', result: 'block', rationale: 'checked', evidence: ['diff'] })) };
   const verdict = c(verdictAt, `${CHANGES_VERDICT_PREFIX}\n\n### Blocked referral findings\n\nStill blocked on head \`${HEAD}\`.`);
-  const ruling = (count = 2, extra = {}, author = { login: 'chalbert' }) => c(rulingAt, buildOperatorRulingComment({
+  const ruling = (count = 2, extra = {}, author = { login: 'chalbert', ...gqlAccount('chalbert') }) => c(rulingAt, buildOperatorRulingComment({
     version: 1, repo, pr: 5608, head: HEAD, actor: 'chalbert', channel: 'claude-code-chat', reason: 'Accept',
     at: rulingAt, clearerId: 'session-1',
     rulings: referrals.slice(0, count).map(({ key }) => ({ runId: record.runId, key, result: 'card', card })), ...extra,
@@ -1122,7 +1123,7 @@ describe('planOrphanFixRound — #5608 operator referral rulings', () => {
     const pr = thread();
     pr.comments.push(c('2026-10-10T14:00:00Z',
       '## Operator ruling on mandatory referrals\n\n<!-- mandatory-referral-operator-ruling-v1: not-base64 -->',
-      { login: 'chalbert' }));
+      { login: 'chalbert', ...gqlAccount('chalbert') }));
     expect(plan(pr).decision).not.toBe('rearm');
   });
 

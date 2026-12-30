@@ -1,5 +1,6 @@
 // A mechanical round (conflict-resolution merge, no other edits) never spends a review round (live: #4631 f0f4943fb,
 // refused cap-exhausted 6/5 after a mechanical conflict round).
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -17,7 +18,7 @@ import { takeoverMarkerBody } from '../fix-takeover.mjs';
 import { takeoverReviewGrant, OPERATOR_TAKEOVER_PREFIX } from '../takeover-review.mjs';
 import { planReconcile, REFUSAL_KINDS } from '../reconcile-core.mjs';
 
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
 const PRIOR = 'a'.repeat(40);  // the head the mechanical round merged main into
 const HEAD = 'b'.repeat(40);   // the mechanical round's merge commit
 const at = (h) => `2026-10-10T${String(h).padStart(2, '0')}:00:00Z`;
@@ -36,7 +37,7 @@ const rearm = (h) => ({ author: BOT, createdAt: at(h), body: `${REARM_COMMENT_MA
 const bounceOn = (head, h) => ({ author: BOT, createdAt: at(h),
   body: `${viaReviewPr('🔁 review — changes requested')}\n\n### Findings\n- bad\n\n${foot(head)}` });
 const acceptOn = (head, h) => ({ author: BOT, createdAt: at(h), body: `✅ review — accepted\n\n<!-- reviewed-sha: ${head} -->` });
-const conflictBounce = (h) => ({ author: { login: 'chalbert' }, createdAt: at(h),
+const conflictBounce = (h) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: at(h),
   body: `🔁 review — changes requested\n\nRecorded by parked-pr-conflict-watch (a mechanical reconciliation pass) via the parked-PR conflict watch.\n\n${RECONCILE_FINDING_BANNER}\n\nPR #7 has drifted into a real GIT merge conflict.` });
 const takeoverOp = (h) => ({ author: BOT, createdAt: at(h), body: `${OPERATOR_TAKEOVER_PREFIX} — all open findings fixed**` });
 const mechMarker = (h) => ({ author: BOT, createdAt: at(h), body: `${CONFLICT_FIX_COMMENT_MARKER}\n\nA mechanical conflict-resolution round (no other edits)` });
@@ -380,7 +381,7 @@ describe('mechanical round vs the review round cap', () => {
 // the grant would fire on that exact PR, and the plain fix cap (no opt-out) does grant it.
 describe('a cap site that opts out of review grants is never replaced by any past-cap grant', () => {
   const referral = { key: 'k1', finding: { file: 'src/a.mjs', line: 1, summary: 'bad' }, ruling: 'block' };
-  const sendBack = (h) => ({ id: 'op-send-back', createdAt: at(h), author: { login: 'chalbert' },
+  const sendBack = (h) => ({ id: 'op-send-back', createdAt: at(h), author: { login: 'chalbert', ...gqlAccount('chalbert') },
     body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nMUST FIX: rename the export.' });
   const takeMarker = (h) => ({ author: BOT, createdAt: at(h),
     body: takeoverMarkerBody({ pr: 7, head: HEAD, attempts: 5, cap: 5, rung: { id: 'stronger-model' } }) });

@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { backlogOnlyPrepClear, parseNameStatusZ, readBacklogOnlyNetFiles, resolveBacklogOnlyPrepSetting, runBacklogOnlyPrep } from '../red-team-backlog-only.mjs';
@@ -108,14 +109,14 @@ describe('R756 backlog-only exact-head exemption', () => {
   });
   it.each([null, [{}]])('holds on unreadable comments %j', comments => held(fixture({ readComments: () => comments })));
   it.each([1, 2, 3])('does not duplicate an exact-head marker at comment read %s', read => {
-    const marker = { author: { login: 'web-everything[bot]' }, body: redTeamMarker(pr, head) };
+    const marker = { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') }, body: redTeamMarker(pr, head) };
     let calls = 0;
     const f = fixture({ readComments: () => ++calls >= read ? [marker] : [] });
     expect(runBacklogOnlyPrep(f)[0].why).toBe('already');
     expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
   });
   it('ignores old-head red-team markers', () => {
-    const f = fixture({ readComments: () => [{ author: { login: 'web-everything[bot]' }, body: redTeamMarker(pr, 'b'.repeat(40)) }] });
+    const f = fixture({ readComments: () => [{ author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') }, body: redTeamMarker(pr, 'b'.repeat(40)) }] });
     expect(runBacklogOnlyPrep(f)[0].action).toBe('clear');
   });
   it('setting off performs no IO', () => {
@@ -213,7 +214,7 @@ describe('not-owed backlog-only policy-clear publication', () => {
     expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
   });
   it('never publishes over a trusted exact-head result', () => {
-    const f = fixture({ readComments: () => [{ author: { login: 'web-everything[bot]' }, body: redTeamMarker(pr, head) }] });
+    const f = fixture({ readComments: () => [{ author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') }, body: redTeamMarker(pr, head) }] });
     expect(runBacklogOnlyPrep(f)[0]).toMatchObject({ action: 'skip', why: 'already' });
     expect(f.publishCheck).not.toHaveBeenCalled(); expect(f.post).not.toHaveBeenCalled(); expect(f.syncLabels).not.toHaveBeenCalled();
   });

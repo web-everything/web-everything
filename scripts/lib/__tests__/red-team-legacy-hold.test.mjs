@@ -2,6 +2,7 @@
 // The stored red-team evidence for a head is the single authority for "is it held" (PR #6622, operator send-back).
 // Everything below runs the REAL functions end to end: the real default seat-row reader (scorecard store), the real
 // status file, the real sweep and the real hold decision behind readRedTeamDisposition. Nothing injects a seat row.
+import { gqlAccount, restAccount } from './helpers/our-account-facts.mjs';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,7 +26,7 @@ import { gateReadyItems, itemsFromReport } from '../../operations/needs-you-feed
 const READ_DISPOSITION_CALL = /readRedTeamDisposition\(\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}\)/g;
 const head = 'a'.repeat(40);
 const repo = 'o/n';
-const trusted = body => ({ author: { login: 'web-everything' }, body, createdAt: '2026-11-10T12:00:00Z' });
+const trusted = body => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body, createdAt: '2026-11-10T12:00:00Z' });
 const clearComment = trusted(`${redTeamMarker(42, head)}\n### Post-accept red team — no break found`);
 const brokenFinding = { summary: 'Confirmed boundary check bypass', file: 'scripts/x.mjs', line: 12,
   category: 'correctness', impactIfUnfixed: 'broken', confirmedByRecheck: true };
@@ -369,7 +370,7 @@ describe('the sealed status reader fails closed', () => {
     store([seatRow()]);
     writeStatusFile(legacyStatus());
     const gh = async (_f, args) => args[0] === 'api'
-      ? JSON.stringify([[{ user: { login: 'web-everything' }, body: clearComment.body, created_at: clearComment.createdAt }]])
+      ? JSON.stringify([[{ user: { login: 'web-everything', ...restAccount('web-everything') }, body: clearComment.body, created_at: clearComment.createdAt }]])
       : JSON.stringify({ headRefOid: head, labels: [] });
     const report = { ready: [{ repo, number: 42, title: 't' }] };
     const { kept, held } = await gateReadyItems(itemsFromReport(report), report, { gh, log: () => {}, fixClaimLive: () => false });
@@ -791,7 +792,7 @@ describe('(e) every disposition caller reports the hold', () => {
     seal();
     // The live PR read the feed makes, in gh's own shapes: the view, then the paged comment thread.
     const gh = async (_f, args) => args[0] === 'api'
-      ? JSON.stringify([[{ user: { login: 'web-everything' }, body: clearComment.body, created_at: clearComment.createdAt }]])
+      ? JSON.stringify([[{ user: { login: 'web-everything', ...restAccount('web-everything') }, body: clearComment.body, created_at: clearComment.createdAt }]])
       : JSON.stringify({ headRefOid: head, labels: [] });
     const report = { ready: [{ repo, number: 42, title: 't' }] };
     const { kept, held } = await gateReadyItems(itemsFromReport(report), report, { gh, log: () => {}, fixClaimLive: () => false });

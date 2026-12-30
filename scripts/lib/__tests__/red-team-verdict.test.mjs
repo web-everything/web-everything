@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it } from 'vitest';
 import { deriveRedTeamVerdict, deriveRedTeamVerdictDetail, redTeamVerdictHoldReason } from '../red-team-verdict.mjs';
 import { redTeamClearHoldReason, redTeamEnqueueHold } from '../drain-queue-safety.mjs';
@@ -10,10 +11,10 @@ import { redTeamMarker } from '../red-team-gate.mjs';
 
 const head = '5300b9ec377a' + '0'.repeat(28);
 const prior = 'a'.repeat(40);
-const bot = { author: { login: 'web-everything' } };
-const human = { author: { login: 'chalbert' } };
+const bot = { author: { login: 'web-everything', ...gqlAccount('web-everything') } };
+const human = { author: { login: 'chalbert', ...gqlAccount('chalbert') } };
 const broken = [{ summary: 'break', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }];
-const clean = (rev = head, login = 'web-everything', findings = [], pr = 5283) => ({ author: { login }, body: renderRedTeamComment({ pr, rev, findings, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: findings.length ? 'changes' : 'accept' }) });
+const clean = (rev = head, login = 'web-everything', findings = [], pr = 5283) => ({ author: { login, ...gqlAccount(login) }, body: renderRedTeamComment({ pr, rev, findings, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: findings.length ? 'changes' : 'accept' }) });
 const gate = (sha, outcome) => ({ ...bot, body: redTeamGateMarker(5283, sha, outcome) });
 const accept = (sha, cleared = false, who = cleared ? human : bot) => ({ ...who, ...(cleared ? { id: 'IC_clearance' } : {}), body: cleared
   ? ['✅ review — `review:human` cleared via the sanctioned path', '', 'Cleared by operator via `review-set-label.mjs --to=clear-human` (gate-self).', '', buildReviewedShaMarker(sha), buildReviewedDiffMarker('d'.repeat(64)), buildClearedHumanMarker('operator')].join('\n')
@@ -99,7 +100,7 @@ describe('known weakness (#8156): a trusted newer same-head result supersedes a 
     expect(derive({ comments: [...brokenThread(), clean()] })).toBe('clear');
   });
   it('a newer trusted result with malformed findings (header claims a break, no finding lines) supersedes it too', () => {
-    const malformed = { author: { login: 'web-everything' }, body: clean(head, 'web-everything', broken).body.split('\n').slice(0, 4).join('\n') };
+    const malformed = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: clean(head, 'web-everything', broken).body.split('\n').slice(0, 4).join('\n') };
     expect(derive({ comments: brokenThread() })).toBe('held');
     expect(derive({ comments: [...brokenThread(), malformed] })).toBe('clear');
   });

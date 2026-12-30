@@ -1,4 +1,5 @@
 /** Live existing-card reader, sink and CLI subset; all IO injected. */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -23,13 +24,13 @@ const repo = 'o/r';
 const PR = 5530;
 const HEAD = 'd3bee7370' + '0'.repeat(31);
 const OTHER = 'e'.repeat(40);
-const bot = (body, createdAt) => ({ author: { login: 'web-everything' }, createdAt, body });
+const bot = (body, createdAt) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt, body });
 const redTeam = (rev = HEAD, findings) => bot(renderRedTeamComment({ pr: PR, rev, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
   findings: findings ?? [{ summary: 'Closed-base recovery omits removal of the rejected parent edge', category: 'edge-case',
     impactIfUnfixed: 'broken', file: 'backlog/x.md', line: 24, confirmedByRecheck: true }] }), '2026-10-20T23:00:00Z');
 const capped = (rev = HEAD) => bot(redTeamGateMarker(PR, rev, 'round-cap'), '2026-10-20T23:41:12Z');
 const thread = (extra = []) => [redTeam(), capped(), ...extra];
-const OP = { login: 'chalbert', type: 'User' };
+const OP = { login: 'chalbert', type: 'User', id: 760299 };
 const CARD = 'we:backlog/x.md';
 const card = { requested: CARD, ref: CARD, readable: true, reason: 'readable' };
 const read = (over = {}) => ({ identity: OP, card, head: HEAD, labels: [{ name: 'review:human' }], comments: thread(), setting: CONFIRMED_BREAKS_DEFAULTS, now: '2026-10-20T20:55:00-04:00', ...over });
@@ -93,7 +94,7 @@ function fake({ liveHead = HEAD, labels = [], identity = OP, author = 'chalbert'
     readStandingRulingScope,
     post: (r, n, body) => {
       if (++attempts === failPost) throw new Error('transient post failure');
-      posted.push(body); comments.push({ author: { login: author }, createdAt: '2026-10-20T23:55:00Z', body });
+      posted.push(body); comments.push({ author: { login: author, ...gqlAccount(author) }, createdAt: '2026-10-20T23:55:00Z', body });
     },
     warn: () => {}, syncLabels: a => { labelSyncs.push(a); return { add: null, remove: [] }; },
   });
@@ -209,7 +210,7 @@ function standingThread(lateCap = false, sent = true, consumed = false) {
   const cap = bot(`${redTeamGateMarker(PR, HEAD, 'round-cap', resultId, [])}\n- 1 confirmed break(s) NOT sent back: round cap (#1).`,
     lateCap ? '2026-10-20T23:51:00Z' : '2026-10-20T23:41:12Z');
   comments[1] = cap;
-  comments.push({ id: 'IC_auto', author: { login: 'web-everything[bot]' }, createdAt: '2026-10-20T23:45:00Z',
+  comments.push({ id: 'IC_auto', author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') }, createdAt: '2026-10-20T23:45:00Z',
     body: buildRoundExtensionComment({ repo, pr: PR, by: 1, actor: OP.login, channel: 'test', reason: 'one more round',
       at: '2026-10-20T23:45:00Z', standingRuling: `${repo}#6000`, head: HEAD, episode: `${repo}#${PR}@${HEAD}:review:12/12` }) });
   const scope = verifiedScope({ repo, pr: { number: PR, headRefOid: HEAD, comments } });
@@ -478,7 +479,7 @@ describe('existing-card IO', () => {
       ['grant awaiting send-back', { sent: false }, false, true],
       ['grant for another repo', { grantRepo: 'other/repo' }, false],
       ['grant for another PR', { grantPr: PR + 1 }, false],
-      ['automation-posted grant without a verified standing ruling', { author: { login: 'web-everything', type: 'Bot' } }, false],
+      ['automation-posted grant without a verified standing ruling', { author: { login: 'web-everything', id: 332649731, type: 'Bot' } }, false],
     ])(`${phase}: %s preserves the current owner`, (_name, options, fixerOwns, pendingGrant = false) => {
       const plan = payloadFor(); // Plan while the break is still cap-held.
       const comments = extendedThread(options);

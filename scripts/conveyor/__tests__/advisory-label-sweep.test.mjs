@@ -1,4 +1,5 @@
 /** @file The `advisory:*` staleness sweep — labels come off a PR whose head moved, and only those. No `gh`. */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { ABANDONED_REVIEW_AFTER_MS } from '../../lib/drain-red-team-evidence.mjs';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,7 +19,7 @@ const NEW_HEAD = 'b'.repeat(40);
 const advisory = (head = HEAD, login = 'web-everything') => ({
   body: `**Verdict:** 🚦 human review required\n**Advisory outcome:** \`accept\` — x.\nNet basis: \`${'a'.repeat(40)}..${head}\``,
   createdAt: '2026-09-19T12:00:00Z',
-  author: { login },
+  author: { login, ...gqlAccount(login) },
 });
 const pr = (number, names, headRefOid, comments = [advisory()]) => ({
   number, headRefOid, comments, labels: names.map((name) => ({ name })),
@@ -200,7 +201,7 @@ describe('sweepAdvisoryLabels', () => {
 describe('PR #4708 — a cut-off comment list never removes a label, and the live read repairs it', () => {
   const LIVE_HEAD = '34590bfe2a8b8bcacd14370365e534a02a0cc477';
   const CEREMONY = '**This PR still needs the human ceremony.** Clearing `review:human` requires the operator to run `/review 4708`.';
-  const at = (createdAt, body, login = 'web-everything') => ({ author: { login }, createdAt, body });
+  const at = (createdAt, body, login = 'web-everything') => ({ author: { login, ...gqlAccount(login) }, createdAt, body });
   const filler = (i) => at(new Date(Date.parse('2026-10-09T22:18:14Z') + i * 60_000).toISOString(), `🔔 conveyor — note ${i}`);
   const pendingReferral = at('2026-10-10T15:37:45Z', [
     '**⚠️ THIS IS AN ADVISORY REVIEW, NOT A RECORDED VERDICT.** Pending: 2 mandatory referral(s) await a ruling · 2 later-round advisory finding(s) moved to card suggestions',
@@ -311,7 +312,7 @@ describe('PR #4708 — a cut-off comment list never removes a label, and the liv
 describe('unknown red-team evidence settlement during sweep', () => {
   const startedAt = Date.parse('2026-10-10T10:00:00Z');
   const resultComment = (confirmed = false) => ({
-    author: { login: 'web-everything' }, createdAt: '2026-10-10T10:30:00Z',
+    author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-10T10:30:00Z',
     body: renderRedTeamComment({ pr: 42, rev: NEW_HEAD, provider: 'codex', model: 'fixture',
       foldedVerdict: confirmed ? 'changes' : 'accept', findings: confirmed ? [{
         summary: 'confirmed break', category: 'edge-case', impactIfUnfixed: 'broken',
@@ -363,7 +364,7 @@ describe('finished red-team publication during sweep', () => {
     const o = setup({ publishStored: ({ status: raw }) => {
       expect(raw).toEqual(status); events.push('publish'); return { status: 'posted' };
     } });
-    o.provider.readComments = () => { events.push('comments'); return [{ author: { login: 'web-everything' }, body: `<!-- we:red-team-advisory pr=42 rev=${HEAD} -->` }]; };
+    o.provider.readComments = () => { events.push('comments'); return [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- we:red-team-advisory pr=42 rev=${HEAD} -->` }]; };
     const out = rawSweep(o);
     expect(events).toEqual(['publish', 'comments']);
     expect(out).toContainEqual(expect.objectContaining({ num: 42, add: 'red-team:clear' }));
@@ -416,7 +417,7 @@ describe('unlabeled unpublished red-team discovery', () => {
   });
   it('rechecks comments inside publication rather than reusing the pre-lock live snapshot', () => {
     const live = pr(42, [], HEAD, []);
-    const marker = { author: { login: 'web-everything' }, body: `<!-- we:red-team-advisory pr=42 rev=${HEAD} -->` };
+    const marker = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- we:red-team-advisory pr=42 rev=${HEAD} -->` };
     let posts = 0;
     rawSweep({ repo: 'o/n', listPrs: () => [live], readPr: () => live,
       listUnpublishedStatuses: () => [status], readStatusEvidence: () => ({ status }),
@@ -450,14 +451,14 @@ describe('red-team label deadlock: accept stand-in needs the live reviews in the
   const T = Date.parse('2026-11-06T14:42:13Z');
   const iso = ms => new Date(ms).toISOString();
   const resultComment = ({ rev = NEW_HEAD, confirmed = false } = {}) => ({
-    author: { login: 'web-everything' }, createdAt: iso(T),
+    author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: iso(T),
     body: renderRedTeamComment({ pr: 42, rev, provider: 'codex', model: 'fixture',
       foldedVerdict: confirmed ? 'changes' : 'accept', findings: confirmed ? [{
         summary: 'confirmed break', category: 'edge-case', impactIfUnfixed: 'broken',
         confirmedByRecheck: true, file: 'scripts/example.mjs', filesRead: ['scripts/example.mjs'],
       }] : [] }),
   });
-  const accept = (sha = NEW_HEAD) => ({ author: { login: 'web-everything' }, createdAt: iso(T + 14 * 60e3),
+  const accept = (sha = NEW_HEAD) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: iso(T + 14 * 60e3),
     body: `Cleared by operator.\n<!-- reviewed-sha: ${sha} -->\n<!-- cleared-human: chalbert -->` });
   const evidence = () => ({ ok: false, reason: 'review-unfinished', settleBounds: {
     unfinishedStartedAt: T + 6 * 60e3, unfinishedActiveAt: T + 16 * 60e3, evaluatedAt: T + 2 * 3600e3, unfinishedUndecided: true,
@@ -490,7 +491,7 @@ describe('red-team label deadlock: accept stand-in needs the live reviews in the
     expect(run({ comments: [resultComment(), accept()], reviews: null }).out).toEqual([]);
   });
   it('stays pending when a later formal review holds after the accept', () => {
-    const hold = { state: 'CHANGES_REQUESTED', submittedAt: iso(T + 20 * 60e3), author: { login: 'chalbert' } };
+    const hold = { state: 'CHANGES_REQUESTED', submittedAt: iso(T + 20 * 60e3), author: { login: 'chalbert', ...gqlAccount('chalbert') } };
     expect(run({ comments: [resultComment(), accept()], reviews: [hold] }).out).toEqual([]);
   });
   it('defaultReadPr reads the formal reviews with the live PR', () => {
@@ -502,7 +503,7 @@ describe('red-team label deadlock: accept stand-in needs the live reviews in the
 
 describe('accepted PR run settlement during sweep', () => {
   const clearance = (sha = HEAD) => ({
-    id: 'IC_clearance', author: { login: 'chalbert' },
+    id: 'IC_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') },
     body: `✅ review — \`review:human\` cleared via the sanctioned path\n\n<!-- reviewed-sha: ${sha} -->\n<!-- cleared-human: chalbert -->`,
   });
   function setup({ comments = [clearance()], accepted = true, head = HEAD, ids = ['review-pr-91368953'], dryRun = false, labels = [], reviews = [] } = {}) {

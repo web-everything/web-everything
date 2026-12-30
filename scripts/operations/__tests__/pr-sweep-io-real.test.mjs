@@ -5,6 +5,7 @@
  *   REAL file in a temp directory (a missing file must throw, a large file must be tailed, the newest skip-reasons
  *   row must win). Isolated subprocess probes also defend zero writes by the default reader and CLI wiring.
  */
+import { restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -237,7 +238,7 @@ describe('stand-down lapse enrichment in the reader', async () => {
     return JSON.stringify([[]]);
   };
   const make = (thread, lapseContext) => createPrSweepReader({ run: gh(thread), ps: () => '', readText: () => '', settings: () => ({ prSweep: { repos: ['web-everything/web-everything'] } }), lapseContext });
-  const sd = (reason, fromHead) => ({ id: 2, user: { login: AUTOMATION_LOGINS[0] }, created_at: '2026-10-21T11:00:00Z',
+  const sd = (reason, fromHead) => ({ id: 2, user: { login: AUTOMATION_LOGINS[0], ...restAccount(AUTOMATION_LOGINS[0]) }, created_at: '2026-10-21T11:00:00Z',
     body: buildStandDownComment({ reason, head: fromHead, detail: 'repair stopped' }) });
   const classified = (read) => assessPrSweep({ ...read, standDownLapse: 'off' }).prs[0];
   it.each(['e'.repeat(40), undefined])('reader annotates a stand-down lapsed on a new head (previous head %s)', (fromHead) => {
@@ -283,7 +284,7 @@ describe('stand-down lapse enrichment in the reader', async () => {
     let reads = 0;
     const plain = make([{ id: 1, html_url: 'https://x/1', user: { login: 'a' }, body: 'hi', created_at: '2026-10-21T11:00:00Z' }], () => { reads += 1; return { rows: [], config: {} }; })({});
     expect(plain.prs[0].comments[0].url).toBe('https://x/1'); expect(reads).toBe(0);
-    const sd = { id: 2, html_url: 'https://x/2', user: { login: AUTOMATION_LOGINS[0] }, created_at: '2026-10-21T11:00:00Z', body: `${STAND_DOWN_MARKER}\n\nx stopped rather than guessing: y.\n<!-- stand-down reason=gate-red -->` };
+    const sd = { id: 2, html_url: 'https://x/2', user: { login: AUTOMATION_LOGINS[0], ...restAccount(AUTOMATION_LOGINS[0]) }, created_at: '2026-10-21T11:00:00Z', body: `${STAND_DOWN_MARKER}\n\nx stopped rather than guessing: y.\n<!-- stand-down reason=gate-red -->` };
     const out = make([sd], () => { reads += 1; throw new Error('ledger gone'); })({});
     expect(reads).toBe(1); expect(out.prs).toHaveLength(1);
   });

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount, numberOurAccounts } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { readFileSync } from 'node:fs';
 import { describe, it, expect } from 'vitest';
 import { planReconcile as planReconcileCore } from '../reconcile-core.mjs';
@@ -9,7 +10,7 @@ import { ownerFor, assessPrOwnership, assessOwnership } from '../../operations/p
 import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
 import { buildAdvisoryFixComment } from '../advisory-fix-mark.mjs';
 const checks = ['test', 'smoke', 'daemon-soak', 'soak-replay-gate', 'merge-gate'];
-const fixture = name => JSON.parse(readFileSync(new URL(`./fixtures/pr-ownership/${name}.json`, import.meta.url), 'utf8'));
+const fixture = name => numberOurAccounts(JSON.parse(readFileSync(new URL(`./fixtures/pr-ownership/${name}.json`, import.meta.url), 'utf8')));
 const before = 'pr-5157-before-ci-heal';
 const escalated = 'pr-5157-ci-heal-escalated';
 const unlabeled = 'pr-5172-unlabeled-red';
@@ -58,7 +59,7 @@ describe('cards 273 and 278 incident replays', () => {
   it.each([escalated, before])('never repeats a current advisory on %s', name => {
     const result = replay(name, on, pr => {
       if (name === before) annotate(pr);
-      pr.comments.push({ author: { login: 'web-everything' }, createdAt: '2026-10-13T14:16:00Z',
+      pr.comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-13T14:16:00Z',
         body: `${ADVISORY_NOTE_MARKER}\n\n**Verdict:** Accept\n\n**Advisory outcome:** \`accept\`\n\nNet basis: \`${'0'.repeat(40)}..${pr.headRefOid}\`` });
     });
     expect(reviews(result)).toEqual([]);
@@ -74,7 +75,7 @@ describe('cards 273 and 278 incident replays', () => {
     expect(reviews(planReconcile(options))).toHaveLength(1);
     fx.pr.labels = fx.pr.labels.filter(l => l.name !== 'review:pending');
     fx.pr.labels.push({ name: 'advisory:changes' });
-    fx.pr.comments.push({ author: { login: 'web-everything' }, createdAt: fx.observedAt,
+    fx.pr.comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: fx.observedAt,
       body: `${ADVISORY_NOTE_MARKER}\n\n**Verdict:** Changes requested\n\n**Advisory outcome:** \`changes\`\n\nAdmitted finding: the test games the gate.\n\nNet basis: \`${'0'.repeat(40)}..${fx.pr.headRefOid}\`` });
     for (let tick = 1; tick <= 3; tick++) {
       const result = planReconcile({ ...options, now: options.now + tick * 60_000 });
@@ -90,7 +91,7 @@ describe('cards 273 and 278 incident replays', () => {
     const moved = { ...fx.pr, headRefOid: 'b'.repeat(40), rowsHead: 'b'.repeat(40) };
     for (const addressed of [false, true]) {
       const pr = { ...moved, comments: [...moved.comments,
-        ...(addressed ? [{ author: { login: 'web-everything' }, body: buildAdvisoryFixComment({}) }] : [])] };
+        ...(addressed ? [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildAdvisoryFixComment({}) }] : [])] };
       const recovery = { ...options, prs: [pr], advisoryFixCap: 0, roundCapAction: 'person' };
       expect(planReconcile(recovery).dispatch).toEqual([expect.objectContaining({ kind: 'review',
         advisoryReview: { head: pr.headRefOid, reason: 'review-hold', ciWaived: true } })]);

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
@@ -124,7 +125,7 @@ describe('PR #4481 captured conflict replay', () => {
   });
   it('honors the three-round cap without posting the direct cap note', () => {
     const comments = [...fixture.comments, ...Array.from({ length: 3 }, (_, i) => ({
-      body: CONFLICT_FIX_COMMENT_MARKER, author: { login: 'web-everything' },
+      body: CONFLICT_FIX_COMMENT_MARKER, author: { login: 'web-everything', ...gqlAccount('web-everything') },
       createdAt: new Date(now - (3 - i) * 60_000).toISOString(),
     }))];
     const { results, findings } = replay({ dryRun: true, listPrComments: () => comments });
@@ -135,7 +136,7 @@ describe('PR #4481 captured conflict replay', () => {
   it('keeps a live watcher stand-down on the statute recheck path', () => {
     const { results, findings } = replay({ sameLineConflict: 'stand-down', listPrComments: () => [...fixture.comments, {
       body: `${STAND_DOWN_MARKER}\n\n**Who:** ${WATCHER_STAND_DOWN_ACTOR}`,
-      author: { login: 'web-everything' }, createdAt: new Date(now - 60_000).toISOString(),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: new Date(now - 60_000).toISOString(),
     }] });
     expect(results).toHaveLength(1);
     expect(results[0].routedTo).toBe('stand-down (unchanged)');
@@ -148,7 +149,7 @@ describe('PR #4481 captured conflict replay', () => {
       sameLineConflict: 'fixer',
       listPrComments: () => [...fixture.comments, {
         body: `${STAND_DOWN_MARKER}\n\n**Who:** ${WATCHER_STAND_DOWN_ACTOR}`,
-        author: { login: 'web-everything' }, createdAt: new Date(now - 60_000).toISOString(),
+        author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: new Date(now - 60_000).toISOString(),
       }],
       postFinding: (call) => calls.push(['finding', call]),
       postSupersedeComment: (call) => calls.push(['supersede', call]),
@@ -166,7 +167,7 @@ describe('PR #4481 captured conflict replay', () => {
   it("never re-asserts over a fix agent's own judgment stand-down", () => {
     const { results, findings } = replay({ listPrComments: () => [...fixture.comments, {
       body: `${STAND_DOWN_MARKER}\n\n**Who:** fix-4481`,
-      author: { login: 'web-everything' }, createdAt: new Date(now - 60_000).toISOString(),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: new Date(now - 60_000).toISOString(),
     }] });
     expect(results).toEqual([]);
     expect(findings).toEqual([]);
@@ -180,9 +181,9 @@ describe('PR #4481 captured conflict replay', () => {
     // A stand-down and a spent round cap are both on the thread; a failed read must not erase them.
     const guarded = () => [...fixture.comments, {
       body: `${STAND_DOWN_MARKER}\n\n**Who:** fix-4481`,
-      author: { login: 'web-everything' }, createdAt: new Date(now - 60_000).toISOString(),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: new Date(now - 60_000).toISOString(),
     }, ...Array.from({ length: 3 }, (_, i) => ({
-      body: CONFLICT_FIX_COMMENT_MARKER, author: { login: 'web-everything' },
+      body: CONFLICT_FIX_COMMENT_MARKER, author: { login: 'web-everything', ...gqlAccount('web-everything') },
       createdAt: new Date(now - (3 - i) * 60_000).toISOString(),
     }))];
     it.each([

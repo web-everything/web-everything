@@ -7,6 +7,7 @@
  *   routing (a classified read goes personal unless the call pins `throttle.personalRoute: false`), and the REAL
  *   default `ghJson` + `post` of the sinks run through it.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const transport = vi.hoisted(() => ({ calls: [], thread: null, identityFallback: false, postAs: null, deleteFails: false, nextId: 100 }));
@@ -30,7 +31,7 @@ vi.mock('../../lib/gh-throttle.mjs', async (importOriginal) => {
       // `gh pr view --json comments` returns ONE page (100) of the thread, as the real one does.
       if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ ...transport.thread, comments: transport.thread.comments.slice(0, 100) });
       if (args[0] === 'pr' && args[1] === 'comment') {
-        transport.thread.comments.push({ body: args[args.indexOf('--body') + 1], author: { login: transport.postAs ?? as },
+        transport.thread.comments.push({ body: args[args.indexOf('--body') + 1], author: { login: transport.postAs ?? as, ...gqlAccount(transport.postAs ?? as) },
           url: `https://github.com/${repo}/pull/7#issuecomment-${transport.nextId++}` });
         return '';
       }
@@ -52,7 +53,7 @@ const { createRecordReferralRulingReader, createRecordReferralRulingSinks } = aw
 
 const repo = 'o/r';
 const head = 'a'.repeat(40);
-const gh = (body, login = 'web-everything') => ({ body, author: { login } });
+const gh = (body, login = 'web-everything') => ({ body, author: { login, ...gqlAccount(login) } });
 const finding = { summary: 'protected list misses edits', file: 'scripts/x.mjs', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' };
 const seat = 'judgeCorrectnessAdvisory';
 const runId = 'review-pr-1';
@@ -112,7 +113,7 @@ describe('PR #6529: the ruling identity check uses the poster\'s credential', ()
     transport.identityFallback = true;
     const events = [];
     const post = (r, pr, body) => {
-      transport.thread.comments.push({ body, author: { login: 'web-everything' }, url: `https://github.com/${r}/pull/${pr}#issuecomment-${transport.nextId++}` });
+      transport.thread.comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') }, url: `https://github.com/${r}/pull/${pr}#issuecomment-${transport.nextId++}` });
       throw new Error('gh: request timed out');
     };
     const sink = createRecordReferralRulingSinks({ env: {}, warn: () => {}, post, appendEvents: async (list) => { events.push(...list); } })[OPERATOR_RULING_POST_EFFECT];

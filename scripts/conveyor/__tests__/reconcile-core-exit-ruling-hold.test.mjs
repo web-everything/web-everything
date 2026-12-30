@@ -1,11 +1,12 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 
 vi.hoisted(() => {
-  process.env.WE_OPERATOR_LOGINS = 'fixture-operator';
-  process.env.WE_AUTOMATION_LOGINS = 'fixture-bot';
+  process.env.WE_OPERATOR_LOGINS = 'chalbert';
+  process.env.WE_AUTOMATION_LOGINS = 'web-everything';
 });
-vi.mock('../../lib/github-app-identity.mjs', async original => ({ ...await original(), readBotLogins: () => ['fixture-bot'] }));
+vi.mock('../../lib/github-app-identity.mjs', async original => ({ ...await original(), readBotLogins: () => ['web-everything'] }));
 // Legacy attribution helpers resolve this setting internally, outside planReconcile's injected options.
 vi.mock('../ci-heal-verdict-recheck.mjs', async original => ({ ...await original(),
   resolveCiHealVerdictSettings: () => ({ recheckNotCiBreak: false, voidNeedsHumanWhenCiGreen: false }),
@@ -24,7 +25,7 @@ const NOW = Date.parse('2026-12-02T21:30:00Z');
 const HEAD = '71fa2e3259b4f021f2d773ee02ee78d542453229';
 const BASE = '0'.repeat(40);
 const at = '2026-12-02T21:04:22Z';
-const c = (body, login = 'fixture-bot') => ({ body, author: { login }, createdAt: at });
+const c = (body, login = 'web-everything') => ({ body, author: { login, ...gqlAccount(login) }, createdAt: at });
 const labels = (...names) => names.map(name => ({ name }));
 const check = (conclusion = 'success') => ({ name: 'test', status: 'completed', conclusion, head_sha: HEAD,
   completedAt: '2026-12-02T21:00:00Z' });
@@ -34,7 +35,7 @@ const advisory = (outcome = 'changes', juror = 'Repair the finding.') => c([
   `Net basis: \`${BASE}..${HEAD}\` — 1 net changed file(s) vs current main`, '', 'The human ceremony.',
 ].join('\n'));
 // Independent wire fixture: the tier-1 regressions run on the base before the new module exists.
-const marker = (over = {}, login = 'fixture-operator') => c([
+const marker = (over = {}, login = 'chalbert') => c([
   '⛔ conveyor — exit ruling recorded', '', 'Operator exit ruling.', '',
   `<!-- exit-ruling: ${JSON.stringify({ v: 1, repo: 'web-everything/web-everything', pr: 7586,
     head: HEAD, fixRounds: 0, reviewRounds: 0, key: 'review.loop.exit.PR7586', setAt: '2026-12-02 16:19 ET', ...over })} -->`,
@@ -136,7 +137,7 @@ describe('exit rulings at the shared planner choke point', () => {
     has(plan(withMarker(row), extra).dispatch, { kind: 'fix', isConflict: true,
       ...(kind === 'stale-base' ? { mode: 'stale-base-rebase' } : {}) });
   });
-  it.each(['stranger', 'fixture-bot'])('R7 marker by %s changes nothing', login => {
+  it.each(['stranger', 'web-everything'])('R7 marker by %s changes nothing', login => {
     has(plan(withMarker(pr(), marker({}, login))).dispatch, { kind: 'fix', mode: 'advisory-fix' });
   });
   it.each(['later ruling', 'structured accept', 'advisory accept'])('R8 %s after the marker lifts it', kind => {

@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -219,7 +220,7 @@ describe('missing-run PR-event recovery', () => {
       readRequiredContexts: () => ['test'], readMainRuns: () => [], readHeadCommittedAt: () => '2026-11-12T10:00:00Z',
       readComments: () => comments, now: NOW, thresholdMs: 10 * 60_000, maxRetriesPerSha: 2,
       trigger: (dd, o) => pushMissingRunCommit(dd, { ...o, exec, env: { GH_TOKEN: 'ghp_x' }, checkClaim: () => null, now: NOW, reserveDispatch: reserve }),
-      postComment: (n, o) => comments.push({ body: `🚦 conveyor missing-run-recovery\n\nsha: ${o.headSha}\n${o.error ?? ''}`, author: { login: 'web-everything' } }),
+      postComment: (n, o) => comments.push({ body: `🚦 conveyor missing-run-recovery\n\nsha: ${o.headSha}\n${o.error ?? ''}`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }),
       clearLabel: () => false,
     });
     for (let i = 0; i < 5; i += 1) {
@@ -435,7 +436,7 @@ describe('missing-run PR-event recovery', () => {
   });
   it('old dispatch attempts cannot exhaust the new PR-event recovery budget', () => {
     const comments = ['workflow-dispatch', 'workflow-dispatch', 'pull-request-push'].map(action => ({
-      author: { login: 'web-everything' }, body: buildMissingRunComment({ headSha: sha, action }),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment({ headSha: sha, action }),
     }));
     expect(countMissingRunComments(comments, sha)).toBe(1);
   });
@@ -513,7 +514,7 @@ describe('xgq539z - plateau-app (per-owner credential) missing-run recovery', ()
     });
   });
   it('does not count legacy wrong-owner credential refusals, but still counts a current one (structural refusals stay capped)', () => {
-    const mk = (error) => ({ author: { login: 'web-everything' }, body: buildMissingRunComment({ headSha: sha2, ok: false, error }) });
+    const mk = (error) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment({ headSha: sha2, ok: false, error }) });
     const legacy = mk(MISSING_RUN_LEGACY_CREDENTIAL_REFUSAL);
     expect(countMissingRunComments([legacy, legacy], sha2)).toBe(0);
     expect(countMissingRunComments([legacy, mk(MISSING_RUN_CREDENTIAL_REFUSAL), mk('missing-run recovery failed during push')], sha2)).toBe(2);

@@ -2,6 +2,7 @@
  * @description The stall sweep's pure classifier: every waiting state x every judge verdict, fail-closed paths, guard
  *   paths, the round ceiling, and the never-automatic actions.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -470,7 +471,7 @@ describe('stand-down detection (live #5768 shape)', async () => {
   const { AUTOMATION_LOGINS } = await import('../../lib/marker-authorship.mjs');
   const bot = AUTOMATION_LOGINS[0];
   const head = 'c'.repeat(40);
-  const standDown = { author: { login: bot }, createdAt: '2026-10-21T18:01:00Z', body: buildStandDownComment({ reason: 'gate-red', detail: 'verify red' }) };
+  const standDown = { author: { login: bot, ...gqlAccount(bot) }, createdAt: '2026-10-21T18:01:00Z', body: buildStandDownComment({ reason: 'gate-red', detail: 'verify red' }) };
   const pr = (o = {}) => ({ repo: REPO, number: 5768, title: 'x', headRefOid: head, headCommittedAt: '2026-10-21T17:30:00Z', updatedAt: '2026-10-21T21:30:00Z',
     isDraft: false, labels: [{ name: 'review:changes' }], labelEvents: [], statusCheckRollup: [], comments: [standDown], ...o });
   const sweep = (p, o = {}) => assessPrSweep({ now: Date.parse('2026-10-21T22:05:00Z'), prs: [p], liveJobs: [], drainSkips: [], standDownLapse: 'on', ...o }).prs[0];
@@ -490,13 +491,13 @@ describe('stand-down detection (live #5768 shape)', async () => {
     expect(sweep(pr(), { now: Date.parse('2026-10-21T18:02:00Z') }).stalled).toBe(true);
   });
   it('a later fix claim, a live job, or a push (with the lapse setting on) means it is moving again', () => {
-    const claim = { author: { login: bot }, createdAt: '2026-10-21T19:00:00Z', body: 'conveyor fix-begin — fix claim held by x' };
+    const claim = { author: { login: bot, ...gqlAccount(bot) }, createdAt: '2026-10-21T19:00:00Z', body: 'conveyor fix-begin — fix claim held by x' };
     expect(sweep(pr({ comments: [standDown, claim] }), { now: Date.parse('2026-10-21T19:10:00Z') }).waitingOn).toBe('fixing');
     expect(sweep(pr(), { liveJobs: [{ kind: 'fix-run', pr: 5768, repo: REPO, startedAt: Date.parse('2026-10-21T19:00:00Z') }] }).waitingOn).toBe('fixing');
     expect(sweep(pr({ headCommittedAt: '2026-10-21T20:00:00Z' })).waitingOn).toBe('fixing');
   });
   it('a fix claim from BEFORE the stand-down is not liveness', () => {
-    const early = { author: { login: bot }, createdAt: '2026-10-21T17:55:00Z', body: 'conveyor fix-begin — fix claim held by x' };
+    const early = { author: { login: bot, ...gqlAccount(bot) }, createdAt: '2026-10-21T17:55:00Z', body: 'conveyor fix-begin — fix claim held by x' };
     expect(sweep(pr({ comments: [early, standDown] }), { now: Date.parse('2026-10-21T19:30:00Z') })).toMatchObject({ waitingOn: 'system:fix-stood-down', stalled: true, liveJob: null });
   });
   it('labels do not hide it: a stood-down PR still reading review:pending is stood down', () => {
@@ -507,14 +508,14 @@ describe('stand-down detection (live #5768 shape)', async () => {
     expect(sweep(pr({ comments: [{ ...standDown, body }] })).why).toMatch(/reason=gate-red/);
   });
   it('it outranks a cleared red-team send-back (a gate re-run cannot revive a stood-down fixer)', () => {
-    const gate = { author: { login: bot }, createdAt: '2026-10-21T17:40:00Z', body: `<!-- we:red-team-gate pr=5768 rev=${head} outcome=sent-back -->` };
+    const gate = { author: { login: bot, ...gqlAccount(bot) }, createdAt: '2026-10-21T17:40:00Z', body: `<!-- we:red-team-gate pr=5768 rev=${head} outcome=sent-back -->` };
     expect(sweep(pr({ labels: [{ name: 'ready-to-merge' }], comments: [gate, standDown] })).waitingOn).toBe('system:fix-stood-down');
   });
   it('a stand-down the daemon annotated as lapsed is not terminal', () => {
     expect(sweep(pr({ comments: [{ ...standDown, standDownLapsed: { fromHead: null, toHead: head } }] })).waitingOn).toBe('fixing');
   });
   it('an orphaned fix claim older than the threshold is not liveness', () => {
-    const claim = { author: { login: bot }, createdAt: '2026-10-21T20:00:00Z', body: 'conveyor fix-begin — fix claim held by x' };
+    const claim = { author: { login: bot, ...gqlAccount(bot) }, createdAt: '2026-10-21T20:00:00Z', body: 'conveyor fix-begin — fix claim held by x' };
     const row = sweep(pr({ comments: [claim], labelEvents: [{ label: 'review:changes', at: '2026-10-21T19:00:00Z' }] }), { now: Date.parse('2026-10-21T21:35:00Z') });
     expect(row).toMatchObject({ waitingOn: 'fixing', stalled: true, liveJob: null });
   });
@@ -540,18 +541,18 @@ describe('stand-down detection (live #5768 shape)', async () => {
     expect(sweep(pr({ comments: [{ ...standDown, createdAt: undefined }] }), { liveJobs: [{ kind: 'fix-run', pr: 5768, repo: REPO, startedAt: 1 }] })).toMatchObject({ waitingOn: 'system:fix-stood-down', stalled: true });
   });
   it.each([['> conveyor fix-begin — fix claim held by x'], ['>🔒 conveyor fix-begin — fix claim held']])('a markdown quote %j is not a claim', (body) => {
-    expect(sweep(pr({ comments: [standDown, { author: { login: bot }, createdAt: '2026-10-21T19:00:00Z', body }] })).waitingOn).toBe('system:fix-stood-down');
+    expect(sweep(pr({ comments: [standDown, { author: { login: bot, ...gqlAccount(bot) }, createdAt: '2026-10-21T19:00:00Z', body }] })).waitingOn).toBe('system:fix-stood-down');
   });
   it('a later comment that only QUOTES a claim is not renewed work', () => {
-    const quote = { author: { login: bot }, createdAt: '2026-10-21T19:00:00Z', body: '> 🔒 conveyor fix-begin — fix claim held by x\nthat was earlier' };
+    const quote = { author: { login: bot, ...gqlAccount(bot) }, createdAt: '2026-10-21T19:00:00Z', body: '> 🔒 conveyor fix-begin — fix claim held by x\nthat was earlier' };
     expect(sweep(pr({ comments: [standDown, quote] })).waitingOn).toBe('system:fix-stood-down');
   });
   it('a newer push advances a draft wait dated by an old claim', () => {
-    const claim = { author: { login: bot }, createdAt: '2026-10-21T17:00:00Z', body: '🔒 conveyor fix-begin — fix claim held by x' };
+    const claim = { author: { login: bot, ...gqlAccount(bot) }, createdAt: '2026-10-21T17:00:00Z', body: '🔒 conveyor fix-begin — fix claim held by x' };
     expect(sweep(pr({ isDraft: true, labels: [], comments: [claim], headCommittedAt: '2026-10-21T22:04:00Z' })).stalled).toBe(false);
   });
   it('an expired draft claim still dates the wait', () => {
-    const claim = { author: { login: bot }, createdAt: '2026-10-21T17:00:00Z', body: 'conveyor fix-begin — fix claim held by x' };
+    const claim = { author: { login: bot, ...gqlAccount(bot) }, createdAt: '2026-10-21T17:00:00Z', body: 'conveyor fix-begin — fix claim held by x' };
     const outsider = { author: { login: 'x' }, createdAt: '2026-10-21T22:04:00Z', body: 'hi' };
     expect(sweep(pr({ isDraft: true, labels: [], updatedAt: '2026-10-21T22:04:00Z', comments: [claim, outsider] }))).toMatchObject({ waitingOn: 'draft', stalled: true });
   });
@@ -561,11 +562,11 @@ describe('stand-down detection (live #5768 shape)', async () => {
     expect(sweep(p)).toMatchObject({ waitingOn: 'ci-failed', stalled: true });
   });
   it('the human-review exemption does not hide a stand-down behind a cleared send-back', () => {
-    const gate = { author: { login: bot }, createdAt: '2026-10-21T17:40:00Z', body: `<!-- we:red-team-gate pr=5768 rev=${head} outcome=sent-back -->` };
+    const gate = { author: { login: bot, ...gqlAccount(bot) }, createdAt: '2026-10-21T17:40:00Z', body: `<!-- we:red-team-gate pr=5768 rev=${head} outcome=sent-back -->` };
     expect(sweep(pr({ labels: [{ name: 'review:human' }, { name: 'advisory:accepted' }], comments: [gate, standDown] })).waitingOn).toBe('system:fix-stood-down');
   });
   it('an expired claim does not outweigh a fresh push on a fixer wait', () => {
-    const claim = { author: { login: bot }, createdAt: '2026-10-21T17:00:00Z', body: '🔒 conveyor fix-begin — fix claim held by x' };
+    const claim = { author: { login: bot, ...gqlAccount(bot) }, createdAt: '2026-10-21T17:00:00Z', body: '🔒 conveyor fix-begin — fix claim held by x' };
     expect(sweep(pr({ comments: [claim], headCommittedAt: '2026-10-21T22:04:00Z' })).stalled).toBe(false);
   });
   it('a legacy failed status context is aged from its createdAt', () => {

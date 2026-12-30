@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { settleRedTeamSkip } from '../../lib/red-team-skip-outcome.mjs';
@@ -64,7 +65,7 @@ describe('review job visibility IO defaults', () => {
   });
   it.each([true, false])('review-job-marker-free-default: comment visibility is %s', visible => {
     vi.stubEnv('VITEST', ''); vi.stubEnv('WE_UNDER_TEST', '');
-    const readComments = vi.fn(() => visible ? [{ body: redTeamMarker(pr, head), author: { login: 'web-everything' } }] : []);
+    const readComments = vi.fn(() => visible ? [{ body: redTeamMarker(pr, head), author: { login: 'web-everything', ...gqlAccount('web-everything') } }] : []);
     try { withIo({ env: {}, readComments }, io => {
       expect(io.redTeamResultVisible({ repo, pr, head })).toBe(visible);
       expect(readComments).toHaveBeenCalledTimes(1);
@@ -103,7 +104,7 @@ describe('review-job red-team skip settlement', () => {
     const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), CONVEYOR_STATE_ROOT: root, WE_RED_TEAM_SKIP_NO_WAY_IN: '1',
       WE_RED_TEAM_STATUS_LABELS: '0', WE_REVIEW_RED_TEAM: '1', WE_REVIEW_EXTRA_SEATS: '1' };
     const key = { repo, pr, head, env };
-    const comments = [{ author: { login: 'web-everything' }, body: kind === 'unmarked review' ? '### Findings (1)\nA concern' : renderRedTeamComment({
+    const comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: kind === 'unmarked review' ? '### Findings (1)\nA concern' : renderRedTeamComment({
       pr, rev: 'b'.repeat(40), provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: [{ summary: 'the button loses edits', category: 'logic', impactIfUnfixed: 'broken', confirmedByRecheck: true, recheckReason: 'confirmed' }],
     }) }];
@@ -852,7 +853,7 @@ describe('review-job red-team skip settlement', () => {
       const io = {
         readRecords: vi.fn(() => guard === 'seat row' ? [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'error' }] : []),
         readRedTeamStatus: () => readRedTeamStatus({ repo, pr, head, env }),
-        readRecoveryComments: () => guard === 'trusted comment' ? [{ body: redTeamMarker(pr, head), author: { login: 'web-everything' } }] : [],
+        readRecoveryComments: () => guard === 'trusted comment' ? [{ body: redTeamMarker(pr, head), author: { login: 'web-everything', ...gqlAccount('web-everything') } }] : [],
         cliAvailable: vi.fn(() => { throw Error('must not reach provider'); }),
       };
       const result = await runRedTeam({ repo, pr, loopPayload, env, redTeamMode: 'fresh', redTeamAdmission }, io);

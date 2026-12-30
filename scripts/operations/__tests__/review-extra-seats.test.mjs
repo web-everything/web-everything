@@ -1,3 +1,4 @@
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS, parseRedTeamComment, planRedTeamActions } from '../../lib/red-team-gate.mjs';
 import { buildRoundExtensionComment } from '../../conveyor/round-extension-mark.mjs';
@@ -222,10 +223,10 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
   function setup() {
     const finding = { summary: 'released break', category: 'edge-case', file: 'scripts/example.mjs', line: 3,
       impactIfUnfixed: 'broken', confirmedByRecheck: true };
-    const bot = (body, at) => ({ author: { login: 'web-everything', type: 'Bot' }, createdAt: at, body });
+    const bot = (body, at) => ({ author: { login: 'web-everything', id: 332649731, type: 'Bot' }, createdAt: at, body });
     const result = bot(renderRedTeamComment({ pr, rev: head, findings: [finding], recheckStatus: 'ok', foldedVerdict: 'changes' }), '2026-12-02T16:00:00Z');
     const id = liveResultGateState([result], pr, head).resultId;
-    const note = (outcome, body, at) => ({ author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: at,
+    const note = (outcome, body, at) => ({ author: { login: OPERATOR_LOGINS[0], id: restAccount(OPERATOR_LOGINS[0]).id, type: 'User' }, createdAt: at,
       body: `${redTeamGateMarker(pr, head, outcome, id)}\n${body}` });
     const comments = [result,
       note('round-cap', '- 1 confirmed break(s) NOT sent back: cap (#1).', '2026-12-02T16:01:00Z'),
@@ -620,7 +621,7 @@ describe('RT-RULING-REPUBLISH-CHECK seat and publication', () => {
     if (shape === 'not at cap') f.comments[1] = f.note('send-back', '- 1 confirmed break(s) sent back to the fixer (#1).', '2026-12-02T16:01:00Z');
     if (shape === 'pending grant') {
       const at = '2026-12-02T16:30:00Z';
-      f.comments.splice(2, 0, { author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: at,
+      f.comments.splice(2, 0, { author: { login: OPERATOR_LOGINS[0], id: restAccount(OPERATOR_LOGINS[0]).id, type: 'User' }, createdAt: at,
         body: buildRoundExtensionComment({ repo: REPO, pr, by: 1, actor: OPERATOR_LOGINS[0], channel: 'chat', reason: 'one more round', at }) });
     }
     const writeFile = vi.fn(), runSeat = vi.fn();
@@ -2572,7 +2573,7 @@ else process.exitCode = 1;
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
   it('the real listComments re-reads a full first page through the complete reader', () => withFakeGhComments(100, ({ env, page }) => {
-    const complete = [...page, { author: { login: 'web-everything' }, body: 'late result' }];
+    const complete = [...page, { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: 'late result' }];
     const readCompleteComments = vi.fn(() => complete);
     const io = createRedTeamIo({ env, readCompleteComments });
     expect(io.listComments({ pr: 5, repo: REPO })).toBe(complete);
@@ -2605,7 +2606,7 @@ else process.exitCode = 1;
       // Persist a finished result that owes publication (no publisher in a test run), then seal it with the real default.
       recordRedTeamStatus({ ...input, result: { status: 'ran', comment: 'withheld', findings: [] } }, { env });
       const capture = vi.fn(() => ({ published: true }));
-      const readCompleteComments = vi.fn(() => [{ author: { login: 'web-everything' },
+      const readCompleteComments = vi.fn(() => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') },
         body: `${redTeamMarker(5, head)}\n### Post-accept red team — no break found` }]);
       createRedTeamIo({ env, recordStatus: capture, readCompleteComments }).redTeamStatus(input);
       expect(capture.mock.calls[0][1].sealFinished({ repo: REPO, pr: 5, head })).toEqual({ status: 'skipped' });

@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { it, expect } from 'vitest';
 import { proveIdenticalNetPatch, resolveIdenticalNetPatchSetting } from '../identical-net-patch.mjs';
 const a = 'a'.repeat(40), b = 'b'.repeat(40), base = 'c'.repeat(40);
@@ -21,7 +22,7 @@ it('review regressions: rejects moving an approved edit between identical blocks
     expect(proveIdenticalNetPatch({ exec: run, fromSha: a, toSha: b })).toMatchObject({ ok: false });
     for (const human of [true, false]) {
       const pr = 54630 + variant * 2 + Number(human);
-      const comments = [{ id: 'IC_clearance', author: { login: 'chalbert' }, body: `✅ review — accepted\n<!-- reviewed-sha: ${a} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(oldDiff)} -->${human ? '\n<!-- cleared-human: chalbert -->' : ''}` }];
+      const comments = [{ id: 'IC_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `✅ review — accepted\n<!-- reviewed-sha: ${a} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(oldDiff)} -->${human ? '\n<!-- cleared-human: chalbert -->' : ''}` }];
       const writes = [], state = { headRefOid: b, labels: ['review:pending'], comments };
       const writerExec = (cmd, args, opts) => cmd === 'git' ? run(cmd, args, opts) : writes.push(args);
       expect(applyHumanClearanceCarry({ mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, pr, repo: 'owner/repo', exec: writerExec, log: () => {},
@@ -38,7 +39,7 @@ it('review regressions: rejects moving an approved edit between identical blocks
   }
 });
 it('review regressions: a definitive net-patch miss never settles a head the numbering proof could not read', () => {
-  const comments = [{ id: 'IC_clearance', author: { login: 'chalbert' }, body: `✅ review — accepted\n<!-- reviewed-sha: ${a} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(diff)} -->\n<!-- cleared-human: chalbert -->` }];
+  const comments = [{ id: 'IC_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `✅ review — accepted\n<!-- reviewed-sha: ${a} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(diff)} -->\n<!-- cleared-human: chalbert -->` }];
   const state = { headRefOid: b, labels: ['review:pending'], comments };
   const transient = { ok: false, retryable: true, reason: 'numbering proof failed: transient read' };
   const definitive = { ok: false, reason: 'not a numbering-only move' };
@@ -59,7 +60,7 @@ it('review regressions: a definitive net-patch miss never settles a head the num
   }
 });
 it('review regressions: a refusal while the numbering proof is switched off is not memoized', () => {
-  const comments = [{ id: 'IC_clearance', author: { login: 'chalbert' }, body: `✅ review — accepted\n<!-- reviewed-sha: ${a} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(diff)} -->\n<!-- cleared-human: chalbert -->` }];
+  const comments = [{ id: 'IC_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `✅ review — accepted\n<!-- reviewed-sha: ${a} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(diff)} -->\n<!-- cleared-human: chalbert -->` }];
   const state = { headRefOid: b, labels: ['review:pending'], comments };
   const step = numbering => restampAfterNumbering({ repo: 'owner/repo', pr: 54710, exec: exec(), state, reviews: [],
     numberingSetting: { value: numbering, source: 'test' }, netPatchSetting: { value: true, source: 'test' },
@@ -180,7 +181,7 @@ it.each([
     expect(proveIdenticalNetPatch({ exec, fromSha: from, toSha: to })).toMatchObject({ ok: false, different: true });
     const oldDiff = git('diff', root, from), headDiff = git('diff', root, to);
     for (const human of [false, true]) {
-      const comments = [{ id: 'IC_clearance', author: { login: 'chalbert' }, body: `✅ review — accepted\n<!-- reviewed-sha: ${from} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(oldDiff)} -->${human ? '\n<!-- cleared-human: chalbert -->' : ''}` }];
+      const comments = [{ id: 'IC_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `✅ review — accepted\n<!-- reviewed-sha: ${from} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(oldDiff)} -->${human ? '\n<!-- cleared-human: chalbert -->' : ''}` }];
       const writes = [], state = { headRefOid: to, labels: ['review:pending'], comments };
       const writerExec = (cmd, args, opts) => cmd === 'git' ? exec(cmd, args, opts) : writes.push(args);
       const result = applyHumanClearanceCarry({ mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, pr: 5463, repo: 'owner/repo', cwd: dir, exec: writerExec, log: () => {},
@@ -216,7 +217,7 @@ function offsetRebaseFixture({ defaultRefuse = false, tier = 'net-patch' } = {})
     expect(normalizeDiffFingerprint(oldDiff)).not.toBe(normalizeDiffFingerprint(headDiff));
     expect(liveCarryFingerprints(oldDiff).contribution).toBe(liveCarryFingerprints(headDiff).contribution);
     for (const human of (defaultRefuse ? [true] : [true, false])) {
-      const original = { id: 'IC_clearance', author: { login: 'chalbert' }, body: `✅ review — accepted\n<!-- reviewed-sha: ${from} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(oldDiff)} -->\n${buildReviewedContributionMarker(oldDiff)}${human ? '\n<!-- cleared-human: chalbert -->' : ''}` };
+      const original = { id: 'IC_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `✅ review — accepted\n<!-- reviewed-sha: ${from} -->\n<!-- reviewed-diff: ${normalizeDiffFingerprint(oldDiff)} -->\n${buildReviewedContributionMarker(oldDiff)}${human ? '\n<!-- cleared-human: chalbert -->' : ''}` };
       const comments = [original], writes = [], logs = [];
       const live = () => ({ headSha: to, comments, reviews: [] });
       if (human) {
@@ -239,7 +240,7 @@ function offsetRebaseFixture({ defaultRefuse = false, tier = 'net-patch' } = {})
         }
         expect(writes[0]).toContain(buildClearedFromMarker(original.id));
         expect(writes[0]).toContain('cleared-human: chalbert');
-        const objection = { author: { login: 'chalbert' }, body: 'Do not land this.' };
+        const objection = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'Do not land this.' };
         const held = applyHumanClearanceCarry({ mechanicalCarry: { value: 'trust-drain-record', source: 'test' }, pr: 5195, repo: 'owner/repo', cwd: dir, log: () => {},
           evidence: { humanClearance: latestHumanClearance(comments), headSha: to, headDiffSha: to, headDiff },
           exec, readLiveEvidence: () => ({ ...live(), comments: [...comments, objection] }) });
@@ -248,7 +249,7 @@ function offsetRebaseFixture({ defaultRefuse = false, tier = 'net-patch' } = {})
         const result = restampAfterNumbering({ repo: 'owner/repo', pr: 5195, cwd: dir, exec,
           state: { headRefOid: to, labels: ['review:pending'], comments }, reviews: [], guardReferrals: () => {},
           readNetDiff: () => ({ scored: true, text: headDiff }), readLiveState: () => ({ state: { headRefOid: to, labels: ['review:pending'], comments }, reviews: [] }),
-          provider: { postComment: (_r, _p, body) => { writes.push(body); comments.push({ author: { login: 'chalbert' }, body }); }, setLabels: () => {} } });
+          provider: { postComment: (_r, _p, body) => { writes.push(body); comments.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body }); }, setLabels: () => {} } });
         expect(result.action).toBe('restamped');
         expect(writes[0]).toContain(`reviewed-sha: ${to}`);
         expect(writes[0]).not.toContain('cleared-human:');

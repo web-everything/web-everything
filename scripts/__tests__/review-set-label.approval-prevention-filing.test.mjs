@@ -5,6 +5,7 @@
  * through. See `we:scripts/lib/approval-prevention-notice.mjs`'s header for the decision this exercises, and
  * `we:scripts/review-set-label.mjs`'s own `runApprovalPreventionFiling` for the wiring.
  */
+import { gqlAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, afterAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync } from 'node:fs';
@@ -324,7 +325,7 @@ describe('runApprovalPreventionFiling — the orchestration, in isolation', () =
     runApprovalPreventionFiling({
       to: 'accepted', repo: 'o/r', pr: 42, headSha,
       commentBody: OWED_COMMENT,
-      prComments: [{ body: `<!-- approval-prevention-filed:${headSha} -->\nalready filed`, author: { login: 'web-everything' } }],
+      prComments: [{ body: `<!-- approval-prevention-filed:${headSha} -->\nalready filed`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
       provider,
       fileApprovalPrevention: () => { fileCalls += 1; return { ok: true, num: 1, rel: 'r' }; },
     });
@@ -480,7 +481,7 @@ describe('runApprovalPreventionFiling wired end-to-end through runReviewLabelCli
 
   it('does not file again on a re-run once the marker for this head is already posted', () => {
     const marker = `<!-- approval-prevention-filed:${'a'.repeat(40)} -->\nalready filed`;
-    const provider = stubProvider({ labels: ['review:pending'], comments: [{ body: marker, author: { login: 'web-everything' } }] });
+    const provider = stubProvider({ labels: ['review:pending'], comments: [{ body: marker, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] });
     let fileCalls = 0;
     run(provider, ['1048', '--repo=o/n', '--to=accepted', '--actor=op'], {
       fileApprovalPrevention: () => { fileCalls += 1; return { ok: true, num: 1, rel: 'r' }; },
@@ -519,7 +520,7 @@ describe('a landing job that fails after spawning never silently loses the guard
     '  - _Prevention (OWED — file it):_ add a guard',
   ].join('\n');
   const headSha = 'beef'.repeat(10);
-  const trusted = (body) => ({ body, author: { login: 'web-everything' } });
+  const trusted = (body) => ({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 
   it('threads repo/pr/head into the landing job argv, and a failed job\'s retraction re-enables filing', async () => {
     const comments = [];

@@ -7,6 +7,7 @@
  *   drift) and that only a LEADING marker counts (a human quoting it never inflates the tally). #3383 — also pins
  *   that ONLY a trusted author (automation or the repo operator) counts at all.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -24,7 +25,19 @@ import { budgetBlockedMessage } from '../../lib/gh-throttle.mjs';
 
 import * as reviewLabel from '../../review-set-label.mjs';
 
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
+
+/** The one query for the accounts behind comments, written out: it names the repository, and asks for these ids only. */
+const ACCOUNT_QUERY = 'query($ids:[ID!]!,$owner:String!,$name:String!){repository(owner:$owner,name:$name){nameWithOwner} '
+  + 'nodes(ids:$ids){... on IssueComment{id author{__typename ... on Bot{databaseId} ... on User{databaseId}}}}}';
+/** Is this exactly that query, for web-everything/web-everything and for comments this PR has? */
+const isAccountRead = (call, dir) => {
+  const own = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')).comments.map(c => `ids[]=${c.id}`);
+  const start = ['api', 'graphql', '-f', `query=${ACCOUNT_QUERY}`, '-f', 'owner=web-everything', '-f', 'name=web-everything'];
+  const asked = call.slice(start.length);
+  return start.every((x, i) => call[i] === x) && asked.length > 0 && asked.length % 2 === 0
+    && asked.every((x, i) => (i % 2 ? own.includes(x) : x === '-f'));
+};
 
 describe('countCiHealComments — the durable, restart-surviving CI-heal attempt count (#2666)', () => {
   it('counts one per comment whose LEADING line is the marker', () => {
@@ -56,7 +69,7 @@ describe('countCiHealComments — the durable, restart-surviving CI-heal attempt
   });
 
   it('a CI-heal marker posted by the repo operator still counts', () => {
-    expect(countCiHealComments([{ body: `${CI_HEAL_COMMENT_MARKER}\n\nrebased`, author: { login: 'chalbert' } }])).toBe(1);
+    expect(countCiHealComments([{ body: `${CI_HEAL_COMMENT_MARKER}\n\nrebased`, author: { login: 'chalbert', ...gqlAccount('chalbert') } }])).toBe(1);
   });
 });
 
@@ -229,7 +242,7 @@ describe('CI-heal acceptance replay through the actual CLI', () => {
       git('remote', 'add', 'origin', dir);
       const { buildVerdictComment } = reviewLabel;
       const state = { state: 'OPEN', headRefOid: healedHead, headRefName: 'lane', labels: [{ name: 'review:accepted' }],
-        comments: [{ id: 'IC_review', author: scenario === 'human' ? { login: 'chalbert' } : AUTOMATION, body: buildVerdictComment({ to: 'accepted', actor: 'reviewer', headSha: reviewedHead, reviewedDiff, ...(scenario === 'human' ? { to: 'clear-human', clearerId: 'operator' } : {}) }) }] };
+        comments: [{ id: 'IC_review', author: scenario === 'human' ? { login: 'chalbert', ...gqlAccount('chalbert') } : AUTOMATION, body: buildVerdictComment({ to: 'accepted', actor: 'reviewer', headSha: reviewedHead, reviewedDiff, ...(scenario === 'human' ? { to: 'clear-human', clearerId: 'operator' } : {}) }) }] };
       if (scenario === 'missing') state.comments = [];
       writeFileSync(join(dir, 'state.json'), JSON.stringify(state));
       mkdirSync(join(dir, 'bin'));
@@ -249,10 +262,14 @@ else if (a[0] === 'api' && a.includes('GET') && a.some(x => /\\/pulls\\/\\d+\\/r
 }
 else if (a[0] === 'pr' && a[1] === 'comment') {
  const body = a.includes('--body-file') ? fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8') : a[a.indexOf('--body') + 1];
- s.comments.push({author:{login:'web-everything'}, body});
+ s.comments.push({id:'IC_posted_' + s.comments.length, author:{login:'web-everything'}, body});
 } else if (a[0] === 'pr' && a[1] === 'edit') {
  for(let i=0;i<a.length;i++) { if(a[i]==='--remove-label') s.labels=s.labels.filter(l=>l.name!==a[i+1]);
  if(a[i]==='--add-label' && !s.labels.some(l=>l.name===a[i+1])) s.labels.push({name:a[i+1]}); }
+} else if (a[0] === 'api' && a[1] === 'graphql' && a[3].includes('nodes(ids')) {
+ const known = {chalbert:{__typename:'User', databaseId:760299}, 'web-everything':{__typename:'Bot', databaseId:332649731}};
+ const account = id => known[s.comments.find(c => c.id === id)?.author?.login] ?? null;
+ console.log(JSON.stringify({data:{nodes:a.filter(x => x.startsWith('ids[]=')).map(x => ({id:x.slice(6), author:account(x.slice(6))}))}}));
 } else { console.error('unexpected gh call', a); process.exit(1); }
 fs.writeFileSync('state.json', JSON.stringify(s));
 `);
@@ -283,7 +300,8 @@ fs.writeFileSync('state.json', JSON.stringify(s));
       expect(calls[0].slice(0, 2)).toEqual(['pr', 'comment']);
       expect(calls.filter(c => c[1] === 'edit')).toHaveLength(rearmed ? 1 : 0);
       // The formal-reviews GET (a carried operator clearance, PR #4631 round 11) names the repo inside its endpoint path.
-      expect(calls.every(c => c.includes('web-everything/web-everything') || c.includes('--repo=web-everything/web-everything')
+      // The account query names the repo as owner and name, in two arguments; the check compares the whole call.
+      expect(calls.every(c => isAccountRead(c, dir) || c.includes('web-everything/web-everything') || c.includes('--repo=web-everything/web-everything')
         || (c[0] === 'api' && c.includes('GET') && c.includes('repos/web-everything/web-everything/pulls/42/reviews'))
         // The post-restamp merge-gate refresh's check-run read (fake gh returns nothing usable; the refresh fails closed, loudly).
         || (c[0] === 'api' && c.some(a => String(a).startsWith('repos/web-everything/web-everything/commits/') && String(a).includes('/check-runs'))))).toBe(true);
@@ -420,6 +438,10 @@ if (a[0] === 'pr' && a[1] === 'view') {
   if (a[i] === '--add-label' && !s.labels.some(l => l.name === a[i + 1])) s.labels.push({name: a[i + 1]});
   if (a[i] === '--remove-label') s.labels = s.labels.filter(l => l.name !== a[i + 1]);
  }
+} else if (a[0] === 'api' && a[1] === 'graphql' && a[3].includes('nodes(ids')) {
+ const known = {chalbert:{__typename:'User', databaseId:760299}, 'web-everything':{__typename:'Bot', databaseId:332649731}};
+ const account = id => known[s.comments.find(c => c.id === id)?.author?.login] ?? null;
+ console.log(JSON.stringify({data:{nodes:a.filter(x => x.startsWith('ids[]=')).map(x => ({id:x.slice(6), author:account(x.slice(6))}))}}));
 } else { console.error('unexpected gh call', a); process.exit(1); }
 fs.writeFileSync('state.json', JSON.stringify(s));
 `);
@@ -447,7 +469,8 @@ fs.writeFileSync('state.json', JSON.stringify(s));
       const afterGreen = validLabels.map(l => l.name).filter(l => l !== 'review-status:fixing' && !cleanup.toRemove.includes(l));
       expect(afterGreen, JSON.stringify({ pushedSha: healHead, result: result.stdout, calls: readFileSync(join(dir, 'calls.jsonl'), 'utf8'), labels: final.labels })).toEqual(scenario.expected);
       const calls = readFileSync(join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
-      expect(calls.every(c => c.includes('web-everything/web-everything') || c.includes('--repo=web-everything/web-everything'))).toBe(true);
+      // The account query names the repo as owner and name, in two arguments; the check compares the whole call.
+      expect(calls.every(c => isAccountRead(c, dir) || c.includes('web-everything/web-everything') || c.includes('--repo=web-everything/web-everything'))).toBe(true);
       const edits = calls.filter(c => c[1] === 'edit');
       if (scenario.restoreOnly) {
         expect(final.comments.some(c => c.body.includes(CI_HEAL_COMMENT_MARKER))).toBe(false);

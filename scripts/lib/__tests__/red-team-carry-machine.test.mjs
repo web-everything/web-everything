@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
@@ -160,7 +161,7 @@ function liveFixture() {
     status: { head: from, status: 'finished', result: 'skipped', skipCardOnly: true, loopPayload: oldPayload } };
   const live = { headRefOid: f.input.head, labels: [], comments: [], policy: true, status: null, evidence };
   const effects = { applyLabel: vi.fn(() => { live.labels = ['red-team:clear']; }),
-    postResult: vi.fn(({ body }) => live.comments.push({ body, author: { login: 'web-everything' } })) };
+    postResult: vi.fn(({ body }) => live.comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } })) };
   const options = { env: f.io.env, ...effects, readStatus: () => live.status,
     writeStatus: (value, options) => {
       live.status = value;
@@ -196,7 +197,7 @@ describe('carry production IO guards and marker postconditions', () => {
 
   const restampHeadline = '📌 review — acceptance re-stamped after a rebase (no new review)';
   const reviewComment = sha => ({ body: `✅ review — accepted\n<!-- reviewed-sha: ${sha} -->`,
-    author: { login: 'web-everything' } });
+    author: { login: 'web-everything', ...gqlAccount('web-everything') } });
   const restampComment = sha => ({ ...reviewComment(sha),
     body: `${restampHeadline}\n\n<!-- reviewed-sha: ${sha} -->` });
   const anchoredFixture = () => {
@@ -259,7 +260,7 @@ describe('carry production IO guards and marker postconditions', () => {
   it.each(['SHA marker', 'verdict heading'])('refuses a real later review (%s) after a current-head restamp', kind => {
     const f = anchoredFixture();
     f.live.comments.push(restampComment(f.input.head), kind === 'SHA marker' ? reviewComment(f.input.head)
-      : { body: '🔁 review — changes requested', author: { login: 'web-everything' } });
+      : { body: '🔁 review — changes requested', author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     expect(createRedTeamCarryIo(f.options).eligible(f.input)).toBe(false);
   });
   it('refuses a changed restamp body against a pinned witness', () => {
@@ -287,7 +288,7 @@ describe('carry production IO guards and marker postconditions', () => {
       else if (guard === 'head-moved') f.live.headRefOid = 'c'.repeat(40);
       else if (guard === 'panel') f.live.evidence = { ...f.live.evidence, carryConflict: true };
       else if (guard === 'different-verdict' || guard === 'same-source-panel') {
-        f.live.comments.push({ body: `<!-- reviewed-sha: ${guard === 'same-source-panel' ? f.input.loopPayload.carriedFrom : f.input.head} -->`, author: { login: 'web-everything' } });
+        f.live.comments.push({ body: `<!-- reviewed-sha: ${guard === 'same-source-panel' ? f.input.loopPayload.carriedFrom : f.input.head} -->`, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
       } else if (guard === 'labels-unreadable') f.live.labels = null;
       else if (guard === 'comments-unreadable') f.live.comments = null;
       else if (guard === 'evidence-unreadable') f.live.evidence = null;

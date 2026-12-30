@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import * as fs from 'node:fs';
 import { createLandAdvanceReader, createLandAdvanceApplier, writeFollowUp } from '../land-advance-io.mjs';
@@ -43,7 +44,7 @@ describe('reader: repair evidence', () => {
   // landed after this module's own branch snapshot: a forged marker from an untrusted login must not inflate a
   // round cap or force a stand-down). Fixture comments need `viewerDidAuthor: true` to read as trusted.
   it('reads the PR\'s own CI-heal and stand-down comments, and only for PRs that owe a repair', () => {
-    const readPrComments = vi.fn((pr) => pr.number === 2349 ? [{ body: `${CI_HEAL_COMMENT_MARKER}\n\nx`, viewerDidAuthor: true }, { body: `${CI_HEAL_COMMENT_MARKER}\n\nx`, viewerDidAuthor: true }, { body: 'quoting: ' + CI_HEAL_COMMENT_MARKER, viewerDidAuthor: true }] : [{ body: `${STAND_DOWN_MARKER}\n\nx`, viewerDidAuthor: true }]);
+    const readPrComments = vi.fn((pr) => pr.number === 2349 ? [{ body: `${CI_HEAL_COMMENT_MARKER}\n\nx`, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }, { body: `${CI_HEAL_COMMENT_MARKER}\n\nx`, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }, { body: 'quoting: ' + CI_HEAL_COMMENT_MARKER, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] : [{ body: `${STAND_DOWN_MARKER}\n\nx`, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }]);
     const inputs = createLandAdvanceReader(ports({ readPrComments }))();
     expect(inputs.repairEvidence).toEqual({ 'we#2349': { ciHealComments: 2, standDownComments: 0 }, 'we#2344': { ciHealComments: 0, standDownComments: 1 } });
     expect(planLandAdvance(inputs).rows.find((r) => r.pr === 2344)).toMatchObject({ owedAction: 'escalate', kind: 'conflict-fix-exhausted' });
@@ -140,7 +141,7 @@ describe('dispatchCiHeal (the tick sink, entered for a PR by number)', () => {
 // #3794 live case, 2026-10-04.
 it('reads chargeable repair evidence and refunds the ledger floor, with an opt-out', () => {
   const comments = [...Array.from({ length: 3 }, () => ({ body: CI_HEAL_COMMENT_MARKER,
-    viewerDidAuthor: true, createdAt: '2026-10-05T01:00:00Z' })), { viewerDidAuthor: true,
+    viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-05T01:00:00Z' })), { viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') },
     body: buildRebaseOntoMainComment({ attribution: 'main-fixed-signature', attributedWindow: {
       from: '2026-10-05T00:00:00Z', to: '2026-10-05T01:44:46Z',
     } }),
