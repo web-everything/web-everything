@@ -13,9 +13,11 @@ The rules are on the [Live Region Status](/intents/live-region-status/) page. Th
 Steps with the same `atMs` are sent in their order, in one task. After the last
 step the harness lets the clock run to `untilMs` (on `mount`) and no further, and
 reads what was written by then. A region that is written more than `maxWrites`
-times (on `mount`) fails the case. The cases that need `lostAfter` set it. Which number an announcer uses
-when nothing is set is not graded, but it MUST have one: a lost text does not wait for ever. A harness that cannot set `lostAfter`, or cannot
+times (on `mount`) fails the case. A harness that cannot set `lostAfter`, or cannot
 hold to `untilMs` or `maxWrites`, reports the case as incomplete and names that key.
+
+The cases that need a certain `lostAfter` set it. Where it is left out, the harness sets nothing: the announcer
+uses its own number, and `commit/lost-text-has-its-turn-with-nothing-set` allows any up to ten.
 
 ## Keys
 
@@ -106,6 +108,9 @@ other cases too.
 | says a lost text ahead of a waiting commit | `commit/goes-before-a-lost-text` | `said` |
 | says a lost text ahead of a waiting move | `move/goes-before-a-lost-text` | `said` |
 | lets a lost text wait for ever | `commit/lost-text-has-its-turn`, `move/counts-toward-the-turn-of-a-lost-text`, `commit/lost-text-turn-as-set` | `said` |
+| lets a lost text wait for ever | `commit/lost-text-has-its-turn-with-nothing-set` | `late` |
+| has no number for a lost text when none is set | `commit/lost-text-has-its-turn-with-nothing-set` | `late` |
+| lets eleven go ahead of a lost text when no number is set | `commit/lost-text-has-its-turn-with-nothing-set` | `late` |
 | counts only commits toward the turn of a lost text | `move/counts-toward-the-turn-of-a-lost-text` | `said` |
 | keeps counting after a lost text has had its turn | `commit/lost-text-has-its-turn` | `said` |
 | gives the turn to the text that has waited least | `commit/lost-text-has-its-turn` | `said` |

@@ -1432,14 +1432,14 @@ function templatesPaired(input: string): boolean {
     /<!--(?:-?>|[\s\S]*?--!?>)|(<!--)|<(textarea|title|script|style|xmp|iframe|noembed|noframes)(?=[\t\n\f\r />])(?:=[\t\n\f\r ]*"[^"]*"|=[\t\n\f\r ]*'[^']*'|=(?![\t\n\f\r ]*["'])|[^>=])*>([\s\S]*?)<\/\2(?=[\t\n\f\r />])(?:=[\t\n\f\r ]*"[^"]*"|=[\t\n\f\r ]*'[^']*'|=(?![\t\n\f\r ]*["'])|[^>=])*>|<(\/?)([A-Za-z][^\t\n\f\r />]*)(?:=[\t\n\f\r ]*"[^"]*"|=[\t\n\f\r ]*'[^']*'|=(?![\t\n\f\r ]*["'])|[^>=])*(>)?|<[!?/][^>]*>|[\s\S]/gi;
   // Forms that a parser reads by rules of their own. `<plaintext>` stays allowed: a case of a refusal is about it.
   if (/<noscript(?=[\t\n\f\r />])|<!\[CDATA\[/i.test(input)) return false;
-  const drawn = /<(?:svg|math)(?=[\t\n\f\r />])/i.test(input);
+  const elsewhere = /<(?:svg|math|select)(?=[\t\n\f\r />])/i.test(input);
   let open = 0;
   for (const [, unclosed, holder, text, slash, name, end] of input.matchAll(token)) {
     if (unclosed || (name && !end)) return false;
     if (!slash && name && textOnly.test(name)) return false; // it has no end tag
-    // A comment in a script can hide its end tag, a first end tag can be broken, and in a drawing or a formula these
-    // elements hold tags after all.
-    if (holder && ((drawn && text.includes('<')) || (/^script$/i.test(holder) && text.includes('<!--'))
+    // A comment in a script can hide its end tag, a first end tag can be broken, and in a drawing, a formula or a
+    // `<select>` these elements hold tags after all, or are left out and their content is not.
+    if (holder && ((elsewhere && text.includes('<')) || (/^script$/i.test(holder) && text.includes('<!--'))
       || new RegExp(`</${holder}(?=[\\t\\n\\f\\r />])`, 'i').test(text))) return false;
     if (name?.toLowerCase() !== 'template') continue;
     open += slash ? -1 : 1;

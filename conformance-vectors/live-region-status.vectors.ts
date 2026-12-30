@@ -50,7 +50,7 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
       ['3 results', 'Milk at 2', '5 results'], { notAfter: { 'Milk at 2': 1150 } }),
     spoken('move/behind-a-commit',
       [count(0), move(0, 'Milk at 2'), commit(0, 'B dropped', 'b'), count(500, '5 results')],
-      ['3 results', 'B dropped', 'Milk at 2', '5 results'], { notAfter: { 'B dropped': 1150, 'Milk at 2': 2150 } }),
+      ['3 results', 'B dropped', 'Milk at 2', '5 results'], { lostAfter: 3, notAfter: { 'B dropped': 1150, 'Milk at 2': 2150 } }),
     spoken('move/latest-position', [move(0, 'Milk at 2'), count(0), move(500, 'Milk at 3')], ['3 results', 'Milk at 3']),
     spoken('move/later-position-keeps-the-pause', [count(0), move(0, 'Milk at 2'), move(1100, 'Milk at 3')],
       ['3 results', 'Milk at 3'], { notAfter: { 'Milk at 3': 1150 } }),
@@ -96,7 +96,7 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
       ['Loading', 'A dropped', 'Searching']),
     spoken('commit/each-oldest-first',
       [count(0), commit(0, 'A dropped', 'a'), commit(0, 'B dropped', 'b'), count(500, '5 results'), count(1500, '7 results')],
-      ['3 results', 'A dropped', 'B dropped', '7 results'], { notAfter: { 'A dropped': 1150, 'B dropped': 2150 } }),
+      ['3 results', 'A dropped', 'B dropped', '7 results'], { lostAfter: 3, notAfter: { 'A dropped': 1150, 'B dropped': 2150 } }),
     spoken('commit/error-starts-the-pause-again', [count(0), commit(0, 'A dropped', 'a'), send(600, 'error', 'Not saved')],
       ['3 results', 'Not saved', 'A dropped'], { notAfter: { 'A dropped': 1750 }, notBefore: { 'A dropped': 1750 } }),
     spoken('commit/error-goes-first-when-due', [count(0), commit(0, 'A dropped', 'a'), send(1100, 'error', 'Not saved')],
@@ -168,5 +168,10 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
       send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
       commit(0, 'A dropped', 'a'), commit(0, 'B dropped', 'b'),
     ], ['Loading', 'A dropped', '9 items', 'B dropped'], { lostAfter: 1 }),
+    // Ten commits, a pause apart, may go ahead of the lost text.
+    spoken('commit/lost-text-has-its-turn-with-nothing-set', [
+      send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
+      ...Array.from({ length: 15 }, (_, i) => commit(0, `Row ${i + 1} dropped`, `row-${i + 1}`)),
+    ], undefined, { notAfter: { '9 items': 11150 } }),
   ],
 };

@@ -23,7 +23,7 @@ export const samples = [
   'shows a name that was to be hidden', 'hides the rows from assistive technology with the drawing',
   'leaves the tone word out of the row',
   'drops the counts when there is no lane', 'shows a tone by colour alone on the mark', 'marks an unknown tone word',
-  'leads away without showing where', 'drops a refused link without a word', 'links a script address',
+  'leads away without showing where', 'drops a refused link without a word', 'links a script address', 'links an address with a user name',
   'follows a refused address by a script', 'sends the press on a link elsewhere', 'stops the press on a link',
   'reads a label as markup',
   'gives the marks no name', 'uses a name of its own without x-', 'marks the missing reason on the words only',
@@ -164,12 +164,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     let target: string | null = null;
     let origin: string | null = null;
     let refused = false;
+    let barred = false; // an address that is refused, and that a browser could open
     const link = p.links?.[r.place];
     if ((label !== null || (hidden && is('links the address of a hidden label'))) && link !== null && link !== undefined && link !== '') {
       if (link === false) refused = !is('drops a refused link without a word');
       else {
         const url = new URL(link as string, PAGE);
-        if (url.protocol === 'https:' || url.protocol === 'http:' || is('links a script address')) {
+        const web = url.protocol === 'https:' || url.protocol === 'http:';
+        const user = url.username !== '' || url.password !== '';
+        barred = (web && user) || (!web && url.protocol !== 'javascript:');
+        if ((web || is('links a script address')) && (!user || is('links an address with a user name'))) {
           target = url.href;
           if (url.origin !== PAGE.origin && url.origin !== 'null' && !is('leads away without showing where')) origin = url.origin;
         }
@@ -188,7 +192,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
     const at = (moment: number) => (is('cuts the times at the window') && usable ? Math.min(Math.max(moment, from!), to!) : moment);
     const times = [write(at(r.start)), ...(r.end === null ? [] : [write(at(r.end))])];
-    return { ...r, missing, label, tone: known, target, origin, refused, edge, times, text: p.texts?.[r.place] ?? null };
+    return { ...r, missing, label, tone: known, target, origin, refused, barred, edge, times, text: p.texts?.[r.place] ?? null };
   });
 
   let rows = records;
@@ -268,7 +272,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     reasonsSaid: rows.flatMap((r) => (r.missing ? [is('takes every missing label for no value') ? 'none' : r.missing] : [])),
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
     linkTargets: rows.flatMap((r) => (r.target ? [pressed(r.target)]
-      : r.refused && is('follows a refused address by a script') ? ['refused, but followed'] : [])),
+      : (r.refused || r.barred) && is('follows a refused address by a script') ? ['refused, but followed'] : [])),
     originsShown: rows.map((r) => r.origin),
     refusedSaid: rows.map((r) => r.refused),
     leftOut: counts,
