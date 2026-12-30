@@ -111,6 +111,7 @@ jobs:
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           SPEC_TIER: ${{ vars.WE_SPEC_LIGHT_TIER }}
+          MG_BASE_REF: ${{ github.event.merge_group.base_ref }}
         run: |
           SPEC_TIER_ARG=0
           if [ "$SPEC_TIER" = "pr" ] && [ "$EVENT_NAME" = "pull_request" ]; then
@@ -118,18 +119,44 @@ jobs:
               SPEC_TIER_ARG=1
             fi
           fi
+          # STANDARDS TIER: the change must not steer its own decision. Before any checkout script runs, what
+          # decides must be untouched against the first parent; below, also against fresh main (a queue group's
+          # first parent covers only its last entry).
+          STANDARDS_TIER_ARG=0
+          DECIDERS_SAME=0
+          if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
+            if timeout 20 git diff --quiet --no-ext-diff --no-textconv "HEAD^1" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then
+              DECIDERS_SAME=1
+            fi
+          fi
           FRESH_MAIN_SHA=""
           if [ "$EVENT_NAME" = "merge_group" ]; then
             BASE_SHA="$MG_BASE_SHA"
+            if [ "$MG_BASE_REF" = "refs/heads/main" ]; then BASE_REF=main; fi
           fi
           if [ "$BASE_REF" = "main" ]; then
-            if sh scripts/ci/fetch-main-history.sh; then
+            fetched=0
+            if [ "$EVENT_NAME" = "merge_group" ]; then
+              # Inline on purpose: no script from the queued group runs before the group as a whole is checked.
+              if timeout 240 git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin +refs/heads/main:refs/remotes/origin/main; then fetched=1; fi
+            elif sh scripts/ci/fetch-main-history.sh; then
+              fetched=1
+            fi
+            if [ "$fetched" = "1" ]; then
               FRESH_MAIN_SHA=$(git rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}') || FRESH_MAIN_SHA=""
             else
               echo "ci-card-only: main fetch failed; full suite" >&2
             fi
           fi
-          node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" >> "$GITHUB_OUTPUT"
+          if [ "$DECIDERS_SAME" = "1" ] && [ -n "$FRESH_MAIN_SHA" ]; then
+            MAIN_BASE=$(git merge-base --all "$FRESH_MAIN_SHA" HEAD) || MAIN_BASE=""
+            if [[ "$MAIN_BASE" =~ ^[0-9a-f]{40}$ ]]; then
+              if timeout 20 git diff --quiet --no-ext-diff --no-textconv "$MAIN_BASE" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then
+                STANDARDS_TIER_ARG=1
+              fi
+            fi
+          fi
+          node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" --standards-tier="$STANDARDS_TIER_ARG" >> "$GITHUB_OUTPUT"
       - name: Reuse the merge-queue result for this exact sha (main push only)
         id: reuse
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -426,11 +453,14 @@ jobs:
           path: web-everything/shard-resources.json
           if-no-files-found: ignore
 
-  # CI-SPEC-LIGHT-TIER.S4: off unless an admin sets WE_SPEC_LIGHT_TIER=pr.
-  # A light PR never certifies main: merge groups still run the complete suites.
+  # THE TESTS OF BOTH LIGHT TIERS.
+  # tier=spec (CI-SPEC-LIGHT-TIER.S4): pull requests only, off unless an admin sets WE_SPEC_LIGHT_TIER=pr.
+  # tier=standards (scripts/ci-card-only.mjs STANDARDS_PATHS): pull requests AND merge groups; main then runs the
+  # full suite. The job keeps the name `spec-tests` for both ON PURPOSE: every reader of check results (deploy,
+  # lane-verify, main-red, prototype-load) already treats a `spec-tests (N)` suite as a PARTIAL run, never as full CI.
   spec-tests:
     needs: changes
-    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.tier == 'spec' }}
+    if: ${{ needs.changes.result == 'success' && (needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -473,9 +503,11 @@ jobs:
         run: npm ci
       - name: Spec tests part ${{ matrix.part }}/5
         working-directory: web-everything
+        env:
+          TIER: ${{ needs.changes.outputs.tier }}
         run: |
           set -o pipefail
-          list=$(node scripts/ci/spec-tests.mjs --part=${{ matrix.part }}/5) || { echo "::error::spec-tests failed; refusing to run an unfiltered suite; run full CI."; exit 1; }
+          list=$(node scripts/ci/spec-tests.mjs --part=${{ matrix.part }}/5 --tier="$TIER") || { echo "::error::spec-tests failed; refusing to run an unfiltered suite; run full CI."; exit 1; }
           [ -n "$list" ] || { echo "::error::spec-tests returned an empty file list; run full CI."; exit 1; }
           files=()
           while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done <<< "$list"
@@ -569,6 +601,21 @@ jobs:
               fi
               if [ "${{ needs.spec-tests.result }}" != "success" ]; then
                 echo "::error::Spec tests did not succeed."
+                exit 1
+              fi
+              exit 0
+              ;;
+            standards)
+              if [ "${{ github.event_name }}" != "pull_request" ] && [ "${{ github.event_name }}" != "merge_group" ]; then
+                echo "::error::Standards tier requires a pull request or a merge group; run full CI."
+                exit 1
+              fi
+              if [ "${{ needs.changes.outputs.light }}" != "true" ]; then
+                echo "::error::Standards tier requires light=true; run full CI."
+                exit 1
+              fi
+              if [ "${{ needs.spec-tests.result }}" != "success" ]; then
+                echo "::error::Standards-side tests did not succeed."
                 exit 1
               fi
               exit 0
@@ -929,7 +976,7 @@ jobs:
     # CI-SOAK-SCOPE-MQ: the matrix comes from the scope job. Shard 1 (the baseline) always runs; shards 2-8 run
     # only when daemon code was touched (or the scope is unknown). Total stays 8, so it is not strategy.job-total.
     # CI-MAIN-REUSE-MQ: skipped when main reuses the merge queue's full run of this exact sha.
-    if: needs.daemon-soak-scope.result == 'success' && (needs.daemon-soak-scope.outputs.run == 'true' || needs.daemon-soak-scope.outputs.run == 'false') && github.event_name != 'pull_request' && needs.changes.outputs.reuse != 'true'
+    if: needs.daemon-soak-scope.result == 'success' && (needs.daemon-soak-scope.outputs.run == 'true' || needs.daemon-soak-scope.outputs.run == 'false') && github.event_name != 'pull_request' && needs.changes.outputs.reuse != 'true' && needs.changes.outputs.tier != 'standards'
     runs-on: ubuntu-latest
     # Measured 2026-10-14: time-balanced shards finish in ~8-14 min on main (shard 3: 13m24s and 13m48s on two
     # green main runs), so the old 15-min cap sat ~1 min above a healthy run. PR #5187's shard 3 was CANCELLED at
@@ -1037,6 +1084,23 @@ jobs:
     steps:
       - name: Gate on shard results
         run: |
+          # The tier must have been decided by `changes`: a failed or missing decision, or an unknown tier, is red.
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "changes did not succeed (result: ${{ needs.changes.result }}) - failing closed."; exit 1
+          fi
+          case "${{ needs.changes.outputs.tier }}" in
+            ""|spec) ;;
+            standards)
+              # STANDARDS TIER: no soak shard runs, also not shard 1 in the queue; main soaks after landing.
+              if [ "${{ github.event_name }}" != "pull_request" ] && [ "${{ github.event_name }}" != "merge_group" ]; then
+                echo "Standards tier requires a pull request or a merge group."; exit 1
+              fi
+              if [ "${{ needs.changes.outputs.light }}" != "true" ] || [ "${{ needs.daemon-soak-scope.result }}" != "success" ] || [ "${{ needs.soak-shard.result }}" != "skipped" ]; then
+                echo "Standards tier needs light=true, a successful scope job and no soak shard."; exit 1
+              fi
+              echo "standards tier: soak runs on main after landing"; exit 0 ;;
+            *) echo "Unknown CI tier; run full CI."; exit 1 ;;
+          esac
           # R1068: on a pull_request the soak is deferred to the merge queue (shards do not run there), so the
           # required check succeeds at once. Every other event (merge_group, push, dispatch) falls through to the
           # full gate below, which fails closed.
@@ -1113,19 +1177,27 @@ jobs:
             echo "changes (card-only detection) did not succeed (result: ${{ needs.changes.result }}) - failing closed."
             exit 1
           fi
-          if [ "${{ needs.changes.outputs.light }}" = "true" ] && [ "${{ needs.changes.outputs.tier }}" != "spec" ]; then
-            echo "Card-only PR: docs build + interaction lane intentionally not run."
-          fi
+          case "${{ needs.changes.outputs.tier }}" in
+            "")
+              if [ "${{ needs.changes.outputs.light }}" = "true" ]; then
+                echo "Card-only PR: docs build + interaction lane intentionally not run."
+              fi ;;
+            spec|standards)
+              if [ "${{ needs.changes.outputs.light }}" != "true" ]; then
+                echo "Tier without light=true - failing closed."; exit 1
+              fi ;;
+            *) echo "Unknown CI tier - failing closed."; exit 1 ;;
+          esac
       # Same sibling layout as `test-shard` / deploy.yml — WE's `build:docs` shells out to FUI's render CLI.
       #   $GITHUB_WORKSPACE/web-everything  (this repo)
       #   $GITHUB_WORKSPACE/frontierui      (the tool sibling)
       - name: Checkout WE
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: web-everything
       - name: Checkout FUI (sibling)
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: frontier-ui/frontierui
@@ -1134,7 +1206,7 @@ jobs:
           path: frontierui
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         with:
           node-version: 22
           cache: npm
@@ -1146,14 +1218,14 @@ jobs:
       # `build:docs` calls the pinned component-render CLI produced by build:tools.
       # Fork PRs can restore base-branch caches, so private FUI tools must be built on each run.
       - name: Install + build FUI tools
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         working-directory: frontierui
         run: |
           npm ci
           npm run build:tools
 
       - name: Install
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         working-directory: web-everything
         run: npm ci
 
@@ -1161,12 +1233,12 @@ jobs:
       # gated CI a broken docs build (e.g. the #2184 transforms.cjs mis-wire) merged green and silently
       # broke the deploy. FUI's render CLI is already built above, so this needs no extra setup; ~25s.
       - name: Build WE docs (deploy smoke)
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         working-directory: web-everything
         run: npm run build:docs
 
       - name: Guard full-build asset sizes
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         working-directory: web-everything
         run: |
           node scripts/check-site-asset-size.mjs _site
@@ -1180,12 +1252,12 @@ jobs:
       # Ubuntu mirror (every merge-queue batch failed on azure.archive.ubuntu.com resolution).
 
       - name: Rendered content and accessibility
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         working-directory: web-everything
         run: node scripts/readiness/heavy-admission.mjs run -- node node_modules/@playwright/test/cli.js test --config=tests/content/playwright.config.ts
 
       - name: Interaction lane
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         working-directory: web-everything
         run: npm run test:interaction
         env:

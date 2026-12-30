@@ -2,6 +2,7 @@
 
 <h2>Dropdown — the single-select droplist</h2>
 <p>The <strong>dropdown</strong> is the canonical concrete member of the <a href="/blocks/droplist/">droplist family</a>: a button-triggered, non-filtering, single-select listbox. It exists at three altitudes of the trait language — raw HTML substrate, named custom-element preset, and TypeScript trait composition — all of which produce the same composition. As a form-associated custom element, it participates in <code>&lt;form&gt;</code> submission, <code>FormData</code>, reset, and validity exactly like the native <code>&lt;select&gt;</code>.</p>
+<p>A plain choice of one from a list is the <a href="/blocks/input-family/#input-rules-select">select field</a>, the platform's own <code>&lt;select&gt;</code>; no rule covers a list drawn by the part yet.</p>
 
 <h3>Trait selection at a glance</h3>
 <p>The dropdown's identity is fixed by these trait selections. Structural picks are <strong>local</strong> (an author cannot change them via props or ambient intent); behavioral picks are this component's <em>stance</em> and remain overridable by an ambient <code>droplistIntent</code>:</p>

@@ -25,7 +25,7 @@ export const samples = [
   'keeps the event from bubbling', 'makes links without a param', 'does not take up the property page',
   'makes buttons although there is a param', 'drops the rest of the query', 'keeps the part after the number sign',
   'adds the parameter beside the old one', 'calls the parameter page whatever param says',
-  'sends an event when a link is pressed', 'follows a link that the page cancelled', 'cancels the click itself',
+  'sends an event when a link is pressed', 'follows a link that the page cancelled', 'cancels the click itself', 'keeps the click from the page',
   'keeps an address on a control that is not available', 'takes the focus from a link that turns unavailable',
   'says the place at the first drawing', 'says nothing after a change', 'says a change twice',
   'says something when nothing changed', 'says it assertively', 'leaves the range off what it says',
@@ -334,10 +334,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const to = is('asks for the page shown') ? view.page
       : is('counts a second press from the page asked for') && asked !== null && !isNumber
         ? asked + (on === 'next' ? 1 : -1) : pageOf(on);
+    const heard = !is('keeps the click from the page');
+    if (heard) clicks.push(on);
     if (linked()) {
-      clicks.push(on);
       if (is('cancels the click itself')) cancelledBefore.push(on);
-      const refused = (first.cancels?.includes(on) && !is('follows a link that the page cancelled'))
+      const refused = (heard && first.cancels?.includes(on) && !is('follows a link that the page cancelled'))
         || is('cancels the click itself');
       if (!refused) followed.push(url(to));
       if (is('sends an event when a link is pressed')) send(to);

@@ -398,7 +398,7 @@ export const GUARD_FLOOR = Object.freeze([...new Set(['scripts/**/*file-locks*',
   'scripts/ci/mq-result-reuse.mjs',
   // The deploy's page build without keys, and the copy of its output.
   'scripts/ci/locked-build.mjs', 'scripts/ci/copy-build-output.mjs',
-  'scripts/ci-card-only.mjs', 'scripts/conveyor/soak/soak-scope.mjs',
+  'scripts/ci-card-only.mjs', 'scripts/ci/spec-tests.mjs', 'scripts/conveyor/soak/soak-scope.mjs',
   'scripts/lib/poc-branches.mjs', 'scripts/lib/prototype-tracker-data.mjs',
   'scripts/lib/local-date.mjs', 'scripts/lib/constellation-repos.mjs',
   'scripts/lib/authorized-push.mjs', 'scripts/lib/review-hold-model.mjs', 'scripts/lib/strict-utc-timestamp.mjs',

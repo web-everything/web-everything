@@ -410,8 +410,10 @@ test('no message shows a query or a login', async ({ page }) => {
   });
   for (const query of ['plain&secret', 'same&secret', 'login&secret']) await go(page, `/app/asked?${query}`);
   expect(errors.get(page)!.length).toBeGreaterThan(2);
+  const before = errors.get(page)!.length;
   await start(page, '/app/asked?secret');
-  await poll(() => errors.get(page)!.join()).toContain('too many redirects');
+  await poll(() => read(page, 'count')).toBeGreaterThan(inARow); // up to the limit in a row, and then a report
+  await poll(() => errors.get(page)!.length).toBeGreaterThan(before);
   expect(errors.get(page)!.join()).not.toContain('secret');
 });
 

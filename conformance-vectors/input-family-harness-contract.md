@@ -1,25 +1,43 @@
-# Text field and number field: how to grade an implementation
+# Text, number, date, time and select fields: how to grade an implementation
 
-Suite: `input-family.vectors.ts`, rules IN-1 to IN-13 of the Input Family page. A case asks only for what a reader or a
+Suite: `input-family.vectors.ts`, rules IN-1 to IN-13, DT-1 to DT-6 and SE-1 to SE-7 of the Input Family page. A case asks only for what a reader or a
 page can observe. It never asks for class names or a markup shape.
 
 ## Words
 
-The **field** is one text field or number field: the platform's own input and everything shown and told with it. The
+The **field** is one text, number, date, time, or date and time field: the platform's own input and everything shown
+and told with it. The
 **input** is that platform input. The **words around the input** are all the words the field shows that are not what
 the input holds: the label, the help, the error, the field's own words about what is allowed, the unit, the sign of
 required. **Told** means given to assistive technology. **Less** and **more** are the two buttons of a number field.
 
+A **select field** is a choice from a list. Its **control** is the platform's own list control for one choice; in a
+step or a key that says input, a select field's control is meant. Its **list** is what the control offers. A **choice**
+is one entry of the list: its **words** (the label), its value, whether it is **off** (can't be chosen), and the group
+it stands in, if any. The page gives choices as its **own options** (written inside the field, as the platform's
+options and option groups) or as the property `options`. A choice is **on** when the control holds it.
+
 ## Steps
 
-- `render`: build one field and wait until it is drawn. `part` is `text-field` or `number-field`. `attributes` are its
-  settings; a setting with no value of its own is `true`. Set them before the field is connected. The field stands in
-  a form, in a page that is in `en`.
+- `render`: build one field and wait until it is drawn. `part` is `text-field`, `number-field`, `date-field`,
+  `time-field`, `datetime-field` or `select-field`. `attributes` are its settings; a setting with no value of its own is `true`. Set
+  them before the field is connected. The field stands in a form, in a page that is in `en`, or in the language that
+  `lang` names; on an `en-GB` page a time is written with a 24-hour clock and two digits for the hour.
+  `zone` names the time zone that the machine is in; set it before the page starts. With `second`, a second field with
+  that `part` and those `attributes` follows the first, in the same form, and the page puts both in one group that it
+  names with the words of `group`. A later step with `field: 2` is for the second field, any other for the first.
 - `focus`: move the keyboard focus to the input. `leave`: move the focus from the field to something else.
 - `pressLabel`: press the words of the label with a pointer.
 - `type`: the reader types that text where the cursor is, one key at a time, in the input.
 - `caret`: the reader puts the cursor after that many characters.
-- `set`: the page sets `value` to that, a text for a text field and a number for a number field.
+- `set`: the page sets `value` to that, a number for a number field and a text for any other.
+- `enter`: the reader puts a whole `value` into a date or time field as one act (such as picking it in the
+  platform's own picker, or the driver's way of filling a field), which gives one `input` and then one `change`. A
+  driver that can only type the parts one by one reports a case that asks for `events` as incomplete. With `leaveOut`
+  (`year`, `month`, `day`, `hour` or `minute`) the reader instead types every part of `value` but that one, by keys,
+  and leaves that one empty, clearing it if it held something. Browsers differ in the order of the parts and the keys
+  they take; a driver that cannot enter a whole or a half value as said here reports the case as incomplete, naming
+  `enter`.
 - `change`: the page changes those settings; `null` takes one away. Then wait until the field is drawn.
 - `press`: press `less` or `more` with a pointer.
 - `key`: press that key in the input.
@@ -27,13 +45,37 @@ required. **Told** means given to assistive technology. **Less** and **more** ar
 - `copy`: the reader selects all of the input and copies.
 - `read`: note now, for `readings`, the keys named in `of`.
 
+Select fields. After every step, and after `render`, the driver waits until the field is drawn and the page's turn has
+ended, so that what a field does at the end of a turn is done.
+
+- In `render`: `own` is the page's own options, in order, written inside the field before it is connected; choices
+  that carry the same `group` and stand together are written as one option group with those words; `disabled` is an option
+  that is off, `selected` one that the page marks as selected. `options` is the property `options`, set before the
+  field is connected. Without either the field starts with no choices. `room: "narrow"`: the field stands in a place,
+  in a window of the same width, that is much narrower than the longest words of the case need (320 CSS pixels, or the
+  platform's small screen; a driver makes sure that the long words do not fit in it). `script: "not run"`: the page is
+  drawn with the field and its own options, and the code that makes the field work has not run yet.
+- `run`: that code runs. Then wait until the field is drawn.
+- `choose`: the reader chooses, in the control, the choice with those `words`. A driver that cannot open the
+  platform's list may set the control the way its test tool does, as long as the platform's `input` and `change`
+  events come from the platform, or as the platform would send them: one of each when the choice changes, none when it
+  is the one that is on. A choice that is off, or that the list does not offer, is still tried, and then does nothing.
+  With `by: "keys"` the reader does it with the keyboard alone, from the control that has the focus, to a choice next
+  to the one that is on. A driver that cannot do that reports the case as incomplete, naming `choose`.
+- `setOptions`: the page sets the property `options`.
+- `addOwn`: the page adds `choice` as an own option after the last one. `removeOwn`: it takes away the own option
+  with those `words`. `rewordOwn`: it changes the words of that option to `to`.
+- `together`: the `steps` in it are done in one turn of the page, in order, without waiting between them.
+- `reset`: the form is reset, as by its reset button.
+- `mark`: the driver keeps hold of the elements that draw the choices now.
+
 A step that the platform does not allow, such as typing into a disabled field, is still tried, and then does nothing.
 
 ## What a driver returns
 
 Each name in `observeVia` is a key of `expect`. The driver returns one value for it, read from the built field, never
 taken from `expect`. Prove the driver first: for each key, one sample that breaks that key MUST fail. For the keys that
-hold entries to look for (`text`, `noText`, `seenBelow`, `descriptionHas`, `notSaid`, `toldHas`), the driver returns,
+hold entries to look for (`text`, `noText`, `seenBelow`, `descriptionHas`, `notSaid`, `toldHas`, `stillThere`), the driver returns,
 in the expected order, the entries for which the key holds.
 
 | Key | The driver returns |
@@ -45,7 +87,7 @@ in the expected order, the entries for which the key holds.
 | `name` | the accessible name of the input; empty: none |
 | `labelSeen` | whether the words of a label are seen |
 | `focused` | what has the focus: `field` for the input, `less`, `more`, or `null` for nothing in the field |
-| `warned` | whether the developer was given a warning about this field |
+| `warned` | whether the developer has been given a warning about this field since it was built |
 | `text` | the entries that the words around the input contain, as seen |
 | `noText` | the entries that the words around the input do not contain |
 | `seenBelow` | the entries that are seen under the input |
@@ -56,9 +98,9 @@ in the expected order, the entries for which the key holds.
 | `announced` | each time words are said on their own, without the reader moving, from the start of the case: the error's `words` and the `politeness` (`polite` or `assertive`) |
 | `requiredTold` | whether assistive technology is told that the input is required |
 | `requiredSeen` | whether a word or a sign that says required is seen; a driver returns `true` for a sign that is not the word |
-| `value` | what the page reads as `value`; `null`: nothing |
+| `value` | what the page reads as `value`; `null`: nothing; an empty text: an empty date or time field. A time that is spelt another way (`07:40:00` for `07:40`) is returned in the short way, when both mean the same time |
 | `events` | the `input` and `change` events that reached the page, in order, from the start of the case, each one listed, also when the same name comes twice; typing gives one `input` for each key |
-| `typed` | the text in the input |
+| `typed` | the text in the input; for a date or time input, the input's own value, which is empty unless it shows a whole day or time |
 | `caret` | how many characters stand before the cursor |
 | `onInput` | the settings the field does not know, as they stand on the input |
 | `copied` | what the reader got by copying |
@@ -67,12 +109,30 @@ in the expected order, the entries for which the key holds.
 | `namedWithLabel` | which of the buttons have the field's label in their accessible name |
 | `namesDiffer` | whether the two buttons have different accessible names |
 | `buttons` | which of `less` and `more` the field has |
+| `textInOrder` | the entries that the words around the input contain, each after the end of the one before it |
+| `values` | what the page reads as `value` of each field, in their order |
+| `wrongFields` | the places (1, 2) of the fields that are told to be wrong |
+| `limits` | for each field in order, the `min` and the `max` that its input has; `null`: none |
+| `group` | the `name`, which is the accessible name of the group that holds the inputs, and `inputs`, the accessible names of the inputs inside that group, in order; `null`: the page made no group |
+| `native` | whether the thing that has the name, takes the focus and sends the value is the platform's own list control for one choice, not one drawn by the field |
+| `shown` | the words that the closed control shows as its content, whole even where they are cut off on the screen; an empty text: none |
+| `list` | what the control's list offers, as drawn, in order: for a choice its words as `label`, its `value`, and `off` (`true`) when it can't be chosen; for a group its words as `group` and its entries as `choices`. An entry that holds the words of the placeholder and can't be chosen is left out |
+| `stray` | the words of the page's own options that are seen, or given to assistive technology, anywhere else than in the control and its list; a choice that is only in the list once counts as there |
+| `ownKept` | the words of the page's own options that still stand, as options, where the page put them |
+| `stillThere` | the words of the choices that the list offers now and that are drawn by the very same element as at the last `mark`, not by a new one and not by one that drew another choice |
+| `sideways` | whether the page can be scrolled sideways |
+| `inPlace` | whether the left and right edges of the control are within those of the place that the page gives the field |
 
-Inside `readings`: `value` and `invalid` as above; `badInput` is what the validity that the field passes on says of
-text that is no number; `atEnd` is which of `less` and `more` say that they can do nothing now.
+Inside `readings`: a key of the table as said there; `badInput` is what the validity that the field passes on says of
+an entry that is no number, or no whole day or time; `atEnd` is which of `less` and `more` say that they can do
+nothing now.
+
+In the date and time cases the words that a field writes of its own are read in the page's language: a month is
+written as a word (`March`; `März` on a `de` page), and on an `en` page the words for a half-entered field contain
+`complete`, as in "not complete", and not `missing`.
 
 `focusSeen`, `seenBelow`, `labelSeen` and `scroll` need a real browser or a screen. **Web only:** `inputType`,
-`valid`, `checkPasses`, `onInput`, `badInput`. On another platform a driver maps them to what that platform has. A case
+`valid`, `checkPasses`, `onInput`, `badInput`, `limits`. On another platform a driver maps them to what that platform has. A case
 with a key that a driver cannot read is reported as incomplete, with the name of each such key, and never as passed. A
 platform may itself tell that an empty required field is wrong; a driver reports what it reads.
 
@@ -161,6 +221,497 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | starts the steps at the value attribute before min | `less-goes-to-the-step-below` | `readings` `value` `events` |
 | counts the steps from the number in the field | `steps-start-at-the-value-attribute` | `readings` |
 | counts the steps from the number in the field | `steps-start-at-0-without-min-and-value` | `readings` |
+| sends the value under another name | `date-entered-and-sent` | `sent` |
+| sends the value under another name | `time-entered-and-sent` | `sent` |
+| sends the value under another name | `datetime-entered-and-sent` | `sent` |
+| sends the value under another name | `date-read-only-later` | `sent` |
+| sends the value under another name | `date-east-of-utc` | `sent` |
+| sends the value under another name | `date-west-of-utc` | `sent` |
+| sends the value under another name | `datetime-east-of-utc` | `sent` |
+| sends the value under another name | `datetime-hour-the-clocks-leave-out` | `sent` |
+| reads every type as text | `date-label-seen-and-pressed` | `inputType` |
+| reads every type as text | `time-label-seen-and-pressed` | `inputType` |
+| reads every type as text | `datetime-label-seen-and-pressed` | `inputType` |
+| reads every type as text | `date-type-from-the-page` | `readings` `inputType` |
+| reads every type as text | `time-type-from-the-page` | `readings` `inputType` |
+| reads every type as text | `datetime-type-from-the-page` | `readings` `inputType` |
+| says an invalid input is valid | `date-before-min` | `valid` |
+| says that the check passes | `date-before-min` | `checkPasses` |
+| keeps an unknown type word | `time-type-from-the-page` | `readings` |
+| keeps an unknown type word | `datetime-type-from-the-page` | `inputType` |
+| gives the field no name | `date-label-seen-and-pressed` | `name` |
+| gives the field no name | `time-label-seen-and-pressed` | `name` |
+| gives the field no name | `datetime-label-seen-and-pressed` | `name` |
+| gives the field no name | `date-words-change-while-in-field` | `readings` |
+| gives the field no name | `date-aria-label-names` | `name` |
+| gives the field no name | `span-two-named-fields` | `group` |
+| gives the field no name | `date-markup-stays-words` | `name` |
+| does nothing when the label is pressed | `date-label-seen-and-pressed` | `focused` |
+| does nothing when the label is pressed | `time-label-seen-and-pressed` | `focused` |
+| does nothing when the label is pressed | `datetime-label-seen-and-pressed` | `focused` |
+| hides every label | `date-label-seen-and-pressed` | `labelSeen` |
+| hides every label | `time-label-seen-and-pressed` | `labelSeen` |
+| hides every label | `datetime-label-seen-and-pressed` | `labelSeen` |
+| hides every label | `date-markup-stays-words` | `text` |
+| shows a label that is to be hidden | `date-label-hidden` | `labelSeen` |
+| names a hidden label to nobody | `date-label-hidden` | `name` |
+| does not warn about a missing label | `date-label-missing` | `warned` |
+| does not warn about a missing label | `date-aria-label-names` | `warned` |
+| does not show the help under the field | `date-help-and-error-told` | `seenBelow` |
+| drops the help while an error is shown | `date-help-and-error-told` | `text` `seenBelow` `descriptionHas` |
+| drops the help while an error is shown | `date-words-change-while-in-field` | `text` |
+| drops the help while an error is shown | `date-markup-stays-words` | `text` `descriptionHas` |
+| does not describe the field with the error | `date-help-and-error-told` | `descriptionHas` |
+| does not describe the field with the error | `date-markup-stays-words` | `descriptionHas` |
+| does not tell that the field is wrong | `date-help-and-error-told` | `invalid` |
+| does not tell that the field is wrong | `date-error-taken-away` | `readings` |
+| says an error that comes twice | `date-error-comes-while-in-field` | `announced` |
+| says an error that comes as an alert | `date-error-comes-while-in-field` | `announced` |
+| keeps the words of an error taken away | `date-error-taken-away` | `noText` `notSaid` |
+| keeps telling that the field is wrong | `date-error-taken-away` | `invalid` |
+| does not tell that it is required | `date-required-not-wrong-at-start` | `requiredTold` |
+| shows no sign of required | `date-required-not-wrong-at-start` | `requiredSeen` |
+| calls an empty required field wrong at once | `date-required-not-wrong-at-start` | `invalid` |
+| calls an empty required field wrong at once | `date-half-entered-required` | `readings` |
+| sends events when the page sets the value | `date-set-by-the-page` | `events` |
+| sends events when the page sets the value | `time-set-by-the-page` | `events` |
+| sends events when the page sets the value | `datetime-set-by-the-page` | `events` |
+| does not show the value the page sets | `date-set-by-the-page` | `value` `typed` `sent` |
+| does not show the value the page sets | `time-set-by-the-page` | `value` `typed` `sent` |
+| does not show the value the page sets | `datetime-set-by-the-page` | `value` `typed` `sent` |
+| does not show the value the page sets | `date-no-day-as-property` | `readings` `warned` |
+| does not show the value the page sets | `time-no-time-as-property` | `readings` `warned` |
+| does not show the value the page sets | `datetime-no-moment-as-property` | `readings` `warned` |
+| does not show the value the page sets | `date-emptied-by-the-page` | `readings` |
+| sends no change event | `date-entered-and-sent` | `events` |
+| sends no change event | `time-entered-and-sent` | `events` |
+| sends no change event | `datetime-entered-and-sent` | `events` |
+| sends change twice | `date-entered-and-sent` | `events` |
+| sends change twice | `time-entered-and-sent` | `events` |
+| sends change twice | `datetime-entered-and-sent` | `events` |
+| builds the input anew when words change | `date-disabled-later` | `value` |
+| builds the input anew when words change | `date-read-only-later` | `value` `sent` |
+| builds the input anew when words change | `date-words-change-while-in-field` | `readings` |
+| builds the input anew when words change | `date-limit-changed-by-the-page` | `value` `invalid` `text` `descriptionHas` |
+| builds the input anew when words change | `span-from-later-than-to` | `readings` `values` |
+| drops the focus when words change | `date-words-change-while-in-field` | `readings` |
+| drops the attributes it does not know | `date-other-attributes-reach-the-input` | `onInput` |
+| lets a read-only field be typed in | `date-read-only-later` | `value` `sent` |
+| does not send a read-only field | `date-read-only-later` | `sent` |
+| sends a disabled field | `date-disabled-later` | `sent` |
+| lets a disabled field take the focus | `date-disabled-later` | `focused` |
+| draws no focus mark | `date-label-seen-and-pressed` | `focusSeen` |
+| draws no focus mark | `time-label-seen-and-pressed` | `focusSeen` |
+| draws no focus mark | `datetime-label-seen-and-pressed` | `focusSeen` |
+| reads an empty field as 0 | `date-words-change-while-in-field` | `readings` |
+| reads an empty field as 0 | `date-no-day-as-attribute` | `value` |
+| reads an empty field as 0 | `date-no-day-as-property` | `value` |
+| reads an empty field as 0 | `time-no-time-as-property` | `value` |
+| reads an empty field as 0 | `datetime-no-moment-as-property` | `value` |
+| reads an empty field as 0 | `date-emptied-by-the-page` | `value` |
+| reads an empty field as 0 | `date-half-entered` | `readings` |
+| reads an empty field as 0 | `date-half-entered-required` | `readings` |
+| does not pass on badInput | `date-words-change-while-in-field` | `readings` |
+| does not pass on badInput | `date-half-entered` | `readings` |
+| does not pass on badInput | `date-half-entered-required` | `readings` |
+| does not call no number wrong | `date-half-entered` | `readings` |
+| does not call no number wrong | `date-half-entered-required` | `readings` |
+| cuts a large number to max | `date-after-max` | `value` `typed` `invalid` `text` `descriptionHas` |
+| cuts a large number to max | `time-outside-a-night` | `value` `typed` `invalid` `textInOrder` `descriptionHas` |
+| raises a small number to min | `date-before-min` | `value` `typed` `invalid` `valid` `checkPasses` `text` `descriptionHas` |
+| raises a small number to min | `datetime-before-min` | `value` `invalid` `text` `descriptionHas` |
+| raises a small number to min | `time-outside-a-night` | `value` `typed` `invalid` `textInOrder` `descriptionHas` |
+| rounds a number to the step | `time-between-two-steps` | `value` `typed` `invalid` `text` `descriptionHas` |
+| does not call a number between two steps wrong | `time-between-two-steps` | `invalid` |
+| does not say what is allowed above max | `date-after-max` | `text` `descriptionHas` |
+| does not say what is allowed below min | `date-before-min` | `text` `descriptionHas` |
+| does not say what is allowed below min | `date-limit-in-german` | `text` `descriptionHas` |
+| does not say what is allowed below min | `datetime-before-min` | `text` `descriptionHas` |
+| does not say what is allowed below min | `date-limit-changed-by-the-page` | `text` `descriptionHas` |
+| does not say what is allowed between steps | `time-between-two-steps` | `text` `descriptionHas` |
+| puts its own words over the error of the page | `date-page-error-wins` | `text` `noText` `descriptionHas` |
+| takes the type the page gives | `date-type-from-the-page` | `readings` `inputType` |
+| takes the type the page gives | `time-type-from-the-page` | `readings` `inputType` |
+| takes the type the page gives | `datetime-type-from-the-page` | `readings` `inputType` |
+| does not pass aria-label to the input | `date-aria-label-names` | `name` |
+| does not warn when only aria-label names the field | `date-aria-label-names` | `warned` |
+| loses a half-entered value when words change | `date-words-change-while-in-field` | `readings` |
+| keeps a text that is no day or time | `date-no-day-as-attribute` | `value` `typed` |
+| keeps a text that is no day or time | `date-no-day-as-property` | `value` `typed` |
+| keeps a text that is no day or time | `time-no-time-as-property` | `value` `typed` |
+| keeps a text that is no day or time | `datetime-no-moment-as-property` | `value` `typed` |
+| does not warn about a text that is no day or time | `date-no-day-as-attribute` | `warned` |
+| does not warn about a text that is no day or time | `date-no-day-as-property` | `warned` |
+| does not warn about a text that is no day or time | `time-no-time-as-property` | `warned` |
+| does not warn about a text that is no day or time | `datetime-no-moment-as-property` | `warned` |
+| warns when the page empties the field | `date-emptied-by-the-page` | `warned` |
+| reads a day as it is written on the screen | `date-entered-and-sent` | `value` |
+| reads a day as it is written on the screen | `datetime-entered-and-sent` | `value` |
+| reads a day as it is written on the screen | `date-disabled-later` | `value` |
+| reads a day as it is written on the screen | `date-read-only-later` | `readings` `value` |
+| reads a day as it is written on the screen | `date-words-change-while-in-field` | `readings` |
+| reads a day as it is written on the screen | `date-set-by-the-page` | `value` |
+| reads a day as it is written on the screen | `datetime-set-by-the-page` | `value` |
+| reads a day as it is written on the screen | `date-no-day-as-property` | `readings` |
+| reads a day as it is written on the screen | `datetime-no-moment-as-property` | `readings` |
+| reads a day as it is written on the screen | `date-emptied-by-the-page` | `readings` |
+| reads a day as it is written on the screen | `date-east-of-utc` | `readings` `value` |
+| reads a day as it is written on the screen | `date-west-of-utc` | `readings` `value` |
+| reads a day as it is written on the screen | `datetime-east-of-utc` | `readings` `value` |
+| reads a day as it is written on the screen | `datetime-hour-the-clocks-leave-out` | `readings` `value` |
+| reads a day as it is written on the screen | `date-before-min` | `value` |
+| reads a day as it is written on the screen | `date-after-max` | `value` |
+| reads a day as it is written on the screen | `date-on-the-limits` | `readings` |
+| reads a day as it is written on the screen | `datetime-before-min` | `value` |
+| reads a day as it is written on the screen | `date-limit-changed-by-the-page` | `readings` `value` |
+| reads a day as it is written on the screen | `span-no-limit-of-its-own` | `values` |
+| reads a day as it is written on the screen | `span-from-later-than-to` | `readings` `values` |
+| reads a day as it is written on the screen | `span-one-limit-set` | `values` |
+| calls a half-entered field missing | `date-half-entered` | `text` `descriptionHas` `noText` |
+| calls a half-entered field missing | `date-half-entered-required` | `text` `descriptionHas` `noText` |
+| says nothing about a half-entered field | `date-half-entered` | `text` `descriptionHas` |
+| says nothing about a half-entered field | `date-half-entered-required` | `text` `descriptionHas` |
+| moves a day to UTC | `date-east-of-utc` | `readings` `value` `sent` |
+| moves a day to UTC | `datetime-east-of-utc` | `readings` `value` `sent` |
+| reads a day as midnight in UTC | `date-west-of-utc` | `readings` `value` `sent` |
+| reads a day as midnight in UTC | `datetime-hour-the-clocks-leave-out` | `readings` `value` `sent` |
+| moves an hour that the clocks leave out | `datetime-hour-the-clocks-leave-out` | `readings` `value` `sent` |
+| sends the value with a zone | `date-entered-and-sent` | `sent` |
+| sends the value with a zone | `time-entered-and-sent` | `sent` |
+| sends the value with a zone | `datetime-entered-and-sent` | `sent` |
+| sends the value with a zone | `date-disabled-later` | `readings` |
+| sends the value with a zone | `date-read-only-later` | `sent` |
+| sends the value with a zone | `date-set-by-the-page` | `sent` |
+| sends the value with a zone | `time-set-by-the-page` | `sent` |
+| sends the value with a zone | `datetime-set-by-the-page` | `sent` |
+| sends the value with a zone | `date-east-of-utc` | `readings` `sent` |
+| sends the value with a zone | `date-west-of-utc` | `readings` `sent` |
+| sends the value with a zone | `datetime-east-of-utc` | `readings` `sent` |
+| sends the value with a zone | `datetime-hour-the-clocks-leave-out` | `readings` `sent` |
+| writes the month as a number | `date-before-min` | `text` `descriptionHas` |
+| writes the month as a number | `date-after-max` | `text` `descriptionHas` |
+| writes the month as a number | `date-limit-in-german` | `text` `descriptionHas` |
+| writes the month as a number | `datetime-before-min` | `text` `descriptionHas` |
+| writes the month as a number | `date-limit-changed-by-the-page` | `text` `descriptionHas` |
+| writes the day in English on every page | `date-limit-in-german` | `text` `descriptionHas` |
+| calls a value on a limit wrong | `date-on-the-limits` | `readings` `valid` |
+| does not let a span go over midnight | `time-late-in-a-night` | `invalid` |
+| does not let a span go over midnight | `time-early-in-a-night` | `invalid` |
+| takes only the late part of a night | `time-early-in-a-night` | `invalid` |
+| takes only the early part of a night | `time-late-in-a-night` | `invalid` |
+| calls every time right in a span over midnight | `time-outside-a-night` | `invalid` `textInOrder` `descriptionHas` |
+| names the ends of a night the other way round | `time-outside-a-night` | `textInOrder` |
+| does not take a limit that the page changes | `date-limit-changed-by-the-page` | `invalid` `text` `descriptionHas` |
+| does not take a limit that the page changes | `span-from-later-than-to` | `readings` `wrongFields` |
+| stays wrong once it was wrong | `steps-start-at-the-value-attribute` | `readings` |
+| stays wrong once it was wrong | `min-starts-the-steps-before-the-value` | `readings` |
+| stays wrong once it was wrong | `steps-start-at-0-without-min-and-value` | `readings` |
+| stays wrong once it was wrong | `date-error-taken-away` | `invalid` |
+| stays wrong once it was wrong | `span-from-later-than-to` | `wrongFields` |
+| takes the fields out of their group | `span-two-named-fields` | `group` |
+| sets the limits of the other field itself | `span-no-limit-of-its-own` | `wrongFields` `limits` |
+| sets the limits of the other field itself | `span-one-limit-set` | `wrongFields` `limits` |
+| tells only the first field of a span wrong | `span-from-later-than-to` | `readings` |
+| tells only the second field of a span wrong | `span-from-later-than-to` | `readings` |
+| tells only the second field of a span wrong | `span-one-limit-set` | `wrongFields` |
+| reads the label as markup | `date-markup-stays-words` | `name` `text` |
+| reads the help as markup | `date-markup-stays-words` | `text` `descriptionHas` |
+| reads the error as markup | `date-markup-stays-words` | `text` `descriptionHas` |
+| sends the value under another name | `select-chosen-and-sent` | `sent` |
+| sends the value under another name | `select-reset-goes-back-to-the-start` | `sent` |
+| says an invalid input is valid | `select-required-wrong-after-leaving` | `valid` |
+| says that the check passes | `select-required-wrong-after-leaving` | `checkPasses` |
+| gives the field no name | `select-label-seen-and-pressed` | `name` |
+| gives the field no name | `select-words-change-while-in-field` | `name` |
+| gives the field no name | `select-long-label-in-a-narrow-place` | `name` |
+| does nothing when the label is pressed | `select-label-seen-and-pressed` | `focused` |
+| hides every label | `select-label-seen-and-pressed` | `labelSeen` |
+| does not warn about a missing label | `select-label-missing` | `warned` |
+| does not show the help under the field | `select-help-and-error-told` | `seenBelow` |
+| drops the help while an error is shown | `select-help-and-error-told` | `text` `seenBelow` `descriptionHas` |
+| does not describe the field with the error | `select-help-and-error-told` | `descriptionHas` |
+| does not tell that the field is wrong | `select-help-and-error-told` | `invalid` |
+| does not tell that the field is wrong | `select-error-comes-and-goes` | `readings` |
+| says an error that comes twice | `select-error-comes-and-goes` | `readings` |
+| says an error that comes as an alert | `select-error-comes-and-goes` | `readings` |
+| keeps the words of an error taken away | `select-error-comes-and-goes` | `noText` `notSaid` |
+| keeps telling that the field is wrong | `select-error-comes-and-goes` | `invalid` |
+| does not tell that it is required | `select-required-not-wrong-at-start` | `requiredTold` |
+| shows no sign of required | `select-required-not-wrong-at-start` | `requiredSeen` |
+| calls an empty required field wrong at once | `select-required-not-wrong-at-start` | `invalid` |
+| calls an empty required field wrong at once | `select-required-wrong-after-leaving` | `readings` |
+| sends events when the page sets the value | `select-value-set-by-the-page` | `events` |
+| sends events when the page sets the value | `select-wanted-value-comes-later` | `events` |
+| sends events when the page sets the value | `select-page-value-gone` | `events` |
+| sends events when the page sets the value | `select-page-value-comes-back` | `events` |
+| sends events when the page sets the value | `select-script-sends-no-events` | `events` |
+| does not show the value the page sets | `select-value-set-by-the-page` | `value` `shown` `sent` |
+| does not show the value the page sets | `select-value-that-no-choice-has` | `value` `shown` `sent` `warned` |
+| does not show the value the page sets | `select-value-before-choices-in-one-turn` | `value` `shown` |
+| does not show the value the page sets | `select-choices-before-value-in-one-turn` | `value` `shown` `warned` |
+| does not show the value the page sets | `select-wanted-value-comes-later` | `readings` `value` `shown` |
+| does not show the value the page sets | `select-page-set-another-meanwhile` | `value` `shown` |
+| does not show the value the page sets | `select-page-value-gone` | `readings` `value` `shown` `warned` |
+| does not show the value the page sets | `select-page-value-comes-back` | `readings` `value` `shown` |
+| does not show the value the page sets | `select-script-sends-no-events` | `readings` |
+| sends no change event | `select-words-change-while-in-field` | `events` |
+| sends no change event | `select-own-options-with-a-group` | `events` |
+| sends no change event | `select-placeholder-not-picked-again` | `events` |
+| sends no change event | `select-reset-goes-back-to-the-start` | `events` |
+| sends no change event | `select-reset-goes-back-to-the-placeholder` | `events` |
+| sends no change event | `select-same-value-with-new-words` | `events` |
+| sends no change event | `select-reader-choice-gone` | `events` |
+| sends no change event | `select-reader-choice-gone-to-the-placeholder` | `events` |
+| sends no change event | `select-same-choices-touch-nothing` | `events` |
+| sends no change event | `select-choice-sends-events` | `events` |
+| sends no change event | `select-choice-that-is-on-sends-none` | `readings` `events` |
+| sends no change event | `select-choice-by-keys` | `events` |
+| sends change twice | `select-words-change-while-in-field` | `events` |
+| sends change twice | `select-own-options-with-a-group` | `events` |
+| sends change twice | `select-placeholder-not-picked-again` | `events` |
+| sends change twice | `select-reset-goes-back-to-the-start` | `events` |
+| sends change twice | `select-reset-goes-back-to-the-placeholder` | `events` |
+| sends change twice | `select-same-value-with-new-words` | `events` |
+| sends change twice | `select-reader-choice-gone` | `events` |
+| sends change twice | `select-reader-choice-gone-to-the-placeholder` | `events` |
+| sends change twice | `select-same-choices-touch-nothing` | `events` |
+| sends change twice | `select-choice-sends-events` | `events` |
+| sends change twice | `select-choice-that-is-on-sends-none` | `readings` `events` |
+| sends change twice | `select-choice-by-keys` | `events` |
+| builds the input anew when words change | `select-words-change-while-in-field` | `value` `shown` |
+| drops the focus when words change | `select-words-change-while-in-field` | `focused` |
+| drops the attributes it does not know | `select-other-attributes-reach-the-control` | `onInput` |
+| sends a disabled field | `select-disabled-later` | `sent` |
+| lets a disabled field take the focus | `select-disabled-later` | `focused` |
+| draws no focus mark | `select-label-seen-and-pressed` | `focusSeen` |
+| reads an empty field as 0 | `select-placeholder-starts-with-none` | `value` |
+| reads an empty field as 0 | `select-empty-value-without-its-choice` | `value` |
+| reads an empty field as 0 | `select-reset-goes-back-to-the-placeholder` | `value` |
+| reads an empty field as 0 | `select-value-that-no-choice-has` | `value` |
+| reads an empty field as 0 | `select-start-waits-for-its-choice` | `readings` |
+| reads an empty field as 0 | `select-first-is-on-when-choices-come` | `readings` |
+| reads an empty field as 0 | `select-choices-come-and-none-fits` | `value` |
+| reads an empty field as 0 | `select-wanted-value-comes-later` | `readings` |
+| reads an empty field as 0 | `select-reader-choice-gone-to-the-placeholder` | `value` |
+| reads an empty field as 0 | `select-page-value-gone` | `value` |
+| reads an empty field as 0 | `select-page-value-comes-back` | `readings` |
+| stays wrong once it was wrong | `select-error-comes-and-goes` | `invalid` |
+| stays wrong once it was wrong | `select-required-filled-in` | `invalid` |
+| draws its own list in place of the platform select | `select-label-seen-and-pressed` | `native` |
+| says that a required value is missing | `select-required-wrong-after-leaving` | `text` `descriptionHas` `noText` |
+| says Choose one in English on every page | `select-required-words-in-german` | `noText` |
+| says nothing when a required choice is left out | `select-required-wrong-after-leaving` | `text` `descriptionHas` |
+| does not call a required choice wrong after it was left | `select-required-wrong-after-leaving` | `invalid` `text` `descriptionHas` |
+| does not call a required choice wrong after it was left | `select-required-filled-in` | `readings` |
+| does not call a required choice wrong after it was left | `select-required-words-in-german` | `invalid` |
+| does not warn about readonly on a select | `select-read-only-warns` | `warned` |
+| lets readonly stop the choice | `select-read-only-warns` | `value` |
+| lets the own options win over the property | `select-property-wins-over-own-options` | `list` `value` |
+| mixes the own options and the property | `select-property-wins-over-own-options` | `list` `value` |
+| does not take the options property | `select-options-from-the-property` | `list` `value` `shown` |
+| does not take the options property | `select-property-wins-over-own-options` | `list` `value` |
+| does not take the options property | `select-markup-stays-words` | `list` `shown` |
+| does not take the options property | `select-two-choices-with-one-value` | `warned` `value` `shown` |
+| does not take the options property | `select-group-in-two-pieces` | `list` |
+| does not take the options property | `select-value-before-choices-in-one-turn` | `value` `shown` |
+| does not take the options property | `select-choices-before-value-in-one-turn` | `value` `shown` |
+| does not take the options property | `select-start-waits-for-its-choice` | `value` `shown` |
+| does not take the options property | `select-first-is-on-when-choices-come` | `value` `shown` |
+| does not take the options property | `select-choices-come-and-none-fits` | `warned` |
+| does not take the options property | `select-wanted-value-comes-later` | `readings` `value` `shown` |
+| does not take the options property | `select-reader-chose-meanwhile` | `value` `shown` |
+| does not take the options property | `select-page-set-another-meanwhile` | `value` `shown` |
+| does not take the options property | `select-same-value-with-new-words` | `value` `shown` `events` |
+| does not take the options property | `select-reader-choice-gone` | `readings` `value` `shown` `events` |
+| does not take the options property | `select-reader-choice-gone-to-the-placeholder` | `readings` `events` |
+| does not take the options property | `select-page-value-gone` | `readings` `warned` |
+| does not take the options property | `select-page-value-comes-back` | `value` `shown` |
+| does not take the options property | `select-same-choices-touch-nothing` | `stillThere` `value` `events` |
+| does not take the options property | `select-one-of-three-changed` | `stillThere` `list` |
+| does not take the options property | `select-choice-added-in-front` | `stillThere` `value` |
+| does not take the options property | `select-script-sends-no-events` | `readings` |
+| does not take the options property | `select-long-choice-in-a-narrow-place` | `list` |
+| does not take the options of the page | `select-chosen-and-sent` | `value` `shown` `sent` |
+| does not take the options of the page | `select-required-filled-in` | `invalid` `valid` `checkPasses` `noText` `value` |
+| does not take the options of the page | `select-disabled-later` | `readings` `value` |
+| does not take the options of the page | `select-read-only-warns` | `readings` `value` |
+| does not take the options of the page | `select-words-change-while-in-field` | `value` `shown` `events` |
+| does not take the options of the page | `select-own-options-with-a-group` | `list` `readings` `value` `events` |
+| does not take the options of the page | `select-own-options-stay-unseen-and-untold` | `list` |
+| does not take the options of the page | `select-own-options-before-the-script` | `list` |
+| does not take the options of the page | `select-own-option-added` | `readings` `list` `value` |
+| does not take the options of the page | `select-own-option-removed` | `readings` `list` `value` |
+| does not take the options of the page | `select-own-option-reworded` | `list` `shown` `value` `stillThere` |
+| does not take the options of the page | `select-starts-at-the-value-attribute` | `value` `shown` `sent` |
+| does not take the options of the page | `select-value-attribute-before-selected` | `value` `shown` |
+| does not take the options of the page | `select-starts-at-the-last-selected` | `value` `shown` |
+| does not take the options of the page | `select-selected-before-placeholder` | `value` `shown` |
+| does not take the options of the page | `select-placeholder-starts-with-none` | `list` |
+| does not take the options of the page | `select-placeholder-not-picked-again` | `readings` `value` `shown` `events` |
+| does not take the options of the page | `select-first-choice-that-is-not-off` | `value` `shown` |
+| does not take the options of the page | `select-empty-value-with-its-choice` | `value` `shown` `sent` |
+| does not take the options of the page | `select-empty-value-without-its-choice` | `warned` |
+| does not take the options of the page | `select-reset-goes-back-to-the-start` | `readings` `value` `shown` `sent` `events` |
+| does not take the options of the page | `select-reset-goes-back-to-the-placeholder` | `readings` `events` |
+| does not take the options of the page | `select-value-set-by-the-page` | `value` `shown` `sent` |
+| does not take the options of the page | `select-value-that-no-choice-has` | `readings` `warned` |
+| does not take the options of the page | `select-choice-sends-events` | `value` `events` |
+| does not take the options of the page | `select-choice-that-is-on-sends-none` | `readings` `events` |
+| does not take the options of the page | `select-choice-by-keys` | `value` `events` |
+| drops the groups | `select-own-options-with-a-group` | `list` |
+| drops the groups | `select-options-from-the-property` | `list` |
+| drops the groups | `select-group-in-two-pieces` | `list` |
+| makes two groups of a group in two pieces | `select-group-in-two-pieces` | `list` |
+| offers a choice that is off | `select-own-options-with-a-group` | `list` `value` `events` |
+| offers a choice that is off | `select-options-from-the-property` | `list` |
+| offers a choice that is off | `select-first-choice-that-is-not-off` | `value` `shown` |
+| reads the labels of choices as markup | `select-markup-stays-words` | `list` `shown` |
+| takes the last of two choices with one value | `select-two-choices-with-one-value` | `shown` |
+| does not warn about two choices with one value | `select-two-choices-with-one-value` | `warned` |
+| leaves the options of the page seen and told | `select-property-wins-over-own-options` | `stray` |
+| leaves the options of the page seen and told | `select-own-options-stay-unseen-and-untold` | `stray` |
+| leaves the options of the page seen and told | `select-own-options-before-the-script` | `readings` `stray` |
+| leaves the options of the page seen and told | `select-own-option-added` | `stray` |
+| leaves the options of the page seen and told | `select-own-option-reworded` | `stray` |
+| shows the options of the page until its script has run | `select-own-options-before-the-script` | `readings` |
+| moves the options of the page into its control | `select-own-options-stay-unseen-and-untold` | `ownKept` |
+| does not follow an option that the page adds | `select-own-option-added` | `list` |
+| does not follow an option that the page removes | `select-own-option-removed` | `list` |
+| keeps the old words of a choice | `select-own-option-reworded` | `list` `shown` |
+| keeps the old words of a choice | `select-same-value-with-new-words` | `shown` |
+| keeps the old words of a choice | `select-one-of-three-changed` | `list` |
+| puts the option marked selected over the value attribute | `select-value-attribute-before-selected` | `value` `shown` |
+| takes the first option marked selected | `select-starts-at-the-last-selected` | `value` `shown` |
+| puts the placeholder over the option marked selected | `select-selected-before-placeholder` | `value` `shown` |
+| takes the first choice though there is a placeholder | `select-required-not-wrong-at-start` | `shown` |
+| takes the first choice though there is a placeholder | `select-required-wrong-after-leaving` | `invalid` `valid` `checkPasses` `text` `descriptionHas` |
+| takes the first choice though there is a placeholder | `select-required-filled-in` | `readings` |
+| takes the first choice though there is a placeholder | `select-required-words-in-german` | `invalid` |
+| takes the first choice though there is a placeholder | `select-placeholder-starts-with-none` | `value` `shown` `sent` |
+| takes the first choice though there is a placeholder | `select-reset-goes-back-to-the-placeholder` | `value` `shown` `sent` |
+| takes the first choice though there is a placeholder | `select-reader-choice-gone-to-the-placeholder` | `value` `shown` |
+| takes the first choice though it is off | `select-first-choice-that-is-not-off` | `value` `shown` |
+| takes an empty value attribute for none | `select-empty-value-with-its-choice` | `value` `shown` `sent` |
+| takes an empty value attribute for none | `select-empty-value-without-its-choice` | `value` `shown` `sent` `warned` |
+| reads no choice as an empty text | `select-placeholder-starts-with-none` | `value` |
+| reads no choice as an empty text | `select-empty-value-without-its-choice` | `value` |
+| reads no choice as an empty text | `select-reset-goes-back-to-the-placeholder` | `value` |
+| reads no choice as an empty text | `select-value-that-no-choice-has` | `value` |
+| reads no choice as an empty text | `select-start-waits-for-its-choice` | `readings` |
+| reads no choice as an empty text | `select-first-is-on-when-choices-come` | `readings` |
+| reads no choice as an empty text | `select-choices-come-and-none-fits` | `value` |
+| reads no choice as an empty text | `select-wanted-value-comes-later` | `readings` |
+| reads no choice as an empty text | `select-reader-choice-gone-to-the-placeholder` | `value` |
+| reads no choice as an empty text | `select-page-value-gone` | `value` |
+| reads no choice as an empty text | `select-page-value-comes-back` | `readings` |
+| sends an empty text when no choice is on | `select-placeholder-starts-with-none` | `sent` |
+| sends an empty text when no choice is on | `select-empty-value-without-its-choice` | `sent` |
+| sends an empty text when no choice is on | `select-reset-goes-back-to-the-placeholder` | `sent` |
+| sends an empty text when no choice is on | `select-value-that-no-choice-has` | `sent` |
+| sends an empty text when no choice is on | `select-first-is-on-when-choices-come` | `readings` |
+| lets the placeholder be picked again | `select-placeholder-starts-with-none` | `list` |
+| lets the placeholder be picked again | `select-placeholder-not-picked-again` | `value` `shown` `events` |
+| does not show the placeholder in the control | `select-required-not-wrong-at-start` | `shown` |
+| does not show the placeholder in the control | `select-placeholder-starts-with-none` | `shown` |
+| does not show the placeholder in the control | `select-reset-goes-back-to-the-placeholder` | `shown` |
+| does not show the placeholder in the control | `select-reader-choice-gone-to-the-placeholder` | `shown` |
+| keeps the choice when the form is reset | `select-reset-goes-back-to-the-start` | `value` `shown` `sent` |
+| keeps the choice when the form is reset | `select-reset-goes-back-to-the-placeholder` | `value` `shown` `sent` |
+| sends events when the form is reset | `select-reset-goes-back-to-the-start` | `events` |
+| sends events when the form is reset | `select-reset-goes-back-to-the-placeholder` | `events` |
+| takes the first choice for a value that is not there | `select-empty-value-without-its-choice` | `value` `shown` `sent` |
+| takes the first choice for a value that is not there | `select-value-that-no-choice-has` | `value` `shown` `sent` |
+| takes the first choice for a value that is not there | `select-value-before-choices-in-one-turn` | `value` `shown` |
+| takes the first choice for a value that is not there | `select-choices-come-and-none-fits` | `value` |
+| takes the first choice for a value that is not there | `select-wanted-value-comes-later` | `readings` `value` `shown` |
+| takes the first choice for a value that is not there | `select-page-value-gone` | `value` `shown` |
+| takes the first choice for a value that is not there | `select-page-value-comes-back` | `readings` `value` `shown` |
+| keeps the old choice for a value that is not there | `select-value-that-no-choice-has` | `value` `shown` `sent` |
+| keeps the old choice for a value that is not there | `select-value-before-choices-in-one-turn` | `value` `shown` |
+| keeps the old choice for a value that is not there | `select-wanted-value-comes-later` | `readings` `value` `shown` |
+| keeps the old choice for a value that is not there | `select-page-value-gone` | `value` `shown` |
+| keeps the old choice for a value that is not there | `select-page-value-comes-back` | `readings` |
+| warns at once about a value that is not there | `select-value-before-choices-in-one-turn` | `warned` |
+| warns at once about a value that is not there | `select-choices-before-value-in-one-turn` | `warned` |
+| warns before the choices are there | `select-start-waits-for-its-choice` | `readings` `warned` |
+| warns before the choices are there | `select-choices-come-and-none-fits` | `readings` |
+| does not warn about a value that no choice has | `select-empty-value-without-its-choice` | `warned` |
+| does not warn about a value that no choice has | `select-value-that-no-choice-has` | `warned` |
+| does not warn about a value that no choice has | `select-choices-come-and-none-fits` | `warned` |
+| does not warn about a value that no choice has | `select-wanted-value-comes-later` | `readings` |
+| does not warn about a value that no choice has | `select-page-value-gone` | `warned` |
+| forgets the value that waits for its choice | `select-empty-value-without-its-choice` | `warned` |
+| forgets the value that waits for its choice | `select-value-that-no-choice-has` | `warned` |
+| forgets the value that waits for its choice | `select-value-before-choices-in-one-turn` | `value` `shown` |
+| forgets the value that waits for its choice | `select-start-waits-for-its-choice` | `value` `shown` |
+| forgets the value that waits for its choice | `select-choices-come-and-none-fits` | `warned` |
+| forgets the value that waits for its choice | `select-wanted-value-comes-later` | `readings` `value` `shown` |
+| forgets the value that waits for its choice | `select-page-value-gone` | `warned` |
+| forgets the value that waits for its choice | `select-page-value-comes-back` | `value` `shown` |
+| brings back the waiting value after the reader has chosen | `select-reader-chose-meanwhile` | `value` `shown` |
+| brings back the waiting value after the page has set another | `select-page-set-another-meanwhile` | `value` `shown` |
+| takes the first choice after the choices are set anew | `select-value-before-choices-in-one-turn` | `value` `shown` |
+| takes the first choice after the choices are set anew | `select-start-waits-for-its-choice` | `value` `shown` |
+| takes the first choice after the choices are set anew | `select-choices-come-and-none-fits` | `value` |
+| takes the first choice after the choices are set anew | `select-wanted-value-comes-later` | `value` `shown` |
+| takes the first choice after the choices are set anew | `select-reader-chose-meanwhile` | `value` `shown` |
+| takes the first choice after the choices are set anew | `select-page-set-another-meanwhile` | `value` `shown` |
+| takes the first choice after the choices are set anew | `select-same-value-with-new-words` | `value` `shown` |
+| takes the first choice after the choices are set anew | `select-reader-choice-gone` | `value` `shown` |
+| takes the first choice after the choices are set anew | `select-reader-choice-gone-to-the-placeholder` | `value` `shown` |
+| takes the first choice after the choices are set anew | `select-page-value-gone` | `value` `shown` |
+| takes the first choice after the choices are set anew | `select-page-value-comes-back` | `readings` `value` `shown` |
+| takes the first choice after the choices are set anew | `select-same-choices-touch-nothing` | `value` |
+| takes the first choice after the choices are set anew | `select-choice-added-in-front` | `value` |
+| keeps a choice that is gone | `select-reader-choice-gone` | `value` `shown` |
+| keeps a choice that is gone | `select-reader-choice-gone-to-the-placeholder` | `value` `shown` |
+| keeps a choice that is gone | `select-page-value-gone` | `value` `shown` |
+| keeps a choice that is gone | `select-page-value-comes-back` | `readings` |
+| goes back to the start when a value the page set is gone | `select-page-value-gone` | `value` `shown` `warned` |
+| goes back to the start when a value the page set is gone | `select-page-value-comes-back` | `readings` `value` `shown` |
+| leaves no choice on when the choice of the reader is gone | `select-reader-choice-gone` | `value` `shown` |
+| sends events when the page sets the choices | `select-own-option-added` | `events` |
+| sends events when the page sets the choices | `select-own-option-removed` | `events` |
+| sends events when the page sets the choices | `select-own-option-reworded` | `events` |
+| sends events when the page sets the choices | `select-start-waits-for-its-choice` | `events` |
+| sends events when the page sets the choices | `select-first-is-on-when-choices-come` | `events` |
+| sends events when the page sets the choices | `select-wanted-value-comes-later` | `events` |
+| sends events when the page sets the choices | `select-same-value-with-new-words` | `events` |
+| sends events when the page sets the choices | `select-reader-choice-gone` | `events` |
+| sends events when the page sets the choices | `select-reader-choice-gone-to-the-placeholder` | `events` |
+| sends events when the page sets the choices | `select-page-value-gone` | `events` |
+| sends events when the page sets the choices | `select-page-value-comes-back` | `events` |
+| sends events when the page sets the choices | `select-same-choices-touch-nothing` | `events` |
+| sends events when the page sets the choices | `select-script-sends-no-events` | `events` |
+| drops the focus when the choices are set anew | `select-same-value-with-new-words` | `focused` |
+| drops the focus when the choices are set anew | `select-reader-choice-gone` | `focused` |
+| drops the focus when the choices are set anew | `select-reader-choice-gone-to-the-placeholder` | `focused` |
+| drops the focus when the choices are set anew | `select-page-value-gone` | `focused` |
+| drops the focus when the choices are set anew | `select-same-choices-touch-nothing` | `focused` |
+| drops the focus when the choices are set anew | `select-choice-added-in-front` | `focused` |
+| builds every choice anew | `select-own-option-reworded` | `stillThere` |
+| builds every choice anew | `select-same-choices-touch-nothing` | `stillThere` |
+| builds every choice anew | `select-one-of-three-changed` | `stillThere` |
+| builds every choice anew | `select-choice-added-in-front` | `stillThere` |
+| writes the choices anew by their place | `select-choice-added-in-front` | `stillThere` |
+| sends no input event for a choice | `select-words-change-while-in-field` | `events` |
+| sends no input event for a choice | `select-own-options-with-a-group` | `events` |
+| sends no input event for a choice | `select-placeholder-not-picked-again` | `events` |
+| sends no input event for a choice | `select-reset-goes-back-to-the-start` | `events` |
+| sends no input event for a choice | `select-reset-goes-back-to-the-placeholder` | `events` |
+| sends no input event for a choice | `select-same-value-with-new-words` | `events` |
+| sends no input event for a choice | `select-reader-choice-gone` | `events` |
+| sends no input event for a choice | `select-reader-choice-gone-to-the-placeholder` | `events` |
+| sends no input event for a choice | `select-same-choices-touch-nothing` | `events` |
+| sends no input event for a choice | `select-choice-sends-events` | `events` |
+| sends no input event for a choice | `select-choice-that-is-on-sends-none` | `readings` `events` |
+| sends no input event for a choice | `select-choice-by-keys` | `events` |
+| sends events when the chosen one is chosen again | `select-choice-that-is-on-sends-none` | `events` |
+| sends no events for a choice by keys | `select-choice-by-keys` | `events` |
+| lets a long choice widen the page | `select-long-choice-in-a-narrow-place` | `sideways` `inPlace` |
+| lets a long choice widen the control | `select-long-choice-in-a-narrow-place` | `inPlace` |
+| lets a long label widen the page | `select-long-label-in-a-narrow-place` | `sideways` |
+| cuts the words of a choice off in the list | `select-long-choice-in-a-narrow-place` | `list` |
 
 ## Running them against an implementation
 
@@ -187,5 +738,18 @@ need a real browser; elsewhere report those cases as not run.
 | IN-12 | `scrolling-changes-nothing` | |
 | IN-13 | `unit-beside-the-number` | where beside the number the unit stands |
 | The focus is seen | `focus-is-seen` | how strong the mark is: a person looks |
+| DT-1 | `date-label-seen-and-pressed` `time-label-seen-and-pressed` `datetime-label-seen-and-pressed` `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-type-from-the-page` `time-type-from-the-page` `datetime-type-from-the-page` `date-help-and-error-told` `date-error-comes-while-in-field` `date-error-taken-away` `date-required-not-wrong-at-start` `date-disabled-later` `date-read-only-later` `date-words-change-while-in-field` `date-label-missing` `date-aria-label-names` `date-label-hidden` `date-other-attributes-reach-the-input` | autofill, undo and copying; the method that reports a check to the reader; help, error, required, off and read-only on the time and the date and time field |
+| DT-2 | `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-set-by-the-page` `time-set-by-the-page` `datetime-set-by-the-page` `date-no-day-as-attribute` `date-no-day-as-property` `time-no-time-as-property` `datetime-no-moment-as-property` `date-emptied-by-the-page` `date-half-entered` `date-half-entered-required` | a half-entered time, or date and time; what the warning says |
+| DT-3 | `date-east-of-utc` `date-west-of-utc` `datetime-east-of-utc` `datetime-hour-the-clocks-leave-out` | that a page which means a moment says so in `help`: the page's duty |
+| DT-4 | `date-before-min` `date-after-max` `date-on-the-limits` `date-limit-in-german` `date-page-error-wins` `datetime-before-min` `time-between-two-steps` `time-late-in-a-night` `time-early-in-a-night` `time-outside-a-night` `date-limit-changed-by-the-page` | `step` on a date, or a date and time; `max` on a date and time; a span of times within one day |
+| DT-5 | `span-two-named-fields` `span-no-limit-of-its-own` `span-from-later-than-to` `span-one-limit-set` |  |
+| DT-6 | `date-markup-stays-words` | the platform's calendar button, which a driver cannot read the same way in every browser; the size of the letters and PP-3 to PP-5: a person looks |
+| SE-1 | `select-label-seen-and-pressed` `select-chosen-and-sent` `select-help-and-error-told` `select-error-comes-and-goes` `select-required-not-wrong-at-start` `select-required-wrong-after-leaving` `select-required-filled-in` `select-required-words-in-german` `select-disabled-later` `select-label-missing` `select-other-attributes-reach-the-control` `select-read-only-warns` `select-words-change-while-in-field` | the words for a missing choice in a language other than English, beyond not being the English ones; autofill and undo |
+| SE-2 | `select-own-options-with-a-group` `select-options-from-the-property` `select-property-wins-over-own-options` `select-markup-stays-words` `select-two-choices-with-one-value` `select-group-in-two-pieces` `select-own-options-stay-unseen-and-untold` `select-own-options-before-the-script` `select-own-option-added` `select-own-option-removed` `select-own-option-reworded` | whether the second of two choices with one value is offered; an own option that is turned off or on, or moved, later |
+| SE-3 | `select-starts-at-the-value-attribute` `select-value-attribute-before-selected` `select-starts-at-the-last-selected` `select-selected-before-placeholder` `select-placeholder-starts-with-none` `select-placeholder-not-picked-again` `select-first-choice-that-is-not-off` `select-empty-value-with-its-choice` `select-empty-value-without-its-choice` `select-reset-goes-back-to-the-start` `select-reset-goes-back-to-the-placeholder` | `required` with a choice whose value is an empty text: the platform's own check |
+| SE-4 | `select-value-set-by-the-page` `select-value-that-no-choice-has` `select-value-before-choices-in-one-turn` `select-choices-before-value-in-one-turn` `select-start-waits-for-its-choice` `select-first-is-on-when-choices-come` `select-choices-come-and-none-fits` `select-wanted-value-comes-later` `select-reader-chose-meanwhile` `select-page-set-another-meanwhile` | what the warning says |
+| SE-5 | `select-same-value-with-new-words` `select-reader-choice-gone` `select-reader-choice-gone-to-the-placeholder` `select-page-value-gone` `select-page-value-comes-back` `select-same-choices-touch-nothing` `select-one-of-three-changed` `select-choice-added-in-front` | a list that is open while the choices are set: a page is not told in every browser that it is open |
+| SE-6 | `select-choice-sends-events` `select-choice-that-is-on-sends-none` `select-choice-by-keys` `select-script-sends-no-events` | |
+| SE-7 | `select-long-choice-in-a-narrow-place` `select-long-label-in-a-narrow-place` | how the cut off words look, and that the platform's open list shows them whole on the screen: a person looks; PP-3 to PP-5: a person looks |
 
 Also not graded: dark pages, the size of a button (PP-4) and colours (PP-5).

@@ -294,8 +294,8 @@ The case names are short for `pagination/pages/<name>`.
 | makes buttons although there is a param | `the-controls-are-links` | `roles` `goes` |
 | makes buttons although there is a param | `a-link-without-a-query` | `goes` |
 | makes buttons although there is a param | `a-parameter-of-another-name` | `goes` |
-| makes buttons although there is a param | `following-a-link-sends-no-event` | `clicks` `followed` `events` |
-| makes buttons although there is a param | `the-page-cancels-the-click` | `clicks` `events` |
+| makes buttons although there is a param | `following-a-link-sends-no-event` | `followed` `events` |
+| makes buttons although there is a param | `the-page-cancels-the-click` | `events` |
 | makes buttons although there is a param | `a-link-that-is-not-available` | `goes` |
 | makes buttons although there is a param | `the-focus-on-a-link-that-turns-unavailable` | `readings` `goes` |
 | makes buttons although there is a param | `the-numbers-are-links` | `numberGoes` |
@@ -317,6 +317,8 @@ The case names are short for `pagination/pages/<name>`.
 | sends an event when a link is pressed | `the-page-cancels-the-click` | `events` |
 | follows a link that the page cancelled | `the-page-cancels-the-click` | `followed` |
 | cancels the click itself | `following-a-link-sends-no-event` | `followed` `cancelledBefore` |
+| keeps the click from the page | `following-a-link-sends-no-event` | `clicks` |
+| keeps the click from the page | `the-page-cancels-the-click` | `clicks` `followed` |
 | keeps an address on a control that is not available | `a-link-that-is-not-available` | `goes` |
 | keeps an address on a control that is not available | `the-focus-on-a-link-that-turns-unavailable` | `goes` |
 | takes the focus from a link that turns unavailable | `the-focus-on-a-link-that-turns-unavailable` | `focused` |

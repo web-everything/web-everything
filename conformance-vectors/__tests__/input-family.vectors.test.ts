@@ -30,10 +30,10 @@ const lines = section('## Faulty samples')
     return { words: words as Sample, where: quoted(where), keys: quoted(keys) };
   });
 
-describe('text field and number field on the model', () => {
+describe('the input family on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(inputFamilySuite)).not.toThrow();
-    expect(cases).toHaveLength(35);
+    expect(cases).toHaveLength(144);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
