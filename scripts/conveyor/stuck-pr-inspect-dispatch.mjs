@@ -23,6 +23,8 @@
  * narrowed here to what THIS brief's much smaller task surface actually needs denied.
  */
 import { CONSTELLATION_REPOS, repoKeyForSlug } from '../lib/constellation-repos.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
+import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -72,8 +74,8 @@ const INSPECT_BRIEF_TOKEN_RE = /\{\{\s*([^{}\n]*?)\s*\}\}/g;
 export const INSPECT_BRIEF_VALUE_RE = /^[A-Za-z0-9_.,:/@#-]+$/;
 
 /** `WE_ROOT` alone: the brief quotes it, so a folder name may hold spaces. An absolute path without quotes,
- *  backquotes, `$`, backslashes, newlines or other control characters. */
-const INSPECT_BRIEF_ROOT_RE = /^\/[^\x00-\x1f\x7f-\x9f\u2028\u2029"'`$\\]*$/;
+ *  backquotes, `$`, backslashes, commas (the tool list is comma-separated), newlines or other control characters. */
+const INSPECT_BRIEF_ROOT_RE = /^\/[^\x00-\x1f\x7f-\x9f\u2028\u2029"'`$\\,]*$/;
 
 /**
  * FILL the inspection brief. PURE. Same three refusals as `dispatch-lane.mjs#fillBrief` /
@@ -284,7 +286,13 @@ export function dispatchInspection({
   // and returns the `--settings` worktree patch). Before this, only dispatch-lane's sink applied it, so this
   // path's sessions hit Claude Code's "Call EnterWorktree first" guard on their first Edit.
   isolateSession = isolateDispatchSession,
+  readOwner = defaultReadOwner(),
 } = {}) {
+  // Asked again at the start, before the session.
+  const owner = readOwner({ pr, repo, cwd: root });
+  if (owner !== 'ours') {
+    throw markNoInspectionStarted(new Error(`${owner === 'unknown' ? 'owner-unread' : 'not-our-request'}: inspection not started. ${OWN_REQUESTS_ONLY}`));
+  }
   // Everything before the spawn is pre-spawn: a throw here PROVES no agent exists (see noInspectionStarted).
   const prepare = () => {
     const planned = planInspectDispatch({ pr, repo });

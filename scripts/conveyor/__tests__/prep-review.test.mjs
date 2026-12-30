@@ -27,7 +27,7 @@ const mkDeps = (over = {}) => {
   return {
     calls,
     deps: {
-      mode: 'advise', repo: 'o/r', readCard: () => card(), exists, readPrAuthor: () => ({ author: bot.author, isCrossRepository: false }), checkAlreadyDone: async () => ({ done: false, pr: null, checked: true }),
+      mode: 'advise', repo: 'o/r', readCard: () => card(), exists, readOwner: () => 'ours', readPrAuthor:() => ({ author: bot.author, isCrossRepository: false }), checkAlreadyDone: async () => ({ done: false, pr: null, checked: true }),
       judge: async () => ({ value: cleanModel }),
       provider: {
         postComment: (r, n, b) => calls.comments.push({ r, n, b }), setLabels: (r, n, s) => calls.labels.push({ r, n, ...s }),

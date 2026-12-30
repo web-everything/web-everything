@@ -38,7 +38,7 @@ it('uses the full fresh single-PR planner with no cached main-red enrichment', (
   adapter().planOne({ pr, agents });
   const o = plan.mock.calls[0][0];
   expect(o).toMatchObject({ repo: 'fixture/repo', readOnly: true });
-  expect(o.readPrs()).toEqual([pr]); expect(o.readAgents()).toBe(agents);
+  expect(o.readPrs()).toEqual([{ ...pr, requestOwner: 'ours' }]); expect(o.readAgents()).toBe(agents);
   expect(o.enrichMainRed).toBeUndefined();
 });
 it('uses the ordinary shared budget and retains its recovery reserve', () => {

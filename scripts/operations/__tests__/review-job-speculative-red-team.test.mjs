@@ -55,6 +55,7 @@ function jobIo({ verdict = 'accept', setting = { value: 'on', enabled: true, sou
     newActorId: () => 'actor',
     readPrevCompletion: () => null,
     report: () => {},
+    readRequestOwner: () => 'ours',
     claim: () => ({ ok: true }),
     updateRecord: () => {},
     unclaim: () => {},

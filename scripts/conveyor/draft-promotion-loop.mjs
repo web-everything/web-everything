@@ -31,6 +31,7 @@ import { getRequiredStatusChecks } from '../lib/required-status-checks.mjs';
 import { applyReviewStatus } from './review-status-tag.mjs';
 import { defaultReadHeadCheckState } from '../operations/promote-draft-pr-dispatch.mjs';
 import { planReconcile } from './reconcile-core.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
 import { defaultReadAgents, enrichAgents } from './reconcile-pass.mjs';
 import { readLiveFixClaim } from './fix-procedure.mjs';
 import { CONFLICT_LABEL } from './conflict-label.mjs';
@@ -97,6 +98,7 @@ export function runDraftPromotionStep({
   ready = (repoSlug, pr) => createDraftPromoteProvider({ repo: repoSlug }).ready(pr),
   clearAwaiting = (repoSlug, pr) => applyReviewStatus({ pr, repo: repoSlug, state: null }),
   now = Date.now,
+  readOwner = defaultReadOwner(),
 } = {}) {
   const rows = [];
   // Read at most once per step, and only when a candidate got that far. A failed read is remembered, so every later
@@ -159,7 +161,8 @@ export function runDraftPromotionStep({
       let plan;
       try {
         const prs = excusePrMergeGateHolds([planPr], { repo, readMergeGateVerdict, readFreeze, mergeGateSetting });
-        plan = planReconcile({ repo: repoKey, prs, agents,
+        // The view carries no owner facts: read them, or the planner holds the request for this step.
+        plan = planReconcile({ repo: repoKey, prs: prs.map((p) => ({ ...p, requestOwner: readOwner({ pr: n, repo }) })), agents,
           requiredChecks: promotionRequiredChecks(requiredChecks, view.statusCheckRollup, notApplicable), now: now() });
       } catch (e) { row('error', `classifier: ${oneLine(e)}`); continue; }
       if (!plan.dispatch.some((d) => d.prNumber === n && d.kind === 'promote-draft')) {

@@ -1501,6 +1501,7 @@ describe('#4194 review-job — the seats run AFTER the arc, and can never change
       newActorId: () => 'actor',
       readPrevCompletion: () => null,
       report: (f) => calls.push(['report', f.status]),
+      readRequestOwner: () => 'ours',
       claim: () => { calls.push(['claim']); return { ok: true }; },
       updateRecord: () => calls.push(['update']),
       unclaim: () => calls.push(['unclaim']),

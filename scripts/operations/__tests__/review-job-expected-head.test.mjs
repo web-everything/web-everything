@@ -15,7 +15,7 @@ function fixture() {
   roots.push(dir);
   const io = {
     root: '/daemon', now: () => 1000, liveHead: vi.fn(() => head), newActorId: () => 'actor',
-    claim: vi.fn(() => ({ ok: true })), readPrevCompletion: () => null,
+    readRequestOwner: () => 'ours', claim: vi.fn(() => ({ ok: true })), readPrevCompletion: () => null,
     acquireLane: vi.fn(() => ({ lanePath: '/lanes/lane-7' })), updateRecord: vi.fn(),
     prepareLane: () => ({ head }), releaseLane: vi.fn(), unclaim: vi.fn(), log: vi.fn(),
     readRedTeamOnlyPayload: () => ({ head, loopPayload: { verdict: { verdict: 'accept' }, findings: { read: { netBasis: { rev: head } } } } }),

@@ -66,6 +66,7 @@ function fakeIo(over = {}) {
   const trials = [];
   const ledgerBox = {};
   const io = {
+    readRequestOwner: () => 'ours',
     readSeatSettings: () => ({ tool: {}, platform: {} }),
     now: () => NOW,
     newId: (() => { let n = 0; return () => `call-${++n}`; })(),
@@ -676,6 +677,7 @@ describe('x00g3tt — review-job: the red team is the post-accept hook, after th
       newActorId: () => 'actor',
       readPrevCompletion: () => null,
       report: (f) => calls.push(['report', f.status]),
+      readRequestOwner: () => 'ours',
       claim: () => ({ ok: true }),
       updateRecord: () => {},
       unclaim: () => calls.push(['unclaim']),

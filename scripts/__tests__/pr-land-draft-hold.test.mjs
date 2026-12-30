@@ -173,16 +173,18 @@ function fixture(config = {}, { sourceMutation } = {}) {
   writeFileSync(join(dir,'consumers.mjs'), `
     import {runDraftPromotionStep} from ${JSON.stringify(pathToFileURL(join(scripts,'conveyor/draft-promotion-loop.mjs')).href)};
     import {runReconcilePromoteDraftDispatch} from ${JSON.stringify(pathToFileURL(join(scripts,'operations/promote-draft-pr-dispatch.mjs')).href)};
+    import {requestOwner} from ${JSON.stringify(pathToFileURL(join(scripts,'lib/our-account.mjs')).href)};
     export function probe(s,state,root) {
       const sha=${JSON.stringify(sha)}, repo='web-everything/web-everything';
       const check=(name,conclusion='success',extra={})=>({name,status:'completed',conclusion,...extra});
       const pr={number:7,state:'OPEN',isDraft:s.isDraft,headRefName:'lane/held-fixture',headRefOid:sha,baseRefName:'main',
         labels:s.labels,comments:s.comments,body:'Fixture',isCrossRepository:false,mergeable:'MERGEABLE',mergeStateStatus:'CLEAN',
+        author:{login:'app/web-everything',__typename:'Bot',databaseId:332649731},
         statusCheckRollup: state==='red' ? [check('test'),check('review-gate','failure'),check('merge-gate','failure',{mergeGateReviewHold:{holds:['review-gate'],jobId:123}})]
           : state==='green' ? [check('test')] : []};
       const fresh={state,reviewHoldOnly:state==='red'}, proofs=[];
       let loopPromoted=false;
-      const loop=runDraftPromotionStep({repos:[repo],listDrafts:()=>[pr],readHeadCheckState:()=>fresh,readPrView:()=>pr,
+      const loop=runDraftPromotionStep({repos:[repo],listDrafts:()=>[pr],readHeadCheckState:()=>fresh,readPrView:()=>pr,readOwner:()=>requestOwner(pr),
         readAgents:()=>[],readClaim:()=>null,readRequiredChecks:()=>({checks:state==='red'?['test','review-gate','merge-gate']:['test']}),
         mergeGateSetting:{value:'off'},absentNotApplicable:[],readMergeGateVerdict:()=>{throw Error('unexpected merge evidence');},
         readFreeze:()=>{throw Error('unexpected freeze');},ready:()=>{loopPromoted=true;},clearAwaiting:()=>{},now:()=>1800000000000});

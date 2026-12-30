@@ -69,7 +69,7 @@ it('job dispatch rejects unsupported options before effects', () => {
 it('job arc preserves the high-care model through lane acquisition', () => {
   const runLoop = vi.fn(() => ({ status: 1, stdout: '', stderr: 'fixture stop' }));
   const io = { root: '/daemon', now: () => 1000, newActorId: () => 'fixture', readPrevCompletion: () => null,
-    report: () => {}, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
+    report: () => {}, readRequestOwner: () => 'ours', claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
     prepareLane: () => ({ head: 'a'.repeat(40) }), acquireLane: () => ({ lanePath: '/fixture-lane' }),
     liveHead: () => 'a'.repeat(40), runLoop, releaseLane: () => {}, log: () => {} };
   runReviewJob({ pr: 1, repo: 'web-everything/web-everything', expectedHead: 'a'.repeat(40), reviewModel: 'opus' }, io);

@@ -109,6 +109,8 @@ import { createRedTeamCarryIo } from '../lib/red-team-carry-io.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
 import { RED_TEAM_STATUS_LABEL_META } from '../lib/red-team-status-label-meta.mjs';
 import { publishAttention } from './needs-you-feed.mjs';
+import { readRequestOwner } from '../lib/request-owner-io.mjs';
+import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
 
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -589,6 +591,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       publishNeedsYou: isUnderTest(env) || isUnderTest(process.env) ? () => {} : item => publishAttention(item),
     } }),
     clearRedTeamQueued: restoreAdmission,
+    readRequestOwner: ({ pr, repo }) => readRequestOwner({ pr, repo,
+      exec: (file, args, options) => exec(file, args, { ...options, cwd: root, env }) }),
     planRedTeamMode: ({ pr, repo, head }) => {
       const key = { pr, repo, head, env }, w = readWitness(key);
       const live = sealedRedTeamRerunCandidate(w.rawWriter?.parsed, head) ? readRuledEvidence(key) : {};
@@ -1621,6 +1625,13 @@ function runReviewArc({
     pr: planned.pr, repo: planned.repo, sessionSlug: slug, lanePath: null, verdict: null, loopOutcome: null, runId: null,
     label: null, ...fields, timings: { ...timings, totalMs: io.now() - t0 },
   });
+
+  // The job asks again at its own start, before the slot, the lane and any AI seat (review and red team alike).
+  const owner = typeof io.readRequestOwner === 'function' ? io.readRequestOwner({ pr: planned.pr, repo: planned.repo }) : 'unknown';
+  if (owner !== 'ours') {
+    io.log(`review-job ${slug}: refused — ${owner === 'unknown' ? 'whose request this is could not be read' : OWN_REQUESTS_ONLY}`);
+    return result({ outcome: `refused-${owner === 'unknown' ? 'owner-unread' : 'not-our-request'}`, refused: true });
+  }
 
   const record = { slug, pr: planned.pr, repo: planned.repo, pid, startedAt: new Date(t0).toISOString(), cwd: io.root };
   const claim = io.claim(slug, record);
