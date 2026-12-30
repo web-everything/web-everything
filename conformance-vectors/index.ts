@@ -61,6 +61,7 @@ export { recordTrendSuite } from './record-trend.vectors.js';
 export { picturePairSuite } from './picture-pair.vectors.js';
 export { liveRegionStatusSuite } from './live-region-status.vectors.js';
 export { oneValueSuite } from './one-value.vectors.js';
+export { statusLineSuite } from './status-line.vectors.js';
 export { tabsSuite } from './tabs.vectors.js';
 // The Doc Spec suite (#1163) is a pure (manifest, cases) → DocsSite golden-vector suite, a different shape
 // from the interaction-script ConformanceVectorSuite — exported on its own, not in `conformanceSuites`.
@@ -130,6 +131,7 @@ import { recordTrendSuite } from './record-trend.vectors.js';
 import { picturePairSuite } from './picture-pair.vectors.js';
 import { liveRegionStatusSuite } from './live-region-status.vectors.js';
 import { oneValueSuite } from './one-value.vectors.js';
+import { statusLineSuite } from './status-line.vectors.js';
 import { tabsSuite } from './tabs.vectors.js';
 
 /** The registry of shipped per-standard suites — what the #899 driver enumerates. */
@@ -184,5 +186,6 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   picturePairSuite,
   liveRegionStatusSuite,
   oneValueSuite,
+  statusLineSuite,
   tabsSuite,
 ];
