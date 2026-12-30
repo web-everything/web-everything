@@ -384,7 +384,7 @@ function liveRedTeamAdvisoryPlan(parsed) {
 /** Validate the rendered envelope and every finding line: the shared evidence parser skips malformed lines. */
 function isNonBlockingRedTeamAdvisory(text, shownHead = null) {
   const parsed = parseRedTeamComment(text);
-  if (!parsed) return false;
+  if (!parsed || parsed.repeatedSecurity) return false;
   const lines = text.split('\n');
   const { findings } = parsed;
   const heading = findings.length

@@ -3016,8 +3016,11 @@ export function reviewPrOperation({
         const skippedSeats = [];
         // Asked of each finding as written, before any step below shortens it; the verdict carries the answer.
         let securityRaised = false;
+        // A seat that gave no findings list did not say "no".
+        let everyListGiven = true;
         for (const seat of seats) {
           const answer = seat.answer && typeof seat.answer === 'object' ? seat.answer : {};
+          everyListGiven &&= Array.isArray(answer.findings);
           securityRaised ||= Array.isArray(answer.findings) && answer.findings.some((f) => rawCouldBeSecurity(f, seat.lens));
           if (answer.skipped && !ADVISORY_SEAT_STEPS.includes(seat.step)) {
             throw new Error(`blocked-on-infra: mandatory seat ${seat.step} skipped; retry when the provider recovers`);
@@ -3176,10 +3179,12 @@ export function reviewPrOperation({
         // Ruling review.fastUntilRelease20261226, patch 2 — on a change with no way in, cosmetic and degraded findings,
         // missing tests and owed prevention are accepted now and repaired afterwards. A referral about a missing test
         // alone, and not held, is dropped (only when the list is used: follow-ups or `changes`); any other referral goes as today.
+        // Left out when unsaid: every reader needs an explicit `false`.
+        const securityAnswer = securityRaised || everyListGiven ? { securityRaised } : {};
         const noWayIn = [VERDICTS.CHANGES, VERDICTS.ACCEPT, VERDICTS.PREVENTION_OUTSTANDING].includes(panelVerdict)
           && readRedTeamProbes({ env: process.env }).value.skipNoWayIn === true
           && followUpOnly({ repo: read.repo, read, referrals,
-            verdict: { verdict: panelVerdict, lenses, findings, deferredAdvisory, securityRaised } })
+            verdict: { verdict: panelVerdict, lenses, findings, deferredAdvisory, ...securityAnswer } })
           // Only a stored history that is proven clean lets the lighter rule apply; unreadable or missing holds.
           && !redTeamMayHaveBrokenPr({ pr: read.pr, repo: read.repo });
         const referred = noWayIn ? referrals.filter((r) => !(missingTestOnly(r.original) && !holdsNoWayIn(r.original))) : referrals;
@@ -3215,7 +3220,7 @@ export function reviewPrOperation({
           ...(retiredOnOneAnswer.length ? { uncorroboratedRetirements: retiredOnOneAnswer } : {}),
           ...(acceptHeld ? { acceptHeld: true } : {}),
           // Read by the comment's mark and the red-team exemption; both need an explicit `false`.
-          securityRaised,
+          ...securityAnswer,
           // #4815 — the confirmation turn's recorded outcomes (`reproduced` / `not-reproduced`, never `failed`) for the referral
           // record, and the claims it turned into advisory notes. Both absent when no tool-less seat made a qualifying claim, so a
           // run without one is byte-identical to before.

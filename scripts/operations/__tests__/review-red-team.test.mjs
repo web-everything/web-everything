@@ -504,6 +504,28 @@ describe('x00g3tt — a clean seat row never strands an unfinished effect (PR #2
     expect(r.comment.body).toContain(`   - Security: ${shown}\n`);
   });
 
+  const olderRow = (over = {}, finding = {}) => ({
+    dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: RED_TEAM_SEAT.seat, status: 'ok',
+    provider: 'codex', model: 'm', callId: 'call-1', rev: REV, pr: 5, repo: REPO, recheckStatus: 'ok', foldedVerdict: 'accept',
+    confirmedMissCount: 0, findingsCount: 1,
+    findings: [{ ...BREAK, confirmedByRecheck: false, filesRead: ['x.mjs'], recheckOutcome: 'not confirmed', ...finding }], ...over,
+  });
+
+  it('a resumed older row without a stored security answer stays unsure', async () => {
+    const prior = olderRow();
+    const { io } = fakeIo({ readRecords: () => [prior] });
+    const r = await run(io);
+    expect(r.status).toBe('resumed');
+    expect(r.comment.body).not.toContain('- Security:');
+    expect(hadSecurityFinding([{ author: { login: 'web-everything' }, body: r.comment.body }])).toBe(true);
+    expect(redTeamBrokePr([prior], 5, REPO)).toBe(true);
+  });
+
+  it('a resumed row that left findings out marks the kept ones as possible', async () => {
+    const { io } = fakeIo({ readRecords: () => [olderRow({ droppedFindings: 1 }, { couldBeSecurity: false })] });
+    expect((await run(io)).comment.body).toContain('   - Security: possible\n');
+  });
+
   // The category and every other field are harmless; only one reviewer's class basis names security.
   const basis = (findingClass, classBasis) => ({ findingClass, classBasis });
   const PRINTED = 'the token is printed';
