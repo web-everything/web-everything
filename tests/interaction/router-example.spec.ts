@@ -1370,6 +1370,25 @@ test.describe('a step ends the visit under way and comes to nothing: the visit s
     });
   });
 
+  test('the person chooses to stay when the browser asks: a first load stays ended until the next step', async ({ page }) => {
+    await open(page, '/app/asked', { first: () => { (window as any).prepare = (t: any) => { t.answer = t.wait; }; } });
+    await waiting(page, 1);
+    await page.evaluate(() => {
+      addEventListener('beforeunload', (event) => event.preventDefault(), { once: true });
+      document.body.insertAdjacentHTML('afterbegin', '<a id="out" href="https://other.example/slow">out</a>');
+    });
+    const kinds: string[] = [];
+    page.once('dialog', (dialog) => { kinds.push(dialog.type()); void dialog.dismiss(); });
+    await page.locator('#out').click({ noWaitAfter: true }); // a real click: the browser asks only a person who has used the page
+    await poll(() => kinds).toEqual(['beforeunload']);
+    await settled(page);
+    await answer(page, 0, true); // too late: this visit is over
+    await settled(page);
+    expect([await opened(page), await views(page), await path(page)]).toEqual([1, [''], '/app/asked']);
+    await go(page, '/app/b');
+    await shows(page, 'b');
+  });
+
   test('a download', async ({ page }) => {
     await visiting(page);
     await pressLink(page, { href: '/app/file', download: 'x.txt' });
@@ -3655,6 +3674,40 @@ test.describe('a view that is taken out of the document', () => {
       await settled(page);
       expect([await views(page), await page.locator('#typed').count()]).toEqual([['leave'], 1]);
     });
+  }
+
+  for (const moves of [false, true]) {
+    for (const says of ['false', '"/app/b"', 'true']) {
+      for (const under of ['/app/asked', '/app/loaded']) {
+        test(`a leave guard starts a download${moves ? ', moves the view' : ''} and answers ${says}: ${under} under way`, async ({ page }) => {
+          await open(page, '/app/leave');
+          await shows(page, 'leave');
+          await page.evaluate(() => { document.querySelector('route-view h1')!.insertAdjacentHTML('beforeend', '<b id="typed"></b>'); });
+          await set(page, 'answer', 't.wait');
+          await set(page, 'load', 't.wait');
+          await start(page, under);
+          await waiting(page, 1);
+          const before = await path(page);
+          await set(page, 'leave', `() => {
+            t.asked2 = (t.asked2 ?? 0) + 1;
+            const link = Object.assign(document.createElement('a'), { href: '/app/file', download: 'x.txt' });
+            document.body.append(link); link.click(); link.remove();
+            ${moves ? 'document.body.append(document.querySelector("route-view"));' : ''}
+            return ${says};
+          }`);
+          await start(page, '/app/a');
+          await settled(page);
+          expect(await read(page, 'asked2')).toBe(1);
+          expect([await views(page), await path(page), await page.locator('#typed').count()]).toEqual([['leave'], before, 1]);
+          const again = says === 'true'; // after a yes the ended visit starts again, as after any download
+          expect(await opened(page)).toBe(again ? 2 : 1);
+          await page.evaluate((value) => { for (const one of (window as any).t.open) one.resolve(value); }, under === '/app/asked' ? true : 'late');
+          await settled(page);
+          if (again) await shows(page, under.slice(5));
+          else expect([await views(page), await page.locator('#typed').count()]).toEqual([['leave'], 1]);
+        });
+      }
+    }
   }
 
   test('starts the visit under way again when the leave guard moves it and says yes, and the step is then cancelled', async ({ page }) => {
