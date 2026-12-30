@@ -152,7 +152,7 @@ describe('runRedTeam — the pass itself honours the advisory accept and stays o
   it('the same head is never run twice: a prior clean row for (pr, head) resumes without a new model call', async () => {
     const prior = {
       v: 1, dispatchKind: 'review-seat', seat: 'red-team', lens: 'red-team', pr: 4722, repo: REPO, rev: HEAD_2,
-      redTeamCallId: 'call-0', status: 'ok', provider: 'codex', model: 'm', findings: [], foldedVerdict: 'accept', confirmedMissCount: 0,
+      redTeamCallId: 'call-0', status: 'ok', provider: 'codex', model: 'm', findings: [], findingsCount: 0, foldedVerdict: 'accept', confirmedMissCount: 0,
       scoredAt: new Date(NOW).toISOString(),
     };
     const { io, calls } = seatIo([prior]);

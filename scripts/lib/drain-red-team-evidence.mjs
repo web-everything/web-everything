@@ -29,11 +29,10 @@ export function pidExistence(pid, kill = (p, s) => process.kill(p, s)) {
     throw Error(`pid existence unknown: ${error?.code ?? 'unreadable'}`);
   }
 }
-import { redTeamEnabled, redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
+import { redTeamEnabled, redTeamOwedFor, redTeamCardOnly, finishedWholeRedTeamSeat, wholeRedTeamPass } from './review-red-team-policy.mjs';
 import { readRedTeamProbes, redTeamForHead, redTeamResultCommentForHead, readConfirmedBreaks, readRedTeamDisposition, redTeamHoldPendingOnly } from './red-team-gate.mjs';
 import { readSealedStatus } from './red-team-sealed-status.mjs';
 import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
-import { completedRedTeamSeat } from './red-team-run-result.mjs';
 import { latestAcceptRecord } from './accept-carry-forward.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
 
@@ -1220,8 +1219,8 @@ export function readDrainRedTeamEvidence({ repo, pr, head, env = process.env,
   const seats = readScorecards().filter(row => row.dispatchKind === 'review-seat' && row.seat === 'red-team'
     && row.repo === repo && Number(row.pr) === Number(pr) && row.rev === head);
   const recorded = seats.length > 0;
-  const seatEvidence = { seatRecorded: recorded, completedRecorded: seats.some(completedRedTeamSeat),
-    failedSeatCount: seats.filter(row => !completedRedTeamSeat(row)).length };
+  const seatEvidence = { seatRecorded: recorded, completedRecorded: Boolean(wholeRedTeamPass(seats)),
+    failedSeatCount: seats.filter(row => !finishedWholeRedTeamSeat(row)).length };
   // The parse cap covers historical and recovery fallbacks too.
   const latestRun = lookup ?? reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, scanSettings, warn, now });
   // The review loop applies the accept labels before the job can write a status, so a persisted accepting run that
