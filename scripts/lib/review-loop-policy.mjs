@@ -1333,12 +1333,13 @@ export function buildRoundCardsFilingInput({ repo, pr, head = null, decision, qu
  * while they fit one, and when the set has one that is not in `done`, all of them are built again: a second line is
  * better than a finding that gets no card.
  * @param {{repo: string, pr: number|string, head?: string|null, decision: object, queue?: string,
- *   fits: (input: object) => boolean, done?: Set<string>}} o
+ *   fits: (input: object) => boolean, done?: Set<string>, keys?: string[]}} o  `keys` are the findings' keys where they
+ *   were set elsewhere (findings put together from several runs); by default they are read off the set itself.
  * @returns {Array<{input: object, cards: object[], keys: string[], fingerprint: string, tooLarge?: true}>}
  */
-export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, queue, fits, done = new Set() }) {
+export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, queue, fits, done = new Set(), keys: given }) {
   const every = Array.isArray(decision?.cards) ? decision.cards : [];
-  const everyKey = roundCardsFindingKeys(every);
+  const everyKey = given ?? roundCardsFindingKeys(every);
   const keyOf = new Map(every.map((f, i) => [f, everyKey[i]]));
   const identity = (key) => key.split('.')[0];
   const open = new Set(everyKey.filter((k) => !done.has(k)).map(identity));
