@@ -34,10 +34,27 @@ export function defaultFetchOpenPrs({ repo = null, exec = runGhSync, readComment
   return enrichPrsWithCompleteComments(parsed, { repo, accounts, ...(readComments ? { readComments } : {}) });
 }
 
+/** Marks a list carries as non-enumerable properties, which plain JSON would drop. */
+const LIST_FLAGS = ['discoveryIncomplete', 'sampled'];
+
+/** The snapshot file's text: the bare rows, or `{prs, <flag>: true}` when the list carries a mark. */
+export function serializePrsSnapshot(prs) {
+  const flags = LIST_FLAGS.filter(flag => prs?.[flag] === true);
+  return JSON.stringify(flags.length ? { prs, ...Object.fromEntries(flags.map(flag => [flag, true])) } : prs);
+}
+
+/** The reverse of {@link serializePrsSnapshot}; a bare array (no mark, or an older file) comes back as it is. */
+export function parsePrsSnapshot(text) {
+  const parsed = JSON.parse(text);
+  if (!Array.isArray(parsed?.prs)) return parsed;
+  for (const flag of LIST_FLAGS) if (parsed[flag] === true) Object.defineProperty(parsed.prs, flag, { value: true });
+  return parsed.prs;
+}
+
 /** A missing, malformed, or non-array snapshot is an empty safe list, never another network read. */
 export function readPrsFromFile(path, { readFile = readFileSync } = {}) {
   try {
-    const parsed = JSON.parse(readFile(path, 'utf8'));
+    const parsed = parsePrsSnapshot(readFile(path, 'utf8'));
     return Array.isArray(parsed) ? parsed : [];
   } catch {
     return [];

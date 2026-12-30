@@ -24,7 +24,7 @@ import { writeJsonAtomic, withFileLock } from '../lib/atomic-json-file.mjs';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
 import {
   mainCiRedSettings, mainRedState, findOwner, findOwnerPrs, isRedLongEnough, decideOwner, planCombinedFix, combineKey, buildCombineBrief, buildOwnerBrief, ownerSessionSlug, classifyRun,
-  planPriority, admitMainFixDispatch, planMainCiRerun, FLAKE_RERUN_ROUNDS,
+  planPriority, admitMainFixDispatch, planMainCiRerun, FLAKE_RERUN_ROUNDS, heldOwnerCandidates,
   mainCiRedSettingSource, assessOwnerProgress, planEscalation, planStalledRecovery,
 } from './main-ci-red-core.mjs';
 import { writeMainRedPriority, writeMainRedState } from '../lib/main-red-priority.mjs';
@@ -212,6 +212,8 @@ export async function probeAndOwnMainCi({
   const prs = readPrs();
   const ownerPrs = prs === null ? [] : findOwnerPrs({ firstRed: state.firstRed, prs, settings });
   const priority = prs === null ? null : planPriority({ state, ownerPrs, now, settings });
+  // A possible owner with an unreadable author: the set of fix PRs is not fully known this tick.
+  const ownersHeld = prs !== null && heldOwnerCandidates({ firstRed: state.firstRed, prs, settings }).length > 0;
   // card 302: read each owner PR's CI once, shared with the combine rule.
   const ciRead = new Map();
   const ownerCi = (pr) => {
@@ -229,7 +231,7 @@ export async function probeAndOwnMainCi({
     const progressState = { ...state, firstRed: { ...state.firstRed, attempt: firstRun?.attempt,
       rerunRequested: Object.hasOwn(reruns, state.firstRed.runId) } };
     const full = new Map((prs || []).map((pr) => [Number(pr.number), pr]));
-    const progressPrs = prs === null ? null : ownerPrs.map((pr) => {
+    const progressPrs = prs === null || ownersHeld ? null :ownerPrs.map((pr) => {
       const p = full.get(pr.number) ?? pr;
       return { ...pr, createdAt: p.createdAt, ci: ownerCi(p) };
     });
@@ -251,13 +253,14 @@ export async function probeAndOwnMainCi({
   };
   // Several fix PRs (one per red cause) can deadlock — each failing CI on the other's cause (live 2026-10-08).
   let combine = null;
-  if (priority && settings.mainCiRedCombineFixPrs && ownerPrs.length >= 2) {
+  if (priority && !ownersHeld && settings.mainCiRedCombineFixPrs && ownerPrs.length >= 2) {
     const full = new Map((prs || []).map((p) => [Number(p.number), p]));
     const fixPrs = ownerPrs.map((o) => { const p = full.get(o.number) ?? o; return { number: o.number, createdAt: p.createdAt, headRefName: p.headRefName ?? null, ci: ownerCi(p) }; });
     combine = planCombinedFix({ mainFailingJobs: probe.failing?.jobs ?? [], fixPrs, summaryJobs: settings.mainCiRedSummaryJobs });
     if (combine.owedElsewhere.length || combine.deadlock) priority.combine = combine;
   }
-  if (prs !== null && !dryRun) publishPriority(priority);
+  // With nobody readable and a possible owner held, the published priority is left as it is, never cleared.
+  if (prs !== null && !dryRun && !(ownersHeld && !priority)) publishPriority(priority);
   base.priority = priority;
   // One read of the dispatch gates per tick, shared by the combine session and the owner.
   let gateRead = null;

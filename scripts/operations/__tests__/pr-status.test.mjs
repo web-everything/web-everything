@@ -290,6 +290,15 @@ describe('the io shell', () => {
     expect(() => read({ repo: 'o/r' })).toThrow(/network unreachable/);
   });
 
+  it('fails the read when comment-account lookup fails', () => {
+    const read = createPrReader({ reconcile: true, run: (_bin, argv) => {
+      if (argv[0] === 'api') throw new Error('gh: account lookup down');
+      if (argv.includes('comments')) return JSON.stringify({ comments: [{ id: 'IC_unread_account', body: 'note', author: { login: 'web-everything' } }] });
+      return JSON.stringify([{ number: 1, title: 't', labels: [], state: 'OPEN', headRefOid: 'abc123' }]);
+    } });
+    expect(() => read({ repo: 'o/r' })).toThrow(/account lookup down/);
+  });
+
   it('reads a PR and its head-keyed checks through one injected runner', () => {
     const seen = [];
     const read = createPrReader({ run: (_bin, argv) => {

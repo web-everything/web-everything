@@ -4,8 +4,8 @@
  *   names (type and number), and the readers in front of them read that account. A reader failure holds.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { withAuthorAccounts, withListedCommentAccounts } from '../comment-accounts.mjs';
-import { isTrustedPrAuthor } from '../../conveyor/main-ci-red-core.mjs';
+import { withAuthorAccounts, withListedAuthorAccountsPerPr, withListedCommentAccounts } from '../comment-accounts.mjs';
+import { isTrustedPrAuthor, decideOwner, findOwnerPrs, heldOwnerCandidates, MAIN_CI_RED_DEFAULTS } from '../../conveyor/main-ci-red-core.mjs';
 import { readOpenPrsForOwner } from '../../conveyor/main-ci-red-probe.mjs';
 import { isTrustedSupersedeAuthor } from '../../conveyor/supersede-rule.mjs';
 import { parseLatestHumanClearedSha, buildClearedHumanMarker, buildReviewedShaMarker } from '../review-escalation.mjs';
@@ -42,12 +42,44 @@ describe('a PR author', () => {
       if (args[0] === 'api') throw new Error('gh down');
       return JSON.stringify([{ ...row, id: 'PR_owner_2' }]);
     };
-    expect(readOpenPrsForOwner({ exec: down })).toBeNull();
+    const held = readOpenPrsForOwner({ exec: down });
+    expect(held.map((pr) => pr.accountsUnreadable)).toEqual([true]);
+    expect(isTrustedPrAuthor(held[0])).toBe(false);
+  });
+  it('an unreadable author holds only its own row; while it could be the owner, ownership is unknown', () => {
+    const rows = [1, 2].map((number) => ({ number, id: `PR_owner_part_${number}`, headRefName: `lane/main-fix-${number}`, author: { login: 'app/web-everything' } }));
+    const exec = (_file, args) => {
+      if (args[0] !== 'api') return JSON.stringify(rows);
+      if (args.includes(`ids[]=${rows[0].id}`)) throw new Error('gh down');
+      return JSON.stringify({ data: { nodes: [{ id: rows[1].id, author: BOT }], repository: { nameWithOwner: 'web-everything/web-everything' } } });
+    };
+    const prs = readOpenPrsForOwner({ exec });
+    expect(prs.map((pr) => pr.accountsUnreadable === true)).toEqual([true, false]);
+    expect(isTrustedPrAuthor(prs[1])).toBe(true);
+    const state = { status: 'red', firstRed: { sha: 'b'.repeat(40), createdAt: '2026-01-01T00:00:00Z' }, redSinceMs: 0 };
+    const settings = { ...MAIN_CI_RED_DEFAULTS, mainCiRedEnabled: true, mainCiRedOwnerDispatch: true, mainCiRedThresholdMs: 0 };
+    const only = [prs[0]];
+    expect(findOwnerPrs({ firstRed: state.firstRed, prs: only, settings })).toEqual([]);
+    expect(heldOwnerCandidates({ firstRed: state.firstRed, prs: only, settings }).map((pr) => pr.number)).toEqual([1]);
+    expect(decideOwner({ state, now: Date.parse('2026-01-02T00:00:00Z'), settings, prs: only })).toMatchObject({ owed: false, reason: 'owner-unknown' });
+    expect(findOwnerPrs({ firstRed: state.firstRed, prs, settings }).map((pr) => pr.number)).toEqual([2]);
+  });
+  it.each([['no', undefined], ['an empty', ''], ['an unusable', 7]])('holds a row of a listed login with %s node id, and no other', (_what, id) => {
+    const gh = vi.fn();
+    const row = { number: 1, ...(id === undefined ? {} : { id }), author: { login: 'web-everything' } };
+    const stranger = { ...row, number: 2, author: { login: 'someone' } };
+    const numbered = { ...row, number: 3, author: { login: 'web-everything', ...BOT } };
+    const rows = withListedAuthorAccountsPerPr([row, stranger, numbered], { gh, repo: 'o/r' });
+    expect(rows.map((pr) => pr.accountsUnreadable === true)).toEqual([true, false, false]);
+    expect(gh).not.toHaveBeenCalled();
+  });
+  it('needs a repository', () => {
+    expect(() => withAuthorAccounts([], { gh: vi.fn() })).toThrow(/need a repository/);
   });
   it('asks nothing for an author whose name is not listed', () => {
     const gh = vi.fn();
     const rows = [{ id: 'PR_owner_3', author: { login: 'someone' } }];
-    expect(withAuthorAccounts(rows, { gh })).toBe(rows);
+    expect(withAuthorAccounts(rows, { gh, repo: 'o/r' })).toBe(rows);
     expect(gh).not.toHaveBeenCalled();
   });
 });

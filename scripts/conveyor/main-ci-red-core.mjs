@@ -583,6 +583,16 @@ export function findOwner({ firstRed, prs = [], agents = [], ledger = {}, settin
 }
 
 /**
+ * PRs that would own this red window if their author were ours, but whose author account could not be read. They own
+ * nothing; while one is open, "nobody owns it" is not known. PURE.
+ */
+export function heldOwnerCandidates({ firstRed, prs = [], settings = MAIN_CI_RED_DEFAULTS }) {
+  const held = (prs || []).filter((pr) => pr?.accountsUnreadable);
+  if (!held.length) return [];
+  return findOwnerPrs({ firstRed, prs: held, settings: { ...settings, mainCiRedOwnerRequireTrustedAuthor: false } });
+}
+
+/**
  * Is an owner owed for main's current break? PURE. `prs === null` means the open-PR read failed: ownership is then
  * unknown and nothing is dispatched (never risk a duplicate on a blind read).
  * @param {{state:object, now:number, settings:object, owner:object|null, prs:Array|null, killed?:boolean,
@@ -597,6 +607,7 @@ export function decideOwner({ state, now, settings = MAIN_CI_RED_DEFAULTS, owner
   if (!isRedLongEnough(state, { now, thresholdMs: settings.mainCiRedThresholdMs })) return { owed: false, reason: 'below-threshold' };
   if (prs === null) return { owed: false, reason: 'owner-unknown', why: 'open PRs unreadable' };
   if (owner) return { owed: false, reason: 'owned', why: `${owner.kind} ${owner.ref}` };
+  if (heldOwnerCandidates({ firstRed: state.firstRed, prs, settings }).length) return { owed: false, reason: 'owner-unknown', why: 'PR author account unreadable' };
   const adm = admitMainFixDispatch({ killed, fixGate, settings });
   if (!adm.admit) return { owed: false, reason: adm.reason, ...(adm.why ? { why: adm.why } : {}) };
   return adm.why ? { owed: true, reason: 'owed', why: adm.why } : { owed: true, reason: 'owed' };

@@ -23,6 +23,7 @@ import { appendDaemonEvent } from '../lib/daemon-events.mjs';
 import { hasReviewLabel, REVIEW_LABELS, scoreEscalation } from '../lib/review-escalation.mjs';
 import { DECLARED_REQUIRED_STATUS_CHECKS } from '../lib/required-status-checks.mjs';
 import { parsedGh, readableRows, withListedCommentAccountsPerPr } from '../lib/comment-accounts.mjs';
+import { parsePrsSnapshot } from './open-pr-fetch.mjs';
 
 export const R11_REASON = 'Standing delegation R11 (operator chalbert, Claude Code chat 2026-10-21 21:50 ET): "Ok, I allow you to approve any of those until this is changed"';
 export const MODES = Object.freeze(['off', 'shadow', 'on']);
@@ -179,7 +180,7 @@ async function main(argv) {
   const prsFile = argv.find((a) => a.startsWith('--prs-file='))?.slice('--prs-file='.length);
   const repo = argv.find((a) => a.startsWith('--repo='))?.slice('--repo='.length) || ghRepoSlug('we');
   const modeArg = argv.find((a) => a.startsWith('--mode='))?.slice('--mode='.length);
-  const prs = prsFile ? JSON.parse(readFileSync(prsFile, 'utf8')) : defaultListPrs({ repo });
+  const prs = prsFile ? parsePrsSnapshot(readFileSync(prsFile, 'utf8')) : defaultListPrs({ repo });
   const resolved = loadDelegatedClearHumanMode();
   const mode = modeArg || resolved.value;
   process.stderr.write(`delegatedClearHuman.mode=${mode} (${modeArg ? 'flag' : resolved.source})\n`);

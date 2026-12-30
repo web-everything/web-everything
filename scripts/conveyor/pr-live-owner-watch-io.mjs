@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { DECISION_WINDOW_MS, LIVE_OWNER_DEFAULTS, MAX_HOOK_GAPS, NOTIFY_MAX_WINDOW_MS, processLive } from './pr-live-owner-watch.mjs';
 import { handoffHome } from '../lib/handoff-path.mjs';
-import { withAuthorAccounts } from '../lib/comment-accounts.mjs';
+import { withListedAuthorAccountsPerPr } from '../lib/comment-accounts.mjs';
 import { cascadePolicy, readPlatformPreferences } from '../lib/policy-cascade.mjs';
 import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { CONSTELLATION_REPOS, DEFAULT_REPO_KEY, repoKeyForSlug } from '../lib/constellation-repos.mjs';
@@ -294,7 +294,7 @@ export async function createLiveOwnerWatchIo({ env = process.env, now = Date.now
       }
       if (!Array.isArray(prs) || prs.some(p => !Array.isArray(p.labels) || !Array.isArray(p.statusCheckRollup)
         || !/^[a-f0-9]{40}$/i.test(p.headRefOid ?? ''))) throw Error('PR facts incomplete');
-      return withAuthorAccounts(prs, { gh: readGh, repo }).map(p => ({ ...p, repo }));
+      return withListedAuthorAccountsPerPr(prs, { gh: readGh, repo }).map(p => ({ ...p, repo }));
     },
     readEvidence,
     async checkAdmission(pr) {

@@ -176,6 +176,8 @@ export async function runLiveOwnerWatchPass({ now = Date.now(), env = process.en
     const classified = [];
     for (const pr of prs) {
       if (pr.isDraft) continue;
+      // Only this PR is held: its author account could not be read, so no step is planned for it this pass.
+      if (pr.accountsUnreadable) { result.held.push({ pr: pr.number, reason: 'author account unreadable; retry next pass' }); continue; }
       if (!inBudget()) { result.held.push({ pr: pr.number, reason: 'tick budget exhausted; operator inspection required' }); break; }
       const sweepHandled = sweep.records.some(r => `${r.repo}#${r.pr}` === keyOf(pr) && ['intent', 'did'].includes(r.phase) && recent(r, now));
       if (sweepHandled) { result.held.push({ pr: pr.number, reason: 'stall-sweep handled this hour' }); continue; }

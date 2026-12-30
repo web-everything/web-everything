@@ -393,6 +393,21 @@ describe('portable feed IO and settings', () => {
     expect(steps({})).toEqual(['review-dispatch', 'review-dispatch']);
     expect(steps({ validatorAvailable: true })).toEqual(['validate-data-refresh', 'review-dispatch']);
   });
+  it('continues readable PR actions when another author account is unreadable', async () => {
+    const row = number => ({ number, id: `PR_part_read_${number}`, headRefOid: 'a'.repeat(40), labels: [{ name: 'review:pending' }],
+      isDraft: false, mergeable: 'MERGEABLE', statusCheckRollup: [], author: { login: 'app/web-everything', is_bot: true } });
+    const { io } = await localIo({ readGhText: args => {
+      if (args[0] === 'pr') return JSON.stringify([row(1), row(2)]);
+      if (args.includes('ids[]=PR_part_read_1')) throw new Error('gh down');
+      return JSON.stringify({ data: { repository: { nameWithOwner: pr().repo },
+        nodes: [{ id: 'PR_part_read_2', author: { __typename: 'Bot', databaseId: 332649731 } }] } });
+    } });
+    const h = harness([], { listPRs: io.listPRs });
+    const result = await h.run();
+    expect(result.actions.filter(a => a.phase === 'did').map(a => [a.pr, a.action])).toEqual([[2, 'review-dispatch']]);
+    expect(result.held).toContainEqual({ pr: 1, reason: expect.stringContaining('author account unreadable') });
+    expect(h.io.execute).toHaveBeenCalledTimes(1);
+  });
   it('reads the existing human + JSON feed format as a byte tail', () => {
     const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'live-owner-')); dirs.push(dir);
     const path = join(dir, 'events.jsonl'), line = 'NEEDS-YOU repo#0 live-owner-watch: NO-MERGE {"at":"2026-11-10T18:00:00Z","kind":"live-owner-watch"}';

@@ -236,6 +236,18 @@ describe('stale base fact reader', () => {
     expect(readStaleBaseFacts(d.input).decision.why).toMatch(/unreadable/);
     expect(d.exec).toHaveBeenCalledTimes(2); expect(d.readMainRuns).not.toHaveBeenCalled();
   });
+  it('holds refresh when comment-account lookup fails', () => {
+    const d = fixture({ comments: [{ id: 'IC_unread_account', body: 'note', author: { login: 'web-everything' } }] });
+    const original = d.exec.getMockImplementation();
+    d.exec.mockImplementation((cmd, args, opts) => {
+      if (args[1] === 'graphql') throw new Error('gh down');
+      return original(cmd, args, opts);
+    });
+    const result = readStaleBaseFacts(d.input);
+    expect(result.facts.budgetSpent).toBeNull();
+    expect(result.decision.owed).toBe(false);
+    expect(d.readMainRuns).not.toHaveBeenCalled();
+  });
   it('stops before main reads when a trusted onto marker spends the budget', () => {
     const body = buildStaleBaseComment({ head: sha, mergeBase: 'd'.repeat(40), onto: sha, via: 'main-green', outcome: 'error' });
     const d = fixture({ comments: [{ body, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] });

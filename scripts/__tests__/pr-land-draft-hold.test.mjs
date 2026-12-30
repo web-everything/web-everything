@@ -502,6 +502,14 @@ describe('OPDW real held-draft producer CLI', () => {
     if(flag==='finalFails')expect(r.result.observed.stale).toBe(true);
   });
   it('OPDW16b unread fields stay unknown after a labels-only read',()=>{const r=fixture({commentsFail:true}).run();refused(r,'draft-park-unconfirmed');expect(r.result.observed).toEqual({isDraft:'unknown',holdLabel:true,marker:'unknown',stale:true});});
+  it('a draft read with an unreadable comment account fails: refused, and nothing is lifted',()=>{
+    const marker={id:'IC_unread_account',body:'<!-- operator-park -->',author:{login:'fixture-operator'}};
+    const r=fixture({rows:[row()],labels:[hold],comments:[marker]}).run();
+    expect(ghCalls(r).some(a=>a[1]==='graphql')).toBe(true);
+    expect(r.status,r.stderr).toBe(3);
+    expect(r.result.observed).toMatchObject({stale:true});
+    expect(ghCalls(r).filter(a=>['ready','merge','comment'].includes(a[1]))).toEqual([]);
+  });
   it('OPDW16 no successful read reports unknown',()=>{const r=fixture({viewFails:true}).run();refused(r,'draft-hold-not-confirmed');expect(r.result.observed).toBe('unknown');});
   it('OPDW18 park label failure still reports a confirmed held draft',()=>{const r=fixture({parkFails:true}).run();expect(r.status).toBe(0);expect(classifySubmit(r)).toMatchObject({outcome:'opened',labelStep:'missing',draft:true,draftHold:true});});
   it('OPDW9 existing ready refuses without push, label, comment, body or admission writes',()=>{const r=fixture({rows:[row(9,{isDraft:false})]}).run();refused(r,'draft-existing-ready');expect(r.result.pr).toBe(9);expect(writes(r)).toEqual([]);});

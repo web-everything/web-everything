@@ -123,17 +123,19 @@ export const parsedGh = (exec) => (args) => JSON.parse(String(exec('gh', args,
   { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 64 * 1024 * 1024 })));
 
 /** `gh pr list --json author` names an App as `app/<slug>`; the trust list holds the slug. Only picks what to look up. */
-const needsAuthorLookup = (pr) => typeof pr?.id === 'string' && pr.id !== '' && accountFacts(pr)?.id === undefined
-  && typeof pr.author?.login === 'string'
+const unnumberedListedAuthor = (pr) => Boolean(pr) && accountFacts(pr)?.id === undefined && typeof pr.author?.login === 'string'
   && isTrustedMarkerAuthor({ author: { login: pr.author.login.replace(/^app\//i, '') } });
+const needsAuthorLookup = (pr) => typeof pr?.id === 'string' && pr.id !== '' && unnumberedListedAuthor(pr);
 
 /**
  * PR rows read with `--json …,id,author`, with `author.__typename` and `author.databaseId` added the same way. A row
  * without its node `id` stays as read, so it carries no account number and no deciding place counts it.
  * @param {Array<object>|null|undefined} prs
- * @param {{gh:(args:string[])=>object, repo?:string|null, cache?:Map<string, object>}} o `repo` as above.
+ * @param {{gh:(args:string[])=>object, repo:string, cache?:Map<string, object>}} o `repo` is the `owner/name` the
+ *   rows come from. It is required: it picks the sign-in and the answer is checked against it.
  */
-export function withAuthorAccounts(prs, { gh, repo = null, cache = answered }) {
+export function withAuthorAccounts(prs, { gh, repo, cache = answered }) {
+  requireRepo(repo);
   if (!Array.isArray(prs)) return prs;
   const wanted = prs.filter(needsAuthorLookup);
   if (!wanted.length) return prs;
@@ -143,5 +145,24 @@ export function withAuthorAccounts(prs, { gh, repo = null, cache = answered }) {
     const account = cache.get(pr.id);
     if (!account) throw new Error('PR author accounts incomplete');
     return { ...pr, author: { ...pr.author, ...account } };
+  });
+}
+
+function requireRepo(repo) {
+  if (typeof repo !== 'string' || !repo) throw new Error('PR author accounts need a repository (owner/name)');
+}
+
+/**
+ * As {@link withAuthorAccounts} for a list, but an account that cannot be read holds only its own PR: that row stays
+ * in the list without an account number, marked `accountsUnreadable: true`, so it never counts as ours. A row with a
+ * listed login and no node `id` to look it up by is such a row too.
+ */
+export function withListedAuthorAccountsPerPr(prs, o) {
+  requireRepo(o?.repo);
+  if (!Array.isArray(prs)) return prs;
+  const held = (pr) => (unnumberedListedAuthor(pr) ? { ...pr, accountsUnreadable: true } : pr);
+  try { return withAuthorAccounts(prs, o).map(held); } catch { /* one row at a time below */ }
+  return prs.map((pr) => {
+    try { return held(withAuthorAccounts([pr], o)[0]); } catch { return { ...pr, accountsUnreadable: true }; }
   });
 }

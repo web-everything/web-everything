@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const CALL = /\b(withCommentAccounts|withListedCommentAccounts|withListedCommentAccountsPerPr|withAuthorAccounts)\(/g;
+const CALL = /\b(withCommentAccounts|withListedCommentAccounts|withListedCommentAccountsPerPr|withAuthorAccounts|withListedAuthorAccountsPerPr)\(/g;
 
 const SITES = {
   'conveyor/advisory-label-sweep.mjs': { withListedCommentAccountsPerPr: 1 },
@@ -17,9 +17,9 @@ const SITES = {
   'conveyor/convert-advisory-dispatch.mjs': { withCommentAccounts: 1 },
   'conveyor/delegated-clear-human.mjs': { withListedCommentAccountsPerPr: 1 },
   'conveyor/draft-promotion-loop.mjs': { withCommentAccounts: 1 },
-  'conveyor/main-ci-red-probe.mjs': { withAuthorAccounts: 1 },
+  'conveyor/main-ci-red-probe.mjs': { withListedAuthorAccountsPerPr: 1 },
   'conveyor/pr-comments-complete.mjs': { withCommentAccounts: 2 },
-  'conveyor/pr-live-owner-watch-io.mjs': { withAuthorAccounts: 1 },
+  'conveyor/pr-live-owner-watch-io.mjs': { withListedAuthorAccountsPerPr: 1 },
   'conveyor/prep-review-io.mjs': { withAuthorAccounts: 1 },
   'conveyor/ruling-needed-sweep.mjs': { withListedCommentAccountsPerPr: 1 },
   'conveyor/stale-base-refresh.mjs': { withCommentAccounts: 1 },
