@@ -116,7 +116,8 @@ describe('runFixCli', () => {
     const spawn = vi.fn(async () => {});
     const owed = { sha: null };
     const pendingRearm = {
-      read: vi.fn(() => (owed.sha ? { sha: owed.sha, at: 0 } : null)),
+      // A record the store would still hand out: written just now, after every request in these threads.
+      read: vi.fn(() => (owed.sha ? { sha: owed.sha, at: Date.now() } : null)),
       write: vi.fn((_r, _p, sha) => { owed.sha = sha; }),
       clear: vi.fn(() => { owed.sha = null; }),
     };
@@ -2440,6 +2441,8 @@ describe('the pending re-arm store', () => {
       s.write('o/r', 7, 'abc', 1000);
       expect(s.read('o/r', 7, 2000)).toMatchObject({ sha: 'abc' });
       expect(s.read('o/r', 7, 1000 + 8 * 24 * 3_600_000)).toBeNull();
+      expect(s.expired('o/r', 7, 1000 + 8 * 24 * 3_600_000)).toMatchObject({ sha: 'abc' });
+      expect(s.expired('o/r', 7, 2000)).toBeNull();
       s.clear('o/r', 7);
       expect(s.read('o/r', 7, 2000)).toBeNull();
     } finally { rmSync(dir, { recursive: true, force: true }); }

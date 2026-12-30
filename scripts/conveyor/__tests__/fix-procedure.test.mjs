@@ -12,7 +12,7 @@
  *      for the unknown kind).
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, sep } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -23,7 +23,7 @@ import {
   fixBegin, fixEnd, withAltBranchHint, repoKeyFromRemoteUrl, repoKeyForCheckout, DEFAULT_FIX_CLAIM_TTL_MINUTES,
   FIX_BEGIN_MARKER, FIX_END_MARKER, FIXING_LABEL, STOOD_DOWN_LABEL, parseGitPush, resolvePushDestination,
   fixBeginRefusalMessage, refuseHeldPush, parseGitPushes, resolvePushDestinations, pushTargetUnreliable,
-  isInfraStallCompletion, handClaimedPushToCi,
+  isInfraStallCompletion, handClaimedPushToCi, payDebtInOwnProcess,
 } from '../fix-procedure.mjs';
 import * as noCodeProcedure from '../fix-procedure.mjs';
 import { FIX_END_INFRA_STALL_PREFIX } from '../../lib/ruling-ledger.mjs';
@@ -43,6 +43,7 @@ import { runReconcilePromoteDraftDispatch } from '../../operations/promote-draft
 import { DISPATCH_EFFECT } from '../../operations/dispatch-lane.mjs';
 import { reason as guardReason, decide as guardDecide, computeFixClaimCtx } from '../../guard-bash.mjs';
 import { execFileSync } from 'node:child_process';
+import { keepAliveScript } from '../../lib/test-keepalive.mjs';
 
 let root;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'fix-procedure-test-')); });
@@ -614,6 +615,77 @@ describe('PR #3990 review — a permission-wall turn is an infra stall, not a fi
     const endComment = comments.find((c) => c.startsWith(FIX_END_MARKER));
     expect(endComment).toContain(FIX_END_INFRA_STALL_PREFIX);
   });
+});
+
+describe('fixBegin pays an owed repair hand-back before a repair', () => {
+  const begin = async (payDebt, more = {}) => {
+    const said = [], changed = [];
+    const labels = { ensureLabel() {}, setLabels: (...a) => changed.push(a), postComment: (_r, _p, body) => said.push(body) };
+    const gh = async (args) => (args[1] === 'view' ? JSON.stringify({ headRefOid: 'a'.repeat(40), state: 'OPEN', isDraft: false }) : '');
+    const r = await fixBegin({ repo: 'we', pr: 3991, who: 'fix-3991', sessionId: 'sess-3991', gh, labels, lockRoot: root, nowMs: T0, payDebt, ...more });
+    return { r, said, changed, claim: readLiveFixClaim({ repo: 'we', pr: 3991, lockRoot: root, nowMs: T0 }) };
+  };
+  const paidNothingNew = async () => ({ paid: true, newJob: false });
+
+  it('gives the claim back once when the debt is paid and nothing new came in', async () => {
+    let owed = true;
+    const payDebt = async () => { const paid = owed ? true : null; owed = false; return { paid, newJob: false }; };
+    const first = await begin(payDebt);
+    expect(first.r).toMatchObject({ ok: false, reason: 'earlier-repair-paid' });
+    expect(first.claim).toBeNull();
+    expect([first.said, first.changed]).toEqual([[], []]);
+    expect(fixBeginRefusalMessage(first.r)).toContain('run the same command again');
+    const second = await begin(payDebt);
+    expect(second.r.ok).toBe(true);
+    expect(second.claim).not.toBeNull();
+  });
+
+  it('never refuses over a debt it could not pay', async () => {
+    const out = await begin(async () => ({ paid: false, newJob: false }));
+    expect(out.r).toMatchObject({ ok: true, steps: expect.arrayContaining(['debt-unpaid']) });
+    expect(out.claim).not.toBeNull();
+  });
+
+  it('pays nothing on a begin that repeats its own, and keeps the claim', async () => {
+    await begin(async () => ({ paid: null, newJob: false }));
+    let asked = 0;
+    const again = await begin(async () => { asked += 1; return paidNothingNew(); });
+    expect(asked).toBe(0);
+    expect(again.r.ok).toBe(true);
+    expect(again.claim).not.toBeNull();
+  });
+
+  it('neither pays nor refuses on a withdrawal', async () => {
+    let asked = 0;
+    const out = await begin(async () => { asked += 1; return paidNothingNew(); }, { draft: true, reason: 'withdrawn' });
+    expect(asked).toBe(0);
+    expect(out.r).toMatchObject({ ok: true, draft: true });
+  });
+
+  it.each([
+    ['there is new work', async () => ({ paid: true, newJob: true })],
+    ['nothing was owed', async () => ({ paid: null, newJob: false })],
+    ['the payment could not run', async () => { throw new Error('boom'); }],
+  ])('keeps the claim when %s', async (_name, payDebt) => {
+    const out = await begin(payDebt);
+    expect(out.r.ok).toBe(true);
+    expect(out.claim).not.toBeNull();
+  });
+
+  it.each([
+    ['hangs', keepAliveScript({ maxLifetimeMs: 60_000 }), /ETIMEDOUT/],
+    ['prints no JSON', "console.log('not an answer');\n", /JSON/],
+  ])('is not blocked by a payment process that %s', async (_name, source, why) => {
+    const script = join(root, 'stand-in.mjs');
+    writeFileSync(script, source);
+    const started = Date.now();
+    const out = await begin(args => payDebtInOwnProcess(args, { script, timeoutMs: 2000 }));
+    expect(Date.now() - started).toBeLessThan(30_000);
+    expect(out.r.ok).toBe(true);
+    expect(out.r.steps.join()).toContain('pay-debt-failed');
+    expect(out.r.steps.join()).toMatch(why);
+    expect(out.claim).not.toBeNull();
+  }, 60_000);
 });
 
 describe('fixBegin / fixEnd — the IO shell', () => {

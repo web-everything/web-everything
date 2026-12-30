@@ -25,6 +25,7 @@
  * advisory finding already fixed" is a pure, script-decidable count over the PR's comments — it lives here as
  * a pure function the reconcile pass shells, never a rule the fix-agent brief re-derives in prose.
  */
+import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
@@ -118,6 +119,34 @@ export function buildAdvisoryFixComment({ actor = 'conveyor fix agent' } = {}) {
   ].join('\n');
 }
 
+/** The first line of the record of a repair whose note a newer one overtook before its mark was posted. It answers
+ *  nothing newer, so it does not open like a fixer's turn: of the thread readers, only the episode count reads it, and
+ *  an accept carried forward takes it for a machine note. */
+export const OVERTAKEN_REPAIR_MARKER = '🔔 conveyor — repair of an earlier advisory note, counted';
+
+/** The pre-ID key remains readable for repair records already posted or pending. */
+export function legacyAdvisoryNoteKey(c) {
+  return createHash('sha256').update(`${c?.createdAt}\n${c?.body}`).digest('hex');
+}
+
+/** Pure: distinct comment IDs remain distinct even when the timestamp and body coincide. */
+export function advisoryNoteKey(c) {
+  if (c?.id == null || c.id === '') return legacyAdvisoryNoteKey(c);
+  return createHash('sha256').update(JSON.stringify([c.id, c.createdAt, c.body])).digest('hex');
+}
+
+/** Pure: the record that the note `noteKey` names had its repair. */
+export function buildOvertakenRepairComment({ actor = 'conveyor fix agent', noteKey } = {}) {
+  return [
+    OVERTAKEN_REPAIR_MARKER,
+    '',
+    `${actor} pushed a repair for an earlier advisory note; a newer note arrived before it could be marked.`,
+    'This counts that repair towards the advisory limit. It does not answer the newer note.',
+    '',
+    `<!-- advisory-note: ${noteKey} -->`,
+  ].join('\n');
+}
+
 /**
  * we:scripts/conveyor/advisory-fix-mark.mjs#countCompletedAdvisoryEpisodes — xconv1-evidence follow-up
  * (web-everything/web-everything#2766/#2767, 2026-09-27): the advisory-fix CAP must count COMPLETED EPISODES (one
@@ -190,8 +219,27 @@ export function countCompletedAdvisoryEpisodes(comments) {
   // and it never fires at all once even one trusted note is still on the thread (the ordinary, healthy case
   // below is completely unchanged).
   if (noteIndices.length === 0) return Math.max(0, countAdvisoryFixComments(comments) - 1);
+  // A trusted record naming an overtaken note completes that note's episode, wherever it sits in the thread.
+  const overtaken = new Set(comments.flatMap(c => {
+    const body = typeof c?.body === 'string' ? c.body.trimStart() : '';
+    if (!body.startsWith(OVERTAKEN_REPAIR_MARKER) || !isTrustedMarkerAuthor(c)) return [];
+    return /<!-- advisory-note: ([a-f0-9]{64}) -->/.exec(body)?.[1] ?? [];
+  }));
+  // A retry after the key upgrade may publish the ID-specific form of a legacy record. Prefer the
+  // precise identity anywhere in the duplicate group, rather than charging its ambiguous alias too.
+  for (const index of noteIndices) {
+    const key = advisoryNoteKey(comments[index]);
+    const legacyKey = legacyAdvisoryNoteKey(comments[index]);
+    if (key !== legacyKey && overtaken.has(key)) overtaken.delete(legacyKey);
+  }
   let completed = 0;
   for (let k = 0; k < noteIndices.length; k += 1) {
+    const note = comments[noteIndices[k]];
+    // Consume records once: old keys (and ID-less reads) can ambiguously name several notes. Repeated
+    // publication of the same record still pays only one episode, including when both key formats exist.
+    const recorded = overtaken.delete(advisoryNoteKey(note));
+    const legacyRecorded = overtaken.delete(legacyAdvisoryNoteKey(note));
+    if (recorded || legacyRecorded) { completed += 1; continue; }
     const start = noteIndices[k] + 1;
     const end = k + 1 < noteIndices.length ? noteIndices[k + 1] : comments.length;
     for (let j = start; j < end; j += 1) {

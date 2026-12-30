@@ -1278,6 +1278,7 @@ function fixClaimReleaseHead(body) {
   const release = /^🔓 conveyor fix-end — fix claim released\r?\n\r?\n`([^`\r\n]+)` released the fix claim at `([a-f0-9]{7,40})`\.(?:[ \t]|\r?\n|$)/i.exec(body);
   return release?.[1].trim() ? release[2] : null;
 }
+export { fixClaimReleaseHead };
 
 /**
  * we:scripts/conveyor/reconcile-core.mjs#isReleasedClaimSession — is this live-pid session provably the

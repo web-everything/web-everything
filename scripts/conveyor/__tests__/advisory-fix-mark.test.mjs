@@ -6,6 +6,7 @@
  *   (automation or the repo operator) counts at all; no test file existed for this counter before this item.
  */
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import standDown3507 from './fixtures/stand-down-3507.json';
 import { FIX_BEGIN_MARKER, FIX_END_MARKER } from '../fix-procedure.mjs';
 import { REARM_COMMENT_MARKER } from '../rearm-review.mjs';
@@ -13,14 +14,84 @@ import { buildVerdictComment } from '../../review-set-label.mjs';
 import {
   countAdvisoryFixComments, buildAdvisoryFixComment, ADVISORY_FIX_COMMENT_MARKER,
   isLatestAdvisoryFindingAddressed, isAdvisoryMechanismStandDownSuperseded,
-  countCompletedAdvisoryEpisodes,
+  countCompletedAdvisoryEpisodes, buildOvertakenRepairComment, advisoryNoteKey,
 } from '../advisory-fix-mark.mjs';
 import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
 import { CONVERTED_ADVISORY_NOTE_MARKER, renderConvertedAdvisoryNote } from '../../lib/review-escalation.mjs';
 import { STAND_DOWN_MARKER } from '../stand-down.mjs';
+import { openOperatorSendBacks } from '../../lib/operator-send-backs.mjs';
+import { isKnownMachineBody } from '../../lib/accept-carry-forward.mjs';
 
 const AUTOMATION = { login: 'web-everything' };
 const FRESH_NOTE = `${ADVISORY_NOTE_MARKER}\n\nan ordinary advise-step advisory note`;
+
+describe('a repair of a note that a newer one overtook', () => {
+  const older = { body: FRESH_NOTE, author: AUTOMATION, createdAt: '2026-11-20T10:00:00Z' };
+  const newer = { body: FRESH_NOTE, author: AUTOMATION, createdAt: '2026-11-20T12:00:00Z' };
+  const record = (author = AUTOMATION) => ({ body: buildOvertakenRepairComment({ noteKey: advisoryNoteKey(older) }), author });
+
+  it('counts towards its own note, and answers neither', () => {
+    const thread = [older, newer, record()];
+    expect(countCompletedAdvisoryEpisodes(thread)).toBe(1);
+    expect(countAdvisoryFixComments(thread)).toBe(0);
+    expect(isLatestAdvisoryFindingAddressed(thread)).toBe(false);
+  });
+
+  it('binds each repair to its comment ID when bodies and timestamps coincide', () => {
+    const notes = ['IC_A', 'IC_B', 'IC_C'].map(id => ({ ...older, id }));
+    const repaired = note => ({ body: buildOvertakenRepairComment({ noteKey: advisoryNoteKey(note) }), author: AUTOMATION });
+    expect(new Set(notes.map(advisoryNoteKey)).size).toBe(3);
+    const oneRepair = [repaired(notes[1])];
+    const thread = [...notes, newer, ...oneRepair, ...oneRepair];
+    expect(countCompletedAdvisoryEpisodes(thread)).toBe(1);
+    expect(countCompletedAdvisoryEpisodes([...thread, repaired(notes[0])])).toBe(2);
+    expect(countCompletedAdvisoryEpisodes([...thread, repaired(notes[0]), repaired(notes[2])])).toBe(3);
+    expect(isLatestAdvisoryFindingAddressed(thread)).toBe(false);
+  });
+
+  it('uses an ambiguous ID-less repair key for at most one episode', () => {
+    expect(countCompletedAdvisoryEpisodes([older, { ...older }, { ...older }, newer, record(), record()])).toBe(1);
+  });
+
+  it('keeps pre-ID records counted once after comment IDs become available', () => {
+    const notes = ['IC_A', 'IC_B', 'IC_C'].map(id => ({ ...older, id }));
+    const legacyKey = createHash('sha256').update(`${older.createdAt}\n${older.body}`).digest('hex');
+    const legacy = { body: buildOvertakenRepairComment({ noteKey: legacyKey }), author: AUTOMATION };
+    expect(countCompletedAdvisoryEpisodes([...notes, newer, legacy, legacy])).toBe(1);
+    for (const note of notes) {
+      const current = { body: buildOvertakenRepairComment({ noteKey: advisoryNoteKey(note) }), author: AUTOMATION };
+      expect(countCompletedAdvisoryEpisodes([...notes, newer, legacy, current])).toBe(1);
+    }
+  });
+
+  it('does not spend another episode for an unknown or untrusted ID-specific record', () => {
+    const note = { ...older, id: 'IC_A' };
+    const other = { ...older, id: 'IC_missing' };
+    const body = buildOvertakenRepairComment({ noteKey: advisoryNoteKey(other) });
+    const forged = { body: buildOvertakenRepairComment({ noteKey: advisoryNoteKey(note) }), author: { login: 'fixture-stranger' } };
+    expect(countCompletedAdvisoryEpisodes([note, newer, { body, author: AUTOMATION }, forged])).toBe(0);
+  });
+
+  it('counts its note once when a mark is there too', () => {
+    const mark = { body: buildAdvisoryFixComment(), author: AUTOMATION };
+    expect(countCompletedAdvisoryEpisodes([older, mark, newer, record()])).toBe(1);
+  });
+
+  it('takes no record from an unknown login', () => {
+    expect(countCompletedAdvisoryEpisodes([older, newer, record({ login: 'fixture-stranger' })])).toBe(0);
+  });
+
+  it('leaves an earlier send-back open when a later one follows it', () => {
+    const ask = (id, hour) => ({ id, author: { login: 'chalbert' }, createdAt: `2026-11-20T${hour}:00:00Z`,
+      body: `🔁 review — changes requested\n\nRecorded by chalbert\n\nRequest ${id}.` });
+    const open = openOperatorSendBacks({ comments: [ask('sb-a', 11), record(), ask('sb-b', 13)] });
+    expect(open.map(item => item.id)).toEqual(['sb-a', 'sb-b']);
+  });
+
+  it('stays a machine note to a carried accept', () => {
+    expect(isKnownMachineBody(record().body, record())).toBe(true);
+  });
+});
 
 describe('#3507 — advisory supersede stays inside the fix cycle', () => {
   const note = { body: FRESH_NOTE, author: AUTOMATION };
