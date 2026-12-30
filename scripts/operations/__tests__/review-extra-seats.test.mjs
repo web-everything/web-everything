@@ -2411,6 +2411,25 @@ describe('durable raw seat evidence', () => {
       expect(schema.properties.lenses.required).toEqual(rows.filter(row => row.model === opts.model && row.effort === opts.effort).map(row => row.seat === 'extra-juror' ? `extra-juror:${row.lens}` : row.lens));
     }
   });
+  it('keeps the security seat\'s let-somebody-in answer out of the red team\'s prompt and input', async () => {
+    const marker = 'MARKED-WAY-9141';
+    const letIn = { answer: 'yes', way: marker };
+    const loopPayload = { ...LOOP_PAYLOAD, verdict: { verdict: 'accept', letIn },
+      findings: { ...LOOP_PAYLOAD.findings, judgeSecurity: { findings: [], letIn }, reduce: { letIn } } };
+    const writes = [];
+    const { io, calls } = fakeSeatIo({
+      cliAvailable: provider => provider === 'codex', readHeadMessage: () => '',
+      writeFile: (path, contents) => writes.push([path, contents]),
+      runSeat: async opts => { calls.push(['seat', opts]); return { report: { lastMessage: answer({}) } }; },
+    });
+    const pass = await speculateRedTeam({ pr: 5, repo: REPO, lanePath: 'lane', read: loopPayload.findings.read,
+      loopPayload, claudeFindings: claudeFindingsFromLoop(loopPayload), env: {}, post: false }, io);
+    expect(pass.status).toBe('speculated');
+    expect(writes.length).toBeGreaterThan(0);
+    expect(JSON.stringify([writes, calls])).toContain('isMechanicalMergeCommit');
+    expect(JSON.stringify([writes, calls])).not.toContain(marker);
+    expect(JSON.stringify([writes, calls])).not.toContain('letIn');
+  });
   it.each(['truncated', 'reasoning-only', 'trailing-prose', 'missing-seat'])('speculative red team preserves %s through completion and discard rows, without posting', async name => {
     const text = name === 'missing-seat' ? answer({}) : raw(name);
     const { io, calls, rows } = fakeSeatIo({
