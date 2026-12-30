@@ -50,7 +50,7 @@ export default {
     }));
     let commitReads = 0;
     const listed = defaultReadPrs({ repo: ghRepoSlug('we'), readOnly: true,
-      readShared: () => [{ number: 7230, author, headRefName: 'lane/x', headRefOid: HEAD, baseRefName: 'main',
+      readShared: () => [{ number: 7230, author, isCrossRepository: false, headRefName: 'lane/x', headRefOid: HEAD, baseRefName: 'main',
         labels: [{ name: 'review:human' }], rowsComplete: true, rowsHead: HEAD, mergeStateStatus: 'CLEAN',
         statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'success' }], comments: history }],
       readComments: () => history,
