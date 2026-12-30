@@ -34,6 +34,16 @@ describe('Playwright literal title filter', () => {
     });
   });
 
+  it('emits only literal character escapes and alternative separators', () => {
+    const titles = ['(a+)+$', 'left|right', '\\', 'café 😀\n', '\uD800'];
+    const pattern = literalTitlePattern(titles);
+    expect(pattern.source).toMatch(/^(?:\\u[0-9a-f]{4}|\|)+$/);
+    titles.forEach((title) => expect(pattern.test(`before ${title} after`)).toBe(true));
+    expect(pattern.test(`${'a'.repeat(10000)}!`)).toBe(false);
+    expect(pattern.test('left')).toBe(false);
+    expect(pattern.test('right')).toBe(false);
+  });
+
   it('keeps the WebKit project opt-in', async () => {
     vi.stubEnv('WE_WEBKIT', '');
     const { default: config } = await import('../../playwright.config');

@@ -47,8 +47,12 @@ const ROUTER_IN_WEBKIT = [
 ];
 
 export function literalTitlePattern(titles: readonly string[]): RegExp {
-  // Escape regex syntax, including backslashes, before joining the literal title alternatives.
-  return new RegExp(titles.map((title) => title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'));
+  // Encode UTF-16 code units so title text cannot contribute any regex syntax.
+  // Splitting into code units also preserves astral characters and lone surrogates without a `u` flag.
+  const alternatives = titles.map((title) =>
+    title.split('').map((character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`).join(''),
+  );
+  return new RegExp(alternatives.join('|'));
 }
 
 export default defineConfig({
