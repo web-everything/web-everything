@@ -26,6 +26,7 @@ export { intlSuite } from './intl.vectors.js';
 export { codeViewSuite } from './code-view.vectors.js';
 export { dialogSuite } from './dialog.vectors.js';
 export { popoverSuite } from './popover.vectors.js';
+export { pressAreaSuite } from './press-area.vectors.js';
 export { analyticsSuite } from './analytics.vectors.js';
 export { reliabilitySuite } from './reliability.vectors.js';
 export { webthemeSuite } from './webtheme.vectors.js';
@@ -95,6 +96,7 @@ import { intlSuite } from './intl.vectors.js';
 import { codeViewSuite } from './code-view.vectors.js';
 import { dialogSuite } from './dialog.vectors.js';
 import { popoverSuite } from './popover.vectors.js';
+import { pressAreaSuite } from './press-area.vectors.js';
 import { analyticsSuite } from './analytics.vectors.js';
 import { reliabilitySuite } from './reliability.vectors.js';
 import { webthemeSuite } from './webtheme.vectors.js';
@@ -148,6 +150,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   codeViewSuite,
   dialogSuite,
   popoverSuite,
+  pressAreaSuite,
   analyticsSuite,
   reliabilitySuite,
   webthemeSuite,
