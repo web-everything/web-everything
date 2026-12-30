@@ -57,10 +57,12 @@ const fs = require('node:fs'), cp = require('node:child_process');
 const args = process.argv.slice(2);
 if (process.env.FIXTURE_TRACE) fs.appendFileSync(process.env.FIXTURE_TRACE, JSON.stringify({ cwd: process.cwd(), args }) + '\\n');
 if (args.includes('rev-list') && args.includes('HEAD..refs/remotes/origin/main') && process.cwd() === process.env.FIXTURE_CODE) {
-  if (process.env.FIXTURE_COUNT === 'timeout') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10000);
+  if (process.env.FIXTURE_COUNT === 'timeout') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000);
   if (process.env.FIXTURE_COUNT === 'unknown') process.exit(1);
 }
-if (process.env.FIXTURE_RESET_FAIL === '1' && args.includes('checkout') && args.includes('--no-overwrite-ignore')) process.exit(1);
+// A healthy but slow git call, as on a loaded CI runner.
+if (process.env.FIXTURE_SLOW_CHECKOUT_MS && args.includes('checkout')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FIXTURE_SLOW_CHECKOUT_MS));
+if (process.env.FIXTURE_RESET_FAIL === '1'&& args.includes('checkout') && args.includes('--no-overwrite-ignore')) process.exit(1);
 if (args.includes('push')) { process.stderr.write('fixture refuses pushes'); process.exit(1); }
 // Remote reads resolve only fixture-local origins; file-only transport is also pinned in the env.
 if (args.some(a => ['fetch', 'ls-remote', 'clone'].includes(a))) {
@@ -236,9 +238,11 @@ describe('lane-pool stale checkout guard', () => {
   it('L8 probe timeout is unknown, attempted, bounded and still leases', () => {
     const start = performance.now();
     const r = run(['acquire', '--lane=1', '--session=owner', '--no-install', '--no-reap'],
-      { extraEnv: { FIXTURE_COUNT: 'timeout', WE_CHILD_TIMEOUT_MS: '300' } });
+      // The limit caps EVERY git call, so it leaves room for the healthy ones on a loaded runner.
+      { extraEnv: { FIXTURE_COUNT: 'timeout', FIXTURE_SLOW_CHECKOUT_MS: '600', WE_CHILD_TIMEOUT_MS: '5000' } });
     expect(traced().some(p => p.cwd === code && p.args.includes('HEAD..refs/remotes/origin/main'))).toBe(true);
-    expect(performance.now() - start).toBeLessThan(5000);
+    // The probe hangs for 60s; an unbounded one would hit run()'s 20s timeout.
+    expect(performance.now() - start).toBeLessThan(18_000);
     expect(r.code, r.err).toBe(0); expect(r.err).not.toContain('STALE CHECKOUT'); expect(existsSync(leasePath())).toBe(true);
   });
   it('L9 measures the script checkout only, regardless of cwd and --repo', () => {
