@@ -107,6 +107,7 @@ import { automationStateRoot } from '../lib/automation-home.mjs';
 import { DEFAULT_REPO_KEY, ghRepoSlug } from '../lib/constellation-repos.mjs';
 import { detachedHandlePid } from './detached-dispatch.mjs';
 import { latestAcceptRecord } from '../lib/accept-carry-forward.mjs';
+import { REVIEW_LABELS } from '../lib/review-labels.mjs';
 
 /** The operation this driver always runs. Not a flag: this file has exactly one job. */
 export const REVIEW_LOOP_OP = 'review-pr';
@@ -337,13 +338,17 @@ export function readBacklogCards(root = SCAFFOLD_ROOT) {
 function readingOnce(store) {
   let ids;
   const records = new Map();
-  return {
+  const writeTo = (target) => (run) => { target.write(run); records.set(run.id, run); if (ids && !ids.includes(run.id)) ids = [...ids, run.id]; };
+  const view = {
     list: () => (ids ??= store.list()),
     read: (id) => { if (!records.has(id)) records.set(id, store.read(id)); return records.get(id); },
     // As the store has it now: a write to a run another process may be driving starts from this.
     reread: (id) => store.read(id),
-    write: (run) => { store.write(run); records.set(run.id, run); if (ids && !ids.includes(run.id)) ids = [...ids, run.id]; },
+    write: writeTo(store),
   };
+  // For runs of earlier starts: the plain store under a read sink, so only this start's own run is ever sunk.
+  view.unsunk = { ...view, write: writeTo(store.unsunk ?? store) };
+  return view;
 }
 
 /**
@@ -470,6 +475,17 @@ function keptWholeSet({ parts, cards, outbox, run, store, op, repo, pr, head, fi
 const queuedOnly = (receipt) => receipt.queued === true && !receipt.path;
 
 /**
+ * The receipt a refused claim may count: a card, or the queued job that holds the claim alive now. A claim passes to a
+ * job only once that job has started, so a receipt of a dead job never answers for a claim that replaced it.
+ */
+function standsIn(receipt, outbox, key) {
+  if (!receipt) return null;
+  if (receipt.path) return receipt;
+  const claim = outbox.list().records.find((r) => r.key === key)?.claim;
+  return queuedOnly(receipt) && outbox.live(claim) && claim.pid === detachedHandlePid(receipt.handle) ? receipt : null;
+}
+
+/**
  * A queued receipt kept before the outbox (no `owed` mark) is still owed: written down, held by its job while that runs.
  * A marked one had its record, which goes only when the card is there.
  */
@@ -537,10 +553,13 @@ async function fileRoundCardParts({ parts, prior = [], run, head, store, op, rep
       }
       // Somebody alive is filing it: that claim is used, and nothing is started twice.
       const made = claim.ok && claim.first ? receiptFor() : null;
-      const taken = claim.ok ? (made && !queuedOnly(made) ? made : null)
-        : (receiptFor() ?? (unfiledTo ? { num: null, path: null, queued: true, handle: null } : null));
-      // Before an accept a claim alone is no card to accept on: the run holds.
-      if (!claim.ok && !taken) { error = 'another start is filing this card'; unfiled.push(...part.cards); continue; }
+      const taken = claim.ok ? (made && !queuedOnly(made) ? made : null) : standsIn(receiptFor(), outbox, claim.key);
+      // A claim alone is no card: before an accept the run holds; after one the card stays owed.
+      if (!claim.ok && !taken) {
+        if (unfiledTo) owed += 1;
+        else { error = 'another start is filing this card'; unfiled.push(...part.cards); }
+        continue;
+      }
       if (taken) {
         if (claim.ok) outbox.remove(claim.key);
         receipts.push({ head, fingerprint, ...taken, at: taken.at ?? now(), ...(claim.ok ? {} : { owed: true }) });
@@ -624,13 +643,18 @@ const acceptPublished = (run) => run?.findings?.confirm === 'accept' && (Boolean
 
 /**
  * A run of a record whose accept is confirmed but not noted locally, and stands on GitHub: a comment of a trusted
- * account names the head as reviewed. A thread that cannot be read leaves the record owed.
+ * account names the head as reviewed, and the request shows the acceptance (it is labelled accepted, or merged with
+ * exactly this head). The comment alone proves nothing: it is posted before the label. Unclear leaves the record owed.
  */
 function publishedOnThread({ runs, head, readThread, log }) {
   const run = head && runs.find((r) => r?.findings?.confirm === 'accept');
   if (!run) return null;
   try {
-    return latestAcceptRecord(readThread(run.input).comments, undefined, { sha: head.toLowerCase() }) ? run : null;
+    const live = readThread(run.input, { acceptState: true });
+    if (!latestAcceptRecord(live.comments, undefined, { sha: head.toLowerCase() })) return null;
+    const accepted = live.labels?.some((l) => (l?.name ?? l) === REVIEW_LABELS.accepted)
+      || (live.state === 'MERGED' && String(live.headRefOid).toLowerCase() === head.toLowerCase());
+    return accepted ? run : null;
   } catch (e) {
     log(`follow-up outbox: the accept cannot be read, the filing stays owed (${describeErrorClass('accept-read', e)})`);
     return null;
@@ -942,7 +966,7 @@ export function createSeatLaneProvider({ pr, repo, root = SCAFFOLD_ROOT } = {}) 
 // neither a contributor push nor an author-stamp edit may reuse the resume snapshot for authorization.
 export function createReviewPassPrReader({ exec = execFileSyncThrottled, readComments = readCompletePrComments } = {}) {
   const views = new Map();
-  return ({ repo, pr }, { refreshHead = false } = {}) => {
+  return ({ repo, pr }, { refreshHead = false, acceptState = false } = {}) => {
     const key = JSON.stringify([repo ?? null, String(pr)]);
     const comments = refreshHead ? readComments(pr, { repo }) : null;
     if (refreshHead || !views.has(key)) {
@@ -956,7 +980,12 @@ export function createReviewPassPrReader({ exec = execFileSyncThrottled, readCom
     if (cached.error) throw cached.error;
     const { headRefOid, body, createdAt } = cached.view;
     if (refreshHead && !/^[a-f0-9]{40}$/i.test(headRefOid ?? '')) throw new Error('live PR head unavailable');
-    return { headRefOid, body, createdAt, comments: comments ?? readComments(pr, { repo }) };
+    const out = { headRefOid, body, createdAt, comments: comments ?? readComments(pr, { repo }) };
+    if (!acceptState) return out;
+    // Never cached: whether an accept stands is asked of GitHub now.
+    const live = JSON.parse(exec('gh', ['pr', 'view', String(pr), ...(repo ? ['--repo', repo] : []), '--json', 'state,labels,headRefOid'],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 }));
+    return { ...out, state: live.state, labels: live.labels, headRefOid: live.headRefOid };
   };
 }
 
@@ -1186,7 +1215,7 @@ async function driveReviewRound({
   // Waiting for a refused required provider (`createSeatGate`). Null: no waiting, as before.
   seatGate = null,
   readResumePr = createReviewPassPrReader(),
-  readAcceptancePr = input => readResumePr(input, { refreshHead: true }), cardReadable = referralCardReadable,
+  readAcceptancePr = (input, o) => readResumePr(input, { ...o, refreshHead: true }), cardReadable = referralCardReadable,
   acceptPolicy = unattendedAcceptPolicy(),
   advisorySettings = resolvePostAcceptAdvisorySettings, recordAdvisoryShadow = recordPostAcceptAdvisoryShadow,
   recordAdvisoryLoops = recordPostAcceptAdvisoryLoops, recordAdvisoryRating = recordPostAcceptAdvisoryRating,
@@ -1298,7 +1327,7 @@ async function driveReviewRound({
 
   // One budget for this start: what finishing the old filings uses is gone for the present review.
   const budget = { left: OUTBOX_FINISH_PER_START };
-  await finishOwedFilings({ outbox, store: runsOnce, op: declaration.name, findFiled: findCard, findHeld,
+  await finishOwedFilings({ outbox, store: runsOnce.unsunk, op: declaration.name, findFiled: findCard, findHeld,
     fileItem, now, publishNeedsYou,
     log: advisoryLog, budget, readThread: readAcceptancePr });
 
@@ -1941,7 +1970,8 @@ if (IS_CLI) {
   // Card xbizuci — `review.speculativeRedTeam`: when the review job names a read sink, the run's `read` finding is
   // also written there the moment the read step finishes, so the job's speculative red team can start beside the
   // juror seats on exactly the head and net diff they judge. No sink named → the store is unchanged.
-  const store = withReadSink(createFileRunStore(), process.env[READ_SINK_ENV]);
+  const store = withReadSink(createFileRunStore(), process.env[READ_SINK_ENV],
+    { request: { pr: argvFlag(argv, 'pr'), repo: argvFlag(argv, 'repo') } });
   const seating = chooseSecuritySeat(argv, { enabled: seatsByTouchSetEnabled(), store });
   try { process.stderr.write(`review seats: security juror ${seating.securitySeat ? 'seated' : 'NOT seated'} — ${seating.reason}\n`); } catch { /* best effort */ }
   const { declaration, registry, sinks } = resolveOperation(
