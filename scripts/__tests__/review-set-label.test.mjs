@@ -3624,6 +3624,19 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
       expect(result.ledgerWrites).toEqual([]);
     });
 
+    it('refuses rearm when the full read covers the page and only the embedded row counts as a clearance', () => {
+      const body = buildVerdictComment({ to: 'clear-human', actor: 'chalbert', headSha: 'a'.repeat(40), reviewedDiff: 'd'.repeat(64) });
+      const comments = [{ id: 'IC_clear', body, author: { login: 'chalbert', ...gqlAccount('chalbert') } },
+        ...Array.from({ length: PR_COMMENTS_PAGE_SIZE - 1 }, (_, i) => ({ id: `IC_${i}`, body: `discussion ${i}` }))];
+      // The same comment under the `[bot]` spelling with no account: it covers the page row, and on its own proves nothing.
+      const full = comments.map((c, i) => (i === 0 ? { ...c, author: { login: 'chalbert[bot]' } } : c));
+      const result = attempt(comments, vi.fn(() => full), 'a'.repeat(40));
+      expect(result.exitCode).toBe(1);
+      expect(result.payload.reason).toBe('head carries a human clearance — a rearm never undoes it');
+      expect(result.calls).toEqual([]);
+      expect(result.ledgerWrites).toEqual([]);
+    });
+
     it('refuses rearm for a carried clearance when the page and the full read name the same writers differently', () => {
       // Tied to the projection: `projected` mirrors this exact text.
       expect(GH_ARGV.readComments('o/n', '9').at(-1)).toBe(

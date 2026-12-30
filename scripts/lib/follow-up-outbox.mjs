@@ -13,14 +13,24 @@
  * (by the older code) matches only a claim written without one; otherwise it files nothing and the record stays.
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { withFileLock, writeJsonAtomic } from './atomic-json-file.mjs';
 import { pidAlive, pidStartTime } from './pid-alive.mjs';
 
 /** Claims of one record before a person is told and it is no longer retried. */
 export const OUTBOX_MAX_TRIES = 3;
+/**
+ * Receipts older than this, of a run no record names, are removed. Far longer than what reads them: a queued one
+ * answers for six hours, and one with a card only spares a retry of the same commit the look for that card.
+ */
+export const RECEIPT_MAX_AGE_MS = 90 * 24 * 60 * 60 * 1000;
+/** Receipt folders looked at per start; the next start goes on from there. */
+export const RECEIPT_FOLDERS_PER_START = 50;
+const RECEIPT_FILE_RE = /^[0-9a-f]{64}\.json$/;
 const KEY_RE = /^[0-9a-f]{64}$/;
+
+const digest = (value) => createHash('sha256').update(String(value)).digest('hex');
 
 /** The record key of one card part. PURE. */
 export const outboxKey = ({ repo, pr, head = null, part }) =>
@@ -68,7 +78,8 @@ function createOutbox(backend, { pid = process.pid, startOf = pidStartTime, aliv
      */
     claim(ident, runId, { limit = Infinity } = {}) {
       const key = outboxKey(ident);
-      const self = { ...identity(pid), token: randomUUID() };
+      // The time of this try; the record's own `at` is the time of the debt.
+      const self = { ...identity(pid), token: randomUUID(), at: now() };
       return backend.locked(() => {
         const record = withRun(backend.read(key) ?? fresh(ident), runId);
         const spent = record.spent === true || record.tries >= limit;
@@ -83,12 +94,14 @@ function createOutbox(backend, { pid = process.pid, startOf = pidStartTime, aliv
      */
     handOver(key, to, token) {
       const holder = identity(to);
-      change(key, (r) => (holder.start && carries(r, token) && r.claim.pid === pid ? { ...r, claim: { ...holder, token } } : null));
+      change(key, (r) => (holder.start && carries(r, token) && r.claim.pid === pid
+        ? { ...r, claim: { ...holder, token, at: r.claim.at } }
+        : null));
     },
     /** The filing job takes the claim it was started for. False: the claim is no longer that one, so it files nothing. */
     adopt(key, token) {
       const self = { ...identity(pid), token };
-      return change(key, (r) => (carries(r, token) ? { ...r, claim: self } : null));
+      return change(key, (r) => (carries(r, token) ? { ...r, claim: { ...self, at: r.claim.at } } : null));
     },
     /** A failed try, told by the holder. `spent`: a card may exist, so no further try is made and a person is told. */
     release(key, kind, { token, spent = false } = {}) {
@@ -96,9 +109,63 @@ function createOutbox(backend, { pid = process.pid, startOf = pidStartTime, aliv
         ? { ...r, claim: null, kind, spent: spent || r.spent === true, tries: spent ? Math.max(r.tries, OUTBOX_MAX_TRIES) : r.tries }
         : null));
     },
-    alerted(key) { change(key, (r) => ({ ...r, alerted: true })); },
+    /** A person was told: of spent tries (`alerted`), or of a filing that runs too long (`liveAlerted`). */
+    alerted(key, what = 'alerted') { change(key, (r) => ({ ...r, [what]: true })); },
+    /** Where a bounded walk over the outbox stopped; null when unknown. */
+    cursor: (name) => backend.cursor(name),
+    moveCursor(name, value) { backend.moveCursor(name, value); },
+    /** Remove old receipts that no record can ask for. `runIds`: the runs the records name. */
+    pruneReceipts(runIds) { backend.prune(new Set(runIds.map(digest)), Date.parse(now()) - RECEIPT_MAX_AGE_MS); },
+    /**
+     * The receipts of a filing, kept beside the records and not on the run: one entry each, written once, so no writer
+     * of a receipt or of a run can overwrite another's.
+     */
+    keep(runId, receipt) {
+      backend.keep(digest(runId), digest(JSON.stringify(receipt)), receipt);
+    },
+    /** The receipts kept for a run, oldest first. */
+    kept: (runId) => backend.kept(digest(runId)).sort((a, b) => String(a.at).localeCompare(String(b.at))),
     /** A durable destination has the card. */
     remove(key) { backend.locked(() => backend.remove(key)); },
+    /** For a caller that only looked at the record: removed unless a live claim holds it now. */
+    removeIdle(key) {
+      backend.locked(() => { if (!live(backend.read(key)?.claim)) backend.remove(key); });
+    },
+    /**
+     * The debt of one record goes on under other names, in one step: with its runs, its tries and its marks, so what was
+     * given up or unclear stays so. The old record goes unless it is one of the names. False, and nothing written: it is
+     * gone, or a live claim holds it now.
+     */
+    move(key, idents) {
+      return backend.locked(() => {
+        const from = backend.read(key);
+        if (!from || live(from.claim)) return false;
+        const names = idents.map(outboxKey);
+        idents.forEach((ident, i) => {
+          if (names[i] === key) return;
+          const to = from.runs.reduce(withRun, backend.read(names[i]) ?? fresh(ident));
+          const marks = Object.fromEntries(['spent', 'alerted', 'liveAlerted'].filter((m) => from[m] || to[m]).map((m) => [m, true]));
+          backend.write(names[i], { ...to, ...marks, tries: Math.max(from.tries, to.tries), kind: to.kind ?? from.kind });
+        });
+        if (!names.includes(key)) backend.remove(key);
+        return true;
+      });
+    },
+    /**
+     * The filing job ends with its card: the runs get the card's own receipt, under the claim the job held, and the
+     * record goes. With no card path there is nothing to show, and only the record goes.
+     */
+    carded(key, { num = null, path = null } = {}) {
+      backend.locked(() => {
+        const record = backend.read(key);
+        for (const runId of record && path ? record.runs : []) {
+          const receipt = { head: record.head, fingerprint: record.part, num, path, queued: false, handle: null, at: now(),
+            ...(record.keys ? { identities: record.keys } : {}), owed: true, claim: record.claim?.token ?? null };
+          backend.keep(digest(runId), digest(JSON.stringify(receipt)), receipt);
+        }
+        backend.remove(key);
+      });
+    },
     /** Out of the listing from here; for an unreadable record, once a person has been told. */
     setAside(key) { backend.locked(() => backend.setAside(key)); },
     /** Every record, oldest first; one that cannot be read is named and left where it is, and the others are still listed. */
@@ -118,7 +185,39 @@ function createOutbox(backend, { pid = process.pid, startOf = pidStartTime, aliv
 /** The durable outbox: one file per record under `dir`. */
 export function createFileOutbox(dir, o) {
   const path = (key) => join(dir, `${key}.json`);
+  // Not `.json`: a cursor is no record.
+  const cursorPath = (name) => join(dir, `${name}.cursor`);
+  const cursor = (name) => { try { return JSON.parse(readFileSync(cursorPath(name), 'utf8')); } catch { return null; } };
+  const moveCursor = (name, value) => { mkdirSync(dir, { recursive: true }); writeJsonAtomic(cursorPath(name), value); };
+  const namesIn = (folder) => {
+    try { return readdirSync(folder); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  };
+  // Only what `keep` wrote, by its exact name form; anything else stays, and so does the folder that holds it.
+  const prune = (named, before) => {
+    const root = join(dir, 'receipts');
+    const groups = namesIn(root).filter((n) => KEY_RE.test(n)).sort();
+    if (!groups.length) return;
+    const from = cursor('receipts');
+    const later = groups.filter((n) => !(n <= from));
+    const turn = [...later, ...groups.slice(0, groups.length - later.length)].slice(0, RECEIPT_FOLDERS_PER_START);
+    moveCursor('receipts', turn.at(-1));
+    for (const group of turn.filter((n) => !named.has(n))) {
+      const folder = join(root, group);
+      try {
+        if (!lstatSync(folder).isDirectory()) continue;
+        for (const name of readdirSync(folder).filter((n) => RECEIPT_FILE_RE.test(n))) {
+          const file = join(folder, name);
+          const at = lstatSync(file);
+          if (at.isFile() && at.mtimeMs < before) rmSync(file, { force: true });
+        }
+        if (!readdirSync(folder).length) rmdirSync(folder);
+      } catch { /* another start got there first; what is left is looked at again */ }
+    }
+  };
   return createOutbox({
+    cursor,
+    moveCursor,
+    prune,
     pathFor: path,
     locked: (fn) => { mkdirSync(dir, { recursive: true }); return withFileLock(join(dir, '.lock'), fn); },
     read: (key) => {
@@ -132,6 +231,18 @@ export function createFileOutbox(dir, o) {
     remove: (key) => rmSync(path(key), { force: true }),
     keys: () => readdirSync(dir).filter((n) => n.endsWith('.json') && KEY_RE.test(n.slice(0, -5))).map((n) => n.slice(0, -5)),
     setAside: (key) => renameSync(path(key), `${path(key)}.unreadable`),
+    // Atomic writes of names that are never rewritten with other content: no lock is needed.
+    keep: (group, name, value) => {
+      mkdirSync(join(dir, 'receipts', group), { recursive: true });
+      writeJsonAtomic(join(dir, 'receipts', group, `${name}.json`), value);
+    },
+    kept: (group) => {
+      let names;
+      try { names = readdirSync(join(dir, 'receipts', group)); } catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+      // One that cannot be read is left where it is and answers nothing.
+      return names.filter((n) => n.endsWith('.json'))
+        .flatMap((n) => { try { return [JSON.parse(readFileSync(join(dir, 'receipts', group, n), 'utf8'))]; } catch { return []; } });
+    },
   }, o);
 }
 
@@ -146,7 +257,15 @@ export function outboxAt(recordPath, o) {
 /** An outbox that lives and dies with the process — beside an in-memory run store. It asks the OS for no start time. */
 export function createMemoryOutbox(o) {
   const map = new Map();
+  const groups = new Map();
+  const cursors = new Map();
   return createOutbox({
+    cursor: (name) => cursors.get(name) ?? null,
+    moveCursor: (name, value) => cursors.set(name, value),
+    // Dies with the process, so nothing grows old.
+    prune: () => {},
+    keep: (group, name, value) => groups.set(group, (groups.get(group) ?? new Map()).set(name, JSON.stringify(value))),
+    kept: (group) => [...(groups.get(group)?.values() ?? [])].map((v) => JSON.parse(v)),
     pathFor: () => null,
     locked: (fn) => fn(),
     read: (key) => (map.has(key) ? JSON.parse(map.get(key)) : null),

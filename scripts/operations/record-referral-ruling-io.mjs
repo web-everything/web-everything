@@ -24,6 +24,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
+import { withCommentAccounts } from '../lib/comment-accounts.mjs';
 import { readReferralRecords, operatorRulingId, readOperatorRulings, AUTO_POLICY_ACTOR, exactCitedPath } from '../lib/jury-core.mjs';
 import { currentActorId } from '../lib/review-independence.mjs';
 import { referralCardReadable } from '../review-set-label.mjs';
@@ -63,7 +64,8 @@ export function readPrThread(repo, pr, { readJson = ghJson } = {}) {
   if (!v || !Array.isArray(v.comments) || !/^[a-f0-9]{40}$/.test(v.headRefOid ?? '')) {
     throw new Error(`could not read PR #${pr}'s head and comments from ${repo}`);
   }
-  return v;
+  const comments = withCommentAccounts(v.comments, { gh: readJson });
+  return comments === v.comments ? v : { ...v, comments };
 }
 
 const git = (root, args) => execFileSync('git', ['-C', root, ...args],

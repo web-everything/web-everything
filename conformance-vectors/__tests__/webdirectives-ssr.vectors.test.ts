@@ -108,11 +108,11 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
       expect(byId.get(id)!.expectedHtml, id).not.toContain('PAGE');
   });
 
-  it('holds 35 `is` vectors and 32 refusals', () => {
+  it('holds 38 `is` vectors and 32 refusals', () => {
     // Cases that have a twin; one named in `NOT_IN_TYPE_FORM` is not counted.
     const twinned = (list: ReadonlyArray<{ readonly id: string }>) =>
       list.filter((c) => !Object.prototype.hasOwnProperty.call(NOT_IN_TYPE_FORM, c.id)).length;
-    expect([twinned(webdirectivesSsrSuite.vectors), twinned(webdirectivesSsrSuite.refusals!)]).toEqual([35, 32]);
+    expect([twinned(webdirectivesSsrSuite.vectors), twinned(webdirectivesSsrSuite.refusals!)]).toEqual([38, 32]);
   });
 
   it('carries the key hash of the named-item case', () => {

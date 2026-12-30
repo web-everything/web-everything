@@ -65,6 +65,8 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   // verdict-ledger.mjs validates hold-origin metadata through this helper.
   'scripts/lib/hold-reasons.mjs',
   'scripts/lib/pr-comment-policy.mjs', 'scripts/conveyor/reconcile-note-comment.mjs',
+  // delegated-clear-human.mjs reads the runner's list of open requests, and its mark "incomplete", through this module.
+  'scripts/conveyor/open-pr-fetch.mjs',
   'scripts/conveyor/exhausted-retry-recovered-comment.mjs',
   'scripts/lib/github-app-identity.mjs', 'scripts/lib/our-account.mjs', 'scripts/lib/comment-accounts.mjs','scripts/lib/approval-prevention-notice.mjs', 'scripts/lib/review-verdict-carried-marker.mjs',
   'scripts/lib/rebase-drop-manifest.mjs', 'scripts/lib/settings-files.mjs', 'scripts/lib/review-label-provider.mjs',
@@ -76,6 +78,8 @@ const REVIEW_AUTH_IMPORTS = Object.freeze([
   'scripts/lib/red-team-status-labels.mjs', 'scripts/lib/human-review-surfaces.mjs', 'scripts/lib/direction-aware-human.mjs',
   'scripts/lib/false-finding-causes.mjs', 'scripts/lib/mandate-fence.mjs', 'scripts/lib/fixer-escalation-policy.mjs',
   'scripts/lib/review-security-history.mjs',
+  // It writes a part of the security seat's mandate.
+  'scripts/lib/let-in-answer.mjs',
   // The modules that decide which findings may become follow-ups and whether a red team is owed.
   'scripts/lib/review-red-team-policy.mjs', 'scripts/lib/could-let-somebody-in.mjs',
   'scripts/lib/review-red-team-history.mjs', 'scripts/lib/red-team-skip-outcome.mjs',
@@ -392,6 +396,8 @@ export const LOCK_USERS = Object.freeze([
 export const GUARD_FLOOR = Object.freeze([...new Set(['scripts/**/*file-locks*', 'scripts/*file-locks*', 'scripts/**/*lease*', 'scripts/*lease*',
   // The checkout-only reuse reader no longer imports a lock holder; its CI skip verdict remains protected.
   'scripts/ci/mq-result-reuse.mjs',
+  // The deploy's page build without keys, and the copy of its output.
+  'scripts/ci/locked-build.mjs', 'scripts/ci/copy-build-output.mjs',
   'scripts/ci-card-only.mjs', 'scripts/ci/spec-tests.mjs', 'scripts/conveyor/soak/soak-scope.mjs',
   'scripts/lib/poc-branches.mjs', 'scripts/lib/prototype-tracker-data.mjs',
   'scripts/lib/local-date.mjs', 'scripts/lib/constellation-repos.mjs',

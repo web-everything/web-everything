@@ -4,6 +4,7 @@
  * Unknown evidence holds automation and names operator inspection as the fallback. Dispatchers own admission.
  */
 import { resolve, join } from 'node:path';
+import { accountFacts, ourAccount } from '../lib/our-account.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 
@@ -93,8 +94,10 @@ export function planActions(classified, history = [], now = Date.now(), { mode =
     if (c.owner !== 'none' || c.detail === 'evidence-unavailable' || e.liveClaim === true || e.held === true) continue;
     if (history.some(r => `${r.repo}#${r.pr}` === key && ['would-do', 'intent', 'did'].includes(r.phase) && recent(r, now))) continue;
     let action;
-    if ((pr.author?.login === 'app-bot' || pr.author === 'app-bot') && pr.files?.length === 1
-      && (pr.files[0].path ?? pr.files[0]) === 'scripts/ci/test-timings.json') action = e.validatorAvailable ? 'validate-data-refresh' : 'needs-you';
+    // Our own bot's data refresh, by the account GitHub names (type and number). With no validator wired in, it
+    // takes the normal steps below.
+    if (e.validatorAvailable && ourAccount(accountFacts(pr))?.type === 'Bot' && pr.files?.length === 1
+      && (pr.files[0].path ?? pr.files[0]) === 'scripts/ci/test-timings.json') action = 'validate-data-refresh';
     else if (pr.mergeable === 'CONFLICTING') action = 'fix-dispatch';
     else if (labels.includes('review:changes')) action = 'fix-dispatch';
     else if (e.stuckRequiredCheck || e.missingRequiredCheck) action = 'refresh-check';
@@ -103,7 +106,7 @@ export function planActions(classified, history = [], now = Date.now(), { mode =
     else if (labels.includes('status:fixing')) action = 'clear-label';
     if (!action) continue;
     seen.add(key);
-    actions.push({ pr, action, mode, reason: action === 'needs-you' ? 'validator missing' : c.detail,
+    actions.push({ pr, action, mode, reason: c.detail,
       ...(action === 'clear-label' ? { label: 'status:fixing' } : {}) });
   }
   return actions;
@@ -173,6 +176,8 @@ export async function runLiveOwnerWatchPass({ now = Date.now(), env = process.en
     const classified = [];
     for (const pr of prs) {
       if (pr.isDraft) continue;
+      // Only this PR is held: its author account could not be read, so no step is planned for it this pass.
+      if (pr.accountsUnreadable) { result.held.push({ pr: pr.number, reason: 'author account unreadable; retry next pass' }); continue; }
       if (!inBudget()) { result.held.push({ pr: pr.number, reason: 'tick budget exhausted; operator inspection required' }); break; }
       const sweepHandled = sweep.records.some(r => `${r.repo}#${r.pr}` === keyOf(pr) && ['intent', 'did'].includes(r.phase) && recent(r, now));
       if (sweepHandled) { result.held.push({ pr: pr.number, reason: 'stall-sweep handled this hour' }); continue; }

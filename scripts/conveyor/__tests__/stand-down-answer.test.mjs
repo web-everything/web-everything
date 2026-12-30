@@ -1145,6 +1145,28 @@ describe('direct legacy re-arm head evidence', () => {
     ['future', { dateValue: new Date(fixedNow + 86_400_000).toISOString() }, 0]])('legacy-answer-refuses-%s-head-date', (_n, opts, rereads) => {
     const f = fixture(opts); expect(f.call).toThrow('no unresolved'); expect(writes(f.gh)).toBe(0); expect(dates(f.gh)).toBe(1); expect(heads(f.gh)).toBe(rereads);
   });
+  it('posts nothing when comment-account lookup fails', () => {
+    const gh = vi.fn(a => {
+      if (a[1] === 'view') return JSON.stringify({ comments: [{ id: 'IC_unread_account', body: 'note', author: { login: 'web-everything' } }], labels: [] });
+      if (a[1] === 'graphql') throw new Error('gh down');
+      return 'posted';
+    });
+    expect(() => runStandDownAnswer([...argv, '--disposition=rearm-review'], { gh })).toThrow('nothing was posted, try again');
+    expect(gh.mock.calls.filter(([a]) => a[1] === 'comment')).toEqual([]);
+  });
+  it('does not answer a stand-down from a foreign account under our listed login', () => {
+    const snap = snapshot(true);
+    snap.comments = [{ ...stop, id: 'IC_stop_foreign', createdAt: at, author: { login: 'web-everything' } }];
+    const gh = vi.fn(a => {
+      if (a[1] === 'view') return JSON.stringify(snap);
+      if (a[1] === 'graphql') return JSON.stringify({ data: { nodes: [
+        { id: 'IC_stop_foreign', author: { __typename: 'Bot', databaseId: 1 } },
+      ] } });
+      throw new Error('unexpected write');
+    });
+    expect(() => runStandDownAnswer([...argv, '--disposition=rearm-review'], { gh })).toThrow('no unresolved');
+    expect(gh.mock.calls.filter(([a]) => a[1] === 'comment')).toEqual([]);
+  });
   it('answer-uses-injected-gh', () => {
     const f = fixture(); expect(f.call()).toBe('posted');
     expect(f.gh.mock.calls.find(([a]) => a[0] === 'api')[0]).toEqual(['api', `repos/web-everything/web-everything/git/commits/${head}`]);

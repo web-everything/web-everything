@@ -56,6 +56,7 @@ import { releaseFixDispatchClaim } from '../conveyor/fix-dispatch-claim.mjs';
 import { buildCiHealComment, handBackCiHealReview, redactSecrets } from '../conveyor/ci-heal-mark.mjs';
 import { recordOwedWrite, clearOwedWrite, owedWriteAlreadyLive, postPrComment } from '../conveyor/ci-heal-owed.mjs';
 import { fetchFresh } from '../lib/git-fetch-fresh.mjs';
+import { parsedGh, withCommentAccounts } from '../lib/comment-accounts.mjs';
 
 const LISTING_GRACE_MS = DISPATCH_LISTING_GRACE_MINUTES * 60_000;
 /** The slowest honest attempt: lane acquire (15m) + gate (20m) + worker (70m) + a margin. Past it no liveness probe is trusted. */
@@ -117,7 +118,7 @@ export function bindHealAttempt(id, handle, { dir = healAttemptsDir() } = {}) {
 }
 
 /** Publication is confirmed by a trusted read; an ambiguous write remains owed and blocks new attempts. */
-export function publishHealAttempt(row, { readComments = r => JSON.parse(execFileSyncThrottled('gh', ['pr', 'view', String(r.pr), '--repo', REPO_SLUG, '--json', 'comments'], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] })).comments,
+export function publishHealAttempt(row, { readComments = r => withCommentAccounts(JSON.parse(execFileSyncThrottled('gh', ['pr', 'view', String(r.pr), '--repo', REPO_SLUG, '--json', 'comments'], { encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'] })).comments, { gh: parsedGh(execFileSyncThrottled) }),
   post = args => postPrComment({ ...args, exec: execFileSyncThrottled }), owe = recordOwedWrite, clear = clearOwedWrite } = {}) {
   const body = buildCiHealComment({ attemptId: row.attemptId, headSha: row.headSha,
     // Structured fields only: the raw worker/log tail stays in the local attempt row (a denylist redactor cannot

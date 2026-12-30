@@ -135,6 +135,10 @@ describe('the operator ruling record', () => {
   it('an operator edit keeps it valid; the newest valid ruling wins', () => {
     expect(verifyStandingRuling(rulingIssue({ lastEditedAt: 'x', editor: { login: 'chalbert', __typename: 'User', databaseId: 760299 } }), { repo: WE }).ok).toBe(true);
     expect(pickStandingRuling([rulingIssue(), rulingIssue({ number: 6100 }), rulingIssue({ number: 6200, state: 'CLOSED' })], { repo: WE }).id).toBe(`${WE}#6100`);
+    // An author with no text login is refused on its own; the other rulings are still picked.
+    const noLogin = rulingIssue({ number: 6300, author: { __typename: 'User', databaseId: 760299 } });
+    expect(verifyStandingRuling(noLogin, { repo: WE }).ok).toBe(false);
+    expect(pickStandingRuling([rulingIssue(), noLogin], { repo: WE }).id).toBe(RULING_ID);
   });
 });
 

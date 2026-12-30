@@ -7,6 +7,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { standDownComments } from '../conveyor/stand-down.mjs';
+import { withCommentAccounts } from '../lib/comment-accounts.mjs';
 
 /** How long a `gh` call may take before it is abandoned. A kill lands as a throw, never as an empty list. */
 export const GH_TIMEOUT_MS = 60 * 1000;
@@ -115,13 +116,24 @@ export function createPrReader({ run = execFileSync, reconcile = false, now = Da
       limit *= 2;
     } while (true);
 
-    const prs = rows.filter((r) => r && r.number != null).map((r) => {
+    // In a listing, a PR whose comment accounts cannot be read is left out and the read is marked incomplete.
+    let unreadable = null;
+    const prs = rows.filter((r) => r && r.number != null).flatMap((r) => {
       const headSha = String(r.headRefOid ?? '');
       let detail = {};
       if (reconcile) {
         const parsed = JSON.parse(gh(commentsArgv({ repo, pr: r.number }), { run }));
         if (!Array.isArray(parsed.comments)) throw new Error('pr-reconcile: unreadable comments');
-        const comments = parsed.comments.map((c) => {
+        // Stand-down evidence counts by the account GitHub names; without it this PR's holds are not known.
+        let named;
+        try { named = withCommentAccounts(parsed.comments, { gh: (args) => JSON.parse(gh(args, { run })) }); }
+        catch (error) {
+          if (pr > 0) throw error;
+          unreadable = error;
+          process.stderr.write(`pr-reconcile: PR #${r.number} left out, comment accounts unreadable: ${String(error?.message || error).split('\n')[0]}\n`);
+          return [];
+        }
+        const comments = named.map((c) => {
           if (typeof c?.body !== 'string') throw new Error('pr-reconcile: unreadable comment body');
           // #3383 — `author`/`viewerDidAuthor` MUST survive this normalization: `standDownComments` (and
           // every other durable marker counter) now requires a trusted author
@@ -130,7 +142,7 @@ export function createPrReader({ run = execFileSync, reconcile = false, now = Da
           // gets lost, not merely spoofed), never just close the forgery this item actually targets.
           return {
             body: c.body, createdAt: String(c.createdAt ?? ''), url: String(c.url ?? ''),
-            ...(c.author && typeof c.author === 'object' ? { author: { login: String(c.author.login ?? '') } } : {}),
+            ...(c.author && typeof c.author === 'object' ? { author: { ...c.author, login: String(c.author.login ?? '') } } : {}),
             ...(typeof c.viewerDidAuthor === 'boolean' ? { viewerDidAuthor: c.viewerDidAuthor } : {}),
           };
         });
@@ -152,9 +164,11 @@ export function createPrReader({ run = execFileSync, reconcile = false, now = Da
       };
     });
 
+    if (unreadable && !prs.length) throw unreadable;
+
     // A listing that came back FULL may have been cut off — `gh` does not say. Reported rather than assumed
     // either way: the reader's job is to state what it knows, and `assessPrs` turns it into a finding.
-    return { repo, prs, nowMs: now(), truncated: !reconcile && pr === 0 && rows.length >= LIST_LIMIT };
+    return { repo, prs, nowMs: now(), truncated: unreadable !== null || (!reconcile && pr === 0 && rows.length >= LIST_LIMIT) };
   };
 }
 

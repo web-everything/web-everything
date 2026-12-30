@@ -1,9 +1,9 @@
 /**
  * By hand only, with the real Codex: `node --test scripts/probes/codex-start-list-real-check.mjs`.
  * The name carries no `.test.`, so no test runner and no CI job picks it up. It is skipped where Codex is missing;
- * the first six cases also where its sign-in is. Five of those call the model: the first (read-only, asked for one
- * word), the third (read-only, runs one git command), and the fourth to sixth (direct-task starts, one git command
- * each: two workspace-write, then a read-only review). The second is refused before any model call. The last two use a
+ * the first seven cases also where its sign-in is. Six of those call the model: the first (read-only, asked for one
+ * word), the third (read-only, runs one git command), and the fourth to seventh (direct-task starts, one command
+ * each: three workspace-write, then a read-only review). The second is refused before any model call. The last two use a
  * made-up settings folder with no sign-in in it and end before any model call.
  */
 import { describe, it } from 'node:test';
@@ -84,6 +84,19 @@ describe('the shared start list, with the real Codex', { skip: missing }, () => 
         input: 'Run the command `git config --get core.hooksPath` once, then reply with the word ok.' });
       assert.equal(run.status, 0, run.stderr);
       assertLastLine(run, '/dev/null');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  // A login shell reads setup files that may put other folders before the `git` shim.
+  it('a command inside a direct-task start gets no login shell', { skip: signedOut }, () => {
+    const dir = mkdtempSync(join(tmpdir(), 'codex-real-check-'));
+    try {
+      const args = buildCodexDirectTaskArgv({ cwd: dir, model: CODEX_MODEL, effort: 'low', env: process.env, ephemeral: true });
+      const startEnv = { ...codexBuildEnv(process.env, [], { directTask: true }), PATH: codexDirectTaskPath(process.env) };
+      const run = codex(args, { env: startEnv, input: 'Run the command `if shopt -q login_shell 2>/dev/null || '
+        + '[[ -o login ]] 2>/dev/null; then echo login; else echo plain; fi` once, then reply with the word ok.' });
+      assert.equal(run.status, 0, run.stderr);
+      assertLastLine(run, 'plain');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 

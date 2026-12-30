@@ -37,15 +37,63 @@ async function replay(time, extra = {}) {
     writeFileSync(join(dir, 'main-red-owners.json'), JSON.stringify({ ...facts.ledger, _reruns: extra.reruns ?? {} }));
     const result = await probeAndOwnMainCi({ dir, now: at(time), config: { ...isolated, ...extra.config },
       dryRun: extra.dryRun ?? true, readRuns: () => ({ runs: structuredClone(extra.runs ?? facts.mainRuns), failing: { jobs: ['integration'] } }),
-      readPrs: () => extra.unreadablePrs ? null : at(time) < Date.parse(facts.pr.createdAt) ? [] : [extra.pr ?? facts.pr],
-      readPrCi: () => extra.ci ?? ci, listAgents: async () => [], gates: async () => ({ killed: true }),
-      publishState: vi.fn(), publishPriority: vi.fn(), rerun,
+      readPrs: () => extra.unreadablePrs ? null : at(time) < Date.parse(facts.pr.createdAt) ? [] : extra.prs ?? [extra.pr ?? facts.pr],
+      readPrCi: (pr) => extra.ciOf?.(pr) ?? extra.ci ?? ci, listAgents: async () => [], gates: async () => ({ killed: true }),
+      publishState: vi.fn(), publishPriority: extra.publishPriority ?? vi.fn(), rerun,
+      readPriority: () => extra.published ?? null,
     });
     return { result, rerun, ledger: JSON.parse(readFileSync(join(dir, 'main-red-owners.json'))) };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 describe('card 302 stalled red-main owner replay', () => {
+  it('preserves published priority when the only possible owner is unreadable', async () => {
+    const publishPriority = vi.fn();
+    await replay('07:28:00', { dryRun: false, publishPriority,
+      pr: { ...facts.pr, author: null, accountsUnreadable: true } });
+    expect(publishPriority).not.toHaveBeenCalled();
+  });
+
+  const second = { ...facts.pr, number: 5270, headRefName: `${facts.pr.headRefName}-b` };
+  const held = { ...facts.pr, number: 5271, headRefName: `${facts.pr.headRefName}-c`, author: null, accountsUnreadable: true };
+  const publishedFor = (firstRedSha) => ({ repo: 'we', pr: 5269, prs: [5269, 5271], firstRedSha });
+
+  it.each([
+    ['keeps a published owner of this red window', state.firstRed.sha, [5269, 5271]],
+    ['drops one published for another window', 'f'.repeat(40), [5269]],
+  ])('one of two owner accounts unreadable: %s', async (_name, sha, expected) => {
+    const publishPriority = vi.fn();
+    await replay('07:28:00', { dryRun: false, publishPriority, prs: [facts.pr, held], published: publishedFor(sha) });
+    expect(publishPriority).toHaveBeenCalledTimes(1);
+    expect(publishPriority.mock.calls[0][0].prs).toEqual(expected);
+  });
+
+  it('never adds an unreadable owner that was not published before', async () => {
+    const publishPriority = vi.fn();
+    await replay('07:28:00', { dryRun: false, publishPriority, prs: [facts.pr, held], published: { ...publishedFor(state.firstRed.sha), prs: [5269] } });
+    expect(publishPriority.mock.calls[0][0].prs).toEqual([5269]);
+  });
+
+  it('a held possible owner leaves the progress unknown and starts no combine session', async () => {
+    const alone = (await replay('07:28:00')).result;
+    expect(alone.ownerStall).toMatchObject({ stalled: true });
+    const beside = (await replay('07:28:00', { prs: [facts.pr, held] })).result;
+    expect(beside.ownerStall.stalled).not.toBe(true);
+    const ciOf = (pr) => (pr.number === second.number ? { status: 'green', failedJobs: [], passedJobs: ['integration'] } : ci);
+    const both = (await replay('07:28:00', { ciOf, prs: [facts.pr, second] })).result;
+    expect(both.priority.combine).toBeTruthy();
+    const three = (await replay('07:28:00', { ciOf, prs: [facts.pr, second, held] })).result;
+    expect(three.priority.combine).toBeUndefined();
+  });
+
+  it('publishes priority when the owner account is readable', async () => {
+    const publishPriority = vi.fn();
+    const { result } = await replay('07:28:00', { dryRun: false, publishPriority });
+    expect(result.priority).toBeTruthy();
+    expect(publishPriority).toHaveBeenCalledTimes(1);
+    expect(publishPriority).toHaveBeenCalledWith(result.priority);
+  });
+
   it('waits for dispatch and CI progress, then escalates by period', async () => {
     for (const time of ['06:30:00', '07:20:00']) {
       const { result } = await replay(time);
@@ -351,7 +399,7 @@ async function recordReplay({ kind = 'owner', failing, dispatchResult = { handle
     { databaseId: 2, headSha: firstSha, createdAt: '2026-12-01T19:00:00Z', status: 'completed', conclusion: 'failure', attempt: 1 },
   ];
   const prs = kind === 'combine' ? [51, 55].map((number, i) => ({
-    number, title: 'fix red main', state: 'OPEN', author: { login: 'app/web-everything' },
+    number, title: 'fix red main', state: 'OPEN', author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 },
     createdAt: `2026-12-01T19:${i ? '20' : '10'}:00Z`, headRefName: `lane/fixture-${number}`,
   })) : [];
   const readLedger = () => JSON.parse(readFileSync(ledgerPathIn(dir), 'utf8'));

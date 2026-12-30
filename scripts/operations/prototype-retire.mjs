@@ -126,7 +126,7 @@ function findSuperseder({ gh, git, pr, repo, mainRef }) {
   if (!owner || !name) return { ok: false };
   const query = 'query($owner:String!,$name:String!,$n:Int!){repository(owner:$owner,name:$name){pullRequest(number:$n){'
     + 'timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],first:100){nodes{... on CrossReferencedEvent{source{'
-    + '... on PullRequest{number merged body author{login} mergedAt lastEditedAt editor{login} '
+    + '... on PullRequest{number merged body author{__typename login ... on Bot{databaseId} ... on User{databaseId}} mergedAt lastEditedAt editor{__typename login ... on Bot{databaseId} ... on User{databaseId}} '
     + 'baseRefName repository{nameWithOwner} mergeCommit{oid}}}}}}}}}';
   const refs = ghJson(gh, ['api', 'graphql', '-f', `query=${query}`, '-F', `owner=${owner}`, '-F', `name=${name}`, '-F', `n=${pr}`]);
   const nodes = refs.ok ? refs.value?.data?.repository?.pullRequest?.timelineItems?.nodes : null;

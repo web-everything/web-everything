@@ -212,6 +212,7 @@ describe('every variable a guard reads reaches the child', () => {
   it.each([
     ['made-up-bot', '-nobody'], ['made-up-bot,other-made-up[bot]', '-nobody'], ['web-everything, made-up-bot', 'web-everything'],
     ['', ''], [' , ', ' , '], ['Plateau-Reviewer[Bot]', 'Plateau-Reviewer[Bot]'], ['-nobody', '-nobody'],
+    ['web-everything made-up-bot', '-nobody'], ['web-everything,,made up,plateau-merger', 'web-everything,plateau-merger'],
   ])('a delivery bot list %j reaches the child as %j, also from a child to its own child', (value, handed) => {
     const child = codexStartEnv({ WE_DELIVERY_BOT_LOGINS: value });
     expect(child.WE_DELIVERY_BOT_LOGINS).toBe(handed);

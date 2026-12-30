@@ -371,6 +371,14 @@ describe('defaultReadPrView', () => {
   it('returns a short thread as read', () => {
     expect(defaultReadPrView({ repoSlug: 'r', prNumber: 1, runGh: gh(base) }).comments).toEqual([]);
   });
+  it.each([760299, 1])('uses the looked-up account %s for an operator park, not the listed login', (databaseId) => {
+    const id = `IC_draft_park_${databaseId}`;
+    const view = { ...base, comments: [{ id, author: { login: 'chalbert' }, body: OPERATOR_PARK_MARKER }] };
+    const result = defaultReadPrView({ repoSlug: 'o/r', prNumber: 1,
+      runGh: args => JSON.stringify(args[0] === 'api'
+        ? { data: { nodes: [{ id, author: { __typename: 'User', databaseId } }] } } : view) });
+    expect(isOperatorParked(result.comments)).toBe(databaseId === 760299);
+  });
   it('re-reads a thread at the list page size complete, and a failed complete read refuses the candidate', () => {
     const page = Array.from({ length: 100 }, (_, i) => ({ body: `c${i}` }));
     const full = [...page, { body: 'the marker on comment 101' }];

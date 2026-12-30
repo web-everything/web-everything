@@ -358,6 +358,10 @@ export function buildCodexDeliveryArgv({
   if (typeof prompt !== 'string' || !prompt.trim()) {
     throw new TypeError('codex-delivery-provider: `prompt` must be a non-empty string');
   }
+  // Also after `--`, Codex takes a single dash as "read the prompt from stdin", and this start closes stdin.
+  if (prompt.trim() === '-') {
+    throw new TypeError('codex-delivery-provider: `prompt` is a single dash, which Codex reads as stdin; Codex was not started');
+  }
   if (typeof cwd !== 'string' || !cwd.trim()) {
     throw new TypeError('codex-delivery-provider: `cwd` must be the resolved lane clone path');
   }

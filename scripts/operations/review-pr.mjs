@@ -1,6 +1,7 @@
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
 import { followUpOnly, holdsNoWayIn, missingTestOnly, rawCouldBeSecurity, securityMark, redTeamCardOnly, redTeamEnabled, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
+import { LET_IN_FINGERPRINT, readLetIn, withLetInQuestion } from '../lib/let-in-answer.mjs';
 import { redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { resolveExternalJurorSettings } from '../lib/review-seat-settings.mjs';
 import { readRedTeamProbes } from '../lib/red-team-gate.mjs';
@@ -2772,12 +2773,13 @@ export function reviewPrOperation({
     ...(securitySeat !== false ? {
       judgeSecurity: judgeStep({
         reads: ['input.aim', 'findings.read'],
-        request: (view) => buildReviewJudgeRequest({
+        // Only this seat is also asked whether the change could let somebody in; see `let-in-answer.mjs`.
+        request: (view) => withLetInQuestion(buildReviewJudgeRequest({
           read: view.findings.read,
           lens: SECURITY_LENS,
           aim: typeof view.input.aim === 'string' ? view.input.aim : '',
           seatProvider: cardOnlyLight ? null : directiveFor(SECURITY_LENS, view.findings.read),
-        }),
+        })),
       }),
     } : {}),
 
@@ -3221,6 +3223,14 @@ export function reviewPrOperation({
           ...(acceptHeld ? { acceptHeld: true } : {}),
           // Read by the comment's mark and the red-team exemption; both need an explicit `false`.
           ...securityAnswer,
+          // The security seat's own answer, collected to be compared with the red team. NOTHING reads it for a decision,
+          // and it is in no public text. Model and effort are the ones asked for; the run's telemetry says what ran.
+          ...(securitySeat !== false ? { letIn: {
+            ...readLetIn(view.findings.judgeSecurity),
+            question: LET_IN_FINGERPRINT,
+            model: view.findings.judgeSecurity?.seatProvider?.model ?? SECURITY_JUDGE_MODEL,
+            effort: JUDGE_EFFORT,
+          } } : {}),
           // #4815 — the confirmation turn's recorded outcomes (`reproduced` / `not-reproduced`, never `failed`) for the referral
           // record, and the claims it turned into advisory notes. Both absent when no tool-less seat made a qualifying claim, so a
           // run without one is byte-identical to before.

@@ -90,11 +90,18 @@ describe('selectScanTests', () => {
     const { full } = selectScanTests({ changedFiles: [`scripts/new-writer.${ext}`] });
     expect(full.map(e => e.test)).toContain('scripts/conveyor/__tests__/pr-label-mirror.test.mjs');
   });
+  it('a change to a workflow of the locked page build selects its scanner', () => {
+    for (const path of ['.github/workflows/deploy.yml', '.github/workflows/update-visual-baselines.yml', '.nvmrc']) {
+      expect(selectScanTests({ changedFiles: [path] }).full.map(e => e.test))
+        .toContain('scripts/ci/__tests__/locked-build.test.mjs');
+    }
+  });
+
   it('a changed file inside a scanner reach selects it, scoped to that file', () => {
     const { scoped, full, scopedFiles } = selectScanTests({ changedFiles: ['scripts/lib/new-thing.mjs'] });
     expect(scoped.map((e) => e.test)).toContain(MULTI);
     expect(scopedFiles).toEqual(['scripts/lib/new-thing.mjs']);
-    // The way-in list, ownership, sole-writer, review-policy, and sandbox-list guards derive whole-tree facts.
+    // The way-in list, ownership, sole-writer, account-reader, review-policy, and sandbox-list guards derive whole-tree facts.
     expect(full.map((e) => [e.test, e.scope])).toEqual([
       ['scripts/lib/__tests__/could-let-somebody-in.test.mjs', 'full'],
       ['scripts/__tests__/codex-start-guard-variables.test.mjs', 'full'],
@@ -102,6 +109,7 @@ describe('selectScanTests', () => {
       ['scripts/__tests__/agent-launch-structure.test.mjs', 'full'],
       ['scripts/lib/__tests__/constellation-ownership.test.mjs', 'full'],
       ['scripts/conveyor/__tests__/pr-label-mirror.test.mjs', 'full'],
+      ['scripts/lib/__tests__/account-reader-sites.test.mjs', 'full'],
       ['scripts/lib/__tests__/review-policy.conformance.test.mjs', 'full'],
       ['scripts/lib/__tests__/permission-change.test.mjs', 'full'],
       ['scripts/lib/__tests__/front-matter.test.mjs', 'full'],

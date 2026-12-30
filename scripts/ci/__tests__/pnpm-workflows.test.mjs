@@ -16,8 +16,7 @@ const INSTALLS = [PNPM, NO_SCRIPTS, `${PNPM} \${{ matrix.flags }}`];
 const FUI = 'npm ci\nnpm run build:tools\n';
 const CODEX = ['codex-sandbox-proof.yml', 'npm install --global "@openai/codex@${CODEX_VERSION}"'];
 // Still on npm; each leaves this list in the PR that moves it.
-const STILL_NPM = ['ci.yml', 'deploy.yml', 'drain-verdict.yml', 'merge-gate.yml', 'review-gate.yml', 'soak-replay-gate.yml',
-  'update-visual-baselines.yml'];
+const STILL_NPM = ['ci.yml', 'deploy.yml', 'drain-verdict.yml', 'merge-gate.yml', 'review-gate.yml', 'soak-replay-gate.yml'];
 
 const workflows = readdirSync(join(root, dir)).filter((file) => /\.ya?ml$/.test(file))
   .map((file) => [file, yaml.load(readFileSync(join(root, dir, file), 'utf8'))]);

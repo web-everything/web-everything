@@ -35,6 +35,7 @@ import { makeEvidenceResolver } from '../conveyor/session-verdicts-io.mjs';
 import { listEscalations, buildEscalationPacket, writeEscalationPacket } from './land-advance-escalations.mjs';
 import { createItemReader, queueItemInto, reconcileHolds } from './land-advance-items-io.mjs';
 import { fetchFresh } from '../lib/git-fetch-fresh.mjs';
+import { withCommentAccounts } from '../lib/comment-accounts.mjs';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const runDefault = (program, args) => String(execFileSync(program, args, { cwd: ROOT, encoding: 'utf8', timeout: 30000, stdio: 'pipe' }));
 const missing = (fn, fallback) => { try { return fn(); } catch (e) { if (e.code === 'ENOENT') return fallback; throw e; } };
@@ -101,7 +102,8 @@ export function createLandAdvanceReader(ports = {}) {
     // no-scope fallback still consumes pre-prefixed. Same underlying `gh pr diff --name-only` read, no `we:` map.
     fetchItemlessDiffPaths = (pr) => run('gh', ['pr', 'diff', String(pr), '--repo', 'web-everything/web-everything', '--name-only']).trim().split('\n').filter(Boolean),
     followUpEvidence, refreshPrototype = false, readPrototype, isPidAlive = defaultIsPidAlive,
-    readPrComments = (pr) => JSON.parse(run('gh', ['pr', 'view', String(pr.number), '--repo', pr.slug, '--json', 'comments'])).comments ?? [],
+    readPrComments = (pr) => withCommentAccounts(JSON.parse(run('gh', ['pr', 'view', String(pr.number), '--repo', pr.slug, '--json', 'comments'])).comments ?? [],
+      { gh: (args) => JSON.parse(run('gh', args)) }),
     sessionEvidence = (followUps) => makeEvidenceResolver({ followUps, jobsDir, home }),
     // #3720, both only when the caller names the canonical checkout (the CLI and run.mjs always do). Item-pull reads
     // the Priority order through dispatch-plan. reconcile-pass owns what a PR is owed and every refusal; its

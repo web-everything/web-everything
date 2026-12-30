@@ -12,11 +12,34 @@ import { ADVISORY_NOTE_MARKER } from '../conveyor/advisory-round-count.mjs';
 import { AUTOMATION_LOGINS, OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
 import { embedManifestInBody, parseManifest } from '../readiness/lane-manifest.mjs';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const trustedAuthor = { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) };
+
+describe('review-detail CLI account read', () => {
+  it.each([332649731, 1])('counts advisory markers by looked-up account %s', (databaseId) => {
+    const dir = mkdtempSync(join(tmpdir(), 'review-detail-accounts-'));
+    try {
+      const body = '🤖 advisory AI review\nA recorded advisory.';
+      const view = { number: 1, title: 'Fixture', body: '', labels: [], files: [],
+        comments: [{ id: 'IC_detail', author: { login: 'web-everything' }, body }] };
+      const shim = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+const view = ${JSON.stringify(view)};
+if (args[0] === 'pr' && args[1] === 'view') process.stdout.write(JSON.stringify(view));
+else if (args[0] === 'api' && args.some(arg => arg.includes('nodes(ids:')))
+  process.stdout.write(JSON.stringify({ data: { nodes: [{ id: 'IC_detail', author: { __typename: 'Bot', databaseId: ${databaseId} } }] } }));
+else process.exit(1);
+`;
+      writeFileSync(join(dir, 'gh'), shim, { mode: 0o755 });
+      const out = execFileSync(process.execPath, [resolve('scripts/review-detail.mjs'), '1', '--repo=o/r', '--json'],
+        { encoding: 'utf8', timeout: 30_000, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` } });
+      expect(JSON.parse(out).advisoryComment).toBe(databaseId === 332649731 ? body : null);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
 
 // #3101 — a REAL PR body, captured via `gh pr view 1177 --json body` (2026-08-14), not hit over the network in
 // this test. PR #1177 was parked with two escalation reasons AND the drain's trailing policy-stamp comment

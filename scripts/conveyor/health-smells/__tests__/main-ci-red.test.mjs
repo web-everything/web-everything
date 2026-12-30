@@ -26,8 +26,8 @@ const T = (iso) => Date.parse(iso);
 const FIRST_RED = '7c731a95e';
 const LAST_GREEN = '26b439b79';
 // PR #4522 as it was opened (the real fix PR) and PR #4523 (the card filing, which must NOT count as an owner).
-const PR_4522 = { number: 4522, title: 'WE #xh6ij2v: fix — fix red main — orphan-adopt soak declares its own…', headRefName: 'lane/main-red-soak', createdAt: '2026-10-08T22:43:39Z', state: 'OPEN', body: '', author: { login: 'web-everything' } };
-const PR_4523 = { number: 4523, title: 'backlog: file xu1nixv — a red main gets an owner', headRefName: 'lane/main-red-owner-card', createdAt: '2026-10-08T22:46:20Z', state: 'OPEN', body: '', author: { login: 'web-everything' } };
+const PR_4522 = { number: 4522, title: 'WE #xh6ij2v: fix — fix red main — orphan-adopt soak declares its own…', headRefName: 'lane/main-red-soak', createdAt: '2026-10-08T22:43:39Z', state: 'OPEN', body: '', author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 } };
+const PR_4523 = { number: 4523, title: 'backlog: file xu1nixv — a red main gets an owner', headRefName: 'lane/main-red-owner-card', createdAt: '2026-10-08T22:46:20Z', state: 'OPEN', body: '', author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 } };
 
 const run = (o) => ({ status: 'completed', databaseId: 1, headSha: 'a'.repeat(40), createdAt: '2026-10-08T10:00:00Z', updatedAt: '2026-10-08T10:10:00Z', ...o });
 
@@ -85,8 +85,8 @@ describe('pure rules', () => {
     expect(findOwner({ firstRed, prs: [PR_4523] })).toBeNull();
     expect(findOwner({ firstRed, prs: [PR_4523, PR_4522] })).toMatchObject({ kind: 'pr', ref: '#4522' });
     expect(findOwner({ firstRed, prs: [{ ...PR_4522, createdAt: '2026-10-08T12:00:00Z' }] })).toBeNull();
-    expect(findOwner({ firstRed, prs: [{ number: 9, title: 'chore: x', body: `fixes ${FIRST_RED.slice(0, 7)}`, createdAt: '2026-10-08T18:00:00Z', author: { login: 'web-everything' } }] })).toMatchObject({ ref: '#9' });
-    expect(findOwner({ firstRed, prs: [{ number: 8, title: 'x', headRefName: 'lane/main-fix-7c731a95e', createdAt: '2026-10-08T18:00:00Z', author: { login: 'web-everything' } }] })).toMatchObject({ ref: '#8' });
+    expect(findOwner({ firstRed, prs: [{ number: 9, title: 'chore: x', body: `fixes ${FIRST_RED.slice(0, 7)}`, createdAt: '2026-10-08T18:00:00Z', author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 } }] })).toMatchObject({ ref: '#9' });
+    expect(findOwner({ firstRed, prs: [{ number: 8, title: 'x', headRefName: 'lane/main-fix-7c731a95e', createdAt: '2026-10-08T18:00:00Z', author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 } }] })).toMatchObject({ ref: '#8' });
     expect(findOwner({ firstRed, agents: [{ name: ownerSessionSlug(firstRed.sha), state: 'working' }] })).toMatchObject({ kind: 'session' });
     expect(findOwner({ firstRed, ledger: { [firstRed.sha]: { sessionSlug: 's' } } })).toMatchObject({ kind: 'dispatched' });
   });
@@ -355,8 +355,8 @@ describe('several red causes on one red commit (2026-10-08: soak + flaky review-
 // ── Restart slice (incident review 2026-10-08 23:45Z): two red causes, two fix PRs, and the builder freeze ─────────
 // The second cause (`review-pr-io`) was fixed on `lane/red-main-review-pr-io`; card PR #4527 (`lane/main-red-owner`)
 // is NOT a fix PR and must never be fast-tracked.
-const PR_PRIO = { number: 4531, title: 'WE #xrw21vx: review-pr-io keeps every run row', headRefName: 'lane/red-main-review-pr-io', createdAt: '2026-10-08T23:58:00Z', state: 'OPEN', body: '', author: { login: 'chalbert' } };
-const PR_4527 = { number: 4527, title: 'health: a red main gets an owner — main-ci-red smell + one fixer per broken commit', headRefName: 'lane/main-red-owner', createdAt: '2026-10-08T22:52:00Z', state: 'OPEN', body: '', author: { login: 'chalbert' } };
+const PR_PRIO = { number: 4531, title: 'WE #xrw21vx: review-pr-io keeps every run row', headRefName: 'lane/red-main-review-pr-io', createdAt: '2026-10-08T23:58:00Z', state: 'OPEN', body: '', author: { login: 'chalbert', __typename: 'User', databaseId: 760299 } };
+const PR_4527 = { number: 4527, title: 'health: a red main gets an owner — main-ci-red smell + one fixer per broken commit', headRefName: 'lane/main-red-owner', createdAt: '2026-10-08T22:52:00Z', state: 'OPEN', body: '', author: { login: 'chalbert', __typename: 'User', databaseId: 760299 } };
 
 describe('every fix PR of a red window is recognised (one per red cause), still ONE owner', () => {
   const firstRed = { sha: '7c731a95e'.padEnd(40, '0'), createdAt: '2026-10-08T17:04:20Z' };
@@ -434,7 +434,7 @@ describe('builder freeze kind `main-red` (setting freeze.mainRed, default on)', 
 
 // ── Review round 1 on PR #4527 (2026-10-09): six findings, each reproduced red before the fix ─────────────────────
 const TWO = JSON.parse(readFileSync(join(HERE, '..', '..', '__tests__', 'fixtures', 'main-red-two-causes-2026-10-08.json'), 'utf8'));
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 };
 const withAuthor = (pr, author = BOT) => ({ ...pr, author });
 
 describe('F2 — the REAL first red run is checked for "infra only", however deep it sits', () => {
@@ -537,13 +537,14 @@ describe('F4 — only a trusted author (the conveyor or the operator) can own th
   });
   it('the same PR from the conveyor login or the operator login is a fix PR', () => {
     for (const login of ['web-everything', 'web-everything[bot]', 'chalbert', 'Chalbert']) {
-      expect(findOwnerPrs({ firstRed, prs: [{ ...spoof, author: { login } }] }).map((p) => p.number)).toEqual([7001]);
+      const account = /chalbert/i.test(login) ? { __typename: 'User', databaseId: 760299 } : { __typename: 'Bot', databaseId: 332649731 };
+      expect(findOwnerPrs({ firstRed, prs: [{ ...spoof, author: { login, ...account } }] }).map((p) => p.number)).toEqual([7001]);
     }
   });
   it('the LIVE gh shape works: the conveyor app is `{is_bot:true, login:"app/web-everything"}` (read on #4522/#4527/#4532)', () => {
-    const live = { is_bot: true, login: 'app/web-everything' };
+    const live = { is_bot: true, login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 };
     expect(findOwnerPrs({ firstRed, prs: [{ ...spoof, author: live }] }).map((p) => p.number)).toEqual([7001]);
-    expect(findOwnerPrs({ firstRed, prs: [{ ...spoof, author: { id: 'MDQ6VXNlcjc2MDI5OQ==', is_bot: false, login: 'chalbert', name: 'N' } }] }).map((p) => p.number)).toEqual([7001]);
+    expect(findOwnerPrs({ firstRed, prs: [{ ...spoof, author: { id: 'MDQ6VXNlcjc2MDI5OQ==', is_bot: false, login: 'chalbert', name: 'N', __typename: 'User', databaseId: 760299 } }] }).map((p) => p.number)).toEqual([7001]);
     // The `app/` prefix is accepted for the automation slug ONLY — never for the operator's login or a stranger's app.
     for (const login of ['app/chalbert', 'app/some-stranger', 'app/', 'app/web-everything-evil', 'APP/other']) {
       expect(findOwnerPrs({ firstRed, prs: [{ ...spoof, author: { is_bot: true, login } }] })).toEqual([]);

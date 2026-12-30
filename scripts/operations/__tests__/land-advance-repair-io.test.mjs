@@ -29,6 +29,21 @@ const ports = (over = {}) => ({ fs: emptyFs, now: () => now, home: '/nonexistent
 const label = (labels) => labels.map((l) => l.name ?? l);
 
 describe('reader: repair evidence', () => {
+  it('ignores a heal marker from a foreign account returned by the default comment reader', () => {
+    const p = ports({ readPrComments: undefined });
+    const original = p.run;
+    p.run = (cmd, args) => {
+      if (cmd === 'gh' && args[1] === 'view') return JSON.stringify({ comments: [{ id: `IC_land_${args[2]}`,
+        author: { login: 'web-everything' }, body: CI_HEAL_COMMENT_MARKER }] });
+      if (cmd === 'gh' && args[1] === 'graphql') return JSON.stringify({ data: { nodes: args
+        .filter(arg => arg.startsWith('ids[]='))
+        .map(arg => ({ id: arg.slice(6), author: { __typename: 'Bot', databaseId: 1 } })) } });
+      return original(cmd, args);
+    };
+    const inputs = createLandAdvanceReader(p)();
+    expect(inputs.errors).toEqual([]);
+    expect(inputs.repairEvidence['we#2349'].ciHealComments).toBe(0);
+  });
   it('plans #2349 and #2344 through the same item-number-free planner, marking the conflict', () => {
     const p = ports(), inputs = createLandAdvanceReader(p)();
     expect(inputs.errors).toEqual([]);

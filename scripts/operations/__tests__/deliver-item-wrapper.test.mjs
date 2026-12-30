@@ -47,6 +47,14 @@ const headOf = (argv) => {
 // block below that relies on real `findItem` behavior (via `resolveItemSpecPathBasename`/`fillMinimalBrief`)
 // is unaffected — only the `deliverItem` describe block at the bottom overrides it per-test.
 // ================================================================================================
+// The hooks-off env probes git through `execFileSync`, mocked here; `deliver-item-wrapper-own-git.test.mjs` runs it for real.
+vi.mock('../../lib/launcher-push-guard.mjs', () => ({ launcherPushRefusal: vi.fn(() => null) }));
+import { launcherPushRefusal } from '../../lib/launcher-push-guard.mjs';
+vi.mock('../../lib/git-hook-surface.mjs', async (importOriginal) => ({
+  ...await importOriginal(), withHooksDisabled: (env = {}) => ({ ...env }),
+}));
+/** A fake `run` for a test whose path is a lane: it answers the launcher's author/committer question. */
+const identityRun = () => vi.fn((cmd, args = []) => (args[0] === 'var' ? 'Fixture Person <fixture@fixture-host.dev> 1 +0000' : ''));
 vi.mock('../dispatch-lane-io.mjs', async (importOriginal) => {
   const actual = await importOriginal();
   return { ...actual, findItem: vi.fn(actual.findItem) };
@@ -1633,7 +1641,7 @@ describe('commitBuildTurn (#3565 — the wrapper commits the agent\'s OWN turn; 
   // injected) reads the pool-dir basename off the given `lane` path, so a REAL plateau-app-shaped path is
   // needed here (a synthetic `/lane` — every OTHER test in this describe block — correctly falls back to `WE`).
   it('names a plateau-app implementation lane\'s own commit "PLATEAU #<item>", never "WE #<item>"', () => {
-    const run = vi.fn(() => '');
+    const run = identityRun();
     const writeFile = vi.fn();
     const plateauAppLane = `${process.env.HOME}/workspace/.lanes/plateau-app/lane-4`;
     const result = commitBuildTurn(
@@ -1878,7 +1886,7 @@ describe('commitConvergeRound (#3627 bug 14 helper — the actual per-round comm
 
   it('stages then commits explicit paths via `git add --` + `git commit -F <msgfile> -- <paths>`, never '
     + '`git add -A`, message names the round', () => {
-    const run = vi.fn(() => '');
+    const run = identityRun();
     const writeFile = vi.fn();
     const result = commitConvergeRound(
       { lane: FAKE_LANE, item: '1234', round: 2 },
@@ -1890,9 +1898,11 @@ describe('commitConvergeRound (#3627 bug 14 helper — the actual per-round comm
     // #4356 — the message file lives in the per-lane scratch dir OUTSIDE the lane, never `${FAKE_LANE}/...` directly.
     expect(msgFile).toBe(`${convergeScratchDir(FAKE_LANE)}/.converge-commit-msg-r2.txt`);
     expect(message).toMatch(/round 2/);
-    expect(run).toHaveBeenCalledTimes(3);
+    expect(run).toHaveBeenCalledTimes(5);
     expect(run).toHaveBeenNthCalledWith(2, 'git', ['add', '--', 'a.mjs', 'b.md'], { cwd: FAKE_LANE });
-    expect(run).toHaveBeenNthCalledWith(3, 'git', ['commit', '-F', msgFile, '--', 'a.mjs', 'b.md'], { cwd: FAKE_LANE });
+    // In a lane, the author and committer are asked for right before the commit.
+    expect(run.mock.calls.slice(2, 4).map(([, args]) => args)).toEqual([['var', 'GIT_AUTHOR_IDENT'], ['var', 'GIT_COMMITTER_IDENT']]);
+    expect(run).toHaveBeenNthCalledWith(5, 'git', ['commit', '-F', msgFile, '--', 'a.mjs', 'b.md'], { cwd: FAKE_LANE });
     expect(run.mock.calls[0][1]).not.toContain('-A');
     expect(run.mock.calls[0][1]).not.toContain('--all');
     expect(run.mock.calls[1][1]).not.toContain('-A');
@@ -1902,7 +1912,7 @@ describe('commitConvergeRound (#3627 bug 14 helper — the actual per-round comm
   it('#3383 live #3564 trial finding — stages a genuinely NEW (never-tracked) touched file too, not just '
     + 'modified-tracked ones (`git commit -- <pathspec>` alone rejects an untracked path outright — confirmed '
     + 'directly against real git)', () => {
-    const run = vi.fn(() => '');
+    const run = identityRun();
     const writeFile = vi.fn();
     commitConvergeRound(
       { lane: FAKE_LANE, item: '1234', round: 1 },
@@ -4293,6 +4303,8 @@ describe('deliverItem (#4349 — settles its run-store effect + releases/holds t
     ['unrun', 777, 'check-timeout', null],
     ['refused', null, 'unverified', 'sha'],
     ['refused', null, 'unverified', 'ref'],
+    // The launcher's own pre-push check refuses, so open-pr is never started.
+    ['refused', null, 'push-refused', 'guard'],
   ])('#4357 %s pr=%s reason=%s fault=%s preserves the real refusal', async (outcome, pr, reason, fault) => {
     telemetryFaults.failures = [];
     const real = await vi.importActual('node:child_process');
@@ -4312,6 +4324,7 @@ describe('deliverItem (#4349 — settles its run-store effect + releases/holds t
     acquireBuildDispatchClaim({ num: '9001', scope: [] });
     const detail = 'refusing to land: recorded verification is for 5348fd58, not the HEAD being landed (d7350a37)';
     const submit = { outcome, pr, reason, detail };
+    if (fault === 'guard') launcherPushRefusal.mockReturnValueOnce(detail);
     tryReadDeliveryReport.mockReturnValue({ status: 'done', outcome: 'done', filesTouched: ['a.mjs'],
       learning: fault === 'ref' ? { kind: 'lesson', summary: 'test' } : null });
     execFileSync.mockImplementation((cmd, args = [], opts = {}) => {
@@ -4374,8 +4387,9 @@ describe('deliverItem (#4349 — settles its run-store effect + releases/holds t
       expect(listBuildDispatchClaims()).toEqual([]);
       expect(listBuildDispatchHolds()[0].meta.reason).toBe(`open-refused: ${reason}`);
       expect(settled).toMatchObject({ lane, sha: fault === 'sha' ? null : sha,
-        keepRef: fault ? null : `refs/keep/9001-${sha.slice(0, 8)}` });
-      if (!fault) {
+        keepRef: fault && fault !== 'guard' ? null : `refs/keep/9001-${sha.slice(0, 8)}` });
+      if (fault === 'guard') expect(execFileSync.mock.calls.some(([, a]) => a?.[1] === 'open-pr')).toBe(false);
+      if (!fault || fault === 'guard') {
         git(['reset', '--soft', 'HEAD~1']);
         expect(git(['rev-parse', settled.keepRef])).toBe(sha);
         expect(git(['cat-file', '-t', sha])).toBe('commit');
