@@ -100,7 +100,7 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
     expect(hold).toBeNull();
   });
 
-  const breakRow = { dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 1 };
+  const breakRow = { dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: 1 };
   it.each([
     ['no finished review was handed in', ON, { evidence: undefined }],
     ['the setting is off by now', OFF, {}],
@@ -131,12 +131,12 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
   });
 
   it.each([
-    ['confirmed break on an older head', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 1 }]],
-    ['break recorded as a changes verdict', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', foldedVerdict: 'changes' }]],
-    ['finished pass whose row does not say how it ended', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok' }]],
-    ['finished pass whose row lacks its count', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', foldedVerdict: 'accept' }]],
-    ['row with a negative count', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: -1, foldedVerdict: 'accept' }]],
-    ['row with an empty verdict', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 0, foldedVerdict: '' }]],
+    ['confirmed break on an older head', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: 1 }]],
+    ['break recorded as a changes verdict', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', findings: [], findingsCount: 0, foldedVerdict: 'changes' }]],
+    ['finished pass whose row does not say how it ended', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', findings: [], findingsCount: 0 }]],
+    ['finished pass whose row lacks its count', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', findings: [], findingsCount: 0, foldedVerdict: 'accept' }]],
+    ['row with a negative count', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: -1, foldedVerdict: 'accept' }]],
+    ['row with an empty verdict', [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: 0, foldedVerdict: '' }]],
     ['unreadable records', () => { throw Error('store unreadable'); }],
   ])('%s keeps the pass', async (_name, records) => {
     expect(await produce(review(), { records })).toEqual(REACHED);
@@ -144,7 +144,7 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
 
   it.each(['dispatchKind', 'seat'].flatMap(field => [undefined, null, '', ' ', '\t\n', false, true, 0, 7, {}, [], ['red-team']]
     .map(value => [field, value])))('malformed history discriminator %s=%j keeps the producer pass', async (field, value) => {
-    const records = [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, status: 'ok', confirmedMissCount: 1, [field]: value }];
+    const records = [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: 1, [field]: value }];
     expect(await produce(review(), { records })).toEqual(REACHED);
   });
 
@@ -162,12 +162,12 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
   });
 
   it('a finished pass that found nothing leaves a later plain head skipped', async () => {
-    const records = [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 0, foldedVerdict: 'accept' }];
+    const records = [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: 0, foldedVerdict: 'accept' }];
     expect(await produce(review(), { records })).toEqual(noWayIn);
   });
 
   it('a break of another PR does not', async () => {
-    const records = [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr: pr + 1, rev: head, status: 'ok', confirmedMissCount: 1 }];
+    const records = [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr: pr + 1, rev: head, status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: 1 }];
     expect(await produce(review(), { records })).toEqual(noWayIn);
   });
 
@@ -177,7 +177,7 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
     ['unsafe integer', Number.MAX_SAFE_INTEGER + 1], ['missing identifier', undefined],
   ])('a history row with a malformed PR (%s) retains the producer pass', async (_name, rowPr) => {
     const records = [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr: rowPr,
-      rev: head, status: 'ok', confirmedMissCount: 1 }];
+      rev: head, status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: 1 }];
     expect(redTeamMayHaveBrokenPr({ pr, repo, readRecords: () => records })).toBe(true);
     expect(await produce(review(), { records })).toEqual(REACHED);
   });
@@ -198,7 +198,7 @@ describe('no way in: the red team is skipped and the merge service sees it', () 
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  const BROKE = JSON.stringify({ version: 1, records: [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 1 }] });
+  const BROKE = JSON.stringify({ version: 1, records: [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: 1 }] });
   it.each([
     ['trustedAcceptHead', { trustedAcceptHead: head }, null, true],
     ['operatorClearedHead', { operatorClearedHead: head }, null, true],
@@ -478,7 +478,7 @@ describe('a security finding and a possible break are remembered', () => {
 
   it('each re-check state says the same through the stored row and the rendered comment', () => {
     const row = over => ({ dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: 'red-team', repo, pr, status: 'ok',
-      confirmedMissCount: 0, foldedVerdict: 'accept', ...over });
+      confirmedMissCount: 0, foldedVerdict: 'accept', ...over, findingsCount: over.findings.length });
     const { confirmedByRecheck: _c, ...unchecked } = BREAK;
     const states = [
       ['confirmed', { ...unchecked, confirmedByRecheck: true }, 'ok', true],
@@ -532,7 +532,7 @@ describe('a security finding and a possible break are remembered', () => {
 
   it('a single recheck row that is unverifiable or malformed counts as a possible break', () => {
     const row = findings => ({ dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: 'red-team', repo, pr, status: 'ok',
-      confirmedMissCount: 0, foldedVerdict: 'accept', recheckStatus: 'ok', findings });
+      confirmedMissCount: 0, foldedVerdict: 'accept', recheckStatus: 'ok', findings, findingsCount: findings.length });
     const clean = { couldBeSecurity: false, category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, recheckOutcome: 'not confirmed', filesRead: ['a.ts'] };
     expect(redTeamBrokePr([row([clean])], pr, repo)).toBe(false);
     for (const bad of [{ ...clean, recheckOutcome: 'unverifiable' }, { ...clean, unverifiable: true },
@@ -543,7 +543,7 @@ describe('a security finding and a possible break are remembered', () => {
 
   it('a stored negative re-check counts only with proof of files read and nothing about security', () => {
     const row = finding => ({ dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: 'red-team', repo, pr, status: 'ok',
-      confirmedMissCount: 0, foldedVerdict: 'accept', recheckStatus: 'ok', findings: [finding] });
+      confirmedMissCount: 0, foldedVerdict: 'accept', recheckStatus: 'ok', findings: [finding], findingsCount: 1 });
     const clean = { couldBeSecurity: false, category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, recheckOutcome: 'not confirmed', filesRead: ['src/a.ts'] };
     expect(redTeamBrokePr([row(clean)], pr, repo)).toBe(false);
     for (const over of [{ filesRead: undefined }, { filesRead: [] }, { filesRead: 'src/a.ts' }, { filesRead: [7] }, { filesRead: ['/abs/a.ts'] },
@@ -636,7 +636,9 @@ describe('a security finding and a possible break are remembered', () => {
     expect(await later([...filler, writeUp(CLEAN)])).toEqual(noWayIn);
   });
 
-  const row = { dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', confirmedMissCount: 0, foldedVerdict: 'accept' };
+  const row = { dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: 'b'.repeat(40), status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: 0, foldedVerdict: 'accept' };
+  /** The row with `more` on it, its count following its list as the writer's does. */
+  const withRow = more => ({ ...row, ...more, findingsCount: (more.findings ?? row.findings).length });
   const missRows = () => buildMissRows({ pr, repo, rev: 'b'.repeat(40), runCallId: 'c', redTeamProvider: 'codex', redTeamModel: 'm',
     builder: { provider: 'claude', model: 'm', taskType: null, source: 'trailer' }, confirmed: [BREAK] });
 
@@ -673,14 +675,14 @@ describe('a security finding and a possible break are remembered', () => {
     for (const more of [{ recheckStatus: 'error' }, { recheckStatus: 'pending' }, { recheckStatus: null },
       { recheckStatus: 'not-needed', findings: [{ summary: 's' }] }, { recheckStatus: 'ok', findings: [{ confirmedByRecheck: true }] },
       { recheckStatus: 'ok', findings: 'x' }]) {
-      expect(await produce(review(), { records: [{ ...row, ...more }] }), JSON.stringify(more)).toEqual(REACHED);
+      expect(await produce(review(), { records: [withRow(more)] }), JSON.stringify(more)).toEqual(REACHED);
     }
   });
 
   it('a row with a clean second check, or none needed, is harmless', async () => {
     const clean = { couldBeSecurity: false, category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, filesRead: ['a.ts'] };
     for (const more of [{ recheckStatus: 'ok', findings: [clean] }, { recheckStatus: 'not-needed', findings: [] }]) {
-      expect(await produce(review(), { records: [{ ...row, ...more }] }), JSON.stringify(more)).toEqual(noWayIn);
+      expect(await produce(review(), { records: [withRow(more)] }), JSON.stringify(more)).toEqual(noWayIn);
     }
   });
 
@@ -726,7 +728,7 @@ describe('a security finding and a possible break are remembered', () => {
   it.each(['summary', 'failure_scenario', 'classBasis'])('an older row or comment with no stored answer is uncertain: %s', field => {
     const text = `the loop is wrong.${' '.repeat(590)}`.slice(0, 600).replace(/\s+/g, ' ').trim();
     const finding = { category: 'edge-case', summary: 's', findingClass: 'live-reproduced', confirmedByRecheck: false, filesRead: ['a.ts'], [field]: text };
-    const rows = findings => [{ ...row, recheckStatus: 'ok', findings }];
+    const rows = findings => [withRow({ recheckStatus: 'ok', findings })];
     expect(redTeamBrokePr(rows([finding]), pr, repo)).toBe(true);
     expect(hadSecurityFinding([redTeam([finding])])).toBe(true);
     const no = { ...finding, couldBeSecurity: false };
@@ -745,7 +747,7 @@ describe('a security finding and a possible break are remembered', () => {
 
   it('a stored finding is unconfirmed only when neither flag says confirmed', () => {
     const clean = { couldBeSecurity: false, category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, filesRead: ['a.ts'] };
-    const ask =confirmed => redTeamBrokePr([{ ...row, recheckStatus: 'ok', findings: [{ ...clean, confirmed }] }], pr, repo);
+    const ask =confirmed => redTeamBrokePr([withRow({ recheckStatus: 'ok', findings: [{ ...clean, confirmed }] })], pr, repo);
     for (const confirmed of [true, 'true', 'false', null, 0]) expect(ask(confirmed), String(confirmed)).toBe(true);
     expect(ask(false)).toBe(false);
   });

@@ -28,9 +28,10 @@ export const STORED_TEXT_LIMIT = 600;
  *  the full text; a stored text may be shortened, so without a stored "no" the finding is unsure. PURE. */
 export const storedCouldBeSecurity = f => f.couldBeSecurity !== false || couldBeSecurity(f);
 
-/** A finished row may still hold a break: its second check did not end well, or it lists a finding that may be one.
- *  A row that names no second check is judged by its count and verdict alone. PURE. */
-const heldByDetail = r => (r.droppedFindings !== undefined && r.droppedFindings !== 0)
+/** A finished row may still hold a break: its count does not match its list, its second check did not end well, or it
+ *  lists a finding that may be one. A row that names no second check is judged by count, list and verdict. PURE. */
+const heldByDetail = r => !(Number.isSafeInteger(r.findingsCount) && r.findingsCount >= 0 && r.findingsCount === r.findings?.length)
+  || (r.droppedFindings !== undefined && r.droppedFindings !== 0)
   || (r.recheckStatus !== undefined && r.recheckStatus !== 'ok'
     && !(r.recheckStatus === 'not-needed' && Array.isArray(r.findings) && !r.findings.length))
   || (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.some(mayBeBreak)));

@@ -72,6 +72,10 @@ describe('every sub-line the writer renders is known to the strict readers', () 
     expect(readers(render().replace('   - Security: possible', line))).toEqual([false, false, false]);
   });
 
+  it.each([['possible', 'none'], ['none', 'possible'], ['none', 'none']])('all readers refuse two Security lines: %s, %s', (first, second) => {
+    expect(readers(render().replace('   - Security: possible', `   - Security: ${first}\n   - Security: ${second}`))).toEqual([false, false, false]);
+  });
+
   it('a finding that is open today makes the comment count for every reader', () => {
     expect(readers(render({ securityReachableToday: true }))).toEqual([false, false, false]);
   });

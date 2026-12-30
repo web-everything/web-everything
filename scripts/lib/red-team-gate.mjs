@@ -87,6 +87,7 @@ export function parseRedTeamComment(body) {
   if (!m) return null;
   const findings = [];
   const shapedLines = [];
+  let repeatedSecurity = false;
   for (const line of text.split('\n')) {
     if (FINDING_SHAPED_RE.test(line) && !FINDING_RE.test(line)) shapedLines.push(line.trim());
     const f = FINDING_RE.exec(line);
@@ -104,8 +105,13 @@ export function parseRedTeamComment(body) {
     if (line === '   - Security class: security-reachable-today' && findings.length)
       findings.at(-1).securityReachableToday = true;
     // The writer's answer from the full text; the text shown here may be cut.
-    const asked = /^ {3}- Security: (possible|none)$/.exec(line);
-    if (asked && findings.length) findings.at(-1).couldBeSecurity = asked[1] === 'possible';
+    const asked = /^ {3}- Security: (.*)$/.exec(line);
+    // A second line never takes a yes back: two of them, like any word but "none", count as possible.
+    if (asked && findings.length) {
+      const again = findings.at(-1).couldBeSecurity !== undefined;
+      repeatedSecurity ||= again;
+      findings.at(-1).couldBeSecurity = again || asked[1] !== 'none';
+    }
     const also = /^ {3}- Also class: ([a-z-]+(?:, [a-z-]+)*)$/.exec(line);
     if (also && findings.length) findings.at(-1).alsoClasses = also[1].split(', ').filter(c => FINDING_CLASSES.includes(c));
     const classification = /^ {3}- Class: (.*?) → (?:fix-now|defer-card)(?: \(basis: (.*)\))?$/.exec(line);
@@ -119,6 +125,8 @@ export function parseRedTeamComment(body) {
   const parsed = { pr: Number(m[1]), rev: m[2].toLowerCase(), findings };
   // Non-enumerable: it only keys the digest and must not change the parsed shape callers compare or serialise.
   Object.defineProperty(parsed, 'shapedLines', { value: shapedLines, enumerable: false });
+  // A finding with two Security lines is not the writer's shape: the strict readers refuse it.
+  Object.defineProperty(parsed, 'repeatedSecurity', { value: repeatedSecurity, enumerable: false });
   // A marker identifies a review; it does not prove that a review finished. Preserve completion
   // metadata without changing the serialized findings contract or the result digest.
   const verdict = /^Advisory only:.* · recorded verdict `(accept|changes|needs-human)`\.$/m.exec(text)?.[1];

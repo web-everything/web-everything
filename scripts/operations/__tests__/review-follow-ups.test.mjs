@@ -186,6 +186,15 @@ describe('review: ordinary findings become follow-ups', () => {
     expect(securityMark(a)).toBe(SECURITY_MARKS.SEEN);
   });
 
+  it('a seat that gives no findings list leaves the security question unanswered', () => {
+    const v = reduce({ correctness: CLEAN, security: { summary: 'nothing' } });
+    expect(v.verdict).toBe('accept');
+    expect(v.securityRaised).toBeUndefined();
+    expect(securityMark(v)).toBe(SECURITY_MARKS.SEEN);
+    const raised = { summary: 's', findings: [finding({ summary: 'the token is printed' })] };
+    expect(reduce({ correctness: { summary: 's' }, security: raised }).securityRaised).toBe(true);
+  });
+
   it('a claim retired on one answer keeps follow-ups off', () => {
     const readPr = reader();
     const declaration = reviewPrOperation({ readPr, codexAdvisory: true, minNonClaudeSeats: 0 });

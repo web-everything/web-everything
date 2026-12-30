@@ -1554,15 +1554,22 @@ function withFileReadEvidence(f) {
 /** The re-check's answer → one `{confirmed, reason}` per finding index; anything missing or malformed is NOT confirmed. PURE. */
 export function applyRecheck(findings, value) {
   const byIndex = new Map();
-  for (const c of Array.isArray(value?.checks) ? value.checks : []) {
+  const checks = Array.isArray(value?.checks) ? value.checks : [];
+  for (const c of checks) {
     if (Number.isInteger(c?.index) && typeof c.confirmed === 'boolean') byIndex.set(c.index, c);
   }
+  const plain = a => a !== null && typeof a === 'object' && !Array.isArray(a);
+  const answers = (a, i) => plain(a) && a.index != null && Number(a.index) === i;
+  const asked = a => !plain(a) || a.couldBeSecurity === true || answerCouldBeSecurity(a);
+  // Whatever answers no finding may be about any of them: a yes there is a yes for all.
+  const outside = Array.isArray(value?.checks) ? { ...value, checks: undefined } : value;
+  const loose = answerCouldBeSecurity({ outside })
+    || checks.some(a => a != null && !findings.some((_, i) => answers(a, i)) && asked(a));
   return findings.map((f, i) => {
     const c = byIndex.get(i);
     // Asked here of every answer about this finding as written: the merge below keeps one class basis at most, and
     // shortens or replaces the rest. The finding's own words are asked later.
-    const checkedSecurity = (Array.isArray(value?.checks) ? value.checks : [])
-      .some(a => a && Number(a.index) === i && answerCouldBeSecurity(a));
+    const checkedSecurity = loose || checks.some(a => answers(a, i) && asked(a));
     const filesRead = publishableFilesRead(c?.filesRead);
     // Each reviewer's class stands only with that reviewer's own non-empty basis. A reviewer without one blocks under
     // any policy (classAction), and the merged record keeps a single basis, so the merge is unclassified (fix-now)
@@ -1772,6 +1779,8 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
     ...(f.reportedSecurityClass ? { reportedSecurityClass: f.reportedSecurityClass } : {}),
     ...(f.securityReachableToday === true ? { securityReachableToday: true } : {}), category: f.category ?? null, file: f.file ?? null, line: f.line ?? null, impactIfUnfixed: f.impactIfUnfixed ?? null,
     ...(f.couldBeSecurity !== undefined ? { couldBeSecurity: f.couldBeSecurity !== false } : {}),
+    // With findings left out of the row, no kept one can say "no" for the pass.
+    ...(prior.droppedFindings !== undefined && prior.droppedFindings !== 0 ? { couldBeSecurity: true } : {}),
     recheckOutcome: f.recheckOutcome ?? (f.confirmedByRecheck ? 'confirmed' : f.filesRead?.length ? 'not confirmed' : 'unverifiable'), filesRead: f.filesRead,
     failure_scenario: f.failure_scenario ?? null, confirmedByRecheck: f.confirmedByRecheck === true, recheckReason: f.recheckReason ?? null,
   }));
@@ -2494,8 +2503,12 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
         // Validate while the pinned checkout still exists; callers retain only safe relative paths.
         const value = out.value;
         if (!Array.isArray(value?.checks)) return value;
-        return { ...value, checks: value.checks.map(c => c && typeof c === 'object'
-          ? { ...c, filesRead: publishableFilesRead(c.filesRead, readsRepo ? cwd : null) } : c) };
+        // Each answer is asked the security question as written, before its file list is filtered and limited.
+        return { ...value, checks: value.checks.map(c => {
+          if (!c || typeof c !== 'object' || Array.isArray(c)) return c;
+          const kept = { ...c, filesRead: publishableFilesRead(c.filesRead, readsRepo ? cwd : null) };
+          return answerCouldBeSecurity(c) && !answerCouldBeSecurity(kept) ? { ...kept, couldBeSecurity: true } : kept;
+        }) };
       } finally {
         if (scratch) base.removeScratch(scratch);
         if (parent) removeReviewScratch(parent);
