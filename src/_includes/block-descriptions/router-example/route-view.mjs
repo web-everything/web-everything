@@ -78,8 +78,14 @@ export class RouteViewElement extends HTMLElement {
     // Moved between a navigation and its handler, as at currententrychange: the handler draws the page, once.
     if (this.#coming && !this.#coming.signal.aborted) { this.#latest = this.#coming; return; }
     // Moved by the leave guard: nothing is loaded before its answer is known. After a no, the page stays as it is.
-    // That holds too when the guard has ended the step by one that leads to no page. A visit that it began itself goes on.
-    if (this.#asking && (!this.#asking.event.signal.aborted || this.#where === this.#asking.ended)) { this.#latest = this.#asking.event; return; }
+    // That holds too when the guard has ended the step by one of its own. Then the page of the present address is loaded,
+    // but only after the answer. A visit that the guard began itself is loaded at once.
+    const asking = this.#asking;
+    if (asking && (!asking.event.signal.aborted || this.#where === asking.ended)) {
+      this.#latest = asking.event;
+      asking.owes = asking.event.signal.aborted;
+      return;
+    }
     this.#load();
   }
 
@@ -212,12 +218,23 @@ export class RouteViewElement extends HTMLElement {
     const leave = own || !event.cancelable || !this.#nodes.length ? undefined : this.#named(guards, shown?.definition.guardLeave, 'route:guard-leave');
     if (leave) {
       const ended = this.#where;
-      this.#asking = { event, ended };
+      const outer = this.#asking; // a guard that navigates by itself may be asked again within its own question
+      const asking = this.#asking = { event, ended, owes: false, no: false };
       let answer;
-      try { answer = leave({ ...to.target, info: event.info }, shown.target); } finally { this.#asking = null; }
-      const refused = answer === false || typeof answer === 'string';
-      // The visit that this step has ended is over after a no: started again, it would take away the page that the person stays on.
-      if (refused && ended) ended.failed = true;
+      let refused = false;
+      try {
+        answer = leave({ ...to.target, info: event.info }, shown.target);
+        refused = answer === false || typeof answer === 'string';
+      } finally { // also when it throws
+        this.#asking = outer;
+        // The visit that this step has ended is over after a no: started again, it would take away the page that the person stays on.
+        if (refused && ended) ended.failed = true;
+        if (refused && outer) outer.no = true;
+        if (asking.owes && !refused && !asking.no && this.#latest === event && this.isConnected) {
+          if (outer) { this.#latest = outer.event; outer.owes = true; } // nothing is loaded before the outer answer either
+          else this.#load();
+        }
+      }
       if (event.signal.aborted) { // the guard has begun a step by itself: that one counts, also when it leads to no page
         if (refused && this.#latest === event && this.isConnected) this.#stay();
         return;
