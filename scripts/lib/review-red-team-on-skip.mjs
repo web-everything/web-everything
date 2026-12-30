@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
   readCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
 import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision, isPublishableRedTeamResult } from './red-team-gate.mjs';
-import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
+import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly, finishedWholeRedTeamSeat, wholeRedTeamPass } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
 import { isRealHead, safeErrorText, settleRedTeamSkip, noWayInStillHolds, boundedNotOwedEvidence, isRedTeamNotOwedCauseCode } from './red-team-skip-outcome.mjs';
@@ -145,8 +145,8 @@ export function trustedAcceptFailedSource(loopPayload, status, head) {
 const trustedAcceptRetryWitness = w => w?.ok !== false && Array.isArray(w?.seats)
   && w?.markers?.retry === false && Object.hasOwn(w.markers, 'redispatch') && w.markers.redispatch == null
   && trustedAcceptFailedSource(w.newest, w.rawWriter?.parsed, w.head)
-  && failedRedTeamRetry(w.rawWriter.parsed, { failedSeatCount: w.seats.filter(r => !completedRedTeamSeat(r)).length,
-    completedRecorded: w.seats.some(completedRedTeamSeat) });
+  && failedRedTeamRetry(w.rawWriter.parsed, { failedSeatCount: w.seats.filter(r => !finishedWholeRedTeamSeat(r)).length,
+    completedRecorded: Boolean(wholeRedTeamPass(w.seats)) });
 
 /** Called after writer CAS, under the status claim and before any write. */
 export function assertTrustedAcceptAdmission(fresh, captured, { acceptedAt, now, probe } = {}) {
@@ -297,9 +297,9 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
     return { rawWriter: w.rawWriter, executionPrior: raw, mode: 'fresh', payload, retry: true, ruledRerun: ruled.id,
       ruledResult: { id: ruled.id, at: ruled.at } };
   }
-  const completed = w.seats.some(completedRedTeamSeat);
+  const completed = Boolean(wholeRedTeamPass(w.seats));
   const resumable = ['ran', 'resumed'].includes(normalizeRedTeamResult(raw?.result).priorResult);
-  const failedSeatCount = w.seats.filter(r => !completedRedTeamSeat(r)).length;
+  const failedSeatCount = w.seats.filter(r => !finishedWholeRedTeamSeat(r)).length;
   if (active && dead) {
     // A running writer can crash after appending its failed seat, before finishing.
     // Queued state cannot establish that an existing seat belongs to this writer.
@@ -535,8 +535,8 @@ function clearedRetryWitness(w, head) {
   const raw = w?.rawWriter?.parsed;
   return Boolean(raw) && w.ok !== false && w.head === head && raw.head === head && raw.loopPayload?.operatorClearedHead === head
     && w.markers?.retry === false && w.markers.redispatch === null && Array.isArray(w.seats) && w.seats.length === 1
-    && failedRedTeamRetry(raw, { failedSeatCount: w.seats.filter(row => !completedRedTeamSeat(row)).length,
-      completedRecorded: w.seats.some(completedRedTeamSeat) })
+    && failedRedTeamRetry(raw, { failedSeatCount: w.seats.filter(row => !finishedWholeRedTeamSeat(row)).length,
+      completedRecorded: Boolean(wholeRedTeamPass(w.seats)) })
     && sealedFromStatus(raw, head) === null;
 }
 
@@ -554,7 +554,7 @@ function clearedUnfinishedWitness(w, head) {
   if (!raw || w.ok === false || w.head !== head || raw.head !== head) return false;
   // Only a completed seat makes recovery choose resume, so publication never starts a second run.
   return raw.staleAbandoned ? ['queued', 'running'].includes(raw.status)
-    : clearedUnpublished(raw, head) && Array.isArray(w.seats) && w.seats.some(completedRedTeamSeat);
+    : clearedUnpublished(raw, head) && Array.isArray(w.seats) && Boolean(wholeRedTeamPass(w.seats));
 }
 
 /** PURE. Null when an operator-cleared pass may start or be finished from this stored state. */

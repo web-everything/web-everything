@@ -33,7 +33,7 @@ const brokenFinding = { summary: 'Confirmed boundary check bypass', file: 'scrip
 const otherFinding = { ...brokenFinding, summary: 'A different confirmed defect', file: 'scripts/y.mjs', line: 99 };
 const seatRow = (extra = {}) => ({ dispatchKind: 'review-seat', seat: 'red-team', repo, pr: 42, rev: head,
   status: 'ok', provider: 'claude', model: 'test-model', callId: 'call-1', recheckStatus: 'ok',
-  foldedVerdict: 'changes', confirmedMissCount: 1, findings: [brokenFinding], ...extra });
+  foldedVerdict: 'changes', confirmedMissCount: 1, findings: [brokenFinding], findingsCount: (extra.findings ?? [brokenFinding]).length, ...extra });
 const legacyStatus = () => ({ repo, pr: 42, head, status: 'finished', result: 'ran' });
 const render = (findings, rev = head) => trusted(renderRedTeamComment({ pr: 42, rev, provider: 'claude', model: 'test-model',
   findings, recheckStatus: 'ok', foldedVerdict: 'changes' }));

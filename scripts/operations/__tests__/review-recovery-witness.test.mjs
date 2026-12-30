@@ -565,7 +565,8 @@ it.each([undefined, 'b'.repeat(64)])('A1c: --ruled-rerun round-trips only when s
 });
 // Drive daemon -> job -> queued CAS -> runner -> finished status across two ticks.
 it.each([1, 2, 3, 4, 5, 6, 7, 8, 9])('A3 / matrix %s: persisted dead job settles by tick two', row => {
-  const seats = [6, 7].includes(row) ? [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'ok', findings: [] }] : [];
+  const seats = [6, 7].includes(row) ? [{ dispatchKind: 'review-seat', seat: 'red-team', repo, pr, rev: head, status: 'ok', findings: [],
+    findingsCount: 0, confirmedMissCount: 0, foldedVerdict: 'accept' }] : [];
   const f = fixture({ status: row === 9 ? 'queued' : 'running', foreign: [1, 2, 3].includes(row), ageMs: [1, 2, 3].includes(row) ? 2000 : undefined, seats });
   if (row === 6) expect(f.decide()).toMatchObject({ mode: 'resume', executionPrior: { status: 'finished', result: 'ran' } });
   const comments = [], paid = vi.fn(); let attempt = 0;

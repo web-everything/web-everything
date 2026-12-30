@@ -137,7 +137,7 @@ export default {
         now: () => at, log: () => {},
         readRecords: () => [{ dispatchKind: 'review-seat', seat: 'red-team', status: 'ok',
           pr: card.number, repo, rev: head, callId: 'stored-card-call', provider: 'codex', model: 'soak',
-          findings: [], foldedVerdict: 'accept' }],
+          findings: [], findingsCount: 0, confirmedMissCount: 0, foldedVerdict: 'accept' }],
         listComments: () => recoveryComments,
         postComment: ({ body }) => recoveryComments.push({ body, author: { login: 'web-everything' } }),
         append: () => {},

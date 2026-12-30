@@ -7,7 +7,8 @@ import { redTeamBrokePr } from '../../lib/review-red-team-policy.mjs';
 const REPO = 'web-everything/web-everything';
 const FOUND = { summary: 'the loop is wrong', category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', failure_scenario: 'x' };
 const CONCERN = 'the token is printed';
-const check = (over = {}) => ({ index: 0, confirmed: false, unverifiable: false, reason: 'relevant code refutes claim', filesRead: ['a.ts'], ...over });
+const check = (over = {}) => ({ index: 0, confirmed: false, unverifiable: false, reason: 'relevant code refutes claim', filesRead: ['a.ts'],
+  findingClass: 'live-reproduced', classBasis: 'read', ...over });
 
 describe('the re-check answer is asked before anything is left out of it', () => {
   const ask = async filesRead => {
@@ -39,8 +40,8 @@ describe('the re-check answer is asked before anything is left out of it', () =>
     expect(applyRecheck([FOUND, FOUND], value).map(f => f.couldBeSecurity)).toEqual([true, true]);
   });
 
-  it('a harmless answer for no finding adds nothing', () => {
-    expect(applyRecheck([FOUND], { checks: [check(), check({ index: 7 })] })[0].couldBeSecurity).toBeUndefined();
+  it('an answer for no finding is no "no", however harmless', () => {
+    expect(applyRecheck([FOUND], { checks: [check(), check({ index: 7 })] })[0].couldBeSecurity).toBe(true);
   });
 });
 

@@ -1,4 +1,4 @@
-import { parseRedTeamGateMarker, parseRedTeamComment, breakClass, isRedTeamSubLine } from './red-team-gate.mjs';
+import { parseRedTeamGateMarker, parseRedTeamComment, breakClass, isRedTeamSubLine, isWriterRedTeamComment } from './red-team-gate.mjs';
 import { parseVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
 
 // Only consume complete, known provenance shapes. A marker proves where a
@@ -27,7 +27,8 @@ export function informationalProvenance(body, sha, pr) {
   }
   if (!rest) return !!gate || !!carried;
   const advisory = parseRedTeamComment(rest);
-  if (!sameRecord(advisory) || advisory.repeatedSecurity || advisory.findings.some(f => breakClass(f) === 'broken')) return false;
+  if (!sameRecord(advisory) || advisory.repeatedSecurity || !isWriterRedTeamComment(rest)
+    || advisory.findings.some(f => breakClass(f) === 'broken')) return false;
   // parseRedTeamComment deliberately ignores prose. Here every nonblank line
   // must belong to the producer's format so an appended hold cannot disappear.
   const lines = rest.slice(rest.indexOf('-->') + 3).split('\n');
