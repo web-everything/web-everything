@@ -10252,7 +10252,7 @@
         {
           "kind": "class",
           "name": "StatusLineElement",
-          "description": "A line of status that is seen on the page and said once, politely, when it changes: not at the first drawing, not again when the page is drawn anew, and on request not while the reader is busy (not built yet). The page's rules LS-1 to LS-9 hold. It says its words through the shared region of the Live Region Status Intent.",
+          "description": "A line of status that is seen on the page and said once, politely, when it changes: not at the first drawing, not again when the page is drawn anew, and on request not while the reader is busy. The page's rules LS-1 to LS-9 hold. It says its words through the shared region of the Live Region Status Intent.",
           "customElement": true,
           "tagName": "we-status-line",
           "attributes": [
@@ -10389,9 +10389,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "StatusLine",
+          "name": "StatusLineElement",
           "declaration": {
-            "name": "StatusLine",
+            "name": "StatusLineElement",
+            "module": "@frontierui/blocks/status-line/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerStatusLine",
+          "declaration": {
+            "name": "registerStatusLine",
             "module": "@frontierui/blocks/status-line/index.ts"
           }
         }

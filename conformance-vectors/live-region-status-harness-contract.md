@@ -8,7 +8,7 @@ The rules are on the [Live Region Status](/intents/live-region-status/) page. Th
 | Step | What the harness does |
 | --- | --- |
 | `mount` | Puts one announcer and its region on the page, with `pauseMs` as the pause, at time 0. Where `lostAfter` is given, the announcer is set to it: the number of commits or moves after which a lost text goes next. |
-| `send` | At `atMs` on a clock that the harness controls, dispatches `statuschange` with `kind`, `message` and `tag`. |
+| `send` | At `atMs` on a clock that the harness controls, dispatches `statuschange` with `kind`, `message`, `tag` and, where the step has one, `lang`. The event can be cancelled, unless the step has `cancelable: false`. Neither the page nor anything round the region names a language. |
 
 Steps with the same `atMs` are sent in their order, in one task. After the last
 step the harness lets the clock run to `untilMs` (on `mount`) and no further, and
@@ -28,6 +28,8 @@ uses its own number, and `commit/lost-text-has-its-turn-with-nothing-set` and
 | `late` | The messages of `notAfter` (on `mount`) that are written later than their time, or never. |
 | `early` | The messages of `notBefore` (on `mount`) that are written sooner than their time. |
 | `commitsSaid` | Of the texts written into the region, in order, those that are the message of a `send` of kind `commit`. |
+| `saidIn` | For each text of `said`, in order, the language that assistive technology is given for it: the nearest `lang` of where it stands in the region; `null`: none. |
+| `cancelled` | For each `send`, in order, whether its event is marked as cancelled once its dispatch has returned. |
 
 Times are in milliseconds and take a settle window of 150 ms. A harness allows the same small slack on each.
 
@@ -132,6 +134,31 @@ other cases too.
 | counts only commits toward the turn of a lost text when no number is set | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
 | has no number for a lost text when none is set | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
 | lets eleven go ahead of a lost text when no number is set | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
+
+
+| does not mark a message that has a language | `language/marked-and-not-left-on-the-next` | `saidIn` |
+| does not mark a message that has a language | `language/a-waiting-message-keeps-its-own` | `saidIn` |
+| leaves the mark on the next message | `language/marked-and-not-left-on-the-next` | `saidIn` |
+| gives a waiting message the language of the latest one | `language/a-waiting-message-keeps-its-own` | `saidIn` |
+| drops a message that names a language | `language/marked-and-not-left-on-the-next` | `said`, `saidIn` |
+| drops a message that names a language | `language/a-waiting-message-keeps-its-own` | `said`, `saidIn` |
+| says a message with no settle window | `take/each-event-is-cancelled` | `said` |
+| says a count or loading text that was taken back | `take/each-event-is-cancelled` | `said` |
+| takes an event and does not cancel it | `take/each-event-is-cancelled` | `cancelled` |
+| takes an event and does not cancel it | `take/an-event-that-cannot-be-cancelled` | `cancelled` |
+| does not cancel an event with an empty message | `take/each-event-is-cancelled` | `cancelled` |
+| does not cancel an event that replaces a waiting one | `take/each-event-is-cancelled` | `cancelled` |
+| cancels only the first event it takes | `take/each-event-is-cancelled` | `cancelled` |
+| cancels only the first event it takes | `take/an-event-that-cannot-be-cancelled` | `cancelled` |
+| takes only an event that can be cancelled | `take/an-event-that-cannot-be-cancelled` | `said` |
+| gives a newer text the language of the one it replaces | `language/a-newer-text-keeps-its-own-mark` | `saidIn` |
+| does not mark a message that has a language | `language/a-newer-text-keeps-its-own-mark` | `saidIn` |
+| leaves the mark on the next message | `language/a-newer-text-keeps-its-own-mark` | `saidIn` |
+| gives a waiting message the language of the latest one | `language/a-newer-text-keeps-its-own-mark` | `saidIn` |
+| drops a message that names a language | `language/a-newer-text-keeps-its-own-mark` | `said`, `saidIn` |
+| cancels only the events of counts | `take/an-event-of-each-kind-is-cancelled` | `cancelled` |
+| takes an event and does not cancel it | `take/an-event-of-each-kind-is-cancelled` | `cancelled` |
+| cancels only the first event it takes | `take/an-event-of-each-kind-is-cancelled` | `cancelled` |
 
 ## Running them
 

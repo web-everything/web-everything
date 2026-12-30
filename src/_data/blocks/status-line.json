@@ -26,9 +26,14 @@
     { "name": "statuschange", "class": "CustomEvent", "description": "Sent when words are to be said, to the shared region of the Live Region Status intent: detail.kind is count, detail.message the words, detail.tag a name of the line's own, detail.lang the nearest lang of the line, where it has one. It bubbles and can be cancelled; a region that takes it cancels it." }
   ],
   "name": "Status Line",
+  "implementedBy": "@frontierui/blocks/status-line/index.ts",
+  "exports": [
+    "StatusLineElement",
+    "registerStatusLine"
+  ],
   "status": "draft",
   "type": "Component",
-  "summary": "A line of status that is seen on the page and said once, politely, when it changes: not at the first drawing, not again when the page is drawn anew, and on request not while the reader is busy (not built yet). The page's rules LS-1 to LS-9 hold. It says its words through the shared region of the Live Region Status Intent.",
+  "summary": "A line of status that is seen on the page and said once, politely, when it changes: not at the first drawing, not again when the page is drawn anew, and on request not while the reader is busy. The page's rules LS-1 to LS-9 hold. It says its words through the shared region of the Live Region Status Intent.",
   "implementsIntent": "live-region-status",
   "composesIntents": [
     "live-region-status"

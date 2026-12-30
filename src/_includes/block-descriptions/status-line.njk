@@ -44,7 +44,7 @@ function draw(list, jobs) {
 {% endhighlight %}
 
 <h3 id="status-line-rules">Rules</h3>
-<p><a href="/blocks/badge/#pp-3">PP-3</a> and <a href="/blocks/badge/#pp-5">PP-5</a> hold, on light and dark pages. Long words wrap: they never make the page scroll sideways and are seen whole. The rules are for <code>we-status-line</code>. It is not built yet.</p>
+<p><a href="/blocks/badge/#pp-3">PP-3</a> and <a href="/blocks/badge/#pp-5">PP-5</a> hold, on light and dark pages. Long words wrap: they never make the page scroll sideways and are seen whole. The rules are for <code>we-status-line</code>.</p>
 <ul>
   <li id="ls-1"><strong>LS-1 Seen.</strong> <code>text</code> is seen as text, never as markup. Without the attribute <code>text</code>, the words inside the tag are the text; with it they are not shown a second time. A line with no text takes no room, unless <code>keep-room</code> is set. With <code>say</code> set and no text, nothing is seen and <code>say</code> is said.</li>
   <li id="ls-2"><strong>LS-2 Said.</strong> When the words for the voice change (<a href="#ls-4">LS-4</a>), they are said once, politely. The line sends <code>statuschange</code> to the shared region of the <a href="/intents/live-region-status/">live region status</a> intent, with <code>kind: 'count'</code>, the words as <code>message</code> and a <code>tag</code> of its own. The event can be cancelled, and a region that takes it cancels it. If nobody took it, the lines of the page use one region of their own together, which was in the page, empty, for at least 150 ms before its first words. The visible line is no live region. The line sends the nearest <code>lang</code> of itself as <code>lang</code> in the event's detail, and the region marks the message with it, so that it is read in its language; the lines' own region does the same. <code>say</code> and the text have the same language. Without any <code>lang</code> the detail has none. A changed <code>lang</code> alone says nothing.</li>
@@ -75,4 +75,4 @@ function draw(list, jobs) {
 </table>
 </we-data-table>
 
-<p class="text-sm text-gray-600"><em>Status: draft standard. The part is not built yet.</em></p>
+<p class="text-sm text-gray-600"><em>Status: draft standard.</em></p>
