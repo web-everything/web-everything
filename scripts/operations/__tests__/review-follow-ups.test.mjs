@@ -13,7 +13,7 @@ import { judgeOutcome } from '../cli-adapter.mjs';
 import { REVIEW_EFFECTS, reviewPrOperation, shapeReadFinding } from '../review-pr.mjs';
 import { fileItemForPreventionViaLandingJob, runReviewLoopOnce } from '../review-loop-cli.mjs';
 import { runLandPreventionCardCli } from '../land-prevention-card.mjs';
-import { createMemoryOutbox } from '../../lib/follow-up-outbox.mjs';
+import { createMemoryOutbox, outboxBeside } from '../../lib/follow-up-outbox.mjs';
 import { spawnPreventionLandingJob } from '../../lib/prevention-landing-job.mjs';
 import { validateEntry } from '../../conveyor/learnings-drop.mjs';
 import { applyRedTeamGate } from '../red-team-gate-apply.mjs';
@@ -784,7 +784,7 @@ describe('review loop: the follow-up card never stands before the merge', () => 
     expect(appendLearning.mock.calls[0][0].suggestion).not.toContain('the small one');
     const saved = store.read(out.run.id).input;
     expect(saved.roundCardsFiling).toBeUndefined();
-    expect(saved.roundCardsParts.flatMap(r => r.identities))
+    expect(outboxBeside(store).kept(out.run.id).flatMap(r => r.identities))
       .toEqual(roundCardsFindingKeys([{ ...small, category: 'correctness/style' }]));
   });
 

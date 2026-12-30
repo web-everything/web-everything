@@ -1400,6 +1400,26 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
     expect(fileItem).not.toHaveBeenCalled();
   });
 
+  it('a receipt for the whole set is not taken while one part still has a record', async () => {
+    const declaration = reviewPrOperation({ readPr: stubReader({ rev: HEAD_A, extra: { roundBudget: 3, reviewRound: 4 } }) });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const store = createMemoryRunStore(), real = createMemoryOutbox(), idents = [];
+    const outbox = { ...real, claim: (ident, ...rest) => { idents.push(ident); return real.claim(ident, ...rest); } };
+    const fileItem = vi.fn(async () => ({ code: 0, lines: [JSON.stringify({ verdict: { rel: 'backlog/1-part.md' } })] }));
+    const stopped = { ...recordingSinks([]), [REVIEW_EFFECTS.LABEL]: async () => { throw new Error('gh label edit failed: network error'); } };
+    const drive = (id, sinks) => driveReviewLoopOnce({ declaration, registry, argv: BASE_ARGV, store, sinks,
+      makeJudge: cannedJudge(MANY_ANSWER), mintRunId: () => id, fileItem, outbox, publishNeedsYou: vi.fn(), findFiledRoundCards: () => null,
+      readAcceptancePr: () => ({ headRefOid: HEAD_A, comments: [] }) });
+    await drive('review-pr-whole-1', stopped);
+    expect(idents.length).toBeGreaterThan(1);
+    const { key, token } = real.claim(idents[0], null);
+    real.release(key, 'unclassified', { token, spent: true });
+    const out = await drive('review-pr-whole-2', recordingSinks([]));
+    expect(out.stopped).toBe('confirm');
+    expect(out.lines.join('\n')).toContain('an earlier filing is unconfirmed');
+  });
+
   it('several parts queued, accept stopped, jobs dead: a new run on the same head files them again', async () => {
     const declaration = reviewPrOperation({ readPr: stubReader({ rev: HEAD_A, extra: { roundBudget: 3, reviewRound: 4 } }) });
     const registry = createRegistry();

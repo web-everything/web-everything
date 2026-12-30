@@ -739,18 +739,25 @@ const customComments: CustomCommentRegistry = new CustomCommentRegistry();
             before escaping, because <code>href="{{ '{{' }}a{{ '}}' }}{{ '{{' }}b{{ '}}' }}"</code> can build a scheme from two harmless parts. For the check,
             these references in the template's own text are decoded: the numeric ones, and <code>&amp;colon;</code>,
             <code>&amp;Tab;</code>, <code>&amp;NewLine;</code>, <code>&amp;amp;</code>, <code>&amp;lt;</code>, <code>&amp;gt;</code>,
-            <code>&amp;quot;</code> and <code>&amp;apos;</code>. Any other name stays as text, which can only lead to a refusal. A
+            <code>&amp;quot;</code>, <code>&amp;apos;</code>, <code>&amp;sol;</code>, <code>&amp;bsol;</code> and
+            <code>&amp;commat;</code>. Any other name stays as text, which can only lead to a refusal. A
             reference in the data is text:
             <ol class="list-decimal ml-6">
                 <li>For the check only, take a copy without the characters U+0000 to U+0020 and U+007F to U+009F, wherever they stand.</li>
                 <li>An empty copy is refused.</li>
                 <li>A copy with no <code>:</code>, or with <code>/</code>, <code>?</code> or <code>#</code> before its first
-                    <code>:</code>, has no scheme and is allowed.</li>
+                    <code>:</code>, has no scheme. It is allowed, unless it holds a login (the last step).</li>
                 <li>Otherwise the text before the first <code>:</code>, without regard to ASCII case, MUST be <code>http</code>,
                     <code>https</code>, <code>mailto</code> or <code>tel</code>. For <code>src</code> on <code>img</code>,
                     <code>audio</code>, <code>video</code>, <code>source</code>, <code>track</code> and <code>input</code>, and for
                     <code>poster</code>, a copy that starts with <code>data:image/</code>, again
                     without regard to case, is allowed too.</li>
+                <li>No login. This step holds for a copy with the scheme <code>http</code> or <code>https</code>, and for one
+                    without a scheme that starts with two characters of <code>/</code> or <code>\</code>. Leave out the scheme with
+                    its <code>:</code>, then every <code>/</code> and <code>\</code> at the start. With an <code>@</code> before the
+                    next <code>/</code>, <code>\</code>, <code>?</code> or <code>#</code>, or before the end, the copy MUST be
+                    refused: a browser can read what stands before the <code>@</code> as a user name, so that
+                    <code>https://shop.example@other.example/</code> looks like one site and leads to another.</li>
             </ol>
             When the value is refused, the renderer MUST leave out the attribute and MUST write the element, its content and its
             other attributes as usual. A refused address is not an error: nothing is thrown and the page goes on. It is left out, and a warning names the element and the attribute, without printing the address. An empty address is left out in silence, with no warning, since its data may just not be there yet. An allowed value is not changed: only escaped, once. An attribute

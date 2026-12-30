@@ -1,23 +1,52 @@
-<h2>Stepper (Wizard)</h2>
-<p>A linear, locked-progression navigation surface — the <strong>Wizard</strong> / multi-step-form flow. The Stepper realizes the third value of the <a href="/intents/navigation/">Navigation Intent</a>'s <code>structure</code> axis (<code>linear</code>), the sibling of <code>lateral</code> (<a href="/blocks/tabs/">Tabs</a>) and <code>hierarchical</code> (<a href="/blocks/router/">Router</a>). A fixed sequence of steps is presented one at a time; advancing <em>replaces</em> rather than stacks history, and leaving an in-progress flow can prompt to preserve progress.</p>
+<h2>Stepper &mdash; the steps of a flow, one at a time</h2>
+<p>A <strong>stepper</strong> (also called a wizard) shows the steps of a flow one at a time, in a fixed order, as in a form of several steps. It is the <code>linear</code> value of the <a href="/intents/navigation/">Navigation Intent</a>&rsquo;s <code>structure</code> axis. It is not <a href="/blocks/tabs/">Tabs</a> (panels in any order) and not the <a href="/blocks/router/">Router</a> (views with addresses). The reference code is Frontier UI&rsquo;s.</p>
 
-<p style="font-size: 0.9rem; color: var(--color-text-muted);">
-  <strong>Status:</strong> active — the reference runtime <code>StepperBehavior</code>, in Frontier UI (<code>@frontierui/blocks/stepper/StepperBehavior.ts</code>), ships the contract specified here (locked progression, <code>aria-current="step"</code>, the Step N of M announcement, and the step-change / step-advance-blocked / flow-complete events). First consumer: the <a href="/backlog/318-exercise-app-auto-insurance-lifecycle/">auto-insurance</a> quote wizard. Tracked in <a href="/backlog/053-linear-navigation-block/">backlog #053</a>.
-</p>
+<h3 id="st-rules">Rules</h3>
+<p>The tag is <code>we-stepper</code>, with <code>label</code> and <code>progression</code>. On the page&rsquo;s own elements: <code>data-step</code>, <code>data-step-off</code>, <code>data-step-next</code>, <code>data-step-prev</code>, <code>data-step-show</code> and <code>data-step-place</code>. On the part itself: the property <code>step</code> and the events <code>step-request</code>, <code>step-change</code>, <code>step-blocked</code> and <code>flow-complete</code>.</p>
+<ul>
+  <li id="st-1"><strong>ST-1 Steps.</strong> The part stands around the page&rsquo;s own steps: each element with <code>data-step="&lt;name&gt;"</code>, in the page&rsquo;s order. One step is shown; the others are neither seen nor told, and keep what was typed in them. The part is a group named by <code>label</code>; without <code>label</code> the developer is warned. A step without a name is counted and warned about.</li>
+  <li id="st-2"><strong>ST-2 Moving.</strong> The page&rsquo;s own buttons do it: <code>data-step-next</code>, <code>data-step-prev</code> and <code>data-step-show="3"</code> (counted from 1). A button belongs to the nearest stepper around it. The property <code>step</code> (from 1) moves too. On the first step Previous isn&rsquo;t available. On the last step Next finishes (ST-6).</li>
+  <li id="st-3"><strong>ST-3 Locked or free.</strong> <code>progression="locked"</code> is the default: on from a step only when it is all right (ST-4); back to any earlier step always; forward again up to the first step that hasn&rsquo;t been left with Next. A step that can&rsquo;t be reached yet is told as not available, and its mark does nothing; a <code>step</code> set to it by script sends <code>step-blocked</code> with <code>locked</code>. With <code>progression="free"</code>: any step at any time, and a mark asks nothing; Next still asks (ST-4). Setting <code>step</code> by script follows the same rule, and a <code>step</code> set to the following step is taken as Next. A number that isn&rsquo;t a step does nothing and warns.</li>
+  <li id="st-4"><strong>ST-4 Is the step all right?</strong> Before it goes forward the part asks the fields of the step (the browser&rsquo;s own check; the first faulty field gets the focus and says why), then sends <code>step-request</code> with <code>{ from, to }</code>, which the page can cancel to say no. On the last step only the fields are asked, and <code>to</code> is <code>null</code>. Going back asks nothing. If either says no, the step stays, and <code>step-blocked</code> says which, with <code>{ from, to, reason }</code>: <code>fields</code>, <code>page</code> or <code>locked</code>. The page answers at once. For a check on a server it cancels <code>step-request</code> and sets <code>step</code> once the answer is there; the part then asks again, and the page lets its own step through. <kbd>Enter</kbd> in a one-line field of a step means Next, on the last step too, and a form that stands around the steps isn&rsquo;t sent by it. The page sends the form when it hears <code>flow-complete</code> from this stepper. The part does nothing by itself then, so there is nothing to cancel: a page that still says no doesn&rsquo;t send.</li>
+  <li id="st-5"><strong>ST-5 Marks.</strong> The buttons with <code>data-step-show</code> say where the reader is. They are buttons. The current one is marked <code>aria-current="step"</code>, alone. One that is done says so in words, not by colour alone: after the page&rsquo;s words the part writes its own word, in the page&rsquo;s language, as an element of its own, named <code>state</code> for styling. The part writes &ldquo;2 of 4&rdquo; where the page puts an element with <code>data-step-place</code>.</li>
+  <li id="st-6"><strong>ST-6 After a change.</strong> Each step is a group named by place and name, &ldquo;Step 2 of 4: Address&rdquo;, and by its place alone when it has no name. After a change the part sends <code>step-change</code> with <code>{ from, to }</code> once, after the new step stands. The focus goes to the step&rsquo;s group, which can take it by script and is no stop for <kbd>Tab</kbd>; nothing else is said. Nothing is focused at the first drawing. What stands in the step as a heading or a legend stays as the page wrote it. Next on the last step, all right, sends <code>flow-complete</code> once per press and changes nothing. All four events bubble, so a page can listen on the form around the part. Those of a stepper inside a step arrive there too; the event&rsquo;s <code>target</code> tells them apart.</li>
+  <li id="st-7"><strong>ST-7 Steps that come and go.</strong> A step that the page adds, removes or turns off with <code>data-step-off</code> is counted anew at once. If the current one goes, the next one is shown, else the one before; the focus follows only if it was in it. Such a change is the page&rsquo;s own and sends no <code>step-change</code>. With no step left, nothing is shown, focused or sent, and it is no fault.</li>
+  <li id="st-8"><strong>ST-8 Shared.</strong> <a href="/blocks/badge/#pp-3">PP-3</a> (never hidden), <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) hold. The names are written as text and never read as HTML (<a href="/blocks/record-table/#rv-10">RV-10</a>). Name for styling: <code>state</code>.</li>
+</ul>
 
-<h3>Navigation Intent dimensions</h3>
-<p>The Stepper is the block that most exercises the navigation dimensions <em>in combination</em>, and the one that justifies keeping the intent's <code>session</code> persistence value (per <a href="/backlog/057-nav-persistence-grounding/">#057</a>):</p>
-<we-data-table>
-<table class="data-table">
-  <tr><th>Dimension</th><th>Value</th><th>Why</th></tr>
-  <tr><td><code>structure</code></td><td><code>linear</code></td><td>A fixed, ordered sequence of steps</td></tr>
-  <tr><td><code>history</code></td><td><code>replace</code></td><td>Each step overwrites the last, so Back exits the flow rather than walking step-by-step</td></tr>
-  <tr><td><code>scroll</code></td><td><code>top</code></td><td>Each new step lands at the top of its content</td></tr>
-  <tr><td><code>transition</code></td><td><code>directional</code></td><td>Forward vs. back stepping is inherently directional (animation feel defers to the <a href="/intents/motion/">Motion</a> intent)</td></tr>
-  <tr><td><code>guard</code></td><td><code>confirm</code></td><td>Leaving mid-flow prompts so progress is not silently lost</td></tr>
-  <tr><td><code>persistence</code></td><td><code>session</code></td><td>The step survives Back/Forward and refresh, but is not a fresh shareable link — the canonical Wizard behavior</td></tr>
-</table>
-</we-data-table>
+<h3>Example</h3>
+<p>A sign-up of three steps, made up for this page. The marks are at the top, the form stands around the part, and the page sends it when it hears <code>flow-complete</code>. It looks at which stepper the event comes from: that of a stepper inside a step arrives at the form too, and would send it too early.</p>
+<pre><code>&lt;form id="signup"&gt;
+  &lt;we-stepper label="Sign up"&gt;
+    &lt;button type="button" data-step-show="1"&gt;Account&lt;/button&gt;
+    &lt;button type="button" data-step-show="2"&gt;Address&lt;/button&gt;
+    &lt;button type="button" data-step-show="3"&gt;Payment&lt;/button&gt;
+    &lt;p data-step-place&gt;&lt;/p&gt;
+
+    &lt;div data-step="Account"&gt;&lt;label&gt;Email &lt;input type="email" required&gt;&lt;/label&gt;&lt;/div&gt;
+    &lt;div data-step="Address"&gt;&lt;label&gt;Street &lt;input required&gt;&lt;/label&gt;&lt;/div&gt;
+    &lt;div data-step="Payment"&gt;&lt;label&gt;Card &lt;input required&gt;&lt;/label&gt;&lt;/div&gt;
+
+    &lt;button type="button" data-step-prev&gt;Previous&lt;/button&gt;
+    &lt;button type="button" data-step-next&gt;Next&lt;/button&gt;
+  &lt;/we-stepper&gt;
+&lt;/form&gt;
+&lt;script&gt;
+  const steps = signup.querySelector('we-stepper');
+  signup.addEventListener('flow-complete', (event) =&gt; {
+    if (event.target === steps) signup.requestSubmit();
+  });
+&lt;/script&gt;</code></pre>
+
+<h3>What the page does itself</h3>
+<p>The part has no address and doesn&rsquo;t know what has been saved. So these stay with the page, and the first two are its duty. The cases grade the part alone and say nothing about them; whoever builds the page tests them there:</p>
+<ul>
+  <li><strong>Leaving.</strong> A page MUST ask before the reader leaves a flow halfway if something typed in it would be lost, also when they reload the page or close it. A flow in which nothing was typed, or that is finished or saved, is left without a question. The router&rsquo;s <a href="/blocks/router/#guard-rules">leave rules</a> say how to ask inside an application; for a reload or closing there is the browser&rsquo;s own question (<code>beforeunload</code>).</li>
+  <li><strong>Coming back.</strong> After a reload, or on the way back to the page, a flow SHOULD stand where it was, with what was typed. A page MUST NOT keep the step without what was typed: the reader would stand at the third step with the first two empty. To bring a reader back, the page fills the fields and then sets <code>step</code> one step at a time, up to the one that was shown.</li>
+  <li>the browser&rsquo;s history, so that Back walks the steps or leaves the flow;</li>
+  <li>an address for each step;</li>
+  <li>movement between the steps.</li>
+</ul>
 
 <h3>Web Standards Alignment</h3>
 <we-data-table>
@@ -25,46 +54,13 @@
   <tr><th>Standard</th><th>Status</th><th>How We Adopt It</th></tr>
   <tr>
     <td><a href="https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-current"><code>aria-current="step"</code></a></td>
-    <td>WAI-ARIA 1.1</td>
-    <td>The active step indicator carries <code>aria-current="step"</code>; the step list is an ordered <code>&lt;ol&gt;</code>/<code>&lt;nav&gt;</code> conveying position in the sequence</td>
+    <td>WAI-ARIA</td>
+    <td>The mark of the current step carries it (ST-5)</td>
   </tr>
   <tr>
     <td><a href="https://www.w3.org/WAI/tutorials/forms/multi-page/">Multi-page forms</a></td>
     <td>W3C WAI Tutorial</td>
-    <td>A labelled step region, a visible progress indicator, and a status message announcing <em>"Step N of M"</em> on each change</td>
-  </tr>
-  <tr>
-    <td><a href="https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API">Navigation API</a></td>
-    <td>Baseline 2024 (fallback &lt;17.2)</td>
-    <td>Step advance navigates with <code>history: "replace"</code>; the resumable variant writes the step index to History state</td>
-  </tr>
-  <tr>
-    <td><a href="https://developer.mozilla.org/en-US/docs/Web/API/Invoker_Commands_API">Invoker Commands</a></td>
-    <td>Baseline (progressive enhancement)</td>
-    <td>Next/Back/Go-to-step controls use the <code>commandfor</code>/<code>command</code> pattern</td>
+    <td>Each step is a named group, and the reader is told the place (ST-6)</td>
   </tr>
 </table>
 </we-data-table>
-
-<h3>Progression model</h3>
-<p>Locked progression is what distinguishes a Wizard from Tabs, and is the safe default:</p>
-<ul>
-  <li><strong>Locked (default)</strong> — the user advances one step at a time and may jump back only to already-completed steps; advancing past an incomplete or invalid step is blocked.</li>
-  <li><strong>Free</strong> (<code>withFreeStepNavigation</code>) — any step may be selected at any time, for non-gated flows like a settings wizard.</li>
-</ul>
-
-<h3>Persistence — the configurable axis</h3>
-<p>Persistence is the one navigation dimension a linear flow legitimately varies across, so the Stepper exposes it rather than baking it:</p>
-<ul>
-  <li><code>session</code> <strong>(default)</strong> — step index in History state; survives Back/Forward and refresh, not shareable.</li>
-  <li><code>url</code> (<code>withResumableState</code>) — deep-linkable / resumable; the step is reflected in the URL. Only meaningful when arriving mid-flow is valid.</li>
-  <li><code>memory</code> — purely ephemeral; step state is lost on refresh.</li>
-</ul>
-
-<h3>Composition</h3>
-<p>The Stepper owns only the linear sequencing and the locked-progression rule; it composes the rest:</p>
-<ul>
-  <li><a href="/blocks/view/">View</a> — shows/hides the current step panel (only the current step is rendered visible).</li>
-  <li><strong>Navigation guard</strong> — intercepts leaving an in-progress flow (a <code>canDeactivate</code>-style hook) for <code>guard: confirm</code>.</li>
-  <li><a href="/blocks/form/">Form</a> validation — when <code>withStepValidation</code> is used, step validity becomes the progression gate.</li>
-</ul>

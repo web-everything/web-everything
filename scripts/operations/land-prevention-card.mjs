@@ -1021,7 +1021,7 @@ export async function runLandPreventionCardCli(argv = [], {
     return { code: 1, result };
   }
   // Only a card that is durably there removes the record.
-  settle((outbox, key) => (result.ok ? outbox.remove(key)
+  settle((outbox, key) => (result.ok ? outbox.carded(key, { num: result.num ?? null, path: result.rel ?? null })
     : outbox.release(key, failureKind(result.reason), { token, spent: result.pr != null || result.url != null })));
   if (!result.ok) {
     writeErr(`land-prevention-card: did not land — ${stepName(result.step)}: ${failureKind(result.reason)}\n`);

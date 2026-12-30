@@ -1,53 +1,71 @@
-<h2>Pagination</h2>
-<p>The blocks-layer home for the <a href="/intents/collection-operations/">Collection Operations</a> intent's <strong><code>page</code> stage</strong>. It renders the paged controls the intent describes — numbered, prev/next, or load-more — inside a <a href="https://www.w3.org/WAI/ARIA/apg/patterns/landmark-regions/"><code>&lt;nav aria-label="pagination"&gt;</code></a> landmark with <code>aria-current="page"</code>, syncs the active page to a shareable self-canonical <code>?page=n</code> URL, and wires <code>advance:auto</code> to an <code>IntersectionObserver</code> scroll sentinel. Until this block existed the pagination standard described the <em>what</em> with no <em>how</em>; this is the runnable home for it.</p>
+<h2>Pagination — previous and next, and numbered pages</h2>
+<p><strong>Pagination</strong> lets a reader go through records one page at a time: Previous and Next with the range of what is shown, and, if the page asks for it, page numbers. It is the paged form of the <code>page</code> stage of the <a href="/intents/collection-operations/">Collection Operations</a> intent. It does not fetch records and does not draw them: the host does both. To add more records to a list that is already there, see <a href="/blocks/record-list/#rl-8">Show more</a>.</p>
 
 <p style="font-size: 0.9rem; color: var(--color-text-muted);">
   <strong>Terminology:</strong> See <a href="/semantics/">Semantics &amp; Glossary</a> for terms like
   <a href="/semantics/#term-aria-current">aria-current</a>,
   <a href="/semantics/#term-navigation-landmark">navigation landmark</a>,
-  <a href="/semantics/#term-scroll-sentinel">scroll sentinel</a>,
   <a href="/semantics/#term-result-range-label">result-range label</a>, and
   <a href="/semantics/#term-deep-link">deep link</a>.
 </p>
+
+<h3 id="pg-rules">Rules</h3>
+<p>The tag is <code>we-pagination</code>, with <code>label</code>, <code>page</code>, <code>page-size</code>, <code>total</code>, <code>last</code>, <code>numbered</code> and <code>param</code>. On the part itself: the event <code>page-change</code> (PG-4).</p>
+<ul>
+  <li id="pg-1"><strong>PG-1 Inputs.</strong> <code>label</code> names the landmark. <code>page</code> counts from 1, <code>page-size</code> is the number of records on a page, and <code>total</code> is left out when it isn't known. Without a total, <code>last</code> says that this is the last page. The part works out the number of pages from <code>total</code>. A number it can't read: nothing is drawn and the developer is warned. A <code>page</code> past the end counts as the last one, with a warning. Everything set in one turn of the page's script is one change: one drawing, one announcement, and a warning only for what stands at the end of that turn.</li>
+  <li id="pg-2"><strong>PG-2 What stands there.</strong> A navigation landmark named by <code>label</code> (without it, the developer is warned) with the range, Previous and Next. Several on one page MUST each have a <code>label</code> of their own; the page sees to that. On the first page Previous, and on the last page Next, stays in its place, says that it isn't available, does nothing, is no stop for <kbd>Tab</kbd>, and keeps the focus if it has it. With one page: the range alone, no landmark. With a total of 0: nothing; the list says that it is empty. When the pages shrink to one, or the total to 0, a control that had the focus goes, and the focus with it; the page sees to that.</li>
+  <li id="pg-3"><strong>PG-3 Range.</strong> <em>21–40 of 500</em>, the end never beyond the total; a page that holds one record reads <em>41 of 41</em>. Without a total <em>21–40</em>, and nothing is said about how many there are. Without a total the end of the last page isn't known: <em>from 41</em>. Numbers are written in the page's language (<a href="/blocks/record-table/#rv-11">RV-11</a>).</li>
+  <li id="pg-4"><strong>PG-4 A press.</strong> Without <code>param</code> the controls are buttons: a press sends <code>page-change</code> with <code>{ page }</code>, and the part changes nothing by itself. The host fetches and sets <code>page</code>. So the range never names records that aren't there yet. A second press before that counts from the page shown. The event bubbles.</li>
+  <li id="pg-5"><strong>PG-5 Links.</strong> With <code>param="page"</code> the controls are links to the present address with that query parameter set; the rest of the query stays, the part after <code>#</code> goes. Following is the browser's or the router's; no event. A control that isn't available is no link: it leads nowhere, is told as not available, is no stop for <kbd>Tab</kbd>, and keeps the focus it has. Previous and Next stay the same element while they stand there.</li>
+  <li id="pg-6"><strong>PG-6 After a change.</strong> When <code>page</code>, <code>page-size</code> or <code>total</code> is set anew, the part draws at once and says the new place once, politely: <em>Page 3 of 25, 41–60 of 500</em>. It says nothing on its first drawing, and nothing when nothing changed. The focus stays on the control that was pressed, also when that isn't available any more; if a number that had the focus is gone, the current number gets it. The part never moves the focus into the list: the page does that if it wants to.</li>
+  <li id="pg-7"><strong>PG-7 Numbers.</strong> With <code>numbered</code> and a total: the first page, the last, the current one and one on each side, and a sign for what is left out, which isn't told and can't be pressed. Where just one page would be left out, that page stands there. Up to seven places, and as many on every page, so that the controls hardly move. Each number is named <em>Page 3</em>; the current one is marked with <code>aria-current="page"</code>, and a press on it does nothing and sends nothing. If the row doesn't fit on one line in the part's own place, the numbers go and Previous, Next and the range stay; a focus on a number then goes to Next, or to Previous on the last page. Without a total <code>numbered</code> has no effect, and the developer is warned.</li>
+  <li id="pg-8"><strong>PG-8 Shared.</strong> <a href="/blocks/badge/#pp-3">PP-3</a> (never hidden), <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control, at least 24 by 24) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) hold. <a href="/blocks/record-table/#rv-10">RV-10</a> (text is text) holds for <code>label</code>. Names for styling (<code>data-piece</code>): <code>pagination</code>, <code>range</code>, <code>previous</code>, <code>next</code>, <code>page</code>, <code>gap</code>.</li>
+</ul>
+
+<h3>Examples</h3>
+<p>Previous and next, made up for this page. The host listens, fetches the records and then sets <code>page</code>.</p>
+<pre><code>&lt;we-pagination label="Orders" page="2" page-size="20" total="500"&gt;&lt;/we-pagination&gt;
+
+&lt;script&gt;
+  const pager = document.querySelector('we-pagination');
+  pager.addEventListener('page-change', async (event) =&gt; {
+    await showOrders(event.detail.page); // the page's own function
+    pager.page = event.detail.page;
+  });
+&lt;/script&gt;</code></pre>
+<p>Numbers as links, each to the present address with <code>page</code> set.</p>
+<pre><code>&lt;we-pagination label="Orders" page="2" page-size="20" total="500" numbered param="page"&gt;&lt;/we-pagination&gt;</code></pre>
+
+<h3 id="pg-search">Pages that search engines should find</h3>
+<p>A search engine follows links and presses no buttons. Where the records are meant to be found that way, these are the page's duty:</p>
+<ul>
+  <li>It MUST use <code>param</code>, so that each page of records has its own address, and the links MUST stand in the HTML that the server sends.</li>
+  <li>Each page of records MUST name its own address as the canonical one, never that of page 1. The number never stands after <code>#</code>.</li>
+  <li><code>rel="next"</code> and <code>rel="prev"</code> are at most an extra hint: Google stopped using them in 2019.</li>
+</ul>
+<p>For records behind a sign-in, or a list that nobody should find by a search, buttons (<a href="#pg-4">PG-4</a>) are enough.</p>
+
+<h3>Not covered by these rules</h3>
+<p>No rule covers loading more into a list with a button, endless scrolling, or a choice of page size. Endless scrolling hides the end of the page and leaves no place to stop, so it is never a default. For more records in a list, see <a href="/blocks/record-list/#rl-8"><code>we-record-more</code> on the Record List page</a>.</p>
 
 <h3>Web Standards Alignment</h3>
 <we-data-table>
 <table class="data-table">
   <tr><th>Standard</th><th>Status</th><th>How We Adopt It</th></tr>
   <tr>
-    <td><a href="https://www.w3.org/WAI/ARIA/apg/patterns/landmark-regions/">Pagination nav landmark</a></td>
+    <td><a href="https://www.w3.org/WAI/ARIA/apg/patterns/landmark-regions/">Navigation landmark</a></td>
     <td>W3C WAI-ARIA APG</td>
-    <td>Controls are wrapped in <code>&lt;nav aria-label="pagination"&gt;</code>; each landmark gets a unique label when more than one exists</td>
+    <td>A <code>nav</code> landmark named by <code>label</code> (PG-2)</td>
   </tr>
   <tr>
     <td><a href="https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-current">aria-current</a></td>
     <td>WAI-ARIA 1.1</td>
-    <td>The active page link is marked <code>aria-current="page"</code></td>
-  </tr>
-  <tr>
-    <td><a href="https://developer.mozilla.org/en-US/docs/Web/API/History/pushState">History API</a></td>
-    <td>Baseline 2020</td>
-    <td>The native-first baseline for <code>urlSync</code>: <code>pushState</code> writes <code>?page=n</code>, <code>popstate</code> restores it on back/forward, <code>scrollRestoration</code> manages scroll</td>
-  </tr>
-  <tr>
-    <td><a href="https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API">Navigation API</a></td>
-    <td>Baseline 2026</td>
-    <td>Progressive enhancement — a single <code>navigate</code> event intercepts same-document navigations; used where available, never required</td>
-  </tr>
-  <tr>
-    <td><a href="https://developer.chrome.com/docs/web-platform/view-transitions/cross-document">Cross-document View Transitions</a></td>
-    <td>Progressive enhancement</td>
-    <td><code>@view-transition { navigation: auto; }</code> animates server-rendered page-to-page navigation with <strong>zero JS</strong></td>
-  </tr>
-  <tr>
-    <td><a href="https://developer.mozilla.org/en-US/docs/Web/API/IntersectionObserver">IntersectionObserver</a></td>
-    <td>Baseline</td>
-    <td>A scroll sentinel requests the next slice at the scroll boundary — the native grounding for <code>advance:auto</code></td>
+    <td>The current number is marked <code>aria-current="page"</code> (PG-7)</td>
   </tr>
   <tr>
     <td><a href="https://developers.google.com/search/docs/specialty/ecommerce/pagination-and-incremental-page-loading">Self-canonical page URLs</a></td>
     <td>Google Search Central</td>
-    <td>Each page is its own self-referencing canonical <code>?page=n</code>; server-rendered <code>&lt;a href&gt;</code> links are the indexable default. <code>rel=next/prev</code> is deprecated and never emitted as primary machinery</td>
+    <td>With <code>param</code>, each page has its own address; <a href="#pg-search">each such page names itself as canonical</a></td>
   </tr>
 </table>
 </we-data-table>
@@ -58,97 +76,22 @@
   <tr><th>Framework</th><th>Key Patterns Adopted</th></tr>
   <tr>
     <td><a href="https://tanstack.com/table/latest/docs/guide/pagination">TanStack Table</a></td>
-    <td>Page-state model (<code>pageIndex</code> / <code>pageSize</code> / <code>pageCount</code>) — the data shape behind the controls</td>
+    <td>Page-state model: page, page size and number of pages</td>
   </tr>
   <tr>
     <td><a href="https://react-spectrum.adobe.com/react-aria/usePagination.html">React Aria</a></td>
-    <td>Accessibility wiring for the nav landmark and active-page semantics</td>
+    <td>Accessibility wiring for the navigation landmark and the current page</td>
   </tr>
   <tr>
     <td><a href="https://primer.style/components/pagination">GitHub Primer Pagination</a></td>
-    <td>Server-rendered <code>&lt;a href&gt;</code> numbered links inside a nav landmark — closest to our SEO-safe default</td>
+    <td>Server-rendered numbered links inside a navigation landmark</td>
   </tr>
   <tr>
     <td><a href="https://react-spectrum.adobe.com/">Adobe React Spectrum</a></td>
-    <td>Prior art for the result-range label and page-size selector affordances (recommended defaults pending <a href="/backlog/060-pagination-range-labels-page-size/">#060</a>)</td>
+    <td>Prior art for the range of the records shown</td>
   </tr>
 </table>
 </we-data-table>
 
-<h3>Architecture</h3>
-<p>Pagination is a <strong>Module</strong> that composes the <code>page</code> stage of Collection Operations; it owns only the paging UI and URL/advance wiring, delegating rendering and lifecycle to its neighbours:</p>
-<ul>
-  <li><strong>PaginationModule</strong>: resolves the active page + total against the <a href="/resources/pagination/">Custom Pagination</a> resource protocol and exposes the page-state model.</li>
-  <li><strong>PaginationBehavior</strong> (<code>page:nav</code>): attaches to the control container, renders the <code>&lt;nav aria-label="pagination"&gt;</code> landmark, projects <code>aria-current="page"</code> onto the active link, and (when <code>withUrlSync</code>) reflects the page to <code>?page=n</code>.</li>
-  <li><a href="/intents/windowed-collection/">Windowed Collection</a> renders the visible slice; <a href="/intents/loader/">Loader</a> owns the <code>loadingMore</code> lifecycle at the <code>advance:auto</code> sentinel. <strong>Compose, never merge.</strong></li>
-</ul>
-
-<h3>Presentation — two orthogonal axes</h3>
-<p><code>pageMode</code> (does advancing <em>replace</em> the slice or <em>grow</em> the list) and <code>advance</code> (is the next slice requested by a <em>click</em> or <em>automatically</em> at the scroll boundary) are independent. <strong>Infinite scroll is not a third mode</strong> — it is <code>append</code> + <code>advance:auto</code>, a derived opt-in carrying the documented infinite-scroll harms (unreachable footer, no stopping point), so it is never the default.</p>
-<we-data-table>
-<table class="data-table">
-  <tr><th></th><th><code>advance: manual</code></th><th><code>advance: auto</code></th></tr>
-  <tr><td><code>pageMode: paged</code></td><td>Numbered / prev-next — replace the slice on click (jump-to-page, known total)</td><td><em>Undefined</em> — you do not auto-replace a slice on scroll</td></tr>
-  <tr><td><code>pageMode: append</code></td><td>Load-more button — grow the list on click</td><td>Infinite scroll — grow the list at an IntersectionObserver sentinel</td></tr>
-</table>
-</we-data-table>
-
-<h3>Accessibility contract (verified)</h3>
-<ul>
-  <li>Controls live in a <code>&lt;nav aria-label="pagination"&gt;</code> navigation landmark; give each landmark a unique label when more than one exists.</li>
-  <li>The active page link carries <code>aria-current="page"</code> (WAI-ARIA APG, primary source).</li>
-  <li><strong>Open:</strong> focus management and screen-reader announcement <em>after</em> a page change are not yet verified — tracked in <a href="/backlog/059-pagination-focus-announcement/">#059</a>, deliberately unresolved here rather than guessed.</li>
-</ul>
-
-<h3>SEO / SSR (load-bearing, not optional)</h3>
-<ul>
-  <li>Each page is a unique, self-referencing canonical <code>?page=n</code>; never canonicalize the sequence to page 1, and never use fragments for page numbers.</li>
-  <li>Server-rendered <code>&lt;a href&gt;</code> page links are the SEO-safe default — Googlebot does not fire the user-action JS behind load-more / <code>advance:auto</code>, so an indexable paginated path must exist alongside the interactive UI.</li>
-  <li><code>rel=next/prev</code> was deprecated by Google (2019); at most an optional hint, never primary machinery.</li>
-  <li>Consequence: <code>urlSync: query-param</code> is <strong>load-bearing</strong> for <code>append</code> modes — without it the footer and back button break.</li>
-</ul>
-
 <h3>Cross-layer constraint</h3>
-<p>A <a href="/resources/pagination/">resource pagination protocol</a> choice binds what UX is expressible: <strong>jump-to-page and the <code>rangeLabel</code></strong> (<code>"showing 21–40 of 500"</code>) need a known total, so they pair <strong>only</strong> with an offset/page protocol. A cursor protocol has no total and structurally forces prev-next or load-more with <code>rangeLabel</code> off. This constraint is inherited from the resource layer, not re-modeled here.</p>
-
-<h3>HTML Usage</h3>
-<we-code-view><pre><code class="language-html">&lt;!-- Numbered pagination (paged + manual), SEO-safe server-rendered links --&gt;
-&lt;nav page:nav aria-label="pagination" data-url-sync="query-param"&gt;
-  &lt;a href="?page=1"&gt;1&lt;/a&gt;
-  &lt;a href="?page=2" aria-current="page"&gt;2&lt;/a&gt;
-  &lt;a href="?page=3"&gt;3&lt;/a&gt;
-  &lt;a href="?page=3"&gt;Next&lt;/a&gt;&lt;!-- no rel=next/prev: deprecated, never primary machinery --&gt;
-&lt;/nav&gt;
-
-&lt;!-- Infinite scroll (append + auto): a sentinel the IntersectionObserver watches --&gt;
-&lt;ul windowed-collection&gt;&lt;!-- rendered slice --&gt;&lt;/ul&gt;
-&lt;div page:nav data-page-mode="append" data-advance="auto" aria-hidden="true"&gt;&lt;/div&gt;</code></pre></we-code-view>
-
-<h3>Interface (contracts only)</h3>
-<p>Web Everything defines the contract; concrete strategy implementations (a URL-state provider, an alternate advance trigger) live in <strong>Frontier UI</strong> and register against these seams without changing the contract.</p>
-<we-code-view><pre><code class="language-typescript">type PageMode = 'paged' | 'append';
-type Advance  = 'manual' | 'auto';
-type UrlSync  = 'none' | 'query-param';
-type RangeLabel = 'none' | 'range';
-
-interface PageState {
-  pageIndex: number;          // zero-based active page
-  pageSize: number;           // items per slice (selector defaults pending #060)
-  pageCount?: number;         // absent under a cursor protocol (no total)
-  total?: number;             // absent under a cursor protocol
-}
-
-interface PaginationContract {
-  mode: PageMode;
-  advance: Advance;           // default 'manual'; append + auto = infinite scroll
-  urlSync: UrlSync;           // 'query-param' writes a self-canonical ?page=n
-  rangeLabel: RangeLabel;     // 'range' requires a total -> offset/page protocol only
-  // Observable events: 'pagechange' (the page stage of the intent's pipeline events).
-}</code></pre></we-code-view>
-
-<h3>Status &amp; scope</h3>
-<p><code>status: draft</code> — the contract, a11y/SEO/URL-state design, and a fixture-driven
-<a href="/demos/pagination-demo.html">conformance demo</a> ship here; concrete strategy
-implementations are deferred to Frontier UI. The companion <code>sortDirection → aria-sort</code>
-projection and the filter/sort/group rendering home belong to a separate grid/data-table block,
-tracked independently.</p>
+<p>Page numbers need a known total, so they go with an offset or page protocol of the <a href="/resources/pagination/">Custom Pagination</a> resource. A cursor protocol has no total: the part is then given <code>page</code> and <code>last</code>, and shows Previous, Next and the range.</p>

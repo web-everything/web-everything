@@ -46,12 +46,28 @@
 <!-- separators come from CSS (li + li::before { content: "›" }), never the DOM -->
 {% endhighlight %}
 
-<h2>Behaviour the block adds</h2>
+<h3 id="bc-rules">Rules</h3>
+<p>The tag is <code>we-breadcrumb</code>, with <code>items</code> and <code>label</code>. It takes no other setting and sends no event.</p>
 <ul>
-  <li><strong>Overflow collapse.</strong> When the trail is wider than its container, the middle collapses behind a single disclosure (an ellipsis crumb that reveals the hidden ancestors); the root and current crumbs stay visible.</li>
-  <li><strong>Responsible truncation.</strong> A long individual crumb label truncates via the <a href="/intents/typography/">Typography Intent</a>'s shared paradigm (the same one tabs, chips, and table cells use) — with the full text recoverable.</li>
-  <li><strong>Presentational separators.</strong> The divider between crumbs is CSS-generated or <code>aria-hidden</code>, so AT reads the list as an ordered trail, not "Home slash Products slash Widgets".</li>
+  <li id="bc-1"><strong>BC-1 Trail.</strong> <code>items</code> is the list from the top to the current page, each <code>{ label, href }</code>, <code>href</code> optional; it is set as a property, or as an attribute in JSON. The part is a navigation landmark with an ordered list, named by <code>label</code>; without <code>label</code>, or with blanks only, by its own word for it. With fewer than two items nothing is drawn, and there is no landmark. Something else than a list of items that each have words draws nothing, and the developer is warned.</li>
+  <li id="bc-2"><strong>BC-2 Items.</strong> The last item is the current page: marked <code>aria-current="page"</code>, never a link, also when it has an <code>href</code>. Each item before it with an address is a link; one without is plain text. The part cancels no click and sends no event: following is the browser&rsquo;s.</li>
+  <li id="bc-3"><strong>BC-3 Addresses.</strong> An address that <a href="/blocks/record-table/#rv-6">RV-6</a> doesn&rsquo;t let a part link is refused: the words stay, without a link. That holds for an address with a user name or password too. The developer is warned, without the address in the warning.</li>
+  <li id="bc-4"><strong>BC-4 Text is text.</strong> Labels and <code>label</code> are written as text and never read as HTML (<a href="/blocks/record-table/#rv-10">RV-10</a>).</li>
+  <li id="bc-5"><strong>BC-5 Separator.</strong> Something seen stands between two things of the trail, the button among them. It is not told to assistive technology, and none stands before the first or after the last.</li>
+  <li id="bc-6"><strong>BC-6 One line.</strong> If the trail doesn&rsquo;t fit on one line in the part&rsquo;s own place, items fold behind one button that stands in their place: first the second item, then the third and so on, only as many as needed; the item before the current one and the current one stay. If that isn&rsquo;t enough, the first item folds too. After that the current item is cut off with a sign that it goes on, and its whole words stay readable: told in full, and seen on hover with a mouse. A finger has no hover: where the button is there, a press shows every item in full; with two items there is none, and the page&rsquo;s own heading is expected to name the page. The item before the current one is never cut; if even that is too wide, the reader can scroll the trail. The room is measured anew when the room, the text size, the typeface or the items change.</li>
+  <li id="bc-7"><strong>BC-7 Button.</strong> A native button whose name says that it shows the whole path, and which says whether it is open. A press shows every item, on more lines where needed, and the focus goes to the first item that came. When that item is plain text, it takes the focus by script and is no stop for <kbd>Tab</kbd>. A second press, or <kbd>Escape</kbd> inside the trail, folds them again, with the focus on the button; <kbd>Escape</kbd> then closes nothing else. The trail stays open until then, also when the room or the items change. As soon as everything fits on one line, the button goes and the trail is no longer open; if the button had the focus, the first link gets it.</li>
+  <li id="bc-8"><strong>BC-8 Changes.</strong> <code>items</code> or <code>label</code> set anew is drawn at once. A link that has the focus keeps it if an item with the same words and address is still there; else the last link of the trail gets it. The button keeps the focus if it is still there after the change. If the trail has no link left, the focus goes nowhere, and that is no fault. Focus elsewhere stays there.</li>
+  <li id="bc-9"><strong>BC-9 Shared.</strong> <a href="/blocks/badge/#pp-3">PP-3</a> (never hidden; folding is the one exception), <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) hold. Names for styling (<code>data-piece</code>): <code>breadcrumb</code>, <code>item</code>, <code>current</code>, <code>separator</code>, <code>button</code>. They stand in the page&rsquo;s own tree, with no shadow root, so the page&rsquo;s own link styles reach the links.</li>
 </ul>
+
+<h3>Example</h3>
+<p>A trail made up for this page. The last item is the current page.</p>
+<pre><code>&lt;we-breadcrumb label="Where you are"
+  items='[{"label":"Home","href":"/"},{"label":"Garden","href":"/garden/"},{"label":"Pruning saws"}]'&gt;&lt;/we-breadcrumb&gt;</code></pre>
+
+<h2>Behaviour the block adds</h2>
+<p>Over the plain markup the part adds folding behind one button when the trail doesn&rsquo;t fit on one line (<a href="#bc-6">BC-6</a>, <a href="#bc-7">BC-7</a>), cutting off the current item only after that, and separators that are not told (<a href="#bc-5">BC-5</a>). Cutting off words follows the <a href="/intents/typography/">Typography Intent</a>.</p>
+<p>Who needs no folding writes <code>&lt;nav&gt;&lt;ol&gt;</code> with links and needs no script.</p>
 
 <h2>Boundaries</h2>
 <p>
