@@ -94,7 +94,7 @@ describe('selectScanTests', () => {
     const { scoped, full, scopedFiles } = selectScanTests({ changedFiles: ['scripts/lib/new-thing.mjs'] });
     expect(scoped.map((e) => e.test)).toContain(MULTI);
     expect(scopedFiles).toEqual(['scripts/lib/new-thing.mjs']);
-    // The way-in list, ownership, sole-writer, review-policy, and sandbox-list guards derive whole-tree facts.
+    // The way-in list, ownership, sole-writer, account-reader, review-policy, and sandbox-list guards derive whole-tree facts.
     expect(full.map((e) => [e.test, e.scope])).toEqual([
       ['scripts/lib/__tests__/could-let-somebody-in.test.mjs', 'full'],
       ['scripts/__tests__/codex-start-guard-variables.test.mjs', 'full'],
@@ -102,6 +102,7 @@ describe('selectScanTests', () => {
       ['scripts/__tests__/agent-launch-structure.test.mjs', 'full'],
       ['scripts/lib/__tests__/constellation-ownership.test.mjs', 'full'],
       ['scripts/conveyor/__tests__/pr-label-mirror.test.mjs', 'full'],
+      ['scripts/lib/__tests__/account-reader-sites.test.mjs', 'full'],
       ['scripts/lib/__tests__/review-policy.conformance.test.mjs', 'full'],
       ['scripts/lib/__tests__/permission-change.test.mjs', 'full'],
       ['scripts/lib/__tests__/front-matter.test.mjs', 'full'],

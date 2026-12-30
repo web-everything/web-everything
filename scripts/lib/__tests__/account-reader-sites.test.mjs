@@ -1,5 +1,6 @@
 /**
  * @file account-reader-sites.test.mjs
+ * @repo-scanning-test scope=full
  * @description Every reader that adds comment or author accounts, with the helper it calls and how often. A call that
  *   goes away, or a new one, shows up here; change the table together with the reader.
  */

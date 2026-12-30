@@ -288,6 +288,13 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/lib/__tests__/login-decision-scan.test.mjs'],
   },
   {
+    test: 'scripts/lib/__tests__/account-reader-sites.test.mjs',
+    scope: 'full',
+    why: 'every place that reads the account of a request, review or comment is listed; the table is of the whole repository',
+    matches: (f) => /\.(mjs|cjs|js)$/.test(f) && !/\.(test|spec)\./.test(f) && inTree(f, ['scripts']),
+    inputs: ['scripts/lib/__tests__/account-reader-sites.test.mjs'],
+  },
+  {
     test: 'scripts/lib/__tests__/no-search-backed-pr-list.test.mjs',
     scope: 'files',
     why: 'no pr/issue list call uses a search-backed label, search or author flag',
