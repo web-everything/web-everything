@@ -149,11 +149,7 @@ describe('the locked build: what each container gets', () => {
     // Whole and exact: `set -e` first, and nothing that swallows a failure.
     expect(script('fetch packages')).toBe(`set -e\ncd ${HOME}/frontierui\nnpm ci --ignore-scripts\n`
       + `cd ${HOME}/web-everything\nnpm ci --ignore-scripts`);
-    const install = 'npm rebuild\n'
-      + 'npm run --if-present --ignore-scripts prepublish\n'
-      + 'npm run --if-present --ignore-scripts preprepare\n'
-      + 'npm run --if-present --ignore-scripts prepare\n'
-      + 'npm run --if-present --ignore-scripts postprepare';
+    const install = 'npm ci --offline';
     for (const mode of ['site', 'visual']) {
       expect(planOf(mode).find(step => step.name === 'install scripts').argv.at(-1))
         .toBe(`set -e\ncd ${HOME}/frontierui\n${install}\ncd ${HOME}/web-everything\n${install}`);
@@ -164,7 +160,8 @@ describe('the locked build: what each container gets', () => {
       + `cd ${HOME}/web-everything\nnpm run build:docs\ncp -R _site/. /out/`);
   });
 
-  const rootLifecycle = (hooks, failIn) => {
+  const PROBE = { probe: 'file:probe.tgz' };
+  const rootLifecycle = (hooks, failIn, optional) => {
     const repositories = ['frontierui', 'web-everything'];
     const env = {
       ...process.env, HOME: dir, npm_config_cache: join(dir, 'cache'), npm_config_offline: 'true',
@@ -183,11 +180,22 @@ describe('the locked build: what each container gets', () => {
       writeFileSync(join(root, 'package.json'), JSON.stringify({
         name, version: '1.0.0',
         scripts: Object.fromEntries(hooks.map(hook => [hook, 'node lifecycle.cjs'])),
+        ...(optional && { [optional]: PROBE }),
       }));
       writeFileSync(join(root, 'package-lock.json'), JSON.stringify({
         name, version: '1.0.0', lockfileVersion: 3, requires: true,
-        packages: { '': { name, version: '1.0.0', hasInstallScript: true } },
+        packages: {
+          '': { name, version: '1.0.0', hasInstallScript: true, ...(optional && { [optional]: PROBE }) },
+          ...(optional && { 'node_modules/probe': {
+            version: '1.0.0', resolved: PROBE.probe, hasInstallScript: true, optional: optional === 'optionalDependencies',
+          } }),
+        },
       }));
+    }
+    if (optional) {
+      mkdirSync(join(dir, 'package'));
+      writeFileSync(join(dir, 'package', 'package.json'), JSON.stringify({ name: 'probe', version: '1.0.0', scripts: { install: 'exit 7' } }));
+      for (const name of repositories) expect(spawnSync('tar', ['-C', dir, '-czf', join(dir, name, 'probe.tgz'), 'package']).status).toBe(0);
     }
     execute('fetch packages');
     for (const name of repositories) {
@@ -219,6 +227,17 @@ if (${JSON.stringify(name === failIn)} && process.env.npm_lifecycle_event === 'p
     const { execute, logged, repositories } = rootLifecycle(hooks);
     execute('install scripts');
     for (const name of repositories) expect(logged(name), name).toEqual(hooks);
+  }, 60_000);
+
+  it('an optional package whose install script fails is left out, as npm ci does it', () => {
+    const { execute, repositories } = rootLifecycle([], undefined, 'optionalDependencies');
+    for (const name of repositories) expect(existsSync(join(dir, name, 'node_modules', 'probe'))).toBe(true);
+    execute('install scripts');
+    for (const name of repositories) expect(existsSync(join(dir, name, 'node_modules', 'probe'))).toBe(false);
+  }, 60_000);
+
+  it('a needed package whose install script fails ends the offline phase', () => {
+    rootLifecycle([], undefined, 'dependencies').execute('install scripts', 7);
   }, 60_000);
 
   it.each(['frontierui', 'web-everything'])('stops the offline phase when %s prepare fails', failIn => {
@@ -418,7 +437,7 @@ process.exitCode = await main(['site', 'web-everything', 'frontierui', 'out'], {
     expect(calls.filter(call => call.untracked)).toHaveLength(0);
   });
 
-  it.each(['npm ci', 'npm rebuild', 'build:docs'])('a failure at %s ends it, says how to find the cause, and shows nothing else', at => {
+  it.each(['npm ci --ignore-scripts', 'npm ci --offline', 'build:docs'])('a failure at %s ends it, says how to find the cause, and shows nothing else', at => {
     const { exit, said, calls } = run({ FAIL_AT: at });
     expect(exit).toBe(1);
     expect(said).toContain('failed (exit 3)');

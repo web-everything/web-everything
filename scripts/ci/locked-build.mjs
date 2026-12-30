@@ -40,20 +40,13 @@ npm ci --ignore-scripts`;
 const FETCH_SERVE = `
 npm install --no-save --ignore-scripts --prefix ${HOME}/serve serve@14.2.4`;
 
-// Rebuild handles dependencies and the root preinstall/install/postinstall hooks. Replay the remaining
-// npm ci root hooks explicitly; ignore-scripts prevents npm run from adding pre/post hooks a second time.
-const INSTALL_SCRIPTS = `npm rebuild
-npm run --if-present --ignore-scripts prepublish
-npm run --if-present --ignore-scripts preprepare
-npm run --if-present --ignore-scripts prepare
-npm run --if-present --ignore-scripts postprepare`;
-
-// What the packages do at install time, now that the sources are there and the network is not.
+// The same install again, now that the sources are there and the network is not: from npm's cache in the volume, which
+// the fetch filled, and with every install script, so npm itself decides what runs, in which order, and what may fail.
 const SCRIPTS = `set -e
 cd ${HOME}/frontierui
-${INSTALL_SCRIPTS}
+npm ci --offline
 cd ${HOME}/web-everything
-${INSTALL_SCRIPTS}`;
+npm ci --offline`;
 
 const BUILD = `set -e
 cd ${HOME}/frontierui
