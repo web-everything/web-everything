@@ -640,6 +640,15 @@ describe('fixBegin pays an owed repair hand-back before a repair', () => {
     expect(second.claim).not.toBeNull();
   });
 
+  it('names the used-up advisory rounds and invites no second try', async () => {
+    const out = await begin(async () => ({ paid: true, newJob: false, atLimit: true }));
+    expect(out.r).toMatchObject({ ok: false, reason: 'advisory-limit' });
+    expect(out.claim).toBeNull();
+    const message = fixBeginRefusalMessage(out.r);
+    expect(message).toContain('the planner decides on the newer note');
+    expect(message).not.toContain('again');
+  });
+
   it('never refuses over a debt it could not pay', async () => {
     const out = await begin(async () => ({ paid: false, newJob: false }));
     expect(out.r).toMatchObject({ ok: true, steps: expect.arrayContaining(['debt-unpaid']) });

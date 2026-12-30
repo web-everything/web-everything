@@ -33,7 +33,7 @@ const marks = posted => posted.filter(body => body.startsWith(ADVISORY_FIX_COMME
 function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:human', 'advisory:changes'], pushFails = false,
   postFails = null, failOn = '', readFails = false, owed = null, thread = [verdict(OLD, 10)], repairKind = null, during = [], mergeOnto = null,
   state = 'OPEN', threadFails = false, launchThreadFails = false, lands = false, store = null,
-  mergeable = null, evidence = null, payOnly = false, checks = [], reviewDecision = null, payRepo = 'fixture/example' } = {}) {
+  mergeable = null, evidence = null, payOnly = false, checks = [], reviewDecision = null, payRepo = 'fixture/example', movedTo = null, lostRead = null, late = [] } = {}) {
   let reads = 0; // the first read of the thread is the one at the start
   const queue = [...heads];
   const initialHead = queue.shift();
@@ -43,6 +43,10 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
   const live = [...thread]; // `during` arrives while the agent works
   const run = (cmd, args) => {
     calls.push([cmd, ...args]);
+    // The re-arm command refuses a pin that is not the live head.
+    if (movedTo && String(args[0]).endsWith('rearm-review.mjs') && args.some(a => a.startsWith('--expect-head=') && !a.endsWith(movedTo))) {
+      throw new Error('refused: caller --expect-head differs from the guard live head');
+    }
     // The launcher's own read after the push (with and without `state`, so the earlier launcher can be compared).
     if (cmd === 'gh' && (args.includes('headRefOid,labels') || args.includes('headRefOid,labels,state'))) {
       if (readFails) throw new Error('HTTP 502');
@@ -88,8 +92,8 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
     readChecks: () => [], readRequired: () => ({ checks: [] }),
     readComments: async () => {
       const reading = reads++;
-      if ((threadFails && reading > 0) || (launchThreadFails && reading === 0)) throw new Error('HTTP 502');
-      return [launchFinding, ...live];
+      if ((threadFails && reading > 0) || (launchThreadFails && reading === 0) || reading === lostRead) throw new Error('HTTP 502');
+      return [launchFinding, ...live, ...(reading > 0 ? late.map(make => make()) : [])];
     }, resolveProvider: () => ({ spawn }), readLease: () => ({ holder: 'fixture-lease' }),
     pendingRearm: store ?? { read: () => owed, write: (...args) => saved.push(structuredClone(args)), clear: () => {} }, recordPush: () => {},
     timingPolicy: { pushAfterCi: false }, persistEvidence: () => {}, releaseClaim,
@@ -545,6 +549,49 @@ describe('the debt of a borrowed repair', () => {
     expect(paid.posted).toEqual([buildOvertakenRepairComment({ actor: 'fixture-fixer', noteKey: oldKey(thread[0]) })]);
   });
 
+  it.each([
+    ['a push, for an ordinary fixer', 'push', { payOnly: true }],
+    ['evidence, for an ordinary fixer', 'evidence', { payOnly: true }],
+    ['a push, in a borrowed run', 'push', {}],
+    ['evidence, in a borrowed run', 'evidence', {}],
+  ])('re-arms nothing and keeps the debt when the head moves under the recovery of %s', async (_name, kind, options) => {
+    await push({ readFails: true });
+    const { sha, at: pushedAt, kind: _kind, rearmed, ...facts } = owedNow();
+    store.write('fixture/example', '7', NEW, pushedAt, kind,
+      kind === 'push' ? facts : { asks: facts.asks, asksVersion: 2, push: { at: pushedAt, ...facts } });
+    const record = owedNow();
+    const fixture = borrowedRepair({ store, heads: [NEW], shown: [NEW], movedTo: OTHER, ...options });
+    expect((await fixture.run()).code).toBe(1);
+    expect(rearmCalls(fixture.calls)).toEqual([expect.arrayContaining([`--expect-head=${NEW}`])]);
+    expect(fixture.posted).toEqual([]);
+    expect(owedNow()).toEqual(record);
+  });
+
+  it('re-arms nothing and keeps the debt when the head moves before an evidence run hands back', async () => {
+    await push({ readFails: true });
+    const fixture = borrowedRepair({ store, thread: [verdict(OLD, 10), sendBack(12)], heads: [NEW, NEW], shown: [NEW],
+      evidence: '- send-back sb-1 item 1: src/fix.mjs:1', readFails: true, movedTo: OTHER });
+    // The earlier push is already re-armed, so the only re-arm is the evidence run's own.
+    expect((await fixture.run()).code).toBe(1);
+    expect(rearmCalls(fixture.calls)).toEqual([expect.arrayContaining([`--expect-head=${NEW}`])]);
+    expect(owedNow()).toMatchObject({ sha: NEW, kind: 'evidence', push: expect.objectContaining({ rearmed: true }) });
+  });
+
+  it('keeps every unpaid note across three pushes and charges each once', async () => {
+    const notes = [verdict(OLD, 10), verdict(NEW, 12), verdict(THIRD, 14)];
+    const heads = [OLD, NEW, THIRD, FOURTH];
+    for (let i = 0; i < 3; i += 1) {
+      const pushed = borrowedRepair({ store, readFails: true, thread: notes.slice(0, i + 1), heads: heads.slice(i, i + 2), shown: [heads[i + 1]] });
+      await pushed.run();
+      expect(pushed.pushes()).toBe(1);
+    }
+    const paid = borrowedRepair({ store, thread: notes, heads: [FOURTH], shown: [FOURTH] });
+    await paid.run();
+    expect(countCompletedAdvisoryEpisodes([...notes, ...asComments(paid.posted)])).toBe(3);
+    expect(paid.posted).toHaveLength(4); // two overtaken records, one mark, one ending
+    expect(owedNow()).toBeNull();
+  });
+
   describe('paid for an ordinary fixer', () => {
     const pay = async (options = {}) => {
       const thread = options.thread ?? [verdict(OLD, 10)];
@@ -568,6 +615,46 @@ describe('the debt of a borrowed repair', () => {
     ])('judges new work when %s', async (_name, options, newJob) => {
       await push({ readFails: true });
       expect((await pay(options)).out).toMatchObject({ paid: true, newJob });
+    });
+
+    it('reports no new work for a newer note once the payment uses up the advisory limit', async () => {
+      const history = [1, 3].flatMap(hour => round(hour));
+      await push({ readFails: true, thread: [...history, verdict(OLD, 10)] });
+      const { out, fixture } = await pay({ thread: [...history, verdict(OLD, 10), verdict(NEW, 14)] });
+      expect(out).toMatchObject({ paid: true, newJob: false });
+      expect(countCompletedAdvisoryEpisodes([...history, verdict(OLD, 10), verdict(NEW, 14), ...asComments(fixture.posted)])).toBe(3);
+    });
+
+    const payAtLimit = async (options = {}, extra = [], rounds = [1, 3]) => {
+      const history = rounds.flatMap(hour => round(hour));
+      await push({ readFails: true, thread: [...history, verdict(OLD, 10)] });
+      return (await pay({ ...options, thread: [...history, verdict(OLD, 10), verdict(NEW, 14), ...extra.map(make => make())] })).out;
+    };
+
+    it.each([
+      ['a failed check', { checks: [run('FAILURE', 11)] }, []],
+      ['a full check list', { checks: Array.from({ length: 100 }, (_, i) => ({ name: `c${i}`, conclusion: 'SUCCESS' })) }, []],
+      ['a comment by a person', {}, [() => byOperator('Please look at the export again.')]],
+    ])('keeps the new work at the advisory limit when there is also %s', async (_name, options, extra) => {
+      expect(await payAtLimit(options, extra)).toMatchObject({ paid: true, newJob: true });
+    });
+
+    // The third read of the thread is the one after the payment.
+    it('keeps another request when the comments cannot be read after the payment', async () => {
+      expect(await payAtLimit({ lostRead: 2 }, [laterReview])).toMatchObject({ paid: true, newJob: true });
+    });
+
+    it('counts from the earlier read when only the advisory note is new and the comments cannot be read again', async () => {
+      expect(await payAtLimit({ lostRead: 2 }, [], [1, 3, 5])).toMatchObject({ paid: true, newJob: false, atLimit: true });
+    });
+
+    it('counts no unpublished round when the comments cannot be read again', async () => {
+      expect(await payAtLimit({ lostRead: 2 })).toMatchObject({ paid: true, newJob: true });
+    });
+
+    it('keeps the new work when a person comments while the payment runs', async () => {
+      const late = [() => byOperator('Please look at the export again.')];
+      expect(await payAtLimit({ late })).toMatchObject({ paid: true, newJob: true });
     });
 
     it('leaves the record of another repository alone', async () => {
