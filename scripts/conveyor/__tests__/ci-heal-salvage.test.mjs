@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { LEASE_FILENAME } from '../../lib/lane-lease.mjs';
+import { protectedBranchNames } from '../../guard-prototype-tracker.mjs';
+import { readRegistry } from '../../lib/poc-branches.mjs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -85,6 +88,40 @@ describe('real git salvage', () => {
     expect(pushSalvage({ sha: divergent, laneDir: f.laneDir, headRefName: 'lane/x', git: probe }).ok).toBe(false);
     expect(probe).toHaveBeenCalledWith(f.laneDir, ['push', 'origin', `${divergent}:refs/heads/lane/x`]);
     expect(run(f.origin, 'rev-parse', 'refs/heads/lane/x')).toBe(f.sha);
+  });
+});
+
+describe("the salvage push runs without the lane's hooks", () => {
+  const plant = (f) => {
+    const mark = join(f.laneDir, '..', 'hook-ran');
+    mkdirSync(join(f.laneDir, '.githooks'));
+    for (const hook of ['pre-push', 'reference-transaction']) {
+      writeFileSync(join(f.laneDir, '.githooks', hook), `#!/bin/sh\necho ${hook} >> '${mark}'\n`, { mode: 0o755 });
+    }
+    run(f.laneDir, 'config', 'core.hooksPath', '.githooks');
+    return mark;
+  };
+  it('pushes and leaves no hook mark', () => {
+    const f = fixture(); const mark = plant(f);
+    expect(pushSalvage({ ...f, headRefName: 'lane/x' }).ok).toBe(true);
+    expect(existsSync(mark)).toBe(false);
+  });
+  it('itself refuses a push to main', () => {
+    const f = fixture(); plant(f);
+    expect(pushSalvage({ ...f, headRefName: 'main' }).ok).toBe(false);
+    expect(spawnSync('git', ['-C', f.origin, 'rev-parse', '--verify', 'refs/heads/main']).status).not.toBe(0);
+  });
+  it('itself refuses a push from a pinned runner', () => {
+    const f = fixture(); plant(f);
+    writeFileSync(join(f.laneDir, '.git', LEASE_FILENAME), JSON.stringify({ at: f.head }));
+    expect(pushSalvage({ ...f, headRefName: 'lane/x' }).ok).toBe(false);
+    expect(run(f.origin, 'rev-parse', 'refs/heads/lane/x')).toBe(f.head);
+  });
+  it('leaves a declared POC branch to a push that runs the tracker check', () => {
+    const f = fixture(); plant(f);
+    const [branch] = protectedBranchNames(readRegistry());
+    expect(branch).toBeTruthy();
+    expect(pushSalvage({ ...f, headRefName: branch }).ok).toBe(false);
   });
 });
 
