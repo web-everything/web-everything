@@ -46,6 +46,11 @@ const ROUTER_IN_WEBKIT = [
   '3. a router that is taken out during the change does not hold it up',
 ];
 
+export function literalTitlePattern(titles: readonly string[]): RegExp {
+  // Escape regex syntax, including backslashes, before joining the literal title alternatives.
+  return new RegExp(titles.map((title) => title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'));
+}
+
 export default defineConfig({
   testDir: './',
   testMatch: [
@@ -172,7 +177,7 @@ export default defineConfig({
           {
             name: 'interaction-webkit',
             testMatch: ['tests/interaction/router-example.spec.ts'],
-            grep: new RegExp(ROUTER_IN_WEBKIT.map((title) => title.replace(/\./g, '\\.')).join('|')),
+            grep: literalTitlePattern(ROUTER_IN_WEBKIT),
             use: { ...devices['Desktop Safari'], baseURL: `http://localhost:${INTERACTION_PORT}` },
           },
         ]
