@@ -1,7 +1,9 @@
 <h2>Input Family</h2>
-<p>Native-first over the text-ish <code>&lt;input&gt;</code> family. Two elements are described by rules below, the
-<strong>text field</strong> (<code>we-text-field</code>) and the <strong>number field</strong>
-(<code>we-number-input</code>): each is the platform's own <code>&lt;input&gt;</code> with words around it.
+<p>Native-first over the text-ish <code>&lt;input&gt;</code> family. The elements described by rules below are the
+<strong>text field</strong> (<code>we-text-field</code>), the <strong>number field</strong>
+(<code>we-number-input</code>), the fields for <a href="#input-rules-date">date and time</a> and the
+<a href="#input-rules-select">select field</a> (<code>we-select-field</code>): each is the platform's own control,
+an <code>&lt;input&gt;</code> or a <code>&lt;select&gt;</code>, with words around it.
 Currency, phone and masked fields are <a href="#input-planned">planned</a>. It realizes the
 <a href="/intents/input/">input</a> intent. Sliced from the
 <a href="/backlog/468-form-control-block-inventory-datepicker-timepicker-input-fam/">form-control
@@ -30,6 +32,56 @@ inventory (#468)</a>.</p>
   <li id="in-12"><strong>IN-12 Not by accident.</strong> Scrolling over the field never changes the number.</li>
   <li id="in-13"><strong>IN-13 Unit.</strong> <code>unit</code> is seen beside the number and told with it; it is not part of the value.</li>
 </ul>
+
+<h4 id="input-rules-date">Date and time</h4>
+<ul>
+  <li id="dt-1"><strong>DT-1 The same field.</strong> <code>we-date-picker</code>, <code>we-time-picker</code> and <code>we-datetime-picker</code> are fields like the text field: <a href="#in-1">IN-1</a> to <a href="#in-8">IN-8</a> hold word for word (<code>label</code>, <code>label-hidden</code>, <code>help</code>, <code>error</code>, <code>name</code>, <code>value</code>, <code>required</code>, <code>disabled</code>, <code>readonly</code>). The input is the platform's <code>date</code>, <code>time</code> or <code>datetime-local</code>; a <code>type</code> given by the page changes nothing. An <code>aria-label</code> goes to the input like any attribute the field doesn't know (<a href="#in-7">IN-7</a>) and names it when there is no <code>label</code>; the warning of <a href="#in-2">IN-2</a> comes all the same.</li>
+  <li id="dt-2"><strong>DT-2 Value.</strong> <code>value</code> is the platform's text, such as <code>2026-12-30</code>, <code>07:40</code> or <code>2026-12-30T07:40</code>, whatever the reader sees on the screen; empty is an empty text. The platform may give a time back in another spelling, so a page reads the value back and doesn't compare it with what it set. A half-filled field holds nothing: <code>value</code> is empty, the field says that the entry isn't complete, not that it is missing (<code>required</code>), and the platform's own check (<code>validity.badInput</code>) tells it apart from an empty one, as in <a href="#in-9">IN-9</a>. A value set by the page that the platform doesn't take as such a text leaves the field empty, and the developer is warned.</li>
+  <li id="dt-3"><strong>DT-3 No time zone.</strong> The value is the day and time as written, with no zone and no conversion. A page that means a moment adds the zone itself, and says it in <code>help</code>.</li>
+  <li id="dt-4"><strong>DT-4 Limits.</strong> <code>min</code>, <code>max</code> and <code>step</code> are the platform's. A day or time outside them stays as entered and is told to be wrong, with words that say what is allowed, a day written in the page's language and its month as a word, never a number alone. Where the page gives an <code>error</code>, its words win (<a href="#in-10">IN-10</a>). A time with <code>min</code> later than <code>max</code> (22:00 to 06:00) allows the span over midnight, as on the platform, and the words say it that way round.</li>
+  <li id="dt-5"><strong>DT-5 Two fields for a span.</strong> From and to are two fields, each with its name, in a group that the page names. The page sets <code>max</code> of the first and <code>min</code> of the second; the part does nothing by itself. With from later than to, both fields are told to be wrong once the page has set the limits.</li>
+  <li id="dt-6"><strong>DT-6 Shared.</strong> <a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a> hold. The platform's own button for its calendar stays reachable, and the size of the letters is the page's.</li>
+</ul>
+<p>One day field, and a span as two fields; the page sets <code>max</code> of the first and <code>min</code> of the second:</p>
+{% highlight "html" %}
+<we-date-picker label="Delivery day" name="delivery" min="2027-03-11"></we-date-picker>
+
+<fieldset>
+  <legend>Stay</legend>
+  <we-date-picker label="From" name="from"></we-date-picker>
+  <we-date-picker label="To" name="to"></we-date-picker>
+</fieldset>
+{% endhighlight %}
+
+<h4 id="input-rules-select">Choice from a list</h4>
+<ul>
+  <li id="se-1"><strong>SE-1 The same field.</strong> <code>we-select-field</code> is a field like the text field: <a href="#in-1">IN-1</a> to <a href="#in-8">IN-8</a> hold word for word, except <code>readonly</code>, which the platform's select doesn't have: given all the same, the developer is warned and nothing else happens. The control is the platform's own <code>&lt;select&gt;</code> for one choice, and its list is the platform's. Where the text field says that an entry is missing, this field says "Choose one", in the page's language.</li>
+  <li id="se-2"><strong>SE-2 Choices.</strong> The page gives them as its own <code>&lt;option&gt;</code> and <code>&lt;optgroup&gt;</code> inside the tag, or as the property <code>options</code>: <code>[{ value, label, disabled?, group? }]</code>. With both, the property wins. The page's own options stay where they are; the field copies them and follows every change of them. The originals are neither seen nor told, also before the script has run. Labels are text, never HTML. Choices of one <code>group</code> that don't stand together make one group, at the place of the first. With two choices of the same value the developer is warned, and the first one counts.</li>
+  <li id="se-3"><strong>SE-3 Value.</strong> <code>value</code> is the value of the choice that is on. When nothing is on it is <code>null</code>, and a form sends nothing for the field, as with an empty number field (<a href="#in-9">IN-9</a>). An empty text is a real value: <code>value=""</code> picks the choice that has it, if there is one. The field starts at the <code>value</code> attribute; without it at the page's own <code>&lt;option selected&gt;</code> (the last one, as on the platform); without it at the <code>placeholder</code>, with nothing on; without it at the first choice that isn't off. The words of <code>placeholder</code> are seen in the field and can't be picked again, and with <code>required</code> this counts as not filled in. Whether a choice whose value is an empty text counts as filled in is the platform's own check. A reset of the form goes back to the start and sends no <code>input</code> or <code>change</code>.</li>
+  <li id="se-4"><strong>SE-4 A value that isn't there.</strong> The page sets a value that no choice has: nothing is on, <code>value</code> is <code>null</code>, and the developer is warned, but only at the end of that turn: choices and value may be set in either order. A value set by the page, or the start, stays wanted until the reader chooses or the page sets another. When its choice arrives, it is on, without an event. While there are no choices nothing is warned.</li>
+  <li id="se-5"><strong>SE-5 Choices set anew.</strong> The choice that is on stays on if its value is still there, with its new words. If it is gone and the reader chose it, the field goes back to its start (<a href="#se-3">SE-3</a>); if the page set it, nothing is on and <a href="#se-4">SE-4</a> holds. The page hears nothing, because it did this itself; it reads <code>value</code>. The focus stays. A page isn't told in every browser that the list is open, so: choices that are the same touch nothing in the select, and otherwise only the choices that really changed are touched.</li>
+  <li id="se-6"><strong>SE-6 Events.</strong> <code>input</code> and <code>change</code> are the platform's, once for each choice of the reader. Setting anything by script sends none.</li>
+  <li id="se-7"><strong>SE-7 Shared.</strong> <a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a> hold. A long label never makes the page scroll sideways: the control stays in its place and cuts the words off; the platform's list shows them whole.</li>
+</ul>
+<p>Not covered: several choices at once, search in the list, pictures or two lines in a choice, and a list drawn by
+the part. The <a href="/blocks/dropdown/">dropdown</a> and the drop list stay for those. For two to five choices that
+should all be seen, the page takes the segmented control.</p>
+<p>The page's own options, and choices set by script:</p>
+{% highlight "html" %}
+<we-select-field label="Size" name="size" placeholder="Pick a size" required>
+  <option value="s">Small</option>
+  <option value="m">Medium</option>
+  <option value="l" disabled>Large</option>
+</we-select-field>
+
+<we-select-field id="session" label="Session" name="session"></we-select-field>
+<script>
+  document.querySelector('#session').options = [
+    { value: '1', label: 'Opening talk', group: 'Morning' },
+    { value: '2', label: 'Workshop', group: 'Afternoon' },
+  ];
+</script>
+{% endhighlight %}
 
 <h3 id="input-left-out">Left out for now</h3>
 <p>Several lines of text, currency, phone and other masks, a formatted read-out beside the number, showing a

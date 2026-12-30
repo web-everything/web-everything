@@ -1,5 +1,6 @@
 /**
- * Behavioral conformance vectors for the text field and the number field (IN-1 to IN-13). Steps and keys:
+ * Behavioral conformance vectors for the text field and the number field (IN-1 to IN-13) and for the date, time, and
+ * date and time fields (DT-1 to DT-6), and for the select field (SE-1 to SE-7). Steps and keys:
  * `input-family-harness-contract.md`.
  */
 import type { ConformanceStep, ConformanceVectorSuite } from './schema.js';
@@ -24,6 +25,31 @@ const key = (name: 'ArrowUp' | 'ArrowDown'): ConformanceStep => ({ do: 'key', ke
 const change = (attributes: Attributes): ConformanceStep => ({ do: 'change', attributes });
 const read = (...of: string[]): ConformanceStep => ({ do: 'read', of });
 
+const day = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => ({
+  do: 'render', part: 'date-field', attributes: { label: 'Arrival', name: 'arrival', ...attributes }, ...page,
+});
+const time = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => ({
+  do: 'render', part: 'time-field', attributes: { label: 'Start', name: 'start', ...attributes }, ...page,
+});
+const moment = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => ({
+  do: 'render', part: 'datetime-field', attributes: { label: 'Meeting', name: 'meeting', ...attributes }, ...page,
+});
+/** Two date fields in a group that the page names. */
+const stay = (from: Attributes = {}, to: Attributes = {}): ConformanceStep => day(
+  { label: 'From', name: 'from', ...from },
+  { group: 'Stay', second: { part: 'date-field', attributes: { label: 'To', name: 'to', ...to } } },
+);
+const enter = (value: string, which?: 2): ConformanceStep => ({ do: 'enter', value, ...(which ? { field: which } : {}) });
+const half = (value: string, leaveOut: string): ConformanceStep => ({ do: 'enter', value, leaveOut });
+const set = (value: string): ConformanceStep => ({ do: 'set', value });
+const changeSecond = (attributes: Attributes): ConformanceStep => ({ do: 'change', field: 2, attributes });
+
+/** A day outside these two is outside the limits of the date cases. */
+const limits = { min: '2027-03-11', max: '2027-03-24' };
+/** A night: the span from 22:00 to 06:00. */
+const night = { min: '22:00', max: '06:00' };
+const british = { lang: 'en-GB' };
+
 const field = (id: string, steps: ConformanceStep[], expect: Record<string, unknown>) => {
   const deep = Object.keys(expect).filter((k) => typeof expect[k] === 'object' && expect[k] !== null);
   return {
@@ -37,6 +63,30 @@ const field = (id: string, steps: ConformanceStep[], expect: Record<string, unkn
 
 const help = 'We only write about your order';
 const error = 'This address has no at sign';
+
+type Choice = { value: string; label: string; group?: string; disabled?: boolean; selected?: boolean };
+const apple: Choice = { value: 'a', label: 'Apple' };
+const banana: Choice = { value: 'b', label: 'Banana' };
+const cherry: Choice = { value: 'c', label: 'Cherry' };
+const fruit = [apple, banana, cherry];
+const lemon: Choice = { value: 'l', label: 'Lemon', group: 'Citrus' };
+const lime: Choice = { value: 'm', label: 'Lime', group: 'Citrus', disabled: true };
+/** The list as a driver returns it, for choices without a group. */
+const listed = (...choices: Choice[]) => choices.map(({ label, value, disabled }) => ({ label, value, ...(disabled ? { off: true } : {}) }));
+/** A select field with the page's own options, unless the page properties say otherwise. */
+const select = (attributes: Attributes = {}, page: Record<string, unknown> = { own: fruit }): ConformanceStep => ({
+  do: 'render', part: 'select-field', attributes: { label: 'Fruit', name: 'fruit', ...attributes }, ...page,
+});
+const choose = (words: string, by?: 'keys'): ConformanceStep => ({ do: 'choose', words, ...(by ? { by } : {}) });
+const offer = (...options: Choice[]): ConformanceStep => ({ do: 'setOptions', options });
+const together = (...steps: ConformanceStep[]): ConformanceStep => ({ do: 'together', steps });
+const addOwn = (choice: Choice): ConformanceStep => ({ do: 'addOwn', choice });
+const removeOwn = (words: string): ConformanceStep => ({ do: 'removeOwn', words });
+const rewordOwn = (words: string, to: string): ConformanceStep => ({ do: 'rewordOwn', words, to });
+const reset: ConformanceStep = { do: 'reset' };
+const mark: ConformanceStep = { do: 'mark' };
+const pick = 'Pick one';
+const long = 'A very long name of a fruit that does not fit into a narrow place, however hard it tries';
 
 export const inputFamilySuite: ConformanceVectorSuite = {
   standard: 'input-family',
@@ -147,5 +197,455 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('unit-beside-the-number', [number({ label: 'Weight', name: 'weight', unit: 'kg', value: '12' })], {
       text: ['kg'], toldHas: ['kg'], value: 12, sent: { weight: '12' },
     }),
+
+    // DT-1: the same field
+    field('date-label-seen-and-pressed', [day(), { do: 'pressLabel' }], {
+      inputType: 'date', name: 'Arrival', labelSeen: true, focused: 'field', focusSeen: true,
+    }),
+    field('time-label-seen-and-pressed', [time(), { do: 'pressLabel' }], {
+      inputType: 'time', name: 'Start', labelSeen: true, focused: 'field', focusSeen: true,
+    }),
+    field('datetime-label-seen-and-pressed', [moment(), { do: 'pressLabel' }], {
+      inputType: 'datetime-local', name: 'Meeting', labelSeen: true, focused: 'field', focusSeen: true,
+    }),
+    field('date-entered-and-sent', [day(), focus, enter('2026-12-30'), leave], {
+      value: '2026-12-30', typed: '2026-12-30', sent: { arrival: '2026-12-30' }, events: ['input', 'change'],
+    }),
+    field('time-entered-and-sent', [time(), focus, enter('07:40'), leave], {
+      value: '07:40', typed: '07:40', sent: { start: '07:40' }, events: ['input', 'change'],
+    }),
+    field('datetime-entered-and-sent', [moment(), focus, enter('2026-12-30T07:40'), leave], {
+      value: '2026-12-30T07:40', typed: '2026-12-30T07:40', sent: { meeting: '2026-12-30T07:40' },
+      events: ['input', 'change'],
+    }),
+    field('date-type-from-the-page', [day({ type: 'text' }), read('inputType'), change({ type: 'search' })], {
+      readings: [{ inputType: 'date' }], inputType: 'date',
+    }),
+    field('time-type-from-the-page', [time({ type: 'date' }), read('inputType'), change({ type: 'text' })], {
+      readings: [{ inputType: 'time' }], inputType: 'time',
+    }),
+    field('datetime-type-from-the-page', [moment({ type: 'text' }), read('inputType'), change({ type: 'date' })], {
+      readings: [{ inputType: 'datetime-local' }], inputType: 'datetime-local',
+    }),
+    field('date-help-and-error-told', [day({ help: 'The day you get here', error: 'The house is full that day' })], {
+      text: ['The day you get here', 'The house is full that day'], seenBelow: ['The day you get here'],
+      descriptionHas: ['The day you get here', 'The house is full that day'], invalid: true,
+    }),
+    field('date-error-comes-while-in-field', [day(), focus, change({ error: 'The house is full that day' })], {
+      announced: [{ words: 'The house is full that day', politeness: 'polite' }], focused: 'field',
+    }),
+    field('date-error-taken-away', [
+      day({ help: 'The day you get here', error: 'The house is full that day' }), read('invalid'), change({ error: null }),
+    ], {
+      readings: [{ invalid: true }], noText: ['The house is full that day'], notSaid: ['The house is full that day'],
+      invalid: false, text: ['The day you get here'],
+    }),
+    field('date-required-not-wrong-at-start', [day({ required: true }), focus], {
+      requiredTold: true, requiredSeen: true, invalid: false,
+    }),
+    field('date-disabled-later', [
+      day({ value: '2026-12-30' }), focus, read('focused', 'sent'), leave, change({ disabled: true }), focus,
+      enter('2027-01-05'),
+    ], {
+      readings: [{ focused: 'field', sent: { arrival: '2026-12-30' } }], sent: {}, focused: null, value: '2026-12-30',
+    }),
+    field('date-read-only-later', [
+      day(), focus, enter('2027-01-05'), read('value'), change({ readonly: true }), focus, enter('2027-02-06'),
+    ], { readings: [{ value: '2027-01-05' }], value: '2027-01-05', sent: { arrival: '2027-01-05' } }),
+    field('date-words-change-while-in-field', [
+      day(), focus, enter('2026-12-30'), change({ label: 'Arrival day' }), read('value', 'name', 'focused'),
+      half('2027-01-05', 'year'), change({ help: 'Local day' }), read('value', 'badInput', 'focused'),
+    ], {
+      readings: [
+        { value: '2026-12-30', name: 'Arrival day', focused: 'field' },
+        { value: '', badInput: true, focused: 'field' },
+      ],
+      text: ['Local day'],
+    }),
+    field('date-label-missing', [{ do: 'render', part: 'date-field', attributes: { name: 'arrival' } }], {
+      warned: true,
+    }),
+    field('date-aria-label-names', [
+      { do: 'render', part: 'date-field', attributes: { name: 'arrival', 'aria-label': 'Arrival' } },
+    ], { name: 'Arrival', labelSeen: false, warned: true }),
+    field('date-label-hidden', [day({ 'label-hidden': true })], { name: 'Arrival', labelSeen: false, warned: false }),
+    field('date-other-attributes-reach-the-input', [
+      day({ autocomplete: 'bday', 'data-row': '1' }), change({ autocomplete: 'off' }),
+    ], { onInput: { autocomplete: 'off', 'data-row': '1' } }),
+
+    // DT-2: the value
+    field('date-set-by-the-page', [day(), set('2026-12-30')], {
+      value: '2026-12-30', typed: '2026-12-30', sent: { arrival: '2026-12-30' }, events: [],
+    }),
+    field('time-set-by-the-page', [time(), set('07:40')], {
+      value: '07:40', typed: '07:40', sent: { start: '07:40' }, events: [],
+    }),
+    field('datetime-set-by-the-page', [moment(), set('2026-12-30T07:40')], {
+      value: '2026-12-30T07:40', typed: '2026-12-30T07:40', sent: { meeting: '2026-12-30T07:40' }, events: [],
+    }),
+    field('date-no-day-as-attribute', [day({ value: '30.12.2026' })], { value: '', typed: '', warned: true }),
+    field('date-no-day-as-property', [day(), set('2026-12-30'), read('value', 'warned'), set('30.12.2026')], {
+      readings: [{ value: '2026-12-30', warned: false }], value: '', typed: '', warned: true,
+    }),
+    field('time-no-time-as-property', [time(), set('07:40'), read('value', 'warned'), set('7.40 pm')], {
+      readings: [{ value: '07:40', warned: false }], value: '', typed: '', warned: true,
+    }),
+    field('datetime-no-moment-as-property', [
+      moment(), set('2026-12-30T07:40'), read('value', 'warned'), set('tomorrow'),
+    ], { readings: [{ value: '2026-12-30T07:40', warned: false }], value: '', typed: '', warned: true }),
+    field('date-emptied-by-the-page', [day(), set('2026-12-30'), read('value'), set('')], {
+      readings: [{ value: '2026-12-30' }], value: '', typed: '', warned: false,
+    }),
+    field('date-half-entered', [
+      day(), read('value', 'badInput', 'invalid'), focus, half('2026-12-30', 'year'), leave,
+      read('value', 'badInput', 'invalid'),
+    ], {
+      readings: [{ value: '', badInput: false, invalid: false }, { value: '', badInput: true, invalid: true }],
+      text: ['complete'], descriptionHas: ['complete'], noText: ['missing'],
+    }),
+    field('date-half-entered-required', [
+      day({ required: true }), read('value', 'badInput', 'invalid'), focus, half('2026-12-30', 'day'), leave,
+      read('value', 'badInput', 'invalid'),
+    ], {
+      readings: [{ value: '', badInput: false, invalid: false }, { value: '', badInput: true, invalid: true }],
+      text: ['complete'], descriptionHas: ['complete'], noText: ['missing'],
+    }),
+
+    // DT-3: no time zone
+    field('date-east-of-utc', [
+      day({ value: '2026-12-30' }, { zone: 'Pacific/Auckland' }), read('value', 'sent'), focus, enter('2027-01-01'), leave,
+    ], {
+      readings: [{ value: '2026-12-30', sent: { arrival: '2026-12-30' } }], value: '2027-01-01',
+      sent: { arrival: '2027-01-01' },
+    }),
+    field('date-west-of-utc', [
+      day({ value: '2026-12-30' }, { zone: 'America/Los_Angeles' }), read('value', 'sent'), focus, enter('2027-01-01'),
+      leave,
+    ], {
+      readings: [{ value: '2026-12-30', sent: { arrival: '2026-12-30' } }], value: '2027-01-01',
+      sent: { arrival: '2027-01-01' },
+    }),
+    field('datetime-east-of-utc', [
+      moment({ value: '2026-12-30T07:40' }, { zone: 'Pacific/Auckland' }), read('value', 'sent'), focus,
+      enter('2027-01-01T00:15'), leave,
+    ], {
+      readings: [{ value: '2026-12-30T07:40', sent: { meeting: '2026-12-30T07:40' } }], value: '2027-01-01T00:15',
+      sent: { meeting: '2027-01-01T00:15' },
+    }),
+    field('datetime-hour-the-clocks-leave-out', [
+      moment({ value: '2027-03-14T02:30' }, { zone: 'America/New_York' }), read('value', 'sent'), focus,
+      enter('2027-03-14T02:45'), leave,
+    ], {
+      readings: [{ value: '2027-03-14T02:30', sent: { meeting: '2027-03-14T02:30' } }], value: '2027-03-14T02:45',
+      sent: { meeting: '2027-03-14T02:45' },
+    }),
+
+    // DT-4: limits
+    field('date-before-min', [day(limits), focus, enter('2027-03-05'), leave], {
+      value: '2027-03-05', typed: '2027-03-05', invalid: true, valid: false, checkPasses: false,
+      text: ['11', 'March'], descriptionHas: ['11', 'March'],
+    }),
+    field('date-after-max', [day(limits), focus, enter('2027-04-16'), leave], {
+      value: '2027-04-16', typed: '2027-04-16', invalid: true, text: ['24', 'March'], descriptionHas: ['24', 'March'],
+    }),
+    field('date-on-the-limits', [
+      day(limits), focus, enter('2027-03-11'), leave, read('value', 'invalid'), focus, enter('2027-03-24'), leave,
+      read('value', 'invalid'),
+    ], {
+      readings: [{ value: '2027-03-11', invalid: false }, { value: '2027-03-24', invalid: false }],
+      valid: true,
+    }),
+    field('date-limit-in-german', [day({ ...limits, value: '2027-03-05' }, { lang: 'de' })], {
+      invalid: true, text: ['11', 'März'], descriptionHas: ['11', 'März'],
+    }),
+    field('date-page-error-wins', [day({ ...limits, value: '2027-03-05', error: 'Closed that week' })], {
+      text: ['Closed that week'], noText: ['March'], descriptionHas: ['Closed that week'],
+    }),
+    field('datetime-before-min', [
+      moment({ min: '2027-03-11T09:00' }), focus, enter('2027-03-11T08:00'), leave,
+    ], { value: '2027-03-11T08:00', invalid: true, text: ['11', 'March'], descriptionHas: ['11', 'March'] }),
+    field('time-between-two-steps', [
+      time({ min: '09:00', step: '900' }, british), focus, enter('09:30'), leave, read('value', 'invalid'), focus,
+      enter('09:20'), leave,
+    ], {
+      readings: [{ value: '09:30', invalid: false }], value: '09:20', typed: '09:20', invalid: true,
+      text: ['15'], descriptionHas: ['15'],
+    }),
+    field('time-late-in-a-night', [time(night, british), focus, enter('23:00'), leave], {
+      value: '23:00', typed: '23:00', invalid: false,
+    }),
+    field('time-early-in-a-night', [time(night, british), focus, enter('05:00'), leave], {
+      value: '05:00', typed: '05:00', invalid: false,
+    }),
+    field('time-outside-a-night', [time(night, british), focus, enter('12:00'), leave], {
+      value: '12:00', typed: '12:00', invalid: true, textInOrder: ['22:00', '06:00'],
+      descriptionHas: ['22:00', '06:00'],
+    }),
+    field('date-limit-changed-by-the-page', [
+      day({ min: '2027-03-11', value: '2027-03-15' }), read('value', 'invalid'), change({ min: '2027-03-18' }),
+    ], {
+      readings: [{ value: '2027-03-15', invalid: false }], value: '2027-03-15', invalid: true,
+      text: ['18', 'March'], descriptionHas: ['18', 'March'],
+    }),
+
+    // DT-5: two fields for a span
+    field('span-two-named-fields', [stay()], { group: { name: 'Stay', inputs: ['From', 'To'] }, wrongFields: [] }),
+    field('span-no-limit-of-its-own', [stay(), enter('2027-03-20'), enter('2027-03-11', 2), leave], {
+      values: ['2027-03-20', '2027-03-11'], wrongFields: [],
+      limits: [{ min: null, max: null }, { min: null, max: null }],
+    }),
+    field('span-from-later-than-to', [
+      stay({ value: '2027-03-11', max: '2027-03-24' }, { value: '2027-03-24', min: '2027-03-11' }),
+      read('values', 'wrongFields'), enter('2027-03-30'), changeSecond({ min: '2027-03-30' }),
+      read('values', 'wrongFields'), enter('2027-04-02', 2), change({ max: '2027-04-02' }),
+    ], {
+      readings: [
+        { values: ['2027-03-11', '2027-03-24'], wrongFields: [] },
+        { values: ['2027-03-30', '2027-03-24'], wrongFields: [1, 2] },
+      ],
+      values: ['2027-03-30', '2027-04-02'], wrongFields: [],
+    }),
+    field('span-one-limit-set', [
+      stay({ value: '2027-03-11', max: '2027-03-24' }, { value: '2027-03-24' }), enter('2027-03-30'),
+    ], {
+      values: ['2027-03-30', '2027-03-24'], wrongFields: [1],
+      limits: [{ min: null, max: '2027-03-24' }, { min: null, max: null }],
+    }),
+
+    // DT-6: words stay words
+    field('date-markup-stays-words', [
+      day({ label: '<b>Arrival</b>', help: '<i>Local</i> day', error: '<u>Full</u> that day' }),
+    ], {
+      name: '<b>Arrival</b>', text: ['<b>Arrival</b>', '<i>Local</i> day', '<u>Full</u> that day'],
+      descriptionHas: ['<i>Local</i> day', '<u>Full</u> that day'],
+    }),
+
+    // SE-1: the same field
+    field('select-label-seen-and-pressed', [select(), { do: 'pressLabel' }], {
+      native: true, name: 'Fruit', labelSeen: true, focused: 'field', focusSeen: true,
+    }),
+    field('select-chosen-and-sent', [select(), focus, choose('Banana'), leave], {
+      value: 'b', shown: 'Banana', sent: { fruit: 'b' },
+    }),
+    field('select-help-and-error-told', [select({ help: 'The one you like best', error: 'That one is sold out' })], {
+      text: ['The one you like best', 'That one is sold out'], seenBelow: ['The one you like best'],
+      descriptionHas: ['The one you like best', 'That one is sold out'], invalid: true,
+    }),
+    field('select-error-comes-and-goes', [
+      select({ help: 'The one you like best' }), focus, change({ error: 'That one is sold out' }),
+      read('invalid', 'announced', 'focused'), change({ error: null }),
+    ], {
+      readings: [{
+        invalid: true, announced: [{ words: 'That one is sold out', politeness: 'polite' }], focused: 'field',
+      }],
+      noText: ['That one is sold out'], notSaid: ['That one is sold out'], invalid: false,
+      text: ['The one you like best'],
+    }),
+    field('select-required-not-wrong-at-start', [select({ required: true, placeholder: pick }), focus], {
+      requiredTold: true, requiredSeen: true, invalid: false, shown: pick,
+    }),
+    field('select-required-wrong-after-leaving', [
+      select({ required: true, placeholder: pick }), focus, read('invalid'), leave,
+    ], {
+      readings: [{ invalid: false }], invalid: true, valid: false, checkPasses: false, text: ['Choose one'],
+      descriptionHas: ['Choose one'], noText: ['missing'],
+    }),
+    field('select-required-filled-in', [
+      select({ required: true, placeholder: pick }), focus, leave, read('invalid'), focus, choose('Banana'), leave,
+    ], {
+      readings: [{ invalid: true }], invalid: false, valid: true, checkPasses: true, noText: ['Choose one'],
+      value: 'b',
+    }),
+    field('select-required-words-in-german', [
+      select({ required: true, placeholder: 'Bitte wählen' }, { own: fruit, lang: 'de' }), focus, leave,
+    ], { invalid: true, noText: ['Choose one'] }),
+    field('select-disabled-later', [
+      select({ value: 'b' }), focus, read('focused', 'sent'), leave, change({ disabled: true }), focus, choose('Cherry'),
+    ], {
+      readings: [{ focused: 'field', sent: { fruit: 'b' } }], sent: {}, focused: null, value: 'b', events: [],
+    }),
+    field('select-label-missing', [{ do: 'render', part: 'select-field', attributes: { name: 'fruit' }, own: fruit }], {
+      warned: true,
+    }),
+    field('select-other-attributes-reach-the-control', [
+      select({ autocomplete: 'country', 'data-row': '1' }), change({ autocomplete: 'off' }),
+    ], { onInput: { autocomplete: 'off', 'data-row': '1' } }),
+    field('select-read-only-warns', [
+      select(), read('warned', 'value'), change({ readonly: true }), focus, choose('Banana'),
+    ], { readings: [{ warned: false, value: 'a' }], warned: true, value: 'b' }),
+    field('select-words-change-while-in-field', [
+      select({ help: 'Pick well' }), focus, choose('Banana'), change({ label: 'Snack' }),
+      change({ error: 'That one is sold out' }), change({ help: 'Pick fast' }),
+    ], { value: 'b', shown: 'Banana', focused: 'field', name: 'Snack', events: ['input', 'change'] }),
+
+    // SE-2: the choices
+    field('select-own-options-with-a-group', [
+      select({}, { own: [apple, lemon, lime] }), focus, choose('Lemon'), read('value'), choose('Lime'),
+    ], {
+      list: [...listed(apple), { group: 'Citrus', choices: listed(lemon, lime) }],
+      readings: [{ value: 'l' }], value: 'l', events: ['input', 'change'],
+    }),
+    field('select-options-from-the-property', [select({}, { options: [apple, lemon, lime] })], {
+      list: [...listed(apple), { group: 'Citrus', choices: listed(lemon, lime) }], value: 'a', shown: 'Apple',
+    }),
+    field('select-property-wins-over-own-options', [
+      select({}, { own: fruit, options: [{ value: 'k', label: 'Kiwi' }, { value: 'f', label: 'Fig' }] }),
+    ], { list: listed({ value: 'k', label: 'Kiwi' }, { value: 'f', label: 'Fig' }), value: 'k', stray: [] }),
+    field('select-markup-stays-words', [select({}, { options: [{ value: 'x', label: '<b>Bold</b>' }] })], {
+      list: listed({ value: 'x', label: '<b>Bold</b>' }), shown: '<b>Bold</b>',
+    }),
+    field('select-two-choices-with-one-value', [
+      select({}, { options: [apple, { value: 'a', label: 'Apricot' }, banana] }), { do: 'set', value: 'b' },
+      { do: 'set', value: 'a' },
+    ], { warned: true, value: 'a', shown: 'Apple' }),
+    field('select-group-in-two-pieces', [
+      select({}, { options: [lemon, banana, { value: 'o', label: 'Orange', group: 'Citrus' }] }),
+    ], {
+      list: [{ group: 'Citrus', choices: listed(lemon, { value: 'o', label: 'Orange' }) }, ...listed(banana)],
+    }),
+    field('select-own-options-stay-unseen-and-untold', [select()], {
+      stray: [], ownKept: ['Apple', 'Banana', 'Cherry'], list: listed(apple, banana, cherry),
+    }),
+    field('select-own-options-before-the-script', [
+      select({}, { own: fruit, script: 'not run' }), read('stray', 'list'), { do: 'run' },
+    ], { readings: [{ stray: [], list: [] }], stray: [], list: listed(apple, banana, cherry) }),
+    field('select-own-option-added', [select(), read('list'), addOwn({ value: 'd', label: 'Date' })], {
+      readings: [{ list: listed(apple, banana, cherry) }],
+      list: listed(apple, banana, cherry, { value: 'd', label: 'Date' }), value: 'a', events: [], stray: [],
+    }),
+    field('select-own-option-removed', [select(), read('list'), removeOwn('Cherry')], {
+      readings: [{ list: listed(apple, banana, cherry) }], list: listed(apple, banana), value: 'a', events: [],
+    }),
+    field('select-own-option-reworded', [select(), mark, rewordOwn('Apple', 'Green apple')], {
+      list: listed({ value: 'a', label: 'Green apple' }, banana, cherry), shown: 'Green apple', value: 'a',
+      stillThere: ['Banana', 'Cherry'], events: [], stray: [],
+    }),
+
+    // SE-3: the value and the start
+    field('select-starts-at-the-value-attribute', [select({ value: 'b' })], {
+      value: 'b', shown: 'Banana', sent: { fruit: 'b' },
+    }),
+    field('select-value-attribute-before-selected', [
+      select({ value: 'b' }, { own: [apple, banana, { ...cherry, selected: true }] }),
+    ], { value: 'b', shown: 'Banana' }),
+    field('select-starts-at-the-last-selected', [
+      select({}, { own: [apple, { ...banana, selected: true }, { ...cherry, selected: true }] }),
+    ], { value: 'c', shown: 'Cherry' }),
+    field('select-selected-before-placeholder', [
+      select({ placeholder: pick }, { own: [apple, banana, { ...cherry, selected: true }] }),
+    ], { value: 'c', shown: 'Cherry' }),
+    field('select-placeholder-starts-with-none', [select({ placeholder: pick })], {
+      value: null, shown: pick, sent: {}, list: listed(apple, banana, cherry),
+    }),
+    field('select-placeholder-not-picked-again', [
+      select({ placeholder: pick }), focus, choose('Banana'), read('value'), choose(pick),
+    ], { readings: [{ value: 'b' }], value: 'b', shown: 'Banana', events: ['input', 'change'] }),
+    field('select-first-choice-that-is-not-off', [
+      select({}, { own: [{ ...apple, disabled: true }, banana, cherry] }),
+    ], { value: 'b', shown: 'Banana' }),
+    field('select-empty-value-with-its-choice', [
+      select({ value: '' }, { own: [apple, { value: '', label: 'Any' }] }),
+    ], { value: '', shown: 'Any', sent: { fruit: '' }, warned: false }),
+    field('select-empty-value-without-its-choice', [select({ value: '' })], {
+      value: null, shown: '', sent: {}, warned: true,
+    }),
+    field('select-reset-goes-back-to-the-start', [
+      select({ value: 'b' }), focus, choose('Cherry'), read('value'), reset,
+    ], {
+      readings: [{ value: 'c' }], value: 'b', shown: 'Banana', sent: { fruit: 'b' }, events: ['input', 'change'],
+    }),
+    field('select-reset-goes-back-to-the-placeholder', [
+      select({ placeholder: pick }), focus, choose('Cherry'), read('value'), reset,
+    ], { readings: [{ value: 'c' }], value: null, shown: pick, sent: {}, events: ['input', 'change'] }),
+
+    // SE-4: a value that isn't there
+    field('select-value-set-by-the-page', [select(), { do: 'set', value: 'b' }], {
+      value: 'b', shown: 'Banana', sent: { fruit: 'b' }, events: [], warned: false,
+    }),
+    field('select-value-that-no-choice-has', [select(), read('value', 'warned'), { do: 'set', value: 'z' }], {
+      readings: [{ value: 'a', warned: false }], value: null, shown: '', sent: {}, warned: true,
+    }),
+    field('select-value-before-choices-in-one-turn', [
+      select({}, { options: [apple, banana] }),
+      together({ do: 'set', value: 'c' }, offer(apple, banana, cherry)),
+    ], { value: 'c', shown: 'Cherry', warned: false }),
+    field('select-choices-before-value-in-one-turn', [
+      select({ value: 'a' }, { options: [apple, banana] }), together(offer(banana, cherry), { do: 'set', value: 'c' }),
+    ], { value: 'c', shown: 'Cherry', warned: false }),
+    field('select-start-waits-for-its-choice', [
+      select({ value: 'b' }, {}), read('value', 'warned'), offer(apple, banana),
+    ], {
+      readings: [{ value: null, warned: false }], value: 'b', shown: 'Banana', warned: false, events: [],
+    }),
+    field('select-first-is-on-when-choices-come', [select({}, {}), read('value', 'sent'), offer(apple, banana)], {
+      readings: [{ value: null, sent: {} }], value: 'a', shown: 'Apple', events: [],
+    }),
+    field('select-choices-come-and-none-fits', [select({ value: 'z' }, {}), read('warned'), offer(apple, banana)], {
+      readings: [{ warned: false }], value: null, warned: true,
+    }),
+    field('select-wanted-value-comes-later', [
+      select({}, { options: [apple, banana] }), { do: 'set', value: 'c' }, read('value', 'warned'),
+      offer(apple, banana, cherry),
+    ], { readings: [{ value: null, warned: true }], value: 'c', shown: 'Cherry', events: [] }),
+    field('select-reader-chose-meanwhile', [
+      select({}, { options: [apple, banana] }), { do: 'set', value: 'c' }, focus, choose('Banana'),
+      offer(apple, banana, cherry),
+    ], { value: 'b', shown: 'Banana' }),
+    field('select-page-set-another-meanwhile', [
+      select({}, { options: [apple, banana] }), { do: 'set', value: 'c' }, { do: 'set', value: 'b' },
+      offer(apple, banana, cherry),
+    ], { value: 'b', shown: 'Banana' }),
+
+    // SE-5: choices set anew
+    field('select-same-value-with-new-words', [
+      select({}, { options: fruit }), focus, choose('Banana'), offer(apple, { value: 'b', label: 'Bananas' }, cherry),
+    ], { value: 'b', shown: 'Bananas', events: ['input', 'change'], focused: 'field' }),
+    field('select-reader-choice-gone', [
+      select({ value: 'c' }, { options: fruit }), focus, choose('Banana'), read('value'), offer(apple, cherry),
+    ], { readings: [{ value: 'b' }], value: 'c', shown: 'Cherry', events: ['input', 'change'], focused: 'field' }),
+    field('select-reader-choice-gone-to-the-placeholder', [
+      select({ placeholder: pick }, { options: fruit }), focus, choose('Banana'), read('value'), offer(apple, cherry),
+    ], { readings: [{ value: 'b' }], value: null, shown: pick, events: ['input', 'change'], focused: 'field' }),
+    field('select-page-value-gone', [
+      select({ value: 'c' }, { options: fruit }), focus, { do: 'set', value: 'b' }, read('value'), offer(apple, cherry),
+    ], { readings: [{ value: 'b' }], value: null, shown: '', warned: true, events: [], focused: 'field' }),
+    field('select-page-value-comes-back', [
+      select({}, { options: fruit }), { do: 'set', value: 'b' }, offer(apple, cherry), read('value'),
+      offer(apple, banana, cherry),
+    ], { readings: [{ value: null }], value: 'b', shown: 'Banana', events: [] }),
+    field('select-same-choices-touch-nothing', [
+      select({}, { options: fruit }), focus, choose('Banana'), mark, offer(apple, banana, cherry),
+    ], {
+      stillThere: ['Apple', 'Banana', 'Cherry'], value: 'b', events: ['input', 'change'], focused: 'field',
+    }),
+    field('select-one-of-three-changed', [
+      select({}, { options: fruit }), mark, offer(apple, { value: 'b', label: 'Bananas' }, cherry),
+    ], { stillThere: ['Apple', 'Cherry'], list: listed(apple, { value: 'b', label: 'Bananas' }, cherry) }),
+    field('select-choice-added-in-front', [
+      select({}, { options: fruit }), focus, choose('Banana'), mark, offer({ value: 'd', label: 'Date' }, ...fruit),
+    ], { stillThere: ['Apple', 'Banana', 'Cherry'], value: 'b', focused: 'field' }),
+
+    // SE-6: events
+    field('select-choice-sends-events', [select(), focus, choose('Banana'), choose('Cherry')], {
+      value: 'c', events: ['input', 'change', 'input', 'change'],
+    }),
+    field('select-choice-that-is-on-sends-none', [
+      select(), focus, choose('Banana'), read('value', 'events'), choose('Banana'),
+    ], { readings: [{ value: 'b', events: ['input', 'change'] }], events: ['input', 'change'] }),
+    field('select-choice-by-keys', [select(), focus, choose('Banana', 'keys')], {
+      value: 'b', events: ['input', 'change'],
+    }),
+    field('select-script-sends-no-events', [
+      select({}, { options: fruit }), { do: 'set', value: 'b' }, read('value'),
+      offer(apple, cherry),
+    ], { readings: [{ value: 'b' }], events: [] }),
+
+    // SE-7: shared
+    field('select-long-choice-in-a-narrow-place', [
+      select({}, { options: [{ value: 'x', label: long }, apple], room: 'narrow' }),
+    ], { sideways: false, inPlace: true, list: listed({ value: 'x', label: long }, apple) }),
+    field('select-long-label-in-a-narrow-place', [
+      select({ label: long }, { own: fruit, room: 'narrow' }),
+    ], { sideways: false, inPlace: true, name: long }),
   ],
 };

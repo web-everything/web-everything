@@ -33,8 +33,8 @@
   "events": [
     { "name": "step-request", "class": "CustomEvent", "description": "Before the part goes forward; `detail.from` and `detail.to`. The page can cancel it to say no." },
     { "name": "step-change", "class": "CustomEvent", "description": "Once, after the new step stands; `detail.from` and `detail.to`." },
-    { "name": "step-blocked", "class": "CustomEvent", "description": "The step stays; `detail.from`, `detail.to` and `detail.reason`, one of `fields`, `page` or `locked`." },
-    { "name": "flow-complete", "class": "CustomEvent", "description": "Next on the last step, all right; once for each press." }
+    { "name": "step-blocked", "class": "CustomEvent", "description": "The part goes no further; `detail.from`, `detail.to` and `detail.reason`, one of `fields`, `page` or `locked`." },
+    { "name": "flow-complete", "class": "CustomEvent", "description": "Next on the last step, with the fields of every step all right; once for each press." }
   ],
   "webStandards": {
     "ariaCurrentStep": {

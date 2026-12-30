@@ -37,6 +37,13 @@ export const samples = [
   'sends a change when a step goes', 'raises an error with no step left', 'reads a name as HTML',
   'does not tell the steps as groups', 'does not name the steps',
   'asks only for empty fields', 'keeps its events from bubbling', 'keeps flow-complete from bubbling',
+  'jumps over a faulty step between', 'stays where it was when a step between is faulty',
+  'goes to a faulty step between without asking the page', 'asks the page for each step of a jump',
+  'finishes with a faulty step before', 'asks the steps before the shown one first', 'shows the last faulty step',
+  'asks the fields of a hidden inner step', 'asks no field of an inner stepper',
+  'forgets done when the steps are redrawn', 'goes back to the first step when the steps are redrawn',
+  'goes by the place when the steps are redrawn', 'takes a new step in an old place as done',
+  'goes on to the next one when a new step stands in the place',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -57,7 +64,7 @@ type Step = {
   marks?: string[];
   place?: boolean;
   form?: boolean;
-  cancels?: 'all' | 'first' | 'later';
+  cancels?: 'all' | 'first' | 'later' | number;
   on?: string;
   key?: string;
   field?: string;
@@ -151,9 +158,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     atEvents.push({ name, shown: shownOf(outer), current: currentMarks(), step: at(outer), place: place() });
   };
 
-  const faultyFields = (part: Part) => {
-    const pages = is('asks the fields of every step') ? counted(part) : [part.current!];
-    return pages.flatMap((p) => p.fields ?? []).filter((f) => (values[f.id] === '' ? f.required
+  /** The fields of a step that count for the browser's check: also those of the shown step of a stepper inside it. */
+  const fieldsIn = (p: Page): Field[] => {
+    if (!p.inner || !nested || is('asks no field of an inner stepper')) return p.fields ?? [];
+    const shown = is('asks the fields of a hidden inner step') ? nested.pages : nested.pages.filter((q) => q === nested.current);
+    return [...(p.fields ?? []), ...shown.flatMap((q) => q.fields ?? [])];
+  };
+  const faultyFields = (part: Part, page?: Page) => {
+    const pages = page ? [page] : is('asks the fields of every step') ? counted(part) : [part.current!];
+    return pages.flatMap(fieldsIn).filter((f) => (values[f.id] === '' ? f.required
       : f.check === 'mail' && !/^[^@\s]+@[^@\s]+$/.test(values[f.id]) && !is('asks only for empty fields')));
   };
   /** True: the fields stop it. */
@@ -185,6 +198,25 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
   };
 
+  const saysNo = () => {
+    requests += 1;
+    return (first.cancels === 'all' || (first.cancels === 'first' && requests === 1)
+      || (first.cancels === 'later' && requests > 1) || first.cancels === requests)
+      && !is('ignores a cancelled request');
+  };
+  const faultyAmong = (part: Part, pages: Page[]) => {
+    if (is('does not ask the fields')) return undefined;
+    const faulty = pages.filter((p) => faultyFields(part, p).length > 0);
+    return faulty[is('shows the last faulty step') ? faulty.length - 1 : 0];
+  };
+  /** Shows a faulty step that was not the shown one, and says there what is wrong. */
+  const stopAt = (part: Part, page: Page, to: number | 'none') => {
+    const faulty = faultyFields(part, page);
+    change(part, counted(part).indexOf(page) + 1);
+    if (!is('does not focus a faulty field')) focused = faulty[is('focuses the last faulty field') ? faulty.length - 1 : 0].id;
+    if (!is('says nothing when the fields stop it')) emit(part, `step-blocked ${at(part)}>${to} fields`);
+  };
+
   const go = (part: Part, to: number, how: How) => {
     const from = at(part);
     if (to === from) {
@@ -213,16 +245,27 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         if (is('counts a blocked step as done')) done.add(part.current!.id);
         return;
       }
-      if (!is('does not send a request')) {
-        emit(part, `step-request ${from}>${to}`);
-        requests += 1;
-        const no = first.cancels === 'all' || (first.cancels === 'first' && requests === 1)
-          || (first.cancels === 'later' && requests > 1);
-        if (no && !is('ignores a cancelled request')) {
-          emit(part, `step-blocked ${from}>${to} page`);
+      const between = forward && !is('jumps over a faulty step between')
+        ? faultyAmong(part, counted(part).slice(from, to - 1)) : undefined;
+      if (between && is('stays where it was when a step between is faulty')) {
+        emit(part, `step-blocked ${from}>${to} fields`);
+        return;
+      }
+      const goal = between ? counted(part).indexOf(between) + 1 : to;
+      if (!is('does not send a request') && !(between && is('goes to a faulty step between without asking the page'))) {
+        if (is('asks the page for each step of a jump')) {
+          for (let n = from + 1; n < goal; n += 1) emit(part, `step-request ${n - 1}>${n}`);
+        }
+        emit(part, `step-request ${from}>${goal}`);
+        if (saysNo()) {
+          emit(part, `step-blocked ${from}>${goal} page`);
           if (is('counts a blocked step as done')) done.add(part.current!.id);
           return;
         }
+      }
+      if (between) {
+        stopAt(part, between, to);
+        return;
       }
     }
     if (forward && (next || (how === 'mark' && is('counts a step left by a mark as done')))) done.add(part.current!.id);
@@ -237,7 +280,18 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       return;
     }
     if (at(part) < counted(part).length) return go(part, at(part) + 1, how);
-    if (!is('finishes without asking the fields') && fieldsStop(part, 'none', how)) return;
+    if (!is('finishes without asking the fields')) {
+      const others = () => (is('finishes with a faulty step before') ? undefined
+        : faultyAmong(part, counted(part).filter((p) => p !== part.current)));
+      const before = is('asks the steps before the shown one first') ? others() : undefined;
+      if (!before && fieldsStop(part, 'none', how)) return;
+      const faulty = before ?? others();
+      if (faulty) {
+        if (is('asks before going back')) emit(part, `step-request ${at(part)}>${counted(part).indexOf(faulty) + 1}`);
+        stopAt(part, faulty, 'none');
+        return;
+      }
+    }
     if (is('sends a request before it finishes')) emit(part, `step-request ${at(part)}>none`);
     finished += 1;
     if (!(is('sends flow-complete only once') && finished > 1)) emit(part, 'flow-complete');
@@ -437,6 +491,37 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         if (outer.current === page && !changed.off) outer.current = changed;
       });
       outer.current ??= counted(outer)[0] ?? null;
+    } else if (step.do === 'swap') {
+      const old = counted(outer);
+      const was: Page | null = outer.current;
+      const i = old.indexOf(was!);
+      const inside = focused !== null && was !== null
+        && (focused === `step:${was.id}` || (was.fields ?? []).some((f) => f.id === focused));
+      const kept = new Set(old.filter((p) => p.name !== null && done.has(p.id)).map((p) => p.name));
+      const oldDone = old.map((p) => done.has(p.id));
+      outer.pages = step.steps!.map((p) => ({ ...p }));
+      outer.pages.forEach(learn);
+      if (is('keeps the old count after a change')) countFrozen = old.length;
+      const now = counted(outer);
+      const known = (p: Page) => p.name !== null && old.some((q) => q.name === p.name);
+      const byPlace = is('goes by the place when the steps are redrawn');
+      done.clear();
+      now.forEach((p, n) => {
+        if (is('forgets done when the steps are redrawn')) return;
+        if (byPlace ? oldDone[n] : kept.has(p.name) || (is('takes a new step in an old place as done') && !known(p) && oldDone[n])) {
+          done.add(p.id);
+        }
+      });
+      const named: Page | undefined = was && was.name !== null ? now.find((p) => p.name === was.name) : undefined;
+      const inPlace = now[i] && !known(now[i]) && !is('goes on to the next one when a new step stands in the place') ? now[i] : undefined;
+      const survivor = (list: Page[]) => list.map((q) => now.find((p) => p.name !== null && p.name === q.name)).find(Boolean);
+      outer.current = (is('goes back to the first step when the steps are redrawn') ? now[0]
+        : byPlace ? now[i] ?? now.at(-1)
+          : named ?? inPlace ?? survivor(old.slice(i + 1)) ?? survivor(old.slice(0, i).reverse())) ?? null;
+      if (inside || is('takes the focus when it was elsewhere')) {
+        focused = outer.current && !is('leaves the focus nowhere when the current step goes') ? `step:${outer.current.id}` : null;
+      }
+      if (outer.current && is('sends a change when a step goes')) emit(outer, `step-change ${i + 1}>${at(outer)}`);
     } else if (step.do === 'read') {
       const now = observe();
       readings.push(Object.fromEntries(step.of!.map((k) => [k, now[k]])));

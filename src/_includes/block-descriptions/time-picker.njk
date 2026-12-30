@@ -1,5 +1,6 @@
 <h2>Time Picker — a temporal preset</h2>
-<p>The <strong>time-picker</strong> is a named shallow <em>preset</em> over the abstract <a href="/blocks/temporal/">temporal</a> core: a single time-of-day picker. It pins the <a href="/intents/temporal/">Temporal Intent</a> to <code>presentation=media</code> (a spatial clock) and <code>granularity=point</code> (one time), bound to the native <code>&lt;input type="time"&gt;</code> anchor. It adds <strong>no machinery of its own</strong> — clock rendering, locale-aware parse/format, and keyboard roving are the core's.</p>
+<p>This field follows the <a href="/blocks/input-family/#input-rules-date">date and time rules</a> (DT-1 to DT-6); a clock drawn by the part, several days and one field for a span are not covered by a rule yet.</p>
+<p>The <strong>time-picker</strong> is a named shallow <em>preset</em> over the abstract <a href="/blocks/temporal/">temporal</a> core: a single time-of-day picker. It pins the <a href="/intents/temporal/">Temporal Intent</a> to <code>presentation=media</code> (a spatial clock) and <code>granularity=point</code> (one time), bound to the native <code>&lt;input type="time"&gt;</code> anchor. It adds <strong>no picking machinery of its own</strong> — clock rendering, locale-aware parse/format, and keyboard roving are the core's.</p>
 
 <blockquote>
   <p><strong>A preset is a dimension pin (#713 option C).</strong> time-picker = <a href="/blocks/temporal/">temporal</a> with <code>presentation=media</code> + <code>granularity=point</code> pinned over <code>input[type=time]</code>. The distinct native anchor (<code>input[type=time]</code>, with its own parse/format) is the platform reason it is a named preset, not a prop on <a href="/blocks/date-picker/">date-picker</a> — the single-anchor <a href="/blocks/slider/">slider</a> needed no such members.</p>
@@ -33,6 +34,6 @@
 
 <h3>Boundaries</h3>
 <ul>
-  <li><strong>No machinery of its own.</strong> The clock, locale formatting, and roving are the <a href="/blocks/temporal/">temporal</a> core's; this block is the <code>media</code> + <code>point</code> pin over <code>input[type=time]</code>.</li>
+  <li><strong>No machinery of its own.</strong> The clock, locale formatting, and roving are the <a href="/blocks/temporal/">temporal</a> core's; this block is the <code>media</code> + <code>point</code> pin over <code>input[type=time]</code>, with the words of a field.</li>
   <li><strong>Native is the baseline.</strong> The real <code>&lt;input type="time"&gt;</code> stays form-associated and keyboard-accessible; the clock is the enhancement.</li>
 </ul>

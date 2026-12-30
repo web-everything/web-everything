@@ -1,5 +1,5 @@
 /**
- * A logic model of the text field and the number field. It draws nothing: it works out, from the steps of a case, what a
+ * A logic model of the text, number, date, time, date and time, and select fields. It draws nothing: it works out, from the steps of a case, what a
  * right part would let a driver observe, or what a part with one named fault would. It proves no driver.
  */
 import type { ConformanceVector } from '../schema.js';
@@ -30,24 +30,116 @@ export const samples = [
   'does not say that a button is at its end', 'does not take the arrow keys', 'keeps the buttons with no-steps',
   'changes the number on scroll', 'does not show the unit', 'does not tell the unit', 'sends the unit with the value',
   'starts the steps at the value attribute before min', 'counts the steps from the number in the field',
+  'takes the type the page gives', 'does not pass aria-label to the input',
+  'does not warn when only aria-label names the field', 'loses a half-entered value when words change',
+  'keeps a text that is no day or time', 'does not warn about a text that is no day or time',
+  'warns when the page empties the field', 'reads a day as it is written on the screen',
+  'calls a half-entered field missing', 'says nothing about a half-entered field',
+  'moves a day to UTC', 'reads a day as midnight in UTC', 'moves an hour that the clocks leave out',
+  'sends the value with a zone', 'writes the month as a number', 'writes the day in English on every page',
+  'calls a value on a limit wrong', 'does not let a span go over midnight', 'takes only the late part of a night',
+  'takes only the early part of a night', 'calls every time right in a span over midnight',
+  'names the ends of a night the other way round', 'does not take a limit that the page changes',
+  'stays wrong once it was wrong', 'takes the fields out of their group', 'sets the limits of the other field itself',
+  'tells only the first field of a span wrong', 'tells only the second field of a span wrong',
+  'reads the label as markup', 'reads the help as markup', 'reads the error as markup',
+  'draws its own list in place of the platform select', 'says that a required value is missing',
+  'says Choose one in English on every page', 'says nothing when a required choice is left out',
+  'does not call a required choice wrong after it was left', 'does not warn about readonly on a select',
+  'lets readonly stop the choice', 'lets the own options win over the property',
+  'mixes the own options and the property', 'does not take the options property',
+  'does not take the options of the page', 'drops the groups', 'makes two groups of a group in two pieces',
+  'offers a choice that is off', 'reads the labels of choices as markup',
+  'takes the last of two choices with one value', 'does not warn about two choices with one value',
+  'leaves the options of the page seen and told', 'shows the options of the page until its script has run',
+  'moves the options of the page into its control', 'does not follow an option that the page adds',
+  'does not follow an option that the page removes', 'keeps the old words of a choice',
+  'puts the option marked selected over the value attribute', 'takes the first option marked selected',
+  'puts the placeholder over the option marked selected', 'takes the first choice though there is a placeholder',
+  'takes the first choice though it is off', 'takes an empty value attribute for none',
+  'reads no choice as an empty text', 'sends an empty text when no choice is on', 'lets the placeholder be picked again',
+  'does not show the placeholder in the control', 'keeps the choice when the form is reset',
+  'sends events when the form is reset', 'takes the first choice for a value that is not there',
+  'keeps the old choice for a value that is not there', 'warns at once about a value that is not there',
+  'warns before the choices are there', 'does not warn about a value that no choice has',
+  'forgets the value that waits for its choice', 'brings back the waiting value after the reader has chosen',
+  'brings back the waiting value after the page has set another',
+  'takes the first choice after the choices are set anew', 'keeps a choice that is gone',
+  'goes back to the start when a value the page set is gone',
+  'leaves no choice on when the choice of the reader is gone', 'sends events when the page sets the choices',
+  'drops the focus when the choices are set anew', 'builds every choice anew', 'writes the choices anew by their place',
+  'sends no input event for a choice', 'sends events when the chosen one is chosen again',
+  'sends no events for a choice by keys', 'lets a long choice widen the page', 'lets a long choice widen the control',
+  'lets a long label widen the page', 'cuts the words of a choice off in the list',
 ] as const;
 export type Sample = (typeof samples)[number];
 
 type Attributes = Record<string, string | boolean | null>;
+type Part = 'text-field' | 'number-field' | 'date-field' | 'time-field' | 'datetime-field' | 'select-field';
+type Choice = { value: string; label: string; group?: string; disabled?: boolean; selected?: boolean };
+type Drawn = Choice & { off?: boolean; element: number };
+/** What the choice that is on comes from: the start, the page or the reader. */
+type Intent = { from: 'start' | 'reader' | 'nothing' } | { from: 'page'; value: string };
+/** The places of a select field: what the render step says beside the attributes. */
+type Spec = {
+  part?: Part; attributes?: Attributes; own?: Choice[]; options?: Choice[]; room?: 'narrow'; script?: 'not run';
+};
 type Step = {
   do: string;
-  part?: 'text-field' | 'number-field';
+  part?: Part;
   attributes?: Attributes;
+  lang?: string;
+  zone?: string;
+  group?: string;
+  second?: { part: Part; attributes: Attributes };
+  field?: 1 | 2;
+  leaveOut?: string;
   text?: string;
   button?: 'less' | 'more';
   key?: 'ArrowUp' | 'ArrowDown';
   value?: string | number;
   at?: number;
   of?: string[];
+  words?: string;
+  to?: string;
+  by?: 'keys';
+  choice?: Choice;
+  options?: Choice[];
+  steps?: Step[];
 };
 
 const types = ['text', 'search', 'email', 'url', 'tel', 'password'];
 const passedOn = ['maxlength', 'autocomplete', 'inputmode', 'data-row'];
+const nativeTypes: Record<string, string | undefined> = {
+  'date-field': 'date', 'time-field': 'time', 'datetime-field': 'datetime-local',
+};
+/** The hours that the zones of the cases are ahead of UTC, on the days of the cases. */
+const offsets: Record<string, number> = { 'Pacific/Auckland': 13, 'America/Los_Angeles': -8, 'America/New_York': -5 };
+const monthsEn = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October',
+  'November', 'December'];
+const monthsDe = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober',
+  'November', 'Dezember'];
+const two = (n: number) => String(n).padStart(2, '0');
+const shapes: Record<string, RegExp> = {
+  date: /^\d{4}-\d{2}-\d{2}$/, time: /^\d{2}:\d{2}$/, 'datetime-local': /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/,
+};
+/** The model knows the short spellings that the cases use, not every one that a platform takes. */
+const wellFormed = (type: string, text: string) => shapes[type].test(text);
+const minutes = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+const onScreen = (text: string) => {
+  const [year, month, date] = text.slice(0, 10).split('-');
+  return `${date}/${month}/${year}${text.slice(10).split('T').join(' ')}`;
+};
+/** A day or a moment moved by some hours; a day without a time counts from its midnight. A time alone stays. */
+const shifted = (text: string, hours: number) => {
+  if (!text.includes('-')) return text;
+  const moment = text.includes('T');
+  const at = new Date(Date.parse(`${moment ? text : `${text}T00:00`}:00Z`) + hours * 3600000).toISOString();
+  return at.slice(0, moment ? 16 : 10);
+};
+/** The words without their markup, as a part that reads them as markup would show them. */
+const unmarked = (text: string) => text.split('<').map((piece, i) => (i ? piece.slice(piece.indexOf('>') + 1) : piece)).join('');
+
 const numeric = /^-?(\d+(\.\d+)?|\.\d+)$/;
 /** How many decimals a number has, also one that is written with an exponent, such as 1e-7. */
 const decimals = (n: number) => {
@@ -68,12 +160,15 @@ const rounded = (n: number, places: number) => {
   return digits === 0 && Math.abs(n) >= Number(`5e${-places - 1}`) ? Math.sign(n) * Number(`1e${-places}`) : 0;
 };
 
-export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
-  const steps = vector.steps as unknown as Step[];
+/** One field of the render step. Every field of every case takes this one path. */
+function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: Sample) {
   const is = (sample: Sample) => fault === sample;
-  const first = steps[0];
-  const isNumber = first.part === 'number-field';
-  let attributes: Attributes = { ...first.attributes };
+  const isNumber = spec.part === 'number-field';
+  const isSelect = spec.part === 'select-field';
+  const temporal = nativeTypes[spec.part!];
+  const lang = first.lang ?? 'en';
+  const zone = first.zone ?? 'UTC';
+  let attributes: Attributes = { ...spec.attributes };
   const attr = (name: string) => {
     const got = attributes[name];
     return typeof got === 'string' ? got : undefined;
@@ -81,7 +176,22 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const has = (name: string) => attributes[name] !== undefined && attributes[name] !== null;
   const num = (name: string) => (attr(name) === undefined ? undefined : Number(attr(name)));
 
-  let content = attr('value') ?? '';
+  /** A half-entered day or time: the input holds no value and is not empty for the reader. */
+  let partial = false;
+  let valueWarning = false;
+  let wasWrong = false;
+  /** What the input of a date or time field holds when the page gives it that text. */
+  const taken = (given: string) => {
+    if (!temporal || wellFormed(temporal, given)) return given;
+    if (given === '') {
+      if (is('warns when the page empties the field')) valueWarning = true;
+      return '';
+    }
+    if (!is('does not warn about a text that is no day or time')) valueWarning = true;
+    return is('keeps a text that is no day or time') ? given : '';
+  };
+  let content = taken(attr('value') ?? '');
+  if (attr('value') === undefined) valueWarning = false;
   let caret = content.length;
   let focused: string | null = null;
   let changed = false;
@@ -94,12 +204,152 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     events.push(name);
   };
 
+  /* The select field: the page's own options, the property, what is drawn and which choice is on. */
+  let ownPage: Choice[] = [...(spec.own ?? [])];
+  let ownFollowed: Choice[] = [...ownPage];
+  let property = spec.options;
+  let scripted = spec.script !== 'not run';
+  let drawn: Drawn[] = [];
+  let elements = 0;
+  let on: string | null = null;
+  let onWords = '';
+  let intent: Intent = { from: 'start' };
+  let waiting: string | undefined;
+  let left = false;
+  let marked = new Map<string, number>();
+
+  const choices = (): Choice[] => {
+    if (!scripted) return [];
+    const own = is('does not take the options of the page') ? [] : ownFollowed;
+    const given = is('does not take the options property') ? undefined : property;
+    if (!given) return own;
+    if (is('mixes the own options and the property')) return [...own, ...given];
+    return is('lets the own options win over the property') && own.length ? own : given;
+  };
+  const draw = () => {
+    const before = drawn;
+    drawn = choices().map((choice, place) => {
+      const same = before.find((d) => d.value === choice.value && d.label === choice.label);
+      const sameValue = before.find((d) => d.value === choice.value);
+      const old = is('builds every choice anew') ? undefined
+        : is('writes the choices anew by their place') ? before[place] : same;
+      const label = is('keeps the old words of a choice') && sameValue ? sameValue.label : choice.label;
+      const off = choice.disabled && !is('offers a choice that is off');
+      return { ...choice, label, off, element: old?.element ?? ++elements };
+    });
+  };
+  const find = (wanted: string) => {
+    const all = drawn.filter((d) => d.value === wanted);
+    return is('takes the last of two choices with one value') ? all[all.length - 1] : all[0];
+  };
+  const noValue = () => is('takes an empty value attribute for none') && attr('value') === '';
+  const startValue = (): string | null => {
+    const marks = drawn.filter((d) => d.selected);
+    const selected = is('takes the first option marked selected') ? marks[0] : marks[marks.length - 1];
+    const attribute = noValue() ? undefined : attr('value');
+    if (attribute !== undefined && !(selected && is('puts the option marked selected over the value attribute'))) {
+      return attribute;
+    }
+    const placeholder = has('placeholder') && !is('takes the first choice though there is a placeholder');
+    if (placeholder && (!selected || is('puts the placeholder over the option marked selected'))) return null;
+    if (selected) return selected.value;
+    return drawn.find((d) => !d.off || is('takes the first choice though it is off'))?.value ?? null;
+  };
+  /** The choice to have on, when the one wanted isn't there. */
+  const instead = (wanted: string, old: string | null): string | null => {
+    waiting = wanted;
+    if (is('forgets the value that waits for its choice')) intent = { from: 'nothing' };
+    if (is('takes the first choice for a value that is not there')) return drawn[0]?.value ?? null;
+    return is('keeps the old choice for a value that is not there') ? old : null;
+  };
+  const take = (next: string | null) => {
+    on = next;
+    if (next === null) onWords = '';
+    else onWords = find(next)?.label ?? onWords;
+  };
+  /** Which choice is on once the choices are drawn; `anew`: they were there before and have been set again. */
+  const settle = (anew: boolean) => {
+    const bringBack = is('brings back the waiting value after the reader has chosen')
+      || is('brings back the waiting value after the page has set another');
+    if (bringBack && waiting !== undefined && find(waiting)) return take(waiting);
+    if (!drawn.length) {
+      const wanted = intent.from === 'page' ? intent.value : attr('value');
+      if (wanted !== undefined && is('forgets the value that waits for its choice')) intent = { from: 'nothing' };
+      return take(is('keeps a choice that is gone') ? on : null);
+    }
+    if (anew && is('takes the first choice after the choices are set anew')) return take(drawn[0].value);
+    if (on !== null) {
+      if (find(on)) return take(on);
+      if (is('keeps a choice that is gone')) return undefined;
+      if (intent.from === 'reader') {
+        if (is('leaves no choice on when the choice of the reader is gone')) return take(null);
+        intent = { from: 'start' };
+      } else if (intent.from === 'page') {
+        if (!is('goes back to the start when a value the page set is gone')) return take(instead(intent.value, on));
+        intent = { from: 'start' };
+      }
+    }
+    if (intent.from === 'nothing') return take(null);
+    const wanted = intent.from === 'page' ? intent.value : startValue();
+    if (wanted === null) return take(null);
+    return take(find(wanted) ? wanted : instead(wanted, on));
+  };
+  /** At the end of a turn: what the developer is warned about. */
+  const warn = () => {
+    if (!isSelect || !scripted) return;
+    const wanted = intent.from === 'page' ? intent.value
+      : intent.from === 'start' && !noValue() ? attr('value') : undefined;
+    if (wanted !== undefined && (drawn.length || is('warns before the choices are there')) && !find(wanted)
+      && !is('does not warn about a value that no choice has')) valueWarning = true;
+    if (new Set(drawn.map((d) => d.value)).size < drawn.length && !is('does not warn about two choices with one value')) {
+      valueWarning = true;
+    }
+  };
+  const readerSends = (by?: 'keys') => {
+    if (by === 'keys' && is('sends no events for a choice by keys')) return;
+    if (!is('sends no input event for a choice')) send('input');
+    if (!is('sends no change event')) send('change');
+    if (is('sends change twice')) send('change');
+  };
+  const choicesAnew = () => {
+    draw();
+    settle(true);
+    if (is('sends events when the page sets the choices')) {
+      send('input');
+      send('change');
+    }
+    if (is('drops the focus when the choices are set anew')) focused = null;
+  };
+  if (isSelect) {
+    draw();
+    settle(false);
+  }
+
   const value = (): string | number | null => {
+    if (isSelect) {
+      if (on !== null) return on;
+      if (is('reads an empty field as 0')) return 0;
+      return is('reads no choice as an empty text') ? '' : null;
+    }
+    if (temporal) {
+      if (content === '') return is('reads an empty field as 0') ? 0 : '';
+      if (is('reads a day as it is written on the screen') && temporal !== 'time') return onScreen(content);
+      return moved(content);
+    }
     if (!isNumber) return content;
     if (content === '') return is('reads an empty field as 0') ? 0 : null;
     return numeric.test(content) ? Number(content) : null;
   };
-  const badInput = () => isNumber && content !== '' && !numeric.test(content);
+  const badInput = () => partial || (isNumber && content !== '' && !numeric.test(content));
+  /** What a faulty part makes of a day or time on its way out, by the time zone of the machine. */
+  const moved = (text: string) => {
+    const hours = offsets[zone] ?? 0;
+    if (is('moves a day to UTC') && hours > 0) return shifted(text, -hours);
+    if (is('reads a day as midnight in UTC') && hours < 0) return shifted(text, hours);
+    if (is('moves an hour that the clocks leave out') && zone === 'America/New_York'
+      && text.startsWith('2027-03-14T02:')) return shifted(text, 1);
+    return text;
+  };
   /** Where the steps start: `min`, else the `value` attribute, else 0. */
   const base = (): number => {
     if (is('counts the steps from 0')) return 0;
@@ -110,7 +360,31 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (is('counts the steps from the number in the field')) return Number(value() ?? 0);
     return Number.isFinite(given) ? given! : 0;
   };
-  const outOfRange = (): 'above' | 'below' | 'between' | null => {
+  const temporalOutOfRange = (): 'above' | 'below' | 'between' | 'outside' | null => {
+    if (!temporal || !wellFormed(temporal, content)) return null;
+    const max = attr('max');
+    const min = attr('min');
+    const step = num('step');
+    const onLimit = is('calls a value on a limit wrong');
+    const past = (a: string, b: string) => (onLimit ? a >= b : a > b);
+    const short = (a: string, b: string) => (onLimit ? a <= b : a < b);
+    if (temporal === 'time' && min !== undefined && max !== undefined && min > max) {
+      if (is('calls every time right in a span over midnight')) return null;
+      if (is('does not let a span go over midnight')) return past(content, max) || short(content, min) ? 'outside' : null;
+      if (is('takes only the late part of a night')) return short(content, min) ? 'outside' : null;
+      if (is('takes only the early part of a night')) return past(content, max) ? 'outside' : null;
+      return past(content, max) && short(content, min) ? 'outside' : null;
+    }
+    if (max !== undefined && past(content, max)) return 'above';
+    if (min !== undefined && short(content, min)) return 'below';
+    if (temporal === 'time' && step !== undefined) {
+      const from = is('counts the steps from 0') ? '00:00' : min ?? attr('value') ?? '00:00';
+      if (((minutes(content) - minutes(from)) * 60) % step !== 0) return 'between';
+    }
+    return null;
+  };
+  const outOfRange = (): 'above' | 'below' | 'between' | 'outside' | null => {
+    if (temporal) return temporalOutOfRange();
     const n = value();
     if (!isNumber || typeof n !== 'number' || content === '') return null;
     const max = num('max');
@@ -124,8 +398,41 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
     return null;
   };
+  const limit = (text: string) => {
+    if (!temporal || temporal === 'time') return text;
+    const [year, month, date] = text.slice(0, 10).split('-');
+    const clock = text.slice(11);
+    if (is('writes the month as a number')) return `${date}/${month}/${year} ${clock}`;
+    const names = lang === 'de' && !is('writes the day in English on every page') ? monthsDe : monthsEn;
+    return `${Number(date)} ${names[Number(month) - 1]} ${year} ${clock}`;
+  };
+  const empty = () => (isSelect ? on === null : content === '');
+  /** A required choice that is left out, once the reader has left the field. */
+  const missingChoice = () => isSelect && has('required') && on === null
+    && (left || is('calls an empty required field wrong at once'))
+    && !is('does not call a required choice wrong after it was left');
   const ownWords = () => {
+    if (missingChoice()) {
+      if (is('says nothing when a required choice is left out')) return undefined;
+      if (is('says that a required value is missing')) return 'A value is missing';
+      return lang === 'de' && !is('says Choose one in English on every page') ? 'Bitte wählen' : 'Choose one';
+    }
+    if (temporal && partial) {
+      if (is('says nothing about a half-entered field')) return undefined;
+      return is('calls a half-entered field missing') ? 'A value is missing' : 'The entry is not complete';
+    }
     const where = outOfRange();
+    if (temporal) {
+      const [min, max] = [attr('min'), attr('max')];
+      if (where === 'above' && !is('does not say what is allowed above max')) return `At most ${limit(max!)}`;
+      if (where === 'below' && !is('does not say what is allowed below min')) return `At least ${limit(min!)}`;
+      if (where === 'between' && !is('does not say what is allowed between steps')) {
+        return `In steps of ${num('step')! / 60} minutes`;
+      }
+      if (where !== 'outside') return undefined;
+      return is('names the ends of a night the other way round')
+        ? `Between ${max} and ${min}` : `Between ${min} and ${max}`;
+    }
     if (where === 'above' && !is('does not say what is allowed above max')) return `At most ${attr('max')}`;
     if (where === 'below' && !is('does not say what is allowed below min')) return `At least ${attr('min')}`;
     if (where === 'between' && !is('does not say what is allowed between steps')) return `In steps of ${attr('step')}`;
@@ -138,44 +445,63 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /** Words the page took away that a faulty part still shows and says. */
   let stale: string | undefined;
 
-  const label = () => attr('label') ?? (is('takes the placeholder as the label') ? attr('placeholder') : undefined);
+  /** The words of a setting as the field shows them: as they are, unless a faulty part reads them as markup. */
+  const plain = (name: 'label' | 'help' | 'error', text: string | undefined) => (
+    text !== undefined && is(`reads the ${name} as markup`) ? unmarked(text) : text);
+  const label = () => plain('label', attr('label'))
+    ?? (is('takes the placeholder as the label') ? attr('placeholder') : undefined);
   const hidden = () => has('label-hidden') && !is('shows a label that is to be hidden');
   const labelSeen = () => label() !== undefined && !hidden() && !is('hides every label');
-  const helpWords = () => (errorWords() && is('drops the help while an error is shown') ? undefined : attr('help'));
+  const helpWords = () => (errorWords() && is('drops the help while an error is shown')
+    ? undefined : plain('help', attr('help')));
+  const shownError = () => plain('error', errorWords());
   const words = (list: (string | undefined)[]) => list.filter((w): w is string => w !== undefined);
   const seenWords = () => words([
-    labelSeen() ? label() : undefined, helpWords(), errorWords(), stale,
+    labelSeen() ? label() : undefined, helpWords(), shownError(), stale,
     is('does not show the unit') ? undefined : attr('unit'),
     has('required') && !is('shows no sign of required') ? 'required' : undefined,
   ]);
   const description = () => words([
-    helpWords(), has('help') && is('does not describe the field with the error') ? undefined : errorWords(), stale,
+    helpWords(), has('help') && is('does not describe the field with the error') ? undefined : shownError(), stale,
     is('does not tell the unit') ? undefined : attr('unit'),
   ]);
   const name = () => {
     if (!has('label-hidden') && !has('placeholder') && is('gives the field no name')) return '';
     if (has('label-hidden') && is('names a hidden label to nobody')) return '';
     if (has('label') && has('placeholder') && is('names the field after its placeholder')) return attr('placeholder')!;
-    return label() ?? '';
+    const aria = is('does not pass aria-label to the input') ? undefined : attr('aria-label');
+    return label() ?? aria ?? '';
   };
-  const invalid = () => {
+  const wrong = () => {
     if (is('does not tell that the field is wrong') && attr('error') !== undefined) return false;
     if (stale !== undefined && is('keeps telling that the field is wrong')) return true;
     if (badInput()) return !is('does not call no number wrong');
     if (outOfRange() === 'between' && is('does not call a number between two steps wrong')) return false;
-    if (errorWords() !== undefined || outOfRange()) return true;
-    if (has('required') && content === '') return is('calls an empty required field wrong at once');
+    if (errorWords() !== undefined || outOfRange() || missingChoice()) return true;
+    if (has('required') && empty()) return is('calls an empty required field wrong at once');
     return isNumber && content === '' && is('calls an empty number field wrong');
   };
+  const invalid = () => {
+    const now = wrong();
+    if (now) wasWrong = true;
+    return now || (wasWrong && is('stays wrong once it was wrong'));
+  };
   const inputType = () => {
+    if (temporal) {
+      if (is('reads every type as text')) return 'text';
+      const given = attr('type');
+      if (given !== undefined && is('takes the type the page gives')) return given;
+      if (given !== undefined && !types.includes(given) && is('keeps an unknown type word')) return given;
+      return temporal;
+    }
     if (isNumber) return 'number';
     const given = attr('type') ?? 'text';
     if (is('reads every type as text')) return 'text';
     return types.includes(given) || is('keeps an unknown type word') ? given : 'text';
   };
-  const validInput = () => !(has('required') && content === '')
+  const validInput = () => !(has('required') && empty())
     && !(!isNumber && attr('type') === 'email' && content !== '' && !content.includes('@'))
-    && !badInput() && !outOfRange();
+    && !badInput() && !outOfRange() && !(temporal && content !== '' && !wellFormed(temporal, content));
 
   const usable = () => !has('disabled');
   const locked = () => !usable() || (has('readonly') && !is('lets a read-only field be typed in'));
@@ -217,6 +543,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   /** What the field does when the reader is done with what they typed. */
   const done = () => {
+    const where = temporal ? outOfRange() : null;
+    if ((where === 'above' || where === 'outside') && is('cuts a large number to max')) content = attr('max')!;
+    if ((where === 'below' || where === 'outside') && is('raises a small number to min')) content = attr('min')!;
+    if (where === 'between' && is('rounds a number to the step')) {
+      const size = num('step')! / 60;
+      const at = Math.round(minutes(content) / size) * size;
+      content = `${two(Math.floor(at / 60))}:${two(at % 60)}`;
+    }
     const n = value();
     if (!isNumber || typeof n !== 'number') return;
     const max = num('max');
@@ -227,7 +561,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (step !== undefined && is('rounds a number to the step')) content = String(Math.round(n / step) * step);
   };
 
-  for (const step of steps.slice(1)) {
+  const apply = (step: Step) => {
     if (step.do === 'focus') {
       if (usable() || is('lets a disabled field take the focus')) focused = 'field';
     } else if (step.do === 'leave') {
@@ -238,8 +572,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       focused = null;
     } else if (step.do === 'pressLabel') {
       if (!is('does nothing when the label is pressed')) focused = 'field';
+    } else if (step.do === 'enter') {
+      if (locked()) return;
+      focused = 'field';
+      changed = true;
+      readerTyped = true;
+      partial = step.leaveOut !== undefined;
+      content = partial ? '' : String(step.value);
+      if (!partial) send('input');
     } else if (step.do === 'type') {
-      if (locked()) continue;
+      if (locked()) return;
       focused = 'field';
       content = content.slice(0, caret) + step.text! + content.slice(caret);
       caret += step.text!.length;
@@ -248,7 +590,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       for (const _ of step.text!) send('input');
     } else if (step.do === 'caret') caret = step.at!;
     else if (step.do === 'set') {
-      if (!is('does not show the value the page sets')) content = String(step.value);
+      if (!is('does not show the value the page sets')) {
+        content = taken(String(step.value));
+        partial = false;
+      }
       caret = content.length;
       if (is('sends events when the page sets the value')) {
         send('input');
@@ -256,7 +601,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       }
     } else if (step.do === 'change') {
       const before = attr('error');
-      attributes = { ...attributes, ...step.attributes };
+      const kept = is('does not take a limit that the page changes')
+        ? Object.fromEntries(Object.entries(step.attributes!).filter(([k]) => k !== 'min' && k !== 'max'))
+        : step.attributes;
+      attributes = { ...attributes, ...kept };
+      if (is('loses a half-entered value when words change')) partial = false;
       if (is('drops the attributes it does not know')) attributes = { ...attributes, maxlength: null };
       const after = attr('error');
       if (before !== undefined && after === undefined
@@ -269,6 +618,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         if (is('says an error that comes twice')) announced.push({ words: after, politeness });
       }
       if (is('builds the input anew when words change')) {
+        partial = false;
         content = '';
         caret = 0;
       }
@@ -280,16 +630,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     else if (step.do === 'press') stepBy(step.button === 'more' ? 1 : -1, true);
     else if (step.do === 'key') {
       if (!is('does not take the arrow keys')) stepBy(step.key === 'ArrowUp' ? 1 : -1);
-    } else if (step.do === 'read') {
-      const now: Record<string, () => unknown> = {
-        value,
-        badInput: () => badInput() && !is('does not pass on badInput'),
-        invalid,
-        atEnd,
-      };
-      readings.push(Object.fromEntries(step.of!.map((k) => [k, now[k]()])));
     }
-  }
+  };
 
   const expected = vector.expect as Record<string, unknown>;
   const asked = (k: string) => (expected[k] ?? []) as string[];
@@ -299,7 +641,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (has('disabled') && !is('sends a disabled field')) return {};
     if (has('readonly') && is('does not send a read-only field')) return {};
     const under = readerTyped && is('sends the value under another name') ? 'field' : attr('name')!;
-    return { [under]: is('sends the unit with the value') && has('unit') ? `${content} ${attr('unit')}` : content };
+    if (isSelect) {
+      if (on !== null) return { [under]: on };
+      return is('sends an empty text when no choice is on') ? { [under]: '' } : {};
+    }
+    return { [under]: is('sends the unit with the value') && has('unit') ? `${content} ${attr('unit')}` : sentText() };
   };
   const buttons = () => (isNumber && (!has('no-steps') || is('keeps the buttons with no-steps')) ? ['less', 'more'] : []);
   const buttonName = (button: string) => {
@@ -308,8 +654,70 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return is('names the buttons without the label') ? what : `${what} ${label() ?? ''}`;
   };
   const missing = attr('label') === undefined;
+  const labelWarning = () => missing && !(!has('placeholder') && is('does not warn about a missing label'))
+    && !(has('placeholder') && is('takes the placeholder as the label'))
+    && !(has('aria-label') && is('does not warn when only aria-label names the field'));
+  const inOrder = () => {
+    const shown = seenWords().join(' ');
+    let from = 0;
+    return asked('textInOrder').filter((entry) => {
+      const at = shown.indexOf(entry, from);
+      if (at >= 0) from = at + entry.length;
+      return at >= 0;
+    });
+  };
+  const sentText = () => {
+    if (!temporal || content === '') return content;
+    return is('sends the value with a zone') ? `${moved(content)}Z` : moved(content);
+  };
 
-  return {
+  const inList = (words: string) => {
+    const shown = is('reads the labels of choices as markup') ? unmarked(words) : words;
+    return is('cuts the words of a choice off in the list') ? shown.slice(0, 20) : shown;
+  };
+  const list = () => {
+    type Entry = { label: string; value: string; off?: boolean };
+    const all: (Entry | { group: string; choices: Entry[] })[] = [];
+    if (scripted && has('placeholder') && is('lets the placeholder be picked again')) {
+      all.push({ label: attr('placeholder')!, value: '' });
+    }
+    for (const d of drawn) {
+      const entry = { label: inList(d.label), value: d.value, ...(d.off ? { off: true } : {}) };
+      if (!d.group || is('drops the groups')) {
+        all.push(entry);
+        continue;
+      }
+      const last = all[all.length - 1];
+      let group = is('makes two groups of a group in two pieces')
+        ? (last && 'group' in last && last.group === d.group ? last : undefined)
+        : all.find((one): one is { group: string; choices: Entry[] } => 'group' in one && one.group === d.group);
+      if (!group || !('group' in group)) {
+        group = { group: d.group, choices: [] };
+        all.push(group);
+      }
+      group.choices.push(entry);
+    }
+    return all;
+  };
+  const shownWords = () => {
+    if (!scripted) return '';
+    if (on !== null) {
+      const words = find(on)?.label ?? onWords;
+      return is('reads the labels of choices as markup') ? unmarked(words) : words;
+    }
+    return is('does not show the placeholder in the control') ? '' : attr('placeholder') ?? '';
+  };
+  /** The words of the page's own options that are seen or told beside the control and its list. */
+  const stray = () => {
+    const bare = is('leaves the options of the page seen and told')
+      || (!scripted && is('shows the options of the page until its script has run'));
+    return bare ? ownPage.map((c) => c.label) : [];
+  };
+  const longChoice = () => spec.room === 'narrow' && drawn.some((d) => d.label.length > 30);
+  const longLabel = () => spec.room === 'narrow' && (attr('label')?.length ?? 0) > 30;
+
+  /** What a driver would read from this field now. */
+  const observe = (): Record<string, unknown> => ({
     sent: sent(),
     inputType: inputType(),
     valid: validInput() || is('says an invalid input is valid'),
@@ -317,8 +725,20 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     name: name(),
     labelSeen: labelSeen(),
     focused,
-    warned: missing && !(!has('placeholder') && is('does not warn about a missing label'))
-      && !(has('placeholder') && is('takes the placeholder as the label')),
+    warned: labelWarning() || valueWarning
+      || (isSelect && has('readonly') && !is('does not warn about readonly on a select')),
+    native: !is('draws its own list in place of the platform select'),
+    shown: shownWords(),
+    list: list(),
+    stray: stray(),
+    ownKept: is('moves the options of the page into its control') ? [] : ownPage.map((c) => c.label),
+    stillThere: asked('stillThere').filter((words) => drawn.some((d) => d.label === words && marked.get(words) === d.element)),
+    sideways: (longChoice() && is('lets a long choice widen the page'))
+      || (longLabel() && is('lets a long label widen the page')),
+    inPlace: !(longChoice() && (is('lets a long choice widen the page') || is('lets a long choice widen the control'))),
+    textInOrder: inOrder(),
+    badInput: badInput() && !is('does not pass on badInput'),
+    atEnd: atEnd(),
     text: asked('text').filter((e) => within(seenWords(), e)),
     noText: asked('noText').filter((e) => !within(seenWords(), e)),
     seenBelow: is('does not show the help under the field') ? [] : asked('seenBelow').filter((e) => within(seenWords(), e)),
@@ -326,13 +746,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     notSaid: asked('notSaid').filter((e) => !within([name(), ...seenWords(), ...description()], e)),
     toldHas: asked('toldHas').filter((e) => within([name(), ...description()], e)),
     invalid: invalid(),
-    announced,
+    announced: [...announced],
     requiredTold: has('required') && !is('does not tell that it is required'),
     requiredSeen: within(seenWords(), 'required'),
     value: value(),
     typed: content,
     caret,
-    events,
+    events: [...events],
     onInput: Object.fromEntries(passedOn
       .filter((k) => has(k) && !is('drops the attributes it does not know'))
       .map((k) => [k, attributes[k]])),
@@ -342,5 +762,144 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     namedWithLabel: buttons().filter((b) => buttonName(b).includes(label()!)),
     namesDiffer: buttonName('less') !== buttonName('more'),
     buttons: buttons(),
+  });
+
+  /** The steps that only a select field has, and those that mean something else there. */
+  const applySelect = (step: Step): boolean => {
+    if (step.do === 'choose') {
+      if (!scripted || !usable() || (has('readonly') && is('lets readonly stop the choice'))) return true;
+      focused = 'field';
+      const choice = drawn.find((d) => inList(d.label) === step.words);
+      if (!choice && step.words === attr('placeholder') && is('lets the placeholder be picked again')) {
+        intent = { from: 'reader' };
+        take(null);
+        readerSends(step.by);
+      }
+      if (!choice || choice.off) return true;
+      if (choice.value === on && !is('sends events when the chosen one is chosen again')) return true;
+      intent = { from: 'reader' };
+      if (!is('brings back the waiting value after the reader has chosen')) waiting = undefined;
+      take(choice.value);
+      readerTyped = true;
+      readerSends(step.by);
+    } else if (step.do === 'set') {
+      if (!is('does not show the value the page sets')) {
+        const wanted = String(step.value);
+        intent = { from: 'page', value: wanted };
+        if (!is('brings back the waiting value after the page has set another')) waiting = undefined;
+        take(find(wanted) ? wanted : instead(wanted, on));
+      }
+      if (is('sends events when the page sets the value')) {
+        send('input');
+        send('change');
+      }
+    } else if (step.do === 'setOptions') {
+      property = step.options;
+      choicesAnew();
+    } else if (step.do === 'addOwn') {
+      ownPage = [...ownPage, step.choice!];
+      if (!is('does not follow an option that the page adds')) ownFollowed = [...ownFollowed, step.choice!];
+      choicesAnew();
+    } else if (step.do === 'removeOwn') {
+      ownPage = ownPage.filter((c) => c.label !== step.words);
+      if (!is('does not follow an option that the page removes')) {
+        ownFollowed = ownFollowed.filter((c) => c.label !== step.words);
+      }
+      choicesAnew();
+    } else if (step.do === 'rewordOwn') {
+      const reworded = (c: Choice) => (c.label === step.words ? { ...c, label: step.to! } : c);
+      ownPage = ownPage.map(reworded);
+      ownFollowed = ownFollowed.map(reworded);
+      choicesAnew();
+    } else if (step.do === 'reset') {
+      if (is('keeps the choice when the form is reset')) return true;
+      intent = { from: 'start' };
+      waiting = undefined;
+      on = null;
+      settle(false);
+      if (is('sends events when the form is reset')) {
+        send('input');
+        send('change');
+      }
+    } else if (step.do === 'mark') marked = new Map(drawn.map((d) => [d.label, d.element]));
+    else if (step.do === 'run') {
+      scripted = true;
+      draw();
+      settle(false);
+    } else {
+      if (step.do === 'leave' && focused === 'field') left = true;
+      if (step.do === 'change' && is('builds the input anew when words change')) {
+        intent = { from: 'start' };
+        on = null;
+        drawn = [];
+        draw();
+        settle(false);
+      }
+      return false;
+    }
+    return true;
   };
+
+  return {
+    apply: (step: Step) => {
+      if (!(isSelect && applySelect(step))) apply(step);
+      if (is('warns at once about a value that is not there')) warn();
+    },
+    endOfTurn: warn,
+    observe,
+    name,
+    value,
+    invalid,
+    limits: () => ({ min: attr('min') ?? null, max: attr('max') ?? null }),
+    setLimit: (which: 'min' | 'max', text: string) => {
+      attributes = { ...attributes, [which]: text };
+    },
+  };
+}
+
+export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+  const steps = vector.steps as unknown as Step[];
+  const is = (sample: Sample) => fault === sample;
+  const first = steps[0];
+  const fields = [first, ...(first.second ? [first.second] : [])].map((spec) => makeField(vector, first, spec, fault));
+  const readings: Record<string, unknown>[] = [];
+  const endOfTurn = () => fields.forEach((one) => one.endOfTurn());
+  endOfTurn();
+
+  /** What a faulty part does on its own to the other field of a span. */
+  const couple = () => {
+    if (fields.length < 2 || !is('sets the limits of the other field itself')) return;
+    const [from, to] = fields.map((one) => one.value());
+    if (typeof to === 'string' && to !== '') fields[0].setLimit('max', to);
+    if (typeof from === 'string' && from !== '') fields[1].setLimit('min', from);
+  };
+  const observe = (): Record<string, unknown> => {
+    const wrong = fields.flatMap((one, i) => (one.invalid() ? [i + 1] : []));
+    const onlyOne = fields.length > 1 && wrong.length > 0;
+    return {
+      ...fields[0].observe(),
+      values: fields.map((one) => one.value()),
+      wrongFields: onlyOne && is('tells only the first field of a span wrong') ? wrong.filter((n) => n === 1)
+        : onlyOne && is('tells only the second field of a span wrong') ? wrong.filter((n) => n === 2) : wrong,
+      limits: fields.map((one) => one.limits()),
+      group: first.group === undefined ? null : {
+        name: first.group,
+        inputs: is('takes the fields out of their group') ? [] : fields.map((one) => one.name()),
+      },
+    };
+  };
+
+  for (const step of steps.slice(1)) {
+    if (step.do === 'read') {
+      const now = observe();
+      readings.push(Object.fromEntries(step.of!.map((k) => [k, now[k]])));
+    } else {
+      for (const one of step.do === 'together' ? step.steps! : [step]) {
+        fields[(one.field ?? 1) - 1].apply(one);
+        couple();
+      }
+      endOfTurn();
+    }
+  }
+  return { ...observe(), readings };
 }

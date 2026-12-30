@@ -25,6 +25,7 @@ const d: Page = { id: 'd', name: 'Review', fields: [line('note')] };
 const z: Page = { id: 'z', name: 'Welcome', fields: [line('code')] };
 const three = [a, b, c];
 const four = [a, b, c, d];
+const e: Page = { id: 'e', name: 'Invoice', fields: [line('vat')] };
 const words = ['Account', 'Address', 'Payment'];
 const fourWords = [...words, 'Review'];
 
@@ -32,6 +33,11 @@ const inner: Page = {
   id: 'a', name: 'Account',
   inner: { label: 'Parts', steps: [{ id: 'x', name: 'First', fields: [line('xf')] }, { id: 'y', name: 'Second', fields: [line('yf')] }] },
 };
+
+const innerWith = (x: Field[], y: Field[]): Page => ({
+  id: 'a', name: 'Account',
+  inner: { label: 'Parts', steps: [{ id: 'x', name: 'First', fields: x }, { id: 'y', name: 'Second', fields: y }] },
+});
 
 const render = (more: Record<string, unknown> = {}): ConformanceStep => ({
   do: 'render', label: 'Sign up', attributes: {}, steps: three, ...more,
@@ -49,6 +55,7 @@ const set = (to: unknown): ConformanceStep => ({ do: 'set', property: 'step', to
 const add = (at: number, step: Page): ConformanceStep => ({ do: 'add', at, step });
 const remove = (id: string): ConformanceStep => ({ do: 'remove', id });
 const off = (id: string, to: boolean): ConformanceStep => ({ do: 'off', id, to });
+const swap = (steps: Page[]): ConformanceStep => ({ do: 'swap', steps });
 const read = (...of: string[]): ConformanceStep => ({ do: 'read', of });
 const tab: ConformanceStep = { do: 'tab' };
 const backTab: ConformanceStep = { do: 'back-tab' };
@@ -161,6 +168,16 @@ export const stepperSuite: ConformanceVectorSuite = {
     group('free-next-still-asks', [freely({ steps: [{ ...a, fields: [must('user')] }, b, c] }), next], {
       shown: ['a'], events: [blocked(1, 2, 'fields')], focused: 'user',
     }),
+    group('free-finishing-shows-a-faulty-step', [
+      freely({ steps: [{ ...a, fields: [must('user')] }, b, c] }), press('mark3'), next,
+    ], { shown: ['a'], focused: 'user', events: [change(1, 3), change(3, 1), blocked(1, 'none', 'fields')] }),
+    group('free-finishing-asks-the-shown-step-first', [
+      freely({ steps: [{ ...a, fields: [must('user')] }, b, { ...c, fields: [must('card')] }] }), press('mark3'), next,
+    ], { shown: ['c'], focused: 'card', events: [change(1, 3), blocked(3, 'none', 'fields')] }),
+    group('free-finishing-shows-the-first-faulty-step', [
+      freely({ steps: [a, { ...b, fields: [must('street')] }, { ...c, fields: [must('card')] }, d], marks: fourWords }),
+      press('mark4'), next,
+    ], { shown: ['b'], focused: 'street', events: [change(1, 4), change(4, 2), blocked(2, 'none', 'fields')] }),
 
     // ST-4 Is the step all right?
     group('a-faulty-field-stops-next', [marked({ steps: [{ ...a, fields: [must('user')] }, b, c] }), next], {
@@ -214,6 +231,34 @@ export const stepperSuite: ConformanceVectorSuite = {
       shown: ['a'], focused: 'user',
       events: [...moved(1, 2), ...moved(2, 3), change(3, 1), blocked(1, 3, 'fields')],
     }),
+    group('a-jump-stops-at-a-faulty-step-between', [
+      marked({ steps: [a, { ...b, fields: [must('street', 'Elm')] }, c] }), next, next, prev, type('street', ''), prev,
+      press('mark3'),
+    ], {
+      shown: ['b'], focused: 'street',
+      events: [...moved(1, 2), ...moved(2, 3), change(3, 2), change(2, 1), ...moved(1, 2), blocked(2, 3, 'fields')],
+    }),
+    group('the-page-says-no-to-a-jump-that-would-stop-between', [
+      marked({ steps: [a, { ...b, fields: [must('street', 'Elm')] }, c], cancels: 3 }), next, next, prev,
+      type('street', ''), prev, press('mark3'),
+    ], {
+      shown: ['a'],
+      events: [
+        ...moved(1, 2), ...moved(2, 3), change(3, 2), change(2, 1), request(1, 2), blocked(1, 2, 'page'),
+      ],
+    }),
+    group('finishing-shows-a-faulty-step', [
+      marked({ steps: [{ ...z, fields: [must('code', '7')] }, a, b] }), next, next, type('code', ''), next,
+    ], {
+      shown: ['z'], focused: 'code',
+      events: [...moved(1, 2), ...moved(2, 3), change(3, 1), blocked(1, 'none', 'fields')],
+    }),
+    group('the-shown-step-of-an-inner-stepper-is-asked', [
+      marked({ steps: [innerWith([must('xf')], [line('yf')]), b], marks: ['Account', 'Address'] }), next,
+    ], { shown: ['a'], focused: 'xf', events: [blocked(1, 2, 'fields')], innerEvents: [] }),
+    group('a-hidden-step-of-an-inner-stepper-is-not-asked', [
+      marked({ steps: [innerWith([line('xf')], [must('yf')]), b], marks: ['Account', 'Address'] }), next,
+    ], { shown: ['b'], events: moved(1, 2), innerEvents: [] }),
     group('enter-in-a-one-line-field-means-next', [marked({ form: true }), press('user'), key('Enter')], {
       shown: ['b'], formSent: 0, events: moved(1, 2),
     }),
@@ -325,6 +370,23 @@ export const stepperSuite: ConformanceVectorSuite = {
     group('no-step-left-with-the-focus-in-it', [
       marked({ steps: [a] }), press('user'), remove('a'),
     ], { shown: [], focused: null, events: [], threw: false }),
+    group('redrawn-steps-are-the-same-steps', [marked(), next, next, prev, swap(three)], {
+      shown: ['b'], step: 2, done: ['mark1', 'mark2'], unavailable: [], focused: 'step:b',
+      events: [...moved(1, 2), ...moved(2, 3), change(3, 2)],
+    }),
+    group('redrawn-with-a-step-more-before', [marked(), next, swap([z, a, b, c])], {
+      shown: ['b'], step: 3, done: ['mark2'], place: '3 of 4', focused: 'step:b', events: moved(1, 2),
+    }),
+    group('redrawn-with-the-focus-elsewhere', [marked(), next, focus('beside'), swap(three)], {
+      shown: ['b'], done: ['mark1'], focused: 'beside', events: moved(1, 2),
+    }),
+    group('another-step-in-the-place-of-the-current', [marked(), next, next, prev, swap([a, e, c])], {
+      shown: ['e'], step: 2, done: ['mark1'], unavailable: ['mark3'], focused: 'step:e',
+      events: [...moved(1, 2), ...moved(2, 3), change(3, 2)],
+    }),
+    group('redrawn-without-the-last-step', [marked(), next, next, swap([a, b])], {
+      shown: ['b'], step: 2, place: '2 of 2', focused: 'step:b', events: [...moved(1, 2), ...moved(2, 3)],
+    }),
 
     // ST-8 Shared
     group('names-with-markup-stay-words', [
