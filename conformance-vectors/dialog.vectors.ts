@@ -17,6 +17,7 @@ const more: Item = { id: 'more', kind: 'button', words: 'More' };
 const done: Item = { id: 'done', kind: 'button', words: 'Done' };
 const text: Item = { id: 'text', kind: 'text', words: 'This can take a while. '.repeat(80).trim() };
 const keep: Item = { id: 'keep', kind: 'form-button', words: 'Keep', value: 'kept' };
+const drop: Item = { id: 'drop', kind: 'form-button', words: 'Drop', value: 'dropped' };
 const search: Item = { id: 'search', kind: 'send-button', words: 'Search' };
 
 const render = (
@@ -98,10 +99,8 @@ export const dialogSuite: ConformanceVectorSuite = {
       focused: 'more',
     }),
     one('without-a-title-the-focus-goes-to-close', [render([note], {}, {}), focus, open], { focused: 'close' }),
-    one('tab-stays-in-the-dialog', [
-      render([note]), focus, open, tab, read('focused'), tab, read('focused'), tab, read('focused'), tab,
-    ], {
-      readings: [{ focused: 'close' }, { focused: 'note' }, { focused: 'done' }], focused: 'close',
+    one('tab-stays-in-the-dialog', [render([note]), focus, open, tab, tab, tab, tab], {
+      tabReached: ['close', 'done', 'note'], tabAgain: true,
     }),
     one('the-close-control-closes', [render(), focus, open, read('shown'), press('close')], {
       readings: [{ shown: ['first'] }], shown: [], openProperty: false, events: closedByReader,
@@ -152,7 +151,7 @@ export const dialogSuite: ConformanceVectorSuite = {
       readings: [{ shown: ['first'] }], shown: [], focused: 'start', focusAtClosed: ['start'],
     }),
     one('a-dialog-form-closes-with-the-value', [
-      render([], {}, { label: 'New note' }, [keep]), focus, open, read('shown'), press('keep'),
+      render([], {}, { label: 'New note' }, [drop, keep]), focus, open, read('shown'), press('keep'),
     ], {
       readings: [{ shown: ['first'] }], shown: [], openProperty: false, returnValue: 'kept', events: closedByPage, reasons: ['explicit'],
       submitted: [], focused: 'opener',
@@ -182,6 +181,9 @@ export const dialogSuite: ConformanceVectorSuite = {
       readings: [{ shown: ['first', 'second'] }], shown: [], closedOrder: ['second', 'first'],
       reasons: ['explicit', 'explicit'], cancelReasons: [], pointerReaches: all, focused: 'opener',
     }),
+    one('the-page-closes-the-lower-one-with-one-opened-from-it', [
+      render([more]), second, focus, open, press('more'), openSecond, read('shown'), shut,
+    ], { readings: [{ shown: ['first', 'second'] }], shown: [], closedOrder: ['second', 'first'] }),
     one('long-content-scrolls-inside', [render([text, note]), focus, open], {
       inSight: ['title', 'close', 'done'], reachable: ['text', 'note'], inWindow: true, pageScrolls: false,
     }),

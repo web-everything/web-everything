@@ -79,6 +79,10 @@ export const recordLanesSuite: ConformanceVectorSuite = {
     lanes('hidden/a-hidden-entry-after-another-hides-too', [['Ada', on(2), on(4), 'Zed clinic'], ['Ada', on(5), on(6), 'Cover']], {
       rowLabels: [null, 'Cover'], reasonsSaid: ['hidden'], nowhere: ['Zed clinic', 'zed-5521'], linkTargets: [],
     }, { properties: { absences: [[unknown, hidden], null], links: ['/visits/zed-5521', null] } }),
+    // An entry may say hidden without giving it as the reason.
+    lanes('hidden/an-entry-with-hidden-true-hides-too', [['Ada', on(2), on(4), 'Zed clinic'], ['Ada', on(5), on(6), 'Cover']], {
+      rowLabels: [null, 'Cover'], reasonsSaid: ['hidden'], nowhere: ['Zed clinic', 'zed-5521'], linkTargets: [],
+    }, { properties: { absences: [{ hidden: true }, null], links: ['/visits/zed-5521', null] } }),
     lanes('values/each-reason-a-label-is-missing-is-said', [
       ['Ada', on(2), on(3), null], ['Ada', on(3), on(4), null], ['Ada', on(4), on(5), ''], ['Ada', on(5), on(6), { code: 7 }],
     ], {
@@ -207,6 +211,9 @@ export const recordLanesSuite: ConformanceVectorSuite = {
       linkTargets: [], rowLabels: ['With a user', 'Mail'], originsShown: [null, null],
       refusedSaid: [true, true],
     }, { properties: { links: ['https://someone@other.example/shifts/7', 'mailto:review@example.invalid'] } }),
+    lanes('links/an-address-with-a-password-alone-is-not-followed', [['Ada', on(2), on(4), 'With a password']], {
+      linkTargets: [], rowLabels: ['With a password'], originsShown: [null], refusedSaid: [true],
+    }, { properties: { links: ['https://:secret@other.example/shifts/7'] } }),
     lanes('text/host-text-is-never-markup', [['<b>Ada</b>', on(2), on(4), '<i>Cover</i>']], {
       noElement: ['u', 'b', 'i'], text: ['<u>Shifts</u>', '<b>Ada</b>', '<i>Cover</i>'],
     }, { attributes: { label: '<u>Shifts</u>' } }),
@@ -223,6 +230,9 @@ export const recordLanesSuite: ConformanceVectorSuite = {
     redraw('keys-keep-the-focus-on-the-record', ['a', 'b'],
       { keys: ['b', 'a'], labels: ['Deploy', 'Build'], links: ['/deploys', '/builds'] },
       { focusOn: 0, foldKept: true }),
+    redraw('a-key-finds-the-record-under-another-name-and-address', ['a', 'b'],
+      { keys: ['b', 'c'], labels: ['Release', 'Deploy'], links: ['/releases', '/deploys'] },
+      { focusOn: 0 }),
     redraw('a-record-that-is-gone-leaves-the-focus-on-the-part', ['a', 'b'],
       { keys: ['a', 'c'], labels: ['Build', 'Release'], links: ['/builds', '/releases'] },
       { focusOn: 'part', focusName: 'Shifts' }),

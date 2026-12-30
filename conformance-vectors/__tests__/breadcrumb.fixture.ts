@@ -46,6 +46,7 @@ export const samples = [
   'gives the separator no part name', 'gives the button no part name', 'keeps the link styles of the page out',
   'refuses relative addresses', 'looks only at how the text of an address begins',
   'takes the login of the page for one of the link',
+  'lets every login through on a page with a login',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -109,7 +110,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const url = resolved(href);
     return !!url && (url.protocol === 'http:' || url.protocol === 'https:') && userOf(href) === undefined;
   };
-  const mayLink = (href: string) => allowed(href) || is('links every address')
+  const mayLink = (href: string) => allowed(href)
+    || (first.opened === 'login' && userOf(href) !== undefined && is('lets every login through on a page with a login')) || is('links every address')
     || (is('links a user name in the address') && userOf(href) !== undefined);
 
   /** The items of a given value: none where the value is wrong. */

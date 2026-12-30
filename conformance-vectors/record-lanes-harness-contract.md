@@ -96,8 +96,8 @@ pass every case for which it has no line.
 | makes a lane for an unknown key | `lanes/a-record-of-an-unknown-lane-is-counted` | `countsSaid` `laneNames` `rowPlaces` |
 | leaves the lane out of the row | `said/every-mark-has-a-row` | `rowLanes` |
 | leaves the second text out of the row | `said/every-mark-has-a-row` | `rowTexts` |
-| draws the marks without a table row for the last | `said/every-mark-has-a-row` | `rowPlaces` `rowLabels` |
-| puts the rows lane by lane | `said/every-mark-has-a-row` | `rowPlaces` |
+| draws the marks without a table row for the last | `said/every-mark-has-a-row` | `rowPlaces` `rowLabels` `rowLanes` `times` `toneSaid` `rowTexts` |
+| puts the rows lane by lane | `said/every-mark-has-a-row` | `rowPlaces` `rowLanes` `rowLabels` `times` `rowTexts` |
 | leaves the tone word out of the row | `said/every-mark-has-a-row` | `toneSaid` |
 | hides the rows from assistive technology with the drawing | `said/the-drawing-is-kept-from-assistive-technology` | `textRead` |
 | reads the drawing to assistive technology | `said/the-drawing-is-kept-from-assistive-technology` | `drawingHidden` |
@@ -110,7 +110,7 @@ pass every case for which it has no line.
 | says nothing of a zone name it does not know | `time/an-unknown-zone-name-is-said` | `saysUnknownZone` |
 | does not say whose zone the times are in | `time/an-unknown-zone-name-is-said` | `saysReaderZone` |
 | ignores a bound it cannot read | `time/a-bound-that-cannot-be-read-is-said` | `saysWindowFault` `drawing` |
-| swaps the bounds of a backwards window | `time/a-window-that-ends-before-it-starts-cannot-be-used` | `saysWindowFault` `drawing` |
+| swaps the bounds of a backwards window | `time/a-window-that-ends-before-it-starts-cannot-be-used` | `saysWindowFault` `drawing` `rowsOpen` |
 | folds the rows when the window cannot be used | `time/a-window-that-ends-before-it-starts-cannot-be-used` | `rowsOpen` |
 | counts records outside a window it cannot use | `time/a-window-that-ends-before-it-starts-cannot-be-used` | `countsSaid` |
 | reads a time without an offset in the reader zone | `time/a-time-without-an-offset-is-unreadable` | `leftOut` `rowPlaces` |
@@ -159,6 +159,18 @@ pass every case for which it has no line.
 | links the address of a hidden label | `hidden/a-hidden-entry-after-another-hides-too` | `linkTargets` `nowhere` |
 | takes every missing label for no value | `hidden/a-hidden-entry-after-another-hides-too` | `reasonsSaid` |
 | reads only the first entry of a list of entries | `hidden/a-hidden-entry-after-another-hides-too` | `rowLabels` `reasonsSaid` `nowhere` `linkTargets` |
+| finds records by their place | `redraw/a-key-finds-the-record-under-another-name-and-address` | `focusOn` |
+| finds records by name and link although keys are given | `redraw/a-key-finds-the-record-under-another-name-and-address` | `focusOn` |
+| keeps a hidden label in a tooltip | `hidden/an-entry-with-hidden-true-hides-too` | `nowhere` |
+| links the address of a hidden label | `hidden/an-entry-with-hidden-true-hides-too` | `linkTargets` `nowhere` |
+| takes every missing label for no value | `hidden/an-entry-with-hidden-true-hides-too` | `reasonsSaid` |
+| hides only where the reason is the word hidden | `hidden/an-entry-with-hidden-true-hides-too` | `rowLabels` `reasonsSaid` `nowhere` `linkTargets` |
+| drops a refused link without a word | `links/an-address-with-a-password-alone-is-not-followed` | `refusedSaid` |
+| says nothing of an address it will not link | `links/an-address-with-a-password-alone-is-not-followed` | `refusedSaid` |
+| links an address with a user name | `links/an-address-with-a-password-alone-is-not-followed` | `linkTargets` `originsShown` `refusedSaid` |
+| links an address with a password alone | `links/an-address-with-a-password-alone-is-not-followed` | `linkTargets` `originsShown` `refusedSaid` |
+| follows a refused address by a script | `links/an-address-with-a-password-alone-is-not-followed` | `linkTargets` |
+| follows a refused address on a later press only | `links/an-address-with-a-password-alone-is-not-followed` | `linkTargets` |
 
 The case names are short for `record-lanes/<name>`.
 
@@ -190,7 +202,7 @@ those cases as not run.
 | RN-8 | `left-out/*`, `lanes/a-record-of-an-unknown-lane-is-counted`, `time/a-time-without-an-offset-is-unreadable` | a count that the host and the part both have |
 | RN-9 | `tones/a-tone-is-said-and-seen-without-opening-the-rows` | |
 | RN-10 | `structure/empty-says-so-and-keeps-the-counts`, `names/what-is-drawn-carries-its-name` | the part's own words without `empty` |
-| RV-1 | `hidden/a-hidden-label-is-nowhere`, `hidden/a-hidden-entry-after-another-hides-too`, `values/each-reason-a-label-is-missing-is-said` | a lane name, which has no input for why it is missing |
+| RV-1 | `hidden/a-hidden-label-is-nowhere`, `hidden/a-hidden-entry-after-another-hides-too`, `hidden/an-entry-with-hidden-true-hides-too`, `values/each-reason-a-label-is-missing-is-said` | a lane name, which has no input for why it is missing |
 | RV-2 | `hidden/a-hidden-label-is-nowhere` | the tone of a record whose label is missing: the page does not say whether it belongs to the label |
 | RV-3 | `values/each-reason-a-label-is-missing-is-said`, `time/a-time-without-an-offset-is-unreadable` | a tone, text or lane name of the wrong kind |
 | RV-4 | | the lanes take no partial count |

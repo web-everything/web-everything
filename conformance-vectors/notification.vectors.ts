@@ -64,8 +64,11 @@ export const notificationSuite: ConformanceVectorSuite = {
       events: ['shown a info', 'dismissed a timeout'], said: ['politely: Odd'],
     }),
     region('danger-is-error', [render(), stays('a', 'Failed', { severity: 'danger' })], {
-      events: ['shown a error'],
+      events: ['shown a error'], said: ['at once: Failed'],
     }),
+    region('danger-stays-as-long-as-an-error', [
+      render(), show('Failed', { severity: 'danger' }), wait('short'), look, wait('long'),
+    ], { shownEach: [['Failed']], shown: [] }),
     region('unknown-duration', [
       render(), show('Low space', { severity: 'warning', duration: 'forever' }), wait('short'), look, wait('long'),
     ], { shownEach: [['Low space']], shown: [] }),

@@ -36,7 +36,8 @@ export const samples = [
   'marks an older reading where the newest cannot be read', 'writes no address on a link and follows it by a script',
   'follows a refused address by a script', 'follows a refused address on a later press only',
   'sends the press on a link elsewhere', 'stops the press on a link',
-  'opens another address after the right one',
+  'opens another address after the right one', 'opens a link to another site as it draws and stops its press',
+  'trusts the address of a link object', 'looks at the user name and not at the password',
   'says nothing of a reading it cannot draw', 'offers the trend line as an image', 'takes the hidden trend text from everybody',
   'shows trend text that was to be hidden', 'hides the words of a missing value with the trend text',
   'draws a trend line for a missing value', 'drops a column that is for wide screens', 'does not say where the values are',
@@ -44,6 +45,8 @@ export const samples = [
   'uses a name of its own without x-', 'marks the columns on their headers only', 'marks the missing reason on the words only',
   'finds records by name and link although keys are given', 'goes back to the start of the scroll', 'lets the record with the focus move away',
   'gives the focus to the record now at that place when its key is gone', 'gives the part that takes the focus no name',
+  'finds a record by its name alone', 'asks for the same name beside an address that is the only one',
+  'takes a record by an address that two had before',
   'takes the first of two records that are alike', 'loses the focus whenever there are no keys',
   'draws after each change', 'writes the key on the row',
   // The page's own elements (RV-18, RT-11).
@@ -201,9 +204,10 @@ function runElements(vector: ConformanceVector, fault: Sample | undefined, runs:
   const fromElements = stands.flatMap(({ element: one }) => [one.words, one.name, one.href]).filter(Boolean).join(' ');
   const controls = stands.map((one) => one.element).filter((one) => ['button', 'link', 'holder', 'field'].includes(one.kind)
     && !(one.id === 'b' && is('keeps a button out of the keyboard order')));
+  // A press on a link in an element is a press on a link: the same faults show there.
   const targets = stands.flatMap((one) => {
     const link = is('uses the link given for an element') ? (one as Place).link as string : one.element.href;
-    return link ? [new URL(link, PAGE).href] : [];
+    return link ? [pressed(new URL(link, PAGE).href, fault)] : [];
   });
 
   // The model draws nothing, so it has the table's own style rules as a list: the piece each one is for, what it sets,
@@ -258,6 +262,17 @@ type Step = {
 
 const PAGE = new URL('https://app.example/list');
 const TONES = ['neutral', 'info', 'success', 'warning', 'error'];
+
+/** What the driver gives for a press on a link: the address, or that a press opened none, another one, or one too early. */
+function pressed(href: string, fault: Sample | undefined): string {
+  const elsewhere = 'https://elsewhere.example/';
+  const early = fault === 'opens a link to another site as it draws and stops its press' && new URL(href).origin !== PAGE.origin;
+  const before = early ? [href] : [];
+  const after = early || fault === 'stops the press on a link' ? []
+    : fault === 'sends the press on a link elsewhere' ? [elsewhere]
+      : fault === 'opens another address after the right one' ? [href, elsewhere] : [href];
+  return !before.length && after.length === 1 && after[0] === href ? href : 'not as pressed';
+}
 
 export function runVector(
   vector: ConformanceVector, fault?: Sample, runs: Runs = asTheContractSays,
@@ -395,6 +410,8 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     let refused = false;
     let origin: string | null = null;
     let warns = false;
+    /** Set once an address was there to be judged. */
+    let judged = false;
     const link = p.links?.[i];
     const linkable = words !== null || (value === null && is('links a value with no text'))
       || (hidden && is('links the address of a hidden value'));
@@ -418,13 +435,15 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
       refused = refusedLink;
       refusedNote = refusedLink && !is('drops a refused link without a word');
       if (address !== undefined) {
+        judged = true;
         const url = new URL(address, PAGE);
         const scheme = is('compares the scheme letter for letter') && address !== 'javascript:void(0)' && /script:/i.test(address);
         const web = url.protocol === 'http:' || url.protocol === 'https:' || scheme
           || (is('blocks script addresses only') && url.protocol === 'mailto:');
-        const user = url.username !== '' || url.password !== '';
+        const user = url.username !== '' || (url.password !== '' && !is('looks at the user name and not at the password'));
         const away = url.origin !== PAGE.origin;
-        if (web && (!user || is('looks at the scheme and not at the user name')) && !(away && !user && is('refuses another site') && !object)) {
+        const trusted = object !== undefined && is('trusts the address of a link object');
+        if (trusted || (web && (!user || is('looks at the scheme and not at the user name')) && !(away && !user && is('refuses another site') && !object))) {
           target = url.href;
           const sameSiteObject = object?.kind === 'address' && !away;
           if ((away || object?.kind === 'address') && !(away && !object && is('leads away without showing where'))
@@ -439,8 +458,8 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     if (value === null && link && is('shows an origin where there is no link')) origin = PAGE.origin;
     let note = p.notes?.[i] ?? null;
     if (value === null && is('drops the note of a value with no text')) note = null;
-    if (words !== null && target === null && link !== undefined && is('drops the text with the address it will not link')
-      && typeof link === 'string' && link !== '') words = '';
+    if (words !== null && target === null && (judged && (refused || typeof link === 'string'))
+      && is('drops the text with the address it will not link')) words = '';
     const unreadableShown = hidden && !empty && read(value, column.attributes) === null && is('shows what it cannot read beside a hidden entry')
       ? (typeof value === 'object' ? JSON.stringify(value) : String(value ?? '')) : '';
     return { key: column.attributes.key, refused, words, missing, hidden, coverage, tone, target, refusedNote, origin, warns, note, value, unreadableShown, link };
@@ -514,13 +533,7 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     if (stroke.length) strokes.push(stroke);
   }
   /** What the driver gives for a link: its `href`, or that the press went nowhere or to another address. */
-  const linkTarget = (href: string) => {
-    if (is('writes no address on a link and follows it by a script')) return '';
-    const elsewhere = 'https://elsewhere.example/';
-    const opened = is('stops the press on a link') ? [] : is('sends the press on a link elsewhere') ? [elsewhere]
-      : is('opens another address after the right one') ? [href, elsewhere] : [href];
-    return opened.length === 1 && opened[0] === href ? href : 'not as pressed';
-  };
+  const linkTarget = (href: string) => (is('writes no address on a link and follows it by a script') ? '' : pressed(href, fault));
   // The mark of the last reading is for the newest reading of the line only.
   const marks = (readings: unknown[] | undefined) => {
     if (!readings || is('gives the newest reading no mark')) return [];
@@ -542,7 +555,7 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
   if (cells.some((c) => c.coverage) && !is('gives the partial count no name')) pieces.push('coverage');
   if (cells.some((c) => c.refusedNote || c.origin)) pieces.push('link-note');
 
-  // Where the focus is after the new lists, by the key, or without one by link address and record name.
+  // Where the focus is after the new lists, by the key, or without one by link address and record name, or by an address that is the only one.
   let focusOn: unknown = null;
   if (focus) {
     const before = (step.columns as ColumnInput[])[0].properties;
@@ -556,6 +569,14 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
       if (!found.length && is('gives the focus to the record now at that place when its key is gone')) found = [was];
     } else if (!is('loses the focus whenever there are no keys') || keys) {
       found = after.values.flatMap((_, i) => (identity(after, i) === identity(before, was) ? [i] : []));
+      // The address alone, when one record had it and one has it now.
+      const address = before.links?.[was];
+      const withIt = (p: ColumnInput['properties']) => (p.links ?? []).flatMap((other, i) => (address && other === address ? [i] : []));
+      if (!found.length && withIt(after).length === 1 && !is('asks for the same name beside an address that is the only one')
+        && (withIt(before).length === 1 || is('takes a record by an address that two had before'))) found = withIt(after);
+      if (!found.length && is('finds a record by its name alone')) {
+        found = after.values.flatMap((other, i) => (other === before.values[was] ? [i] : []));
+      }
       if (found.length > 1 && is('takes the first of two records that are alike')) found = [found[0]];
     }
     if (after.values.length < before.values.length && is('takes the record at the old place when records go')) found = [was];

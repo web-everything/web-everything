@@ -47,7 +47,8 @@ export const samples = [
   'does not open when the first item comes', 'gives the button no part name', 'gives the list no part name',
   'lets a disabled link be chosen with the space bar', 'lets a disabled link be opened by a press with Control',
   'lets a disabled link be opened by Enter with Control', 'sends a click to a natively disabled button',
-  'closes on a press on a natively disabled button',
+  'closes on a press on a natively disabled button', 'goes to the last item on every ArrowUp',
+  'leaves a press on a link to the browser',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -189,7 +190,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const back = () => {
       if (!is('stays open after a choice') && !is('does not give the focus back after a choice')) focused = 'button';
     };
-    if (is('clicks before the menu has closed')) {
+    if (how === 'press' && link && !held && is('leaves a press on a link to the browser')) {
+      click();
+    } else if (is('clicks before the menu has closed')) {
       click();
       close();
       if (focused !== 'field') back();
@@ -212,7 +215,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (name === 'ArrowDown' || name === 'ArrowUp') {
       if (is('does not take the arrows')) return;
       let to = at + (name === 'ArrowDown' ? 1 : -1);
-      if (is('stops at the ends')) to = Math.max(0, Math.min(list.length - 1, to));
+      if (name === 'ArrowUp' && is('goes to the last item on every ArrowUp')) to = list.length - 1;
+      else if (is('stops at the ends')) to =Math.max(0, Math.min(list.length - 1, to));
       else to = (to + list.length) % list.length;
       focused = list[to].id;
     } else if (name === 'Home' || name === 'End') {

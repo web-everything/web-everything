@@ -65,7 +65,8 @@ export const codeViewSuite: ConformanceVectorSuite = {
     }),
     block('several-on-one-page', [
       code(plain, { attributes: { language: 'js' } }), code(html, { attributes: { language: 'html' } }),
-      code(plain, { attributes: { language: 'js' } }), set(html, 0), { do: 'remove', at: 1 },
+      code(plain, { attributes: { language: 'js' } }), set('let total = 3;\nconst next = total + 1;', 0),
+      { do: 'remove', at: 1 },
     ], { colouredEach: [[true, true, true], [true, true, true], [true, true]] }),
     block('copy-button', [code(`${plain}\n`), { do: 'select', text: 'const a' }, press('click')], {
       hasButton: true, buttonWords: true, named: true, clipboard: `${plain}\n`,

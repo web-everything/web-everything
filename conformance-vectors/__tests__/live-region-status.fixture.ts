@@ -63,6 +63,7 @@ export const samples = [
   'always lets three commits or moves go ahead of a lost text',
   'has no number for a lost text when none is set', 'lets eleven go ahead of a lost text when no number is set',
   'says a written message over and over at its take-back',
+  'holds no more than ten waiting commits', 'counts only commits toward the turn of a lost text when no number is set',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -192,6 +193,8 @@ export function announce(
       if (fault === 'keeps the place of a replaced commit') { waiting[same] = m; return; }
       waiting.splice(same, 1);
     }
+    if (m.kind === 'commit' && fault === 'holds no more than ten waiting commits'
+      && waiting.filter((one) => one.kind === 'commit').length >= 10) return;
     if (endsMove && fault === 'gives the commit that ends a move the place of the move') waiting.splice(move.index, 0, m);
     else waiting.push(m);
   };
@@ -297,11 +300,16 @@ export function observe(v: ConformanceVector, fault?: Sample, ownNumber = 3): Re
   ];
   const own = fault === 'has no number for a lost text when none is set' ? Infinity
     : fault === 'lets eleven go ahead of a lost text when no number is set' ? 11 : ownNumber;
-  const said = announce(sends, mount.pauseMs, fault, mount.lostAfter ?? own, mount.untilMs);
+  // With a number set this announcer counts moves too; only its own count leaves them out.
+  const counting = fault === 'counts only commits toward the turn of a lost text when no number is set' && mount.lostAfter === undefined
+    ? 'counts only commits toward the turn of a lost text' : fault;
+  const said = announce(sends, mount.pauseMs, counting, mount.lostAfter ?? own, mount.untilMs);
   if (said.length > mount.maxWrites) return {};
   const at = (message: string) => said.find((one) => one.message === message)?.atMs;
+  const commits = new Set(sends.filter((one) => one.kind === 'commit' && one.message).map((one) => one.message));
   return {
     said: said.map((one) => one.message),
+    commitsSaid: said.map((one) => one.message).filter((message) => commits.has(message)),
     late: Object.entries(mount.notAfter ?? {}).filter(([m, t]) => (at(m) ?? Infinity) > t).map(([m]) => m),
     early: Object.entries(mount.notBefore ?? {}).filter(([m, t]) => (at(m) ?? 0) < t).map(([m]) => m),
   };

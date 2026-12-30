@@ -435,6 +435,18 @@ test.describe('enter guards', () => {
     }
   });
 
+  test('a refusal brings one route-change, for the page that is shown again', async ({ page }) => {
+    await open(page);
+    await go(page, '/app/b?q=1', { state: { n: 1 } });
+    await shows(page, 'b');
+    const before = await page.evaluate(() => (window as any).t.states.length as number);
+    await set(page, 'answer', '() => false');
+    await go(page, '/app/asked');
+    await settled(page);
+    await poll(() => path(page)).toBe('/app/b?q=1');
+    expect(await page.evaluate((from) => (window as any).t.states.slice(from), before)).toEqual([{ n: 1 }]);
+  });
+
   test('false goes back once, with query, hash and state, and is not reported', async ({ page }) => {
     await open(page);
     await go(page, '/app/b?q=1#x', { state: { n: 1 } });
@@ -3370,7 +3382,8 @@ test.describe('a change of account in place', () => {
       await page.evaluate(() => { (window as any).place.app.limit = 100; });
       await change(page, 'ben');
       await waiting(page, 2);
-      await start(page, '/app/export');
+      // As a link does it. After navigation.navigate() to an answer without a document, WebKit 26.0 runs no timer of the page.
+      await page.evaluate(() => { location.href = '/app/export'; });
       await page.waitForFunction(() => !('old' in window) && 't' in window);
       await shows(page, 'home');
     } finally {
@@ -3965,6 +3978,23 @@ test.describe('a view that is taken out of the document', () => {
       expect([await views(page), await path(page)]).toEqual([[says === 'true' ? 'b' : 'leave'], '/app/b']);
     });
   }
+
+  test('a leave guard moves the view after a visit that has failed, and a later listener cancels its step: the visit does not start again', async ({ page }) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await page.evaluate(() => { document.querySelector('route-view h1')!.insertAdjacentHTML('beforeend', '<b id="typed"></b>'); });
+    await set(page, 'answer', '() => { t.tries = (t.tries ?? 0) + 1; throw new Error("broken"); }');
+    expect(await go(page, '/app/asked')).toContain('broken');
+    await set(page, 'leave', `() => {
+      document.body.append(document.querySelector('route-view'));
+      navigation.addEventListener('navigate', (event) => event.preventDefault(), { once: true });
+      navigation.navigate('/app/b').committed.catch(() => {});
+      return true;
+    }`);
+    await start(page, '/app/a');
+    await settled(page);
+    expect([await views(page), await path(page), await page.locator('#typed').count(), await read(page, 'tries')]).toEqual([['leave'], '/app/asked', 1, 1]);
+  });
 
   test('a leave guard takes the view out after a visit that has failed, writes the address of the page shown and puts it back: the page stays', async ({ page }) => {
     await open(page, '/app/leave');

@@ -7,7 +7,8 @@ class names or a markup shape.
 ## Words
 
 A **dialog** is one such part. The **page behind** is everything of the page outside the dialog. **Actions** are the
-buttons at the end of the dialog. A dialog is **shown** while the reader sees it and is held by it. **Told** means given
+buttons at the end of the dialog. A dialog is **shown** from its opening to its closing: it is one of the open dialogs,
+also while another lies over it and holds the reader. Only the one on top can be used. **Told** means given
 to assistive technology. A **press beside** is a pointer pressed and let go outside the dialog. The reader's own ways to
 close are `Escape`, a press beside and the control named Close.
 
@@ -17,7 +18,8 @@ close are `Escape`, a press beside and the control named Close.
   content, and more content than the window is high. It holds one dialog, `first`, closed. `attributes` are its
   settings (`label`, and `open`, which is `true` when the page has it from the start), `content` its content and `actions` its actions, in order, each with an `id` and its `words`. A
   `kind` of `field` is a text field, `button` a button that does nothing by itself, `text` running text, `form-button` a
-  button with the value `value` in a form with `method="dialog"`, and `send-button` the button of another form of the
+  button with the value `value` in a form with `method="dialog"` (the `form-button`s of one dialog stand in the same
+  form, in their order), and `send-button` the button of another form of the
   page's own, which the page records and then keeps from leaving the page. `autofocus` marks an element with
   `autofocus`. `main: false` is a page without main content. `raised: true` puts something on the page that stands above
   the rest of it. `width: narrow` is a window 320 CSS pixels wide; `textSize: large` is text at twice the usual size;
@@ -74,6 +76,8 @@ key MUST fail.
 | `closedOrder` | the dialogs in the order in which their `dialog-closed` was heard |
 | `reasons` | the `detail.reason` of each `dialog-closed`, in order; `null`: none was given |
 | `cancelReasons` | the `detail.reason` of each `dialog-cancel`, in order; `null`: none was given |
+| `tabReached` | where the focus was after each of the first three `tab` steps, in the words of `focused`, sorted alphabetically; a place reached twice stands twice |
+| `tabAgain` | whether the fourth `tab` step put the focus where the first one did |
 | `focusAtClosed` | for each `dialog-closed`, in order, where the focus was when the page heard it, in the words of `focused` |
 | `typed` | the text that is in the field `note`; empty: none |
 | `returnValue` | what the page reads as `returnValue` of `first`; empty: nothing |
@@ -117,7 +121,7 @@ The case names are short for `dialog/modal/<name>`.
 | does not open by the property | `the-focus-goes-to-the-title` | `focused` |
 | does not open by the property | `the-focus-goes-to-autofocus` | `focused` |
 | does not open by the property | `without-a-title-the-focus-goes-to-close` | `focused` |
-| does not open by the property | `tab-stays-in-the-dialog` | `readings` `focused` |
+| does not open by the property | `tab-stays-in-the-dialog` | `tabReached` `tabAgain` |
 | does not open by the property | `the-close-control-closes` | `readings` `events` `reasons` `focusAtClosed` |
 | does not open by the property | `escape-closes` | `readings` `events` `reasons` |
 | does not open by the property | `a-press-beside-closes` | `readings` `events` `reasons` |
@@ -207,11 +211,10 @@ The case names are short for `dialog/modal/<name>`.
 | does not move the focus into the dialog | `without-a-title-the-focus-goes-to-close` | `focused` |
 | does not move the focus into the dialog | `gone-and-a-dialog-below` | `readings` |
 | puts the focus on Close first | `the-focus-goes-to-the-title` | `focused` |
-| puts the focus on Close first | `tab-stays-in-the-dialog` | `readings` `focused` |
 | does not look for autofocus | `the-focus-goes-to-autofocus` | `focused` |
-| lets Tab leave the dialog | `tab-stays-in-the-dialog` | `focused` |
+| lets Tab leave the dialog | `tab-stays-in-the-dialog` | `tabAgain` |
 | shows no Close control | `the-label-is-the-title-and-the-name` | `closeSeen` |
-| shows no Close control | `tab-stays-in-the-dialog` | `readings` `focused` |
+| shows no Close control | `tab-stays-in-the-dialog` | `tabReached` `tabAgain` |
 | shows no Close control | `the-close-control-closes` | `shown` `openProperty` `events` `reasons` `focused` `focusAtClosed` |
 | shows no Close control | `the-close-control-stopped` | `events` `cancelReasons` `focused` |
 | shows no Close control | `long-content-scrolls-inside` | `inSight` |
@@ -398,6 +401,13 @@ The case names are short for `dialog/modal/<name>`.
 | does not close on the back gesture | `the-back-gesture-closes` | `shown` `openProperty` `events` `reasons` `focused` `focusAtClosed` |
 | calls a closing by the back gesture a press beside | `the-back-gesture-closes` | `reasons` |
 | leaves the focus nowhere after the back gesture | `the-back-gesture-closes` | `focused` `focusAtClosed` |
+| does not open by the property | `the-page-closes-the-lower-one-with-one-opened-from-it` | `readings` `closedOrder` |
+| does not close when the property is set to false | `the-page-closes-the-lower-one-with-one-opened-from-it` | `shown` `closedOrder` |
+| sends dialog-closed twice | `the-page-closes-the-lower-one-with-one-opened-from-it` | `closedOrder` |
+| leaves the one inside open when the page closes the lower one | `the-page-closes-the-lower-one-with-one-opened-from-it` | `shown` `closedOrder` |
+| closes the lower one before the one inside it | `the-page-closes-the-lower-one-with-one-opened-from-it` | `closedOrder` |
+| takes the value of the first button of the form | `a-dialog-form-closes-with-the-value` | `returnValue` |
+| closes first only those that stand inside the one the page closes | `the-page-closes-the-lower-one-with-one-opened-from-it` | `shown` `closedOrder` |
 
 ## Running them against an implementation
 
@@ -417,7 +427,7 @@ is seen need a real browser or device; elsewhere report those cases as not run.
 | DG-5 | `escape-stopped` `a-press-beside-stopped` `the-close-control-stopped` `the-back-gesture-is-asked-first` `closed-by-property-asks-nothing` `closed-by-attribute-asks-nothing` `escape-stopped-twice` `a-press-beside-stopped-twice` | a second back gesture, after which the browser may close without asking |
 | DG-6 | `back-to-the-control-pressed-last` `gone-and-a-dialog-below` `the-earlier-element-is-gone` `gone-and-no-main-content` `the-close-control-closes` `closed-by-property-asks-nothing` `the-back-gesture-closes` | an earlier element that is still there and cannot take the focus |
 | DG-7 | `a-dialog-form-closes-with-the-value` `a-form-sends-no-cancel` `a-form-that-the-page-stops` `the-value-is-empty-at-each-opening` `another-form-works-as-anywhere` | a form that closes it with `Enter` in a field |
-| DG-8 | `escape-closes-the-one-on-top` `a-press-beside-closes-the-one-on-top` `the-page-closes-the-lower-one` | how the lower one looks; closing the lower one first; more than two |
+| DG-8 | `escape-closes-the-one-on-top` `a-press-beside-closes-the-one-on-top` `the-page-closes-the-lower-one` `the-page-closes-the-lower-one-with-one-opened-from-it` | how the lower one looks; closing the lower one first; more than two |
 | DG-9 | `long-content-scrolls-inside` `narrow-with-large-text` | how it wraps; a window very low in height; actions that are many |
 | DG-10 | `content-and-label-change-while-open` `removed-while-open` `put-back-it-is-open-again` | what is removed from the content while it has the focus; focus after the dialog is taken out or put back; whether `dialog-opened` is sent when it is put back |
 | Names | `the-events-do-not-bubble` | |

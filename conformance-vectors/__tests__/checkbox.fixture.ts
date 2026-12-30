@@ -21,7 +21,7 @@ export const samples = [
   'says all where some are on', 'sends one change for each box from the box above', 'only switches on from the box above',
   'switches on a disabled box', 'switches off a disabled box', 'lets the change of a box reach the page too',
   'sends only the pressed value', 'sends a change when the page sets a box', 'does not follow the page in the box above',
-  'gives the box above no name',
+  'gives the box above no name', 'keeps sending what the group sent at the start',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -95,7 +95,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   const pressOption = (value: string) => {
     const option = options.find((o) => o.value === value)!;
-    if (option.disabled) return;
+    if (option.disabled && !is('lets a disabled box be pressed')) return;
     option.checked = !option.checked;
     if (is('lets the change of a box reach the page too')) changes.push(value);
     groupChange(value);
@@ -126,7 +126,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   const sent = (): Record<string, string[]> => {
     if (isGroup) {
-      const list = options.filter((o) => o.checked && !o.disabled).map((o) => o.value);
+      const held = is('keeps sending what the group sent at the start')
+        ? (first.options ?? []).map((o) => ({ value: o.value, checked: !!o.checked, disabled: !!o.disabled })) : options;
+      const list = held.filter((o) => o.checked && (!o.disabled || is('sends a disabled box'))).map((o) => o.value);
       const kept = is('sends only the first box of a group') ? list.slice(0, 1) : list;
       return kept.length ? { [attr('name')!]: kept } : {};
     }
@@ -161,7 +163,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (step.key === ' ') {
         if (!is('does not take Space')) pressBox();
       } else {
-        enterLeft.push(!is('keeps Enter from the form'));
+        enterLeft.push(!is('keeps Enter from the form') && !is('changes the box with Enter'));
         if (is('changes the box with Enter')) checked = !checked;
       }
     } else if (step.do === 'set') {

@@ -30,7 +30,7 @@ const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
 describe('record lanes on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordLanesSuite)).not.toThrow();
-    expect(cases).toHaveLength(41);
+    expect(cases).toHaveLength(44);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

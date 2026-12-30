@@ -37,7 +37,8 @@ export const samples = [
   'sends dialog-closed when it is taken out', 'is closed when it is put back', 'lets the events bubble',
   'closes at the second Escape without asking', 'closes at the second press beside without asking',
   'does not close on the back gesture', 'calls a closing by the back gesture a press beside',
-  'leaves the focus nowhere after the back gesture',
+  'leaves the focus nowhere after the back gesture', 'takes the value of the first button of the form',
+  'closes first only those that stand inside the one the page closes',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -67,6 +68,8 @@ type Way = 'key' | 'beside' | 'back';
 type Dialog = {
   id: string; label?: string; first?: string; open: boolean; content: Item[]; actions: Item[]; from: string | null;
   inside?: string;
+  /** The dialog the focus was in when this one opened. */
+  openedFrom?: string;
 };
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
@@ -100,6 +103,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const submitted: string[] = [];
   const readings: Record<string, unknown>[] = [];
   const top = (): Dialog | undefined => stack[stack.length - 1];
+  /** Where each `tab` step put the focus, in order. */
+  const tabbed: (string | null)[] = [];
 
   const stops = (d: Dialog) => [
     ...(is('shows no Close control') ? [] : ['close']),
@@ -111,6 +116,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const openIt = (d: Dialog) => {
     if (stack.includes(d)) return;
     d.from = focused;
+    const under = top();
+    const holds = under && ['title', 'close', ...under.content.map((i) => i.id), ...under.actions.map((i) => i.id)];
+    d.openedFrom = holds && focused !== null && holds.includes(focused) ? under!.id : undefined;
     d.open = true;
     stack = [...stack, d];
     if (d.id === 'first' && !is('keeps the value of the last closing')) returnValue = '';
@@ -185,7 +193,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
     const reason = is('calls closing by the page Escape') ? 'escape' : 'explicit';
     const over = is('leaves the one inside open when the page closes the lower one')
-      ? [] : stack.slice(stack.indexOf(d) + 1).filter((one) => one.inside === d.id);
+      ? [] : stack.slice(stack.indexOf(d) + 1).filter((one) => one.inside === d.id
+        || (one.openedFrom === d.id && !is('closes first only those that stand inside the one the page closes')));
     const order = is('closes the lower one before the one inside it') ? [d, ...over] : [...over.reverse(), d];
     for (const one of order) close(one, reason, false);
   };
@@ -205,7 +214,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (item.kind === 'form-button') {
       if (is('does not close for a dialog form')) return;
       if (stoppingForms && !is('closes although the page stopped the form')) return;
-      if (!is('does not take the value of the pressed button')) returnValue = item.value!;
+      const taken = is('takes the value of the first button of the form')
+        ? [...d.content, ...d.actions].find((i) => i.kind === 'form-button')! : item;
+      if (!is('does not take the value of the pressed button')) returnValue = taken.value!;
       if (is('asks before a form closes it')) cancel('explicit');
       close(d, is('calls closing by a form a press beside') ? 'outside' : 'explicit', false);
     } else if (item.kind === 'send-button') {
@@ -243,6 +254,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     onTop: () => (top() ? !(page.raised && is('opens under what stands high on the page')) : null),
     pageScrolls: () => (stack.length === 0 && !locked) || is('lets the page behind scroll'),
     focused: () => focused,
+    tabReached: () => tabbed.slice(0, 3).map(String).sort(),
+    tabAgain: () => tabbed.length > 3 && tabbed[0] === tabbed[3],
     events: () => [...events],
     reasons: () => [...reasons],
     cancelReasons: () => [...cancelReasons],
@@ -315,6 +328,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (!d) continue;
       const list = stops(d);
       focused = list[(list.indexOf(focused ?? '') + 1) % list.length];
+      tabbed.push(focused);
     } else if (s.do === 'press') press(s.on!);
     else if (s.do === 'press-beside') {
       if (is('does not close on a press beside')) continue;

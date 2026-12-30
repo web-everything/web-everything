@@ -33,7 +33,7 @@ const lines = section('## Faulty samples')
 describe('breadcrumb on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(breadcrumbSuite)).not.toThrow();
-    expect(cases).toHaveLength(86);
+    expect(cases).toHaveLength(87);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
