@@ -198,6 +198,7 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
       '<template is="if"><script><!--<script></script></template>',
       '<template is="if"><script><!--<script></script></template></script>',
       '<template is="if"><svg><title></template></title></svg>',
+      '<template is="if"><select><xmp><template></xmp></select></template>',
       '<template is="if"><math><style></template></style></math></template>',
       '<template is="if"><textarea></textarea data-x="</template>">',
       '<template is="if"><textarea></textarea data-x="></template>',

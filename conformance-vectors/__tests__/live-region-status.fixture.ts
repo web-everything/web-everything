@@ -61,6 +61,7 @@ export const samples = [
   'keeps counting after a lost text has had its turn',
   'gives the turn to the text that has waited least',
   'always lets three commits or moves go ahead of a lost text',
+  'has no number for a lost text when none is set', 'lets eleven go ahead of a lost text when no number is set',
   'says a written message over and over at its take-back',
 ] as const;
 export type Sample = (typeof samples)[number];
@@ -293,7 +294,9 @@ export function observe(v: ConformanceVector, fault?: Sample): Record<string, un
       notAfter?: Record<string, number>; notBefore?: Record<string, number> },
     ...Message[],
   ];
-  const said = announce(sends, mount.pauseMs, fault, mount.lostAfter, mount.untilMs);
+  const own = fault === 'has no number for a lost text when none is set' ? Infinity
+    : fault === 'lets eleven go ahead of a lost text when no number is set' ? 11 : 3;
+  const said = announce(sends, mount.pauseMs, fault, mount.lostAfter ?? own, mount.untilMs);
   if (said.length > mount.maxWrites) return {};
   const at = (message: string) => said.find((one) => one.message === message)?.atMs;
   return {

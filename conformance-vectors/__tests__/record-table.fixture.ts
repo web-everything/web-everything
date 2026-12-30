@@ -34,6 +34,7 @@ export const samples = [
   'marks the last reading it can draw', 'gives the newest reading no mark',
   'marks an older reading where the newest cannot be read', 'writes no address on a link and follows it by a script',
   'follows a refused address by a script', 'sends the press on a link elsewhere', 'stops the press on a link',
+  'opens another address after the right one',
   'says nothing of a reading it cannot draw', 'offers the trend line as an image', 'takes the hidden trend text from everybody',
   'shows trend text that was to be hidden', 'hides the words of a missing value with the trend text',
   'draws a trend line for a missing value', 'drops a column that is for wide screens', 'does not say where the values are',
@@ -511,9 +512,10 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
   /** What the driver gives for a link: its `href`, or that the press went nowhere or to another address. */
   const linkTarget = (href: string) => {
     if (is('writes no address on a link and follows it by a script')) return '';
-    const opened = is('stops the press on a link') ? null
-      : is('sends the press on a link elsewhere') ? new URL('/elsewhere', href).href : href;
-    return opened === href ? href : 'not as pressed';
+    const elsewhere = 'https://elsewhere.example/';
+    const opened = is('stops the press on a link') ? [] : is('sends the press on a link elsewhere') ? [elsewhere]
+      : is('opens another address after the right one') ? [href, elsewhere] : [href];
+    return opened.length === 1 && opened[0] === href ? href : 'not as pressed';
   };
   // The mark of the last reading is for the newest reading of the line only.
   const marks = (readings: unknown[] | undefined) => {

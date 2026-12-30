@@ -168,5 +168,10 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
       send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
       commit(0, 'A dropped', 'a'), commit(0, 'B dropped', 'b'),
     ], ['Loading', 'A dropped', '9 items', 'B dropped'], { lostAfter: 1 }),
+    // Ten commits, a pause apart, may go ahead of the lost text.
+    spoken('commit/lost-text-has-its-turn-with-nothing-set', [
+      send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
+      ...Array.from({ length: 15 }, (_, i) => commit(0, `Row ${i + 1} dropped`, `row-${i + 1}`)),
+    ], undefined, { notAfter: { '9 items': 11150 } }),
   ],
 };
