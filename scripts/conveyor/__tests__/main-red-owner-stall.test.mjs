@@ -351,7 +351,7 @@ async function recordReplay({ kind = 'owner', failing, dispatchResult = { handle
     { databaseId: 2, headSha: firstSha, createdAt: '2026-12-01T19:00:00Z', status: 'completed', conclusion: 'failure', attempt: 1 },
   ];
   const prs = kind === 'combine' ? [51, 55].map((number, i) => ({
-    number, title: 'fix red main', state: 'OPEN', author: { login: 'app/web-everything' },
+    number, title: 'fix red main', state: 'OPEN', author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 },
     createdAt: `2026-12-01T19:${i ? '20' : '10'}:00Z`, headRefName: `lane/fixture-${number}`,
   })) : [];
   const readLedger = () => JSON.parse(readFileSync(ledgerPathIn(dir), 'utf8'));

@@ -46,6 +46,7 @@ import { CI_TRUTH_EXCLUDED_CHECKS } from '../operations/pr-status.mjs';
 // (the same durable marker `reconcile-core.mjs`'s `planReconcile` already reads). Shaping it into the PR row
 // here — rather than re-deriving it in the board — keeps the marker single-sourced at its one definition.
 import { standDownComments } from '../conveyor/stand-down.mjs';
+import { parsedGh, withListedCommentAccounts } from '../lib/comment-accounts.mjs';
 // #2659 — the infra-blocked state: a delivery/prepare agent that PUSHED its lane ref but failed PR-open on an
 // outside dependency lands here (not a stall / gate-red). `deriveInfraByNum` is PURE (no fs/clock — it takes the
 // raw store + injected `now`), safe for the pure core; the IO shell reads the sidecar via `readInfraStore`.
@@ -857,7 +858,8 @@ async function main(argv) {
       const prArgs = ['pr', 'list', '--state', 'open', '--limit', '100', '--json', 'number,state,statusCheckRollup,labels,headRefName,mergeStateStatus,comments'];
       if (typeof flags.repo === 'string') prArgs.push(`--repo=${flags.repo}`);
       const out = await runBounded('gh', prArgs, { cwd: ROOT, timeoutMs: RUN_JSON_TIMEOUT_MS, maxBytes: 32 * 1024 * 1024 });
-      return JSON.parse(out || '[]');
+      // An unreadable account makes this a failed read, said in the errors; the next tick tries again.
+      return withListedCommentAccounts(JSON.parse(out || '[]'), { gh: parsedGh((cmd, args, o) => execFileSync(cmd, args, { ...o, cwd: ROOT })) });
     } catch (e) {
       own.push(`gh pr list: ${String(e.message || e).split('\n')[0]}`);
       return [];

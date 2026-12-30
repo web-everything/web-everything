@@ -512,7 +512,7 @@ describe('red-main-remediation CLI → shared copy, end to end (PR 4715 review)'
     // so a trusted main-fix PR keeps its exemption while main CI is red (it is not mistaken for a manual stop)
     const freeze = readSharedFreeze({ board: fx.board, branch: BRANCH });
     const red = { source: 'ci.yml@main', red: true, firstRedSha: 'b'.repeat(40), redShas: ['b'.repeat(40)] };
-    const fixPr = { ...PR, headRefName: 'lane/main-fix-bbbbbbbbb', isCrossRepository: false, author: { login: 'app/web-everything' } };
+    const fixPr = { ...PR, headRefName: 'lane/main-fix-bbbbbbbbb', isCrossRepository: false, author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 } };
     expect(gate(combineRedMain(freeze, red, fixPr))).toMatchObject({ status: 'pass' });
     expect(gate(combineRedMain(freeze, red, { ...PR, headRefName: 'lane/x' }))).toMatchObject({ status: 'hold' });
   });
@@ -597,7 +597,7 @@ describe('merge-gate reads main\'s OWN CI status from GitHub (operator ruling 20
     const f = gatherPrFacts({ repo: 'o/r', num: 1, cwd: '/nowhere', defaultBranch: 'main', ledgerConfig: { authority: 'labels' }, exec: prExec(pr), redMain: freeze, mainCi });
     return evaluatePrGates(f).results.find((r) => r.id === 'red-main-freeze');
   };
-  const TRUSTED = { login: 'app/web-everything' };
+  const TRUSTED = { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 };
   const FIX_PR = { ...PR, headRefName: 'lane/main-fix-bbbbbbbbb', isCrossRepository: false, author: TRUSTED };
 
   it('shared copy CLEAR but main\'s own CI is RED → HOLD (a failing freeze publisher can never hide a red main)', () => {

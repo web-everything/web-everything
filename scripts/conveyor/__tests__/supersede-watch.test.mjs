@@ -12,7 +12,7 @@ const fixture = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.u
 const repo = 'web-everything/web-everything';
 const legacyNow = Date.parse('2026-10-10T00:00:00Z');
 const sourceSnapshot = (m = fixture.merged) => ({ ...m, id: `PR_${m.number}`,
-  author: { login: 'web-everything' }, headRefOid: 'a'.repeat(40), updatedAt: '2026-10-09T06:00:00Z',
+  author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, headRefOid: 'a'.repeat(40), updatedAt: '2026-10-09T06:00:00Z',
   lastEditedAt: null, editor: null });
 const targetSnapshot = (p = fixture.open) => ({ ...p, id: `PR_${p.number}`, headRefOid: 'b'.repeat(40) });
 const hold = { pr: 4522, by: 4532, mergedAt: '2026-10-09T01:52:13Z' };
@@ -22,7 +22,7 @@ const fakes = () => { const options = ({ repo, now: legacyNow, settings: { hold:
   readBodyEdit: vi.fn(() => sourceSnapshot()) });
   options.postHold.mockImplementation(({ hold: h }) => {
     options.readPr.mockReturnValue({ ...targetSnapshot({ number: h.pr, state: 'OPEN', labels: [], comments: [] }),
-      comments: [{ author: { login: 'web-everything' }, body: buildSupersededStandDownComment(h) }] });
+      comments: [{ author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, body: buildSupersededStandDownComment(h) }] });
     return { ok: true, labeled: true };
   });
   return options;
@@ -120,7 +120,7 @@ describe('runSupersedeWatch', () => {
   });
   it('a body edited after the merge by the operator still holds', () => {
     const opts = fakes();
-    opts.readBodyEdit.mockReturnValue({ ...sourceSnapshot(), lastEditedAt: '2026-10-09T05:00:00Z', editor: { login: 'chalbert' } });
+    opts.readBodyEdit.mockReturnValue({ ...sourceSnapshot(), lastEditedAt: '2026-10-09T05:00:00Z', editor: { login: 'chalbert', __typename: 'User', databaseId: 760299 } });
     expect(runSupersedeWatch(opts).holds).toEqual([hold]);
   });
   it('a failed edit read ignores only that PR and does not fail the pass', () => {
@@ -135,15 +135,15 @@ describe('runSupersedeWatch', () => {
   });
   it('defaultReadBodyEdit maps the GraphQL answer and rejects a missing PR', () => {
     const answer = (pullRequest) => vi.fn(() => JSON.stringify({ data: { repository: { pullRequest } } }));
-    expect(defaultReadBodyEdit({ repo, pr: 4532, exec: answer({ lastEditedAt: '2026-10-09T01:11:15Z', editor: { login: 'chalbert' } }) }))
-      .toEqual({ lastEditedAt: '2026-10-09T01:11:15Z', editor: { login: 'chalbert' } });
+    expect(defaultReadBodyEdit({ repo, pr: 4532, exec: answer({ lastEditedAt: '2026-10-09T01:11:15Z', editor: { login: 'chalbert', __typename: 'User', databaseId: 760299 } }) }))
+      .toEqual({ lastEditedAt: '2026-10-09T01:11:15Z', editor: { login: 'chalbert', __typename: 'User', databaseId: 760299 } });
     expect(defaultReadBodyEdit({ repo, pr: 4532, exec: answer({ lastEditedAt: null, editor: null }) })).toEqual({ lastEditedAt: null, editor: null });
     expect(() => defaultReadBodyEdit({ repo, pr: 4532, exec: answer(null) })).toThrow(/no pull request #4532/);
   });
   it('reads every page of open and merged PRs past the 200 limit', () => {
     const all = Array.from({ length: 203 }, (_, i) => ({ number: i + 1, body: '',
       state: 'closed', merged_at: '2026-10-09T01:52:13Z', updated_at: '2026-10-09T02:00:00Z',
-      user: { login: 'web-everything[bot]' } }));
+      user: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 } }));
     const exec = vi.fn((_cmd, args) => {
       expect(args[0]).toBe('api');
       const url = new URL(args[1], 'https://api.github.com');
@@ -155,7 +155,7 @@ describe('runSupersedeWatch', () => {
     const merged = defaultReadMergedPrs({ repo, lookbackDays: 14,
       now: Date.parse('2026-10-10T00:00:00Z'), exec });
     expect(merged.map(p => p.number)).toEqual(all.map(p => p.number));
-    expect(merged[0]).toMatchObject({ author: { login: 'web-everything[bot]' },
+    expect(merged[0]).toMatchObject({ author: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 },
       state: 'MERGED', mergedAt: all[0].merged_at });
     expect(exec).toHaveBeenCalledTimes(6);
   });
@@ -226,7 +226,7 @@ describe('runSupersedeWatch', () => {
     const opts = fakes();
     expect(runSupersedeWatch(opts).applied).toHaveLength(1);
     opts.readPr.mockReturnValue({ ...targetSnapshot(), state: 'OPEN', comments: [
-      ...fixture.open.comments, { author: { login: 'web-everything' },
+      ...fixture.open.comments, { author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 },
         body: buildSupersededStandDownComment(hold) },
     ] });
     expect(runSupersedeWatch(opts).applied).toEqual([]);
@@ -307,7 +307,7 @@ describe('supersede daemon wiring', () => {
 // All hardening evidence is synthetic; no host, checkout discovery or subprocess reads.
 const hardNow = Date.parse('2026-11-26T12:00:00Z');
 const hardSource = () => ({ number: 20, id: 'PR_20', body: 'Supersedes: #10', state: 'MERGED',
-  author: { login: 'web-everything' }, mergedAt: '2026-11-25T10:00:00Z',
+  author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, mergedAt: '2026-11-25T10:00:00Z',
   updatedAt: '2026-11-25T11:00:00Z', lastEditedAt: null, editor: null, headRefOid: 'a'.repeat(40) });
 const hardTarget = () => ({ number: 10, id: 'PR_10', state: 'OPEN', headRefOid: 'b'.repeat(40), labels: [], comments: [] });
 const hardOptions = () => ({ repo: 'fixture/project', now: hardNow, settings: { hold: true, lookbackDays: 14 },
@@ -317,12 +317,12 @@ const hardOptions = () => ({ repo: 'fixture/project', now: hardNow, settings: { 
 
 describe('bound supersede evidence', () => {
   it.each([
-    [{ login: 'web-everything[bot]' }, { login: 'web-everything' }],
-    [{ login: 'web-everything' }, { login: 'web-everything[bot]' }],
-    [{ login: 'Web-Everything[bot]' }, { login: 'WEB-EVERYTHING' }],
-    [{ login: 'app/web-everything', is_bot: true }, { login: 'web-everything[bot]' }],
-    [{ login: 'web-everything[bot]' }, { login: 'app/web-everything', is_bot: true }],
-    [{ login: 'Chalbert' }, { login: 'chalbert' }],
+    [{ login: 'web-everything[bot]', type: 'Bot', id: 332649731 }, { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }],
+    [{ login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, { login: 'web-everything[bot]', type: 'Bot', id: 332649731 }],
+    [{ login: 'Web-Everything[bot]', type: 'Bot', id: 332649731 }, { login: 'WEB-EVERYTHING', __typename: 'Bot', databaseId: 332649731 }],
+    [{ login: 'app/web-everything', is_bot: true, __typename: 'Bot', databaseId: 332649731 }, { login: 'web-everything[bot]', type: 'Bot', id: 332649731 }],
+    [{ login: 'web-everything[bot]', type: 'Bot', id: 332649731 }, { login: 'app/web-everything', is_bot: true, __typename: 'Bot', databaseId: 332649731 }],
+    [{ login: 'Chalbert', type: 'User', id: 760299 },{ login: 'chalbert', __typename: 'User', databaseId: 760299 }],
   ])('holds across equivalent trusted author shapes: %j -> %j', (listedAuthor, snapshotAuthor) => {
     const opts = hardOptions();
     opts.readMergedPrs.mockReturnValue([{ ...hardSource(), author: listedAuthor }]);
@@ -330,7 +330,7 @@ describe('bound supersede evidence', () => {
     opts.readBodyEdit.mockReturnValueOnce({ ...hardSource(), author: snapshotAuthor })
       .mockReturnValue({ ...hardSource(), author: listedAuthor });
     opts.postHold.mockImplementation(({ hold: h }) => {
-      opts.readPr.mockReturnValue({ ...hardTarget(), comments: [{ author: { login: 'web-everything' },
+      opts.readPr.mockReturnValue({ ...hardTarget(), comments: [{ author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 },
         body: buildSupersededStandDownComment(h) }] });
       return { ok: true, labeled: true };
     });
@@ -341,7 +341,7 @@ describe('bound supersede evidence', () => {
     expect(opts.postHold).toHaveBeenCalledTimes(1);
   });
   it.each([
-    { login: 'chalbert' }, { login: 'rando[bot]' }, { login: 'app/web-everything' },
+    { login: 'chalbert', __typename: 'User', databaseId: 760299 }, { login: 'rando[bot]' }, { login: 'app/web-everything' },
     { login: 'APP/web-everything', is_bot: true }, { login: 'app/app/web-everything', is_bot: true },
     { login: ' web-everything[bot]' }, { login: 'web-everything[bot][bot]' },
   ])('does not equate different principals or bypass author trust: %j', author => {
@@ -372,7 +372,7 @@ describe('bound supersede evidence', () => {
   });
   it.each(['', 'yesterday', '2026-02-30T00:00:00Z', '2027-01-01T00:00:00Z', 42])('invalid lastEditedAt refuses: %j', lastEditedAt => {
     const opts = hardOptions();
-    opts.readBodyEdit.mockReturnValue({ ...hardSource(), lastEditedAt, editor: { login: 'web-everything' } });
+    opts.readBodyEdit.mockReturnValue({ ...hardSource(), lastEditedAt, editor: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 } });
     expect(runSupersedeWatch(opts).holds).toEqual([]);
     expect(opts.postHold).not.toHaveBeenCalled();
   });
@@ -409,7 +409,7 @@ describe('bound supersede evidence', () => {
   it('candidate ID changes during read-back refuses completion', () => {
     const opts = hardOptions();
     opts.postHold.mockImplementation(({ hold: h }) => {
-      opts.readPr.mockReturnValue({ ...hardTarget(), id: 'PR_REPLACED', comments: [{ author: { login: 'web-everything' },
+      opts.readPr.mockReturnValue({ ...hardTarget(), id: 'PR_REPLACED', comments: [{ author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 },
         body: buildSupersededStandDownComment(h) }] });
       return { ok: true, labeled: true };
     });
@@ -434,7 +434,7 @@ describe('bound supersede evidence', () => {
   it('stable bound snapshot stores candidate identity and version after trusted read-back', () => {
     const opts = hardOptions();
     opts.postHold.mockImplementation(() => {
-      opts.readPr.mockReturnValue({ ...hardTarget(), comments: [{ author: { login: 'web-everything' },
+      opts.readPr.mockReturnValue({ ...hardTarget(), comments: [{ author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 },
         body: buildSupersededStandDownComment({ pr: 10, by: 20, mergedAt: hardSource().mergedAt }) }] });
       return { ok: true, labeled: true };
     });
@@ -476,6 +476,14 @@ describe('complete listing replay', () => {
   it('stable complete two-page snapshot returns all expected candidates', () => {
     const { exec, rows } = replay();
     expect(defaultReadOpenNumbers({ repo: 'fixture/project', exec, requireComplete: true })).toEqual(rows.map(r => r.number));
+  });
+  it('asks GitHub for the account of the author and the editor along with their logins', () => {
+    const exec = vi.fn(() => JSON.stringify({ data: { repository: { pullRequest: hardSource() } } }));
+    defaultReadBodyEdit({ repo: 'fixture/project', pr: 20, exec });
+    const query = exec.mock.calls[0][1].find(arg => arg.startsWith('query='));
+    for (const field of ['author', 'editor']) {
+      expect(query).toContain(`${field}{__typename login ... on Bot{databaseId} ... on User{databaseId}}`);
+    }
   });
   it('bound snapshot producer requests body, identity, state and edit version together', () => {
     const exec = vi.fn(() => JSON.stringify({ data: { repository: { pullRequest: hardSource() } } }));
@@ -521,7 +529,7 @@ describe('closed completeness paths', () => {
     expect(urls[0]).toMatch(/state=open&sort=created&direction=desc/);
   });
   const mergedRows = (mutate = () => ({})) => [{ number: 20, state: 'closed', body: 'Supersedes: #10',
-    user: { login: 'web-everything' }, merged_at: hardSource().mergedAt, updated_at: hardSource().updatedAt, ...mutate() }];
+    user: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, merged_at: hardSource().mergedAt, updated_at: hardSource().updatedAt, ...mutate() }];
   const mergedExec = (first, second, issueCount = 1) => {
     let scans = 0;
     return (_cmd, args) => {
@@ -559,7 +567,7 @@ describe('closed completeness paths', () => {
         ? [{ number: 10, state: 'open' }] : rows);
     });
     opts.postHold.mockImplementation(({ hold: h }) => {
-      opts.readPr.mockReturnValue({ ...hardTarget(), comments: [{ author: { login: 'web-everything' },
+      opts.readPr.mockReturnValue({ ...hardTarget(), comments: [{ author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 },
         body: buildSupersededStandDownComment(h) }] });
       return { ok: true, labeled: true };
     });
@@ -668,7 +676,7 @@ describe('closed completeness paths', () => {
   });
   it('edit metadata-only concurrent edit is rejected by the source version bind', () => {
     const opts = hardOptions();
-    const fresh = { ...hardSource(), lastEditedAt: '2026-11-25T10:30:00Z', editor: { login: 'web-everything' } };
+    const fresh = { ...hardSource(), lastEditedAt: '2026-11-25T10:30:00Z', editor: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 } };
     // Shape validation and trusted-editor planning accept these facts; only version drift refuses.
     expect(validateSnapshot(fresh, hardSource(), hardNow)).toEqual(fresh);
     opts.readBodyEdit.mockReturnValueOnce(hardSource()).mockReturnValue(fresh);
@@ -678,7 +686,7 @@ describe('closed completeness paths', () => {
   it('evidence call cap blocks with operator retry', () => {
     const open = Array.from({ length: 9900 }, (_, i) => ({ number: i + 1, state: 'open' }));
     const closed = Array.from({ length: 3000 }, (_, i) => ({ number: i + 10000, state: 'closed',
-      body: '', user: { login: 'web-everything' }, merged_at: hardSource().mergedAt, updated_at: hardSource().updatedAt }));
+      body: '', user: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, merged_at: hardSource().mergedAt, updated_at: hardSource().updatedAt }));
     const exec = vi.fn((_cmd, args) => {
       if (args[1] === 'graphql') {
         if (args.some(a => a.startsWith('q='))) return JSON.stringify({ data: { search: { issueCount: closed.length } } });

@@ -1709,6 +1709,12 @@ describe('stacked PR required-check absence (#3915)', () => {
     expect(readChecks).not.toHaveBeenCalled();
     expect(plan.notes).toContainEqual(expect.objectContaining({ kind: 'stacked-base-orphaned', basePrNumber: null }));
   });
+  it('gives no orphan advice while the open-PR read is incomplete', async () => {
+    const prs = [stacked()];
+    Object.defineProperty(prs, 'discoveryIncomplete', { value: true });
+    const { plan } = await run(prs);
+    expect(plan.notes.filter(n => n.kind === 'stacked-base-orphaned')).toEqual([]);
+  });
   it.each(['main', 'strict', 'partial', 'truncated'])('keeps hydration for %s', async shape => {
     const pr = stacked();
     if (shape === 'main') pr.baseRefName = 'main';

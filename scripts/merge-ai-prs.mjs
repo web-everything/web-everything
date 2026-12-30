@@ -136,7 +136,8 @@ import { runRenamedPrRefresh, resolveRefreshSettings, logRefreshSettings } from 
 import { shaCacheRepo, resolveFastDrainScopeSetting, resolveFastDrainListingSetting, readFastDrainRoundListing, readFastDrainRoundDefaultBranch, mergeLiveTargetIntoRows, shouldReadContextCommits, filterToFastDrainTarget, readLegacyManifestCached, readLegacyLocalManifestAt } from './lib/fast-drain-scope.mjs';
 import { listLeanOpenPrsPaged, useFastDrainContext, readFastDrainContext, readFastDrainPassInventory, readFastDrainFacts, fastDrainPrKey, fastDrainListingAfterBranches, budgetSnapshotRefresh } from './lib/fast-drain-context.mjs';
 import { resolveCachedDefaultBranch, createLiveDefaultBranchReader, defaultBranchHold, validDefaultBranch } from './lib/default-branch-cache.mjs';
-import { isTrustedMarkerAuthor, isOperatorAuthored } from './lib/marker-authorship.mjs';
+import { carriesAccount, isTrustedMarkerAuthor, isOperatorAuthored } from './lib/marker-authorship.mjs';
+import { withCommentAccounts } from './lib/comment-accounts.mjs';
 import { isAiGeneratedPr, hasLabel } from './lib/ai-pr-authorship.mjs';
 import { createHash } from 'node:crypto';
 import { meteredPrCommitsAsync } from './lib/gh-metered-reads.mjs';
@@ -6997,7 +6998,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         try {
           const cd = JSON.parse(readGh(['pr', 'view', String(v.num), ...repoFlag(v.repo), '--json', 'headRefOid,comments'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() || '{}');
           tamperHeadSha = typeof cd.headRefOid === 'string' ? cd.headRefOid : null;
-          humanClearedSha = parseLatestHumanClearedSha(cd.comments || []);
+          humanClearedSha = parseLatestHumanClearedSha(withCommentAccounts(cd.comments || [],
+            { gh: (args) => JSON.parse(readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) }));
           // card xu7kxtt (#5472) — the clearance names an OLDER head (the merge queue / rebase-drop moved it), but the
           // net diff is byte-identical to the one the human cleared: the clearance carries. Live #4535 (fcc29ce1 →
           // 143107a87, reviewed-diff b945d333… on both) was re-parked here and waited for a second approval.
@@ -7432,7 +7434,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 30_000, throttle: { op: 'drain-order override' },
       }) || '[]'));
       const last = (Array.isArray(events) ? events : []).filter((e) => e?.event === 'labeled' && e?.label?.name === names[0]).at(-1);
-      byOperator = isOperatorAuthored({ author: { login: last?.actor?.login } });
+      // A REST event names the actor's account (type and number) with the login.
+      byOperator = carriesAccount({ user: last?.actor }) && isOperatorAuthored({ user: last.actor });
     } catch { byOperator = false; }
     return { value: DRAIN_PRIORITY_OVERRIDE_LABELS[names[0]], byOperator };
   };

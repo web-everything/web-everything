@@ -83,8 +83,8 @@ const QUERY = `query PRState($owner:String!,$name:String!,$number:Int!) {
   repository(owner:$owner,name:$name) { pullRequest(number:$number) {
     headRefOid updatedAt
     labels(first:100) { nodes { name } pageInfo { hasNextPage } }
-    comments(first:100) { nodes { id author { login } body createdAt lastEditedAt } pageInfo { hasNextPage } }
-    reviews(first:100) { nodes { id author { login } state commit { oid } } pageInfo { hasNextPage } }
+    comments(first:100) { nodes { id author { login __typename ... on Bot { databaseId } ... on User { databaseId } } body createdAt lastEditedAt } pageInfo { hasNextPage } }
+    reviews(first:100) { nodes { id author { login __typename ... on Bot { databaseId } ... on User { databaseId } } state commit { oid } } pageInfo { hasNextPage } }
   } }
 }`;
 

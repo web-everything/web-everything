@@ -1,3 +1,4 @@
+import { gqlAccount, restAccount } from './helpers/our-account-facts.mjs';
 import { readQueuePlannerBlock } from '../red-team-queue-state.mjs';
 // @vitest-environment node
 import { describe, it, expect, vi } from 'vitest';
@@ -42,7 +43,7 @@ const LOCAL = 'web-everything/web-everything';
 const policyOf = (strategy) => ({ policy: resolveMergeDeliveryPolicy({ tool: strategy ? { strategy } : undefined }), note: null });
 
 const DRAIN = 'drain-bot';
-const policyClear = (pr, head = HEAD) => ({ author: { login: 'web-everything' },
+const policyClear = (pr, head = HEAD) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') },
   body: `${redTeamMarker(pr, head)}\nRed team not required on this head: card-only diff.` });
 
 function harness({ stateUnreadable = false, perPr = null, statePath = '/x/state.json', changedFiles = ['scripts/x.mjs'], strategy = null, dryRun = false, initial = null, ghView = {} , enqueueFails = false, onView = {}, viewThrows = [], selfLogin = DRAIN, withLock, mutation, inQueue, liveComments, postConflictFinding = () => {}, now, labels = ['ready-to-merge'], queued = false, queueFacts, env = process.env, evidence = { loopPayload: labels.includes('review:accepted') ? { verdict: { verdict: 'accept' } } : null, inFlight: false, recorded: false, scheduled: labels.includes('review:accepted') && !['off', 'false', '0'].includes(env.WE_REVIEW_RED_TEAM) && !['off', 'false', '0'].includes(env.WE_REVIEW_EXTRA_SEATS) }, requestRedTeam = null, defaultRequest = false, baseTip = () => BASE_TIP, publishNeedsYou, redTeamDeadline, labelProvider, strategyExtra = {} } = {}) {
@@ -228,7 +229,7 @@ describe('live main-fix jump eligibility', () => {
 });
 
 const MERGED = { state: 'MERGED', mergedAt: '2026-10-09T22:00:00Z', mergeCommit: { oid: 'c'.repeat(40) } };
-const stampedBy = (login) => [{ author: { login }, body: buildClearanceComment(HEAD) }];
+const stampedBy = (login) => [{ author: { login, ...gqlAccount(login) }, body: buildClearanceComment(HEAD) }];
 
 describe('enqueue delegates red-team verdicts to merge-gate', () => {
   it.each([true, false])('E4 send-back fix pushes a new head with an old-head red-team success and no run on the new head, so admission is deferred red-team-pending, not merged (pending label=%s)', withLabel => {
@@ -514,7 +515,7 @@ describe('enqueue delegates red-team verdicts to merge-gate', () => {
           'security-reachable-today': 'defer-card', allowSecurityDefer: allowed,
         } }));
         setDeferral(true);
-        const thread = [{ user: { login: 'web-everything[bot]' }, body: renderRedTeamComment({
+        const thread = [{ user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: renderRedTeamComment({
           pr: 5283, rev: HEAD, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
           findings: [{ summary: 'reachable security break', category: 'security', impactIfUnfixed: 'broken',
             confirmedByRecheck: true, findingClass: 'security-reachable-today', classBasis: 'reachable endpoint' }],
@@ -580,7 +581,7 @@ describe('enqueue delegates red-team verdicts to merge-gate', () => {
       const input = { repo: LOCAL, pr: 5283, loopPayload: { verdict: { verdict: 'accept' },
         findings: { read: { netBasis: { rev: HEAD } } } } };
       const runs = [], attempts = [], appId = 5037855;
-      const clean = [{ author: { login: 'web-everything' }, body:
+      const clean = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body:
         `<!-- we:red-team-advisory pr=5283 rev=${HEAD} -->\n### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.` }];
       // Seal at finish (#6535, R907): the seat seals its clean result before the one finished check is written.
       const sealFinished = sealKey => publishStoredRedTeamResult({ status: sealKey, sealOnly: true,
@@ -710,7 +711,7 @@ describe('drain merge strategy — github-merge-queue', () => {
   });
   it.each([true, false])('R212: setting %s controls enqueue with exact operator approval', enabled => {
     const read = vi.spyOn(completeComments, 'readCompletePrComments').mockReturnValue([
-      { author: { login: 'chalbert' }, body: `<!-- reviewed-sha: ${HEAD} -->\n<!-- cleared-human: operator -->` },
+      { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `<!-- reviewed-sha: ${HEAD} -->\n<!-- cleared-human: operator -->` },
     ]);
     appendDaemonEvent.mockClear();
     try {
@@ -1206,23 +1207,31 @@ describe('the merge-queue ruleset body matches rulesetSuggestion (docs/agent/mer
 });
 
 describe('enqueue clearance reader (for merge-gate)', () => {
-  const comments = [{ author: { login: 'drain-bot' }, body: buildClearanceComment(HEAD) }];
+  const DRAIN = 'web-everything';
+  const comments = [{ author: { login: DRAIN, __typename: 'Bot', databaseId: 332649731 }, body: buildClearanceComment(HEAD) }];
   it('covers the head only for a trusted author', () => {
-    expect(readEnqueueClearance({ comments, headSha: HEAD, trustedAuthors: ['drain-bot'] }).coversHead).toBe(true);
+    expect(readEnqueueClearance({ comments, headSha: HEAD, trustedAuthors: [DRAIN] }).coversHead).toBe(true);
     expect(readEnqueueClearance({ comments, headSha: HEAD, trustedAuthors: ['someone-else'] }).coversHead).toBe(false);
   });
   it('fails closed with no trust list, a different head, or no head', () => {
     expect(readEnqueueClearance({ comments, headSha: HEAD }).coversHead).toBe(false);
-    expect(readEnqueueClearance({ comments, headSha: 'c'.repeat(40), trustedAuthors: ['drain-bot'] }).coversHead).toBe(false);
-    expect(readEnqueueClearance({ comments, trustedAuthors: ['drain-bot'] }).coversHead).toBe(false);
+    expect(readEnqueueClearance({ comments, headSha: 'c'.repeat(40), trustedAuthors: [DRAIN] }).coversHead).toBe(false);
+    expect(readEnqueueClearance({ comments, trustedAuthors: [DRAIN] }).coversHead).toBe(false);
   });
   it('dedupe check shares the reader\'s trust rule: only a trusted author\'s marker counts (review F3)', () => {
     const plain = [{ body: buildClearanceComment(HEAD) }];
-    expect(hasClearanceFor(comments, HEAD, ['drain-bot'])).toBe(true);
+    expect(hasClearanceFor(comments, HEAD, [DRAIN])).toBe(true);
     expect(hasClearanceFor(comments, HEAD, ['someone-else'])).toBe(false);
     expect(hasClearanceFor(comments, HEAD)).toBe(false); // no trust list → covers nothing
-    expect(hasClearanceFor(plain, HEAD, ['drain-bot'])).toBe(false); // no author → untrusted
-    expect(hasClearanceFor([], HEAD, ['drain-bot'])).toBe(false);
+    expect(hasClearanceFor(plain, HEAD, [DRAIN])).toBe(false); // no author → untrusted
+    expect(hasClearanceFor([], HEAD, [DRAIN])).toBe(false);
+  });
+  it('counts a listed name only for the account GitHub names with it', () => {
+    const as = (author) => readEnqueueClearance({ comments: [{ author, body: buildClearanceComment(HEAD) }], headSha: HEAD, trustedAuthors: [DRAIN] }).coversHead;
+    expect(as({ login: DRAIN })).toBe(false);
+    expect(as({ login: DRAIN, __typename: 'User', databaseId: 12345 })).toBe(false);
+    const rest = { user: { login: `${DRAIN}[bot]`, type: 'Bot', id: 332649731 }, body: buildClearanceComment(HEAD) };
+    expect(readEnqueueClearance({ comments: [rest], headSha: HEAD, trustedAuthors: [DRAIN] }).coversHead).toBe(true);
   });
 });
 
@@ -1293,14 +1302,14 @@ describe('post-accept red-team enqueue barrier (#5283)', () => {
     expect(h.calls.some(c => c.some(a => String(a).includes('enqueuePullRequest')))).toBe(false);
     expect(h.calls.some(c => c[2] === 'comment')).toBe(false);
   });
-  it.each([{ author: { login: 'web-everything' } }, { user: { login: 'web-everything[bot]' } }])('enqueues after a trusted clean result for the live head (%j)', identity => {
+  it.each([{ author: { login: 'web-everything', ...gqlAccount('web-everything') } }, { user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') } }])('enqueues after a trusted clean result for the live head (%j)', identity => {
     const result = { ...identity, body: `<!-- we:red-team-advisory pr=5283 rev=${HEAD} -->\n### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.` };
     const h = harness({ strategy: 'github-merge-queue', labels: ['review:accepted', 'ready-to-merge'], liveComments: [result] });
     expect(h.s.enqueue({ num: 5283 }, HEAD, { comments: [result] })).toMatchObject({ enqueued: true });
     expect(h.calls.some(c => c.includes('--add-label') && c.includes('red-team:clear'))).toBe(true);
   });
   it.each([false, true])('holds a confirmed break before the gate acts (scheduled=%s)', scheduled => {
-    const thread = [{ user: { login: 'web-everything[bot]' }, body: renderRedTeamComment({
+    const thread = [{ user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: renderRedTeamComment({
       pr: 5283, rev: HEAD, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: [{ summary: 'unresolved security break', category: 'security', impactIfUnfixed: 'broken', confirmedByRecheck: true }],
     }) }];
@@ -1312,7 +1321,7 @@ describe('post-accept red-team enqueue barrier (#5283)', () => {
     expect(h.calls.some(c => c.includes('--add-label') && c.includes('red-team:clear'))).toBe(false);
   });
   it('reads a complete comment thread larger than 1 MiB', () => {
-    const result = { user: { login: 'web-everything[bot]' }, body: `<!-- we:red-team-advisory pr=5283 rev=${HEAD} -->\n### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.` };
+    const result = { user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: `<!-- we:red-team-advisory pr=5283 rev=${HEAD} -->\n### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.` };
     const bulk = Array.from({ length: 24 }, () => ({ user: { login: 'someone' }, body: 'x'.repeat(50_000) }));
     const h = harness({ strategy: 'github-merge-queue', labels: ['review:accepted', 'ready-to-merge'], liveComments: [result, ...bulk] });
     expect(h.s.enqueue({ num: 5283 }, HEAD, { comments: [result] })).toMatchObject({ enqueued: true });
@@ -1322,7 +1331,7 @@ describe('post-accept red-team enqueue barrier (#5283)', () => {
   });
   it('enqueues on a REST-shaped carried clean result (carryAcrossRebase)', () => {
     const prior = 'a'.repeat(40);
-    const carried = { user: { login: 'web-everything[bot]' }, body: [
+    const carried = { user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: [
       `<!-- review-verdict-carried from=${prior} to=${HEAD} patch-id=${'c'.repeat(40)} -->`,
       'Review verdict carried across an identical contribution.',
       `<!-- we:red-team-advisory pr=5283 rev=${HEAD} -->`, '### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.'].join('\n') };
@@ -1333,7 +1342,7 @@ describe('post-accept red-team enqueue barrier (#5283)', () => {
     const { applyRedTeamGate } = await import('../../operations/red-team-gate-apply.mjs');
     const { buildVerdictComment } = await import('../../review-set-label.mjs');
     const { CONFIRMED_BREAKS_DEFAULTS } = await import('../red-team-gate.mjs');
-    const thread = [{ user: { login: 'web-everything[bot]' }, body: renderRedTeamComment({
+    const thread = [{ user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: renderRedTeamComment({
       pr: 5283, rev: HEAD, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: [{ summary: 'known risk', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }],
     }) }];
@@ -1347,12 +1356,12 @@ describe('post-accept red-team enqueue barrier (#5283)', () => {
     const gate = await applyRedTeamGate({ repo: LOCAL, pr: 5283 }, {
       readPr: () => ({ headRefOid: HEAD, labels: ['review:human'], comments: thread }),
       readSetting: () => ({ value: CONFIRMED_BREAKS_DEFAULTS }), readRound: () => 5,
-      postComment: ({ body }) => thread.push({ user: { login: 'web-everything[bot]' }, body }),
+      postComment: ({ body }) => thread.push({ user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body }),
     });
     expect(gate.outcome).toBe('round-cap');
     const h = harness({ strategy: 'github-merge-queue', labels, liveComments: thread, now: () => 1000, env, labelProvider });
     expect(h.s.enqueue({ num: 5283 }, HEAD, { comments: thread })).toMatchObject({ kind: 'red-team-pending' });
-    thread.push({ user: { login: 'chalbert' }, body: buildVerdictComment({
+    thread.push({ user: { login: 'chalbert', ...restAccount('chalbert') }, body: buildVerdictComment({
       to: 'clear-human', actor: 'operator', headSha: HEAD, reason: 'accept the documented known risk',
     }) });
     if (statusLabels) {
@@ -1378,7 +1387,7 @@ describe('post-accept red-team enqueue barrier (#5283)', () => {
   ].flatMap(row => [true, false].map(statusLabels => [...row, statusLabels])))('follows the real gate disposition: %s (impacts=%j, round=%s, enqueued=%s, statusLabels=%s)', async (_name, impacts, round, enqueued, statusLabels) => {
     const { applyRedTeamGate } = await import('../../operations/red-team-gate-apply.mjs');
     const { CONFIRMED_BREAKS_DEFAULTS } = await import('../red-team-gate.mjs');
-    const thread = [{ user: { login: 'web-everything[bot]' }, body: renderRedTeamComment({
+    const thread = [{ user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: renderRedTeamComment({
       pr: 5283, rev: HEAD, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: impacts.map((impact, i) => ({ summary: `break ${i}`, category: 'edge-case', impactIfUnfixed: impact, confirmedByRecheck: true })),
     }) }];
@@ -1387,7 +1396,7 @@ describe('post-accept red-team enqueue barrier (#5283)', () => {
       readSetting: () => ({ value: CONFIRMED_BREAKS_DEFAULTS }), readRound: () => round,
       readHead: () => HEAD, appendSendBackEvent: () => {},
       sendBack: () => ({ ok: true }), dequeueSentBack: () => {}, fileCard: () => ({ ok: true }),
-      postComment: ({ body }) => thread.push({ user: { login: 'web-everything[bot]' }, body }),
+      postComment: ({ body }) => thread.push({ user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body }),
     });
     expect(applied.status).toBe('applied');
     if (round === 5) {
@@ -1440,7 +1449,7 @@ describe('post-accept red-team enqueue barrier (#5283)', () => {
     const options = { strategy: 'github-merge-queue', labels: ['review:accepted', 'ready-to-merge'], now: () => 1_000 };
     const first = harness(options);
     first.s.enqueue({ num: 5283 }, HEAD, { comments: [] });
-    const result = { user: { login: 'web-everything[bot]' }, body: `<!-- we:red-team-advisory pr=5283 rev=${HEAD} -->\n### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.` };
+    const result = { user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: `<!-- we:red-team-advisory pr=5283 rev=${HEAD} -->\n### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.` };
     const next = harness({ ...options, initial: first.state(), liveComments: [result] });
     expect(next.s.enqueue({ num: 5283 }, HEAD, { comments: [result] })).toMatchObject({ enqueued: true });
     expect(next.state().redTeamPending['cwd#5283']).toBeUndefined();
@@ -1559,20 +1568,20 @@ describe('post-accept red-team enqueue barrier (#5283)', () => {
 describe('red-team wait deadline never merges without a result (redTeam.deadlineAction)', () => {
   const ACCEPTED = ['review:accepted', 'ready-to-merge'];
   const enqueuedAny = h => h.calls.some(c => c.some(a => String(a).includes('enqueuePullRequest')));
-  const clean = { user: { login: 'web-everything[bot]' }, body: `<!-- we:red-team-advisory pr=5283 rev=${HEAD} -->\n### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.` };
+  const clean = { user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: `<!-- we:red-team-advisory pr=5283 rev=${HEAD} -->\n### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.` };
   // Wiring: both call sites hand the live formal reviews to the settle step. A review-unfinished result older than the
   // unfinished run settles on a trusted same-head accept, unless a formal review came after that accept.
   describe('review-unfinished settle by a same-head accept reads the live formal reviews', () => {
     const T = Date.parse('2026-11-06T14:42:13Z');
     const iso = ms => new Date(ms).toISOString();
-    const result = { user: { login: 'web-everything[bot]' }, createdAt: iso(T),
+    const result = { user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, createdAt: iso(T),
       body: renderRedTeamComment({ pr: 5283, rev: HEAD, findings: [], provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'accept' }) };
-    const accept = { user: { login: 'web-everything[bot]' }, createdAt: iso(T + 14 * 60e3),
+    const accept = { user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, createdAt: iso(T + 14 * 60e3),
       body: `Cleared by operator.\n<!-- reviewed-sha: ${HEAD} -->\n<!-- cleared-human: chalbert -->` };
     const unfinished = () => Object.defineProperty({ ok: false, reason: 'review-unfinished' }, 'settleBounds', { enumerable: false, value: {
       unfinishedUndecided: true, unfinishedStartedAt: T + 6 * 60e3, unfinishedActiveAt: T + 16 * 60e3, evaluatedAt: T + 2 * 3600e3,
       completeHeadRead: () => ({ complete: true, blocked: false }) } });
-    const commented = { state: 'COMMENTED', submittedAt: iso(T + 20 * 60e3), author: { login: 'chalbert' } };
+    const commented = { state: 'COMMENTED', submittedAt: iso(T + 20 * 60e3), author: { login: 'chalbert', ...gqlAccount('chalbert') } };
     const make = reviews => harness({ strategy: 'github-merge-queue', labels: ACCEPTED, liveComments: [result, accept], evidence: unfinished(),
       env: { ...process.env, WE_UNDER_TEST: '1', WE_RED_TEAM_STATUS_LABELS: 'false' },
       onView: { readLive: () => ({ headRefOid: HEAD, labels: ACCEPTED, reviews }) } });
@@ -1770,7 +1779,7 @@ describe('red-team wait deadline never merges without a result (redTeam.deadline
   it('a result for a DIFFERENT head never releases the hold', () => {
     const { h, clock } = pastDeadline();
     h.s.enqueue({ num: 5283 }, HEAD, { comments: [] });
-    const other = { user: { login: 'web-everything[bot]' }, body: `<!-- we:red-team-advisory pr=5283 rev=${'d'.repeat(40)} -->\n### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.` };
+    const other = { user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: `<!-- we:red-team-advisory pr=5283 rev=${'d'.repeat(40)} -->\n### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.` };
     const after = harness({ strategy: 'github-merge-queue', labels: ACCEPTED, now: () => clock.t + 60_000, initial: h.state(), liveComments: [other] });
     expect(after.s.enqueue({ num: 5283 }, HEAD, { comments: [other] })).toMatchObject({ enqueued: false, deadlineHeld: true });
   });
@@ -1779,7 +1788,7 @@ describe('red-team wait deadline never merges without a result (redTeam.deadline
     const { h, clock } = pastDeadline();
     h.s.enqueue({ num: 5283 }, HEAD, { comments: [] });
     const prior = 'a'.repeat(40);
-    const carried = { user: { login: 'web-everything[bot]' }, body: [
+    const carried = { user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: [
       `<!-- review-verdict-carried from=${prior} to=${HEAD} patch-id=${'c'.repeat(40)} -->`,
       'Review verdict carried across an identical contribution.',
       `<!-- we:red-team-advisory pr=5283 rev=${HEAD} -->`, '### Post-accept red team — no break found\nAdvisory only: test fixture · recorded verdict \`accept\`.\nThe red team tried to break this change and reported nothing.'].join('\n') };
@@ -1846,7 +1855,7 @@ describe('red-team wait deadline never merges without a result (redTeam.deadline
     const comments = result ? [clean] : [];
     if (path === 'ruling') {
       comments[0] = { ...clean, body: `<!-- we:red-team-advisory pr=5283 rev=${HEAD} -->\n1. [**confirmed**] (edge-case, broken) \`scripts/x.mjs:1\` — break\nAdvisory only: test fixture · recorded verdict \`changes\`.` };
-      comments.push({ user: { login: 'web-everything[bot]' },
+      comments.push({ user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') },
         body: `<!-- we:red-team-gate pr=5283 rev=${HEAD} outcome=card-queued -->\n- 1 finding(s) filed as a follow-up card (#1).` });
     }
     const overdue = path === 'deadline-hold' || path === 'override';
@@ -1887,7 +1896,7 @@ describe('red-team wait deadline never merges without a result (redTeam.deadline
 
   it('capped run evidence with a confirmed break keeps send-back routing ahead of the deadline path', async () => {
     const { renderRedTeamComment } = await import('../../operations/review-extra-seats.mjs');
-    const thread = [{ user: { login: 'web-everything[bot]' }, body: renderRedTeamComment({
+    const thread = [{ user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: renderRedTeamComment({
       pr: 5283, rev: HEAD, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: [{ summary: 'unresolved security break', category: 'security', impactIfUnfixed: 'broken', confirmedByRecheck: true }],
     }) }];
@@ -1905,7 +1914,7 @@ describe('red-team wait deadline never merges without a result (redTeam.deadline
 
   it.each([true, false])('the operator override never waives a confirmed break, even with no run evidence (statusLabels=%s)', async statusLabels => {
     const { renderRedTeamComment } = await import('../../operations/review-extra-seats.mjs');
-    const thread = [{ user: { login: 'web-everything[bot]' }, body: renderRedTeamComment({
+    const thread = [{ user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: renderRedTeamComment({
       pr: 5283, rev: HEAD, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: [{ summary: 'unresolved security break', category: 'security', impactIfUnfixed: 'broken', confirmedByRecheck: true }],
     }) }];
@@ -2321,7 +2330,7 @@ describe('drain pre-stage queue admission', () => {
     const prepared = s.prestage(c, HEAD);
     expect(prepared.allowed).toBe(true);
     if (variant === 'break') {
-      comments.push({ user: { login: 'web-everything[bot]' }, body: renderRedTeamComment({
+      comments.push({ user: { login: 'web-everything[bot]', ...restAccount('web-everything[bot]') }, body: renderRedTeamComment({
         pr: 5283, rev: HEAD, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
         findings: [{ summary: 'new break', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }],
       }) });

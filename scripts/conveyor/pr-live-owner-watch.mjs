@@ -4,6 +4,7 @@
  * Unknown evidence holds automation and names operator inspection as the fallback. Dispatchers own admission.
  */
 import { resolve, join } from 'node:path';
+import { accountFacts, ourAccount } from '../lib/our-account.mjs';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 
@@ -93,7 +94,8 @@ export function planActions(classified, history = [], now = Date.now(), { mode =
     if (c.owner !== 'none' || c.detail === 'evidence-unavailable' || e.liveClaim === true || e.held === true) continue;
     if (history.some(r => `${r.repo}#${r.pr}` === key && ['would-do', 'intent', 'did'].includes(r.phase) && recent(r, now))) continue;
     let action;
-    if ((pr.author?.login === 'app-bot' || pr.author === 'app-bot') && pr.files?.length === 1
+    // Our own bot's data refresh, by the account GitHub names (type and number).
+    if (ourAccount(accountFacts(pr))?.type === 'Bot' && pr.files?.length === 1
       && (pr.files[0].path ?? pr.files[0]) === 'scripts/ci/test-timings.json') action = e.validatorAvailable ? 'validate-data-refresh' : 'needs-you';
     else if (pr.mergeable === 'CONFLICTING') action = 'fix-dispatch';
     else if (labels.includes('review:changes')) action = 'fix-dispatch';

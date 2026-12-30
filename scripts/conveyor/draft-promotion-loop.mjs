@@ -34,6 +34,7 @@ import { planReconcile } from './reconcile-core.mjs';
 import { defaultReadAgents, enrichAgents } from './reconcile-pass.mjs';
 import { readLiveFixClaim } from './fix-procedure.mjs';
 import { CONFLICT_LABEL } from './conflict-label.mjs';
+import { withCommentAccounts } from '../lib/comment-accounts.mjs';
 import { LIST_COMMENTS_PAGE_SIZE, readCompletePrComments } from './pr-comments-complete.mjs';
 import {
   validatePrLabels, isOperatorParked, isDraftOwedPromotion, isPromotionCandidate, promotionStepDue, resolveDraftPromotionSettings,
@@ -75,7 +76,8 @@ export function defaultReadPrView({ repoSlug, prNumber, runGh = runGhSync, readC
     // Proven complete by this read, whatever its length: the planner trusts the mark (`takeover-budget.mjs#threadMayBeTruncated`).
     return { ...view, comments: complete, commentsComplete: true };
   }
-  return view;
+  const comments = withCommentAccounts(view.comments, { gh: (args) => JSON.parse(runGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) });
+  return comments === view.comments ? view : { ...view, comments };
 }
 
 /**

@@ -1,6 +1,7 @@
 /** Branch-only queue preparation. Number allocation and reservations share the drain numbering mutex. */
 import { appendCardLedgerRows } from './card-number-ledger.mjs';
 import { resolveCardNumbering } from './policy-cascade.mjs';
+import { accountFacts, ourAccount } from './our-account.mjs';
 import { isTransientReadFailure } from './drain-api-reads.mjs';
 import { execFileSync } from 'node:child_process';
 import * as nodeFs from 'node:fs';
@@ -530,7 +531,7 @@ export function sweepQueuedHashCards({ repo, cwd = process.cwd(), exec = execFil
   };
   try {
     const [owner, name] = repo.split('/');
-    const queue = graphql('query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue(branch:"main"){entries(first:100){nodes{id state enqueuer{login} pullRequest{id number headRefName headRefOid isCrossRepository}}}}}}', [`owner=${owner}`, `name=${name}`]);
+    const queue = graphql('query($owner:String!,$name:String!){repository(owner:$owner,name:$name){mergeQueue(branch:"main"){entries(first:100){nodes{id state enqueuer{__typename login ... on Bot{databaseId} ... on User{databaseId}}pullRequest{id number headRefName headRefOid isCrossRepository}}}}}}', [`owner=${owner}`, `name=${name}`]);
     for (const { pullRequest: pr, enqueuer } of queue.data.repository.mergeQueue?.entries.nodes || []) {
       if (pr.isCrossRepository) continue;
       try {
@@ -562,7 +563,8 @@ export function sweepQueuedHashCards({ repo, cwd = process.cwd(), exec = execFil
           skip(pr.number, 'enqueuer-unknown');
           continue;
         }
-        if (login !== 'plateau-merger' && !login.endsWith('[bot]')) {
+        // One of our bots, by the account GitHub names (type and number); anything else is left queued.
+        if (ourAccount(accountFacts({ author: enqueuer }))?.type !== 'Bot') {
           skip(pr.number, 'human-enqueued', files);
           continue;
         }

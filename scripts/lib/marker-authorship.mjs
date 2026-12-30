@@ -109,15 +109,17 @@ const loginOf = (c) => {
 /**
  * we:scripts/lib/marker-authorship.mjs#isAutomationAuthored — did THIS repo's own conveyor automation write this
  * comment? PRIMARY signal: `author.login` / `user.login` against {@link AUTOMATION_LOGINS} (read-stable — see this file's own
- * header for why `viewerDidAuthor` alone is not). `viewerDidAuthor === true` is accepted as an ADDITIONAL path
- * (true whenever the read itself runs under the automation's own credential). Fails closed on anything else,
+ * header for why `viewerDidAuthor` alone is not). `viewerDidAuthor === true` is accepted only for a read that carries
+ * no account number or type (true whenever the read itself runs under the automation's own credential). Fails closed on anything else,
  * including a bare string (no author at all) or a missing/blank login.
  * @param {{viewerDidAuthor?:boolean, author?:{login?:string}, user?:{login?:string}}|string|null|undefined} c
  * @returns {boolean}
  */
 export function isAutomationAuthored(c) {
   if (typeof c !== 'object' || c === null) return false;
-  if (c.viewerDidAuthor === true) return true;
+  // `viewerDidAuthor` speaks only for a read that names no account at all; a number or a type decides first.
+  const facts = accountFacts(c);
+  if (c.viewerDidAuthor === true && facts?.id === undefined && facts?.type === undefined) return true;
   return isListed(c, 'Bot', AUTOMATION_LOGINS);
 }
 
@@ -174,6 +176,9 @@ export function isOperatorAuthored(c) {
 export function isTrustedMarkerAuthor(c) {
   return isAutomationAuthored(c) || isOperatorAuthored(c);
 }
+
+/** Does the read name the account (its number)? A place that releases or starts something asks this too. */
+export const carriesAccount = (c) => accountFacts(c)?.id !== undefined;
 
 /**
  * we:scripts/lib/marker-authorship.mjs#countTrustedLeadingMarker — the ONE shared leading-line + trusted-author

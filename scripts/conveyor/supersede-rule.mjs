@@ -27,7 +27,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { isAutomationAuthored, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
+import { carriesAccount, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { supersedeHoldsOn } from './stand-down.mjs';
 
 export const SUPERSEDE_HOLD_ENV = 'WE_SUPERSEDE_HOLD';
@@ -272,26 +272,20 @@ function readSupersedes(body) {
 
 const isMerged = (pr) => String(pr?.state ?? '').toUpperCase() === 'MERGED' || (typeof pr?.mergedAt === 'string' && pr.mergedAt !== '');
 
-const isTrustedLogin = (login) => typeof login === 'string' && isTrustedMarkerAuthor({ author: { login } });
+const isTrustedAccount = (author) => carriesAccount({ author }) && isTrustedMarkerAuthor({ author });
 
 /**
  * Is this merged PR's author a principal the repo trusts with a control marker? A PR author can edit the body of their
  * own PR after it merges, so the `Supersedes` line is only as trustworthy as its author: an outside contributor (or a
  * prompt-injected lane) could otherwise stand down up to `MAX_SUPERSEDE_TARGETS` unrelated open PRs, and with them fix,
  * review and ci-heal. Same gate every other marker reader uses (`marker-authorship.mjs#isTrustedMarkerAuthor`: the
- * automation or the operator). `gh pr list` prints a GitHub App as `app/<slug>` (with `is_bot: true`) where a comment
- * author reads `<slug>`, so a lower-case `app/` login counts only on a bot row and only against the AUTOMATION list (an
- * `app/chalbert` is never the operator; `app/rando`, `app/app/<slug>` and `APP/<slug>` stay untrusted). No author, or one
- * that is not an object with a string login, is untrusted (fail closed: a missed hold costs one fixer run).
- * @param {{author?:{login?:string, is_bot?:boolean}}|null|undefined} pr
+ * automation or the operator), decided by the account GitHub names (type and number), which the reader carries on the
+ * row. No author, or one without an account number, is untrusted (fail closed: a missed hold costs one fixer run).
+ * @param {{author?:{login?:string}}|null|undefined} pr
  * @returns {boolean}
  */
 export function isTrustedSupersedeAuthor(pr) {
-  const login = pr?.author?.login;
-  if (typeof login !== 'string') return false;
-  // `app/<slug>` is only ever the automation: a bot row, compared against the automation list alone (never the operator's).
-  if (login.startsWith('app/')) return pr.author.is_bot === true && isAutomationAuthored({ author: { login: login.slice(4) } });
-  return isTrustedLogin(login);
+  return isTrustedAccount(pr?.author);
 }
 
 /**
@@ -311,7 +305,7 @@ export function isBodyEditedAfterMergeByUntrusted(pr) {
   if (!Number.isFinite(edited)) return true;
   const merged = Date.parse(pr?.mergedAt ?? '');
   if (Number.isFinite(merged) && edited <= merged) return false;
-  return !isTrustedLogin(pr?.editor?.login);
+  return !isTrustedAccount(pr?.editor);
 }
 
 /** The merged PRs whose `Supersedes` marker may be read: merged, authored by a trusted principal, and not rewritten after the merge by an untrusted one. */

@@ -55,8 +55,8 @@ export default {
       mainEvery: 0,
       scorecards: false,
       fleet: false,
-      // The fake GitHub posts as its own actor; it is this world's automation login.
-      env: { WE_AUTOMATION_LOGINS: 'we-daemon-bot,web-everything' },
+      // The daemon posts as the App, so its comments carry the type and number GitHub names.
+      env: { WE_AUTOMATION_LOGINS: 'web-everything', FAKE_GH_ACTOR: 'web-everything' },
       setup(w) {
         // The cited card exists in the checkout the ceremony runs from (this sim clone carries no backlog/ of its
         // own; excluded locally so the clone stays clean for the daemon's own invariants).

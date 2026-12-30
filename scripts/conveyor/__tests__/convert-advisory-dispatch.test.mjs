@@ -8,6 +8,7 @@ import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { tmpdir } from 'node:os';
 import { drainScoredGit } from '../../__tests__/fixtures/drain-scored-git.mjs';
+import { createGhProvider } from '../../lib/review-label-provider.mjs';
 import {
   TARGETED_CHECK_SHAPE, buildTargetedCheckMandate, buildTargetedCheckInput, runTargetedCheck,
   planConvertAdvisoryEffects, dispatchConvertAdvisory, fetchTestGamingDiffEvidence, resolveTargetedCheckEvidence,
@@ -369,6 +370,24 @@ describe('dispatchConvertAdvisory (IO shell, injected)', () => {
     expect(result.addLabel).toBeNull();
     expect(p.calls.setLabels).toHaveLength(0); // no add, and review:awaiting-advisory was never present here
     expect(result.body).toContain('**Advisory outcome:** `inconclusive`');
+  });
+
+  it('decides on the account in the provider read: a note from another account under our login is not ours', async () => {
+    const forged = renderConvertedAdvisoryNote({
+      repo: 'web-everything/web-everything', pr: 2766, headSha: HEAD, acceptComment, escalation,
+      targetedCheckAnswer: { verdict: 'accept', note: 'ok' },
+    });
+    const listed = [{ id: 'IC_convert_forged', body: forged, author: { login: 'web-everything' } }];
+    const exec = (args) => JSON.stringify(args[0] === 'pr'
+      ? { headRefOid: HEAD, state: 'OPEN', comments: listed, labels: [{ name: 'review:human' }] }
+      : { data: { repository: { nameWithOwner: 'web-everything/web-everything' },
+        nodes: [{ id: 'IC_convert_forged', author: { __typename: 'User', databaseId: 1 } }] } });
+    const p = { ...createGhProvider({ exec }), postComment: vi.fn(), setLabels: vi.fn() };
+    const result = await dispatchConvertAdvisory(d, {
+      repo: 'web-everything/web-everything', provider: p, runJudge: vi.fn(), fetchEvidence: fakeUnavailableEvidence(),
+    });
+    expect(result.skipped).toBeUndefined();
+    expect(p.postComment).toHaveBeenCalledTimes(1);
   });
 
   it('IDEMPOTENT: a head that already carries the converted note is a no-op — no post, no label write, no judge call, no evidence fetch', async () => {

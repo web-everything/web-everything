@@ -3,6 +3,7 @@
  * (the #4389 isolation harness). Proves the merge-site wiring, not just the pure rule: a stale-pass PR is never
  * handed to `gh pr merge`, a fresh one merges unchanged, and with the hook off both merge (today).
  */
+import { gqlAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { daemonAppEnv } from './fixtures/daemon-app-env.mjs';
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -125,7 +126,7 @@ function runCli({ capabilityOff = false, hookOn, seedRefreshed = null, ages = [[
     for (const [name, code] of [['gh', fakeGh], ['git', mainFixPr ? fakeGitCouple : fakeGit.replace('fixture/drain-mq.git', capabilityOff ? 'longshoreai/longshore.git' : 'web-everything/web-everything.git')]]) writeFileSync(join(bin, name), code, { mode: 0o755 });
     const fixture = join(dir, 'prs.json');
     const head = number => approvedHeadPlan ? 'a'.repeat(40) : fixtureOid(`sha-${number}`);
-    const comments = approvedHeadPlan ? [{ author: { login: 'chalbert' }, createdAt: iso(60), body: `<!-- reviewed-sha: ${head()} -->\n<!-- cleared-human: operator -->` }] : [];
+    const comments = approvedHeadPlan ? [{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: iso(60), body: `<!-- reviewed-sha: ${head()} -->\n<!-- cleared-human: operator -->` }] : [];
     const cwd = join(dir, 'local');
     mkdirSync(cwd);
     // Every clone read is synthetic and owned by this fixture, including origin validation.
@@ -408,7 +409,7 @@ function runCouple({ implPassAges, carrierPassAges, secondImplPassAges = null, e
     // A cross-repo couple is always escalated for review; the carrier carries the human clearance for ITS head
     // (label + a trusted reviewed-sha marker), which is what the real drain requires before it will land it.
     const accepted = (number) => ({ labels: [{ name: 'ready-to-merge' }, { name: 'review:accepted' }],
-      comments: [{ body: `Reviewed.\n<!-- reviewed-sha: ${sha(number)} -->`, viewerDidAuthor: true, author: { login: 'web-everything' }, createdAt: iso(60) }] });
+      comments: [{ body: `Reviewed.\n<!-- reviewed-sha: ${sha(number)} -->`, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: iso(60) }] });
     const pr = (number, headRefName, ages, extra = {}) => ({
       number, title: `couple ${number}`, body: 'A real summary.', headRefName, baseRefName: 'main', baseRefOid: 'b'.repeat(40), headRefOid: sha(number),
       mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'test', conclusion: 'SUCCESS', status: 'COMPLETED' }],

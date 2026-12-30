@@ -44,7 +44,7 @@ const stage = (root) => {
   copyFileSync(join(dirname(LEAF), 'marker-authorship.mjs'), join(root, 'lib/marker-authorship.mjs'));
   // PR #4834 — `marker-authorship.mjs` / `stand-down.mjs` now import `../lib/github-app-identity.mjs` (the
   // automation-login list), which pulls in more leaves — stage the whole chain, same failure mode as above.
-  for (const f of ['github-app-identity.mjs', 'our-account.mjs', 'settings-files.mjs', 'policy-cascade.mjs', 'settings-safe-direction.mjs', 'operator-override-reader.mjs', 'under-test.mjs', 'under-test.cjs', 'github-app-installations.mjs']) {
+  for (const f of ['github-app-identity.mjs', 'our-account.mjs', 'settings-files.mjs', 'policy-cascade.mjs', 'settings-safe-direction.mjs', 'operator-override-reader.mjs', 'comment-accounts.mjs', 'under-test.mjs', 'under-test.cjs', 'github-app-installations.mjs']) {
     copyFileSync(join(dirname(LEAF), f), join(root, 'lib', f));
   }
   // card 89 S1 — daemon-last-good.mjs now imports the daemon-clone-layout leaf (logical clone identity).
@@ -132,7 +132,7 @@ describe('operator-queue CLI entry guard', () => {
     const prs = ['review:human', 'review:accepted'].map((label, index) => ({
       number: index + 1, title: `PR ${index + 1}`, headRefOid: head, mergeable: 'MERGEABLE',
       labels: [{ name: label }, { name: 'advisory:accepted' }],
-      comments: [{ author: { login: 'web-everything' },
+      comments: [{ author: { login: 'web-everything', type: 'Bot', id: 332649731 },
         body: `**Verdict:** accept\n**Advisory outcome:** accept\nNet basis: \`${'a'.repeat(40)}..${head}\`` }],
       statusCheckRollup: label === 'review:human' ? []
         : [{ name: 'merge-gate', status: 'COMPLETED', conclusion: 'FAILURE' }],

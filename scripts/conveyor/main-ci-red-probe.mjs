@@ -5,6 +5,7 @@
  * inherit the dispatch graph in their import closure.
  */
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
+import { withAuthorAccounts } from '../lib/comment-accounts.mjs';
 import { getRequiredStatusChecks } from '../lib/required-status-checks.mjs';
 import { isGhDeferred } from '../lib/gh-deferred.mjs';
 import { ciJobLogApiArgs } from '../lib/gh-ci-log.mjs';
@@ -252,9 +253,9 @@ export function readFixPrCi(pr, { exec = execFileSyncThrottled, repoSlug = DEFAU
 /** Open PRs for the owner check, or `null` when unreadable or possibly cut off (= ownership unknown). */
 export function readOpenPrsForOwner({ exec = execFileSyncThrottled, repoSlug = DEFAULT_REPO_SLUG } = {}) {
   try {
-    const rows = ghJson(exec, ['pr', 'list', '--repo', repoSlug, '--state', 'open', '--limit', String(OPEN_PR_LIMIT), '--json', 'number,title,body,headRefName,headRefOid,createdAt,state,author,labels']);
+    const rows = ghJson(exec, ['pr', 'list', '--repo', repoSlug, '--state', 'open', '--limit', String(OPEN_PR_LIMIT), '--json', 'number,title,body,headRefName,headRefOid,createdAt,state,author,labels,id']);
     if (!Array.isArray(rows) || rows.length >= OPEN_PR_LIMIT) return null;
-    return rows;
+    return withAuthorAccounts(rows, { gh: (args) => ghJson(exec, args), repo: repoSlug });
   } catch { return null; }
 }
 

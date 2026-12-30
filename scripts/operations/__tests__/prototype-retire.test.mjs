@@ -52,7 +52,7 @@ function ghStub({ heads = {}, views = {}, xrefs = {}, fail = false } = {}) {
 
 /** A merged cross-referencing PR of this repo, merged into main at `mergeCommit`. */
 const src = (number, body, mergeCommit) => ({ number, merged: true, body, baseRefName: 'main',
-  author: { login: 'web-everything' }, mergedAt: '2026-11-01T01:00:00Z', lastEditedAt: null, editor: null,
+  author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, mergedAt: '2026-11-01T01:00:00Z', lastEditedAt: null, editor: null,
   repository: { nameWithOwner: 'web-everything/web-everything' }, mergeCommit: { oid: mergeCommit } });
 const plan = (r, rows, gh) => planRetirements({ rows, git: r.git, gh, repo: 'web-everything/web-everything' });
 
@@ -232,9 +232,9 @@ describe('planRetirements', () => {
   });
 
   it.each([
-    [{ login: 'web-everything' }, null, null],
-    [{ login: 'chalbert' }, '2026-11-01T02:00:00Z', { login: 'chalbert' }],
-    [{ login: 'web-everything[bot]' }, '2026-11-01T00:00:00Z', { login: 'outside-contributor' }],
+    [{ login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, null, null],
+    [{ login: 'chalbert', __typename: 'User', databaseId: 760299 }, '2026-11-01T02:00:00Z', { login: 'chalbert', __typename: 'User', databaseId: 760299 }],
+    [{ login: 'web-everything[bot]', type: 'Bot', id: 332649731 }, '2026-11-01T00:00:00Z', { login: 'outside-contributor' }],
   ])('accepts trusted superseders and reads GitHub authorship and edit evidence (%j)', (author, lastEditedAt, editor) => {
     const r = repo();
     const base = r.ok('rev-parse', 'HEAD');
@@ -248,8 +248,8 @@ describe('planRetirements', () => {
     });
     expect(plan(r, [{ ref: 'lane/old', pr: null }], gh)[0]).toMatchObject({ action: 'retire', reason: 'superseded' });
     const query = calls.find((args) => args[0] === 'api').find((arg) => arg.startsWith('query='));
-    expect(query).toMatch(/author\s*\{\s*login\s*\}/);
-    expect(query).toMatch(/editor\s*\{\s*login\s*\}/);
+    expect(query).toMatch(/author\s*\{__typename login \.\.\. on Bot\{databaseId\} \.\.\. on User\{databaseId\}\}/);
+    expect(query).toMatch(/editor\s*\{__typename login \.\.\. on Bot\{databaseId\} \.\.\. on User\{databaseId\}\}/);
     expect(query).toContain('mergedAt');
     expect(query).toContain('lastEditedAt');
   });

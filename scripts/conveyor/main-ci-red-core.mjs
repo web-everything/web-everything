@@ -21,20 +21,16 @@
 
 import { SPEC_TESTS_MARKER } from '../lib/lane-verify.mjs';
 import { createHash } from 'node:crypto';
-import { isTrustedMarkerAuthor, AUTOMATION_LOGINS } from '../lib/marker-authorship.mjs';
+import { carriesAccount, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { isNonCodeFile } from '../lib/merge-queue-affected.mjs';
 import { parsePushBeforeGate } from '../lib/fix-push-policy.mjs';
 
 /**
- * Is this PR's AUTHOR the conveyor or the operator? `gh pr list --json author` reports the conveyor's GitHub App as
- * `{is_bot:true, login:"app/web-everything"}` (read live 2026-10-09 on #4522 / #4527 / #4532), while comments carry
- * `web-everything` — so an `app/<slug>` login counts when `<slug>` is an automation login. The operator's login is
- * NOT accepted in the `app/` form (anyone can register an app slug). No author = no trust. PURE.
+ * Is this PR's AUTHOR the conveyor or the operator? Decided by the account GitHub names (type and number), which the
+ * reader adds to the row. No account number = no trust. PURE.
  */
 export function isTrustedPrAuthor(pr) {
-  const login = typeof pr?.author?.login === 'string' ? pr.author.login.trim().toLowerCase() : '';
-  if (login.startsWith('app/')) return AUTOMATION_LOGINS.includes(login.slice(4)) || AUTOMATION_LOGINS.includes(`${login.slice(4)}[bot]`);
-  return isTrustedMarkerAuthor({ author: { login } });
+  return carriesAccount(pr) && isTrustedMarkerAuthor({ author: pr.author });
 }
 
 export const MINUTE = 60_000;

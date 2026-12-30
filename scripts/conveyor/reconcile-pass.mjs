@@ -1627,7 +1627,8 @@ export function hydrateChecks(prs,{ repo, requiredChecks, readChecks, defaultBra
       const why = basePrNumber !== null
         ? `stacked on ${pr.baseRefName} (PR #${basePrNumber}) — required checks run once PR #${basePrNumber} lands and the drain retargets this PR to ${defaultBranch}`
         : `stacked on ${pr.baseRefName} — no open PR owns this base branch; retarget to ${defaultBranch} or restore the base PR`;
-      notes.push({ kind: basePrNumber !== null ? 'stacked-awaiting-base' : 'stacked-base-orphaned',
+      // A PR left out of an incomplete read may be the one that owns the base: say nothing about an orphan then.
+      if (basePrNumber !== null || prs.discoveryIncomplete !== true) notes.push({ kind: basePrNumber !== null ? 'stacked-awaiting-base' : 'stacked-base-orphaned',
         prNumber: pr.number, baseRefName: pr.baseRefName, basePrNumber, why, text: `PR #${pr.number}: ${why}` });
       ready.push(pr);
       continue;

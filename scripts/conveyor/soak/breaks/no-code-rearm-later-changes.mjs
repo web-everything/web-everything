@@ -17,7 +17,7 @@ export default {
   },
   async run() {
     const head = 'a'.repeat(40);
-    const c = (id, body) => ({ id, body, author: { login: 'chalbert' } });
+    const c = (id, body) => ({ id, body, author: { login: 'chalbert', type: 'User', id: 760299 } });
     const verdict = c('verdict', `🔁 review — changes requested\n\nFix defect\n<!-- reviewed-sha: ${head} -->`);
     const comments = [verdict, c('begin', `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/x\` at \`${head}\``),
       c('stop', buildStandDownComment({ reason: 'needs-judgment', detail: 'Code owed?', head })),

@@ -14,7 +14,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const REPO_ROOT = resolve(fileURLToPath(import.meta.url), '..', '..', '..', '..', '..');
 
 const HEAD = '4e4a927e9aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', type: 'Bot', id: 332649731 };
+const OPERATOR = { login: 'chalbert', type: 'User', id: 760299 };
 
 export default {
   id: 'operator-rearm-answer-deadlock',
@@ -38,18 +39,18 @@ export default {
     const restBegin = { ...begin, author: undefined, user: BOT, id: 1, node_id: 'IC_begin' };
     const restStop = { ...stop, author: undefined, user: BOT, id: 4242, node_id: stop.id };
     const restAnswer = (user) => ({ body: answer(user).body, user, id: 4300, node_id: 'IC_answer' });
-    if (decideEmptyFixRound({ comments: [restBegin, restStop, restAnswer({ login: 'chalbert' })], liveHead: HEAD }).empty) {
+    if (decideEmptyFixRound({ comments: [restBegin, restStop, restAnswer(OPERATOR)], liveHead: HEAD }).empty) {
       violations.push({ invariant: 'rest-operator-answer-ignored', detail: 'REST user and node_id did not match the human answer built for the GraphQL stand-down ID' });
     }
-    for (const user of [{ login: 'outsider' }, { login: 'chalbert', type: 'Bot' }, { login: 'chalbert', is_bot: true }]) {
+    for (const user of [{ login: 'outsider', type: 'User', id: 4242 }, { ...OPERATOR, type: 'Bot' }, { ...OPERATOR, is_bot: true }, { ...OPERATOR, id: 4242 }]) {
       if (!decideEmptyFixRound({ comments: [restBegin, restStop, restAnswer(user)], liveHead: HEAD }).empty) {
         violations.push({ invariant: 'rest-untrusted-answer-honoured', detail: `REST answer from ${JSON.stringify(user)} waived the operator relay author check` });
       }
     }
-    if (!decideEmptyFixRound({ comments: [restBegin, restStop, restAnswer({ login: 'chalbert' }), restBegin], liveHead: HEAD }).empty) {
+    if (!decideEmptyFixRound({ comments: [restBegin, restStop, restAnswer(OPERATOR), restBegin], liveHead: HEAD }).empty) {
       violations.push({ invariant: 'rest-fixer-empty-round-rearmed', detail: 'a REST fix-begin after the answer on the same head was waived' });
     }
-    if (decideEmptyFixRound({ comments: [begin, stop, answer({ login: 'chalbert' })], liveHead: HEAD }).empty) {
+    if (decideEmptyFixRound({ comments: [begin, stop, answer(OPERATOR)], liveHead: HEAD }).empty) {
       violations.push({ invariant: 'operator-answer-ignored', detail: 'a human operator rearm-review answer still left the unchanged head refused' });
     }
     for (const [alreadyAnswered, login] of [[false, 'web-everything'], [true, 'web-everything'],
@@ -64,7 +65,7 @@ export default {
         if (args[1] === 'view') return JSON.stringify(snapshot);
         if (args[0] !== 'pr' || args[1] !== 'comment') throw new Error(`unexpected fixture call: ${JSON.stringify(args)}`);
         posts += 1;
-        comments.push({ id: 'IC_relay', author: { login }, body: args[args.indexOf('--body') + 1] });
+        comments.push({ id: 'IC_relay', author: { ...BOT, login }, body: args[args.indexOf('--body') + 1] });
         return 'posted';
       };
       const argv = ['6748', '--repo=o/r', '--reason=No code owed', '--actor=chalbert', '--channel=chat', '--disposition=rearm-review'];
@@ -80,7 +81,7 @@ export default {
         violations.push({ invariant: 'operator-relay-answer-replayed', detail: 'relay posted twice or waived a later empty fix round' });
       }
     }
-    if (!decideEmptyFixRound({ comments: [begin, stop, answer({ login: 'chalbert' }), begin], liveHead: HEAD }).empty) {
+    if (!decideEmptyFixRound({ comments: [begin, stop, answer(OPERATOR), begin], liveHead: HEAD }).empty) {
       violations.push({ invariant: 'fixer-empty-round-rearmed', detail: 'a fix-begin after the answer on the same head was waived' });
     }
     return { violations };

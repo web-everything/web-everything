@@ -149,6 +149,7 @@
 
 import { planningRead, PLANNING_SNAPSHOT_ENV } from '../lib/planning-snapshot.mjs';
 import { childFailure } from '../lib/child-failure.mjs';
+import { parsedGh, withCommentAccounts } from '../lib/comment-accounts.mjs';
 import { mintSessionSlug } from './session-slug.mjs';
 import { normNum } from './queue-store.mjs';
 import { capToConcurrency, resolveMaxConcurrentLanes } from '../lib/lane-concurrency.mjs';
@@ -453,6 +454,52 @@ function isCiHealTarget(prRow) {
   if (isRedCi(prRow) && wasGreenAtOpen(labels)) return true; // red required check on a PR that was green at open
   if (isBehind(prRow) && isReviewParked(labels)) return true; // not-landable BEHIND — the case #2183 leaves unhealed
   return false;
+}
+
+/**
+ * DURABLE retry-cap floors: ONE `gh pr view … --json comments` per PR that is EITHER a `review:changes` bounce (fix-loop
+ * floor, #2643) OR a CI-heal target (CI-heal floor, #2666). Both floors read the SAME comment thread, so a single read
+ * serves both counters. Both are RARE (a red / bounced PR), so this adds no per-tick gh cost in the common all-green case.
+ * A failed comment read leaves the floor unset (the in-session tally still binds). Comments that were read but whose
+ * accounts were not leave the count unknown: that PR is returned in `repairHeldPrs`, and this tick starts no repair for it.
+ * @param {{prs?:object[], repo?:string, exec:Function, countRearmComments:Function, time?:Function}} o
+ * @returns {{prRearmCounts:object, prCiHealCounts:object, prCiHealRefunds:object, repairHeldPrs:number[]}}
+ */
+export function readRepairFloors({ prs, repo, exec, countRearmComments, time = (_name, fn) => fn() }) {
+  const prRearmCounts = {};
+  const prCiHealCounts = {};
+  const prCiHealRefunds = {};
+  const repairHeldPrs = [];
+  for (const p of Array.isArray(prs) ? prs : []) {
+    const labels = Array.isArray(p?.labels) ? p.labels : [];
+    const wantsRearm = p?.prNumber && labels.includes('review:changes');
+    const wantsCiHeal = p?.prNumber && isCiHealTarget(p);
+    if (!wantsRearm && !wantsCiHeal) continue;
+    // Best-effort, NON-fatal (unlike `runJson`, which exits the tick on error): a single PR's comment read must
+    // never kill the whole tick.
+    // Thread `--repo` exactly as the state read does: without it, `gh pr view` resolves the repo from
+    // cwd, so in explicit-`--repo` mode every read would 404 → floor 0 → the durable cap silently drops (the very
+    // restart bug this fixes, re-exposed for that invocation).
+    const prViewArgs = ['pr', 'view', String(p.prNumber), '--json', 'comments'];
+    if (typeof repo === 'string') { prViewArgs.push(`--repo=${repo}`); }
+    try {
+      // #x5n4zn3 — was bare (no timeout); best-effort per-PR read, so a bound here just means one PR's
+      // floor stays unset instead of the whole tick stalling on it.
+      const raw = time('prCommentReadsMs', () => exec('gh', prViewArgs,
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024, timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL' }));
+      const listed = JSON.parse(raw)?.comments;
+      let comments;
+      try { comments = withCommentAccounts(listed, { gh: parsedGh(exec) }); }
+      catch (e) { repairHeldPrs.push(Number(p.prNumber)); throw e; }
+      if (wantsRearm) prRearmCounts[p.prNumber] = countRearmComments(comments);
+      if (wantsCiHeal) {
+        const floor = ciHealFloorFromComments(comments);
+        prCiHealCounts[p.prNumber] = floor.count;
+        prCiHealRefunds[p.prNumber] = floor.refunded;
+      }
+    } catch { /* leave the floor unset — the in-session tally still guards the cap */ }
+  }
+  return { prRearmCounts, prCiHealCounts, prCiHealRefunds, repairHeldPrs };
 }
 
 /** The set of item nums (normalized) that are cleared-for-build (`buildQueued`) in the tick's `state.queue`. */
@@ -1230,7 +1277,7 @@ export function buildStatusLine({ queue = [], lanes = [], prs = [], health = {},
  * }} input
  * @returns {{ decisions:object, nextState:object }}
  */
-export function planTick({ state = {}, plan = {}, freeLanes = [], bookkeeping = {}, signals = {}, prRearmCounts = {}, prCiHealCounts = {}, prCiHealRefunds = {}, admission = {}, liveAgentSessions = [], config = {}, now = null, lastOperatorTurn = null, dispatchPaused = false, dispatchPausedKinds = null, dispatchPausedReason = null, loadAdmission = {}, queueAdmission = null, itemSizes = {} } = {}) {
+export function planTick({ state = {}, plan = {}, freeLanes = [], bookkeeping = {}, signals = {}, prRearmCounts = {}, prCiHealCounts = {}, prCiHealRefunds = {}, repairHeldPrs = [], admission = {}, liveAgentSessions = [], config = {}, now = null, lastOperatorTurn = null, dispatchPaused = false, dispatchPausedKinds = null, dispatchPausedReason = null, loadAdmission = {}, queueAdmission = null, itemSizes = {} } = {}) {
   // THE PAUSE, RESOLVED PER KIND (epic #3383). `pausedKinds` is the concrete list this tick holds: `[]` when
   // nothing is paused, all six when the marker declares no scope (an old-format `{paused:true}` file, or any
   // caller that still passes only the boolean — both keep holding everything, unchanged), or exactly the
@@ -1632,9 +1679,12 @@ export function planTick({ state = {}, plan = {}, freeLanes = [], bookkeeping = 
   // 6. FIX spawns — conveyor-launched `review:changes` PRs, gated by in-flight test + retry cap; consume lanes.
   //    #3609 — held by the same manual dispatch-pause as step 4; `fixAttempts` passes through UNCHANGED (no new
   //    attempt is spawned to count) rather than being recomputed by `planFixSpawns`.
+  // A PR in `repairHeldPrs` has no durable count this tick, so neither repair loop starts anything for it.
+  const repairHeld = new Set((Array.isArray(repairHeldPrs) ? repairHeldPrs : []).map(Number));
+  const repairPrs = prs.filter((p) => !repairHeld.has(Number(p?.prNumber)));
   const fixPlanRaw = kindPaused('fix')
     ? { spawns: [], newGuards: [], fixAttempts, consumedLanes: [], notes: [] }
-    : planFixSpawns({ prs, launchedNums, liveFixGuards: fix.live, fixAttempts, prRearmCounts, retryCap: cfg.fixRetryCap, availableLanes, tick, now });
+    : planFixSpawns({ prs: repairPrs, launchedNums, liveFixGuards: fix.live, fixAttempts, prRearmCounts, retryCap: cfg.fixRetryCap, availableLanes, tick, now });
   // Card xkyw1x4 — queue-cap on fix spawns: a held fix gives its lane back and records no guard.
   const fixQueue = applyQueueCapToSpawns(fixPlanRaw, 'fix', queueBudget);
   const fixPlan = fixQueue.plan;
@@ -1648,7 +1698,7 @@ export function planTick({ state = {}, plan = {}, freeLanes = [], bookkeeping = 
   //    #3609 — held by the same manual dispatch-pause as steps 4/6; `ciHealAttempts` passes through UNCHANGED.
   const ciHealPlanRaw = kindPaused('ci-heal')
     ? { spawns: [], newGuards: [], ciHealAttempts, consumedLanes: [], notes: [] }
-    : planCiHealSpawns({ prs, launchedNums, liveCiHealGuards: ciHeal.live, ciHealAttempts, prCiHealCounts, prCiHealRefunds, retryCap: cfg.ciHealRetryCap, availableLanes, tick, now });
+    : planCiHealSpawns({ prs: repairPrs, launchedNums, liveCiHealGuards: ciHeal.live, ciHealAttempts, prCiHealCounts, prCiHealRefunds, retryCap: cfg.ciHealRetryCap, availableLanes, tick, now });
   // Card xkyw1x4 — queue-cap on CI-heal spawns. planCiHealSpawns bumps the attempt count at plan time, so a held
   // heal also gets its PR's prior count back (a held heal is not an attempt).
   const ciHealQueue = applyQueueCapToSpawns(ciHealPlanRaw, 'ci-heal', queueBudget);
@@ -2186,40 +2236,9 @@ async function main(argv) {
   // never bind on a fresh conveyor. Only `review:changes` PRs are read (rare), so it adds no per-tick gh cost in
   // the common case; a comment read that fails is best-effort (floor 0 — the in-session tally still guards).
   const { countRearmComments } = await import('./rearm-review.mjs');
-  const prRearmCounts = {};
-  const prCiHealCounts = {};
-  const prCiHealRefunds = {};
-  // ONE `gh pr view … --json comments` per PR that is EITHER a `review:changes` bounce (fix-loop floor, #2643) OR a
-  // CI-heal target (CI-heal floor, #2666). Both durable floors read the SAME comment thread, so a single read serves
-  // both counters — a red/BEHIND PR that is also `review:changes` is owned by the fix loop, but reading its comments
-  // once and counting both markers costs nothing extra. Both are RARE (a red / bounced PR), so this adds no per-tick
-  // gh cost in the common all-green case.
-  for (const p of Array.isArray(state?.prs) ? state.prs : []) {
-    const labels = Array.isArray(p?.labels) ? p.labels : [];
-    const wantsRearm = p?.prNumber && labels.includes('review:changes');
-    const wantsCiHeal = p?.prNumber && isCiHealTarget(p);
-    if (!wantsRearm && !wantsCiHeal) continue;
-    // Best-effort, NON-fatal (unlike `runJson`, which exits the tick on error): a single PR's comment read must
-    // never kill the whole tick — on failure the floor stays unset (0) and the in-session tally still binds.
-    // Thread `--repo` exactly as the state read does (line above): without it, `gh pr view` resolves the repo from
-    // cwd, so in explicit-`--repo` mode every read would 404 → floor 0 → the durable cap silently drops (the very
-    // restart bug this fixes, re-exposed for that invocation).
-    const prViewArgs = ['pr', 'view', String(p.prNumber), '--json', 'comments'];
-    if (typeof flags.repo === 'string') { prViewArgs.push(`--repo=${flags.repo}`); }
-    try {
-      // #x5n4zn3 — was bare (no timeout); best-effort per-PR read, so a bound here just means one PR's
-      // floor stays unset instead of the whole tick stalling on it.
-      const raw = time('prCommentReadsMs', () => execFileSync('gh', prViewArgs,
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024, timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL' }));
-      const comments = JSON.parse(raw)?.comments;
-      if (wantsRearm) prRearmCounts[p.prNumber] = countRearmComments(comments);
-      if (wantsCiHeal) {
-        const floor = ciHealFloorFromComments(comments);
-        prCiHealCounts[p.prNumber] = floor.count;
-        prCiHealRefunds[p.prNumber] = floor.refunded;
-      }
-    } catch { /* leave the floor unset — the in-session tally still guards the cap */ }
-  }
+  const { prRearmCounts, prCiHealCounts, prCiHealRefunds, repairHeldPrs } = readRepairFloors({
+    prs: state?.prs, repo: flags.repo, exec: execFileSync, countRearmComments, time,
+  });
 
   // #3461 — the admission queue's live `status` read. Best-effort (`runJson` exits the whole tick on failure,
   // which a still-forming `.admission` dir before the first heavy command ever ran must NOT trigger) — a read
@@ -2320,7 +2339,7 @@ async function main(argv) {
 
   // epic #3383 — dispatchPausedKinds carries the manual-pause marker's KIND SCOPE through verbatim (`null` =
   // blanket pause); dropping it here would silently re-widen a scoped pause back to holding all six kinds.
-  const out = planTick({ state, plan, freeLanes, bookkeeping, signals, prRearmCounts, prCiHealCounts, prCiHealRefunds, admission, liveAgentSessions, config, now: Date.now(), lastOperatorTurn, dispatchPaused, dispatchPausedKinds, dispatchPausedReason, loadAdmission, queueAdmission, itemSizes });
+  const out = planTick({ state, plan, freeLanes, bookkeeping, signals, prRearmCounts, prCiHealCounts, prCiHealRefunds, repairHeldPrs, admission, liveAgentSessions, config, now: Date.now(), lastOperatorTurn, dispatchPaused, dispatchPausedKinds, dispatchPausedReason, loadAdmission, queueAdmission, itemSizes });
   // Always expose the observed phase costs, including in the builder log; the pure decision is unchanged.
   out.decisions.timings = timings;
   if (lanePoolError) out.decisions.lanePoolError = lanePoolError;

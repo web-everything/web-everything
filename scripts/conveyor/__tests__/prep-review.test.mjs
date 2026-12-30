@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import {
   resolvePrepReviewMode, readPrepReviewModel, prepareCardOnly, readScopeEntries, readDoneWhen, executableCommands,
@@ -14,7 +15,7 @@ const edge = EDGE_CASE_CLASSES.map((c, i) => `${i + 1}. **${c.label}** — handl
 const card = ({ scope = '["we:scripts/real.mjs"]', done = '1. **Executable** — `node scripts/x.test.mjs` fails before and passes after.', edgeBlock = `## Edge cases this change must handle\n\n${edge}\n` } = {}) =>
   `---\nscope: ${scope}\nstatus: open\n---\n\n# T\n\n## Done when\n\n${done}\n\n${edgeBlock}`;
 const exists = (p) => p === 'scripts/real.mjs';
-const bot = { author: { login: 'web-everything[bot]' } };
+const bot = { author: { login: 'web-everything[bot]', __typename: 'Bot', databaseId: 332649731 } };
 
 const prepPr = (over = {}) => ({
   number: 4999, headRefName: 'lane/4382-prepare-item-ci', headRefOid: 'a'.repeat(40),
@@ -487,15 +488,40 @@ describe('the per-tick model budget counts attempts, not only successes', () => 
   });
 });
 
+describe('a listed row that names the author by login only', () => {
+  const row = prepPr({ author: { login: 'web-everything' }, isCrossRepository: false });
+  it('has the account read before the author is trusted', async () => {
+    const read = vi.fn(() => ({ author: bot.author, isCrossRepository: false }));
+    expect((await reviewPreparePr(row, mkDeps({ readPrAuthor: read }).deps)).reviewed).toBe(true);
+    expect(read).toHaveBeenCalledTimes(1);
+    const nameOnly = mkDeps({ readPrAuthor: () => ({ author: { login: 'web-everything' }, isCrossRepository: false }) });
+    expect(await reviewPreparePr(row, nameOnly.deps)).toEqual({ skipped: 'untrusted-author' });
+  });
+});
+
 describe('the IO adapter reads the PR author safely', () => {
+  it('reads the account GitHub names along with the login, and an unreadable account is not trusted', async () => {
+    const { makePrepReviewDeps } = await import('../prep-review-io.mjs');
+    const listed = { id: 'PR_accounts_1', author: { login: 'app/web-everything' }, isCrossRepository: false };
+    const account = { __typename: 'Bot', databaseId: 332649731 };
+    const exec = vi.fn((_file, args) => JSON.stringify(args[0] === 'api' ? { data: { repository: { nameWithOwner: 'o/r' }, nodes: [{ id: listed.id, author: account }] } } : listed));
+    const io = makePrepReviewDeps({ root: '.', env: {}, exec, judge: vi.fn(), provider: {}, checkAlreadyDone: async () => ({}) });
+    expect(io.readPrAuthor({ number: 4902 }, 'o/r').author).toEqual({ login: 'app/web-everything', ...account });
+    const down = vi.fn((_file, args) => {
+      if (args[0] === 'api') throw new Error('gh down');
+      return JSON.stringify({ ...listed, id: 'PR_accounts_2' });
+    });
+    const held = makePrepReviewDeps({ root: '.', env: {}, exec: down, judge: vi.fn(), provider: {}, checkAlreadyDone: async () => ({}) });
+    expect(() => held.readPrAuthor({ number: 4903 }, 'o/r')).toThrow('gh down');
+  });
   it('builds an argv-only gh call, refuses an unsafe ref, and reads each PR once', async () => {
     const { makePrepReviewDeps } = await import('../prep-review-io.mjs');
-    const exec = vi.fn(() => JSON.stringify({ author: { login: 'web-everything' }, isCrossRepository: false }));
+    const exec = vi.fn(() => JSON.stringify({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, isCrossRepository: false }));
     const io = makePrepReviewDeps({ root: '.', env: {}, exec, judge: vi.fn(), provider: {}, checkAlreadyDone: async () => ({}) });
-    expect(io.readPrAuthor({ number: 4901 }, 'o/r')).toEqual({ author: { login: 'web-everything' }, isCrossRepository: false });
+    expect(io.readPrAuthor({ number: 4901 }, 'o/r')).toEqual({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, isCrossRepository: false });
     io.readPrAuthor({ number: 4901 }, 'o/r');
     expect(exec).toHaveBeenCalledTimes(1);
-    expect(exec.mock.calls[0].slice(0, 2)).toEqual(['gh', ['pr', 'view', '4901', '--repo', 'o/r', '--json', 'author,isCrossRepository']]);
+    expect(exec.mock.calls[0].slice(0, 2)).toEqual(['gh', ['pr', 'view', '4901', '--repo', 'o/r', '--json', 'author,isCrossRepository,id']]);
     for (const [pr, repo] of [[{ number: '4901; rm' }, 'o/r'], [{ number: -1 }, 'o/r'], [{ number: 1 }, 'o/r --web'], [{ number: 1 }, '--x/y'], [{ number: 1 }, 'o/--y'], [null, 'o/r'], [{ number: 1 }, undefined]]) {
       expect(() => io.readPrAuthor(pr, repo)).toThrow(/unsafe PR ref/);
     }
@@ -532,7 +558,7 @@ describe('a PR that keeps failing cannot starve the others', () => {
 
 describe('review round 2 of the self-review: live shapes', () => {
   it('the PR author reads app/<slug> from gh pr view, and still counts as the automation', async () => {
-    const { deps } = mkDeps({ readPrAuthor: () => ({ author: { is_bot: true, login: 'app/web-everything' }, isCrossRepository: false }) });
+    const { deps } = mkDeps({ readPrAuthor: () => ({ author: { is_bot: true, login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 }, isCrossRepository: false }) });
     expect((await reviewPreparePr(prepPr(), deps)).reviewed).toBe(true);
     const stranger = mkDeps({ readPrAuthor: () => ({ author: { login: 'app/evil' }, isCrossRepository: false }) });
     expect(await reviewPreparePr(prepPr(), stranger.deps)).toEqual({ skipped: 'untrusted-author' });

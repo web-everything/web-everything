@@ -36,6 +36,7 @@ import { syncRedTeamStatusLabels } from './red-team-status-labels.mjs';
 import { sweepStuckEntries } from './merge-queue-stuck-dequeue.mjs';
 import { guardEnqueue } from './drain-poison-guard.mjs';
 import { countTrustedLeadingMarker } from './marker-authorship.mjs';
+import { accountFacts, ourAccount } from './our-account.mjs';
 import { appendDaemonEvent } from './daemon-events.mjs';
 import { resolveApprovalLicensesEnqueue, proveHumanOnlyLicense } from './human-only-enqueue-license.mjs';
 import { labelSignature } from './drain-prestage.mjs';
@@ -150,8 +151,9 @@ export function buildClearanceComment(headSha) {
 }
 
 /**
- * Does a TRUSTED clearance comment cover `headSha`? Pure. Only comments whose author login is in
- * `trustedAuthors` count; an empty trust list covers nothing (fail closed). For `we:scripts/merge-gate-check.mjs`.
+ * Does a TRUSTED clearance comment cover `headSha`? Pure. Only comments written by one of our accounts, decided by
+ * the account GitHub names (type and number), and listed in `trustedAuthors` count; a comment read without the number
+ * does not. An empty trust list covers nothing (fail closed). For `we:scripts/merge-gate-check.mjs`.
  * @returns {{coversHead:boolean, reason:string}}
  */
 export function readEnqueueClearance({ comments = [], headSha, trustedAuthors = [] } = {}) {
@@ -159,8 +161,9 @@ export function readEnqueueClearance({ comments = [], headSha, trustedAuthors = 
   if (!headSha) return { coversHead: false, reason: 'no head sha to match' };
   if (!trusted.size) return { coversHead: false, reason: 'no trusted clearance authors configured' };
   for (const c of Array.isArray(comments) ? comments : []) {
-    const login = String(c?.author?.login ?? c?.user?.login ?? '').toLowerCase();
-    if (!trusted.has(login)) continue;
+    const ours = ourAccount(accountFacts(c));
+    if (!ours || !(trusted.has(ours.login) || trusted.has(`${ours.login}[bot]`))) continue;
+    const login = ours.login;
     CLEARANCE_RE.lastIndex = 0;
     let m;
     while ((m = CLEARANCE_RE.exec(String(c?.body ?? ''))) !== null) {

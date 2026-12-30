@@ -96,6 +96,7 @@ import { defaultShimDir, resolveOrgAwareShimDir, pathWithOrgAwareShim } from './
 import { publicationTitle, readMainCard } from './operations/machine-pr-title.mjs';
 import { producerBuildContext, checkpointBuildPr } from './operations/build-pr-authorship.mjs';
 import { execFileSync } from 'node:child_process';
+import { parsedGh, withCommentAccounts } from './lib/comment-accounts.mjs';
 import { hasClosingKeywordRef } from './lib/commit-message-safety.mjs';
 import { readFileSync, realpathSync, appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -1107,7 +1108,9 @@ async function runCli() {
       if (!Array.isArray(value.comments) || (fields !== 'comments' && value.comments.length >= 100)
         || value.comments.some(c => typeof c?.body !== 'string' || !(c.author?.login || c.user?.login)))
         throw new Error('incomplete comment view; operator must inspect the full thread');
-      next.marker = isOperatorParked(value.comments);
+      // An unreadable account throws here, like an incomplete view: the draft state stays unknown and nothing is lifted.
+      // A comments-only read is the complete REST thread, which already names the account.
+      next.marker = isOperatorParked(fields === 'comments' ? value.comments : withCommentAccounts(value.comments, { gh: parsedGh(execFileSync) }));
     }
     if (fields.split(',').includes('state')) {
       next.state = value.state ?? 'unknown';
@@ -1621,7 +1624,7 @@ async function runCli() {
     const finalLabel = humanRequired ? REVIEW_LABELS.human : rubric.label;
     const reasons = [...rubric.reasons, ...roster.reasons];
     let acceptedAtHead = false;
-    try { acceptedAtHead = isAcceptedAtHead(currentLabels, forge.viewPr(prNum, 'comments').comments || [], refSha); } catch { /* read miss: keep today's hold */ }
+    try { acceptedAtHead = isAcceptedAtHead(currentLabels, withCommentAccounts(forge.viewPr(prNum, 'comments').comments || [], { gh: parsedGh(execFileSync) }), refSha); } catch { /* read miss: keep today's hold */ }
     const carried = acceptedAtHead && !!finalLabel && isReviewHoldLabel(finalLabel) && !humanRequired;
     const verdict = carried
       ? { label: null, apply: false, reasons: [], humanRequired, roster, acceptedAtHead: true }

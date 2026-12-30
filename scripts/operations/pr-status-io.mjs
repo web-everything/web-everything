@@ -7,6 +7,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { standDownComments } from '../conveyor/stand-down.mjs';
+import { withCommentAccounts } from '../lib/comment-accounts.mjs';
 
 /** How long a `gh` call may take before it is abandoned. A kill lands as a throw, never as an empty list. */
 export const GH_TIMEOUT_MS = 60 * 1000;
@@ -121,7 +122,8 @@ export function createPrReader({ run = execFileSync, reconcile = false, now = Da
       if (reconcile) {
         const parsed = JSON.parse(gh(commentsArgv({ repo, pr: r.number }), { run }));
         if (!Array.isArray(parsed.comments)) throw new Error('pr-reconcile: unreadable comments');
-        const comments = parsed.comments.map((c) => {
+        // Stand-down evidence counts by the account GitHub names; an unreadable one fails this read, which is reported.
+        const comments = withCommentAccounts(parsed.comments, { gh: (args) => JSON.parse(gh(args, { run })) }).map((c) => {
           if (typeof c?.body !== 'string') throw new Error('pr-reconcile: unreadable comment body');
           // #3383 — `author`/`viewerDidAuthor` MUST survive this normalization: `standDownComments` (and
           // every other durable marker counter) now requires a trusted author
@@ -130,7 +132,7 @@ export function createPrReader({ run = execFileSync, reconcile = false, now = Da
           // gets lost, not merely spoofed), never just close the forgery this item actually targets.
           return {
             body: c.body, createdAt: String(c.createdAt ?? ''), url: String(c.url ?? ''),
-            ...(c.author && typeof c.author === 'object' ? { author: { login: String(c.author.login ?? '') } } : {}),
+            ...(c.author && typeof c.author === 'object' ? { author: { ...c.author, login: String(c.author.login ?? '') } } : {}),
             ...(typeof c.viewerDidAuthor === 'boolean' ? { viewerDidAuthor: c.viewerDidAuthor } : {}),
           };
         });
