@@ -12,7 +12,7 @@ export const samples = [
   'keeps the drawn navigation when it is taken away', 'draws no header without a brand', 'draws no controls without a brand',
   'puts a second navigation round the navigation', 'ignores the config', 'lets the config win over the slots',
   'does not warn about config beside slots', 'takes the content of the page for slots', 'warns about every config',
-  'drops the slotted footer beside config', 'reads config words as markup', 'follows any config address',
+  'drops the slotted footer beside config', 'reads config words as markup', 'follows any config address', 'follows a config address with a login',
   'links no config brand',
   // AS-2: skip
   'makes no skip link', 'shows the skip link always', 'keeps the skip link in sight after the focus left',
@@ -262,6 +262,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return after ? [...list, ...content, ...nav, ...footer] : [...list, ...nav, ...content, ...footer];
   };
 
+  /** Whether RV-6 lets the brand link the address: a web address without a user name or a password. */
+  const mayLink = (href: string) => {
+    if (is('follows any config address')) return true;
+    let url: URL;
+    try { url = new URL(href, address); } catch { return false; }
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    return (!url.username && !url.password) || is('follows a config address with a login');
+  };
   const warned = () => {
     let out = false;
     const text = attr('narrow-below');
@@ -270,15 +278,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (at !== undefined && at !== 'side' && at !== 'header' && !is('does not warn about an unknown nav-place')) out = true;
     if (config && slotted() && !is('does not warn about config beside slots')) out = true;
     if (config && is('warns about every config')) out = true;
-    if (usesConfig() && !/^(\/|https:)/.test(config!.href) && !is('follows any config address')) out = true;
+    if (usesConfig() && !mayLink(config!.href)) out = true;
     return out;
   };
   const brandWords = () => (usesConfig() ? (is('reads config words as markup') ? unmarked(config!.title) : config!.title) : null);
   const brandLink = () => {
     if (!usesConfig() || is('links no config brand')) return null;
     const href = config!.href;
-    if (/^(\/|https:)/.test(href)) return new URL(href, address).href;
-    return is('follows any config address') ? href : null;
+    return mayLink(href) ? new URL(href, address).href : null;
   };
   const navState = () => ({
     opened: opened && !is('forgets what was opened'), typed: is('forgets the typed words') ? '' : typed,

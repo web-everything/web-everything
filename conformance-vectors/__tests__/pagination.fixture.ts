@@ -24,7 +24,7 @@ export const samples = [
   'counts a second press from the page asked for', 'sends no event for a press', 'sends each event twice',
   'keeps the event from bubbling', 'makes links without a param', 'does not take up the property page',
   'makes buttons although there is a param', 'drops the rest of the query', 'keeps the part after the number sign',
-  'adds the parameter beside the old one', 'ends the query at a second question mark',
+  'adds the parameter beside the old one', 'ends the query at a second question mark', 'writes a value back without its encoding',
   'knows the old parameter only by its plain spelling', 'calls the parameter page whatever param says',
   'sends an event when a link is pressed', 'follows a link that the page cancelled', 'cancels the click itself', 'keeps the click from the page',
   'keeps an address on a control that is not available', 'takes the focus from a link that turns unavailable',
@@ -248,7 +248,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const tail = hash !== undefined && is('keeps the part after the number sign') ? `#${hash}` : '';
     // An address on the page's own origin is written without it.
     const origin = is('makes links that lead to another site') ? 'https://elsewhere.example' : '';
-    return `${origin}${path}?${pairs.map((pair) => pair.join('=')).join('&')}${tail}`;
+    // One pair never reads as two: what would divide pairs stays encoded.
+    const safe = (text: string) => (is('writes a value back without its encoding') ? text
+      : text.replace(/[%&#]/g, (sign) => encodeURIComponent(sign)));
+    const query_ = pairs.map(([key, text]) => `${safe(key).replace(/=/g, '%3D')}=${safe(text)}`).join('&');
+    return `${origin}${path}?${query_}${tail}`;
   };
   const goesOf = (on: string): string | null => {
     if (!linked() || !stands(on)) return null;

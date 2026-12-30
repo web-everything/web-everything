@@ -182,6 +182,9 @@ export const paginationSuite: ConformanceVectorSuite = {
     one('a-query-with-signs-in-a-value', [pager({ page: '3', param: 'page' }, { address: '/orders?tag=a?b&page=3&rule=x=y' })], {
       goes: { previous: '/orders?page=2&rule=x=y&tag=a?b', next: '/orders?page=4&rule=x=y&tag=a?b' },
     }),
+    one('a-query-with-an-ampersand-in-a-value', [pager({ page: '3', param: 'page' }, { address: '/orders?tag=a%26z%3Db&page=3' })], {
+      goes: { previous: '/orders?page=2&tag=a%26z=b', next: '/orders?page=4&tag=a%26z=b' },
+    }),
     one('the-old-parameter-in-another-spelling', [pager({ page: '3', param: 'page' }, { address: '/orders?%70age=3&tag=a' })], {
       goes: { previous: '/orders?page=2&tag=a', next: '/orders?page=4&tag=a' },
     }),

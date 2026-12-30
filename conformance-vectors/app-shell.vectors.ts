@@ -111,6 +111,9 @@ export const appShellSuite: ConformanceVectorSuite = {
     frame('config-address-refused', [
       render({}, { slots: [], config: { title: 'Atlas', href: 'javascript:alert(1)' } }),
     ], { brandWords: 'Atlas', brandLink: null, warned: true }),
+    frame('config-address-with-a-login', [
+      render({}, { slots: [], config: { title: 'Atlas', href: 'https://sam:word@atlas.example/' } }),
+    ], { brandWords: 'Atlas', brandLink: null, warned: true }),
 
     // AS-2: skip
     frame('the-first-stop-is-the-skip-link', [render(), read('skipSeen', 'focused'), tab], {

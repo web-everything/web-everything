@@ -371,6 +371,9 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | draws a small button | `large-enough-to-press` | `smallTargets` |
 | draws the button in its own colour | `colours-come-from-named-values` | `ownColours` |
 | gives no part names | `the-part-names-for-styling` | `partNames` |
+| ignores the config | `config-address-with-a-login` | `brandWords` `warned` |
+| follows any config address | `config-address-with-a-login` | `brandLink` `warned` |
+| follows a config address with a login | `config-address-with-a-login` | `brandLink` `warned` |
 
 ## Running them
 
@@ -382,7 +385,7 @@ them. `__tests__/app-shell.vectors.test.ts` runs every case on it and on every f
 | Rule | Cases | Not graded |
 |---|---|---|
 | AS-1 | `with-everything` `without-footer` `footer-taken-away` `without-navigation` `navigation-taken-away-when-narrow` `navigation-taken-away-when-wide` `without-brand` `without-controls` `config-alone-draws` `slots-win-over-config` `one-slot-wins-over-config` `config-with-the-content-of-the-page` | that setting `config` again redraws, and the rest of the older way: the built part's own tests |
-| AS-1 (words and address of `config`) | `config-words-are-words` `config-address-refused` | |
+| AS-1 (words and address of `config`) | `config-words-are-words` `config-address-refused` `config-address-with-a-login` | |
 | AS-2 | `the-first-stop-is-the-skip-link` `the-skip-link-goes-out-of-sight` `the-skip-link-moves-the-focus-only` `tab-goes-on-into-the-content` `the-content-region-is-no-stop` `its-words-in-english` `its-words-in-german` | |
 | AS-3 | `just-above-the-default` `at-the-default` `just-below-the-default` `just-below-a-given-width` `at-a-given-width` `a-width-that-is-no-number-is-narrow-at-799` `a-width-that-is-no-number-is-wide-at-801` `narrow-below-changed` `the-navigation-scrolls-by-itself-and-stays` `nav-place-side` `nav-place-header` `nav-place-header-when-narrow` `nav-place-unknown` `nav-place-changed` `a-nav-label-names-button-and-drawer` `the-controls-stay-in-the-header-when-narrow` `the-button-is-told-closed-and-open` `the-drawer-holds-the-reader` `a-link-closes-the-drawer` | the rest of DW-1 to DW-5: graded by the drawer's own cases |
 | AS-4 | `wide-to-narrow-and-back` `narrow-to-wide-and-back` `open-drawer-when-it-becomes-wide` `the-focus-in-the-drawer-stays-when-wide` `closed-again-after-wide-and-narrow` `the-focus-in-the-navigation-goes-to-the-button` `the-focus-elsewhere-stays-when-narrow` `the-focus-elsewhere-stays-when-wide` `the-focus-on-the-button-goes-into-the-navigation` `the-focus-on-the-drawer-title-goes-into-the-navigation` `the-focus-on-close-goes-into-the-navigation` `the-focus-goes-into-a-navigation-in-the-header` | |

@@ -24,6 +24,9 @@
 {% highlight "html" %}
 <we-file-field id="import" label="Import" accept=".csv" as="button"></we-file-field>
 <script>
-  document.querySelector('#import').addEventListener('change', (event) => load(event.target.files[0]));
+  document.querySelector('#import').addEventListener('change', (event) => {
+    const field = event.target;
+    if (field.files.length && field.validity.valid) load(field.files[0]); // a file that doesn't fit isn't taken
+  });
 </script>
 {% endhighlight %}

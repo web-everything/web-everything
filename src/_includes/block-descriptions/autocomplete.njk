@@ -21,17 +21,25 @@
 <p>Not covered: a value that must be one of the list, several picked ones, asking a server, words marked in bold, a list drawn beside the field all the time. Also not in the rules yet: more suggestions that load at the end of a long list (for this family's <a href="/intents/collection-operations/">advance</a> dimension, the autocomplete's default is <code>auto</code>).</p>
 
 <h3>A find box</h3>
-<p>The page answers each <code>input</code> and goes to what is picked. With <code>mark-first</code>, <kbd>Enter</kbd> goes to the first result, never to one of the text before.</p>
+<p>The page answers each <code>input</code> and goes to what is picked. With <code>mark-first</code>, <kbd>Enter</kbd> goes to the first result, never to one of the text before. A search that fails is answered too: with no suggestions, and with words in <code>status</code> that are seen and said (<a href="#ac-8">AC-8</a>).</p>
 {% highlight "html" %}
 <we-autocomplete id="find" label="Find" type="search" mark-first></we-autocomplete>
 <script type="module">
   const find = document.querySelector('#find');
+  let latest = 0;
   find.addEventListener('input', async () => {
-    const words = find.value;
-    const results = await search(words);
-    if (words !== find.value) return; // a newer input has its own answer
+    const asked = ++latest;
+    let results = [];
+    let words = '';
+    try {
+      results = await search(find.value); // the page's own function
+      if (!results.length) words = 'Nothing found';
+    } catch {
+      words = 'The search failed. Try again.';
+    }
+    if (asked !== latest) return; // a newer input has its own answer
     find.suggestions = results.map((r) => ({ id: r.url, label: r.title, note: r.summary }));
-    find.status = results.length ? '' : 'Nothing found';
+    find.status = words;
   });
   find.addEventListener('suggestion-pick', (event) => {
     const to = new URL(event.detail.id, location.href);

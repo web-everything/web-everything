@@ -33,7 +33,7 @@ const lines = section('## Faulty samples')
 describe('pagination on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(paginationSuite)).not.toThrow();
-    expect(cases).toHaveLength(79);
+    expect(cases).toHaveLength(80);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
