@@ -10,6 +10,7 @@ import * as mqReruns from '../drain-mq-flake-rerun.mjs';
 import * as policyCascade from '../policy-cascade.mjs';
 import * as settingsFiles from '../settings-files.mjs';
 import { scopedScanFiles } from '../repo-scan-tests.mjs';
+import { UNIT_GROUPS } from '../../ci/mq-result-reuse.mjs';
 
 // A merge-queue failed_checks removal whose ONLY failing tests are in the active red-main quarantine
 // earns exactly one retry per head. Everything else (and anything unreadable) stays declined.
@@ -1634,6 +1635,23 @@ describe('merge-queue exact-test extra retry after two failed_checks removals', 
   it.each(['cancelled', 'startup_failure', 'stale', 'action_required'])('ignores newer main %s runs', conclusion => exactFixture(f => {
     f.mainRuns.push({ ...f.runs[900], id: 901, conclusion, created_at: iso(removedAt + 700_000) });
     expectExtraRetry(f);
+  }));
+
+  it('allows the retry with every CI unit group in both runs, and counts the calls left of the 68', () => exactFixture(f => {
+    for (let n = 3; n <= UNIT_GROUPS; n++) {
+      for (const [runId, sha, offset] of [[7, head, 7000], [900, mainSha, 9000]]) {
+        const id = offset + n;
+        f.artifacts[runId].push(artifact(id, n, runId, sha));
+        f.reports[id] = report('passed', `unrelated test ${n}`);
+        f.runJobs[runId].push({ id, name: `test-shard (${n})`, run_id: runId, head_sha: sha,
+          status: 'completed', conclusion: 'success' });
+      }
+    }
+    expect(f.runJobs[7]).toHaveLength(UNIT_GROUPS);
+    expect(f.runJobs[900]).toHaveLength(UNIT_GROUPS);
+    expectExtraRetry(f);
+    // Every group costs one report read per run. The first two gh calls are outside the shared allowance.
+    expect(68 - (f.exec.mock.calls.filter(([command]) => command === 'gh').length - 2)).toBe(12);
   }));
 
   it('allows reassignment to another main shard within a bounded gh budget', () => exactFixture(f => {
