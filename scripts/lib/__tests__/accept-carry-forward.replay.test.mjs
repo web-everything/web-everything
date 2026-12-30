@@ -2,6 +2,7 @@
  * Card xu7kxtt (#5472, ruling P4) — replay fixtures for the accept carry-forward rule and its two consumers:
  * the restamp decision (review-set-label) and the review daemon's carry sweep. Live case: PR #4535, 2026-10-09.
  */
+import { gqlAccount, restAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, beforeEach, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
@@ -133,7 +134,7 @@ describe('guards — anything but a proven-identical net diff falls back to toda
   });
 
   it('a later body-derived hold (manifest tamper) is never carried past', () => {
-    const comments = [...fx.comments, { author: { login: 'chalbert' }, body: '<!-- drain-skip-reason --> manifest baseline mismatch — post-review tamper suspected' }];
+    const comments = [...fx.comments, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: '<!-- drain-skip-reason --> manifest baseline mismatch — post-review tamper suspected' }];
     const rec = latestAcceptRecord(comments);
     expect(rec.laterBodyDerivedHold).toBe(true);
     expect(decideAcceptCarryForward({ setting: 'on', record: rec, headSha: NEW, headDiff: fx.netDiff[NEW] }).action).toBe('none');
@@ -190,7 +191,7 @@ describe('guards — anything but a proven-identical net diff falls back to toda
 // leaves no `reviewed-sha` marker was invisible and an identical diff cancelled it. It is now read off the thread by
 // `latestAcceptRecord`, so the drain gate, the restamp and the sweep all see it from the one place.
 describe('a later verdict or deliberate hold is never carried past (positive identification, every consumer)', () => {
-  const BOT = { login: 'web-everything' };
+  const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
   const after = (body, author = BOT) => [...fx.comments, { author, body, createdAt: '2026-10-09T15:00:00Z' }];
   // The REAL builder, never a hand-typed look-alike (PR #4631 round 4, F1): `MECHANICAL_PARK_RE` anchors on the marker and
   // heading, so a reworded drain park must redden these cases instead of silently never carrying.
@@ -237,7 +238,7 @@ describe('a later verdict or deliberate hold is never carried past (positive ide
     '/hold', 'do not merge until #4700 lands', 'lgtm but let me look again', '🛑 stop', '👎'];
   for (const text of FREE_TEXT_HOLDS) {
     it(`operator free text ${JSON.stringify(text)} after the clear-human blocks the carry (rule; the CLI then hands it off)`, () => {
-      const comments = after(text, { login: 'chalbert' });
+      const comments = after(text, { login: 'chalbert', ...gqlAccount('chalbert') });
       expect(latestAcceptRecord(comments).laterVerdict).toBe(true);
       expect(verdict(comments).action).toBe('none');
       expect(planned(comments)).toHaveLength(1);
@@ -278,7 +279,7 @@ describe('a later verdict or deliberate hold is never carried past (positive ide
   }
 
   it('machine shapes are anchored on the LEADING line: the same text further down is free text and blocks', () => {
-    const comments = after(`hold on, I do not think this is right.\n\n${MACHINE_SHAPES['fix claim']}`, { login: 'chalbert' });
+    const comments = after(`hold on, I do not think this is right.\n\n${MACHINE_SHAPES['fix claim']}`, { login: 'chalbert', ...gqlAccount('chalbert') });
     expect(latestAcceptRecord(comments).laterVerdict).toBe(true);
   });
 
@@ -368,14 +369,14 @@ describe('review-set-label --to=restamp across a review:human re-hold (CLI, real
   beforeAll(build);
   afterAll(() => { if (dir) { try { rmSync(dir, { recursive: true, force: true }); } catch { /* best-effort */ } } });
 
-  const BOT = { login: 'web-everything' };
+  const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
   // PR #6529 round 3: the clearance carries its own reviewed-diff fingerprint (the cleared commit's real net diff), so a
   // carry the CLI makes is one the R706 reader accepts. `{ fingerprint: false }` is the diff-less plateau-app #217 shape.
   let clearedFpMemo = null;
   const clearedFp = () => clearedFpMemo ??= normalizeDiffFingerprint(readNetDiffAtHead({
     exec: (cmd, args, opts) => execFileSync(cmd, args, { ...opts, cwd: dir, env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined } }),
     headSha: heads.cleared, headRef: heads.cleared }).text);
-  const clearComment = ({ fingerprint = true } = {}) => ({ id: 'IC_human_clearance', author: { login: 'chalbert' },
+  const clearComment = ({ fingerprint = true } = {}) => ({ id: 'IC_human_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') },
     body: `✅ review — cleared\n<!-- reviewed-sha: ${heads.cleared} -->\n${fingerprint ? `${buildReviewedDiffMarker(clearedFp())}\n` : ''}<!-- cleared-human: chalbert -->` });
 
   // PR #4631 (operator ruling 2026-10-10 ~14:20 ET, option a): the drain's mechanical park is its OWN label. Its presence
@@ -439,7 +440,7 @@ describe('review-set-label --to=restamp across a review:human re-hold (CLI, real
   it('F1 variant: a fingerprinted clearance with no citable source comment (no id) is refused; with its id it carries', () => {
     const exec = (cmd, args, opts) => execFileSync(cmd, args, { ...opts, cwd: dir, env: { ...process.env, GIT_DIR: undefined, GIT_WORK_TREE: undefined } });
     const fp = normalizeDiffFingerprint(readNetDiffAtHead({ exec, headSha: heads.cleared, headRef: heads.cleared }).text);
-    const fingerprinted = (extra = {}) => ({ author: { login: 'chalbert' }, ...extra,
+    const fingerprinted = (extra = {}) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, ...extra,
       body: `✅ review — cleared\n<!-- reviewed-sha: ${heads.cleared} -->\n<!-- reviewed-diff: ${fp} -->\n<!-- cleared-human: chalbert -->` });
     // Positive control: the same clearance WITH a citable id is lifted, and the reader reads the carrier on the new head.
     const ok = restamp({ comments: [fingerprinted({ id: 'IC_human_clearance' })] });
@@ -508,12 +509,12 @@ describe('review-set-label --to=restamp across a review:human re-hold (CLI, real
   // (`decideRestampHumanClearance`, a clearance whose markers already cover the head) read no formal review at all, so it
   // re-dated the `cleared-human` record past a standing CHANGES_REQUESTED review — after which the carry rule saw that
   // review as "before the accept". Every carry of a clearance now checks the latest formal review state first.
-  const coveringClear = () => ({ id: 'IC_covering_clearance', author: { login: 'chalbert' }, createdAt: '2026-10-09T12:00:00Z',
+  const coveringClear = () => ({ id: 'IC_covering_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-09T12:00:00Z',
     body: `✅ review — cleared\n<!-- reviewed-sha: ${heads.head} -->\n<!-- reviewed-diff: ${'d'.repeat(64)} -->\n<!-- cleared-human: chalbert -->` });
-  const botChanges = (submitted_at = '2026-10-09T13:00:00Z') => ({ state: 'CHANGES_REQUESTED', submitted_at, user: { login: 'plateau-reviewer[bot]' } });
+  const botChanges = (submitted_at = '2026-10-09T13:00:00Z') => ({ state: 'CHANGES_REQUESTED', submitted_at, user: { login: 'plateau-reviewer[bot]', ...restAccount('plateau-reviewer[bot]') } });
   it('ROUND 11: a plain restamp refuses to carry a clearance past a standing CHANGES_REQUESTED review (bot or operator): NO write', () => {
     for (const login of ['plateau-reviewer[bot]', 'chalbert']) {
-      const r = restamp({ comments: [coveringClear()], labels: ['review:accepted'], reviews: [{ ...botChanges(), user: { login } }] });
+      const r = restamp({ comments: [coveringClear()], labels: ['review:accepted'], reviews: [{ ...botChanges(), user: { login, ...restAccount(login) } }] });
       expect(r.exitCode).not.toBe(0);
       expect(r.writes).toEqual(NO_WRITES);
       expect(printedOf(r)).toMatchObject({ refused: true });
@@ -533,7 +534,7 @@ describe('review-set-label --to=restamp across a review:human re-hold (CLI, real
     expect(printedOf(r)).toMatchObject({ refused: true, retryable: true });
   });
   it('ROUND 11: with no standing review (or one the reviewer later approved) the plain restamp still carries cleared-human', () => {
-    for (const reviews of [[], [botChanges('2026-10-09T11:00:00Z'), { state: 'APPROVED', submitted_at: '2026-10-09T11:30:00Z', user: { login: 'plateau-reviewer[bot]' } }]]) {
+    for (const reviews of [[], [botChanges('2026-10-09T11:00:00Z'), { state: 'APPROVED', submitted_at: '2026-10-09T11:30:00Z', user: { login: 'plateau-reviewer[bot]', ...restAccount('plateau-reviewer[bot]') } }]]) {
       const r = restamp({ comments: [coveringClear()], labels: ['review:accepted'], reviews });
       expect(r.exitCode).toBe(0);
       expect(r.reads.reviews).toBe(1);
@@ -614,7 +615,7 @@ describe('review-set-label --to=restamp across a review:human re-hold (CLI, real
   });
 
   it('ORPHANED LIFT with a later objection is handed off; with unreadable reviews it is a RETRYABLE miss', () => {
-    expectHandedOff(restamp({ comments: [clearComment(), clearedAtLive(), { author: { login: 'chalbert' }, body: 'hold' }] }));
+    expectHandedOff(restamp({ comments: [clearComment(), clearedAtLive(), { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'hold' }] }));
     const r = restamp({ comments: [clearComment(), clearedAtLive()], reviews: null });
     expect(r.writes).toEqual(NO_WRITES);
     expect(printedOf(r)).toMatchObject({ refused: true, retryable: true });
@@ -675,7 +676,7 @@ describe('review-set-label --to=restamp across a review:human re-hold (CLI, real
   });
   it('a full 100-comment page is re-read in full: a hold past comment 100 refuses the carry (no accept)', () => {
     const page = [clearComment(), ...filler(99)];
-    const r = restamp({ comments: page, fullComments: [...page, { author: { login: 'chalbert' }, body: 'hold, don\'t merge' }] });
+    const r = restamp({ comments: page, fullComments: [...page, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'hold, don\'t merge' }] });
     // One complete read for the carry decision, one after the hand-off's write (PR #5273 clearance re-check).
     expect(r.reads.comments).toBe(2);
     expectHandedOff(r);
@@ -720,7 +721,7 @@ describe('review-set-label --to=restamp across a review:human re-hold (CLI, real
   it('ROUND 11: a restamp of a plain AGENT accept refuses past a standing CHANGES_REQUESTED review (any setting): NO write', () => {
     const agent = { author: BOT, body: `✅ review — accepted\n<!-- reviewed-sha: ${heads.cleared} -->` };
     for (const setting of ['on', 'off']) {
-      const r = restamp({ comments: [agent], labels: ['review:accepted'], setting, reviews: [{ state: 'CHANGES_REQUESTED', submitted_at: '2020-01-01T00:00:00Z', user: { login: 'plateau-reviewer[bot]' } }] });
+      const r = restamp({ comments: [agent], labels: ['review:accepted'], setting, reviews: [{ state: 'CHANGES_REQUESTED', submitted_at: '2020-01-01T00:00:00Z', user: { login: 'plateau-reviewer[bot]', ...restAccount('plateau-reviewer[bot]') } }] });
       expect(r.exitCode).not.toBe(0);
       expect(r.writes).toEqual(NO_WRITES);
       expect(printedOf(r).error).toMatch(/the accept is not carried/);
@@ -732,7 +733,7 @@ describe('review-set-label --to=restamp across a review:human re-hold (CLI, real
   });
 
   it('operator free text "hold, don\'t merge" after the clear-human refuses the carry (no accept)', () => {
-    expectHandedOff(restamp({ comments: [clearComment(), { author: { login: 'chalbert' }, body: 'hold, don\'t merge' }] }));
+    expectHandedOff(restamp({ comments: [clearComment(), { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'hold, don\'t merge' }] }));
   });
 
   it('a content refusal (changed diff) is a settled decision, NOT retryable: the hold goes to the operator', () => {
@@ -853,7 +854,7 @@ describe('later hold channels — free text and formal reviews (pure)', () => {
   // PR #4631 round 11 (operator ruling 2026-10-10 ~19:25 ET): the LATEST formal review state decides, not only reviews
   // timed after the accept. A restamp re-dates the accept record without being a review, so a CHANGES_REQUESTED review
   // that lands between the clearance and a restamp would otherwise read as "before the accept" and be laundered.
-  const rvBy = (login, state, submitted_at) => ({ state, submitted_at, user: { login } });
+  const rvBy = (login, state, submitted_at) => ({ state, submitted_at, user: { login, ...restAccount(login) } });
   it('a reviewer\'s CHANGES_REQUESTED submitted BEFORE the accept still stands while it is that reviewer\'s latest decisive state', () => {
     expect(laterReviewHold([rvBy('plateau-reviewer[bot]', 'CHANGES_REQUESTED', '2026-10-09T09:00:00Z')], at)).toBe(true);
     expect(laterReviewHold([rvBy('chalbert', 'CHANGES_REQUESTED', '2026-10-09T09:00:00Z')], at)).toBe(true);
@@ -880,7 +881,7 @@ describe('later hold channels — free text and formal reviews (pure)', () => {
     expect(laterReviewHold([rvBy('x', 'COMMENTED', at)], at)).toBe(true);
   });
   it('a restamp between the CHANGES_REQUESTED and the carry does not launder it', () => {
-    const restampComment = { author: { login: 'chalbert' }, createdAt: '2026-10-09T16:00:00Z',
+    const restampComment = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-09T16:00:00Z',
       body: ['📌 review — acceptance re-stamped after a rebase (no new review)', `<!-- reviewed-sha: ${NEW} -->`,
         `<!-- reviewed-diff: ${fx.netDiff[NEW]} -->`, '<!-- cleared-human: chalbert -->'].join('\n') };
     const record = latestAcceptRecord([...fx.comments, restampComment], [rvBy('plateau-reviewer[bot]', 'CHANGES_REQUESTED', '2026-10-09T15:00:00Z')]);
@@ -917,11 +918,11 @@ describe('later hold channels — free text and formal reviews (pure)', () => {
       details: { undo: 'restore the previous head only through a reviewed content-preserving git repair', previousHead: SHA_A, headRef: 'lane/x-y', main: SHA_B }, ...over });
     const REFRESH = buildOperatorActionComment(refreshRecord());
     const MANUAL = manualPassNote({ daemon: 'red-team', reason: 'EMERGENCY (labelled): refresh moved head; old-head review run left review-unfinished', sha: SHA_A });
-    const OP = { login: 'chalbert' };
+    const OP = { login: 'chalbert', ...gqlAccount('chalbert') };
     for (const [name, body] of Object.entries({ refresh: REFRESH, 'manual R247 pass': MANUAL })) {
       it(`${name} from a trusted author is a known machine shape and does not supersede the accept`, () => {
         expect(isKnownMachineBody(body, { author: OP })).toBe(true);
-        const comments = [{ author: { login: 'web-everything' }, createdAt: '2026-10-09T14:00:00Z', body: `✅ review — accepted\n<!-- reviewed-sha: ${OLD} -->` },
+        const comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-09T14:00:00Z', body: `✅ review — accepted\n<!-- reviewed-sha: ${OLD} -->` },
           { author: OP, createdAt: '2026-10-09T15:00:00Z', body }];
         expect(latestAcceptRecord(comments, []).laterVerdict).toBe(false);
       });
@@ -938,9 +939,9 @@ describe('later hold channels — free text and formal reviews (pure)', () => {
     const LIVE_MANUAL = 'Manual R247 pass — daemon: red-team; reason: EMERGENCY (labelled): refresh moved head; old-head review run left review-unfinished so the red-team dispatch queue never runs on the new head; product fix carded (lands with #6606). Operator: keep landing as quickly as possible. R247 override: healthy daemon cannot dispatch red-team on a refreshed head (review-unfinished non-runnable); checkout sha: 2dc3779c0640af0b34b48f4ba876fd3e4c49618d.';
     for (const [name, body] of Object.entries({ 'live #6381 refresh note': LIVE_REFRESH, 'live #6595 manual R247 pass': LIVE_MANUAL })) {
       it(`${name} (long free-text reason) from the operator is a known machine shape and does not supersede the accept`, () => {
-        expect(isKnownMachineBody(body, { author: { login: 'chalbert' } })).toBe(true);
-        const comments = [{ author: { login: 'web-everything' }, createdAt: '2026-11-11T14:00:00Z', body: `✅ review — accepted\n<!-- reviewed-sha: ${OLD} -->` },
-          { author: { login: 'chalbert' }, createdAt: '2026-11-11T18:30:00Z', body }];
+        expect(isKnownMachineBody(body, { author: { login: 'chalbert', ...gqlAccount('chalbert') } })).toBe(true);
+        const comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-11T14:00:00Z', body: `✅ review — accepted\n<!-- reviewed-sha: ${OLD} -->` },
+          { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-11-11T18:30:00Z', body }];
         expect(latestAcceptRecord(comments, []).laterVerdict).toBe(false);
       });
       it(`${name} from an untrusted author still holds`, () => {
@@ -981,7 +982,7 @@ describe('later hold channels — free text and formal reviews (pure)', () => {
     it('a refresh marker whose reason says "approval revoked" AND carries an extra key holds', () => {
       const body = buildOperatorActionComment(refreshRecord({ reason: 'approval revoked; do not merge', note: 'withdrawn, not approved, no-go' }));
       expect(isKnownMachineBody(body, { author: OP })).toBe(false);
-      const comments = [{ author: { login: 'web-everything' }, createdAt: '2026-10-09T14:00:00Z', body: `✅ review — accepted\n<!-- reviewed-sha: ${OLD} -->` },
+      const comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-09T14:00:00Z', body: `✅ review — accepted\n<!-- reviewed-sha: ${OLD} -->` },
         { author: OP, createdAt: '2026-10-09T15:00:00Z', body }];
       expect(latestAcceptRecord(comments, []).laterVerdict).toBe(true);
     });
@@ -1082,7 +1083,7 @@ describe('later hold channels — free text and formal reviews (pure)', () => {
       for (const op of [undefined, null, 5, '', 'Refresh', ' refresh', ['refresh'], { op: 'refresh' }]) {
         expect(isKnownMachineBody(buildOperatorActionComment(refreshRecord({ op })), { author: OP })).toBe(false);
       }
-      const comments = [{ author: { login: 'web-everything' }, createdAt: '2026-10-09T14:00:00Z', body: `✅ review — accepted\n<!-- reviewed-sha: ${OLD} -->` },
+      const comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-09T14:00:00Z', body: `✅ review — accepted\n<!-- reviewed-sha: ${OLD} -->` },
         { author: OP, createdAt: '2026-10-09T15:00:00Z', body: buildOperatorActionComment(refreshRecord({ op: 'grant-rounds' })) }];
       expect(latestAcceptRecord(comments, []).laterVerdict).toBe(true);
     });
@@ -1146,8 +1147,8 @@ describe('later hold channels — free text and formal reviews (pure)', () => {
 describe('carryHumanClearanceOnIdenticalDiff — the drain\'s anti-test-gaming carry step', () => {
   const TEXT = 'diff --git a/a.txt b/a.txt\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+feature\n';
   const FP = normalizeDiffFingerprint(TEXT);
-  const BOT = { login: 'web-everything' };
-  const clear = (over = '') => ({ id: 'IC_human_clearance', author: { login: 'chalbert' }, createdAt: '2026-10-09T13:58:47Z',
+  const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
+  const clear = (over = '') => ({ id: 'IC_human_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-09T13:58:47Z',
     body: `✅ review — cleared\n<!-- reviewed-sha: ${OLD} -->\n<!-- reviewed-diff: ${FP} -->${over}\n<!-- cleared-human: chalbert -->` });
   const agentAccept = () => ({ author: BOT, createdAt: '2026-10-09T13:58:47Z', body: `✅ review — accepted\n<!-- reviewed-sha: ${OLD} -->\n<!-- reviewed-diff: ${FP} -->` });
   const base = () => ({ setting: 'on', comments: [clear()], reviews: [], humanClearedSha: OLD, headSha: NEW, pinnedHeadSha: NEW, netDiffText: { scored: true, text: TEXT, rev: NEW } });
@@ -1250,7 +1251,7 @@ describe('carryHumanClearanceOnIdenticalDiff — the drain\'s anti-test-gaming c
   });
   it('a later verdict, free-text hold, or standing formal review after the clearance each stop the carry', () => {
     expect(run({ comments: [clear(), { author: BOT, body: '🔁 review — changes requested\n\nx' }] }).carried).toBe(false);
-    expect(run({ comments: [clear(), { author: { login: 'chalbert' }, body: 'hold, don\'t merge' }] }).carried).toBe(false);
+    expect(run({ comments: [clear(), { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'hold, don\'t merge' }] }).carried).toBe(false);
     expect(run({ reviews: [{ state: 'CHANGES_REQUESTED', submitted_at: '2026-10-09T15:00:00Z' }] }).carried).toBe(false);
   });
   it('unreadable reviews (null) or no review list at all fail closed to the re-park', () => {
@@ -1286,7 +1287,7 @@ describe('carryHumanClearanceOnIdenticalDiff — the drain\'s anti-test-gaming c
       const ev = readDrainCarryEvidence({ comments: page, readComments: () => full, readReviews: () => [] });
       return carryHumanClearanceOnIdenticalDiff({ ...base(), comments: ev.comments, reviews: ev.reviews }).carried;
     };
-    expect(carryWith([...page, { author: { login: 'chalbert' }, body: 'hold, don\'t merge' }])).toBe(false);
+    expect(carryWith([...page, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'hold, don\'t merge' }])).toBe(false);
     expect(carryWith([...page, { author: BOT, body: '🔓 conveyor fix-end — released' }])).toBe(true);
   });
 });
@@ -1387,7 +1388,7 @@ describe('plateau-app #217 replay — clearance stamped with reviewed-sha only (
   const NEW217 = '4339cf573915' + '0'.repeat(28);
   const DIFF = 'diff --git a/src/x.ts b/src/x.ts\n--- a/src/x.ts\n+++ b/src/x.ts\n@@ -1 +1 @@\n-a\n+b\n';
   const view = { headRefOid: NEW217, headRefName: 'lane/xadunn9-wip-deeplinks',
-    comments: [{ id: 'IC_human_clearance', author: { login: 'chalbert' }, body: `✅ review — cleared\n<!-- reviewed-sha: ${OLD217} -->\n<!-- cleared-human: chalbert -->` }] };
+    comments: [{ id: 'IC_human_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `✅ review — cleared\n<!-- reviewed-sha: ${OLD217} -->\n<!-- cleared-human: chalbert -->` }] };
   const exec = (cmd) => { if (cmd === 'gh') return JSON.stringify(view); throw new Error('unexpected'); };
   const read = (texts, carrySetting = 'on', { comments = view.comments, readReviews = () => [] } = {}) => readDrainAcceptance({
     pr: 217, repo: 'plateauapp/plateau-app', cwd: '/clone', carrySetting, readReviews, readComments: () => comments,
@@ -1400,12 +1401,12 @@ describe('plateau-app #217 replay — clearance stamped with reviewed-sha only (
     const both = { [OLD217]: DIFF, [NEW217]: DIFF };
     const clearC = { ...view.comments[0], createdAt: '2026-10-09T10:00:00Z' };
     const cases = [
-      ['a later changes verdict', { comments: [clearC, { author: { login: 'web-everything[bot]' }, body: '🔁 review — changes requested\n\nx' }] }],
-      ['operator free text after it', { comments: [clearC, { author: { login: 'chalbert' }, body: 'hold, don\'t merge' }] }],
+      ['a later changes verdict', { comments: [clearC, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') }, body: '🔁 review — changes requested\n\nx' }] }],
+      ['operator free text after it', { comments: [clearC, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'hold, don\'t merge' }] }],
       ['a formal CHANGES_REQUESTED review after it', { comments: [clearC], readReviews: () => [{ state: 'CHANGES_REQUESTED', submitted_at: '2026-10-09T11:00:00Z' }] }],
       ['unreadable formal reviews (throw)', { comments: [clearC], readReviews: () => { throw new Error('gh api failed'); } }],
       ['unreadable formal reviews (non-array)', { comments: [clearC], readReviews: () => ({}) }],
-      ['a full first page of comments', { comments: [clearC, ...Array.from({ length: 99 }, () => ({ author: { login: 'web-everything[bot]' }, body: '🔒 conveyor fix-begin — x' }))] }],
+      ['a full first page of comments', { comments: [clearC, ...Array.from({ length: 99 }, () => ({ author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') }, body: '🔒 conveyor fix-begin — x' }))] }],
     ];
     for (const [name, opts] of cases) {
       it(name, () => {
@@ -1469,7 +1470,7 @@ describe('red-team machine-body boundary (#5828)', () => {
     const body = advisory([{ ...finding, impactIfUnfixed: impact }]);
     const parsed = redTeamGate.parseRedTeamComment(body);
     expect(redTeamGate.planRedTeamActions(parsed, redTeamGate.readConfirmedBreaks().value).sendBack).toHaveLength(1);
-    const record = laterRecord(body, { author: { login: 'web-everything[bot]' } });
+    const record = laterRecord(body, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } });
     expect(record.laterVerdict).toBe(true);
     expect(decideAcceptCarryForward({ setting: 'on', record, headSha: NEW, headDiff: fx.netDiff[NEW] }).action).toBe('none');
   });
@@ -1478,7 +1479,7 @@ describe('red-team machine-body boundary (#5828)', () => {
     'follows live policy for combined carried provenance: %s', (policy, hold) => {
     vi.stubEnv('WE_RED_TEAM_CONFIRMED_BREAKS', policy);
     const body = `${gate('card-queued')}\n${buildVerdictCarriedMarker({ fromSha: OLD, toSha: NEW, patchId: 'a'.repeat(40) })}\nReview verdict carried across an identical contribution.\n${advisory([finding])}`;
-    const record = laterRecord(body, { author: { login: 'web-everything[bot]' } });
+    const record = laterRecord(body, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } });
     expect(record.laterVerdict).toBe(hold);
     expect(decideAcceptCarryForward({ setting: 'on', record, headSha: NEW, headDiff: fx.netDiff[NEW] }).action).toBe(hold ? 'none' : 'carry');
   });
@@ -1493,14 +1494,14 @@ describe('red-team machine-body boundary (#5828)', () => {
   ])('combined envelope: %s', (_name, transform, hold) => {
     vi.stubEnv('WE_RED_TEAM_CONFIRMED_BREAKS', 'degraded=card');
     const body = `${gate('card-queued')}\n${buildVerdictCarriedMarker({ fromSha: OLD, toSha: NEW, patchId: 'a'.repeat(40) })}\nReview verdict carried across an identical contribution.\n${advisory([finding]).replace(`Head \`${NEW.slice(0, 12)}\``, `Head \`${OLD.slice(0, 12)}\``)}`;
-    expect(laterRecord(transform(body), { author: { login: 'web-everything[bot]' } }).laterVerdict).toBe(hold);
+    expect(laterRecord(transform(body), { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } }).laterVerdict).toBe(hold);
   });
 
   it('uses the shared settings policy when a confirmed degraded advisory is configured for send-back', () => {
     const setting = redTeamGate.resolveConfirmedBreaks({ file: { redTeam: { confirmedBreaks: { degraded: 'send-back' } } } });
     vi.spyOn(redTeamGate, 'readConfirmedBreaks').mockReturnValue(setting);
     const body = advisory([finding]);
-    const record = laterRecord(body, { author: { login: 'web-everything[bot]' } });
+    const record = laterRecord(body, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } });
     expect(record.laterVerdict).toBe(true);
     expect(decideAcceptCarryForward({ setting: 'on', record, headSha: NEW, headDiff: fx.netDiff[NEW] }).action).toBe('none');
   });
@@ -1522,7 +1523,7 @@ describe('red-team machine-body boundary (#5828)', () => {
         expect(readPolicy({ path, env: {} }).value.degraded).toBe('card');
       }
       vi.spyOn(redTeamGate, 'readConfirmedBreaks').mockImplementation(options => readPolicy({ ...options, path }));
-      const metadata = { author: { login: 'web-everything[bot]' } };
+      const metadata = { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } };
       const combined = `${gate('card-queued')}\n${buildVerdictCarriedMarker({ fromSha: OLD, toSha: NEW, patchId: 'a'.repeat(40) })}\nReview verdict carried across an identical contribution.\n${advisory([finding])}`;
       for (const body of [advisory([finding]), combined]) {
         expect(isKnownMachineBody(body, metadata)).toBe(!hold);
@@ -1543,7 +1544,7 @@ describe('red-team machine-body boundary (#5828)', () => {
   ])('refuses carry when the advisory policy resolver is %s; a fresh review is owed', (_kind, resolve) => {
     vi.spyOn(redTeamGate, 'readConfirmedBreaks').mockImplementation(resolve);
     const body = advisory([finding]);
-    const record = laterRecord(body, { author: { login: 'web-everything[bot]' } });
+    const record = laterRecord(body, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } });
     expect(record.laterVerdict).toBe(true);
     expect(decideAcceptCarryForward({ setting: 'on', record, headSha: NEW, headDiff: fx.netDiff[NEW] }).action).toBe('none');
   });
@@ -1551,25 +1552,25 @@ describe('red-team machine-body boundary (#5828)', () => {
   it('permits a confirmed broken advisory when the configured action is card', () => {
     vi.stubEnv('WE_RED_TEAM_CONFIRMED_BREAKS', 'broken=card');
     const body = advisory([{ ...finding, impactIfUnfixed: 'broken' }]);
-    const record = laterRecord(body, { author: { login: 'web-everything[bot]' } });
+    const record = laterRecord(body, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } });
     expect(record.laterVerdict).toBe(false);
     expect(decideAcceptCarryForward({ setting: 'on', record, headSha: NEW, headDiff: fx.netDiff[NEW] }).action).toBe('carry');
   });
 
   it.each(bodies)('trusted %s after an accept does not supersede it', (_kind, body) => {
-    expect(laterRecord(body, { author: { login: 'web-everything[bot]' } }).laterVerdict).toBe(false);
+    expect(laterRecord(body, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } }).laterVerdict).toBe(false);
   });
 
   it.each(['broken', 'impact?', 'unknown'])('refuses carry after a trusted confirmed finding with %s impact', (impact) => {
     const body = advisory([{ ...finding, impactIfUnfixed: impact }]);
-    const record = laterRecord(body, { author: { login: 'web-everything[bot]' } });
+    const record = laterRecord(body, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } });
     expect(record.laterVerdict).toBe(true);
     expect(decideAcceptCarryForward({ setting: 'on', record, headSha: NEW, headDiff: fx.netDiff[NEW] }).action).toBe('none');
   });
 
   it.each(['sent-back', 'round-cap', 'error', 'send-back-failed', 'send-back-record-failed', 'card-failed', 'card-record-failed', 'unknown'])
     ('refuses carry after a trusted %s gate outcome', (outcome) => {
-      const record = laterRecord(redTeamGateMarker(5828, NEW, outcome), { author: { login: 'web-everything[bot]' } });
+      const record = laterRecord(redTeamGateMarker(5828, NEW, outcome), { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } });
       expect(record.laterVerdict).toBe(true);
       expect(decideAcceptCarryForward({ setting: 'on', record, headSha: NEW, headDiff: fx.netDiff[NEW] }).action).toBe('none');
     });
@@ -1578,7 +1579,7 @@ describe('red-team machine-body boundary (#5828)', () => {
     ('rejects complete gate envelopes with forbidden outcomes: %s', (outcome) => {
       // Keep a successful card action so only the outcome distinguishes this from an allowed envelope.
       const body = gate('card-queued', { outcome });
-      const metadata = { author: { login: 'web-everything[bot]' } };
+      const metadata = { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } };
       expect(isKnownMachineBody(gate('card-queued'), metadata)).toBe(true);
       expect(isKnownMachineBody(body, metadata)).toBe(false);
       const record = laterRecord(body, metadata);
@@ -1592,7 +1593,7 @@ describe('red-team machine-body boundary (#5828)', () => {
     ['failed card filing', gate('card-queued', { cardResult: { ok: false, error: 'filing unavailable' } })],
     ['a malformed card line', gate('card-queued').replace('landing job prevention-card-123', 'landing job')],
   ])('rejects card-queued without a successful card line: %s', (_kind, body) => {
-    const metadata = { author: { login: 'web-everything[bot]' } };
+    const metadata = { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } };
     expect(isKnownMachineBody(gate('card-queued'), metadata)).toBe(true);
     expect(isKnownMachineBody(body, metadata)).toBe(false);
     const record = laterRecord(body, metadata);
@@ -1605,7 +1606,7 @@ describe('red-team machine-body boundary (#5828)', () => {
     ['an unrecognized action', '- 1 finding(s) queued for later.'],
   ])('rejects a successful card gate with %s beside its valid card line', (_kind, action) => {
     const body = gate('card-queued') + '\n' + action;
-    const metadata = { author: { login: 'web-everything[bot]' } };
+    const metadata = { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } };
     expect(isKnownMachineBody(gate('card-queued'), metadata)).toBe(true);
     expect(isKnownMachineBody(body, metadata)).toBe(false);
     const record = laterRecord(body, metadata);
@@ -1622,7 +1623,7 @@ describe('red-team machine-body boundary (#5828)', () => {
     buildGateComment({ pr: 5828, head: NEW, outcome: 'card-queued', result: 'a'.repeat(16), grantIds: ['b'.repeat(16)],
       plan: { sendBack: [], card: [{ index: 1 }], advisory: [{ index: 2 }] }, cardResult: { ok: true, handle: 'pid:123' } }),
   ])('retains carry for a trusted non-blocking red-team result: %s', (body) => {
-    const record = laterRecord(body, { author: { login: 'web-everything[bot]' } });
+    const record = laterRecord(body, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } });
     expect(decideAcceptCarryForward({ setting: 'on', record, headSha: NEW, headDiff: fx.netDiff[NEW] }).action).toBe('carry');
   });
 
@@ -1639,8 +1640,8 @@ describe('red-team machine-body boundary (#5828)', () => {
       original.replace(/^1\. .*$/m, malformed),
       original.replace('\n\nA confirmed break', `\n${malformed}\n\nA confirmed break`),
     ]) {
-      const record = laterRecord(body, { author: { login: 'web-everything[bot]' } });
-      expect(isKnownMachineBody(body, { author: { login: 'web-everything[bot]' } })).toBe(false);
+      const record = laterRecord(body, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } });
+      expect(isKnownMachineBody(body, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } })).toBe(false);
       expect(record.laterVerdict).toBe(true);
       expect(decideAcceptCarryForward({ setting: 'on', record, headSha: NEW, headDiff: fx.netDiff[NEW] }).action).toBe('none');
     }
@@ -1649,7 +1650,7 @@ describe('red-team machine-body boundary (#5828)', () => {
   it.each([...bodies, ['card gate record', gate('card-queued')], ['finding advisory', advisory([finding])]])
     ('refuses carry when a trusted %s has appended prose or extra content', (_kind, body) => {
       for (const suffix of ['\nDo not merge; this approval is withdrawn.', ' Do not merge; this approval is withdrawn.', '\n', '\n' + body]) {
-        const record = laterRecord(body + suffix, { author: { login: 'web-everything[bot]' } });
+        const record = laterRecord(body + suffix, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } });
         expect(record.laterVerdict).toBe(true);
         expect(decideAcceptCarryForward({ setting: 'on', record, headSha: NEW, headDiff: fx.netDiff[NEW] }).action).toBe('none');
       }
@@ -1663,13 +1664,13 @@ describe('red-team machine-body boundary (#5828)', () => {
 
   it.each(bodies)('%s must start the body and have a well-formed marker', (_kind, body) => {
     for (const invalid of ['Prose before the marker.\n' + body, '\n' + body, body.replace(NEW, 'not-a-sha'), body.replace(' -->', '')]) {
-      expect(laterRecord(invalid, { author: { login: 'web-everything[bot]' } }).laterVerdict).toBe(true);
+      expect(laterRecord(invalid, { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } }).laterVerdict).toBe(true);
     }
   });
 
   it.each(bodies)('%s never overrides a later verdict or hold', (_kind, body) => {
     expect(laterRecord(body + '\n' + parkBody('manifest baseline mismatch — post-review tamper'),
-      { author: { login: 'web-everything[bot]' } }).laterVerdict).toBe(true);
+      { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } }).laterVerdict).toBe(true);
   });
 });
 
@@ -1683,7 +1684,7 @@ describe('approval-prevention notice machine-body boundary', () => {
     expect(isKnownMachineBody(notice + suffix)).toBe(false);
   });
   it.each(['chalbert', 'mallory'])('checks available author %s on the later comment', login => {
-    const record = latestAcceptRecord([fx.comments[0], { body: notice, author: { login } }]);
+    const record = latestAcceptRecord([fx.comments[0], { body: notice, author: { login, ...gqlAccount(login) } }]);
     expect(record).not.toBeNull();
     expect(record.laterVerdict).toBe(login !== 'chalbert');
   });

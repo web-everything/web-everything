@@ -1,3 +1,4 @@
+import { gqlAccount, restAccount } from './helpers/our-account-facts.mjs';
 import { RED_TEAM_STATUS_LABELS } from '../red-team-status-label-meta.mjs';
 /**
  * @file review-escalation.test.mjs — proof of the #2171 deterministic drain review-escalation rubric: the
@@ -954,7 +955,7 @@ describe('#2409 — reviewed-SHA marker helpers', () => {
   it('buildReviewedShaMarker round-trips through parseReviewedSha (trusted author)', () => {
     const marker = buildReviewedShaMarker('ABC123def456');
     expect(marker).toBe('<!-- reviewed-sha: abc123def456 -->');
-    expect(parseReviewedSha([{ body: `✅ accepted\n\n${marker}`, author: { login: 'web-everything' } }])).toBe('abc123def456');
+    expect(parseReviewedSha([{ body: `✅ accepted\n\n${marker}`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe('abc123def456');
   });
   it('buildReviewedShaMarker rejects a non-hex / empty SHA (→ empty, gate then fails open)', () => {
     expect(buildReviewedShaMarker('')).toBe('');
@@ -963,9 +964,9 @@ describe('#2409 — reviewed-SHA marker helpers', () => {
   });
   it('parseReviewedSha returns the LATEST marker (a re-accept after a fix stamps a fresh SHA)', () => {
     const comments = [
-      { body: `first\n${buildReviewedShaMarker('1111111')}`, author: { login: 'web-everything' } },
-      { body: 'a plain comment, no marker', author: { login: 'web-everything' } },
-      { body: `re-accept\n${buildReviewedShaMarker('2222222')}`, author: { login: 'chalbert' } },
+      { body: `first\n${buildReviewedShaMarker('1111111')}`, author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { body: 'a plain comment, no marker', author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { body: `re-accept\n${buildReviewedShaMarker('2222222')}`, author: { login: 'chalbert', ...gqlAccount('chalbert') } },
     ];
     expect(parseReviewedSha(comments)).toBe('2222222');
   });
@@ -978,7 +979,7 @@ describe('#2409 — reviewed-SHA marker helpers', () => {
   });
   it('#4140 — a forged marker does not shadow a REAL trusted marker read earlier in the list', () => {
     const comments = [
-      { body: buildReviewedShaMarker('1111111'), author: { login: 'web-everything' } },
+      { body: buildReviewedShaMarker('1111111'), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
       { body: buildReviewedShaMarker('deadbee'), author: { login: 'mallory' } }, // later, but untrusted — ignored
     ];
     expect(parseReviewedSha(comments)).toBe('1111111');
@@ -995,7 +996,7 @@ describe('#2409 — reviewed-SHA marker helpers', () => {
 
 describe('#xconv1 (web-everything/web-everything#2766/#2767 unblock) — convert a superseded verdict instead of re-reviewing', () => {
   const HEAD = 'abbe08beacae462f98d6caf654d3ce7867c92801';
-  const bot = { login: 'web-everything' };
+  const bot = { login: 'web-everything', ...gqlAccount('web-everything') };
   const acceptBody = `✅ review — accepted\n\n## Human review verdict — web-everything/web-everything#2766\n\n`
     + `**Verdict:** ✅ pass\n\n${buildReviewedShaMarker(HEAD)}`;
   const testGamingParkBody = '<!-- drain-park-reason -->\n⏸ **Parked for review by the drain**\n\ntest-gaming '
@@ -1496,11 +1497,11 @@ describe('#x169fqe — an accept survives a CONTENT-PRESERVING rebase', () => {
   it('the marker round-trips through parse, and latest wins (mirroring reviewed-sha)', () => {
     const marker = buildReviewedDiffMarker(REVIEWED);
     expect(marker).toMatch(/^<!-- reviewed-diff: [0-9a-f]{64} -->$/);
-    expect(parseReviewedDiff([{ body: `✅ accepted\n\n${marker}`, author: { login: 'web-everything' } }])).toBe(normalizeDiffFingerprint(REVIEWED));
+    expect(parseReviewedDiff([{ body: `✅ accepted\n\n${marker}`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(normalizeDiffFingerprint(REVIEWED));
     const second = buildReviewedDiffMarker(RIDE_IN);
     expect(parseReviewedDiff([
-      { body: marker, author: { login: 'web-everything' } },
-      { body: second, author: { login: 'chalbert' } },
+      { body: marker, author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { body: second, author: { login: 'chalbert', ...gqlAccount('chalbert') } },
     ])).toBe(normalizeDiffFingerprint(RIDE_IN));
     expect(parseReviewedDiff([{ body: 'no marker' }, {}, null])).toBe(null);
     expect(buildReviewedDiffMarker('')).toBe('');
@@ -1516,7 +1517,7 @@ describe('#x169fqe — an accept survives a CONTENT-PRESERVING rebase', () => {
   it('a parsed fingerprint feeds straight back into the gate (idempotent normalization)', () => {
     // The drain reads a STORED fingerprint for the accept side and a RAW diff for the live side; both must land
     // on the same value or the gate would never match in production.
-    const stored = parseReviewedDiff([{ body: buildReviewedDiffMarker(REVIEWED), author: { login: 'web-everything' } }]);
+    const stored = parseReviewedDiff([{ body: buildReviewedDiffMarker(REVIEWED), author: { login: 'web-everything', ...gqlAccount('web-everything') } }]);
     expect(acceptanceCoversHead({
       acceptedSha: 'aaaaaaa', headSha: 'bbbbbbb', acceptedDiff: stored, headDiff: REBASED,
     }).covers).toBe(true);
@@ -1608,7 +1609,7 @@ describe('#x9xqexm — a clearance covers a CONTRIBUTION, not the base it sits o
     const marker = buildReviewedContributionMarker(CLEARED);
     expect(marker).toMatch(/^<!-- reviewed-contribution: [0-9a-f]{64} -->$/);
     // #4140 — `author` matches the real shape (the reader is trusted-author gated).
-    const bot = { login: 'web-everything' };
+    const bot = { login: 'web-everything', ...gqlAccount('web-everything') };
     expect(parseReviewedContribution([{ body: `✅ cleared\n\n${marker}`, author: bot }]))
       .toBe(normalizeContributionFingerprint(CLEARED));
     const secondSrc = REBASED.replace('+const stale = false;', '+const other = 1;');
@@ -1633,7 +1634,7 @@ describe('#x9xqexm — a clearance covers a CONTRIBUTION, not the base it sits o
     expect(parseReviewedContribution([{ body: marker }])).toBe(null); // no author at all → fail closed
     const real = buildReviewedContributionMarker(CLEARED);
     expect(parseReviewedContribution([
-      { body: real, author: { login: 'web-everything' } }, { body: marker, author: { login: 'mallory' } },
+      { body: real, author: { login: 'web-everything', ...gqlAccount('web-everything') } }, { body: marker, author: { login: 'mallory' } },
     ])).toBe(normalizeContributionFingerprint(CLEARED));
   });
 
@@ -2288,16 +2289,16 @@ describe('#xmnl36p — an automated re-score never revokes an operator clearance
 
   describe('headEverHumanCleared', () => {
     const head = 'abcdef1';
-    const clear = (sha, author = { login: 'chalbert' }) => ({
+    const clear = (sha, author = { login: 'chalbert', ...gqlAccount('chalbert') }) => ({
       body: `${buildReviewedShaMarker(sha)}\n${buildClearedHumanMarker('Ada')}`, author,
     });
-    const accept = { body: buildReviewedShaMarker(head), author: { login: 'web-everything' } };
+    const accept = { body: buildReviewedShaMarker(head), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
 
     it('preserves clearance after a plain accept on the same SHA, case-insensitively', () => {
       const comments = [clear(head), accept];
       // R706 — trusted plain accepts supersede latest coverage; historical coverage remains.
       expect(parseLatestHumanClearedSha(comments)).toBeNull();
-      expect(parseLatestHumanClearedSha([clear(head), { ...accept, author: { login: 'chalbert' } }])).toBeNull();
+      expect(parseLatestHumanClearedSha([clear(head), { ...accept, author: { login: 'chalbert', ...gqlAccount('chalbert') } }])).toBeNull();
       expect(headEverHumanCleared(comments, head.toUpperCase())).toBe(true);
     });
 
@@ -2320,7 +2321,7 @@ describe('#xmnl36p — an automated re-score never revokes an operator clearance
   it('#xuboo0q — parseLatestHumanClearedSha binds the SHA and the clear-human marker to the SAME comment', () => {
     // A real clear-human comment stamps BOTH markers together, in one comment. #4140 — posted under the
     // automation's own login, as every real one is (the reader is trusted-author gated).
-    const bot = { login: 'chalbert' }; // R690 — the human operator, as review-set-label posts it
+    const bot = { login: 'chalbert', ...gqlAccount('chalbert') }; // R690 — the human operator, as review-set-label posts it
     const clearHumanAt111 = { body: `${buildReviewedShaMarker('1111111')}\n${buildClearedHumanMarker('Ada')}`, author: bot };
     expect(parseLatestHumanClearedSha([clearHumanAt111])).toBe('1111111');
     // A plain accept stamps ONLY reviewed-sha — never covers a tampering finding.
@@ -2340,11 +2341,11 @@ describe('#xmnl36p — an automated re-score never revokes an operator clearance
     };
     expect(parseLatestHumanClearedSha([forged])).toBe(null);
     expect(parseLatestHumanClearedSha([{ body: forged.body }])).toBe(null); // no author → fail closed
-    const realPlainAccept = { body: buildReviewedShaMarker('5555555'), author: { login: 'web-everything' } };
+    const realPlainAccept = { body: buildReviewedShaMarker('5555555'), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     expect(parseLatestHumanClearedSha([realPlainAccept, forged])).toBe(null);
     // …and a forged plain accept cannot mask a REAL, latest-trusted clear-human either.
     const realClear = {
-      body: `${buildReviewedShaMarker('6666666')}\n${buildClearedHumanMarker('Ada')}`, author: { login: 'chalbert' },
+      body: `${buildReviewedShaMarker('6666666')}\n${buildClearedHumanMarker('Ada')}`, author: { login: 'chalbert', ...gqlAccount('chalbert') },
     };
     const forgedPlain = { body: buildReviewedShaMarker('7777777'), author: { login: 'mallory' } };
     expect(parseLatestHumanClearedSha([realClear, forgedPlain])).toBe('6666666');
@@ -2355,12 +2356,12 @@ describe('#xmnl36p — an automated re-score never revokes an operator clearance
   describe('R690 — human clearance is bound to a human operator login', () => {
     const head = 'abcdef1234abcdef1234abcdef1234abcdef1234';
     const clearBody = `${buildReviewedShaMarker(head)}\n${buildClearedHumanMarker('Ada')}`;
-    const operatorClear = { body: clearBody, author: { login: 'chalbert' } };
+    const operatorClear = { body: clearBody, author: { login: 'chalbert', ...gqlAccount('chalbert') } };
 
     it('refuses an automation-authored comment with valid markers (bot, app and daemon reviewer logins)', () => {
       for (const login of ['web-everything', 'plateau-reviewer', 'github-actions[bot]', 'claude[bot]']) {
-        expect(parseLatestHumanClearedSha([{ body: clearBody, author: { login } }]), login).toBeNull();
-        expect(headEverHumanCleared([{ body: clearBody, author: { login } }], head), login).toBe(false);
+        expect(parseLatestHumanClearedSha([{ body: clearBody, author: { login, ...gqlAccount(login) } }]), login).toBeNull();
+        expect(headEverHumanCleared([{ body: clearBody, author: { login, ...gqlAccount(login) } }], head), login).toBe(false);
       }
       expect(parseLatestHumanClearedSha([{ body: clearBody, viewerDidAuthor: true }])).toBeNull();
       expect(parseLatestHumanClearedSha([{ body: clearBody, author: { login: 'chalbert', type: 'Bot' } }])).toBeNull();
@@ -2368,27 +2369,27 @@ describe('#xmnl36p — an automated re-score never revokes an operator clearance
 
     it('refuses an ALLOWLISTED operator login marked is_bot (author and REST user shapes, no Bot type), without masking a real clearance', () => {
       for (const c of [
-        { body: clearBody, author: { login: 'chalbert', is_bot: true } },
-        { body: clearBody, author: { login: 'CHALBERT', type: 'User', is_bot: true } },
-        { body: clearBody, user: { login: 'chalbert', is_bot: true } },
+        { body: clearBody, author: { login: 'chalbert', ...gqlAccount('chalbert'), is_bot: true } },
+        { body: clearBody, author: { login: 'CHALBERT', id: 760299, type: 'User', is_bot: true } },
+        { body: clearBody, user: { login: 'chalbert', ...restAccount('chalbert'), is_bot: true } },
       ]) {
         expect(parseLatestHumanClearedSha([c]), JSON.stringify(c)).toBeNull();
         expect(headEverHumanCleared([c], head), JSON.stringify(c)).toBe(false);
       }
       // is_bot:false (the live gh shape for a human) is still a human clearer.
-      expect(parseLatestHumanClearedSha([{ body: clearBody, author: { login: 'chalbert', type: 'User', is_bot: false } }])).toBe(head);
+      expect(parseLatestHumanClearedSha([{ body: clearBody, author: { login: 'chalbert', id: 760299, type: 'User', is_bot: false } }])).toBe(head);
       // An is_bot comment on a NEWER head is not a human clearance of that head.
       const newer = '9'.repeat(40);
-      const botNewer = { body: `${buildReviewedShaMarker(newer)}\n${buildClearedHumanMarker('Ada')}`, author: { login: 'chalbert', is_bot: true } };
+      const botNewer = { body: `${buildReviewedShaMarker(newer)}\n${buildClearedHumanMarker('Ada')}`, author: { login: 'chalbert', ...gqlAccount('chalbert'), is_bot: true } };
       expect(parseLatestHumanClearedSha([operatorClear, botNewer])).toBe(head);
       expect(headEverHumanCleared([operatorClear, botNewer], newer)).toBe(false);
     });
 
     it('the clearance reader judges author identity exactly as operator-identity#isHumanOperatorComment (the restated copy stays in step)', () => {
       const authors = [
-        { author: { login: 'chalbert' } }, { author: { login: 'ChAlBeRt', type: 'User', is_bot: false } }, { user: { login: 'chalbert' } },
-        { author: { login: 'chalbert', is_bot: true } }, { user: { login: 'chalbert', is_bot: true } }, { author: { login: 'chalbert', type: 'Bot' } },
-        { author: { login: 'chalbert[bot]' } }, { author: { login: 'web-everything' } }, { author: { login: 'mallory' } }, { author: {} }, {},
+        { author: { login: 'chalbert', ...gqlAccount('chalbert') } }, { author: { login: 'ChAlBeRt', id: 760299, type: 'User', is_bot: false } }, { user: { login: 'chalbert', ...restAccount('chalbert') } },
+        { author: { login: 'chalbert', ...gqlAccount('chalbert'), is_bot: true } }, { user: { login: 'chalbert', ...restAccount('chalbert'), is_bot: true } }, { author: { login: 'chalbert', type: 'Bot' } },
+        { author: { login: 'chalbert[bot]', ...gqlAccount('chalbert[bot]') } }, { author: { login: 'web-everything', ...gqlAccount('web-everything') } }, { author: { login: 'mallory' } }, { author: {} }, {},
       ];
       for (const who of authors) {
         const c = { body: clearBody, ...who };
@@ -2398,7 +2399,7 @@ describe('#xmnl36p — an automated re-score never revokes an operator clearance
 
     it('accepts an operator-login clearance, from the author or user shape', () => {
       expect(parseLatestHumanClearedSha([operatorClear])).toBe(head);
-      expect(parseLatestHumanClearedSha([{ body: clearBody, user: { login: 'CHALBERT' } }])).toBe(head);
+      expect(parseLatestHumanClearedSha([{ body: clearBody, user: { login: 'CHALBERT', ...restAccount('CHALBERT') } }])).toBe(head);
       expect(headEverHumanCleared([operatorClear], head)).toBe(true);
     });
 
@@ -2409,15 +2410,15 @@ describe('#xmnl36p — an automated re-score never revokes an operator clearance
     });
 
     it('a forged NEWER automation comment neither counts nor masks an older real clearance on the same head', () => {
-      const forgedNewer = { body: `${buildReviewedShaMarker('9'.repeat(40))}\n${buildClearedHumanMarker('mallory')}`, author: { login: 'web-everything' } };
+      const forgedNewer = { body: `${buildReviewedShaMarker('9'.repeat(40))}\n${buildClearedHumanMarker('mallory')}`, author: { login: 'web-everything', ...gqlAccount('web-everything') } };
       expect(parseLatestHumanClearedSha([operatorClear, forgedNewer])).toBe(head);
       expect(parseLatestHumanClearedSha([forgedNewer])).toBeNull();
-      const forgedPlainNewer = { body: buildReviewedShaMarker('8'.repeat(40)), author: { login: 'web-everything' } };
+      const forgedPlainNewer = { body: buildReviewedShaMarker('8'.repeat(40)), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
       expect(parseLatestHumanClearedSha([operatorClear, forgedPlainNewer])).toBeNull();
     });
 
     it('the test-tampering re-park HOLDS on an automation-forged clearance and RELEASES on a real operator one', () => {
-      const forged = [{ body: clearBody, author: { login: 'web-everything' } }];
+      const forged = [{ body: clearBody, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
       expect(shouldReparkForTestTampering({ tampered: true, netDiffScored: true, humanClearedSha: parseLatestHumanClearedSha(forged), headSha: head })).toBe(true);
       expect(shouldReparkForTestTampering({ tampered: true, netDiffScored: true, humanClearedSha: parseLatestHumanClearedSha([operatorClear]), headSha: head })).toBe(false);
     });
@@ -2425,7 +2426,7 @@ describe('#xmnl36p — an automated re-score never revokes an operator clearance
     it('the comment review-set-label --to=clear-human actually posts (operator identity, its own builders) still clears', () => {
       // The ceremony refuses unless the posting identity is an allowlisted human operator, so the comment it
       // writes is authored by the operator login and carries both builder markers.
-      const posted = { body: `${buildReviewedShaMarker(head)}\n${buildClearedHumanMarker('chalbert')}`, author: { login: 'chalbert' } };
+      const posted = { body: `${buildReviewedShaMarker(head)}\n${buildClearedHumanMarker('chalbert')}`, author: { login: 'chalbert', ...gqlAccount('chalbert') } };
       expect(parseLatestHumanClearedSha([posted])).toBe(head);
     });
   });
@@ -2436,7 +2437,7 @@ describe('#xmnl36p — an automated re-score never revokes an operator clearance
     // = 3333333" (from the new plain accept) — even though no human ever looked at 3333333. That combination
     // would let #2440's anti-gaming gate be silently bypassed by a plain agent accept riding on a stale human
     // clearance. This function must report null for the new head instead.
-    const bot = { login: 'chalbert' }; // R690 — a human plain accept still masks an older clearance
+    const bot = { login: 'chalbert', ...gqlAccount('chalbert') }; // R690 — a human plain accept still masks an older clearance
     const clearHumanAt111 = { body: `${buildReviewedShaMarker('1111111')}\n${buildClearedHumanMarker('Ada')}`, author: bot };
     const laterPlainAcceptAt333 = { body: buildReviewedShaMarker('3333333'), author: bot };
     expect(parseLatestHumanClearedSha([clearHumanAt111, laterPlainAcceptAt333])).toBe(null);
@@ -2541,7 +2542,7 @@ describe('#xmnl36p — an automated re-score never revokes an operator clearance
     const LIVE_2767_LABELS = ['review:accepted', 'review:human', 'review-round:1', 'review:awaiting-advisory'];
     // #2767's ACTUAL comments (`gh pr view 2767 --json comments`, re-fetched 2026-09-26): the unattended
     // review-loop's plain accept, then two drain park comments — NO `clear-human` ceremony anywhere.
-    const bot = { login: 'web-everything' };
+    const bot = { login: 'web-everything', ...gqlAccount('web-everything') };
     const LIVE_2767_COMMENTS = [
       { body: '<!-- drain-park-reason -->\nheld — a review hold (review:pending) stands', author: bot },
       { body: '✅ review — accepted\n\nRecorded by agent (unattended review-loop)', author: bot },
@@ -2982,7 +2983,7 @@ describe('deviation disclosure (#4502)', () => {
     const { parseLatestHumanClearedSha: latestCleared, parseOperatorClearance: opClear } = await import('../review-escalation.mjs');
     const head = 'abcdef1234abcdef1234abcdef1234abcdef1234';
     const forged = [{ body: `<!-- reviewed-sha: ${head} -->\n<!-- cleared-human: op -->`, author: { login: 'random-worker' } }];
-    const stale = [{ body: `<!-- reviewed-sha: ${'1'.repeat(40)} -->\n<!-- cleared-human: op -->`, viewerDidAuthor: true }];
+    const stale = [{ body: `<!-- reviewed-sha: ${'1'.repeat(40)} -->\n<!-- cleared-human: op -->`, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
     const base = { escalate: true, humanRequired: true, labels: [REVIEW_LABELS.accepted], acceptedSha: head, headSha: head, deviation: 'x' };
     for (const comments of [forged, stale]) {
       const g = gateDev({ ...base, operatorClearance: opClear(comments), humanClearedSha: latestCleared(comments) });
@@ -3086,9 +3087,9 @@ describe('pending beside accepted', () => {
 describe('R706 — proven human-clearance carriers', () => {
   const original = 'a'.repeat(40), head = 'b'.repeat(40), next = 'c'.repeat(40);
   const diff = 'd'.repeat(64);
-  const source = (over = {}) => ({ id: 'IC_original', author: { login: 'chalbert' },
+  const source = (over = {}) => ({ id: 'IC_original', author: { login: 'chalbert', ...gqlAccount('chalbert') },
     body: [buildReviewedShaMarker(original), buildClearedHumanMarker('Ada'), buildReviewedDiffMarker(diff)].join('\n'), ...over });
-  const carrier = (over = {}) => ({ author: { login: 'web-everything' },
+  const carrier = (over = {}) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') },
     body: [buildReviewedShaMarker(head), buildClearedHumanMarker('Ada'), buildClearedFromMarker('IC_original'), buildReviewedDiffMarker(diff)].join('\n'), ...over });
 
   it.each(['refuse', 'trust-drain-record'])('R711 %s retains human source, bound clearance and plain-accept rules', mechanicalCarry => {
@@ -3107,7 +3108,7 @@ describe('R706 — proven human-clearance carriers', () => {
     const mismatchedFingerprint = { ...changed, body: changed.body.replace(`diff=${'e'.repeat(64)}`, `diff=${'f'.repeat(64)}`) };
     expect(parseLatestHumanClearedSha([source(), mismatchedFingerprint], policy)).toBe(original);
     expect(headEverHumanCleared([source(), mismatchedFingerprint], head, policy)).toBe(false);
-    const plain = { author: { login: 'web-everything' }, body: buildReviewedShaMarker(head) };
+    const plain = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker(head) };
     expect(parseLatestHumanClearedSha([source(), plain, changed], policy)).toBeNull();
     expect(parseLatestHumanClearedSha([source(), changed, plain], policy)).toBeNull();
     for (const body of [changed.body.replace(buildClearedFromMarker('IC_original'), ''),
@@ -3115,7 +3116,7 @@ describe('R706 — proven human-clearance carriers', () => {
       changed.body.replace(`diff=${'e'.repeat(64)}`, 'diff=invalid'), changed.body + receipt]) {
       expect(parseLatestHumanClearedSha([source(), { ...changed, body }], policy)).toBe(original);
     }
-    expect(parseLatestHumanClearedSha([source({ author: { login: 'web-everything' } }), changed], policy)).toBeNull();
+    expect(parseLatestHumanClearedSha([source({ author: { login: 'web-everything', ...gqlAccount('web-everything') } }), changed], policy)).toBeNull();
   });
 
   it('R711 mechanical carry chains refuse unproven predecessors and retain plain-accept supersession', () => {
@@ -3130,11 +3131,11 @@ describe('R706 — proven human-clearance carriers', () => {
     expect(parseLatestHumanClearedSha([source(), second], policy)).toBe(original);
     const unproven = { ...first, body: first.body.replace(`from=${original}`, `from=${next}`) };
     expect(parseLatestHumanClearedSha([source(), unproven, second], policy)).toBe(original);
-    const plain = { author: { login: 'web-everything' }, body: buildReviewedShaMarker(head) };
+    const plain = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker(head) };
     expect(parseLatestHumanClearedSha([source(), first, plain, second], policy)).toBeNull();
     expect(headEverHumanCleared([source(), first, plain, second], next, policy)).toBe(false);
     // A plain accept of an UNRELATED head between two carriers also ends the chain: the second carrier cannot revive it.
-    const unrelatedPlain = { author: { login: 'web-everything' }, body: buildReviewedShaMarker('9'.repeat(40)) };
+    const unrelatedPlain = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker('9'.repeat(40)) };
     expect(parseLatestHumanClearedSha([source(), first, unrelatedPlain, second], policy)).toBeNull();
     expect(headEverHumanCleared([source(), first, unrelatedPlain, second], next, policy)).toBe(false);
     expect(latestHumanClearanceSourceId([source(), first, unrelatedPlain, second], policy)).toBeNull();
@@ -3160,24 +3161,24 @@ describe('R706 — proven human-clearance carriers', () => {
     expect(headEverHumanCleared(comments, head)).toBe(false);
   });
   it('citing a bot-authored source is refused', () => {
-    const comments = [source({ author: { login: 'web-everything' } }), carrier()];
+    const comments = [source({ author: { login: 'web-everything', ...gqlAccount('web-everything') } }), carrier()];
     expect(parseLatestHumanClearedSha(comments)).toBeNull();
     expect(headEverHumanCleared(comments, head)).toBe(false);
   });
   it('citing an allowlisted operator source marked is_bot is refused', () => {
-    for (const author of [{ login: 'chalbert', is_bot: true }, { login: 'chalbert', type: 'User', is_bot: true }]) {
+    for (const author of [{ login: 'chalbert', ...gqlAccount('chalbert'), is_bot: true }, { login: 'chalbert', type: 'User', is_bot: true }]) {
       const comments = [source({ author }), carrier()];
       expect(parseLatestHumanClearedSha(comments), JSON.stringify(author)).toBeNull();
       expect(headEverHumanCleared(comments, head), JSON.stringify(author)).toBe(false);
       expect(headEverHumanCleared(comments, original), JSON.stringify(author)).toBe(false);
     }
-    const viaUser = [source({ author: undefined, user: { login: 'chalbert', is_bot: true } }), carrier()];
+    const viaUser = [source({ author: undefined, user: { login: 'chalbert', ...restAccount('chalbert'), is_bot: true } }), carrier()];
     expect(parseLatestHumanClearedSha(viaUser)).toBeNull();
     expect(headEverHumanCleared(viaUser, head)).toBe(false);
   });
   it('two copies of the cited source that disagree on bot identity are ambiguous, so the carrier is refused', () => {
     expect(parseLatestHumanClearedSha([source(), source(), carrier()])).toBe(head); // an identical copy is one comment
-    for (const author of [{ login: 'chalbert', is_bot: true }, { login: 'chalbert', type: 'Bot' }]) {
+    for (const author of [{ login: 'chalbert', ...gqlAccount('chalbert'), is_bot: true }, { login: 'chalbert', type: 'Bot' }]) {
       for (const comments of [[source(), source({ author }), carrier()], [source({ author }), source(), carrier()]]) {
         expect(headEverHumanCleared(comments, head), JSON.stringify(author)).toBe(false);
         expect(parseLatestHumanClearedSha(comments), JSON.stringify(author)).not.toBe(head);
@@ -3212,7 +3213,7 @@ describe('R706 — proven human-clearance carriers', () => {
   it('a plain accept supersedes and a later bot restamp cannot revive the old clearance', () => {
     // `next` and the abbreviated `ffffff1` are unrelated to every clearance-chain head: a trusted plain accept of ANY head resets the source.
     for (const sha of [original, head, next, 'ffffff1']) {
-      const comments = [source(), { author: { login: 'web-everything' }, body: buildReviewedShaMarker(sha) }, carrier()];
+      const comments = [source(), { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker(sha) }, carrier()];
       expect(parseLatestHumanClearedSha(comments)).toBeNull();
       expect(latestHumanClearanceSourceId(comments)).toBeNull();
       expect(headEverHumanCleared(comments, head)).toBe(false);
@@ -3222,7 +3223,7 @@ describe('R706 — proven human-clearance carriers', () => {
     // R728: any trusted accept-shaped comment that is not a proven carrier stamps another head without a human, like a
     // plain accept. It must not mask the standing clearance of the original head, but no later carrier may cite past it.
     const unrelated = '9'.repeat(40);
-    const restamp = body => ({ author: { login: 'web-everything' }, body });
+    const restamp = body => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body });
     const at = (over = {}) => carrier({ ...over, body: (over.body ?? carrier().body).replace(head, unrelated) });
     const unproven = [
       at({ body: carrier().body.replace('IC_original', 'IC_forged') }),
@@ -3300,12 +3301,12 @@ describe('exact human-original clearance', () => {
   beforeEach(() => vi.spyOn(mechanicalCarryPolicy, 'resolveMechanicalCarrySetting').mockReturnValue({ value: 'refuse', source: 'fixture' }));
   afterEach(() => vi.restoreAllMocks());
   const C = 'a'.repeat(40), H = 'b'.repeat(40);
-  const original = (sha = C, body = '') => ({ id: 'IC_original', author: { login: 'chalbert' },
+  const original = (sha = C, body = '') => ({ id: 'IC_original', author: { login: 'chalbert', ...gqlAccount('chalbert') },
     body: `${body}<!-- reviewed-sha: ${sha} -->\n<!-- cleared-human: Nicolas -->` });
   const carrierNames = ['numbering-restamp', 'cleared-from', 'human-clearance-carried'];
   it.each(carrierNames)('a quoted %s name in an operator reason does not hide the latest clearance', async name => {
     const { buildVerdictComment } = await import('../../review-set-label.mjs');
-    const latest = { id: 'IC_latest', author: { login: 'chalbert' },
+    const latest = { id: 'IC_latest', author: { login: 'chalbert', ...gqlAccount('chalbert') },
       body: buildVerdictComment({ to: 'clear-human', actor: 'Nicolas', headSha: H,
         reason: `The earlier \`${name}:\` receipt was checked.\n<!-- ${name}: quoted receipt -->` }) };
     expect(humanClearanceLapse([original(), latest], H)).toEqual({ applies: true, lapsed: false,
@@ -3336,7 +3337,7 @@ describe('exact human-original clearance', () => {
     ['excluded numbering-restamp', [original(H, '<!-- numbering-restamp: receipt -->\n')], H, true, true, 'no human-original clearance on this thread'],
     ['upper B lower head', [original(C.toUpperCase())], C, true, false, null],
     ['lower B upper head', [original()], C.toUpperCase(), true, false, null],
-    ['unproven bot record does not apply', [{ ...original(), author: { login: 'web-everything[bot]', type: 'Bot' } }], H, false, false, null],
+    ['unproven bot record does not apply', [{ ...original(), author: { login: 'web-everything[bot]', id: 332649731, type: 'Bot' } }], H, false, false, null],
   ])('humanClearanceLapse table: %s', (_name, comments, head, applies, lapsed, reason) => {
     const result = humanClearanceLapse(comments, head);
     expect(result).toMatchObject({ applies, lapsed, reason });

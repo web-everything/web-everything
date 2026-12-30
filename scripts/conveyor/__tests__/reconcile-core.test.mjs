@@ -1,3 +1,4 @@
+import { gqlAccount, numberOurAccounts } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 import { takeoverReviewCap } from '../fix-takeover.mjs';
 import * as holdApi from '../review-referral-hold.mjs';
@@ -77,7 +78,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { planNoteComment } from '../reconcile-note-comment.mjs';
-import operatorPendingFixture from './fixtures/7490-operator-send-back-pending.json';
+import operatorPendingCapture from './fixtures/7490-operator-send-back-pending.json';
 
 // ── fixtures — measured shapes, 2026-08-26 ───────────────────────────────────────────────────────────────────
 const NOW = Date.parse('2026-08-26T17:34:00Z');
@@ -92,7 +93,8 @@ const FRESH_MTIME = NOW - 30_000;         // written 30 s ago.
 // #3383 — every durable marker counter now requires a TRUSTED author (`we:scripts/lib/marker-authorship.mjs`);
 // this is the real automation login, confirmed live. Fixtures below attach it to every comment meant to read as
 // a genuine marker, unless a case is specifically about authorship itself.
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
+const operatorPendingFixture = numberOurAccounts(operatorPendingCapture);
 
 const lbl = (...names) => names.map((name) => ({ name }));
 // These fixtures model a repository whose one required check is gate. Specific CI cases override the set.
@@ -334,8 +336,8 @@ describe('case 2 — refusal 1: a fixer that stopped to ASK is never restarted (
   // That must not block this gate forever the way an actual escalation does.
   // `viewerDidAuthor` is GitHub's own per-comment provenance flag from `gh pr view/list --json comments` — true
   // only for a comment the conveyor's own authenticated identity wrote.
-  const watcherMarker = { body: buildStandDownComment({ actor: WATCHER_STAND_DOWN_ACTOR, reason: 'conflict' }), viewerDidAuthor: true };
-  const supersede = { body: `${SUPERSEDE_STAND_DOWN_MARKER}\n\nrouted to a fix agent`, viewerDidAuthor: true };
+  const watcherMarker = { body: buildStandDownComment({ actor: WATCHER_STAND_DOWN_ACTOR, reason: 'conflict' }), viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } };
+  const supersede = { body: `${SUPERSEDE_STAND_DOWN_MARKER}\n\nrouted to a fix agent`, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } };
 
   it('#xu2krte Fork 2 — a watcher stand-down the watch ITSELF later superseded is not terminal', () => {
     const watcherStoodDown = pr1563({ comments: [finding(), watcherMarker, supersede] });
@@ -355,7 +357,7 @@ describe('case 2 — refusal 1: a fixer that stopped to ASK is never restarted (
     // Trusted (the OPERATOR'S login — my broader isTrustedMarkerAuthor accepts it) but NOT self-authored under
     // stand-down.mjs's narrower isSelfAuthored (which matches AUTOMATION_LOGINS, never the operator) — so
     // neither supersede path applies and it stays an ordinary terminal stand-down.
-    const trustedNotWatcherSelf = pr1563({ comments: [finding(), { body: watcherMarker.body, author: { login: 'chalbert' } }, supersede] });
+    const trustedNotWatcherSelf = pr1563({ comments: [finding(), { body: watcherMarker.body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }, supersede] });
     const plan = planReconcile({ prs: [trustedNotWatcherSelf], agents: [], durableCounts: {}, now: NOW });
     expect(plan.dispatch).toHaveLength(0);
     expect(plan.refusals.map((r) => r.kind)).toEqual(['stood-down']);
@@ -395,10 +397,10 @@ describe('case 2 — refusal 1: a fixer that stopped to ASK is never restarted (
   // #3383 — a trusted author is now required for this note to count toward the advisory-fix branch's own
   // admitted-finding check (`countAdvisoryComments`), independent of the self-authored fix-mark checks below.
   const advisoryNote1563 = { body: `${ADVISORY_NOTE_MARKER}\n\nSome admitted finding text.`, author: AUTOMATION };
-  const selfAuthoredFixMark = { body: buildAdvisoryFixComment({}), viewerDidAuthor: true };
+  const selfAuthoredFixMark = { body: buildAdvisoryFixComment({}), viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } };
   const selfAuthoredNeedsJudgmentStandDown = {
     body: buildStandDownComment({ actor: 'conveyor fix agent', reason: 'needs-judgment' }),
-    viewerDidAuthor: true,
+    viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') },
   };
 
   it('xaer296 — a fix agent\'s needs-judgment stand-down is NOT terminal when the thread already proves the finding was addressed first', () => {
@@ -449,9 +451,9 @@ describe('case 2 — refusal 1: a fixer that stopped to ASK is never restarted (
   // regression back to a `viewerDidAuthor`-only check reddens here even though every OTHER test in this
   // describe block (which injects `viewerDidAuthor: true` directly) would stay green.
   it('xaer296 FOLLOW-UP — the REAL gh comment shape (author.login, no viewerDidAuthor field) resolves the exact same way', () => {
-    const realFixMark = { author: { login: 'web-everything' }, body: buildAdvisoryFixComment({}) };
+    const realFixMark = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildAdvisoryFixComment({}) };
     const realStandDown = {
-      author: { login: 'web-everything' },
+      author: { login: 'web-everything', ...gqlAccount('web-everything') },
       body: buildStandDownComment({ actor: 'conveyor fix agent', reason: 'needs-judgment' }),
     };
     const pr = pr1563({
@@ -464,7 +466,7 @@ describe('case 2 — refusal 1: a fixer that stopped to ASK is never restarted (
   });
 
   it('a human\'s own /finish stand-down (default actor) stays exactly as terminal as before', () => {
-    const humanFinish = pr1563({ comments: [finding(), { body: buildStandDownComment({ reason: 'gate-red' }), author: { login: 'chalbert' } }] });
+    const humanFinish = pr1563({ comments: [finding(), { body: buildStandDownComment({ reason: 'gate-red' }), author: { login: 'chalbert', ...gqlAccount('chalbert') } }] });
     const plan = planReconcile({ prs: [humanFinish], agents: [], durableCounts: {}, now: NOW });
     expect(plan.refusals[0].kind).toBe('stood-down');
     expect(plan.dispatch).toHaveLength(0);
@@ -1177,7 +1179,7 @@ describe('bounced PR CI repair — real required failures on the fixer head (#57
 
   it.each([false, true])('keeps an unused operator repair round ahead of bounced CI healing (joined=%s)', joinCiAndReview => {
     const round = () => ({ author: AUTOMATION, body: REARM_COMMENT_MARKER });
-    const sendBack = { id: 'operator', author: { login: 'chalbert' }, createdAt: '2026-08-26T16:00:00Z',
+    const sendBack = { id: 'operator', author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-08-26T16:00:00Z',
       body: '🔁 review — changes requested\n\nRecorded by chalbert via chat.\n\nRepair at head aaaaaaa.' };
     const comments = [finding(), ...Array.from({ length: 8 }, round), sendBack, round(), round()];
     const pr = bounced({ headRefOid: 'a'.repeat(40), comments, statusCheckRollup: [failed('gate')] });
@@ -2138,8 +2140,8 @@ describe('case 5g — advisory-fix dispatch on a `needs-human` PR carrying `advi
       expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'fix', mode: 'advisory-fix', prNumber: 2601 })]);
     }
     // A genuine self-authored mark (either accepted signal) still counts.
-    expect(isLatestAdvisoryFindingAddressed([advisoryNote, { ...forged, author: { login: 'web-everything' } }])).toBe(true);
-    expect(isLatestAdvisoryFindingAddressed([advisoryNote, { body: forged.body, viewerDidAuthor: true }])).toBe(true);
+    expect(isLatestAdvisoryFindingAddressed([advisoryNote, { ...forged, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(true);
+    expect(isLatestAdvisoryFindingAddressed([advisoryNote, { body: forged.body, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(true);
   });
 
   // xaer296 (epic #3383) — CONFIRMED LIVE, `web-everything/web-everything#2549`, 2026-09-24: 5 advisory-panel comments
@@ -2156,7 +2158,7 @@ describe('case 5g — advisory-fix dispatch on a `needs-human` PR carrying `advi
     // #3383 — a trusted author is now required for these notes/fix to count toward the shared union cap too.
     const priorNote = { body: `${ADVISORY_NOTE_MARKER}\n\nround 1`, author: AUTOMATION };
     const latestNote = { body: `${ADVISORY_NOTE_MARKER}\n\nround 2 — the current finding`, author: AUTOMATION };
-    const theOneFix = { body: buildAdvisoryFixComment({}), viewerDidAuthor: true };
+    const theOneFix = { body: buildAdvisoryFixComment({}), viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const comments = [priorNote, latestNote, theOneFix];
     const plan = planReconcile({ prs: [prNeedsHuman({ comments })], agents: [], now: NOW });
     // A fresh review is owed — NOT another fix (the old bug re-dispatched `fix` here forever: 1 < 2).
@@ -2165,7 +2167,7 @@ describe('case 5g — advisory-fix dispatch on a `needs-human` PR carrying `advi
   });
 
   it('xuxcsw6 — a fix-mark after the advisory does NOT re-dispatch a review while the referral hold stands (the live #3771 loop)', () => {
-    const comments = [{ body: `${ADVISORY_NOTE_MARKER}\n\nround 1`, author: AUTOMATION }, { body: buildAdvisoryFixComment({}), viewerDidAuthor: true }];
+    const comments = [{ body: `${ADVISORY_NOTE_MARKER}\n\nround 1`, author: AUTOMATION }, { body: buildAdvisoryFixComment({}), viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
     const pr = prNeedsHuman({ comments });
     for (let tick = 0; tick < 3; tick++) {
       const plan = planReconcile({ prs: [{ ...pr, referralHold: { head: 'a'.repeat(40), episode: 'e', count: 5, why: 'review paused: 5 referrals need a ruling; it resumes on a new push, a ruling, or a send-back' } }], agents: [], now: NOW });
@@ -2196,7 +2198,7 @@ describe('case 5g — advisory-fix dispatch on a `needs-human` PR carrying `advi
     // #3383 — a trusted author is now required for these notes/fix to count toward the shared union cap too.
     const priorNotes = Array.from({ length: 4 }, (_, i) => ({ body: `${ADVISORY_NOTE_MARKER}\n\nround ${i + 1}`, author: AUTOMATION }));
     const latestNote = { body: `${ADVISORY_NOTE_MARKER}\n\nround 5 — the current finding`, author: AUTOMATION };
-    const theOneFix = { body: buildAdvisoryFixComment({}), viewerDidAuthor: true };
+    const theOneFix = { body: buildAdvisoryFixComment({}), viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const comments = [...priorNotes, latestNote, theOneFix];
     const plan = planReconcile({ prs: [prNeedsHuman({ comments })], agents: [], now: NOW });
     expect(plan.refusals).toHaveLength(0);
@@ -2257,7 +2259,7 @@ describe('case 5g — advisory-fix dispatch on a `needs-human` PR carrying `advi
       return comments;
     };
     const grant = (login) => ({
-      author: { login },
+      author: { login, ...gqlAccount(login) },
       body: buildRoundExtensionComment({ repo: 'we', pr: 2601, by: 1, actor: 'chalbert', channel: 'test', reason: 'one more', at: '2026-10-06T10:44:00Z' }),
     });
     it('an operator-authored grant lets a PR at the advisory-fix cap dispatch again', () => {
@@ -2374,7 +2376,7 @@ describe('case 5g — advisory-fix dispatch on a `needs-human` PR carrying `advi
   describe.each(['stale-advisory', 'addressed-advisory'])('%s human clearance', branch => {
     const clearedHead = REAL_2766_HEAD;
     const commentsFor = () => [
-      { id: 'IC_human_clearance', author: { login: 'chalbert' }, body: `${buildReviewedShaMarker(clearedHead)}\n${buildClearedHumanMarker('chalbert')}` },
+      { id: 'IC_human_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `${buildReviewedShaMarker(clearedHead)}\n${buildClearedHumanMarker('chalbert')}` },
       ...(branch === 'stale-advisory' ? live2766Comments() : [
         advisoryNote, { author: AUTOMATION, body: buildAdvisoryFixComment({}) },
       ]),
@@ -3424,7 +3426,7 @@ describe('#2588/review-loops — ONE REVIEW PER HEAD COMMIT (epic #3383/#4075)',
       labels: lbl('review:pending', 'checking'), mergeStateStatus: 'CLEAN', statusCheckRollup: pendingRollup,
       // #4140 — parseReviewedSha only counts a TRUSTED author's marker; a real accept comment always carries
       // one (review-set-label.mjs stamps it under the automation's own credential or the operator's).
-      comments: [{ body: `🔁 review accepted\n\n${buildReviewedShaMarker(HEAD)}`, author: { login: 'web-everything' } }],
+      comments: [{ body: `🔁 review accepted\n\n${buildReviewedShaMarker(HEAD)}`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
     };
     const plan = planReconcile({ prs: [pr], agents: [], durableCounts: {}, now: NOW });
     expect(plan.dispatch).toHaveLength(0);
@@ -3435,7 +3437,7 @@ describe('#2588/review-loops — ONE REVIEW PER HEAD COMMIT (epic #3383/#4075)',
     const pr = {
       number: 2589, state: 'OPEN', headRefName: 'lane/review-loop-2589', headRefOid: HEAD, rowsComplete: true, rowsHead: HEAD,
       labels: lbl('review:human'), mergeStateStatus: 'CLEAN', statusCheckRollup: pendingRollup,
-      comments: [{ body: buildReviewedShaMarker(HEAD), author: { login: 'web-everything' } }],
+      comments: [{ body: buildReviewedShaMarker(HEAD), author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
     };
     const plan = planReconcile({ prs: [pr], agents: [], durableCounts: {}, now: NOW });
     expect(plan.dispatch).toHaveLength(0);
@@ -3493,7 +3495,7 @@ describe('#2588/review-loops — ONE REVIEW PER HEAD COMMIT (epic #3383/#4075)',
     const pr = {
       number: 2591, state: 'OPEN', headRefName: 'lane/review-loop-2591', headRefOid: HEAD, rowsComplete: true, rowsHead: HEAD,
       labels: lbl('review:pending'), mergeStateStatus: 'CLEAN', statusCheckRollup: greenRollup,
-      comments: [{ body: buildReviewedShaMarker(OLDER_HEAD), author: { login: 'web-everything' } }],
+      comments: [{ body: buildReviewedShaMarker(OLDER_HEAD), author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
     };
     const plan = planReconcile({ prs: [pr], agents: [], durableCounts: {}, now: NOW });
     expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review', prNumber: 2591 })]);
@@ -3503,7 +3505,7 @@ describe('#2588/review-loops — ONE REVIEW PER HEAD COMMIT (epic #3383/#4075)',
   // `review:pending` with a matching `reviewed-sha` forever, because this guard trusted the marker alone.
   describe('#4352 — the guard also requires the live label to match the verdict', () => {
     const acceptAt = (ms) => ({
-      body: `🔁 review accepted\n\n${buildReviewedShaMarker(HEAD)}`, author: { login: 'web-everything' },
+      body: `🔁 review accepted\n\n${buildReviewedShaMarker(HEAD)}`, author: { login: 'web-everything', ...gqlAccount('web-everything') },
       createdAt: new Date(NOW - ms).toISOString(),
     });
     const stuckPr = (over = {}) => ({
@@ -3531,7 +3533,7 @@ describe('#2588/review-loops — ONE REVIEW PER HEAD COMMIT (epic #3383/#4075)',
 
     it('fails closed with no clock or no comment timestamp — the original refusal stands', () => {
       expect(planReconcile({ prs: [stuckPr()], agents: [], durableCounts: {}, now: 0 }).refusals[0].kind).toBe('already-reviewed-head');
-      const noTs = stuckPr({ comments: [{ body: buildReviewedShaMarker(HEAD), author: { login: 'web-everything' } }] });
+      const noTs = stuckPr({ comments: [{ body: buildReviewedShaMarker(HEAD), author: { login: 'web-everything', ...gqlAccount('web-everything') } }] });
       expect(planReconcile({ prs: [noTs], agents: [], durableCounts: {}, now: NOW }).refusals[0].kind).toBe('already-reviewed-head');
     });
 
@@ -3567,19 +3569,19 @@ describe('#xconv1 (web-everything/web-everything#2766/#2767 unblock) — CONVERT
   const HEAD = 'abbe08beacae462f98d6caf654d3ce7867c92801'; // #2766's real live head
   const ACCEPTED_AT = '2026-09-26T21:47:43Z';
   const acceptComment = () => ({
-    author: { login: 'web-everything' }, createdAt: ACCEPTED_AT,
+    author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: ACCEPTED_AT,
     body: `✅ review — accepted\n\nRecorded by agent (unattended review-loop) via the declared \`review-pr\` `
       + `operation (#3035).\n\n## Human review verdict — web-everything/web-everything#2766\n\n**Verdict:** ✅ pass — `
       + `no blocking findings\n\n${buildReviewedShaMarker(HEAD)}`,
   });
   const testGamingParkComment = () => ({
-    author: { login: 'web-everything' }, createdAt: '2026-09-26T21:51:01Z',
+    author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-09-26T21:51:01Z',
     body: '<!-- drain-park-reason -->\n⏸ **Parked for review by the drain**\n\ntest-gaming suspected — CI-green '
       + 'may be manufactured by tampering with tests: tests-removed: '
       + 'scripts/operations/__tests__/review-loop-cli.test.mjs (net 2 test case(s) removed)',
   });
   const healComment = () => ({
-    author: { login: 'web-everything' }, createdAt: '2026-09-26T23:15:40Z',
+    author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-09-26T23:15:40Z',
     body: '**`review:accepted` removed — mutual exclusivity (#2766/#2767).**\n\nThis PR carried both '
       + '`review:accepted` and `review:human` at once: an automated verdict survived an escalation to '
       + '`review:human` that should have replaced it.',
@@ -3673,7 +3675,7 @@ describe('draft-first PRs — reconcile-core.mjs (operator-approved 2026-09-27)'
     'refuses an operator-parked lane draft as draft, never promote-draft: %s', mode => {
       const pr = pr1563({ isDraft: true, headRefName: 'lane/operator-park', labels: [],
         statusCheckRollup: mode.endsWith('pending checks') ? pendingRollup : greenRollup,
-        comments: [{ author: { login: 'web-everything' }, body: OPERATOR_PARK_MARKER }] });
+        comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: OPERATOR_PARK_MARKER }] });
       const mainRedPriority = mode === 'ordinary' ? null
         : { repo: 'we', pr: 1563, firstRedSha: '7c731a95e', setAt: NOW, expiresAt: NOW + 30 * 60_000 };
       const plan = planReconcile({ prs: [pr], agents: [], now: NOW, mainRedPriority });
@@ -3853,13 +3855,13 @@ describe('fix waiting episode', () => {
   });
 
   it('projects the review episode into an actual fix dispatch row', () => {
-    const comments = [{ body: '🔁 review — changes requested', author: { login: 'web-everything' }, createdAt: '2026-09-30T12:00:00Z' }];
+    const comments = [{ body: '🔁 review — changes requested', author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-09-30T12:00:00Z' }];
     const result = planReconcile({ prs: [pr1563({ comments })], agents: [], durableCounts: {}, now: NOW });
     expect(result.dispatch[0]).toMatchObject({ kind: 'fix', waitingSince: '2026-09-30T12:00:00.000Z' });
   });
 
   const note = (hour, body = '🔁 review — changes requested\nPlease fix', author = 'web-everything') => ({
-    body, author: { login: author }, createdAt: `2026-09-30T${hour}:00:00Z`,
+    body, author: { login: author, ...gqlAccount(author) }, createdAt: `2026-09-30T${hour}:00:00Z`,
   });
   it('consumes a turn even when a fixer settles without a new verdict', () => {
     expect(fixWaitingSince([note('12'), note('14', FIX_BEGIN_MARKER), note('15', FIX_END_MARKER)])).toBe('2026-09-30T15:00:00.000Z');
@@ -3897,7 +3899,7 @@ describe('operator send-back renews a bounded durable fix budget', () => {
   const round = () => ({ body: ADVISORY_NOTE_MARKER, author: AUTOMATION });
   const verdict = (over = {}) => ({
     id: 'operator-send-back', createdAt: '2026-10-01T11:00:53Z',
-    author: { login: 'chalbert' },
+    author: { login: 'chalbert', ...gqlAccount('chalbert') },
     body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nTwo required changes.',
     ...over,
   });
@@ -3953,7 +3955,7 @@ describe('operator send-back renews a bounded durable fix budget', () => {
 describe('#101 operator send-back re-arms a red-CI PR once as a fix', () => {
   const head = 'b'.repeat(40);
   const sendBack = (over = {}) => ({
-    id: 'op-send-back', createdAt: '2026-10-07T00:24:00Z', author: { login: 'chalbert' },
+    id: 'op-send-back', createdAt: '2026-10-07T00:24:00Z', author: { login: 'chalbert', ...gqlAccount('chalbert') },
     body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nMUST FIX: rename the export.',
     ...over,
   });
@@ -4008,7 +4010,7 @@ describe('SENDBACK-FIX-ADMISSION supplied #7490 thread shape', () => {
     'does not plan an operator-send-back row for %s evidence', fault => {
       const pr = freshPr();
       const comment = pr.comments.at(-1);
-      if (fault === 'bot author') comment.author.login = 'plateau-reviewer[bot]';
+      if (fault === 'bot author') comment.author = { login: 'plateau-reviewer[bot]', ...gqlAccount('plateau-reviewer[bot]') };
       if (fault === 'mismatched attribution') comment.body = comment.body.replace('Recorded by chalbert', 'Recorded by outsider');
       if (fault === 'empty body') comment.body = comment.body.split('\n\n').slice(0, 2).join('\n\n');
       if (fault === 'accepted') pr.labels.push({ name: 'review:accepted' });
@@ -4264,9 +4266,9 @@ describe('required review-gate conflict is scoped to the review it gates', () =>
 describe('required review-gate conflict still refuses a superseded-verdict conversion', () => {
   const HEAD = 'abbe08beacae462f98d6caf654d3ce7867c92801';
   const comments = [
-    { author: { login: 'web-everything' }, createdAt: '2026-09-26T21:47:43Z',
+    { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-09-26T21:47:43Z',
       body: `✅ review — accepted\n\nRecorded by agent (unattended review-loop) via the declared \`review-pr\` operation (#3035).\n\n**Verdict:** ✅ pass\n\n${buildReviewedShaMarker(HEAD)}` },
-    { author: { login: 'web-everything' }, createdAt: '2026-09-26T23:15:40Z',
+    { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-09-26T23:15:40Z',
       body: '**`review:accepted` removed — mutual exclusivity (#2766/#2767).**\n\nThis PR carried both `review:accepted` and `review:human` at once.' },
   ];
   it.each(['failure', 'in_progress'])('needs-human PR with a %s required review-gate gets review-ci, not convert-advisory', state => {
@@ -4509,7 +4511,7 @@ it('a bounced PR whose head is the load-flake pushed fix is owed a re-arm, not a
 describe('held item 141: an older-head block the current-head reviewer ruled not-real is not "came back"', () => {
   const fixtures = join(dirname(fileURLToPath(import.meta.url)), 'fixtures');
   const replay = (file, upto) => {
-    const fx = JSON.parse(readFileSync(join(fixtures, file), 'utf8'));
+    const fx = numberOurAccounts(JSON.parse(readFileSync(join(fixtures, file), 'utf8')));
     const [pr] = enrichPrsWithIgnoredRulings([{ number: fx.pr, state: 'OPEN', headRefName: `lane/pr-${fx.pr}`, headRefOid: fx.headRefOid,
       body: fx.body, createdAt: fx.createdAt, labels: lbl('review:human', 'advisory:changes'), mergeStateStatus: 'CLEAN',
       statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments: fx.comments.slice(0, upto ?? fx.comments.length) }]);
@@ -4635,7 +4637,7 @@ describe('green-head needs-human retirement (#5012)', () => {
   const head = '9dd77ac9123456789abcdef0123456789abcdef0123';
   const requiredChecks = ['test', 'smoke', 'daemon-soak', 'soak-replay-gate', 'merge-gate', 'review-gate'];
   const pr = { number: 5012, state: 'OPEN', headRefOid: head, rowsComplete: true, rowsHead: head, mergeStateStatus: 'BLOCKED',
-    labels: [{ name: 'review:pending' }], comments: [{ author: { login: 'web-everything' },
+    labels: [{ name: 'review:pending' }], comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') },
       body: buildCiHealEscalationComment({ headSha: head, outcome: 'needs-human' }) }],
     statusCheckRollup: requiredChecks.map(name => ({ name, status: 'COMPLETED', conclusion: name === 'review-gate' ? 'FAILURE' : 'SUCCESS' })),
   };
@@ -4820,7 +4822,7 @@ describe('human clearance and complete evidence before review dispatch (live #55
       kind: 'review', attempts: NEGOTIATION_ROUND_CAP + 1, cap: NEGOTIATION_ROUND_CAP,
       mechanicalRound: expect.objectContaining({ ok: true, action: 'review' }),
     })]);
-    const refused = plan([{ id: 'IC_human_clearance', author: { login: 'chalbert' },
+    const refused = plan([{ id: 'IC_human_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') },
       body: `${buildReviewedShaMarker(HEAD)}\n${buildClearedHumanMarker('chalbert')}` }, ...comments]);
     expect(refused.dispatch).toEqual([]);
     expect(refused.refusals).toEqual([expect.objectContaining({
@@ -4834,7 +4836,7 @@ describe('human clearance and complete evidence before review dispatch (live #55
       const pr = prFor(branch);
       expect(run(pr).dispatch).toEqual([expect.objectContaining(expected(branch))]);
       // A later plain accept must not erase the earlier human clearance of this head.
-      pr.comments.unshift({ id: 'IC_human_clearance', author: { login: 'chalbert' },
+      pr.comments.unshift({ id: 'IC_human_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') },
         body: `${buildReviewedShaMarker(HEAD)}\n${buildClearedHumanMarker('chalbert')}` });
       const plan = run(pr);
       expect(plan.dispatch).toEqual([]);
@@ -4845,9 +4847,9 @@ describe('human clearance and complete evidence before review dispatch (live #55
     });
 
     it.each([
-      ['current-head latest', HEAD, { login: 'chalbert' }, true],
-      ['current-head followed by plain accept', HEAD, { login: 'chalbert' }, true],
-      ['older-head', OLD, { login: 'chalbert' }, false],
+      ['current-head latest', HEAD, { login: 'chalbert', ...gqlAccount('chalbert') }, true],
+      ['current-head followed by plain accept', HEAD, { login: 'chalbert', ...gqlAccount('chalbert') }, true],
+      ['older-head', OLD, { login: 'chalbert', ...gqlAccount('chalbert') }, false],
       ['untrusted current-head', HEAD, { login: 'drive-by' }, false],
     ])('honors %s clearance before considering advisory dispatch', (_name, sha, author, cleared) => {
       const clearance = { id: 'IC_human_clearance', author, body: `${buildReviewedShaMarker(sha)}\n${buildClearedHumanMarker('chalbert')}` };
@@ -4869,7 +4871,7 @@ describe('human clearance and complete evidence before review dispatch (live #55
   it('refuses clearance for HEAD followed by a plain accept of another sha', () => {
     const pr = prFor('advisoryOwed');
     pr.comments = [
-      { id: 'IC_human_clearance', author: { login: 'chalbert' }, body: `${buildReviewedShaMarker(HEAD)}\n${buildClearedHumanMarker('chalbert')}` },
+      { id: 'IC_human_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `${buildReviewedShaMarker(HEAD)}\n${buildClearedHumanMarker('chalbert')}` },
       { ...accept, body: `✅ review — accepted\n\n${buildReviewedShaMarker(OLD)}` },
     ];
     const plan = run(pr);
@@ -4883,7 +4885,7 @@ describe('human clearance and complete evidence before review dispatch (live #55
   it('refuses a label-dropped cleared head without relabel dispatch', () => {
     const pr = prFor('relabelOwed');
     expect(run(pr).dispatch).toEqual([expect.objectContaining(expected('relabelOwed'))]);
-    pr.comments.unshift({ id: 'IC_human_clearance', author: { login: 'chalbert' },
+    pr.comments.unshift({ id: 'IC_human_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') },
       body: `${buildReviewedShaMarker(HEAD)}\n${buildClearedHumanMarker('chalbert')}` });
     const plan = run(pr);
     expect(plan.dispatch).toEqual([]);
@@ -4896,7 +4898,7 @@ describe('human clearance and complete evidence before review dispatch (live #55
 
   it('still reviews a different head after human clearance of an older head', () => {
     const pr = prFor('advisoryOwed');
-    pr.comments = [{ id: 'IC_human_clearance', author: { login: 'chalbert' },
+    pr.comments = [{ id: 'IC_human_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') },
       body: `${buildReviewedShaMarker(OLD)}\n${buildClearedHumanMarker('chalbert')}` }];
     const plan = run(pr);
     expect(plan.dispatch).toEqual([expect.objectContaining({ kind: 'review', prNumber: 5530 })]);

@@ -1,3 +1,4 @@
+import { gqlAccount, restAccount } from './helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { runGhSync } from '../gh-throttle.mjs';
 import * as trustedRecovery from '../review-red-team-on-skip.mjs';
@@ -197,11 +198,11 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
       ...(security ? { securityReachableToday: true } : {}) }];
     if (two) findings.push({ ...findings[0], line: 4, summary: 'second break' });
     findings.push(...extra);
-    const result = { author: { login: 'web-everything', type: 'Bot' }, createdAt: '2026-12-02T16:00:00Z',
+    const result = { author: { login: 'web-everything', id: 332649731, type: 'Bot' }, createdAt: '2026-12-02T16:00:00Z',
       body: renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'fixture', recheckStatus: 'ok', foldedVerdict: 'changes', findings }) };
     const id = liveResultGateState([result], pr, head).resultId;
     const gate = (outcome, text, at = '2026-12-02T17:00:00Z') => ({
-      author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: at,
+      author: { login: OPERATOR_LOGINS[0], id: restAccount(OPERATOR_LOGINS[0]).id, type: 'User' }, createdAt: at,
       body: `${redTeamGateMarker(pr, head, outcome, id)}\n${text}` });
     const comments = [result,
       gate('round-cap', '- 1 confirmed break(s) NOT sent back: cap (#1).', '2026-12-02T16:01:00Z'),
@@ -842,7 +843,7 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
     ['partial release', f => { Object.assign(f, witness({ two: true })); }],
     ['operator block', f => { f.comments.push(f.gate('operator-block', '- 1 confirmed break(s) sent back to the fixer (#1).')); }],
     ['security', f => { Object.assign(f, witness({ security: true })); }],
-    ['non-human', f => { f.comments[2].author = { login: 'web-everything', type: 'Bot' }; }],
+    ['non-human', f => { f.comments[2].author = { login: 'web-everything', id: 332649731, type: 'Bot' }; }],
     ['wrong result', f => { f.comments[2].body = f.comments[2].body.replace(f.id, 'b'.repeat(16)); }],
     ['early ruling', f => { f.comments.unshift(f.comments.pop()); }],
     ['early timestamp', f => { f.comments[2].createdAt = '2026-12-02T15:00:00Z'; }],
@@ -891,7 +892,7 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
     const at = '2026-12-02T16:30:00Z', rulingId = `${repo}#8141`;
     const ruling = { id: rulingId, author: OPERATOR_LOGINS[0], by: 1, maxPerPr: 3, repos: [repo] };
     f.comments.splice(2, 0, { id: grantId,
-      author: { login: trusted ? 'web-everything' : 'untrusted-fixture', type: trusted ? 'Bot' : 'User' }, createdAt: at,
+      author: { login: trusted ? 'web-everything' : 'untrusted-fixture', type: trusted ? 'Bot' : 'User', ...(trusted ? { id: 332649731 } : {}) }, createdAt: at,
       body: buildRoundExtensionComment({ repo, pr, by: 1, actor: OPERATOR_LOGINS[0], channel: 'standing-ruling',
         reason: 'one more round', at, standingRuling: rulingId, head: grantHead, episode: `${repo}#${pr}@${grantHead}:round-cap:1/1` }) });
     const readScope = args => standingRulingScope(args, {
@@ -932,7 +933,7 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
     const f = witness();
     expect(ruledRuns.ruledRedTeamRerun(f)).toBe(true);
     const at = '2026-12-02T16:30:00Z', rulingId = `${repo}#8141`, grantId = 'IC_pending_grant';
-    f.comments.splice(2, 0, { id: grantId, author: { login: 'web-everything', type: 'Bot' }, createdAt: at,
+    f.comments.splice(2, 0, { id: grantId, author: { login: 'web-everything', id: 332649731, type: 'Bot' }, createdAt: at,
       body: buildRoundExtensionComment({ repo, pr, by: 1, actor: OPERATOR_LOGINS[0], channel: 'standing-ruling',
         reason: 'one more round', at, standingRuling: rulingId, head, episode: `${repo}#${pr}@${head}:round-cap:1/1` }) });
     const input = { repo, pr: { number: pr, headRefOid: head, comments: f.comments } };
@@ -984,7 +985,7 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
   });
   const pendingGrant = f => {
     const at = '2026-12-02T16:30:00Z';
-    f.comments.splice(2, 0, { author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: at,
+    f.comments.splice(2, 0, { author: { login: OPERATOR_LOGINS[0], id: restAccount(OPERATOR_LOGINS[0]).id, type: 'User' }, createdAt: at,
       body: buildRoundExtensionComment({ repo, pr, by: 1, actor: OPERATOR_LOGINS[0], channel: 'chat', reason: 'one more round', at }) });
     return f;
   };
@@ -1003,7 +1004,7 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
   });
   it('pending grant after a valid release: a later extension reopens the cap and refuses the ruled rerun', () => {
     const f = witness(), at = '2026-12-02T17:30:00Z';
-    f.comments.push({ author: { login: OPERATOR_LOGINS[0], type: 'User' }, createdAt: at,
+    f.comments.push({ author: { login: OPERATOR_LOGINS[0], id: restAccount(OPERATOR_LOGINS[0]).id, type: 'User' }, createdAt: at,
       body: buildRoundExtensionComment({ repo, pr, by: 1, actor: OPERATOR_LOGINS[0], channel: 'chat', reason: 'one more round', at }) });
     expect(liveResultGateState(f.comments, pr, head, repo, null).reopened).toBe(true);
     expect(released(f)).toBeNull();
@@ -1023,7 +1024,7 @@ describe('RT-RULING-REPUBLISH-CHECK sealed operator release', () => {
       const f = witness({ two: shape === 'partial', security: shape === 'security' });
       if (shape === 'spent') f.status.retryCount = 1;
       if (shape === 'blocked') f.comments.push(f.gate('operator-block', '- 1 confirmed break(s) sent back to the fixer (#1).'));
-      if (shape === 'non-human') f.comments[2].author = { login: 'web-everything', type: 'Bot' };
+      if (shape === 'non-human') f.comments[2].author = { login: 'web-everything', id: 332649731, type: 'Bot' };
       if (shape === 'wrong-result') f.comments[2].body = f.comments[2].body.replace(f.id, 'b'.repeat(16));
       if (shape === 'early') f.comments[2].createdAt = '2026-12-02T15:00:00Z';
       if (shape === 'automatic') f.comments.pop();
@@ -1065,9 +1066,9 @@ describe('REDTEAM-STALE-NOTOWED-FIRST-PASS', () => {
   const acceptedAt = Date.parse('2026-12-03T01:55:06Z'), now = acceptedAt + 60_000;
   const policy = usePolicyFixture(new Date(now));
   const review = (state, at, login = 'github-advanced-security[bot]') => ({ state,
-    submitted_at: at === undefined ? undefined : new Date(at).toISOString(), user: { login }, commit_id: 'b'.repeat(40) });
+    submitted_at: at === undefined ? undefined : new Date(at).toISOString(), user: { login, ...restAccount(login) }, commit_id: 'b'.repeat(40) });
   const accept = at => ({ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`,
-    author: { login: OPERATOR_LOGINS[0] }, createdAt: new Date(at).toISOString() });
+    author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) }, createdAt: new Date(at).toISOString() });
   function check(fn) {
     const root = mkdtempSync(join(policy.root, 'same-run-'));
     try {
@@ -1220,7 +1221,7 @@ describe('stale pre-accept status (planner)', () => {
         newest: loopPayload, evidenceSha256: 'evidence', seats: [], markers: { retry: false, redispatch: null } };
       const evidence = { loopPayload, status, recorded: false, seatRecorded: false, completedRecorded: false, inFlight: false, queued: false };
       const raw = { number: pr, headRefOid: head, reviews: [], labels: ['review:accepted', 'red-team:pending', 'ready-to-merge'],
-        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: OPERATOR_LOGINS[0] }, createdAt: new Date(acceptedAt).toISOString() }] };
+        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`, author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) }, createdAt: new Date(acceptedAt).toISOString() }] };
       const options = fixture({ env: { HOME: root, WE_SHARED_RUNS_DIR: join(root, 'runs') }, now, rawPrs: [raw],
         readEvidence: () => evidence, readStatus: () => status, readWitness: () => w, readSeal: () => null,
         readReviewRuns: () => [], headNeverReviewed: () => false });
@@ -1276,7 +1277,7 @@ describe('stale pre-accept status (planner)', () => {
     expect(f.row()).toEqual(planRedTeamOnSkip({ ...f.options, readWitness: undefined })[0]);
   }));
   it.each(['unproven acceptance', 'accept verdict', 'carried review', 'basis other head', 'equal time', 'later time', 'no witness', 'different evidence status', 'different witness writer', 'wrong witness key'])('%s retains the base row', kind => check(f => {
-    if (kind === 'unproven acceptance') f.raw.comments[0].author.login = 'outsider';
+    if (kind === 'unproven acceptance') f.raw.comments[0].author = { login: 'outsider' };
     if (kind === 'accept verdict') f.evidence.loopPayload.verdict.verdict = 'accept';
     if (kind === 'carried review') f.evidence.loopPayload.carriedFrom = head;
     if (kind === 'basis other head') f.evidence.loopPayload.findings.read.netBasis.rev = 'b'.repeat(40);
@@ -1421,7 +1422,7 @@ describe('stale pre-accept status (planner)', () => {
 });
 
 describe('red-team owed after a trusted accept', () => {
-  const trusted = (body, at) => ({ body, author: { login: OPERATOR_LOGINS[0] }, createdAt: `2026-11-30T00:00:0${at}Z` });
+  const trusted = (body, at) => ({ body, author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) }, createdAt: `2026-11-30T00:00:0${at}Z` });
   const skipRow = { prNumber: pr, head, action: 'skip', why: 'stored review does not owe a red team',
     escalate: true, escalationContext: 'red-team:pending kept: not-owed review lacks acceptance provenance; needs a human look' };
   function check(fn) {
@@ -1455,7 +1456,7 @@ describe('red-team owed after a trusted accept', () => {
     ['review human hold', f => f.raw.labels.push('review:human')],
     ['blocked hold', f => f.raw.labels.push('red-team:blocked')],
     ['review status hold', f => f.raw.labels.push('review-status:sent-back')],
-    ['untrusted accept', f => { f.raw.comments[1].author.login = 'outsider'; }],
+    ['untrusted accept', f => { f.raw.comments[1].author = { login: 'outsider' }; }],
     ['wrong accept head', f => { f.raw.comments[1].body = f.raw.comments[1].body.replace(head, 'b'.repeat(40)); }],
     ['bare marker', f => { f.raw.comments[1].body = `<!-- reviewed-sha: ${head} -->`; }],
     ['missing accepted label', f => { f.raw.labels = ['red-team:pending']; }],
@@ -1554,7 +1555,7 @@ describe('unfinished CI-held record retry', () => {
     ['old projection missing resume evidence', () => options({ ...saved(), ciHeldRecordRetry: { attempts: 1 } })],
     ['non-CI failure', () => options(saved(1, 'network timeout'))],
     ['operator wake', () => ({ ...options(), rawPrs: [{ number: pr, headRefOid: head, reviews: [],
-      comments: [{ body: 'fresh review', createdAt: new Date(2).toISOString(), author: { login: 'chalbert' } }] }] })],
+      comments: [{ body: 'fresh review', createdAt: new Date(2).toISOString(), author: { login: 'chalbert', ...gqlAccount('chalbert') } }] }] })],
   ])('escalates review-unfinished for %s without dispatch', (_, make) => {
     const o = runFixture(make());
     expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip', why: 'review-unfinished', escalate: true });
@@ -1609,7 +1610,7 @@ describe('unfinished retryable record effect', () => {
   // PR #6784 self-review: this caller must read the thread like review-loop-cli does, or it dispatches a "resume" that
   // the CLI turns into a fresh panel past this function's guards.
   it.each([
-    ['a newer operator comment', [{ body: 'run a fresh review', createdAt: new Date(2).toISOString(), author: { login: 'chalbert' } }]],
+    ['a newer operator comment', [{ body: 'run a fresh review', createdAt: new Date(2).toISOString(), author: { login: 'chalbert', ...gqlAccount('chalbert') } }]],
     ['an unreadable thread', null],
   ])('never resumes the record retry over %s', (_, comments) => {
     const o = runFixture({ ...options([row]), rawPrs: [{ number: pr, headRefOid: head, comments, reviews: [] }] });
@@ -1618,7 +1619,7 @@ describe('unfinished retryable record effect', () => {
     expect(o.dispatch).not.toHaveBeenCalled();
   });
   it('still resumes over an older operator comment', () => {
-    const comments = [{ body: 'earlier note', createdAt: new Date(0).toISOString(), author: { login: 'chalbert' } }];
+    const comments = [{ body: 'earlier note', createdAt: new Date(0).toISOString(), author: { login: 'chalbert', ...gqlAccount('chalbert') } }];
     expect(decide({ ...options([row]), rawPrs: [{ number: pr, headRefOid: head, comments, reviews: [] }] }))
       .toMatchObject({ action: 'review', why: 'unfinished review has only a retryable pre-write effect; resume it' });
   });
@@ -1808,7 +1809,7 @@ describe('#6345 — resume a stored needs-human review after its refused referra
       { step: 'advise', startedAt: '2026-11-06T13:22:00Z', finishedAt: '2026-11-06T13:23:00Z' },
       { step: 'stageVerdict', startedAt: '2026-11-06T13:24:00Z' },
     ];
-    const comments = [{ body: renderReferralRecord(record), author: { login: 'web-everything' } }];
+    const comments = [{ body: renderReferralRecord(record), author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
     if (kind !== 'unruled referral') comments.push({
       body: buildOperatorRulingComment({ version: 1, repo, pr,
         head: kind === 'ruling for other head' ? 'b'.repeat(40) : head,
@@ -1817,7 +1818,7 @@ describe('#6345 — resume a stored needs-human review after its refused referra
           result: kind === 'unreadable referral card' ? 'card' : 'not-real',
           ...(kind === 'unreadable referral card' ? { card: 'we:backlog/9999999-missing-referral-card.md' } : {}),
         })), actor: 'chalbert', channel: 'terminal', reason: 'verified ruling', at, clearerId: 'operator-session' }),
-      author: { login: 'chalbert' }, createdAt: at,
+      author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: at,
     });
     const projected = reviewRunEvidence(run);
     expect(projected).toMatchObject({ id, repo, pr, head, parked: true, referralStageRefused: true,
@@ -1827,28 +1828,28 @@ describe('#6345 — resume a stored needs-human review after its refused referra
     const findings = '\n\nWaiting on your ruling (block, card or not-real):\n- `scripts/x.mjs:1` — first defect\n- `no file` — second defect';
     const marker = '\n\n<!-- review-referral-hold: 0123456789abcdef -->';
     const notice = `${why}${findings}${marker}`;
-    if (/pause notice/.test(kind)) comments.push({ body: notice, author: { login: 'web-everything' }, createdAt: '2026-11-06T13:26:00Z' });
+    if (/pause notice/.test(kind)) comments.push({ body: notice, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-06T13:26:00Z' });
     // The daemon sometimes posts under the operator's own credential; the producer's dedupe trusts that author too.
-    if (kind === 'notice posted under the operator credential') comments.push({ body: notice, author: { login: OPERATOR_LOGINS[0] }, createdAt: '2026-11-06T13:26:00Z' });
-    if (kind === 'bare notice without episode marker') comments.push({ body: why, author: { login: 'web-everything' }, createdAt: '2026-11-06T13:26:00Z' });
-    if (/notice with persistence detail/.test(kind)) comments.push({ author: { login: 'web-everything' }, createdAt: '2026-11-06T13:26:00Z',
+    if (kind === 'notice posted under the operator credential') comments.push({ body: notice, author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) }, createdAt: '2026-11-06T13:26:00Z' });
+    if (kind === 'bare notice without episode marker') comments.push({ body: why, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-06T13:26:00Z' });
+    if (/notice with persistence detail/.test(kind)) comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-06T13:26:00Z',
       body: `${why}\n\nReferral persistence failed; the next bounded retry is at 2026-11-06T14:00:00.000Z.${marker}` });
     // Finding summaries are interpolated into the notice, so one may quote the persistence phrases without being that detail.
-    if (kind === 'a finding summary quoting "Referral persistence failed"') comments.push({ author: { login: 'web-everything' }, createdAt: '2026-11-06T13:26:00Z',
+    if (kind === 'a finding summary quoting "Referral persistence failed"') comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-06T13:26:00Z',
       body: `${why}\n\nWaiting on your ruling (block, card or not-real):\n- \`scripts/x.mjs:1\` — Referral persistence failed; the next bounded retry is at 2026-11-06T14:00:00.000Z is quoted\n- \`no file\` — second defect${marker}` });
-    if (kind === 'a finding summary quoting "Referral persistence retries are exhausted"') comments.push({ author: { login: 'web-everything' }, createdAt: '2026-11-06T13:26:00Z',
+    if (kind === 'a finding summary quoting "Referral persistence retries are exhausted"') comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-06T13:26:00Z',
       body: `${why}\n\nWaiting on your ruling (block, card or not-real):\n- \`scripts/x.mjs:1\` — Referral persistence retries are exhausted; waiting for a new event.\n- \`no file\` — second defect${marker}` });
-    if (/findings block then real exhausted detail/.test(kind)) comments.push({ author: { login: 'web-everything' }, createdAt: '2026-11-06T13:26:00Z',
+    if (/findings block then real exhausted detail/.test(kind)) comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-06T13:26:00Z',
       body: `${why}${findings}\n\nReferral persistence retries are exhausted; waiting for a new event.${marker}` });
-    if (/findings block then real failed detail/.test(kind)) comments.push({ author: { login: 'web-everything' }, createdAt: '2026-11-06T13:26:00Z',
+    if (/findings block then real failed detail/.test(kind)) comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-06T13:26:00Z',
       body: `${why}${findings}\n\nReferral persistence failed; the next bounded retry is at 2026-11-06T14:00:00.000Z.${marker}` });
     // The retries-spent notice as the producer posts it: its own lead, the findings block, the exhausted detail, the marker.
-    if (/exhausted-lead notice/.test(kind)) comments.push({ author: { login: 'web-everything' }, createdAt: '2026-11-06T13:26:00Z',
+    if (/exhausted-lead notice/.test(kind)) comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-06T13:26:00Z',
       body: `review paused: 2 referrals could not be persisted and the automatic retries are spent; it resumes on a new push or an operator reply${findings}\n\nReferral persistence retries are exhausted; waiting for a new event.${marker}` });
     if (kind === 'persist-exhausted notice') comments.push({ body: 'review paused: 2 referrals could not be persisted and the automatic retries are spent; it resumes on a new push or an operator reply',
-      author: { login: 'web-everything' }, createdAt: '2026-11-06T13:26:00Z' });
+      author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-06T13:26:00Z' });
     if (kind === 'notice from another author') comments.push({ body: notice, author: { login: 'stranger' }, createdAt: '2026-11-06T13:26:00Z' });
-    if (kind === 'other hold comment') comments.push({ body: '🛑 conveyor fix — stood down', author: { login: 'web-everything' }, createdAt: '2026-11-06T13:26:00Z' });
+    if (kind === 'other hold comment') comments.push({ body: '🛑 conveyor fix — stood down', author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-06T13:26:00Z' });
     // The production parked run need not carry red-team:pending: "only review:pending" pins that label set.
     const onlyReviewPending = /only review:pending/.test(kind);
     const labels = [...(onlyReviewPending ? [] : ['red-team:pending']), ...(/review:pending/.test(kind) ? ['review:pending'] : []),
@@ -1983,7 +1984,7 @@ describe('R100 — #5910 accepted stored review does not owe a red team', () => 
       refusals: [{ kind: 'already-reviewed-head', prNumber: storedPr, headSha: storedHead }],
       // This R100 fixture previously had only a label; a real accepted head needs its trusted accept comment.
       rawPrs: [{ number: storedPr, headRefOid: storedHead, labels: ['review:accepted'], reviews: [],
-        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${storedHead} -->`, author: { login: 'web-everything' } }] }],
+        comments: [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${storedHead} -->`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] }],
       readEvidence: () => ({ loopPayload: {
         verdict: { verdict: 'needs-human', humanRequired: false },
         findings: { read: { netBasis: { rev: storedHead },
@@ -2077,9 +2078,9 @@ describe('R100 — #5910 accepted stored review does not owe a red team', () => 
 
   // Each conjunct of the judge-accepted clear gate, flipped one at a time: the planner must neither clear nor dispatch.
   const pendingLabels = ['ready-to-merge', 'review:accepted', 'red-team:pending'];
-  const acceptComment = (sha = storedHead) => ({ body: `✅ review — accepted\n<!-- reviewed-sha: ${sha} -->`, author: { login: 'web-everything' } });
+  const acceptComment = (sha = storedHead) => ({ body: `✅ review — accepted\n<!-- reviewed-sha: ${sha} -->`, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
   it.each([
-    ['a later hold comment after the accept', f => { f.rawPrs[0].comments.push({ body: '🔁 review — changes requested', author: { login: 'web-everything' } }); }],
+    ['a later hold comment after the accept', f => { f.rawPrs[0].comments.push({ body: '🔁 review — changes requested', author: { login: 'web-everything', ...gqlAccount('web-everything') } }); }],
     ['an accept comment for a different head', f => { f.rawPrs[0].comments = [acceptComment('b'.repeat(40))]; }],
     ['unreadable formal reviews', f => { f.rawPrs[0].reviews = null; }],
     ['a formal changes-requested review', f => { f.rawPrs[0].reviews = [{ state: 'CHANGES_REQUESTED', commit: { oid: storedHead }, author: { login: 'someone' } }]; }],
@@ -2173,7 +2174,7 @@ describe('R100 — #5910 accepted stored review does not owe a red team', () => 
     const o = storedRun({ env: { WE_SHARED_RUNS_DIR: join(dir, 'runs') }, log,
       capacity: { lanes: 0, budget: { left: 0 }, remainingStarts: 0, take } });
     runGhSync.mockImplementation((_args, options) => {
-      o.rawPrs[0].comments.push({ body: options.input, author: { login: 'web-everything' } });
+      o.rawPrs[0].comments.push({ body: options.input, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     });
     try {
       expect(runRedTeamOnSkip(o)).toMatchObject({
@@ -2205,7 +2206,7 @@ describe('R100 — #5910 accepted stored review does not owe a red team', () => 
     const order = [];
     const o = storedRun({ env: { WE_SHARED_RUNS_DIR: join(dir, 'runs'), WE_RED_TEAM_GATE_SOURCE: 'both' },
       publishCheck: vi.fn(args => { order.push(['check', args]); return { ok: true }; }) });
-    runGhSync.mockImplementation((args, options) => { order.push(['comment', args[0]]); o.rawPrs[0].comments.push({ body: options.input, author: { login: 'web-everything' } }); });
+    runGhSync.mockImplementation((args, options) => { order.push(['comment', args[0]]); o.rawPrs[0].comments.push({ body: options.input, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); });
     try {
       expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'clear', why: 'not owed (stored review)' });
       expect(order).toEqual([['check', { repo, pr: storedPr, headSha: storedHead }], ['comment', 'pr']]);
@@ -2317,14 +2318,14 @@ describe('R100 — #5910 accepted stored review does not owe a red team', () => 
     });
     it('is idempotent once the result comment exists', () => {
       const f = roundAccept();
-      f.rawPrs[0].comments.push({ body: redTeamMarker(storedPr, storedHead), author: { login: 'web-everything' } });
+      f.rawPrs[0].comments.push({ body: redTeamMarker(storedPr, storedHead), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
       expect(planRedTeamOnSkip(f)[0]).toMatchObject({ action: 'skip', why: 'red-team result already on head' });
     });
   });
 
   it('a red-team result already on the head keeps the existing skip and never settles', () => {
     const settle = vi.fn(), readEvidence = vi.fn(), o = storedRun({ settle, readEvidence });
-    o.rawPrs[0].comments.push({ body: redTeamMarker(storedPr, storedHead), author: { login: 'web-everything' } });
+    o.rawPrs[0].comments.push({ body: redTeamMarker(storedPr, storedHead), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip', why: 'red-team result already on head' });
     expect(settle).not.toHaveBeenCalled();
     expect(readEvidence).not.toHaveBeenCalled();
@@ -2410,7 +2411,7 @@ describe('planRedTeamOnSkip — heal a previously skipped card-only head', () =>
   it('a trusted comment already on the head skips healing before reading evidence', () => {
     const body = renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'm', findings: [], foldedVerdict: 'accept' });
     const readEvidence = vi.fn();
-    expect(decide(heal({ rawPrs: [{ number: pr, headRefOid: head, comments: [{ body, author: { login: 'web-everything' } }] }], readEvidence })))
+    expect(decide(heal({ rawPrs: [{ number: pr, headRefOid: head, comments: [{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] }], readEvidence })))
       .toMatchObject({ action: 'skip', why: 'red-team result already on head' });
     expect(readEvidence).not.toHaveBeenCalled();
   });
@@ -2458,13 +2459,13 @@ describe('planRedTeamOnSkip', () => {
   it('c: never dispatches when a trusted result already covers this head', () => {
     const body = renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'm', findings: [], foldedVerdict: 'accept' });
     const readEvidence = vi.fn();
-    expect(decide({ rawPrs: [{ number: pr, headRefOid: head, comments: [{ body, author: { login: 'web-everything' } }] }], readEvidence }).why)
+    expect(decide({ rawPrs: [{ number: pr, headRefOid: head, comments: [{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] }], readEvidence }).why)
       .toBe('red-team result already on head');
     expect(readEvidence).not.toHaveBeenCalled();
   });
   // A verdict carry posts ONE comment: carried marker, prose, then the re-keyed result. Every "is there a result on
   // this head" reader must see it as the disposition reader does, or a policy-clear could bury a carried break.
-  const carried = (to, gate = '') => ({ author: { login: 'web-everything' }, created_at: '2026-11-07T12:00:00Z', body: [
+  const carried = (to, gate = '') => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, created_at: '2026-11-07T12:00:00Z', body: [
     ...(gate ? [gate] : []), `<!-- review-verdict-carried from=${'b'.repeat(40)} to=${to} patch-id=${'c'.repeat(40)} -->`,
     'Review verdict carried across an identical contribution.', redTeamMarker(pr, to),
     '1. [**confirmed**] (edge-case, broken) `x.mjs:1` — carried break'].join('\n') });
@@ -2654,8 +2655,8 @@ describe('operator clearance for a stored not-owed head with no result', () => {
     let body = `✅ review — \`review:human\` cleared via the sanctioned path\n\nCleared by ${actor} via \`review-set-label.mjs --to=clear-human\` (#2895).\n\n<!-- cleared-human: ${actor} -->\n<!-- reviewed-sha: ${reviewed} -->`;
     if (kind === 'missing marker') body = body.replace(/<!-- reviewed-sha: .*? -->/, '');
     if (kind === 'garbled marker') body = body.replace(reviewed, 'unreadable');
-    const comments = [{ body, author: { login: kind === 'untrusted author' ? 'outsider' : 'web-everything' } }];
-    if (kind === 'later hold') comments.push({ body: '🔁 review — changes requested', author: { login: 'web-everything' } });
+    const comments = [{ body, author: { login: kind === 'untrusted author' ? 'outsider' : 'web-everything', ...gqlAccount(kind === 'untrusted author' ? 'outsider' : 'web-everything') } }];
+    if (kind === 'later hold') comments.push({ body: '🔁 review — changes requested', author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     const labels = ['review:accepted', 'red-team:pending', ...(kind === 'blocked' ? ['red-team:blocked'] : [])];
     return runFixture({
       rawPrs: [{ number: pr, headRefOid: head, labels, comments, reviews: kind === 'unreadable reviews' ? null : [] }],
@@ -2719,7 +2720,7 @@ describe('operator clearance for a stored not-owed head with no result', () => {
     ['a review:changes label', o => { o.rawPrs[0].labels.push('review:changes'); }],
     ['no accept label', o => { o.rawPrs[0].labels.splice(0, 1); }],
     ['a formal review hold', o => { o.rawPrs[0].reviews.push({ state: 'CHANGES_REQUESTED', submitted_at: '2026-12-01T00:00:00Z' }); }],
-    ['a later withdrawal of the clearance', o => { o.rawPrs[0].comments.push({ body: '🔁 review — changes requested', author: { login: 'web-everything' } }); }],
+    ['a later withdrawal of the clearance', o => { o.rawPrs[0].comments.push({ body: '🔁 review — changes requested', author: { login: 'web-everything', ...gqlAccount('web-everything') } }); }],
     ['a moved head', o => { o.rawPrs[0].headRefOid = 'c'.repeat(40); }],
     ['a missing head', o => { o.rawPrs[0].headRefOid = null; }],
     ['unreadable evidence', o => { o.readEvidence = () => { throw Error('unreadable'); }; }],
@@ -2731,7 +2732,7 @@ describe('operator clearance for a stored not-owed head with no result', () => {
     ['a carried verdict', o => { const read = o.readEvidence; o.readEvidence = () => ({ ...read(),
       loopPayload: { ...read().loopPayload, carriedFrom: 'b'.repeat(40) } }); }],
     ['the retry cooldown', o => { o.lastDispatch = new Map([[`${repo}#${pr}@${head}`, o.now()]]); }],
-    ['a red-team result already on head', o => { o.rawPrs[0].comments.push({ author: { login: 'web-everything' },
+    ['a red-team result already on head', o => { o.rawPrs[0].comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') },
       body: `${redTeamMarker(pr, head)}\nRed team not required on this head: card-only diff` }); }],
   ])('still no dispatch with %s', (_name, change) => {
     const o = operatorFixture();
@@ -2864,7 +2865,7 @@ describe('daemon rows without formal reviews', () => {
     const live = (number === 5929 ? '98caad11' : '682e81b3').padEnd(40, '0');
     const fingerprint = 'd'.repeat(64), contribution = 'e'.repeat(64);
     const markers = (sha, diff) => `<!-- reviewed-sha: ${sha} -->\n<!-- reviewed-diff: ${diff} -->\n<!-- reviewed-contribution: ${contribution} -->`;
-    const comment = (body, login, createdAt) => ({ body, author: { login }, createdAt });
+    const comment = (body, login, createdAt) => ({ body, author: { login, ...gqlAccount(login) }, createdAt });
     const rawPr = { number, state: 'OPEN', headRefName: `lane/recovery-${number}`, headRefOid: live,
       baseRefName: 'main', mergeStateStatus: 'CLEAN', labels: [{ name: 'review:accepted' }],
       comments: [
@@ -2887,7 +2888,7 @@ describe('daemon rows without formal reviews', () => {
     const o = daemonOptions(number), raw = o.rawPrs[0];
     runGhSync.mockReset();
     runGhSync.mockImplementation((_args, options) => {
-      raw.comments.push({ body: options.input, author: { login: 'web-everything' } });
+      raw.comments.push({ body: options.input, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     });
     try {
       expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'carry', head: raw.headRefOid });
@@ -2914,7 +2915,7 @@ describe('daemon rows without formal reviews', () => {
     o.publishCheck = vi.fn(args => { order.push(['check', args]); return { ok: true }; });
     o.env = { ...process.env, WE_RED_TEAM_GATE_SOURCE: 'both' };
     runGhSync.mockReset();
-    runGhSync.mockImplementation((args, options) => { order.push(['comment', args[0]]); raw.comments.push({ body: options.input, author: { login: 'web-everything' } }); });
+    runGhSync.mockImplementation((args, options) => { order.push(['comment', args[0]]); raw.comments.push({ body: options.input, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); });
     try {
       expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'carry', head: raw.headRefOid });
       expect(order).toEqual([['check', { repo, pr: 5929, headSha: raw.headRefOid }], ['comment', 'pr']]);
@@ -2936,7 +2937,7 @@ describe('daemon rows without formal reviews', () => {
     o.env = { ...process.env, WE_RED_TEAM_GATE_SOURCE: 'drain-scan' };
     o.publishCheck = vi.fn(() => ({ ok: false, reason: 'no App credentials' }));
     runGhSync.mockReset();
-    runGhSync.mockImplementation((_args, options) => { raw.comments.push({ body: options.input, author: { login: 'web-everything' } }); });
+    runGhSync.mockImplementation((_args, options) => { raw.comments.push({ body: options.input, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); });
     try {
       expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'carry', head: raw.headRefOid });
       // Attempted, so a head settled during the rollback is not stranded when the source switches back.
@@ -3031,7 +3032,7 @@ describe('runRedTeamOnSkip', () => {
           readStatus: () => readRedTeamStatus(input) });
         o.rawPrs[0].labels = ['review:accepted'];
         o.rawPrs[0].comments = [{ body: `✅ review — accepted\n<!-- reviewed-sha: ${head} -->`,
-          author: { login: 'web-everything' }, createdAt: new Date(2000).toISOString() }];
+          author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: new Date(2000).toISOString() }];
         runGhSync.mockClear();
         const out = runRedTeamOnSkip(o);
         expect(out.rows[0].action).not.toBe('clear');
@@ -3454,7 +3455,7 @@ describe('proveCardOnlyHeadMove', () => {
 
 describe('R100 recovery regressions', () => {
   const old = 'b'.repeat(40);
-  const trusted = body => ({ body, author: { login: 'web-everything' } });
+  const trusted = body => ({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
   const carryOptions = () => runFixture({
     rawPrs: [{ number: pr, headRefOid: head, labels: ['review:accepted'], reviews: [], comments: [
       trusted(`✅ review — accepted\n<!-- reviewed-sha: ${old} -->`),
@@ -3605,7 +3606,7 @@ describe('R100 recovery regressions', () => {
       it.each(['missing', 'untrusted', 'wrong-head'])('refuses %s acceptance evidence', evidence => {
         const o = options();
         if (evidence === 'missing') o.rawPrs[0].comments = [];
-        if (evidence === 'untrusted') o.rawPrs[0].comments[0].author.login = 'stranger';
+        if (evidence === 'untrusted') o.rawPrs[0].comments[0].author = { login: 'stranger' };
         if (evidence === 'wrong-head') o.rawPrs[0].comments[0].body = o.rawPrs[0].comments[0].body.replace(head, old);
         expectSkip(o, 'stored review does not owe a red team');
       });
@@ -3669,7 +3670,7 @@ describe('R100 recovery regressions', () => {
   it.each(['untrusted', 'extra-prose', 'malformed-marker'])(
     'source policy-clear remains a possible hold with %s', kind => {
       const comments = carryOptions().rawPrs[0].comments.slice(0, 2);
-      if (kind === 'untrusted') comments[1].author.login = 'stranger';
+      if (kind === 'untrusted') comments[1].author = { login: 'stranger' };
       if (kind === 'extra-prose') comments[1].body += '\nPlease hold this acceptance';
       if (kind === 'malformed-marker') comments[1].body = comments[1].body.replace(old, 'bad');
       expect(latestAcceptRecord(comments).laterVerdict).toBe(true);
@@ -3757,15 +3758,15 @@ describe('R100 recovery regressions', () => {
     'refuses carry for %s', kind => {
       const o = carryOptions(), comments = o.rawPrs[0].comments;
       if (kind === 'missing') comments.pop();
-      if (kind === 'untrusted') comments[2].author.login = 'stranger';
+      if (kind === 'untrusted') comments[2].author = { login: 'stranger' };
       if (kind === 'wrong-head') comments[2].body = comments[2].body.replace(head, old);
       if (['blocked', 'ran'].includes(kind)) comments[1].body = `${redTeamMarker(pr, old)}\nRed team ${kind}`;
-      if (kind === 'old-untrusted') comments[1].author.login = 'stranger';
+      if (kind === 'old-untrusted') comments[1].author = { login: 'stranger' };
       if (kind === 'ran-with-policy-quote') comments[1].body += '\nRed team ran';
       if (kind === 'superseded-clear') comments.splice(2, 0, trusted(`${redTeamMarker(pr, old)}\nRed team ran`));
       if (kind === 'late-source-result') comments.push(trusted(`${redTeamMarker(pr, old)}\nRed team ran`));
       if (kind === 'missing-source') comments.shift();
-      if (kind === 'untrusted-source') comments[0].author.login = 'stranger';
+      if (kind === 'untrusted-source') comments[0].author = { login: 'stranger' };
       if (kind === 'mismatched-source') comments[0].body = comments[0].body.replace(old, 'c'.repeat(40));
       if (kind === 'unknown-evidence') o.readEvidence = () => null;
       if (kind === 'unaccepted') o.rawPrs[0].labels = [];
@@ -3790,7 +3791,7 @@ describe('R100 recovery regressions', () => {
       const o = carryOptions(), missing = 'd'.repeat(40);
       const comments = o.rawPrs[0].comments;
       if (kind === 'missing') comments.at(-1).body = comments.at(-1).body.replace(`from=${old}`, `from=${missing}`);
-      else comments[0].author.login = 'stranger';
+      else comments[0].author = { login: 'stranger' };
       o.readEvidence = () => ({ loopPayload: payload(), inFlight: false, recorded: false });
       expect(latestAcceptRecord(comments.slice(0, -1), [], { sha: kind === 'missing' ? missing : old })).toBeNull();
       runGhSync.mockClear();
@@ -3872,7 +3873,7 @@ describe('R100 recovery regressions', () => {
   it.each(['untrusted', 'other-pr'])('refuses carry when a late %s result supersedes acceptance under latestAcceptRecord', kind => {
     const o = carryOptions();
     const late = trusted(`${redTeamMarker(kind === 'other-pr' ? pr + 1 : pr, 'c'.repeat(40))}\nRed team blocked`);
-    if (kind === 'untrusted') late.author.login = 'stranger';
+    if (kind === 'untrusted') late.author = { login: 'stranger' };
     o.rawPrs[0].comments.push(late);
     runGhSync.mockImplementation(() => {});
     try {
@@ -3969,8 +3970,8 @@ describe('unprovable accepted head move — fresh full review', () => {
     loopPayload.findings.read.netBasis.rev = old;
     return runFixture({
       rawPrs: [{ number: pr, headRefOid: head, labels: ['review:accepted'], reviews: [], comments: [
-        { body: `✅ review — accepted\n<!-- reviewed-sha: ${old} -->`, author: { login: 'web-everything' } },
-        { body: `${redTeamMarker(pr, old)}\nRed team not required on this head: card-only diff`, author: { login: 'web-everything' } },
+        { body: `✅ review — accepted\n<!-- reviewed-sha: ${old} -->`, author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+        { body: `${redTeamMarker(pr, old)}\nRed team not required on this head: card-only diff`, author: { login: 'web-everything', ...gqlAccount('web-everything') } },
       ] }],
       // Old review/red-team file survives a merge commit with no trusted re-stamp.
       readEvidence: () => ({ loopPayload, inFlight: false, queued: false, recorded: false, seatRecorded: false }),
@@ -3983,7 +3984,7 @@ describe('unprovable accepted head move — fresh full review', () => {
     o.rawPrs[0].labels.push('mq-failure-recovery', 'ready-to-merge');
     o.rawPrs[0].title = 'ci: recover missing PR checks';
     o.rawPrs[0].comments.push({ body: '🔁 review — changes requested\nResolve the outstanding hold.',
-      author: { login: 'web-everything' } });
+      author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip',
       why: 'later verdict or hold supersedes acceptance' });
     expect(o.dispatch).not.toHaveBeenCalled();
@@ -4043,7 +4044,7 @@ describe('unprovable accepted head move — fresh full review', () => {
     '🛑 conveyor fix — stood down (needs-judgment)',
   ])('refuses an explicit comment hold without an acceptance comment: %j', body => {
     const o = moved({ readEvidence: () => ({ inFlight: false, recorded: false, seatRecorded: false }) });
-    o.rawPrs[0].comments = [{ body, author: { login: 'chalbert' } }];
+    o.rawPrs[0].comments = [{ body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }];
     expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip',
       why: 'explicit review hold comment prevents full review; inspect the PR thread' });
     expect(o.dispatch).not.toHaveBeenCalled();
@@ -4087,7 +4088,7 @@ describe('unprovable accepted head move — fresh full review', () => {
   it.each(['result', 'invalid-head', 'unaccepted', 'unknown-stored-head', 'unreadable-status'])(
     'does not start a full review with %s', kind => {
       const o = moved();
-      if (kind === 'result') o.rawPrs[0].comments.push({ body: `${redTeamMarker(pr, head)}\nRed team not required on this head: card-only diff`, author: { login: 'web-everything' } });
+      if (kind === 'result') o.rawPrs[0].comments.push({ body: `${redTeamMarker(pr, head)}\nRed team not required on this head: card-only diff`, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
       if (kind === 'invalid-head') o.rawPrs[0].headRefOid = 'unknown';
       if (kind === 'unaccepted') o.rawPrs[0].labels = [];
       if (kind === 'unknown-stored-head') {
@@ -4234,7 +4235,7 @@ describe('R756 independent backlog-only pass', () => {
 // until a re-validation confirms the check; the recovery pass retries it from live evidence.
 describe('#6606 carried check recovered after a transient verification failure', () => {
   const APP = 5037855;
-  const carry = () => ({ author: { login: 'web-everything', type: 'Bot' }, created_at: '2026-11-07T12:00:00Z', body: [
+  const carry = () => ({ author: { login: 'web-everything', id: 332649731, type: 'Bot' }, created_at: '2026-11-07T12:00:00Z', body: [
     `<!-- review-verdict-carried from=${'b'.repeat(40)} to=${head} patch-id=${'c'.repeat(40)} -->`,
     'Review verdict carried across an identical contribution.',
     renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'm', findings: [], recheckStatus: 'not-needed', foldedVerdict: 'accept' }),
@@ -4624,7 +4625,7 @@ describe('#6606 carried check recovered after a transient verification failure',
     const w = world();
     try {
       publishCarriedCheckDurably({ repo, pr, head, env: w.env, publish: () => ({ ok: false, reason: 'HTTP 502' }) });
-      const round = { author: { login: 'web-everything' }, created_at: '2026-11-07T14:00:00Z',
+      const round = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, created_at: '2026-11-07T14:00:00Z',
         body: renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'm', findings: [], recheckStatus: 'not-needed', foldedVerdict: 'accept' }) };
       const escalate = vi.fn();
       for (const comments of [[round], [carry(), round]])
@@ -4735,7 +4736,7 @@ describe('#6606 carried check recovered after a transient verification failure',
 });
 
 describe('result-on-head check recovery', () => {
-  const comments = () => [{ body: `${redTeamMarker(pr, head)}\nRed team not required on this head: policy clear`, author: { login: 'web-everything' } }];
+  const comments = () => [{ body: `${redTeamMarker(pr, head)}\nRed team not required on this head: policy clear`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
   function options(over = {}) {
     const f = fixture();
     f.rawPrs[0].comments = comments();
@@ -4850,7 +4851,7 @@ describe('result-on-head check recovery', () => {
 
 it('a recovered result check settles the next pass without a recovery seat', () => {
   const f = fixture();
-  f.rawPrs[0].comments = [{ body: `${redTeamMarker(pr, head)}\nRed team not required on this head: clear`, author: { login: 'web-everything' } }];
+  f.rawPrs[0].comments = [{ body: `${redTeamMarker(pr, head)}\nRed team not required on this head: clear`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
   let published = false;
   const o = { ...f, plan: { refusals: f.refusals }, now: () => 2_000_000, dispatch: vi.fn(),
     readCheckFact: () => published ? { ok: true } : { ok: false, reason: 'no red-team check run on head' },
@@ -4863,7 +4864,7 @@ it('a recovered result check settles the next pass without a recovery seat', () 
 
 describe('RT-NOT-OWED-1 cause function and planner routing', () => {
   const old = 'b'.repeat(40);
-  const comment = (body, second = 1) => ({ body, author: { login: OPERATOR_LOGINS[0] },
+  const comment = (body, second = 1) => ({ body, author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) },
     createdAt: `2026-12-01T00:00:0${second}Z` });
   const input = () => ({ head, noRedTeamState: true,
     loopPayload: { verdict: { verdict: 'changes' }, findings: { read: { netBasis: { rev: head } } } },

@@ -1,3 +1,4 @@
+import { gqlAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { prestagePorts } from './fixtures/merge-ai-prs-fake-ports.mjs';
 import { runInProcess } from './fixtures/merge-ai-prs-cli-harness.mjs';
@@ -34,7 +35,7 @@ async function overlapWorld(fn) {
       pr.peers = [{ ...structuredClone(pr), number:43, id:'PR_WAITER', headRefOid:'d'.repeat(40), headRefName:'lane/waiter',
         files:[{path:'README.md',changeType:'MODIFIED',additions:1}],
         commits:[{oid:'d'.repeat(40),messageHeadline:'Waiter',authors:[{name:'Claude',email:'noreply@anthropic.com'}]}],
-        comments:[{author:{login:'chalbert'},body:'<!-- reviewed-sha: '+ 'd'.repeat(40) +' -->',createdAt:new Date().toISOString()}],
+        comments:[{author:{login:'chalbert', ...gqlAccount('chalbert')},body:'<!-- reviewed-sha: '+ 'd'.repeat(40) +' -->',createdAt:new Date().toISOString()}],
         statusCheckRollup:[{name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:'d'.repeat(40)}] }];
       pr.mqTimeline = [{ __typename:'RemovedFromMergeQueueEvent', reason:'failed_checks', createdAt:'2026-11-27T18:30:00Z',
         beforeCommit:{oid:'b'.repeat(40),parents:{nodes:[{oid:'c'.repeat(40)},{oid:sha}]}} }];
@@ -537,7 +538,7 @@ describe('full-cascade first-failure route', () => {
     expect(next.stderr.indexOf(success)).toBeLessThan(next.stderr.indexOf('merge-ai-prs · skip-reasons:'));
     const writes = readFileSync(join(dir, 'calls.jsonl.writes'), 'utf8').trim().split('\n').map(JSON.parse);
     expect(writes).toHaveLength(2); expect(writes[0]).toMatchObject({ op: 'comment', pr: 42, body: expect.any(String) });
-    expect(parseMqFailureRoute({ comment: { body: writes[0].body, author: { login: 'chalbert' } }, expected: { repo: slug, pr: 42, head: sha } }))
+    expect(parseMqFailureRoute({ comment: { body: writes[0].body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }, expected: { repo: slug, pr: 42, head: sha } }))
       .toMatchObject({ repo: slug, pr: 42, head: sha, stale: false, complete: true,
         failedJobs: ['unit'], testFiles: ['tests/widget.test.mjs'] });
     expect(writes[1]).toEqual({ op: 'labels', endpoint: `repos/${slug}/issues/42/labels`, payload: { labels: ['mq-failure-recovery'] } });

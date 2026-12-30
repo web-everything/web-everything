@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
@@ -26,7 +27,7 @@ it('CLI exits 1 with one failure JSON line on stdout when arguments are missing'
 
 const fromSha = 'a'.repeat(40), toSha = 'b'.repeat(40), fingerprint = 'c'.repeat(64);
 const job = { pr: 1, repo: 'web-everything/web-everything' };
-const trusted = body => ({ author: { login: 'chalbert' }, body });
+const trusted = body => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body });
 
 function cliFixture({ headSha = toSha, reviews = [], labels = [], objection = false, incomplete = false,
   files = ['example.txt'], filesError = false, identicalTrees = false } = {}) {
