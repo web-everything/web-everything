@@ -208,6 +208,33 @@ describe('lane-pool constellation sibling clones (#2166 → #2282 → #2349)', (
     expect(existsSync(join(other, 'only-here.txt')), r.err + r.out).toBe(true);
   });
 
+  it.each([
+    ['a commondir file', 'refresh', (own, other) => writeFileSync(join(own, 'commondir'), `${other}\n`)],
+    ['a commondir file', 'provision', (own, other) => writeFileSync(join(own, 'commondir'), `${other}\n`)],
+    ['a linked .git', 'refresh', (own, other) => { rmSync(own, { recursive: true, force: true }); symlinkSync(other, own); }],
+    ['a linked .git', 'provision', (own, other) => { rmSync(own, { recursive: true, force: true }); symlinkSync(other, own); }],
+  ])('changes nothing in the repository a sibling is pointed at by %s (%s --force)', (_how, command, point) => {
+    expect(provisionWePool().code).toBe(0);
+    const other = join(base, 'other');
+    git(['clone', '--quiet', join(base, 'frontierui-origin.git'), other]);
+    writeFileSync(join(other, 'only-here.txt'), 'kept\n');
+    git(['add', 'only-here.txt'], other);
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'not pushed'], other);
+    git(['remote', 'set-url', 'origin', join(base, 'elsewhere.git')], other);
+    const work = git(['rev-parse', 'refs/heads/main'], other);
+    const settings = readFileSync(join(other, '.git', 'config'), 'utf8');
+    point(join(poolRoot, 'web-everything', 'frontierui', '.git'), join(other, '.git'));
+
+    const r = runPool(
+      [command, '--force', ...(command === 'provision' ? ['--count=1', `--origin=${originDir}`] : []), `--reference=${referenceDir}`, '--name=web-everything', '--branch=main', '--no-install'],
+      { LANE_POOL_ROOT: poolRoot },
+    );
+    expect(r.code, r.err + r.out).toBe(0);
+    expect(git(['rev-parse', 'refs/heads/main'], other), r.err + r.out).toBe(work);
+    expect(readFileSync(join(other, '.git', 'config'), 'utf8')).toBe(settings);
+    expect(r.err + r.out).toMatch(/frontierui sibling: SKIPPED/);
+  });
+
   it('provisions NO siblings for a non-WE pool (no PORT_BANDS entry)', () => {
     makeSiblingPrimary('frontierui', { withBuildTools: true });
     makeSiblingPrimary('plateau-app', { withBuildTools: false });

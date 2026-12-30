@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { laneReadArgs, laneGitHardeningEnv, namesLanePrograms, nestedRepositoryState } from '../lib/lane-git-hardening.mjs';
-import { whoisForLane } from '../lane-whois.mjs';
+import { lanesNeedingDecision, whoisForLane } from '../lane-whois.mjs';
 import { planSalvageCandidates, reclaimFinishedLanes } from '../conveyor/lane-pool-health-watch.mjs';
 import { withGhStub } from './fixtures/shared-git-fixture.mjs';
 
@@ -141,7 +141,9 @@ describe('a lane that cannot be read', () => {
     expect(whois()).toMatchObject({ kept: true, keepUnverified: false });
     foldIndex();
     const row = whois();
-    expect(row).toMatchObject({ kept: false, keepUnverified: true, verdict: 'finished-needs-review' });
+    expect(row).toMatchObject({ kept: false, keepUnverified: true, unread: true, verdict: 'finished-needs-review' });
+    expect(lanesNeedingDecision({ lanes: [row] })).toEqual([]);
+    expect(lanesNeedingDecision({ lanes: [{ ...row, keepUnverified: false }] })).toMatchObject([{ unread: true }]);
     expect(planSalvageCandidates([row])).toEqual([]);
     expect(planSalvageCandidates([{ ...row, keepUnverified: false }])).toHaveLength(1);
     const reclaimLane = vi.fn(() => ({ reclaimed: false }));

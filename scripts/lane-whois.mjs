@@ -585,6 +585,8 @@ export function whoisForLane({
     // A recorded keep that cannot be compared with the lane right now. The automatic passes of
     // `lane-pool-health-watch` leave such a lane alone, as they do a kept one.
     keepUnverified: !!keepMarker && unread.length > 0,
+    // Whether any of the lane could not be read: what it holds is then unknown, not absent.
+    unread: unread.length > 0,
   };
 }
 
@@ -651,9 +653,9 @@ export function lanesNeedingDecision(report) {
   return (report.lanes || [])
     // #4139 — `!row.kept`: an operator's recorded `keep` call (still fresh — its fingerprint matches this
     // lane's CURRENT content) excludes the lane from this list until that content changes again.
-    .filter((row) => row.exists && !row.kept && (row.verdict === 'finished-needs-review' || row.verdict === 'unknown-work'))
+    .filter((row) => row.exists && !row.kept && !row.keepUnverified && (row.verdict === 'finished-needs-review' || row.verdict === 'unknown-work'))
     .map((row) => ({
-      lane: row.lane, path: row.path, verdict: row.verdict, reason: row.reason, preserved: row.preserved,
+      lane: row.lane, path: row.path, verdict: row.verdict, reason: row.reason, preserved: row.preserved, unread: row.unread,
     }));
 }
 

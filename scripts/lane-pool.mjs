@@ -2801,9 +2801,11 @@ const PROGRAM_SETTING = 'a filter or hook setting could not be removed, or one t
 const OTHER_ORIGIN = 'the pool\'s origin address and fetch lines cannot be written into the lane';
 const FOREIGN_GIT_DIR = 'its .git is not a folder of its own';
 
-/** Why no git command may run in `dir`: it is a lane of a pool, and its `.git` leads to another repository. */
+/** Why no git command may run in `dir`: it is a lane or a sibling clone of a pool, and its `.git` leads to another
+ *  repository. */
 function foreignGitDir(dir) {
-  if (!dir || dirname(dirname(dir)) !== POOL_ROOT || !/^lane-\d+$/.test(basename(dir))) return false;
+  if (!dir || dirname(dirname(dir)) !== POOL_ROOT) return false;
+  if (!/^lane-\d+$/.test(basename(dir)) && !SIBLING_REPO_NAMES.includes(basename(dir))) return false;
   const own = join(dir, '.git');
   const stat = (path) => { try { return lstatSync(path); } catch (e) { return e?.code === 'ENOENT' ? null : e; } };
   const git = stat(own);
