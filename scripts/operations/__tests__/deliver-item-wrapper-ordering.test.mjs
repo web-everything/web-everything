@@ -6,6 +6,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, cpSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+// The hooks-off env probes git through `execFileSync`, mocked here; `deliver-item-wrapper-own-git.test.mjs` runs it for real.
+vi.mock('../../lib/launcher-push-guard.mjs', () => ({ launcherPushRefusal: () => null }));
+vi.mock('../../lib/git-hook-surface.mjs', async (importOriginal) => ({
+  ...await importOriginal(), withHooksDisabled: (env = {}) => ({ ...env }),
+}));
 vi.mock('../dispatch-lane-io.mjs', async (importOriginal) => {
   const actual = await importOriginal();
   return { ...actual, findItem: vi.fn(actual.findItem) };

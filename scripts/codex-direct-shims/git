@@ -1,16 +1,33 @@
 #!/bin/sh
-# In a Codex direct-task run `git push` is refused: the repository's hooks are off there (card 4674), and the run leaves
-# its changes for the caller. Everything else goes on to the real git. An alias, or git called by its full path, does not
-# come through this check.
+# In a Codex direct-task run `git push`, `git send-pack` and `git subtree push` are refused: the repository's hooks are
+# off there (card 4674), and the run leaves its changes for the caller. Everything else goes on to the real git. This
+# stops a push made in one of these ways, not one made on purpose: git has other ways, and git can be called so that it
+# does not come through this check.
+refuse() {
+  echo "REFUSED: \`git $1\` is not allowed inside a Codex direct-task run; leave the changes for the caller." >&2
+  exit 97
+}
 skip=0
+subtree=0
 for a in "$@"; do
   if [ "$skip" = 1 ]; then skip=0; continue; fi
-  case "$a" in
-    -C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--attr-source|--shallow-file) skip=1 ;;
-    -*) ;;
-    push) echo "REFUSED: \`git push\` is not allowed inside a Codex direct-task run; leave the changes for the caller." >&2; exit 97 ;;
-    *) break ;;
-  esac
+  if [ "$subtree" = 0 ]; then
+    case "$a" in
+      -C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--attr-source|--shallow-file) skip=1 ;;
+      -*) ;;
+      push|send-pack) refuse "$a" ;;
+      subtree) subtree=1 ;;
+      *) break ;;
+    esac
+  else
+    # After `subtree`: its own options may stand before the word that says what it does.
+    case "$a" in
+      -P|--prefix|-m|--message|-b|--branch|--onto|--annotate) skip=1 ;;
+      -*) ;;
+      push) refuse "subtree push" ;;
+      *) break ;;
+    esac
+  fi
 done
 old_ifs=$IFS; IFS=:
 for d in $PATH; do

@@ -115,11 +115,11 @@ import { spawn as nodeSpawn, execFileSync } from 'node:child_process';
 import { readProcStart } from './lib/daemon-jobs-runtime.mjs';
 import {
   mkdtempSync, existsSync, readFileSync, writeFileSync, appendFileSync, mkdirSync, readdirSync, rmSync, openSync, closeSync, renameSync,
-  realpathSync,
+  realpathSync, lstatSync, accessSync, constants as fsConstants,
 } from 'node:fs';
 import jobAsyncFs from 'node:fs/promises';
 import { tmpdir, homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -262,6 +262,25 @@ export function codexShimPath(env = process.env) {
  * launches use too) stays as it is.
  */
 export const CODEX_DIRECT_SHIM_DIR = join(dirname(fileURLToPath(import.meta.url)), 'codex-direct-shims');
+/**
+ * Why the direct shim that refuses `git push` cannot run, or null. It has to be a plain file in this checkout's own
+ * folder, readable and executable, and the folder's name has to fit into PATH.
+ */
+export function directPushRefusalFault(shimDir = CODEX_DIRECT_SHIM_DIR) {
+  if (shimDir.includes(':')) return 'its folder cannot stand in PATH';
+  const shim = join(shimDir, 'git');
+  try {
+    if (!lstatSync(shim).isFile()) return 'it is not a plain file';
+    if (realpathSync(shim) !== join(realpathSync(dirname(shimDir)), basename(shimDir), 'git')) return 'it is not in its own checkout';
+    accessSync(shim, fsConstants.R_OK | fsConstants.X_OK);
+  } catch { return 'it is missing or not executable'; }
+  return null;
+}
+/** Hooks are off for a direct task, so it is only started while that shim can run. */
+function assertDirectPushRefusal() {
+  const fault = directPushRefusalFault();
+  if (fault) throw new Error(`codex-direct-task: the \`git push\` refusal cannot run (${fault}); Codex was not started`);
+}
 /** A caller with no PATH, or an empty one, still has these: the shims need the real tools behind them. */
 const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
 /** The PATH of a direct-task review: the direct shims, then the caller's. */
@@ -375,6 +394,9 @@ export function buildCodexDirectTaskArgv({
     // A review's commands get the refusing `git` first as well. Its read-only sandbox stays as it is.
     argv.push('-c', `shell_environment_policy.set.PATH=${JSON.stringify(codexDirectShimPath(env.PATH))}`);
   }
+  // A login shell reads setup files that may put other folders before the shims, so the model's
+  // commands get none.
+  argv.push('-c', 'allow_login_shell=false');
   // Exec-level options precede the subcommand: resume itself does not accept -s/-C/--add-dir.
   // Reuse all routed configuration and grants rather than inheriting the user's defaults.
   if (resumeThreadId !== undefined) {
@@ -1182,6 +1204,7 @@ export async function runCodexDirectExec({
   const argv = buildCodexDirectTaskArgv({ env, route, cwd: dir, outputLastMessageFile, outputSchemaFile, model, effort, ephemeral, review, writableRoots, tempRoot, resumeThreadId });
   // Before anything is written or started, so a refused name leaves nothing behind.
   const startEnv = codexStartEnv(env, [], { directTask: true });
+  assertDirectPushRefusal();
   const prompt = preflight ? `Run exactly this command once in the target checkout: ${SANDBOX_PREFLIGHT_COMMAND}\nDo not run any other command. Do not modify files. Return the command result through command execution.` : buildCodexPrompt(task, { review, policy, dir });
   writeFileSync(logFile, '', { flag: resumeThreadId ? 'a' : 'w' });
   // A resumed turn that emits no final file must not reuse an earlier completion report.
@@ -1469,6 +1492,8 @@ async function runCodexDirectTask({
   if (typeof task !== 'string' || !task.trim()) {
     throw new TypeError('codex-direct-task: `task` must be a non-empty string');
   }
+  // Asked here too, so that a refusal leaves no clone behind; each start asks again.
+  assertDirectPushRefusal();
 
   const policy = resolveBuildPolicy({ env });
   if (gate !== undefined) { policy.finalGate = gate; policy.sources.finalGate = 'argument'; }

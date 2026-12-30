@@ -103,7 +103,7 @@ import { machinePrTitle, readMainCard } from './machine-pr-title.mjs';
 import { sanitizeHoldReason } from './build-dispatch-hold-route-land.mjs';
 import { randomUUID } from 'node:crypto';
 import { admissionLockRoot } from '../readiness/heavy-admission.mjs';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, basename, join, resolve as resolvePath } from 'node:path';
 
 // REAL — every one of these is an existing exported function this session read directly.
@@ -162,10 +162,40 @@ import { findUnmarkedLocusRefs } from '../check-standards-rules.mjs';
 // name below is a REAL, unit-tested export this file already trusted before the extraction — nothing about
 // their own behaviour changed, only where they are defined.
 import {
-  REPO_ROOT, run, RESTRICTED_PROVIDER_TOOLS, buildRestrictedProviderArgv, createHooksSettingsWriter,
+  REPO_ROOT, run as runCommand, RESTRICTED_PROVIDER_TOOLS, buildRestrictedProviderArgv, createHooksSettingsWriter,
   persistSpawnFailure, acquireLane, resetStaleVerifyMarker, releaseLane, releaseAllPools, resolveLanePath,
   runVerifyOperation, laneHasCommitAhead,
 } from './minimal-context-provider.mjs';
+import { withHooksDisabled } from '../lib/git-hook-surface.mjs';
+import { readGitIdentity, resolveGitIdentityPlaceholders } from '../lib/git-identity.mjs';
+import { guardDecision, isLaneRoot } from '../guard-git-identity.mjs';
+import { launcherPushRefusal } from '../lib/launcher-push-guard.mjs';
+
+/**
+ * This file's own `run`: every git call the launcher makes here runs without the lane's hooks, because a run can
+ * write `.githooks`. Other commands are passed through unchanged.
+ */
+const run = (cmd, args, opts = {}) => runCommand(cmd, args,
+  cmd === 'git' ? { ...opts, env: withHooksDisabled(opts.env ?? process.env) } : opts);
+
+/**
+ * With hooks off the lane's pre-commit author guard does not run, so the launcher asks the same question itself
+ * right before each commit: the same decision as `guard-git-identity.mjs`, read in the lane with the environment
+ * the commit gets. Throws on refusal.
+ */
+function assertCommitIdentity(lane, runFn) {
+  let real = lane;
+  try { real = realpathSync(lane); } catch { /* keep the given path */ }
+  const root = isLaneRoot(real) ? real : lane;
+  if (!isLaneRoot(root)) return;
+  const env = withHooksDisabled(process.env);
+  const decision = guardDecision({
+    root,
+    identity: readGitIdentity(lane, { env, run: runFn }),
+    lists: resolveGitIdentityPlaceholders({ env }),
+  });
+  if (!decision.allow) throw new Error(decision.message);
+}
 // #3580 — the REAL Codex implementation of the `DeliveryAgentProvider` port below. Its own file header carries
 // the full live-verification trail (which flags, which invocation blocks, and what replaces the Claude-only
 // `guard-lane.mjs`/`guard-bash.mjs` hooks); `CODEX_PROVIDER` further down is the thin composition of these.
@@ -818,6 +848,7 @@ export function processGroupDrops({ lanePath, groupMembers = [] }, { run: runFn 
   for (const num of groupDropped) {
     const card = `backlog/${resolveItemSpecPathBasename(num, loadItems)}`;
     runFn('git', ['checkout', 'origin/main', '--', card], { cwd: lanePath });
+    assertCommitIdentity(lanePath, runFn);
     runFn('git', ['commit', '--allow-empty', '-m', `drop #${num} from group: ${groupDropReasons[num]}`, '--', card], { cwd: lanePath });
   }
   recordDrops({ groupDropped, groupDropReasons });
@@ -2280,6 +2311,7 @@ export function commitConvergeRound(
     + '(runConvergeEdit reported advanced:true) before the loop continues and before the PR opens.\n';
   writeFile(msgFile, message);
   runFn('git', ['add', '--', ...paths], { cwd: lane });
+  assertCommitIdentity(lane, runFn);
   runFn('git', ['commit', '-F', msgFile, '--', ...paths], { cwd: lane });
   return { committed: true, paths };
 }
@@ -2442,6 +2474,7 @@ export function commitBuildTurn(
   const message = `${subject}\n\n${body}\n${coAuthorTrailerFor(provider?.name)}\n`;
   writeFile(msgFile, message);
   runFn('git', ['add', '--', ...paths], { cwd: lane });
+  assertCommitIdentity(lane, runFn);
   runFn('git', ['commit', '-F', msgFile, '--', ...paths], { cwd: lane });
   return { committed: true, paths };
 }
@@ -2762,9 +2795,13 @@ export function openPr({ item, attemptTag, lane, park, report, slug, delegation 
   ];
   args.push(park.mode === 'park' ? `--mode=park` : '--mode=label-on-green');
   if (park.mode === 'park') args.push(`--parkLabel=${park.label}`);
-  const out = runFn('node', args, { cwd: lane, ...(runId && effectKey ? { env: { ...process.env,
+  // open-pr pushes from the lane: it starts with hooks off, after the launcher has asked what pre-push would ask.
+  const refusal = launcherPushRefusal({ laneDir: lane, branch: ref });
+  // The shape of a refused submit, never a throw: the caller then keeps the lane and its finished work.
+  if (refusal) return { outcome: 'refused', reason: 'push-refused', detail: refusal, pr: null };
+  const out = runFn('node', args, { cwd: lane, env: withHooksDisabled(runId && effectKey ? { ...process.env,
     WE_BUILD_PR_CONTEXT: JSON.stringify({ runId, key: effectKey, dir: resolveRunsDir() }),
-  } } : {}) });
+  } : process.env) });
   // #3627 bug 13 (real fix) — `run.mjs open-pr --json` prints the FULL run-outcome envelope, never a flat
   // `{pr, url}` object; the actual submit result (the only place `.pr`/`.url` live) is buried at
   // `findings.submit.effects[0].result`. See `extractSubmitResult`'s own docblock for the full story.
