@@ -28,7 +28,7 @@ import { redTeamMarker } from '../../lib/red-team-gate.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from '../../lib/provider-routing.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
 import { redTeamMayHaveBrokenPr } from '../../lib/review-red-team-history.mjs';
-import { buildMissRows, createRedTeamIo, runRedTeam, speculateRedTeam } from '../review-extra-seats.mjs';
+import { applyRecheck, buildMissRows, completeRedTeam, createRedTeamIo, runRedTeam, speculateRedTeam } from '../review-extra-seats.mjs';
 import { summarizeRedTeam } from '../review-job.mjs';
 
 const repo = 'web-everything/web-everything', pr = 7001, head = 'a'.repeat(40);
@@ -38,7 +38,7 @@ const noWayIn = { status: 'skipped', policy: 'no-way-in', reason: 'red team skip
 const REACHED = { status: 'error', reason: 'provider reached' };
 
 const review = (paths = ['blocks/button/button.ts'], verdict = {}) => ({ runId: 'r', stopped: 'complete',
-  verdict: { verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [], ...verdict },
+  verdict: { verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [], securityRaised: false, ...verdict },
   findings: { read: { repo, title: 't', body: '', diffText: 'diff --git a/x b/x\n+x\n', degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
     netChangedFiles: paths, netRenameSources: [], netBasis: { rev: head, scored: true } } } });
 const seatIo = (records = []) => ({ now: () => 1_000, log: vi.fn(),
@@ -330,7 +330,7 @@ describe('a security finding and a possible break are remembered', () => {
     headRefName: 'lane/thing', body: 'd', net: { paths: ['blocks/button/button.ts'], base: 'abc123', rev: head, scored: true },
     diff: { text: '--- a/x\n+++ b/x\n+one line\n', scored: true } });
   const shaped = comments => shapeReadFinding(raw(comments), { pr, repo });
-  const CLEAN = { verdict: 'accept', lenses: ['correctness', 'security'], lensVerdicts: {}, findings: [], deferredAdvisory: [], referrals: [] };
+  const CLEAN = { verdict: 'accept', lenses: ['correctness', 'security'], lensVerdicts: {}, findings: [], deferredAdvisory: [], referrals: [], securityRaised: false };
   const SEEN = { ...CLEAN, findings: [{ category: 'security', summary: 'an access point', impactIfUnfixed: 'cosmetic' }] };
   const ours = body => ({ body, author: { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) } });
   const note = verdict => ours(renderAdvisoryNote({ read: shaped([]), verdict }));
@@ -482,7 +482,7 @@ describe('a security finding and a possible break are remembered', () => {
     const { confirmedByRecheck: _c, ...unchecked } = BREAK;
     const states = [
       ['confirmed', { ...unchecked, confirmedByRecheck: true }, 'ok', true],
-      ['not confirmed', { ...unchecked, confirmedByRecheck: false, filesRead: ['a.ts'], recheckReason: 'did not happen' }, 'ok', false],
+      ['not confirmed', { ...unchecked, couldBeSecurity: false, confirmedByRecheck: false, filesRead: ['a.ts'], recheckReason: 'did not happen' }, 'ok', false],
       ['unverifiable', { ...unchecked, unverifiable: true }, 'error', true],
       ['nothing found', null, 'not-needed', false],
     ];
@@ -533,7 +533,7 @@ describe('a security finding and a possible break are remembered', () => {
   it('a single recheck row that is unverifiable or malformed counts as a possible break', () => {
     const row = findings => ({ dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: 'red-team', repo, pr, status: 'ok',
       confirmedMissCount: 0, foldedVerdict: 'accept', recheckStatus: 'ok', findings });
-    const clean = { category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, recheckOutcome: 'not confirmed', filesRead: ['a.ts'] };
+    const clean = { couldBeSecurity: false, category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, recheckOutcome: 'not confirmed', filesRead: ['a.ts'] };
     expect(redTeamBrokePr([row([clean])], pr, repo)).toBe(false);
     for (const bad of [{ ...clean, recheckOutcome: 'unverifiable' }, { ...clean, unverifiable: true },
       {}, { ...clean, confirmedByRecheck: 'false' }, { ...clean, recheckOutcome: 'confirmed' }, [], 'x', 7, null]) {
@@ -544,7 +544,7 @@ describe('a security finding and a possible break are remembered', () => {
   it('a stored negative re-check counts only with proof of files read and nothing about security', () => {
     const row = finding => ({ dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: 'red-team', repo, pr, status: 'ok',
       confirmedMissCount: 0, foldedVerdict: 'accept', recheckStatus: 'ok', findings: [finding] });
-    const clean = { category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, recheckOutcome: 'not confirmed', filesRead: ['src/a.ts'] };
+    const clean = { couldBeSecurity: false, category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, recheckOutcome: 'not confirmed', filesRead: ['src/a.ts'] };
     expect(redTeamBrokePr([row(clean)], pr, repo)).toBe(false);
     for (const over of [{ filesRead: undefined }, { filesRead: [] }, { filesRead: 'src/a.ts' }, { filesRead: [7] }, { filesRead: ['/abs/a.ts'] },
       { filesRead: ['../a.ts'] }, { filesRead: ['src/a.ts', ''] }, { category: 'security' }, { category: 'uncategorised' },
@@ -678,9 +678,75 @@ describe('a security finding and a possible break are remembered', () => {
   });
 
   it('a row with a clean second check, or none needed, is harmless', async () => {
-    const clean = { category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, filesRead: ['a.ts'] };
+    const clean = { couldBeSecurity: false, category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, filesRead: ['a.ts'] };
     for (const more of [{ recheckStatus: 'ok', findings: [clean] }, { recheckStatus: 'not-needed', findings: [] }]) {
       expect(await produce(review(), { records: [{ ...row, ...more }] }), JSON.stringify(more)).toEqual(noWayIn);
     }
+  });
+
+  it('a stored verdict that does not say whether security was raised exempts nothing', () => {
+    for (const securityRaised of [undefined, null, 0, '', 'false', true]) {
+      const payload = review(undefined, { securityRaised }), name = String(securityRaised);
+      expect(redTeamNoWayIn({ repo, read: payload.findings.read, loopPayload: payload }), name).toBe(false);
+      expect(securityMark({ ...CLEAN, securityRaised }), name).toBe(SECURITY_MARKS.SEEN);
+      expect(merge(noWayIn, payload), name).toMatchObject({ settled: { outcome: 'non-policy' }, comments: [] });
+    }
+  });
+
+  /** Finish a red-team pass over one unconfirmed finding, keeping what it stores and posts. */
+  async function storePass(summary) {
+    const found = { summary, category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', failure_scenario: 'x' };
+    const rows = [], posted = [];
+    const io = { env: ON, log: vi.fn(), readRecords: () => [], append: r => rows.push(r), listComments: () => [],
+      postComment: ({ body }) => posted.push({ body }) };
+    const findings = applyRecheck([found], { checks: [{ index: 0, confirmed: false, unverifiable: false,
+      reason: 'relevant code refutes claim', filesRead: ['a.ts'] }] });
+    await completeRedTeam({ repo, pr, loopPayload: review(), pass: { rev: head, provider: 'codex', model: 'm', effort: 'high', callId: 'c',
+      call: { status: 'ok' }, parsed: { 'red-team': { ok: true, verdict: 'changes', findings: [found] } }, findings, recheckStatus: 'ok',
+      evidence: {}, quota: {}, body: '' } }, io);
+    return { rows, posted };
+  }
+
+  it('a concern past the cut of a stored or posted finding still counts', async () => {
+    const long = 'the loop is wrong. '.repeat(40);
+    const { rows, posted } = await storePass(`${long}the token is printed`);
+    expect(redTeamBrokePr(rows, pr, repo)).toBe(true);
+    expect(hadSecurityFinding(posted)).toBe(true);
+    // Finishing the same pass later, from the cut row alone, says the same.
+    const again = [];
+    await speculateRedTeam({ repo, pr, read: review().findings.read, env: ON },
+      { ...seatIo(rows), env: ON, listComments: () => [], postComment: ({ body }) => again.push({ body }) });
+    expect(hadSecurityFinding(again)).toBe(true);
+    const harmless = await storePass(long);
+    expect(redTeamBrokePr(harmless.rows, pr, repo)).toBe(false);
+    expect(hadSecurityFinding(harmless.posted)).toBe(false);
+  });
+
+  // An older writer cut a field and then joined its white space, so its length says nothing about a cut.
+  it.each(['summary', 'failure_scenario', 'classBasis'])('an older row or comment with no stored answer is uncertain: %s', field => {
+    const text = `the loop is wrong.${' '.repeat(590)}`.slice(0, 600).replace(/\s+/g, ' ').trim();
+    const finding = { category: 'edge-case', summary: 's', findingClass: 'live-reproduced', confirmedByRecheck: false, filesRead: ['a.ts'], [field]: text };
+    const rows = findings => [{ ...row, recheckStatus: 'ok', findings }];
+    expect(redTeamBrokePr(rows([finding]), pr, repo)).toBe(true);
+    expect(hadSecurityFinding([redTeam([finding])])).toBe(true);
+    const no = { ...finding, couldBeSecurity: false };
+    expect(redTeamBrokePr(rows([no]), pr, repo)).toBe(false);
+    expect(hadSecurityFinding([redTeam([no])])).toBe(false);
+  });
+
+  it('an older row or comment with no findings stays a no', () => {
+    expect(redTeamBrokePr([{ ...row, recheckStatus: 'not-needed', findings: [] }], pr, repo)).toBe(false);
+    expect(hadSecurityFinding([redTeam([])])).toBe(false);
+  });
+
+  it('a row that says findings were left out counts', () => {
+    expect(redTeamBrokePr([{ ...row, recheckStatus: 'ok', findings: [], droppedFindings: 1 }], pr, repo)).toBe(true);
+  });
+
+  it('a stored finding is unconfirmed only when neither flag says confirmed', () => {
+    const clean = { couldBeSecurity: false, category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, filesRead: ['a.ts'] };
+    const ask =confirmed => redTeamBrokePr([{ ...row, recheckStatus: 'ok', findings: [{ ...clean, confirmed }] }], pr, repo);
+    for (const confirmed of [true, 'true', 'false', null, 0]) expect(ask(confirmed), String(confirmed)).toBe(true);
+    expect(ask(false)).toBe(false);
   });
 });

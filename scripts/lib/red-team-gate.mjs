@@ -57,6 +57,17 @@ const FINDING_RE = /^(\d+)\. \[(\*\*confirmed\*\*|not confirmed|unverifiable)\] 
 // Include repeated/mixed Markdown emphasis; a closing underscore is a word character, so also allow it at the boundary.
 const FINDING_SHAPED_RE = /^\s*\d+\s*[.)]\s*\[\s*[*_]*\s*(?:confirmed|not confirmed|unverifiable)(?:\b|_)/i;
 const SUB_RE = /^ {3}- (Scenario|Re-check): (.*)$/;
+/**
+ * The sub-lines of `renderRedTeamComment` that the strict readers accept, and no other. `Security class:` is left out on
+ * purpose: a finding that is open today makes the comment count.
+ */
+export const RED_TEAM_SUB_LINES = Object.freeze([
+  /^ {3}- (?:Scenario|Re-check|Files read): [^\r\n]*$/,
+  /^ {3}- Class: [^\r\n]+? → (?:fix-now|defer-card)(?: \(basis: [^\r\n]*\))?$/,
+  /^ {3}- Also class: [a-z-]+(?:, [a-z-]+)*$/,
+  /^ {3}- Security: (?:possible|none)$/,
+]);
+export const isRedTeamSubLine = line => RED_TEAM_SUB_LINES.some(re => re.test(line));
 // The reason excludes every control and line/paragraph separator, so a line other readers split never counts as one.
 const POLICY_CLEAR_LINE_RE = /^Red team not required on this head: [^\p{Cc}\p{Zl}\p{Zp}]*[^\s\p{Cc}][^\p{Cc}\p{Zl}\p{Zp}]*$/u;
 // Any reviewed-sha marker the shared parser reads (full or abbreviated, any case), and a case variant of the marker
@@ -92,6 +103,9 @@ export function parseRedTeamComment(body) {
     }
     if (line === '   - Security class: security-reachable-today' && findings.length)
       findings.at(-1).securityReachableToday = true;
+    // The writer's answer from the full text; the text shown here may be cut.
+    const asked = /^ {3}- Security: (possible|none)$/.exec(line);
+    if (asked && findings.length) findings.at(-1).couldBeSecurity = asked[1] === 'possible';
     const also = /^ {3}- Also class: ([a-z-]+(?:, [a-z-]+)*)$/.exec(line);
     if (also && findings.length) findings.at(-1).alsoClasses = also[1].split(', ').filter(c => FINDING_CLASSES.includes(c));
     const classification = /^ {3}- Class: (.*?) → (?:fix-now|defer-card)(?: \(basis: (.*)\))?$/.exec(line);

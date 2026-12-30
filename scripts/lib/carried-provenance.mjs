@@ -1,4 +1,4 @@
-import { parseRedTeamGateMarker, parseRedTeamComment, breakClass } from './red-team-gate.mjs';
+import { parseRedTeamGateMarker, parseRedTeamComment, breakClass, isRedTeamSubLine } from './red-team-gate.mjs';
 import { parseVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
 
 // Only consume complete, known provenance shapes. A marker proves where a
@@ -31,6 +31,9 @@ export function informationalProvenance(body, sha, pr) {
   // parseRedTeamComment deliberately ignores prose. Here every nonblank line
   // must belong to the producer's format so an appended hold cannot disappear.
   const lines = rest.slice(rest.indexOf('-->') + 3).split('\n');
+  // Beside a confirmed finding only the two older sub-lines pass; any other one makes the comment count.
+  const confirmed = advisory.findings.some(f => f.confirmed);
+  const subLine = line => confirmed ? /^ {3}- (?:Scenario|Re-check): [^\n]*$/.test(line) : isRedTeamSubLine(line);
   return lines.every(line => !line.trim()
     || line === 'No confirmed breaks.'
     || /^### Post-accept red team — (?:no break found|\d+ possible break\(s\), \d+ confirmed by Claude's re-check)$/.test(line)
@@ -38,6 +41,6 @@ export function informationalProvenance(body, sha, pr) {
     || line === 'The red team tried to break this change and reported nothing.'
     || line === "A confirmed break is recorded as a miss for the accepting review and for the builder's model."
     || parseRedTeamComment(`${rest.slice(0, rest.indexOf('-->') + 3)}\n${line}`)?.findings.length === 1
-    || /^ {3}- (?:Scenario|Re-check): [^\n]*$/.test(line));
+    || subLine(line));
 }
 

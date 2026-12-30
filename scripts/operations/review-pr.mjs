@@ -3211,8 +3211,8 @@ export function reviewPrOperation({
           // Every lone-answer retirement on this head, held or not; `acceptHeld` says it is the only reason for `needs-human`.
           ...(retiredOnOneAnswer.length ? { uncorroboratedRetirements: retiredOnOneAnswer } : {}),
           ...(acceptHeld ? { acceptHeld: true } : {}),
-          // Read by the comment's mark and the red-team exemption; only ever set, never `false`.
-          ...(securityRaised ? { securityRaised: true } : {}),
+          // Read by the comment's mark and the red-team exemption; both need an explicit `false`.
+          securityRaised,
           // #4815 — the confirmation turn's recorded outcomes (`reproduced` / `not-reproduced`, never `failed`) for the referral
           // record, and the claims it turned into advisory notes. Both absent when no tool-less seat made a qualifying claim, so a
           // run without one is byte-identical to before.

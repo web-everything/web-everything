@@ -172,7 +172,9 @@ describe('review: ordinary findings become follow-ups', () => {
     expect(securityMark(v)).toBe(SECURITY_MARKS.SEEN);
     const read = shapeReadFinding(reader()({ pr: 7, repo }), { pr: 7, repo });
     const bare = { ...v, findings: [], deferredAdvisory: [], referrals: [] };
-    expect(redTeamNoWayIn({ repo, read, loopPayload: { verdict: { ...bare, securityRaised: undefined } } })).toBe(true);
+    expect(redTeamNoWayIn({ repo, read, loopPayload: { verdict: { ...bare, securityRaised: undefined } } })).toBe(false);
+    expect(redTeamNoWayIn({ repo, read, loopPayload: { verdict: { ...bare, securityRaised: false } } })).toBe(true);
+    expect(run(finding()).securityRaised).toBe(false);
     expect(redTeamNoWayIn({ repo, read, loopPayload: { verdict: bare } })).toBe(false);
     // The same finding from an advisory seat, with the other seats clean.
     const declaration = reviewPrOperation({ readPr: reader(), codexAdvisory: true, minNonClaudeSeats: 0 });

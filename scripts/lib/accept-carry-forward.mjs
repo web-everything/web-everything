@@ -41,7 +41,7 @@ import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
 import { isManualPassNote, isProducerRefreshNote } from '../operations/operator-action-shape.mjs';
 import { buildVerdictCarriedMarker, parseVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
 import { MARKER_RE, JOB_RE, RETRACTED_RE } from './approval-prevention-notice.mjs';
-import { breakClass, CONFIRMED_BREAK_ACTIONS, GATE_OUTCOMES, planRedTeamActions, readConfirmedBreaks, parseRedTeamComment, parseRedTeamGateMarker, redTeamMarker, redTeamGateMarker, RED_TEAM_COMMENT_MARKER, RED_TEAM_GATE_MARKER } from './red-team-gate.mjs';
+import { breakClass, CONFIRMED_BREAK_ACTIONS, GATE_OUTCOMES, planRedTeamActions, readConfirmedBreaks, parseRedTeamComment, parseRedTeamGateMarker, redTeamMarker, redTeamGateMarker, RED_TEAM_COMMENT_MARKER, RED_TEAM_GATE_MARKER, isRedTeamSubLine } from './red-team-gate.mjs';
 
 export const ACCEPT_CARRY_FORWARD_SETTINGS_FILE = join(dirname(fileURLToPath(import.meta.url)), '..', 'settings', 'accept-carry-forward.json');
 
@@ -405,10 +405,7 @@ function isNonBlockingRedTeamAdvisory(text, shownHead = null) {
     const finding = parseRedTeamComment(`${lines[0]}\n${line}`).findings[0];
     if (finding) {
       if (finding.index !== ++count || !finding.category || !finding.summary) return false;
-    } else if (!count || !(/^ {3}- (?:Scenario|Re-check|Files read): [^\r\n]*$/.test(line)
-      // The writer's classification sublines (review-extra-seats.mjs); same shapes the gate parser reads.
-      || /^ {3}- Class: [^\r\n]+? → (?:fix-now|defer-card)(?: \(basis: [^\r\n]*\))?$/.test(line)
-      || /^ {3}- Also class: [a-z-]+(?:, [a-z-]+)*$/.test(line))) return false;
+    } else if (!count || !isRedTeamSubLine(line)) return false;
   }
   return count === findings.length;
 }
