@@ -1,0 +1,45 @@
+{
+  "id": "relative-time",
+  "tagName": [
+    { "tag": "we-relative-time", "class": "RelativeTimeElement" }
+  ],
+  "attributes": [
+    { "name": "datetime", "type": "string", "description": "The moment, a date and time with its zone (Z or an offset). Any other text is no moment." },
+    { "name": "full", "type": "boolean", "description": "The exact time is seen beside the words, with the day when it is not today." },
+    { "name": "length", "type": "boolean", "description": "The time between the moment and now alone, for the middle of a sentence." },
+    { "name": "past", "type": "boolean", "description": "The moment has been: one that lies ahead shows as now." },
+    { "name": "from", "type": "string", "description": "A moment to count from instead of now; the words then stand still." },
+    { "name": "zone", "type": "string", "description": "The IANA time zone of the exact time. Without it, the reader's zone." }
+  ],
+  "properties": [
+    { "name": "dateTime", "type": "string", "description": "The attribute datetime." },
+    { "name": "full", "type": "boolean", "description": "The attribute full." },
+    { "name": "length", "type": "boolean", "description": "The attribute length." },
+    { "name": "past", "type": "boolean", "description": "The attribute past." },
+    { "name": "from", "type": "string", "description": "The attribute from." },
+    { "name": "zone", "type": "string", "description": "The attribute zone." }
+  ],
+  "slots": [
+    { "name": "", "description": "The time in words that is seen without script, and that stays where datetime is no moment." }
+  ],
+  "events": [],
+  "name": "Relative Time",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A time said by how far it is from now, such as \"4 min. ago\", that stays right by itself, says nothing to assistive technology when it changes, and keeps the exact time in reach (not built yet). The page's rules RE-1 to RE-8 hold.",
+  "designDecisions": [
+    "The words are the platform's own, in the nearest language: one unit, cut and never rounded up, and past 30 days the day itself.",
+    "A change of the words is quiet: many times on a page would else speak all the time.",
+    "A tip reaches no finger and no keyboard, so a page that needs the exact time there asks for it to be seen (`full`); the part is no stop for Tab."
+  ],
+  "webStandards": {
+    "timeElement": {
+      "usage": "The moment is carried by the platform's time element.",
+      "reference": "https://html.spec.whatwg.org/multipage/text-level-semantics.html#the-time-element"
+    },
+    "relativeTimeFormat": {
+      "usage": "The words are the platform's own relative time in the reader's language.",
+      "reference": "https://tc39.es/ecma402/#relativetimeformat-objects"
+    }
+  }
+}

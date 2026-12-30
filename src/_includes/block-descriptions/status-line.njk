@@ -1,0 +1,78 @@
+<h2>Status Line — a line that is seen, and said once</h2>
+<p>The <strong>status line</strong> is a few words that tell how something stands, such as "Saving", "Paused" or "3 jobs waiting". The part draws the line and says it to assistive technology when it changes. It says nothing by a region of its own where the page has the shared region of the <a href="/intents/live-region-status/">live region status</a> intent: it sends the words there, with <code>kind: 'count'</code>, so that the latest words wait when another message goes first. For what must be heard at once, or must stay until it is read, take a <a href="/blocks/notification/">notification</a>.</p>
+
+<h3>What a reader always gets</h3>
+<p>The words as they stand, seen as text. A change is said once and politely: not at the first drawing, not again when the page is drawn anew, and, where the page asks for it, not in the middle of the reader's typing.</p>
+
+<h3>On the web</h3>
+<p>The part is <code>we-status-line</code>. The words for a reader without script stand inside the tag. The visible line has no <code>role="status"</code> and no <code>aria-live</code>: a second voice would say the same words twice.</p>
+
+<h3 id="status-line-usage">Usage</h3>
+<p>A plain line:</p>
+{% highlight "html" %}
+<we-status-line text="Paused">Paused</we-status-line>
+{% endhighlight %}
+<p>A line that counts seconds. The text changes each second and says nothing; a change of <code>say</code> is said:</p>
+{% highlight "html" %}
+<we-status-line id="run" text="0 s" say="Working">0 s</we-status-line>
+<script type="module">
+  const line = document.getElementById('run');
+  const start = Date.now();
+  const timer = setInterval(() => {
+    line.setAttribute('text', `${Math.round((Date.now() - start) / 1000)} s`);
+  }, 1000);
+  /* When the work is done: */
+  function done() {
+    clearInterval(timer);
+    line.setAttribute('say', 'Done');
+  }
+</script>
+{% endhighlight %}
+<p>A line in a list that the page draws anew. The <code>key</code> keeps the same words from being said again. The words from the data are set as text:</p>
+{% highlight "js" %}
+function draw(list, jobs) {
+  list.replaceChildren(...jobs.map((job) => {
+    const item = document.createElement('li');
+    const line = document.createElement('we-status-line');
+    line.setAttribute('key', `job-${job.id}`);
+    line.setAttribute('text', job.state);
+    line.textContent = job.state;
+    item.append(line);
+    return item;
+  }));
+}
+{% endhighlight %}
+
+<h3 id="status-line-rules">Rules</h3>
+<p><a href="/blocks/badge/#pp-3">PP-3</a> and <a href="/blocks/badge/#pp-5">PP-5</a> hold, on light and dark pages. Long words wrap: they never make the page scroll sideways and are seen whole. The rules are for <code>we-status-line</code>. It is not built yet.</p>
+<ul>
+  <li id="ls-1"><strong>LS-1 Seen.</strong> <code>text</code> is seen as text, never as markup. Without the attribute <code>text</code>, the words inside the tag are the text; with it they are not shown a second time. A line with no text takes no room, unless <code>keep-room</code> is set. With <code>say</code> set and no text, nothing is seen and <code>say</code> is said.</li>
+  <li id="ls-2"><strong>LS-2 Said.</strong> When the words for the voice change (<a href="#ls-4">LS-4</a>), they are said once, politely. The line sends <code>statuschange</code> to the shared region of the <a href="/intents/live-region-status/">live region status</a> intent, with <code>kind: 'count'</code>, the words as <code>message</code> and a <code>tag</code> of its own. The event can be cancelled, and a region that takes it cancels it. If nobody took it, the lines of the page use one region of their own together, which was in the page, empty, for at least 150 ms before its first words. The visible line is no live region. The line sends the nearest <code>lang</code> of itself as <code>lang</code> in the event's detail, and the region marks the message with it, so that it is read in its language; the lines' own region does the same. <code>say</code> and the text have the same language. Without any <code>lang</code> the detail has none. A changed <code>lang</code> alone says nothing.</li>
+  <li id="ls-3"><strong>LS-3 Not said.</strong> The first words are not said, unless <code>say-first</code> is set. The same words set again are not said. Of several changes at once, the latest is said. Empty words say nothing and take back what still waits, also at the shared region (an empty <code>message</code> with the line's <code>tag</code>). What counts is what was said last, where said means given to a region. When words come to be said, at the end of the turn or after a wait (<a href="#ls-6">LS-6</a>, <a href="#ls-9">LS-9</a>), and are the same as what this line said last, or as what it began with if it has said nothing, nothing is said and what waited is dropped. A line that was emptied begins anew: empty words at the end of a turn count as what it gave last, so the same words set in a later turn are said again, whether the earlier ones were heard or taken back, while emptied and back within one turn says nothing.</li>
+  <li id="ls-4"><strong>LS-4 Other words to say.</strong> The words for the voice are <code>say</code> where it is set, else the text. With <code>say</code> set, a change of the text alone says nothing. <code>say=""</code> is never said. When <code>say</code> is taken away, the text counts again, and is said if it differs from what <code>say</code> was.</li>
+  <li id="ls-5"><strong>LS-5 Drawn anew.</strong> A page that builds a line anew gives it a <code>key</code>. A new line with a key that the page has had takes over what the last one had: the same words are not said again, other words are, also the line's first ones, and words that still wait are not lost. A key that is new counts as no key. A key counts as long as the page lives, the last 100 keys. Of two lines with one key at a time, the first counts, and the developer is told. A <code>key</code> that is changed on a line counts as a line built anew with that key, judged at the end of the turn, whatever order the page writes in: rows that are used again in place, each with its neighbour's key and words, say nothing.</li>
+  <li id="ls-6"><strong>LS-6 It waits.</strong> With <code>wait="idle"</code> the words are said only when the reader has pressed no key, pressed no pointer and scrolled nothing for one second; a mouse that only moves doesn't count. Later words replace those that wait. After 30 seconds, counted from when words began to wait, they are said all the same. In a page in the background they wait until it is back, the latest only. The reader's last use counts also when it was before the line was in the page. A part cannot know of a use before the page's first line, so the first second after that line has come may count as busy.</li>
+  <li id="ls-7"><strong>LS-7 Polite.</strong> A status line never speaks at once, also while something else is said. What must be heard at once, or must stay until it is read, is a <a href="/blocks/notification/">notification</a>.</li>
+  <li id="ls-8"><strong>LS-8 Without script</strong> the words inside the tag are seen. A page that needs the line without script puts them there.</li>
+  <li id="ls-9"><strong>LS-9 Modal dialogs.</strong> A line inside an open modal dialog is said from a region inside that dialog. A line behind the dialog waits until it has closed, and then says the latest words only, also when the dialog stands in a shadow tree or was opened from inside another part.</li>
+</ul>
+<p>Not covered: several lines that are to be heard as one message, a history of what was said, sounds, and how long a message stays on the page.</p>
+
+<h3>Web Standards Alignment</h3>
+<we-data-table>
+<table class="data-table">
+  <tr><th>Standard</th><th>Status</th><th>How We Adopt It</th></tr>
+  <tr>
+    <td><a href="https://www.w3.org/TR/WCAG22/#status-messages">WCAG 2.2, 4.1.3 Status Messages</a></td>
+    <td>W3C Recommendation</td>
+    <td>A change of status is told without taking the focus.</td>
+  </tr>
+  <tr>
+    <td><a href="https://www.w3.org/TR/wai-aria-1.2/#status">WAI-ARIA <code>status</code></a></td>
+    <td>W3C Recommendation</td>
+    <td>The region that says the words is polite; the visible line is not one.</td>
+  </tr>
+</table>
+</we-data-table>
+
+<p class="text-sm text-gray-600"><em>Status: draft standard. The part is not built yet.</em></p>

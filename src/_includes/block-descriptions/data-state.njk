@@ -1,0 +1,99 @@
+<h2>State of the Data — how far a figure can be trusted</h2>
+<p>The <strong>state of the data</strong> is one line that says how far a figure, a table or a panel can be trusted. It answers two questions and keeps them apart: <em>what is there</em> (<code>state</code>) and <em>how old it is</em> (<code>as-of</code>). It draws no figure of its own. For the age it says the time as a <a href="/blocks/relative-time/">relative time</a> does.</p>
+
+<h3>What a reader always gets</h3>
+<p>Words for what is missing or old, never a 0 or a blank in its place. Data that could not be read, data that is empty, data that is not given here and data that is still being read are never worded alike. The line changes quietly.</p>
+
+<h3>On the web</h3>
+<p>The part is <code>we-data-state</code>. The words for a reader without script stand inside the tag. The line is no live region.</p>
+
+<h3 id="data-state-words">The six words of <code>state</code></h3>
+<we-data-table>
+<table class="data-table">
+  <tr><th><code>state</code></th><th>What it means</th><th>The part's own English words</th></tr>
+  <tr><td><code>whole</code> (also without <code>state</code>, <code>used</code> and <code>of</code>)</td><td>All of it is there.</td><td>none of its own</td></tr>
+  <tr><td><code>part</code></td><td>Only some of it is there.</td><td>"18 of 36", or "part of it" without counts</td></tr>
+  <tr><td><code>empty</code></td><td>It was read, and there is nothing.</td><td>"nothing there"</td></tr>
+  <tr><td><code>unread</code></td><td>It could not be read.</td><td>"couldn't be read"</td></tr>
+  <tr><td><code>withheld</code></td><td>It is there, and on purpose it is not given here (<a href="/blocks/record-table/#rv-15">RV-15</a>).</td><td>"not sent here"</td></tr>
+  <tr><td><code>reading</code></td><td>It has not been read yet.</td><td>"being read"</td></tr>
+</table>
+</we-data-table>
+<p>Where the age can't be told, the part says "age not known" (<a href="#ds-2">DS-2</a>). The words are examples. A library may word them its own way, in the page's language.</p>
+
+<h3 id="data-state-usage">Usage</h3>
+<p>A line over a table. <code>for</code> makes it the table's description:</p>
+{% highlight "html" %}
+<we-data-state for="orders" state="part" used="18" of="36" as-of="2026-12-30T17:41:00Z" late-after="600"
+  why="Some records stay on your computer">18 of 36, as of 12:41</we-data-state>
+<table id="orders">
+  <caption>Orders</caption>
+</table>
+{% endhighlight %}
+<p>A short form behind one figure in a sentence. The figure itself could be read, but it is old:</p>
+{% highlight "html" %}
+<p>Open orders: 42 <we-data-state short as-of="2026-12-30T17:41:00Z" late-after="600"></we-data-state></p>
+{% endhighlight %}
+<p>A source that writes only when something changes is quiet, not late, as long as it gives a sign of life. <code>heard-at</code> holds the last one:</p>
+{% highlight "html" %}
+<we-data-state id="stock" for="stock-table" as-of="2026-12-30T14:00:00Z" heard-at="2026-12-30T17:40:00Z"
+  late-after="120" very-late-after="600">As of 09:00</we-data-state>
+<script type="module">
+  const line = document.getElementById('stock');
+  /* The source says it is alive. The moment comes from the page's own clock. */
+  function alive() {
+    line.setAttribute('heard-at', new Date().toISOString());
+  }
+</script>
+{% endhighlight %}
+<p>Twenty figures may get late in the same moment. The page hears them in one place and says it once, by a <a href="/blocks/status-line/">status line</a>. The listener is added before the parts are defined, so that a line that is late from the start is heard too:</p>
+{% highlight "html" %}
+<we-status-line id="late-notice" text="" say-first></we-status-line>
+<script type="module">
+  const notice = document.getElementById('late-notice');
+  document.addEventListener('data-late', () => {
+    notice.setAttribute('text', 'Some figures are late');
+  });
+  /* New data for every figure is in. The notice is emptied: words that stayed on the page
+     would not be said the next time. */
+  function newData(moment) {
+    for (const line of document.querySelectorAll('we-data-state')) {
+      line.setAttribute('as-of', moment);
+    }
+    notice.setAttribute('text', '');
+  }
+</script>
+{% endhighlight %}
+
+<h3 id="data-state-rules">Rules</h3>
+<p><a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a> hold, on light and dark pages. Long words wrap: they never make the page scroll sideways and are seen whole. The rules are for <code>we-data-state</code>. It is not built yet.</p>
+<ul>
+  <li id="ds-1"><strong>DS-1 What is there.</strong> <code>state</code> is <code>whole</code> (also without the attribute, unless <code>used</code> or <code>of</code> is given: then it is <code>part</code>), <code>part</code>, <code>empty</code>, <code>unread</code>, <code>withheld</code> or <code>reading</code>. <code>whole</code> says nothing of its own, and a line with nothing to say takes no room. <code>whole</code> with <code>used</code> below <code>of</code> stays <code>whole</code>, and the developer is told. <code>part</code> says "18 of 36" from <code>used</code> and <code>of</code>. Without both, or with ones that are no whole numbers from 0, or with <code>used</code> above <code>of</code>, it says "part of it" and the developer is told. The words of <code>empty</code>, <code>unread</code>, <code>withheld</code> and <code>reading</code> are all different, and none of them is or holds a 0. An unknown word or an empty <code>state</code> counts as <code>unread</code> and is told to the developer: never as <code>whole</code>. The property set to <code>undefined</code> or <code>null</code> writes an empty <code>state</code>, so that an answer without the field doesn't look whole; only taking the attribute away means <code>whole</code>.</li>
+  <li id="ds-2"><strong>DS-2 How old.</strong> With <code>as-of</code> (a moment as in <a href="/blocks/relative-time/#re-1">RE-1</a>) the line says the age, as <a href="/blocks/relative-time/#re-2">RE-2</a> to <a href="/blocks/relative-time/#re-6">RE-6</a> say it: "as of 4 min. ago". An <code>as-of</code> that tells nothing (no moment, an empty text, or more than a minute ahead of now, or of <code>from</code>) makes the line say "age not known" in place of the age, with the tone of a warning, and the developer is told; up to a minute ahead is "now". The same is said, and told, where <code>late-after</code> or <code>very-late-after</code> has neither a usable <code>as-of</code> nor a usable <code>heard-at</code> and the state is <code>whole</code>, <code>part</code> or <code>empty</code>; with <code>unread</code>, <code>reading</code> and <code>withheld</code> nothing is added. Without a limit and without <code>as-of</code>, nothing is said of the age. With <code>late-after</code> (seconds) the line says "late" from that age on, by itself, without the page drawing again. With <code>very-late-after</code> its tone goes from neutral to warning from that age on. A new <code>as-of</code> ends both. <code>heard-at</code> is the moment the source last gave a sign of life. Late is counted from the later of <code>as-of</code> and <code>heard-at</code>, and the age shown stays that of <code>as-of</code>. A line that is late says "last heard" only where <code>heard-at</code> is the later one: "late, last heard 12 min. ago, as of 3 hr. ago". Where the age isn't known and <code>heard-at</code> is good, late is judged by it and "age not known" is said beside it. A <code>heard-at</code> more than a minute ahead counts as not given, and the developer is told at once. With <code>from</code>, age and lateness are both counted from that moment and stand still. <code>very-late-after</code> without <code>late-after</code>, or smaller than it: the smaller of what is given counts as late, and the developer is told. A limit that is no number counts as not given, and the developer is told. The same holds for a <code>heard-at</code> or <code>from</code> that is no moment. Where a limit is given and none of the given ones can be read, nobody can say whether the data is late: with a usable <code>as-of</code> the line keeps a neutral tone; without one, in the states <code>whole</code>, <code>part</code> and <code>empty</code>, it says "age not known" with the warning, also where <code>heard-at</code> is good.</li>
+  <li id="ds-3"><strong>DS-3 Both at once.</strong> Late and part, late and unread, or late and empty are both said. <code>unread</code> with <code>as-of</code> means that older data is shown: "couldn't be read, as of 2 hr. ago". The line says what is there first, then that it is late, when the source was last heard of, and the age.</li>
+  <li id="ds-4"><strong>DS-4 Why.</strong> <code>why</code> is the page's own sentence ("some records stay on your computer"), seen after the part's words, as text and never as markup. With <code>whole</code> it may stand alone.</li>
+  <li id="ds-5"><strong>DS-5 What it is about.</strong> <code>for</code> names by <code>id</code> the things the line speaks of, one or more. It is for things with a role: a table, a panel, a group. Assistive technology hears the line as their description. It is added behind a description that the page gave, and only the line is taken away again. Two lines for one thing are both its description, in the page's order. A thing is found again when its <code>id</code> comes back after it was drawn anew, and also when it comes later, without the page doing anything; an <code>id</code> inside another part's shadow tree isn't reached. A <code>for</code> that names nothing, or something without a role, is told to the developer. For the eye the line stands next to what it is about. Where one figure among several is touched and the others aren't, it gets the short form in its own place: <code>short</code> shows one mark and, without <code>why</code>, a word for what is there and then one for late: "18 of 36, late", "not read, late", or "late" alone where nothing is missing. "age not known" shows there as its word, after these. Where a limit can't be read and the age is known, the short form says the age behind what is there: "18 of 36, as of 3 days ago". Assistive technology still gets the whole line. For a single figure the short form stands right behind it in the text, where it is simply read.</li>
+  <li id="ds-6"><strong>DS-6 In place of a figure.</strong> With <code>unread</code> and no older data, the page draws the part where the figure would stand, and no figure. The part shows no figure and no 0 there.</li>
+  <li id="ds-7"><strong>DS-7 Quiet.</strong> The line isn't said when it changes: twenty of them would speak at once when a site stops answering. It sends <code>data-late</code> once when it becomes late, by itself or by a new setting (also when it is late from the start), and not again before it was fresh in between. The event bubbles, so that a page hears many lines in one place and says it once by a <a href="/blocks/status-line/">status line</a> (<a href="/blocks/status-line/#ls-2">LS-2</a>, <a href="/blocks/status-line/#ls-3">LS-3</a>). It carries nothing that the attributes don't say. With <code>from</code> none is sent. The event goes out in a task of its own after the change, so that a page that draws anew in its listener doesn't hang. A line that is drawn anew can't know what was sent before and sends again; the page says it by one status line, whose text then doesn't change.</li>
+  <li id="ds-8"><strong>DS-8 Shared.</strong> A tone is never colour alone (<a href="/blocks/record-table/#rv-5">RV-5</a>): a warning has a word or a shape of its own. <code>unread</code> warns, <code>part</code>, <code>empty</code>, <code>withheld</code> and <code>reading</code> are neutral, and with late the stronger tone holds. Without script the words inside the tag are seen. A page that needs the line without script puts them there.</li>
+</ul>
+<p>Not covered: a way to read the data again, a history of its states, and how a page learns that a source is alive.</p>
+
+<h3>Web Standards Alignment</h3>
+<we-data-table>
+<table class="data-table">
+  <tr><th>Standard</th><th>Status</th><th>How We Adopt It</th></tr>
+  <tr>
+    <td><a href="https://www.w3.org/TR/wai-aria-1.2/#aria-describedby">WAI-ARIA <code>aria-describedby</code></a></td>
+    <td>W3C Recommendation</td>
+    <td>The line is part of the description of what <code>for</code> names.</td>
+  </tr>
+  <tr>
+    <td><a href="https://www.w3.org/TR/WCAG22/#use-of-color">WCAG 2.2, 1.4.1 Use of Color</a></td>
+    <td>W3C Recommendation</td>
+    <td>A warning has a word or a shape beside its colour.</td>
+  </tr>
+</table>
+</we-data-table>
+
+<p class="text-sm text-gray-600"><em>Status: draft standard. The part is not built yet.</em></p>
