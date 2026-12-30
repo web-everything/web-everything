@@ -1322,6 +1322,7 @@ describe('red-team-only review job', () => {
       diffText: cardOnly ? '+card update' : 'diff --git a/scripts/example.mjs b/scripts/example.mjs\n+export const example = true;\n' });
     const prior = { dispatchKind: 'review-seat', seat: 'red-team', lens: 'red-team', status: 'ok',
       pr, repo, rev: head, callId: 'recorded-call', provider: 'codex', model: 'm', foldedVerdict: cardOnly ? 'accept' : 'changes',
+      findingsCount: cardOnly ? 0 : 1, confirmedMissCount: cardOnly ? 0 : 1,
       changedFiles: loopPayload.findings.read.netChangedFiles, findings: cardOnly ? [] : [{ summary: 'Stored confirmed break', category: 'failing-input',
         file: 'scripts/example.mjs', line: 1, impactIfUnfixed: 'degraded', confirmedByRecheck: true,
         recheckReason: 'demonstrated break' }] };
@@ -1410,7 +1411,7 @@ describe('red-team-only review job', () => {
       const loopPayload = payload();
       loopPayload.findings.read.diffText = '+export const example = true;';
       const cleanRow = { dispatchKind: 'review-seat', seat: 'red-team', status: 'ok', pr, repo, rev: head,
-        callId: 'recorded-call', provider: 'codex', model: 'm', findings: [], foldedVerdict: 'accept' };
+        callId: 'recorded-call', provider: 'codex', model: 'm', findings: [], findingsCount: 0, confirmedMissCount: 0, foldedVerdict: 'accept' };
       const rawStatus = () => readRedTeamStatus({ repo, pr, head, env });
       let live = true, fault = true, observed;
       const observations = [];
@@ -1495,7 +1496,7 @@ describe('red-team-only review job', () => {
     const loopPayload = payload();
     loopPayload.findings.read.diffText = '+export const value = true;';
     const records = [{ dispatchKind: 'review-seat', seat: 'red-team', status: 'ok', repo, pr, rev: head,
-      callId: 'stored-call', provider: 'codex', model: 'm', findings: [], foldedVerdict: 'accept' }];
+      callId: 'stored-call', provider: 'codex', model: 'm', findings: [], findingsCount: 0, confirmedMissCount: 0, foldedVerdict: 'accept' }];
     const evidence = () => ({ inFlight: false, recorded: true, loopPayload });
     let observed;
     const io = fakeIo({ readRedTeamOnlyPayload: () => ({ head, loopPayload }),

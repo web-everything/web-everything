@@ -60,7 +60,7 @@ const pr = 5762, repo = 'web-everything/web-everything', rev = 'a'.repeat(40);
 const read = { netBasis: { rev }, netChangedFiles: ['scripts/example.mjs'], diffText: '+export const example = true;' };
 const loopPayload = { verdict: { verdict: 'accept' }, findings: { read } };
 const prior = { dispatchKind: 'review-seat', seat: 'red-team', status: 'ok', pr, repo, rev,
-  callId: 'stored-call', provider: 'codex', model: 'm', findings: [], foldedVerdict: 'accept' };
+  callId: 'stored-call', provider: 'codex', model: 'm', findings: [], findingsCount: 0, confirmedMissCount: 0, foldedVerdict: 'accept' };
 
 describe('shared red-team recovery entry guards', () => {
   const finished = result => ({ repo, pr, head: rev, status: 'finished', result });
@@ -411,8 +411,8 @@ for (const entry of [runRedTeam, speculateRedTeam]) {
       noCalls(io);
     });
     it('publishes only the target findings when a foreign confirmed break is the last clean row', async () => {
-      const target = { ...prior, findings: [{ summary: 'Target repository finding', filesRead: ['scripts/example.mjs'] }] };
-      const foreign = { ...prior, repo: 'other/repo', callId: 'foreign-call', foldedVerdict: 'changes', findings: [{
+      const target = { ...prior, findingsCount: 1, findings: [{ summary: 'Target repository finding', filesRead: ['scripts/example.mjs'] }] };
+      const foreign = { ...prior, repo: 'other/repo', callId: 'foreign-call', foldedVerdict: 'changes', findingsCount: 1, confirmedMissCount: 1, findings: [{
         summary: 'Foreign confirmed broken finding', confirmedByRecheck: true,
         filesRead: ['scripts/example.mjs'], recheckReason: 'demonstrated break',
       }] };

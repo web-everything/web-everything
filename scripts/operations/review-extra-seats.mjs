@@ -10,14 +10,14 @@ import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { publishStoredRedTeamResult } from '../lib/red-team-withheld-publish.mjs';
 import { redTeamCheckRunIsEvidence, readRedTeamRecoveryFact, resolveWeAppId, withRedTeamCheckLock } from '../lib/red-team-check-run.mjs';
 import { normalizeRedTeamResult } from '../lib/review-red-team-on-skip.mjs';
-import { failedRedTeamRetry, completedRedTeamSeat, redTeamStatusWithoutRun, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate, storedRedTeamSecurity, isSecurityFinding } from '../lib/red-team-run-result.mjs';
+import { failedRedTeamRetry, redTeamStatusWithoutRun, ruledRedTeamRerun, releasedRuledRedTeamResult, sealedRedTeamRerunCandidate, storedRedTeamSecurity, isSecurityFinding } from '../lib/red-team-run-result.mjs';
 import { sealedFromStatus } from '../lib/red-team-sealed-status.mjs';
 import { fenceUntrusted, FENCED_DATA_RULE } from '../lib/mandate-fence.mjs';
 import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, answerCouldBeSecurity, couldBeSecurity, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
@@ -494,8 +494,10 @@ export function parseSeatAnswer(text, seats) {
       || !['accept', 'changes'].includes(entry.verdict) || !Array.isArray(entry.findings)) {
       out[s.key] = { ok: false, verdict: null, findings: [] }; continue;
     }
-    // Normalizing may leave out text (a class it does not know): a yes on the answer as written stays with the finding.
-    const keepSecurity = (raw, out) => (out && couldBeSecurity(raw) && !couldBeSecurity(out) ? { ...out, couldBeSecurity: true } : out);
+    // Normalizing may leave out text (a class it does not know): the question is asked of the answer as written, and a
+    // red-team finding that does not say "no" in its form stays a yes.
+    const asWritten = raw => (s.key === RED_TEAM_SEAT.key ? !seatFindingSaysNo(raw) : couldBeSecurity(raw));
+    const keepSecurity = (raw, out) => (out && asWritten(raw) && !couldBeSecurity(out) ? { ...out, couldBeSecurity: true } : out);
     const findings = entry.findings.map((finding) => isObject(finding)
       && Object.keys(finding).every((key) => findingKeys.has(key) || (s.key === RED_TEAM_SEAT.key && classificationKeys.has(key)))
       && [...findingKeys].every((key) => Object.hasOwn(finding, key))
@@ -599,7 +601,9 @@ export function buildSeatRows({
     : pickAgyEvidence(evidence);
   return seats.map((s) => {
     const seatParse = parsed?.[s.key] ?? { ok: false, verdict: null, findings: [] };
-    const status = call.status === 'ok' && !seatParse.ok ? 'unparseable' : call.status;
+    // A red team that says "changes" and lists nothing contradicts itself: no answer.
+    const contradicts = s.seat === RED_TEAM_SEAT.seat && seatParse.verdict === 'changes' && !seatParse.findings.length;
+    const status = call.status === 'ok' && (!seatParse.ok || contradicts) ? 'unparseable' : call.status;
     const findings = (status === 'ok' ? seatParse.findings : []).map((f) => {
       const hit = claudeFindings ? findingCorroboratedBy(f, claudeFindings) : null;
       return {
@@ -1374,11 +1378,15 @@ export function redTeamCommentPosted(comments, pr, rev) {
   });
 }
 
-/** The latest completed execution for this identity, including confirmed breaks. PURE. */
+/** The latest completed execution for this identity, including confirmed breaks. A row that does not hold up is no
+ *  completed pass: it is not published and the pass runs again, once, since the new row is whole. PURE. */
 export function priorRedTeamRow(records, pr, rev, repo) {
   if (typeof repo !== 'string' || !repo.trim()) return null;
-  return seatRows(records).filter((r) => r.seat === RED_TEAM_SEAT.seat && r.repo === repo && r.pr === Number(pr) && r.rev === rev && completedRedTeamSeat(r)).at(-1) ?? null;
+  return wholeRedTeamPass(headRedTeamRows(records, pr, rev, repo));
 }
+
+const headRedTeamRows = (records, pr, rev, repo) => seatRows(records)
+  .filter((r) => r.seat === RED_TEAM_SEAT.seat && r.repo === repo && r.pr === Number(pr) && r.rev === rev);
 
 export { redTeamBrokePr };
 
@@ -1559,18 +1567,11 @@ export function applyRecheck(findings, value) {
   for (const c of checks) {
     if (Number.isInteger(c?.index) && typeof c.confirmed === 'boolean') byIndex.set(c.index, c);
   }
-  const plain = a => a !== null && typeof a === 'object' && !Array.isArray(a);
-  const answers = (a, i) => plain(a) && a.index != null && Number(a.index) === i;
-  const asked = a => !plain(a) || a.couldBeSecurity === true || answerCouldBeSecurity(a);
-  // Whatever answers no finding may be about any of them: a yes there is a yes for all.
-  const outside = Array.isArray(value?.checks) ? { ...value, checks: undefined } : value;
-  const loose = answerCouldBeSecurity({ outside })
-    || checks.some(a => a != null && !findings.some((_, i) => answers(a, i)) && asked(a));
+  // Asked here of the whole answer as written: the merge below keeps one class basis at most, and shortens or
+  // replaces the rest. Only a complete "no" counts; the finding's own words are asked later.
+  const checkedSecurity = !recheckSaysNo(value, findings.length);
   return findings.map((f, i) => {
     const c = byIndex.get(i);
-    // Asked here of every answer about this finding as written: the merge below keeps one class basis at most, and
-    // shortens or replaces the rest. The finding's own words are asked later.
-    const checkedSecurity = loose || checks.some(a => answers(a, i) && asked(a));
     const filesRead = publishableFilesRead(c?.filesRead);
     // Each reviewer's class stands only with that reviewer's own non-empty basis. A reviewer without one blocks under
     // any policy (classAction), and the merged record keeps a single basis, so the merge is unclassified (fix-now)
@@ -1765,7 +1766,7 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
   if (prior.findings === undefined && redTeamCommentPosted(io.listComments({ pr, repo }), pr, rev)) {
     return { status: 'already-ran', reason: `a completed red-team seat row already exists for #${pr} at ${rev.slice(0, 12)}` };
   }
-  if (!Array.isArray(prior.findings)) {
+  if (!Array.isArray(prior.findings) || !prior.findings.every(isObject)) {
     return { status: 'error', reason: 'completed red-team row has unreadable findings; inspect stored evidence — no call launched' };
   }
   const confirmedCount = (prior.findings ?? []).filter(f => f?.confirmedByRecheck === true).length;
@@ -1908,8 +1909,8 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, e
   }
   if (redTeamForHead(comments, pr, head) && !ruled) return refuse('red-team result already on head', true);
   if (redTeamMode === 'fresh') {
-    const retry = ruled || failedRedTeamRetry(status, { failedSeatCount: rows.filter(row => !completedRedTeamSeat(row)).length,
-      completedRecorded: rows.some(completedRedTeamSeat) });
+    const retry = ruled || failedRedTeamRetry(status, { failedSeatCount: rows.filter(row => !finishedWholeRedTeamSeat(row)).length,
+      completedRecorded: Boolean(wholeRedTeamPass(rows)) });
     // The status reader folds a surviving retry marker into retryCount. Check the admitted record too:
     // admission may have replaced a restored placeholder prior with null while the marker still stands.
     if (!retry && [status, admittedStatus].some(row => row?.retryCount !== undefined && row.retryCount !== 0)) return refuse('red-team retry already spent');
@@ -1979,6 +1980,9 @@ export async function speculateRedTeam({
     // reports the row and the job's sequential pass resumes it if, and only if, the review accepts.
     if (prior && !resume) return { status: 'prior-row', reason: `a completed red-team seat row already exists for #${pr} at ${rev.slice(0, 12)}` };
     if (prior) return await resumeRedTeam({ pr, repo, rev, title: read.title, prior, records, post, record }, io);
+    if (!ruledResult && redTeamUnfinishedTwice(headRedTeamRows(records, pr, rev, repo))) {
+      return { status: 'error', reason: `two red-team passes on #${pr} at ${rev.slice(0, 12)} came out unfinished; inspect stored evidence — no call launched` };
+    }
     // Launch policy applies only to new calls: a recorded pass must finish its effects even if policy changed.
     // The net path list names only rename/copy destinations. Include sources so
     // moving executable code into backlog/ cannot turn the probe off. Unknown
@@ -2217,7 +2221,7 @@ export async function speculateRedTeam({
       } catch {
         // Provider errors may contain raw model output, including out-of-repo reads.
         recheckStatus = 'error';
-        findings = rawFindings.map((f) => ({ ...f, confirmedByRecheck: false, recheckOutcome: 'unverifiable', filesRead: [], recheckReason: 'the Claude re-check did not complete' }));
+        findings = rawFindings.map((f) => ({ ...f, confirmedByRecheck: false, recheckOutcome: 'unverifiable', filesRead: [], recheckReason: 'the Claude re-check did not complete', couldBeSecurity: true }));
       }
     }
     return {
@@ -2508,7 +2512,7 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
         return { ...value, checks: value.checks.map(c => {
           if (!c || typeof c !== 'object' || Array.isArray(c)) return c;
           const kept = { ...c, filesRead: publishableFilesRead(c.filesRead, readsRepo ? cwd : null) };
-          return answerCouldBeSecurity(c) && !answerCouldBeSecurity(kept) ? { ...kept, couldBeSecurity: true } : kept;
+          return !recheckEntrySaysNo(c) && recheckEntrySaysNo(kept) ? { ...kept, couldBeSecurity: true } : kept;
         }) };
       } finally {
         if (scratch) base.removeScratch(scratch);

@@ -13,6 +13,9 @@ import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import * as mechanicalCarrySetting from '../human-clearance-mechanical-carry-setting.mjs';
 const a = 'a'.repeat(40), b = 'b'.repeat(40), p = 'c'.repeat(40);
 const comment = body => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body });
+/** A red-team comment as its writer renders it. */
+const written = (rev, findings = []) => renderRedTeamComment({ pr: 1, rev, provider: 'codex', model: 'm', findings,
+  recheckStatus: 'ok', foldedVerdict: 'accept' });
 describe('verdict carry', () => {
   it('validates markers and decisions', () => {
     expect(parseVerdictCarriedMarker(buildVerdictCarriedMarker({ fromSha: a, toSha: b, patchId: p }))).toEqual({ fromSha: a, toSha: b, patchId: p });
@@ -35,7 +38,7 @@ describe('verdict carry', () => {
     }
     const carried = comment(buildVerdictCarriedMarker({ fromSha: b, toSha: a, patchId: p }));
     expect(findCarriableVerdict({ comments: [accept, gate, carried], headSha: b })?.sha).toBe(a);
-    const advisoryBody = `<!-- we:red-team-advisory pr=1 rev=${a} -->\nNo confirmed breaks.`;
+    const advisoryBody = written(a);
     const combined = comment(`${buildVerdictCarriedMarker({ fromSha: b, toSha: a, patchId: p })}\n${advisoryBody}`);
     expect(findCarriableVerdict({ comments: [accept, combined], headSha: b })?.advisoryBody).toBe(advisoryBody);
   });
@@ -51,7 +54,7 @@ describe('verdict carry', () => {
       expect(findCarriableVerdict({ comments: [record, accept].filter(Boolean), headSha: b, pr: 1 }), record?.body).toBeNull();
     }
     for (const body of [`<!-- we:red-team-gate pr=1 rev=${a} outcome=card-queued -->`,
-      `<!-- we:red-team-advisory pr=1 rev=${a} -->\nNo confirmed breaks.`]) {
+      written(a)]) {
       expect(findCarriableVerdict({ comments: [accept, comment(body)], headSha: b, pr: 1 })?.sha).toBe(a);
     }
   });
@@ -59,10 +62,11 @@ describe('verdict carry', () => {
     const accept = comment(`<!-- reviewed-sha: ${a} -->`);
     const carry = buildVerdictCarriedMarker({ fromSha: b, toSha: a, patchId: p });
     const gate = (sha, outcome) => `<!-- we:red-team-gate pr=1 rev=${sha} outcome=${outcome} -->`;
-    const advisory = (sha, finding = '') => `<!-- we:red-team-advisory pr=1 rev=${sha} -->\n${finding}`;
-    const broken = '1. [**confirmed**] (correctness, broken) — Breaks approval';
+    // Another head's record stays the bare marker: it is no provenance for this head.
+    const advisory = (sha, finding = null) => (sha === a ? written(sha, finding ? [finding] : []) : `<!-- we:red-team-advisory pr=1 rev=${sha} -->\n`);
+    const broken = { confirmedByRecheck: true, category: 'correctness', impactIfUnfixed: 'broken', summary: 'Breaks approval' };
     const find = c => findCarriableVerdict({ comments: [accept, comment(gate(a, 'card-queued')), c], headSha: b, pr: 1 });
-    for (const body of [carry, `${gate(a, 'card-queued')}\n${carry}\nReview verdict carried across an identical contribution.\n${advisory(a)}`, gate(a, 'card-queued'), advisory(a), advisory(a, '1. [**confirmed**] (quality, degraded) — Cosmetic'), advisory(a, '1. [not confirmed] (correctness, broken) — Unproven')]) {
+    for (const body of [carry, `${gate(a, 'card-queued')}\n${carry}\nReview verdict carried across an identical contribution.\n${advisory(a)}`, gate(a, 'card-queued'), advisory(a), advisory(a, { confirmedByRecheck: true, category: 'quality', impactIfUnfixed: 'degraded', summary: 'Cosmetic' }), advisory(a, { confirmedByRecheck: false, category: 'correctness', impactIfUnfixed: 'broken', summary: 'Unproven', filesRead: ['a.mjs'], recheckOutcome: 'not confirmed' })]) {
       expect(find(comment(body))?.sha, body).toBe(a);
       expect(find({ ...comment(body), author: { login: 'stranger' } }), body).toBeNull();
     }
