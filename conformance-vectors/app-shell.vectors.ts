@@ -96,7 +96,7 @@ export const appShellSuite: ConformanceVectorSuite = {
       regions, holds: holds(['brand'], ['content'], ['footer']), warned: false,
     }),
     frame('config-alone-draws', [render({}, { slots: [], config })], {
-      regions, holds: fromConfig, navAt: 'side', brandWords: 'Atlas', brandLink: 'https://site.example/', warned: false,
+      regions, holds: fromConfig, navLandmarks: ['Main'], brandWords: 'Atlas', brandLink: 'https://site.example/', warned: false,
     }),
     frame('slots-win-over-config', [render({}, { config })], { holds: full, warned: true }),
     frame('one-slot-wins-over-config', [render({}, { slots: ['footer'], config })], {
@@ -114,6 +114,12 @@ export const appShellSuite: ConformanceVectorSuite = {
     frame('config-address-with-a-login', [
       render({}, { slots: [], config: { title: 'Atlas', href: 'https://sam:word@atlas.example/' } }),
     ], { brandWords: 'Atlas', brandLink: null, warned: true }),
+    frame('config-address-with-only-a-password', [
+      render({}, { slots: [], config: { title: 'Atlas', href: 'https://:word@atlas.example/' } }),
+    ], { brandWords: 'Atlas', brandLink: null, warned: true }),
+    frame('config-address-that-is-relative', [render({}, { slots: [], config: { title: 'Atlas', href: 'start/' } })], {
+      brandWords: 'Atlas', brandLink: 'https://site.example/app/start/', warned: false,
+    }),
 
     // AS-2: skip
     frame('the-first-stop-is-the-skip-link', [render(), read('skipSeen', 'focused'), tab], {

@@ -38,7 +38,7 @@ After every step, and after `render`, the driver waits until the part is drawn a
 - `render`: build the page and wait until it is drawn. `attributes` are the settings of the part (`narrow-below`,
   `nav-place`, `nav-label`, `scroll-header`); `slots` lists which of `brand`, `controls`, `nav`, `content` and `footer`
   the page gives. `config` is the property of that name, set before the part is connected, holding a brand with `title`
-  and `href`, the header control `c-control`, a navigation `c-nav`, a content `c-main` and a footer `c-footer`; the brand
+  and `href`, the header control `c-control`, a navigation `c-nav` (a landmark named `Main`), a content `c-main` and a footer `c-footer`; the brand
   link is `c-brand`. With `config.slotMain` the config asks for the page's own content to be drawn in place of
   `c-main`. `lang` is the page's language (without it `en`). `width` and `height` are the window in CSS pixels (without
   them 1200 and 900). `controls: "many"` puts into `controls` so many controls that the header is taller than a quarter
@@ -151,7 +151,6 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | puts a second navigation round the navigation | `with-everything` | `navLandmarks` |
 | puts a second navigation round the navigation | `nav-place-header` | `navLandmarks` |
 | puts a second navigation round the navigation | `a-nav-label-names-button-and-drawer` | `navLandmarks` |
-| ignores the config | `config-alone-draws` | `regions` `holds` `navAt` `brandWords` `brandLink` |
 | ignores the config | `config-with-the-content-of-the-page` | `holds` |
 | ignores the config | `config-words-are-words` | `brandWords` |
 | ignores the config | `config-address-refused` | `brandWords` `warned` |
@@ -374,6 +373,16 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | ignores the config | `config-address-with-a-login` | `brandWords` `warned` |
 | follows any config address | `config-address-with-a-login` | `brandLink` `warned` |
 | follows a config address with a login | `config-address-with-a-login` | `brandLink` `warned` |
+| ignores the config | `config-address-with-only-a-password` | `brandWords` `warned` |
+| ignores the config | `config-address-that-is-relative` | `brandWords` `brandLink` |
+| warns about every config | `config-address-that-is-relative` | `warned` |
+| follows any config address | `config-address-with-only-a-password` | `brandLink` `warned` |
+| follows a config address with a login | `config-address-with-only-a-password` | `brandLink` `warned` |
+| refuses relative config addresses | `config-address-that-is-relative` | `brandLink` `warned` |
+| looks only for a user name in a config address | `config-address-with-only-a-password` | `brandLink` `warned` |
+| links no config brand | `config-address-that-is-relative` | `brandLink` |
+| puts a second navigation round the navigation | `config-alone-draws` | `navLandmarks` |
+| ignores the config | `config-alone-draws` | `regions` `holds` `navLandmarks` `brandWords` `brandLink` |
 
 ## Running them
 
@@ -384,8 +393,8 @@ them. `__tests__/app-shell.vectors.test.ts` runs every case on it and on every f
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| AS-1 | `with-everything` `without-footer` `footer-taken-away` `without-navigation` `navigation-taken-away-when-narrow` `navigation-taken-away-when-wide` `without-brand` `without-controls` `config-alone-draws` `slots-win-over-config` `one-slot-wins-over-config` `config-with-the-content-of-the-page` | that setting `config` again redraws, and the rest of the older way: the built part's own tests |
-| AS-1 (words and address of `config`) | `config-words-are-words` `config-address-refused` `config-address-with-a-login` | |
+| AS-1 | `with-everything` `without-footer` `footer-taken-away` `without-navigation` `navigation-taken-away-when-narrow` `navigation-taken-away-when-wide` `without-brand` `without-controls` `config-alone-draws` `slots-win-over-config` `one-slot-wins-over-config` `config-with-the-content-of-the-page` | that setting `config` again redraws, where `config` draws the navigation when wide, and the rest of the older way: the built part's own tests |
+| AS-1 (words and address of `config`) | `config-words-are-words` `config-address-refused` `config-address-with-a-login` `config-address-with-only-a-password` `config-address-that-is-relative` | |
 | AS-2 | `the-first-stop-is-the-skip-link` `the-skip-link-goes-out-of-sight` `the-skip-link-moves-the-focus-only` `tab-goes-on-into-the-content` `the-content-region-is-no-stop` `its-words-in-english` `its-words-in-german` | |
 | AS-3 | `just-above-the-default` `at-the-default` `just-below-the-default` `just-below-a-given-width` `at-a-given-width` `a-width-that-is-no-number-is-narrow-at-799` `a-width-that-is-no-number-is-wide-at-801` `narrow-below-changed` `the-navigation-scrolls-by-itself-and-stays` `nav-place-side` `nav-place-header` `nav-place-header-when-narrow` `nav-place-unknown` `nav-place-changed` `a-nav-label-names-button-and-drawer` `the-controls-stay-in-the-header-when-narrow` `the-button-is-told-closed-and-open` `the-drawer-holds-the-reader` `a-link-closes-the-drawer` | the rest of DW-1 to DW-5: graded by the drawer's own cases |
 | AS-4 | `wide-to-narrow-and-back` `narrow-to-wide-and-back` `open-drawer-when-it-becomes-wide` `the-focus-in-the-drawer-stays-when-wide` `closed-again-after-wide-and-narrow` `the-focus-in-the-navigation-goes-to-the-button` `the-focus-elsewhere-stays-when-narrow` `the-focus-elsewhere-stays-when-wide` `the-focus-on-the-button-goes-into-the-navigation` `the-focus-on-the-drawer-title-goes-into-the-navigation` `the-focus-on-close-goes-into-the-navigation` `the-focus-goes-into-a-navigation-in-the-header` | |

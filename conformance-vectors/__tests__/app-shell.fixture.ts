@@ -13,6 +13,7 @@ export const samples = [
   'puts a second navigation round the navigation', 'ignores the config', 'lets the config win over the slots',
   'does not warn about config beside slots', 'takes the content of the page for slots', 'warns about every config',
   'drops the slotted footer beside config', 'reads config words as markup', 'follows any config address', 'follows a config address with a login',
+  'refuses relative config addresses', 'looks only for a user name in a config address',
   'links no config brand',
   // AS-2: skip
   'makes no skip link', 'shows the skip link always', 'keeps the skip link in sight after the focus left',
@@ -268,6 +269,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     let url: URL;
     try { url = new URL(href, address); } catch { return false; }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+    if (is('refuses relative config addresses') && !/^(\/|https?:)/.test(href)) return false;
+    if (is('looks only for a user name in a config address')) return !url.username;
     return (!url.username && !url.password) || is('follows a config address with a login');
   };
   const warned = () => {

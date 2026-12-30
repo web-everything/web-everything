@@ -35,7 +35,7 @@ describe('the page frame on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(appShellSuite)).not.toThrow();
     expect(conformanceSuites).toContain(appShellSuite);
-    expect(cases).toHaveLength(74);
+    expect(cases).toHaveLength(76);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

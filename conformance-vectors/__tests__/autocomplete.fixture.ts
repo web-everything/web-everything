@@ -602,8 +602,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       case 'formSends': return formSends;
       case 'escapes': return escapes;
       case 'outerOpen': return outerOpen;
-      case 'shown': return open() || reopened || (is('shows an empty box') && focused === 'field' && !items().length);
+      case 'shown': return outerOpen && (open() || reopened || (is('shows an empty box') && focused === 'field' && !items().length));
       case 'expanded': {
+        if (!outerOpen) return false; // a closed dialog hides the list too
         if (is('does not tell that the list is open')) return false;
         if (is('tells a list open that is closed') && closed) return true;
         if (is('says an empty list is open') && focused === 'field' && !items().length && !has('status')) return true;

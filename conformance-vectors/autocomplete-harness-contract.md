@@ -342,7 +342,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | ignores Escape | `escaped-stays-closed-when-set-anew` | `shown` `expanded` |
 | ignores Escape | `first-escape-keeps-the-text` | `shown` `expanded` `escapes` |
 | ignores Escape | `first-escape-in-a-search-field` | `shown` `expanded` `escapes` |
-| ignores Escape | `first-escape-inside-a-dialog` | `shown` `expanded` `outerOpen` |
+| ignores Escape | `first-escape-inside-a-dialog` | `outerOpen` |
 | ignores Escape | `second-escape-closes-the-dialog` | `readings` |
 | ignores Escape | `second-escape-reaches-the-page` | `readings` `escapes` |
 | ignores Escape | `enter-after-escape-sends` | `picked` `inField` `formSends` |
