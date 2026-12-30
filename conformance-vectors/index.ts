@@ -41,6 +41,7 @@ export { disclosureSuite } from './disclosure.vectors.js';
 export { tooltipSuite } from './tooltip.vectors.js';
 export { checkboxSuite } from './checkbox.vectors.js';
 export { segmentedControlSuite } from './segmented-control.vectors.js';
+export { autocompleteSuite } from './autocomplete.vectors.js';
 export { menuSuite } from './menu.vectors.js';
 export { viewSwitcherSuite } from './view-switcher.vectors.js';
 export { breadcrumbSuite } from './breadcrumb.vectors.js';
@@ -112,6 +113,7 @@ import { disclosureSuite } from './disclosure.vectors.js';
 import { tooltipSuite } from './tooltip.vectors.js';
 import { checkboxSuite } from './checkbox.vectors.js';
 import { segmentedControlSuite } from './segmented-control.vectors.js';
+import { autocompleteSuite } from './autocomplete.vectors.js';
 import { menuSuite } from './menu.vectors.js';
 import { viewSwitcherSuite } from './view-switcher.vectors.js';
 import { breadcrumbSuite } from './breadcrumb.vectors.js';
@@ -167,6 +169,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   tooltipSuite,
   checkboxSuite,
   segmentedControlSuite,
+  autocompleteSuite,
   menuSuite,
   viewSwitcherSuite,
   breadcrumbSuite,

@@ -328,50 +328,101 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Autocomplete",
-          "description": "The editable, filterable concrete member of the droplist family — an <input role=\"combobox\"> bound to a separate role=\"listbox\" surface (<auto-complete>). The richest member: typing narrows the collection (filter) instead of seeking within it (type-ahead), and DOM focus stays on the input while virtual focus moves through the listbox. A form-associated custom element so <form>/FormData/reset/validity work like a native control, mirroring the WAI-ARIA APG Combobox (list-autocomplete) pattern.",
+          "name": "AutocompleteElement",
+          "description": "A text field with suggestions, the editable member of the droplist family: the reader types what they like or picks a suggestion that the page gives. The page's rules AC-1 to AC-9 hold. The focus stays in the field while one suggestion is marked in the list, mirroring the WAI-ARIA APG Combobox pattern. The field doesn't filter, sort or fetch.",
           "customElement": true,
           "tagName": "we-autocomplete",
           "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
             {
               "name": "name",
               "type": {
                 "text": "string"
               },
-              "description": "Form-control name; flows through to the enclosing <form>.",
-              "fieldName": "name"
-            },
-            {
-              "name": "src",
-              "type": {
-                "text": "string"
-              },
-              "description": "Query endpoint URL prefix the filter trait appends the typed text to (async mode); omit for a client-mode inline option set.",
-              "fieldName": "src"
+              "description": "The name a form sends the value under."
             },
             {
               "name": "value",
               "type": {
                 "text": "string"
               },
-              "description": "Initial committed value; mirrored to the DOM property.",
-              "fieldName": "value"
+              "description": "The text the field starts with."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The field must not be empty."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "readonly",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's read-only: sent, not changed, and there is no list."
+            },
+            {
+              "name": "type",
+              "type": {
+                "text": "string"
+              },
+              "description": "As on the text field, such as search; an unknown word is text."
             },
             {
               "name": "placeholder",
               "type": {
                 "text": "string"
               },
-              "description": "Input placeholder shown when empty.",
-              "fieldName": "placeholder"
+              "description": "Words seen in the empty field. They never stand for the label."
             },
             {
-              "name": "clearable",
+              "name": "mark-first",
               "type": {
                 "text": "boolean"
               },
-              "description": "Show the clear (X) affordance once the value is non-empty.",
-              "fieldName": "clearable"
+              "description": "The first suggestion that isn't off is marked as soon as there is a list."
+            },
+            {
+              "name": "status",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words about the suggestions, seen under the list and said instead of the count."
             }
           ],
           "members": [
@@ -382,19 +433,67 @@
               "type": {
                 "text": "string"
               },
-              "description": "Gets or sets the form-submittable committed value string (matches <input>.value).",
-              "reflects": true,
-              "attribute": "value"
+              "description": "The text in the field. Setting it sends no event."
             },
             {
               "kind": "field",
-              "name": "selectedOption",
+              "name": "suggestions",
               "privacy": "public",
               "type": {
-                "text": "{ value: string; label: string } | null"
+                "text": "{ id: string; label: string; note?: string; group?: string; disabled?: boolean }[]"
               },
-              "description": "Gets the rich, programmatic representation of the committed option; not form-submittable. Read-only.",
+              "description": "The suggestions, in the page's order. The page sets them in answer to each input, also when they stay the same."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
               "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            },
+            {
+              "kind": "method",
+              "name": "focus",
+              "privacy": "public",
+              "description": "Moves the focus to the field."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed the text. Picking sends none."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "Once, when the reader leaves and the text differs from the one at the last change or at the start."
+            },
+            {
+              "name": "suggestion-pick",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The reader picked a suggestion; `detail.id` and `detail.label` are its own, and the text is already in the field. It bubbles and can't be cancelled."
             }
           ],
           "x-webeverything": {
@@ -405,14 +504,12 @@
               "selection",
               "input",
               "live-region-status",
-              "loader",
-              "windowed-collection",
               "collection-operations",
               "typography"
             ],
             "webStandards": {
               "ariaCombobox": {
-                "usage": "An `<input role=\"combobox\">` with `aria-autocomplete=\"list\"`, `aria-expanded`, and `aria-controls` bound to a separate `role=\"listbox\"`; the active option is tracked with `aria-activedescendant` as the input filters. Reconciled with the 2025 APG combobox guidance (#1266): the popup is wired via `aria-controls` (the 2025 APG recommendation over the older `aria-owns`), which this block already does. APG recognizes four popup types — `listbox` (this block's default), `grid`, `tree`, and `dialog` (set via `aria-haspopup`); the editable-combobox-with-grid-popup variant the 2025 update added is not yet a WE member (a future carve), but the vocabulary here stays the listbox profile.",
+                "usage": "A text input told as a combobox with a list, whether it is open and which suggestion is current, while the focus stays on the input. APG recognizes other popup types (grid, tree, dialog); this block has the listbox only.",
                 "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/combobox/"
               }
             },
@@ -424,9 +521,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Autocomplete",
+          "name": "AutocompleteElement",
           "declaration": {
-            "name": "Autocomplete",
+            "name": "AutocompleteElement",
+            "module": "@frontierui/blocks/autocomplete/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerAutocomplete",
+          "declaration": {
+            "name": "registerAutocomplete",
             "module": "@frontierui/blocks/autocomplete/index.ts"
           }
         }
