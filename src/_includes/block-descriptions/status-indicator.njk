@@ -1,4 +1,5 @@
 <h2>Status Indicator</h2>
+<p>A state without moves is a <a href="/blocks/badge/">Badge</a>.</p>
 <p>The reference render for the <a href="/intents/status-indicator/">Status Indicator</a> intent — the
 visual member of the <a href="/projects/weblifecycle/">Web Lifecycle</a> protocol.
 <code>renderStatusIndicator</code> projects an entity's current lifecycle state onto a semantic status
@@ -21,8 +22,8 @@ token, so a status stops being a hand-coloured <code>&lt;span&gt;</code> per scr
   <tr>
     <td><a href="https://www.w3.org/TR/wai-aria-1.2/#status">WAI-ARIA <code>role="status"</code></a></td>
     <td>W3C WAI-ARIA</td>
-    <td>The standing indicator carries <code>role="status"</code>; the label text (not colour) carries the
-      meaning, so it is never colour-only. A <em>transition</em> announcement composes the
+    <td>The label text (not colour) carries the meaning, so it is never colour-only. A state that just stands
+      there isn't announced; only a change is, by the live region, which composes the
       <a href="/intents/live-region-status/">Live Region Status</a> intent rather than re-defining one.</td>
   </tr>
   <tr>
