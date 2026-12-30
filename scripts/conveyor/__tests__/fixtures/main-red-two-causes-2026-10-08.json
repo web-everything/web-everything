@@ -15,7 +15,7 @@
       "createdAt": "2026-10-08T22:43:39Z",
       "state": "OPEN",
       "body": "",
-      "author": { "is_bot": true, "login": "app/web-everything" },
+      "author": { "is_bot": true, "login": "app/web-everything", "__typename": "Bot", "databaseId": 332649731 },
       "ci": {
         "status": "red",
         "failedJobs": [
@@ -37,7 +37,7 @@
       "createdAt": "2026-10-09T00:08:35Z",
       "state": "OPEN",
       "body": "",
-      "author": { "is_bot": true, "login": "app/web-everything" },
+      "author": { "is_bot": true, "login": "app/web-everything", "__typename": "Bot", "databaseId": 332649731 },
       "ci": {
         "status": "red",
         "failedJobs": [

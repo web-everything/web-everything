@@ -15,6 +15,7 @@ import { execFileSyncThrottled, isGhDeferred } from '../lib/gh-throttle.mjs';
 import { ciJobLogApiArgs } from '../lib/gh-ci-log.mjs';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
+import { withCommentAccounts } from '../lib/comment-accounts.mjs';
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
 import { collapseRollupToLatestPerName } from '../merge-ai-prs.mjs';
 import { isMainLatestCheckGreen, mainLatestGreenShaForCheck, collapseMainCheckRunsToLatestPerName } from './main-red-recovery.mjs';
@@ -176,7 +177,8 @@ export function readStaleBaseFacts({ repo, pr, defaultBranch = 'main', exec = ex
   } catch { return finish(); }
   if (!Number.isFinite(facts.behindBy) || facts.behindBy <= 0 || !isSha(facts.mergeBase)) return finish();
   let comments;
-  try { comments = readComments ? readComments({ repo, pr, exec }) : view.comments; } catch { comments = null; }
+  // An unreadable account leaves the budget unknown, so nothing is refreshed this pass.
+  try { comments = readComments ? readComments({ repo, pr, exec }) : withCommentAccounts(view.comments, { gh: (args) => JSON.parse(run('gh', args)) }); } catch { comments = null; }
   facts.budgetSpent = Array.isArray(comments) ? staleBaseBudgetSpent({ comments, mergeBase: facts.mergeBase }) : null;
   if (facts.budgetSpent !== false) return finish();
   try {

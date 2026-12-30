@@ -3,6 +3,7 @@
  * (the #4389 isolation harness). Proves the merge-site wiring, not just the pure rule: a stale-pass PR is never
  * handed to `gh pr merge`, a fresh one merges unchanged, and with the hook off both merge (today).
  */
+import { gqlAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { daemonAppEnv } from './fixtures/daemon-app-env.mjs';
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -28,6 +29,15 @@ const F = process.env.MQ_FIXTURE;
 const prs = JSON.parse(fs.readFileSync(F, 'utf8'));
 const landed = n => fs.existsSync(F + '.merged-' + n);
 const out = x => { fs.writeSync(1, typeof x === 'string' ? x : JSON.stringify(x)); process.exit(0); };
+if (a[0] === 'api' && a[1] === 'graphql' && a.some(v => v.includes('nodes(ids:'))) {
+  fs.appendFileSync(F + '.account-reads', 'lookup\\n');
+  if (process.env.MQ_ACCOUNT_READ === 'failed') process.exit(1);
+  const author = process.env.MQ_ACCOUNT_READ === 'foreign'
+    ? { __typename: 'User', databaseId: 1 } : { __typename: 'User', databaseId: 760299 };
+  out({ data: { nodes: process.env.MQ_ACCOUNT_READ === 'incomplete' ? []
+    : a.filter(v => v.startsWith('ids[]=')).map(v => ({ id: v.slice(6), author })) } });
+}
+if (a[0] === 'pr' && a[1] === 'edit') fs.appendFileSync(F + '.edits', JSON.stringify(a) + '\\n');
 const completeCommentReadFixture = ${completeCommentReadFixture};
 const comments = completeCommentReadFixture(prs, a);
 if (comments !== undefined) {
@@ -116,16 +126,17 @@ ${pinnedPrDiffFixture}
 process.exit(0);
 `;
 
-function runCli({ capabilityOff = false, hookOn, seedRefreshed = null, ages = [[3001, 5], [3002, 120]], mainFixPr = null, mergeStateStatus = 'CLEAN', approvedHeadPlan = null, env: extraEnv = {} }) {
+function runCli({ capabilityOff = false, hookOn, seedRefreshed = null, ages = [[3001, 5], [3002, 120]], mainFixPr = null, mergeStateStatus = 'CLEAN', approvedHeadPlan = null, tamperClearance = false, env: extraEnv = {} }) {
   const dir = mkdtempSync(join(tmpdir(), 'drain-mq-'));
   try {
     const bin = join(dir, 'bin');
     mkdirSync(bin);
     // (the main-fix record names the WE repo by key, so that run's clone must read as WE: the couple shim's `origin`)
-    for (const [name, code] of [['gh', fakeGh], ['git', mainFixPr ? fakeGitCouple : fakeGit.replace('fixture/drain-mq.git', capabilityOff ? 'longshoreai/longshore.git' : 'web-everything/web-everything.git')]]) writeFileSync(join(bin, name), code, { mode: 0o755 });
+    for (const [name, code] of [['gh', fakeGh], ['git', mainFixPr ? fakeGitCouple : fakeGit.replace('fixture/drain-mq.git', capabilityOff ? 'longshoreai/longshore.git' : 'web-everything/web-everything.git')
+      .replace('-previous fixture line', tamperClearance ? '-it("removed case", () => {});' : '-previous fixture line')]]) writeFileSync(join(bin, name), code, { mode: 0o755 });
     const fixture = join(dir, 'prs.json');
     const head = number => approvedHeadPlan ? 'a'.repeat(40) : fixtureOid(`sha-${number}`);
-    const comments = approvedHeadPlan ? [{ author: { login: 'chalbert' }, createdAt: iso(60), body: `<!-- reviewed-sha: ${head()} -->\n<!-- cleared-human: operator -->` }] : [];
+    const comments = approvedHeadPlan ? [{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: iso(60), body: `<!-- reviewed-sha: ${head()} -->\n<!-- cleared-human: operator -->` }] : [];
     const cwd = join(dir, 'local');
     mkdirSync(cwd);
     // Every clone read is synthetic and owned by this fixture, including origin validation.
@@ -137,9 +148,12 @@ function runCli({ capabilityOff = false, hookOn, seedRefreshed = null, ages = [[
       statusCheckRollup: [{ name: 'test', conclusion: 'SUCCESS', status: 'COMPLETED' },
         ...(approvedHeadPlan && extraEnv.MQ_QUEUE_EVIDENCE !== 'missing-secondary'
           ? [{ name: 'smoke', conclusion: 'SUCCESS', status: 'COMPLETED' }] : [])],
-      labels: [{ name: 'ready-to-merge' }, ...(approvedHeadPlan ? [{ name: 'review:accepted' }] : [])], comments, passAt: iso(age),
+      labels: [{ name: 'ready-to-merge' }, ...(approvedHeadPlan || tamperClearance ? [{ name: 'review:accepted' }] : [])],
+      comments: tamperClearance ? [{ id: `IC_clear_${number}`, author: { login: 'chalbert' }, createdAt: iso(60),
+        body: `<!-- reviewed-sha: ${head(number)} -->\n<!-- cleared-human: chalbert -->` }] : comments, passAt: iso(age),
       commits: [{ oid: head(number), authors: [{ name: 'Claude', email: 'noreply@anthropic.com' }] }],
-      files: [{ path: approvedHeadPlan ? '.github/workflows/test.yml' : `backlog/leaf-${number}.md`, additions: 1, deletions: 0, changeType: 'ADDED' }],
+      files: [{ path: tamperClearance ? 'scripts/__tests__/leaf.test.mjs' : approvedHeadPlan ? '.github/workflows/test.yml' : `backlog/leaf-${number}.md`,
+        additions: tamperClearance ? 0 : 1, deletions: tamperClearance ? 1 : 0, changeType: tamperClearance ? 'MODIFIED' : 'ADDED' }],
     }))));
     const settings = join(dir, 'merge-queue.json');
     writeFileSync(settings, JSON.stringify({
@@ -178,11 +192,34 @@ function runCli({ capabilityOff = false, hookOn, seedRefreshed = null, ages = [[
     const read = (s) => (existsSync(fixture + s) ? readFileSync(fixture + s, 'utf8').trim().split('\n').filter(Boolean) : []);
     const refreshed = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : null;
     return { result, stderr: r.stderr, attempts: read('.attempts').map(Number), api: read('.api'), refreshed,
+      edits: read('.edits').map(line => JSON.parse(line)), accountReads: read('.account-reads'),
       proofErrors: read('.proof-errors'), refreshPins: read('.refresh-pins'), rebaseFetches: read('.rebase-fetches'), rebaseTrees: read('.rebase-trees') };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 describe('card xs1hdl7 — merge-queue hook wired at the drain merge site', () => {
+  it.each(['failed', 'incomplete'])('preserves accepted clearance when the drain account lookup is %s', (mode) => {
+    const result = runCli({ hookOn: false, ages: [[3001, 5]], tamperClearance: true, env: { MQ_ACCOUNT_READ: mode } });
+    expect(result.accountReads.length).toBeGreaterThan(0);
+    expect(result.attempts).toEqual([]);
+    expect(result.edits.flatMap(args => args.flatMap((arg, i) => arg === '--remove-label' ? [args[i + 1]] : [])))
+      .not.toContain('review:accepted');
+  }, 120_000);
+
+  it('honors a readable current-head clearance in the drain', () => {
+    const result = runCli({ hookOn: false, ages: [[3001, 5]], tamperClearance: true, env: { MQ_ACCOUNT_READ: 'readable' } });
+    expect(result.accountReads.length).toBeGreaterThan(0);
+    expect(result.attempts).toEqual([3001]);
+  }, 120_000);
+
+  it('refuses a foreign account using the operator login in the drain', () => {
+    const result = runCli({ hookOn: false, ages: [[3001, 5]], tamperClearance: true, env: { MQ_ACCOUNT_READ: 'foreign' } });
+    expect(result.accountReads.length).toBeGreaterThan(0);
+    expect(result.attempts).toEqual([]);
+    expect(result.edits.flatMap(args => args.flatMap((arg, i) => arg === '--remove-label' ? [args[i + 1]] : [])))
+      .toContain('review:accepted');
+  }, 120_000);
+
   it.each([
     ['queue', 'github-merge-queue', null, true],
     ['direct', 'drain-direct', null, false],
@@ -408,7 +445,7 @@ function runCouple({ implPassAges, carrierPassAges, secondImplPassAges = null, e
     // A cross-repo couple is always escalated for review; the carrier carries the human clearance for ITS head
     // (label + a trusted reviewed-sha marker), which is what the real drain requires before it will land it.
     const accepted = (number) => ({ labels: [{ name: 'ready-to-merge' }, { name: 'review:accepted' }],
-      comments: [{ body: `Reviewed.\n<!-- reviewed-sha: ${sha(number)} -->`, viewerDidAuthor: true, author: { login: 'web-everything' }, createdAt: iso(60) }] });
+      comments: [{ body: `Reviewed.\n<!-- reviewed-sha: ${sha(number)} -->`, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: iso(60) }] });
     const pr = (number, headRefName, ages, extra = {}) => ({
       number, title: `couple ${number}`, body: 'A real summary.', headRefName, baseRefName: 'main', baseRefOid: 'b'.repeat(40), headRefOid: sha(number),
       mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'test', conclusion: 'SUCCESS', status: 'COMPLETED' }],

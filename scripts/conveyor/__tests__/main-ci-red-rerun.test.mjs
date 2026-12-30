@@ -375,7 +375,7 @@ describe('rerun IO and ledger', () => {
 
 describe('declared red-main repair owners', () => {
   const firstRed = { sha: red.headSha, createdAt: red.createdAt };
-  const pr = (number, extra = {}) => ({ number, title: 'repair A3', state: 'OPEN', createdAt: tip.createdAt, author: { login: 'app/web-everything' }, headRefName: 'lane/fix-a3-sim-flake', ...extra });
+  const pr = (number, extra = {}) => ({ number, title: 'repair A3', state: 'OPEN', createdAt: tip.createdAt, author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 }, headRefName: 'lane/fix-a3-sim-flake', ...extra });
   const owners = (prs, overrides = {}) => core.findOwnerPrs({ firstRed, prs, settings: { ...settings, ...overrides } }).map((p) => p.number);
   it('recognises labels with trust and date guards and an off setting', () => {
     const labelled = pr(5270, { labels: [{ name: 'RED-MAIN-REPAIR' }] });

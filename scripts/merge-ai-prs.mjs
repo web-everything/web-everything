@@ -136,7 +136,8 @@ import { runRenamedPrRefresh, resolveRefreshSettings, logRefreshSettings } from 
 import { shaCacheRepo, resolveFastDrainScopeSetting, resolveFastDrainListingSetting, readFastDrainRoundListing, readFastDrainRoundDefaultBranch, mergeLiveTargetIntoRows, shouldReadContextCommits, filterToFastDrainTarget, readLegacyManifestCached, readLegacyLocalManifestAt } from './lib/fast-drain-scope.mjs';
 import { listLeanOpenPrsPaged, useFastDrainContext, readFastDrainContext, readFastDrainPassInventory, readFastDrainFacts, fastDrainPrKey, fastDrainListingAfterBranches, budgetSnapshotRefresh } from './lib/fast-drain-context.mjs';
 import { resolveCachedDefaultBranch, createLiveDefaultBranchReader, defaultBranchHold, validDefaultBranch } from './lib/default-branch-cache.mjs';
-import { isTrustedMarkerAuthor, isOperatorAuthored } from './lib/marker-authorship.mjs';
+import { carriesAccount, isTrustedMarkerAuthor, isOperatorAuthored } from './lib/marker-authorship.mjs';
+import { withCommentAccounts } from './lib/comment-accounts.mjs';
 import { isAiGeneratedPr, hasLabel } from './lib/ai-pr-authorship.mjs';
 import { createHash } from 'node:crypto';
 import { meteredPrCommitsAsync } from './lib/gh-metered-reads.mjs';
@@ -719,6 +720,18 @@ export function readDrainCarryEvidence({ comments = [], readComments, readReview
     const reviews = readReviews();
     return { comments: thread, reviews: Array.isArray(reviews) ? reviews : null };
   } catch { return { comments: Array.isArray(comments) ? comments : [], reviews: null }; }
+}
+
+/**
+ * The clearance read of the gate below: accounts are added once, and the clearance and the carry step both see those
+ * rows. An unreadable thread or account is explicitly unknown, never evidence of an absent clearance.
+ */
+export function readTamperClearance({ comments, gh }) {
+  try {
+    if (!Array.isArray(comments)) return { read: false, comments: null, humanClearedSha: null };
+    const rows = withCommentAccounts(comments, { gh });
+    return { read: true, comments: rows, humanClearedSha: parseLatestHumanClearedSha(rows) };
+  } catch { return { read: false, comments: null, humanClearedSha: null }; }
 }
 
 /**
@@ -6985,11 +6998,12 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       // the #2409 gate's own lazy-fetch philosophy a few lines below). `parseLatestHumanClearedSha` (NOT a bare
       // `reviewed-sha == head` check) binds the SHA and the `clear-human` marker to the SAME comment, so a plain
       // agent `review:accepted` — which #2440 exists specifically to NOT trust for tampering — can never silently
-      // inherit an older, unrelated human clearance. Any fetch miss leaves `humanClearedSha`/`tamperHeadSha`
-      // `null` → `shouldReparkForTestTampering` falls through to the existing park (fails CLOSED, the stricter
+      // inherit an older, unrelated human clearance. Any fetch miss leaves `tamperClearanceRead` false and
+      // `humanClearedSha` null → `shouldReparkForTestTampering` falls through to the existing park (fails CLOSED, the stricter
       // direction — a transient read failure must never suppress the anti-gaming gate).
       let tamperHeadSha = null;
       let humanClearedSha = null;
+      let tamperClearanceRead = false;
       // PR #4631 (ruling a): did the carry below fail on a READ miss (→ the drain's own `review:held-mechanical` park,
       // which the carry sweep retries) rather than a decision (→ `review:human`)? A throw mid-carry counts as a miss.
       let carryRetryable = false;
@@ -6997,7 +7011,10 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         try {
           const cd = JSON.parse(readGh(['pr', 'view', String(v.num), ...repoFlag(v.repo), '--json', 'headRefOid,comments'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim() || '{}');
           tamperHeadSha = typeof cd.headRefOid === 'string' ? cd.headRefOid : null;
-          humanClearedSha = parseLatestHumanClearedSha(cd.comments || []);
+          const clearance = readTamperClearance({ comments: cd.comments,
+            gh: (args) => JSON.parse(readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) });
+          tamperClearanceRead = clearance.read && tamperHeadSha !== null;
+          humanClearedSha = clearance.humanClearedSha;
           // card xu7kxtt (#5472) — the clearance names an OLDER head (the merge queue / rebase-drop moved it), but the
           // net diff is byte-identical to the one the human cleared: the clearance carries. Live #4535 (fcc29ce1 →
           // 143107a87, reviewed-diff b945d333… on both) was re-parked here and waited for a second approval.
@@ -7008,7 +7025,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             const ghLines = (argv) => parseJsonLines(readGh(argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }));
             const slug = v.repo || localSlug;
             const evidence = readDrainCarryEvidence({
-              comments: cd.comments || [],
+              comments: clearance.comments,
               readComments: () => ghLines(GH_ARGV.readComments(slug, v.num)),
               readReviews: () => ghLines(GH_ARGV.readPrReviews(slug, v.num)),
             });
@@ -7024,7 +7041,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             carryRetryable = carried.retryable === true;
             if (carried.carried && !AS_JSON) process.stderr.write(`  ↪ ${repoTag(v.repo)}${v.num} human clearance carried: ${carried.reason}\n`);
           }
-        } catch { /* fetch miss → both stay null → shouldReparkForTestTampering fails closed (still true) */ }
+        } catch { /* read miss: the gate still holds; preserve unreadable clearance or retry an interrupted carry */ }
       }
       // R1105: incomplete/head-mismatched evidence is an additional hold, never
       // clearance evidence. Leave the existing human-clearance decision unchanged.
@@ -7052,12 +7069,12 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           : tamperReasons.join('; ');
         if (!candidateDryRun) {
           // #2766/#2767 — MUTUAL EXCLUSIVITY. `keepHumanClearance` is `true` ONLY when the humanClearedSha
-          // fetch above never ran/succeeded (`tamperHeadSha === null`, incl. a `gh` fetch miss) — the fail-
+          // read above never ran/succeeded (including an account lookup miss) — the fail-
           // closed-toward-PRESERVATION direction (see `decideParkToHuman`'s own docstring). It successfully
-          // ran and found no match whenever we are inside this branch WITH a real `tamperHeadSha`, since a
+          // ran and found no match whenever we are inside this branch WITH `tamperClearanceRead`, since a
           // match would have made `shouldReparkForTestTampering` return `false` above — so `false` here is a
           // proven fact, not a guess.
-          const keepHumanClearance = hasReviewLabel(v.prLabels, REVIEW_LABELS.accepted) && tamperHeadSha === null;
+          const keepHumanClearance = hasReviewLabel(v.prLabels, REVIEW_LABELS.accepted) && !tamperClearanceRead;
           // PR #4631 (operator ruling 2026-10-10 ~14:20 ET, option a): a re-park of an operator-cleared PR whose head
           // moved holds with the drain's OWN `review:held-mechanical`, never `review:human` — see decideTestGamingPark.
           const parkDecision = decideTestGamingPark({
@@ -7432,7 +7449,8 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
         encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: 30_000, throttle: { op: 'drain-order override' },
       }) || '[]'));
       const last = (Array.isArray(events) ? events : []).filter((e) => e?.event === 'labeled' && e?.label?.name === names[0]).at(-1);
-      byOperator = isOperatorAuthored({ author: { login: last?.actor?.login } });
+      // A REST event names the actor's account (type and number) with the login.
+      byOperator = carriesAccount({ user: last?.actor }) && isOperatorAuthored({ user: last.actor });
     } catch { byOperator = false; }
     return { value: DRAIN_PRIORITY_OVERRIDE_LABELS[names[0]], byOperator };
   };

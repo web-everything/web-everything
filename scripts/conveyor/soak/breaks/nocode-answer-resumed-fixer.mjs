@@ -15,7 +15,9 @@ async function runCase(caseName, options = {}) {
   const { runStandDownAnswer } = await import(pathToFileURL(join(root, 'scripts/conveyor/stand-down-answer.mjs')).href);
   const { buildStandDownComment } = await import(pathToFileURL(join(root, 'scripts/conveyor/stand-down.mjs')).href);
   const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
-  const comments = fixture.comments.slice(0, -2);
+  // The captured thread kept logins only; add the type and number GitHub names.
+  const author = { login: 'web-everything', type: 'Bot', id: 332649731 };
+  const comments = fixture.comments.slice(0, -2).map(c => ({ ...c, author }));
   // Extend the historical replay with the head-bound stop required by the current answer producer.
   comments[comments.length - 1] = { ...comments.at(-1), body: buildStandDownComment({
     reason: 'needs-judgment', detail: 'Code owed?', head: fixture.liveHead,
@@ -28,16 +30,16 @@ async function runCase(caseName, options = {}) {
     '--actor=chalbert', '--channel=chat', '--reason=No code owed'], {
     gh: args => {
       if (args[1] === 'view') return JSON.stringify(state);
-      comments.push({ id: 'IC_soak_answer', author: { login: 'web-everything' }, body: args.at(-1) });
+      comments.push({ id: 'IC_soak_answer', author, body: args.at(-1) });
       return 'posted';
     },
   });
-  comments.push(fixture.comments.at(-1));
+  comments.push({ ...fixture.comments.at(-1), author });
   if (caseName === 'nocode-resume-standdown-refuses') comments.push({ id: 'IC_second_stop',
-    author: { login: 'web-everything' }, body: buildStandDownComment({ reason: 'needs-judgment', detail: 'Fresh question' }) });
+    author, body: buildStandDownComment({ reason: 'needs-judgment', detail: 'Fresh question' }) });
   if (caseName === 'nocode-resume-then-push-rearms') {
     state.headRefOid = 'b'.repeat(40);
-    comments.push({ id: 'IC_pushed_claim', author: { login: 'web-everything' },
+    comments.push({ id: 'IC_pushed_claim', author,
       body: `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`${laneName}\` at \`bbbbbbbbb\`` });
   }
   const dir = mkdtempSync(join(tmpdir(), 'soak-nocode-resume-'));
@@ -62,7 +64,7 @@ else if (a[0] === 'api' && a[1] === 'repos/o/r/issues/7452/comments' && a.includ
   fs.writeFileSync(process.env.SOAK_STATE, JSON.stringify(s));
 } else if (a[0] === 'pr' && a[1] === 'comment') {
   const f = a[a.indexOf('--body-file') + 1];
-  s.comments.push({ id: 'IC_cli_' + s.comments.length, author: { login: 'web-everything' }, body: fs.readFileSync(f === '-' ? 0 : f, 'utf8') });
+  s.comments.push({ id: 'IC_cli_' + s.comments.length, author: { login: 'web-everything', type: 'Bot', id: 332649731 }, body: fs.readFileSync(f === '-' ? 0 : f, 'utf8') });
   fs.writeFileSync(process.env.SOAK_STATE, JSON.stringify(s));
 } else { console.error('unsupported fake gh call: ' + JSON.stringify(a)); process.exit(1); }
 `, { mode: 0o755 });

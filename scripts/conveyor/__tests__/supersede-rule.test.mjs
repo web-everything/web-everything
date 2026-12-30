@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -182,15 +183,16 @@ describe('planSupersedeHolds', () => {
   it('ignores a superseder also listed open', () => expect(plan({ openPrs: [fixture.open, { number: 4532 }] })).toEqual([]));
   it('ignores targets not open', () => expect(plan({ openPrs: [] })).toEqual([]));
   it.each([['web-everything', []], ['rando', [hold]]])('trusts only authorized hold authors: %s', (login, expected) => {
-    const comment = { body: buildSupersededStandDownComment(hold), author: { login } };
+    const comment = { body: buildSupersededStandDownComment(hold), author: { login, ...gqlAccount(login) } };
     expect(plan({ openPrs: [{ ...fixture.open, comments: [...fixture.open.comments, comment] }] })).toEqual(expected);
   });
   // PR #4560 advisory (security): a merged PR's body stays editable by its author, so only a trusted author's marker counts.
   it.each([
-    ['the automation as gh prints a bot', { is_bot: true, login: 'app/web-everything' }, [hold]],
-    ['the automation as a REST bot', { login: 'web-everything[bot]' }, [hold]],
-    ['the automation, plain login in any case', { login: 'Web-Everything' }, [hold]],
-    ['the operator', { login: 'chalbert' }, [hold]],
+    ['the automation as gh prints a bot', { is_bot: true, login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 }, [hold]],
+    ['the automation as a REST bot', { login: 'web-everything[bot]', type: 'Bot', id: 332649731 }, [hold]],
+    ['the automation, plain login in any case', { login: 'Web-Everything', __typename: 'Bot', databaseId: 332649731 }, [hold]],
+    ['the automation name without its account', { login: 'web-everything' }, []],
+    ['the operator', { login: 'chalbert', __typename: 'User', databaseId: 760299 }, [hold]],
     ['an outside contributor', { login: 'rando' }, []],
     ['a look-alike bot', { is_bot: true, login: 'app/rando' }, []],
     ['an app/ login on a row that is not a bot', { login: 'app/web-everything' }, []],
@@ -216,16 +218,16 @@ describe('planSupersedeHolds', () => {
   it.each([
     ['never edited', { lastEditedAt: null, editor: null }, [hold]],
     ['no edit fields at all', {}, [hold]],
-    ['edited before the merge by the operator', { lastEditedAt: '2026-10-09T01:11:15Z', editor: { login: 'chalbert' } }, [hold]],
+    ['edited before the merge by the operator', { lastEditedAt: '2026-10-09T01:11:15Z', editor: { login: 'chalbert', __typename: 'User', databaseId: 760299 } }, [hold]],
     ['edited before the merge by an outsider', { lastEditedAt: '2026-10-09T01:11:15Z', editor: { login: 'rando' } }, [hold]],
     ['edited at the merge instant by an outsider', { lastEditedAt: '2026-10-09T01:52:13Z', editor: { login: 'rando' } }, [hold]],
-    ['edited after the merge by the operator', { lastEditedAt: '2026-10-09T02:00:00Z', editor: { login: 'chalbert' } }, [hold]],
-    ['edited after the merge by the automation', { lastEditedAt: '2026-10-09T02:00:00Z', editor: { login: 'web-everything' } }, [hold]],
+    ['edited after the merge by the operator', { lastEditedAt: '2026-10-09T02:00:00Z', editor: { login: 'chalbert', __typename: 'User', databaseId: 760299 } }, [hold]],
+    ['edited after the merge by the automation', { lastEditedAt: '2026-10-09T02:00:00Z', editor: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 } }, [hold]],
     ['edited after the merge by an outsider', { lastEditedAt: '2026-10-09T02:00:00Z', editor: { login: 'rando' } }, []],
     ['edited after the merge by a look-alike app', { lastEditedAt: '2026-10-09T02:00:00Z', editor: { login: 'app/rando' } }, []],
     ['edited after the merge by nobody known', { lastEditedAt: '2026-10-09T02:00:00Z', editor: null }, []],
-    ['edited at an unreadable time', { lastEditedAt: 'soon', editor: { login: 'chalbert' } }, []],
-    ['an edit time that is a number', { lastEditedAt: 0, editor: { login: 'chalbert' } }, []],
+    ['edited at an unreadable time', { lastEditedAt: 'soon', editor: { login: 'chalbert', __typename: 'User', databaseId: 760299 } }, []],
+    ['an edit time that is a number', { lastEditedAt: 0, editor: { login: 'chalbert', __typename: 'User', databaseId: 760299 } }, []],
     ['an edit by an app/ editor login', { lastEditedAt: '2026-10-09T02:00:00Z', editor: { login: 'app/web-everything' } }, []],
     ['an edit read that failed', { bodyEditUnknown: true }, []],
   ])('post-merge body edit: %s', (_name, edit, expected) => {
@@ -254,7 +256,7 @@ describe('planSupersedeHolds', () => {
   });
   it('reads only open candidate targets and deduplicates them', () => {
     expect(supersedeCandidates({ mergedPrs: [fixture.merged, fixture.merged], openNumbers: [4522, 1] })).toEqual([4522]);
-    expect(supersedeCandidates({ mergedPrs: [{ number: 1, state: 'MERGED', body: 'Supersedes #1 #2 #3', author: { login: 'web-everything' } }], openNumbers: [1, 2] })).toEqual([2]);
+    expect(supersedeCandidates({ mergedPrs: [{ number: 1, state: 'MERGED', body: 'Supersedes #1 #2 #3', author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 } }], openNumbers: [1, 2] })).toEqual([2]);
   });
 });
 
@@ -282,14 +284,14 @@ describe('superseded stand-down contract', () => {
     expect(SUPERSEDED_LABEL).toBe('superseded');
   });
   it.each([['web-everything', 1, [4532]], ['rando', 0, []]])('enforces trust for %s', (login, count, by) => {
-    const c = { id: 'IC_superseded', body, author: { login } };
+    const c = { id: 'IC_superseded', body, author: { login, ...gqlAccount(login) } };
     expect(countUnresolvedStandDowns([c])).toBe(count);
     expect(supersedeHoldsOn([c])).toEqual(by);
     if (count) expect(latestUnresolvedStandDown([c])).toBe(c);
   });
   it('allows an operator answer to resolve the hold by comment id', () => {
-    const c = { id: 'IC_superseded', body, author: { login: 'web-everything' } };
-    const answer = { author: { login: 'web-everything' }, body: buildOperatorAnswer({ standDownId: c.id, reason: 'Unique work remains', actor: 'chalbert', channel: 'chat' }) };
+    const c = { id: 'IC_superseded', body, author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 } };
+    const answer = { author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, body: buildOperatorAnswer({ standDownId: c.id, reason: 'Unique work remains', actor: 'chalbert', channel: 'chat' }) };
     expect(countUnresolvedStandDowns([c, answer])).toBe(0);
     expect(latestUnresolvedStandDown([c, answer])).toBeNull();
   });

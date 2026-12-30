@@ -281,6 +281,20 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/lib/multi-repo-scan.mjs', 'scripts/lib/we-only-checks.json', 'scripts/__tests__/multi-repo-checks.test.mjs'],
   },
   {
+    test: 'scripts/lib/__tests__/login-decision-scan.test.mjs',
+    scope: 'files',
+    why: 'every line that compares a login is listed with a reason; our accounts are recognised by the account GitHub names',
+    matches: (f) => /\.(mjs|cjs|js)$/.test(f) && !skipped(f) && !/\.(test|spec)\./.test(f) && inTree(f, ['scripts', 'skills-src']),
+    inputs: ['scripts/lib/__tests__/login-decision-scan.test.mjs'],
+  },
+  {
+    test: 'scripts/lib/__tests__/account-reader-sites.test.mjs',
+    scope: 'full',
+    why: 'every place that reads the account of a request, review or comment is listed; the table is of the whole repository',
+    matches: (f) => /\.(mjs|cjs|js)$/.test(f) && !/\.(test|spec)\./.test(f) && inTree(f, ['scripts']),
+    inputs: ['scripts/lib/__tests__/account-reader-sites.test.mjs'],
+  },
+  {
     test: 'scripts/lib/__tests__/no-search-backed-pr-list.test.mjs',
     scope: 'files',
     why: 'no pr/issue list call uses a search-backed label, search or author flag',

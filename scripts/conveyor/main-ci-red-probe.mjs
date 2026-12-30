@@ -5,6 +5,7 @@
  * inherit the dispatch graph in their import closure.
  */
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
+import { withListedAuthorAccountsPerPr } from '../lib/comment-accounts.mjs';
 import { getRequiredStatusChecks } from '../lib/required-status-checks.mjs';
 import { isGhDeferred } from '../lib/gh-deferred.mjs';
 import { ciJobLogApiArgs } from '../lib/gh-ci-log.mjs';
@@ -249,12 +250,15 @@ export function readFixPrCi(pr, { exec = execFileSyncThrottled, repoSlug = DEFAU
   } catch { return { status: 'unknown', failedJobs: [] }; }
 }
 
-/** Open PRs for the owner check, or `null` when unreadable or possibly cut off (= ownership unknown). */
+/**
+ * Open PRs for the owner check, or `null` when unreadable or possibly cut off (= ownership unknown). A row whose
+ * author account cannot be read is marked `accountsUnreadable` (see `heldOwnerCandidates`).
+ */
 export function readOpenPrsForOwner({ exec = execFileSyncThrottled, repoSlug = DEFAULT_REPO_SLUG } = {}) {
   try {
-    const rows = ghJson(exec, ['pr', 'list', '--repo', repoSlug, '--state', 'open', '--limit', String(OPEN_PR_LIMIT), '--json', 'number,title,body,headRefName,headRefOid,createdAt,state,author,labels']);
+    const rows = ghJson(exec, ['pr', 'list', '--repo', repoSlug, '--state', 'open', '--limit', String(OPEN_PR_LIMIT), '--json', 'number,title,body,headRefName,headRefOid,createdAt,state,author,labels,id']);
     if (!Array.isArray(rows) || rows.length >= OPEN_PR_LIMIT) return null;
-    return rows;
+    return withListedAuthorAccountsPerPr(rows,{ gh: (args) => ghJson(exec, args), repo: repoSlug });
   } catch { return null; }
 }
 

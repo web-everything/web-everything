@@ -3,6 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { rearmWindow } from './rearm-review.mjs';
+import { withCommentAccounts } from '../lib/comment-accounts.mjs';
 import { readHeadCommitDate } from './head-commit-date.mjs';
 import { standDownHead } from './stand-down.mjs';
 import { OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
@@ -123,6 +124,11 @@ export function runStandDownAnswer(argv, { now = Date.now, readRedTeamStatus = r
     } catch (error) {
       throw new Error(`${releaseMode ? 'release' : 'answer'} refused: the complete comment thread could not be read (${String(error.message || error).split(/[\r\n]/)[0]})`);
     }
+  }
+  try {
+    snapshot.comments = withCommentAccounts(snapshot.comments, { gh: args => JSON.parse(gh(args)) });
+  } catch {
+    throw new Error(`Could not read comment accounts for ${flags.repo} PR #${pr}; nothing was posted, try again`);
   }
   if (flags.noCodeOwed || releaseMode) {
     if (!Array.isArray(snapshot.labels) || snapshot.labels.some(l => typeof l?.name !== 'string')) {

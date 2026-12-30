@@ -10,7 +10,10 @@ import { REARM_COMMENT_MARKER, NO_CHANGE_COMMENT_MARKER, noCodeOwedAuthorization
 import { runStandDownAnswer } from '../stand-down-answer.mjs';
 
 const HEAD = 'a'.repeat(40);
-const c = (id, body, login = 'web-everything') => ({ id, body, author: { login } });
+/** A writer as GitHub names it: our two accounts carry their type and number, any other login stands alone. */
+const who = (login) => (login === 'web-everything' ? { login, __typename: 'Bot', databaseId: 332649731 }
+  : login === 'chalbert' ? { login, __typename: 'User', databaseId: 760299 } : { login });
+const c = (id, body, login = 'web-everything') => ({ id, body, author: who(login) });
 const begin = c('begin', `🔒 conveyor fix-begin — fix claim held
 
 **Branch:** \`lane/x\` at \`${HEAD}\``);

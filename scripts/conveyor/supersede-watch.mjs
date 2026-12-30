@@ -124,7 +124,7 @@ export function defaultReadMergedPrs({ repo, lookbackDays, now = Date.now(), exe
  */
 export function defaultReadBodyEdit({ repo, pr, exec = execFileSync }) {
   const [owner, name] = slugOf(repo).split('/');
-  const out = ghJson(['api', 'graphql', '-f', 'query=query($owner:String!,$name:String!,$p:Int!){repository(owner:$owner,name:$name){pullRequest(number:$p){id number body state author{login} mergedAt updatedAt headRefOid lastEditedAt editor{login}}}}',
+  const out = ghJson(['api', 'graphql', '-f', 'query=query($owner:String!,$name:String!,$p:Int!){repository(owner:$owner,name:$name){pullRequest(number:$p){id number body state author{__typename login ... on Bot{databaseId} ... on User{databaseId}} mergedAt updatedAt headRefOid lastEditedAt editor{__typename login ... on Bot{databaseId} ... on User{databaseId}}}}}',
     '-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `p=${Number(pr)}`], exec);
   if (out?.errors?.length) throw new Error(`GraphQL body-edit read failed for #${pr}`);
   const node = out?.data?.repository?.pullRequest;

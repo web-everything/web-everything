@@ -56,12 +56,13 @@ import { rulesetSuggestion, readPinnedChangedFiles } from './lib/merge-queue-enq
 import { writeAllSync } from './lib/write-all-sync.mjs';
 import { readSharedFreeze, flatText } from './lib/red-main-freeze-shared.mjs';
 import { MAIN_CI_RED_DEFAULTS, isTrustedPrAuthor, mainRedState } from './conveyor/main-ci-red-core.mjs';
+import { withAuthorAccounts } from './lib/comment-accounts.mjs';
 import { readMainCiRuns } from './lib/main-ci-reader.mjs';
 
 const firstLine = (e) => String(e?.stderr || e?.message || e).trim().split('\n').pop().slice(0, 300);
 const ghJson = (args, exec) => JSON.parse(exec('gh', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }) || 'null');
 
-const PR_FIELDS = 'number,title,body,labels,commits,headRefName,headRefOid,baseRefName,statusCheckRollup,isCrossRepository,author';
+const PR_FIELDS = 'number,title,body,labels,commits,headRefName,headRefOid,baseRefName,statusCheckRollup,isCrossRepository,author,id';
 const BODY_HISTORY_QUERY = 'query($owner:String!,$name:String!,$pr:Int!){repository(owner:$owner,name:$name){pullRequest(number:$pr){userContentEdits(first:100){totalCount nodes{editedAt diff}}}}}';
 const SHA_RE = /^[0-9a-f]{40}$/;
 
@@ -172,6 +173,9 @@ export function gatherPrFacts({ repo, num, cwd, defaultBranch, groupDuplicateIds
   facts.ledger = ledgerConfig ? { ...ledgerConfig, folded: null, derived: null } : { error: 'ledgerConfig not supplied', folded: null, derived: null };
   try { facts.pr = ghJson(['pr', 'view', String(num), '--repo', repo, '--json', PR_FIELDS], exec); }
   catch (e) { facts.prReadError = firstLine(e); return facts; }
+  // The account GitHub names for the author. Unreadable leaves the row without it, so it owns no red-main fix.
+  try { [facts.pr] = withAuthorAccounts([facts.pr], { gh: (args) => ghJson(args, exec), repo }); }
+  catch (e) { process.stderr.write(`merge-gate-check: PR author account unreadable: ${firstLine(e)}\n`); }
   facts.defaultBranch = defaultBranch;
   const pr = facts.pr;
   const gitExec = (cmd, args, opts) => exec(cmd, args, { cwd, maxBuffer: 256 * 1024 * 1024, ...opts });

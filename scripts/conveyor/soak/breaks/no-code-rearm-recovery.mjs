@@ -19,7 +19,7 @@ export default {
     const violations = [], cases = [];
     for (const length of [40, 9]) {
       const head = 'a'.repeat(40);
-      const c = (id, body) => ({ id, body, author: { login: 'chalbert' } });
+      const c = (id, body) => ({ id, body, author: { login: 'chalbert', type: 'User', id: 760299 } });
       const comments = [c('verdict', `🔁 review — changes requested\n\nFix defect\n<!-- reviewed-sha: ${head} -->`),
         c('begin', `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/x\` at \`${head}\``),
         c('stop', buildStandDownComment({ reason: 'needs-judgment', detail: 'Code owed?', head: head.slice(0, length) }))];

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { withCommentAccounts } from '../comment-accounts.mjs';
+import { withAuthorAccounts, withCommentAccounts } from '../comment-accounts.mjs';
 import { isTrustedMarkerAuthor } from '../marker-authorship.mjs';
 import { ownerFromGhArgv } from '../github-app-installations.mjs';
-import { enrichPrsWithCompleteComments } from '../../conveyor/pr-comments-complete.mjs';
+import { createOpenPrCommentReader, enrichPrsWithCompleteComments } from '../../conveyor/pr-comments-complete.mjs';
+import { buildStandDownComment, standDownComments } from '../../conveyor/stand-down.mjs';
 
 const BOT = { __typename: 'Bot', databaseId: 332649731 };
 const listed = (id, login = 'web-everything') => ({ id, body: 'x', author: { login } });
@@ -31,6 +32,27 @@ describe('the account behind a comment read with the login only', () => {
     ['a failed call', () => { throw new Error('HTTP 502'); }],
   ])('%s throws, so nothing is decided on the login', (_name, gh) => {
     expect(() => withCommentAccounts([listed('IC_a')], { gh, cache: new Map() })).toThrow();
+  });
+  it.each([
+    ['a type and no number', { __typename: 'Bot' }],
+    ['a number that is null', { __typename: 'User', databaseId: null }],
+    ['no type', {}],
+  ])('%s is an incomplete answer: it throws, and the next read asks again', (_name, author) => {
+    const cache = new Map();
+    const asked = [];
+    expect(() => withCommentAccounts([listed('IC_a')], { gh: fake({ IC_a: author }, asked), cache })).toThrow();
+    const out = withCommentAccounts([listed('IC_a')], { gh: fake({ IC_a: BOT }, asked), cache });
+    expect(asked).toEqual([['IC_a'], ['IC_a']]);
+    expect(isTrustedMarkerAuthor(out[0])).toBe(true);
+  });
+  it('a deleted writer is nobody, holds nothing up and is not asked about again', () => {
+    const cache = new Map();
+    const asked = [];
+    const gh = fake({ IC_a: null, IC_b: BOT }, asked);
+    const read = () => withCommentAccounts([listed('IC_a'), listed('IC_b')], { gh, cache }).map(isTrustedMarkerAuthor);
+    expect(read()).toEqual([false, true]);
+    expect(read()).toEqual([false, true]);
+    expect(asked).toEqual([['IC_a', 'IC_b']]);
   });
   it('returns the same array, with no call, when nothing needs a number', () => {
     const comments = [{ id: 'IC_a', body: 'x', author: { login: 'web-everything', type: 'Bot', id: 332649731 } }, listed('IC_c', 'somebody-else')];
@@ -100,6 +122,20 @@ describe('the lookup names the repository it reads', () => {
     expect(out.map((p) => p.number)).toEqual([1, 3]);
     expect(out.discoveryIncomplete).toBe(true);
   });
+  it('with no repository given, names the one the listed comment is on', () => {
+    const calls = [];
+    const gh = (args) => { calls.push(args); return wrapper({ IC_url: THERE })(args); };
+    const comment = { ...listed('IC_url'), url: `https://github.com/${THERE}/pull/7#issuecomment-1` };
+    expect(withCommentAccounts([comment], { gh, cache: new Map() }).map(isTrustedMarkerAuthor)).toEqual([true]);
+    expect(calls[0]).toEqual(expect.arrayContaining(['owner=plateauapp', 'name=plateau-app']));
+  });
+  it('the lookup of a PR writer names the repository too', () => {
+    const calls = [];
+    const gh = (args) => { calls.push(args); return wrapper({ PR_there: THERE })(args); };
+    const rows = [{ id: 'PR_there', author: { login: 'app/web-everything' } }];
+    expect(withAuthorAccounts(rows, { gh, repo: THERE, cache: new Map() })[0].author.databaseId).toBe(BOT.databaseId);
+    expect(calls[0]).toEqual(expect.arrayContaining(['owner=plateauapp', 'name=plateau-app']));
+  });
   it.each([
     ['an answer for another repository', 'o/r', () => ({ data: { repository: { nameWithOwner: 'o/other' }, nodes: [{ id: 'IC_r', author: BOT }] } })],
     ['an answer naming no repository', 'o/r', () => ({ data: { nodes: [{ id: 'IC_r', author: BOT }] } })],
@@ -118,11 +154,55 @@ describe('the planner list read', () => {
     const [pr] = run(fake({ IC_list_1: { __typename: 'User', databaseId: 1 } }));
     expect(isTrustedMarkerAuthor(pr.comments[0])).toBe(false);
   });
+  it('withholds a PR with a hold while its lookup gives no number, and has the hold again after a full answer', () => {
+    const comment = { id: 'IC_list_hold', author: { login: 'web-everything' },
+      body: buildStandDownComment({ reason: 'needs-judgment', detail: 'x' }) };
+    const read = (accounts) => enrichPrsWithCompleteComments([{ number: 1, comments: [comment] }],
+      { accounts, annotate: (pr) => pr, onError: () => {} });
+    const held = read(fake({ IC_list_hold: { __typename: 'Bot' } }));
+    expect(held).toEqual([]);
+    expect(held.discoveryIncomplete).toBe(true);
+    expect(standDownComments(read(fake({ IC_list_hold: BOT }))[0].comments)).toHaveLength(1);
+  });
   it('holds a PR whose accounts cannot be read, and keeps the others', () => {
     const errors = [];
     const out = run(() => { throw new Error('HTTP 502'); }, errors, 'IC_list_2');
     expect(out.map((p) => p.number)).toEqual([2]);
     expect(errors).toEqual([1]);
     expect(out.discoveryIncomplete).toBe(true);
+  });
+});
+
+describe('the open-PR read with long threads', () => {
+  // 32 PRs with exactly 100 comments each: one list request, then two comment pages and one count per PR.
+  const read = (userOf) => {
+    const rows = (pr) => Array.from({ length: 100 }, (_, i) => ({
+      node_id: `IC_long_${pr}_${i}`, id: pr * 1000 + i, body: 'x', created_at: '2026-01-01T00:00:00Z', user: userOf(pr),
+    }));
+    const calls = [];
+    const exec = (_file, args) => {
+      calls.push(args);
+      if (args[0] === 'pr') {
+        return JSON.stringify(Array.from({ length: 32 }, (_, n) => ({
+          number: n + 1, comments: rows(n + 1).map((r) => listed(r.node_id)),
+        })));
+      }
+      if (args[1] === 'graphql') {
+        const number = args.map((a) => /^(?:number|n)=(\d+)$/.exec(a)?.[1]).find(Boolean);
+        if (!number) return JSON.stringify(fake(new Proxy({}, { get: () => BOT }))(args));
+        return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 100 } } } } });
+      }
+      const [, pr, page] = /issues\/(\d+)\/comments\?per_page=100&page=(\d+)/.exec(args[1]);
+      return JSON.stringify(page === '1' ? rows(Number(pr)) : []);
+    };
+    return { out: createOpenPrCommentReader({ exec, env: {} })('o/r'), calls };
+  };
+
+  it('stays at 97 requests and decides each comment by number and type', () => {
+    const { out, calls } = read((pr) => ({ login: 'web-everything[bot]', type: 'Bot', id: pr === 1 ? 5 : 332649731 }));
+    expect(calls).toHaveLength(97);
+    expect(out).toHaveLength(32);
+    expect(out[0].comments.some(isTrustedMarkerAuthor)).toBe(false);
+    expect(out[1].comments.every(isTrustedMarkerAuthor)).toBe(true);
   });
 });

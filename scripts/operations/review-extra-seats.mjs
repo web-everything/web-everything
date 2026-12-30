@@ -101,6 +101,7 @@ import { scrubPublish } from '../lib/secret-scrub.mjs';
 import { resolveBuilder as resolveBuilderShared } from '../lib/review-seat-routing.mjs';
 import { logDelegationTrial } from '../conveyor/log-delegation-trial.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
+import { withCommentAccounts } from '../lib/comment-accounts.mjs';
 import { RED_TEAM_UNVERIFIABLE_TAG, readRedTeamProbes, RED_TEAM_COMMENT_MARKER, RED_TEAM_CONFIRMED_TAG, RED_TEAM_UNCONFIRMED_TAG, redTeamMarker, redTeamForHead } from '../lib/red-team-gate.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
@@ -2521,7 +2522,8 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
     // pending check when the complete thread already holds this head's result.
     listComments: ({ pr, repo }) => {
       const page = JSON.parse(gh(['pr', 'view', String(pr), `--repo=${repo}`, '--json', 'comments']) || '{}').comments ?? [];
-      return Array.isArray(page) && page.length >= PR_COMMENTS_PAGE_SIZE ? readCompleteComments({ pr, repo }) : page;
+      return Array.isArray(page) && page.length >= PR_COMMENTS_PAGE_SIZE ? readCompleteComments({ pr, repo })
+        : withCommentAccounts(page, { gh: (args) => JSON.parse(gh(args)) });
     },
     postComment: ({ pr, repo, body }) => gh(['pr', 'comment', String(pr), `--repo=${repo}`, '--body-file', '-'], body),
   };

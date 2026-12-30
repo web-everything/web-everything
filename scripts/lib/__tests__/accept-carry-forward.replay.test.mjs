@@ -27,7 +27,7 @@ import {
 } from '../review-escalation.mjs';
 import {
   readDrainAcceptance, carryHumanClearanceOnIdenticalDiff, readDrainCarryEvidence, buildDrainReasonComment, MERGE_TRACE_KIND,
-  buildTestGamingParkReason, buildHeldReviewHoldReason, decideTestGamingPark, readNetDiffAtHead,
+  buildTestGamingParkReason, buildHeldReviewHoldReason, decideTestGamingPark, readNetDiffAtHead, readTamperClearance,
 } from '../../merge-ai-prs.mjs';
 import { applyHumanClearanceCarry } from '../human-clearance-carry.mjs';
 import { ADVISORY_NOTE_MARKER } from '../../conveyor/advisory-round-count.mjs';
@@ -1257,6 +1257,35 @@ describe('carryHumanClearanceOnIdenticalDiff — the drain\'s anti-test-gaming c
   it('unreadable reviews (null) or no review list at all fail closed to the re-park', () => {
     expect(run({ reviews: null }).carried).toBe(false);
     expect(run({ reviews: undefined }).carried).toBe(false);
+  });
+
+  // `gh pr view` rows carry only logins: the accounts are added once, and the carry sees the same rows as the clearance.
+  it.each(['failed', 'incomplete', 'missing thread'])('readTamperClearance reports an unreadable %s read explicitly', (mode) => {
+    const comments = mode === 'missing thread' ? undefined
+      : [{ ...clear(), id: `IC_tamper_unreadable_${mode}`, author: { login: 'chalbert' } }];
+    const clearance = readTamperClearance({ comments, gh: () => {
+      if (mode === 'failed') throw new Error('account lookup unavailable');
+      return { data: { nodes: [] } };
+    } });
+    expect(clearance).toEqual({ read: false, comments: null, humanClearedSha: null });
+  });
+
+  it('readTamperClearance distinguishes an observed empty thread from a failed read', () => {
+    expect(readTamperClearance({ comments: [], gh: () => { throw new Error('unexpected lookup'); } }))
+      .toEqual({ read: true, comments: [], humanClearedSha: null });
+  });
+
+  it.each([
+    ['ours', { __typename: 'User', databaseId: 760299 }, true],
+    ['not ours', { __typename: 'User', databaseId: 1 }, false],
+  ])('readTamperClearance: the carry is decided on the account (%s)', (name, account, carried) => {
+    const id = `IC_tamper_${account.databaseId}`;
+    const listed = [{ ...clear(), id, author: { login: 'chalbert' } }];
+    const clearance = readTamperClearance({ comments: listed, gh: () => ({ data: { nodes: [{ id, author: account }] } }) });
+    expect(clearance.read).toBe(true);
+    expect(clearance.humanClearedSha).toBe(carried ? OLD : null);
+    const ev = readDrainCarryEvidence({ comments: clearance.comments, readComments: () => [], readReviews: () => [] });
+    expect(carryHumanClearanceOnIdenticalDiff({ ...base(), comments: ev.comments, reviews: ev.reviews }).carried).toBe(carried);
   });
 
   // The call site's wiring (`readDrainCarryEvidence`): what runCli hands the carry. A regression that stopped passing

@@ -54,6 +54,17 @@ describe('isAutomationAuthored — author.login against AUTOMATION_LOGINS, or Gi
   });
 });
 
+describe('viewerDidAuthor beside an account GitHub names', () => {
+  it('does not count a comment whose account has another number or the wrong type', () => {
+    const author = { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 };
+    expect(isAutomationAuthored({ viewerDidAuthor: true, author })).toBe(true);
+    expect(isAutomationAuthored({ viewerDidAuthor: true, author: { ...author, databaseId: 5 } })).toBe(false);
+    expect(isAutomationAuthored({ viewerDidAuthor: true, author: { ...author, __typename: 'User' } })).toBe(false);
+    expect(isAutomationAuthored({ viewerDidAuthor: true, user: { login: 'web-everything[bot]', type: 'Bot', id: 5 } })).toBe(false);
+    expect(isAutomationAuthored({ viewerDidAuthor: true, author: { login: 'web-everything', __typename: 'User' } })).toBe(false);
+  });
+});
+
 describe('isOperatorAuthored — author.login against OPERATOR_LOGINS only', () => {
   it('recognizes the repo operator (default: chalbert)', () => {
     expect(isOperatorAuthored({ author: { login: 'chalbert' } })).toBe(true);
