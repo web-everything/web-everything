@@ -12,7 +12,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import fs, { mkdtempSync, existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { readRaisedBy, raisedByFile } from '../../lib/raised-by.mjs';
 import * as raisedBy from '../../lib/raised-by.mjs';
 import { tmpdir } from 'node:os';
@@ -33,7 +33,7 @@ import { fileIntoBatch } from '../card-batch-file.mjs';
 import { resolvePreventionBatchSettings } from '../../lib/card-batch-settings.mjs';
 import { loadCardBatchPolicy } from '../../lib/card-batch-policy.mjs';
 import { removeFiledCards, salvageLaneCards } from '../../lib/lane-card-salvage.mjs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { QUESTION_HASH } from '../codex-audit.mjs';
 
 const landPreventionCard = (input, deps) => realLandPreventionCard(input, {
@@ -1132,6 +1132,27 @@ describe('runLandPreventionCardCli — exit-code mapping', () => {
     });
     expect(code).toBe(1);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe('a child of the landing job writes nothing into the job log', () => {
+  // A real parent process, so that its own stderr is what is read. Made-up values only.
+  it.each(['{}', "{ stdio: 'inherit' }"])('a failing child leaves only the kind, also with %s', opts => {
+    const module = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'land-prevention-card.mjs')).href;
+    const child = "process.stderr.write('db_password=madeupvalue'); process.exit(1)";
+    const parent = `import { defaultExec, failureKind } from ${JSON.stringify(module)};
+      try { defaultExec(process.execPath, ['-e', ${JSON.stringify(child)}], ${opts}); }
+      catch (e) { process.stderr.write('kind=' + failureKind(e)); }`;
+    const log = spawnSync(process.execPath, ['--input-type=module', '-e', parent], { encoding: 'utf8' }).stderr;
+    expect(log).toContain('kind=');
+    expect(log).not.toContain('madeupvalue');
+  });
+
+  it('the retraction comment is posted with the child piped', () => {
+    const seen = [];
+    postLandingRetraction({ repo: 'o/r', pr: '7', headSha: 'a'.repeat(40), session: 's', result: { step: 'verify', reason: 'check' } },
+      { exec: (_c, _a, o) => seen.push(o), write: () => {} });
+    expect(seen).toEqual([{ encoding: 'utf8', stdio: 'pipe' }]);
   });
 });
 
