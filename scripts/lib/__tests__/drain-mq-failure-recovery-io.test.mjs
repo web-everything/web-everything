@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { createDrainMqFailureRecoveryIo, routeMqFailureOnHold, createMqFailureRouteQueue } from '../drain-mq-failure-recovery-io.mjs';
 import { createMqFailureLedger } from '../mq-failure-ledger.mjs';
@@ -85,7 +86,7 @@ describe('drain MQ failure production adapter', () => {
     expect(writes).toHaveLength(2);
     const comment = writes.find(([, args]) => args[0] === 'pr' && args[1] === 'comment');
     const body = comment[2].input;
-    expect(parseMqFailureRoute({ comment: { body, author: { login: 'chalbert' } }, expected: identity }))
+    expect(parseMqFailureRoute({ comment: { body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }, expected: identity }))
       .toMatchObject({ ...identity, failedJobs: ['unit'], testFiles: ['tests/widget.test.mjs'], complete: true, stale: false });
     const runCall = f.exec.mock.calls.find(([, args]) => args.some(arg => arg.includes('/actions/runs?')));
     expect(runCall[1].join(' ')).toContain(`head_sha=${mergeHead}`);
@@ -127,7 +128,7 @@ describe('drain MQ failure production adapter', () => {
       '\u001b[31mAssertionError: expected false\u001b[0m',
     ].join('\n'));
     const comment = f.writes().find(([, args]) => args[0] === 'pr' && args[1] === 'comment');
-    expect(parseMqFailureRoute({ comment: { body: comment[2].input, author: { login: 'chalbert' } }, expected: identity }))
+    expect(parseMqFailureRoute({ comment: { body: comment[2].input, author: { login: 'chalbert', ...gqlAccount('chalbert') } }, expected: identity }))
       .toMatchObject({ failedJobs: ['unit'], testFiles: ['tests/widget.test.mjs'], complete: true });
   });
 
@@ -200,7 +201,7 @@ describe('drain proven real failure routing', () => {
     expect(f.writes()).toHaveLength(2);
     const comment = f.writes().find(([, args]) => args[0] === 'pr' && args[1] === 'comment');
     const route = parseMqFailureRoute({ expected: identity, comment: {
-      body: comment[2].input, author: { login: 'chalbert' },
+      body: comment[2].input, author: { login: 'chalbert', ...gqlAccount('chalbert') },
     } });
     expect(route).toMatchObject({ ...identity, complete: false, failureProven: true, failedJobs: ['unit'],
       testFiles: ['tests/widget.test.mjs'], assertions: expect.arrayContaining(['FAIL unidentified failing test', 'AssertionError: expected false']) });
@@ -452,7 +453,7 @@ function expectUnknown(e) {
 function routeBody(f, expected = f.identity) {
   const comment = f.writes().find(([, args]) => args[0] === 'pr' && args[1] === 'comment');
   expect(comment).toBeDefined();
-  return parseMqFailureRoute({ expected, comment: { body: comment[2].input, author: { login: 'chalbert' } } });
+  return parseMqFailureRoute({ expected, comment: { body: comment[2].input, author: { login: 'chalbert', ...gqlAccount('chalbert') } } });
 }
 
 describe('cancelled rerun adapter contract T1-T31', () => {

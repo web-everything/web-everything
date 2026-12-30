@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { buildMissingRunCandidates, buildMissingRunComment, isStalledPartialRollup } from '../main-red-recovery.mjs';
 import { defaultReadHeadRuns, sweepMissingRunRecovery, triggerCiForPr } from '../ci-red-recovery-watch.mjs';
@@ -42,7 +43,7 @@ describe('required ruleset context startup failures use missing-run push recover
       readOpenPrs: () => [value], readRequiredContexts: () => CLASSIC, readAttributedRequiredChecks: () => REQUIRED,
       readHeadRuns, readPush: () => null, readHeadCommittedAt: () => '2026-11-08T00:00:00Z',
       readComments: () => ['old-head-1', 'old-head-2', ...Array(currentAttempts).fill(HEAD)].map(headSha => ({
-        viewerDidAuthor: true, body: buildMissingRunComment({ headSha }),
+        viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment({ headSha }),
       })),
       maxRetriesPerSha: 2, maxRetriesPerPr: 2, trigger, postComment: vi.fn(), clearLabel: vi.fn(),
     });
@@ -92,7 +93,7 @@ describe('required ruleset context startup failures use missing-run push recover
   it.each([0, 1, 2])('uses the current-head budget with two old-head comments and %s current-head attempts', attempts => {
     const value = pr();
     const comments = ['old-head-1', 'old-head-2', ...Array(attempts).fill(HEAD)].map(headSha => ({
-      viewerDidAuthor: true, body: buildMissingRunComment({ headSha }),
+      viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment({ headSha }),
     }));
     const trigger = vi.fn(() => ({ ok: true, action: 'pull-request-push' }));
     const postComment = vi.fn();
@@ -177,7 +178,7 @@ describe('required ruleset context startup failures use missing-run push recover
       checkClaim, readPush: () => null,
       readHeadCommittedAt: () => '2026-11-08T00:00:00Z', readComments: () => comments,
       maxRetriesPerSha: 1, maxRetriesPerPr: 1, trigger,
-      postComment: (_, facts) => comments.push({ viewerDidAuthor: true, body: buildMissingRunComment(facts) }),
+      postComment: (_, facts) => comments.push({ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment(facts) }),
       clearLabel: vi.fn(() => true), restack: vi.fn(() => { throw new Error('must use the push path'); }),
     };
     const first = sweepMissingRunRecovery(options);

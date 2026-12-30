@@ -1,3 +1,4 @@
+import { restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -375,8 +376,8 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
         category: 'edge-case', impactIfUnfixed: impact, file: 'scripts/x.mjs', line: 3 + index,
         confirmedByRecheck: true, recheckReason: 'real', ...finding })) : [] });
     return [
-      { user: { login: 'web-everything' }, body, created_at: '2026-10-10T02:04:41Z' },
-      { user: { login: 'web-everything' }, created_at: '2026-10-10T02:05:00Z',
+      { user: { login: 'web-everything', ...restAccount('web-everything') }, body, created_at: '2026-10-10T02:04:41Z' },
+      { user: { login: 'web-everything', ...restAccount('web-everything') }, created_at: '2026-10-10T02:05:00Z',
         body: redTeamGateMarker(pr, rev, outcome, redTeamResultId(parseRedTeamComment(body))) },
     ];
   };
@@ -394,7 +395,7 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
     const { kept, held } = await gateReadyItems(original, r, {
       gh: gate({ headRefOid: head, labels: [] }, [...gateComments({ pr: 6239, outcome, broken: true }),
         // The operator reply clears humanReviewHold, but is no explicit gate pass.
-        { user: { login: 'chalbert' }, body: 'Please continue', created_at: '2026-10-10T02:06:00Z' }]), log: () => {},
+        { user: { login: 'chalbert', ...restAccount('chalbert') }, body: 'Please continue', created_at: '2026-10-10T02:06:00Z' }]), log: () => {},
     });
     expect(held).toEqual([]);
     expect(kept).toHaveLength(1);
@@ -415,11 +416,11 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
       'not-real': '- 1 finding(s) left advisory (#1).',
       block: '- 1 confirmed break(s) sent back to the fixer (#1).',
     };
-    const clearance = { user: { login: 'chalbert', type: 'User' }, created_at: '2026-10-10T02:07:00Z',
+    const clearance = { user: { login: 'chalbert', id: 760299, type: 'User' }, created_at: '2026-10-10T02:07:00Z',
       body: ['✅ review — `review:human` cleared via the sanctioned path', '',
         'Cleared by chalbert via `review-set-label.mjs --to=clear-human` (gate-self).', '',
         buildReviewedShaMarker(head), buildClearedHumanMarker('chalbert')].join('\n') };
-    const decision = { user: { login: 'chalbert', type: 'User' }, created_at: '2026-10-10T02:06:00Z',
+    const decision = { user: { login: 'chalbert', id: 760299, type: 'User' }, created_at: '2026-10-10T02:06:00Z',
       body: `${redTeamGateMarker(5768, head, `operator-${ruling}`, id)}\n${lines[ruling]}` };
     const comments = [res, record, ...(ruling === 'clear-human' ? [clearance] : [decision])];
     // A block continues to win even over a later clear-human ceremony.
@@ -441,7 +442,7 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
   it('keeps your review for a clearance that names the round-cap record it saw', async () => {
     const r = { ready: [{ repo, number: 5768, title: 't', command: 'human merge' }] };
     const [res, record] = gateComments({ outcome: GATE_OUTCOMES.ROUND_CAP, broken: true });
-    const clearance = { user: { login: 'chalbert', type: 'User' }, created_at: '2026-10-10T02:07:00Z',
+    const clearance = { user: { login: 'chalbert', id: 760299, type: 'User' }, created_at: '2026-10-10T02:07:00Z',
       body: ['\u2705 review \u2014 `review:human` cleared via the sanctioned path', '',
         'Cleared by chalbert via `review-set-label.mjs --to=clear-human` (gate-self).', '',
         buildReviewedShaMarker(head), `${buildClearedHumanMarker('chalbert')} ${buildClearedSeenMarker('IC_cap')}`].join('\n') };
@@ -457,7 +458,7 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
     vi.stubEnv('WE_RED_TEAM_OPERATOR_RULINGS_ANY_STATE', 'false');
     const r = { ready: [{ repo, number: 5768, title: 'two breaks' }] };
     const [res, record] = gateComments({ outcome: GATE_OUTCOMES.ROUND_CAP, broken: true, count: 2 });
-    const decision = { user: { login: 'chalbert', type: 'User' }, created_at: '2026-10-10T02:06:00Z',
+    const decision = { user: { login: 'chalbert', id: 760299, type: 'User' }, created_at: '2026-10-10T02:06:00Z',
       body: `${redTeamGateMarker(5768, head, 'operator-card', redTeamResultId(parseRedTeamComment(res.body)))}\n` +
         `- ${indices.length} finding(s) carded by the operator to \`we:backlog/follow-up.md\` (${indices.map(i => `#${i}`).join(', ')}).` };
     const { kept } = await gateReadyItems(itemsFromReport(r), r, {
@@ -507,8 +508,8 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
         findings: [{ summary: 'confirmed break', category: 'edge-case', impactIfUnfixed: 'broken', file: 'scripts/x.mjs', line: 3,
           confirmedByRecheck: true, recheckReason: 'real', findingClass: 'theoretical-race', classBasis: 'needs a rare race' }] });
       const id = redTeamResultId(parseRedTeamComment(body));
-      const comments = [{ user: { login: 'web-everything' }, body, created_at: '2026-10-10T02:04:41Z' },
-        { user: { login: 'web-everything' }, created_at: '2026-10-10T02:05:00Z',
+      const comments = [{ user: { login: 'web-everything', ...restAccount('web-everything') }, body, created_at: '2026-10-10T02:04:41Z' },
+        { user: { login: 'web-everything', ...restAccount('web-everything') }, created_at: '2026-10-10T02:05:00Z',
           body: `${redTeamGateMarker(5768, head, GATE_OUTCOMES.CARD_QUEUED, id)}\n- 1 finding(s) filed as a follow-up card (#1).` }];
       expect(await kind(comments, readPolicy)).toBe('confirmed-break-owed-send-back');
     });
@@ -517,8 +518,8 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
         findings: [{ summary: 'confirmed break', category: 'edge-case', impactIfUnfixed: 'degraded', file: 'scripts/x.mjs', line: 3,
           confirmedByRecheck: true, recheckReason: 'real', findingClass: 'theoretical-race', classBasis: 'needs a rare race' }] });
       const id = redTeamResultId(parseRedTeamComment(body));
-      const comments = [{ user: { login: 'web-everything' }, body, created_at: '2026-10-10T02:04:41Z' },
-        { user: { login: 'web-everything' }, created_at: '2026-10-10T02:05:00Z',
+      const comments = [{ user: { login: 'web-everything', ...restAccount('web-everything') }, body, created_at: '2026-10-10T02:04:41Z' },
+        { user: { login: 'web-everything', ...restAccount('web-everything') }, created_at: '2026-10-10T02:05:00Z',
           body: `${redTeamGateMarker(5768, head, GATE_OUTCOMES.CARD_QUEUED, id)}\n- 1 finding(s) filed as a follow-up card (#1).` }];
       expect(await kind(comments, () => { throw new Error('unreadable'); })).toBe('confirmed-break-owed-send-back');
       expect(await kind(comments, () => cardPolicy)).toBe('needs-you');
@@ -676,7 +677,7 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
     it('a card-queued record for an older head does not settle the current head', async () => {
       const [res] = gateComments({ broken: true, impact: 'degraded' });
       const id = redTeamResultId(parseRedTeamComment(res.body));
-      const old = { user: { login: 'web-everything' }, created_at: '2026-10-10T02:05:00Z',
+      const old = { user: { login: 'web-everything', ...restAccount('web-everything') }, created_at: '2026-10-10T02:05:00Z',
         body: `${redTeamGateMarker(5768, '2'.repeat(40), GATE_OUTCOMES.CARD_QUEUED, id)}\n- 1 finding(s) filed as a follow-up card (#1).` };
       expect(await kind([res, old], () => cardPolicy)).toBe('confirmed-break-owed-send-back');
     });
@@ -893,7 +894,7 @@ describe('gateReadyItems: "your review" is re-checked against the live PR (#5768
   it('the real fix-claim lease overrides the comment heuristic (expired lease = not claimed; live lease = claimed)', async () => {
     const created_at = new Date(Date.now() - 600000).toISOString();
     const body = '🔒 conveyor fix-begin — fix claim held';
-    const gh = async (_f, args) => (args[0] === 'api' ? JSON.stringify([[{ user: { login: 'plateau-worker[bot]' }, body, created_at }, ...gateComments()]]) : JSON.stringify({ headRefOid: head, labels: [] }));
+    const gh = async (_f, args) => (args[0] === 'api' ? JSON.stringify([[{ user: { login: 'plateau-worker[bot]', ...restAccount('plateau-worker[bot]') }, body, created_at }, ...gateComments()]]) : JSON.stringify({ headRefOid: head, labels: [] }));
     const live = await gateReadyItems(items(), report, { gh, log: () => {}, fixClaimLive: () => true });
     expect(live.held[0].reasons).toEqual(['a fix claim is open']);
     const expired = await gateReadyItems(items(), report, { gh, log: () => {}, fixClaimLive: () => false });

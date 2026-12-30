@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { NO_PROMPT_COMMAND_RULES } from '../../lib/no-prompt-command-rules.mjs';
 import { boundedCiLogTail } from '../../lib/ci-log-evidence.mjs';
 import { FENCED_DATA_RULE } from '../../lib/mandate-fence.mjs';
@@ -325,7 +326,7 @@ describe('runFixCli', () => {
         return m.io.run(cmd, args, opts);
       };
       const io = { ...m.io, run, pendingRearm, readComments: async () => [
-        ...comments, ...m.posted.map(body => ({ author: { login: 'web-everything' }, body })),
+        ...comments, ...m.posted.map(body => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body })),
       ] };
       expect((await runFixCli(argv, io)).code).toBe(1);
       expect(m.posted).toHaveLength(1);
@@ -358,7 +359,7 @@ describe('runFixCli', () => {
       .mockResolvedValueOnce(comments).mockRejectedValue(new Error('thread unavailable'));
     const rearmAttempt = vi.fn();
     if (failure === 're-arm failed') {
-      m.io.readComments.mockResolvedValue([...comments, { author: { login: 'web-everything' },
+      m.io.readComments.mockResolvedValue([...comments, { author: { login: 'web-everything', ...gqlAccount('web-everything') },
         body: `## Fix evidence\n\nHead: \`${'b'.repeat(40)}\`\n<!-- addresses-operator-send-back: 1001 -->` }]);
       const run = m.io.run;
       m.io.run = (cmd, args, opts) => {
@@ -749,7 +750,7 @@ describe('runFixCli', () => {
   async function assertCiHealNoChange(head) {
     const m = mk([head, head]);
     const reviewOnly = 'REVIEW_ONLY_SNAPSHOT_TEXT';
-    const readComments = vi.fn(async () => [{ author: { login: 'web-everything' }, createdAt: '2026-01-01',
+    const readComments = vi.fn(async () => [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-01-01',
       body: `🔁 review — changes requested\n${reviewOnly}` }]), appendLoopRow = vi.fn();
     const readNoCodeSnapshot = vi.fn(() => { throw Error('CI-heal must not read review authorization'); });
     const write = vi.fn();
@@ -2907,8 +2908,8 @@ describe('acquire launcher diagnostics', () => {
 });
 
 it('routes a repeated finding from the Claude fixer to the mechanical launcher', () => {
-  const finding = { author: { login: 'web-everything' }, body: '🔁 review — changes requested\n### Findings (1)\n**correctness/bug** (1)\n- `a.mjs:10` — repeated bug' };
-  const comments = [finding, { author: { login: 'web-everything' }, body: '🔓 conveyor fix-end' }, finding];
+  const finding = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: '🔁 review — changes requested\n### Findings (1)\n**correctness/bug** (1)\n- `a.mjs:10` — repeated bug' };
+  const comments = [finding, { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: '🔓 conveyor fix-end' }, finding];
   const spawnBorrowed = vi.fn(() => 'pid:4242'), spawnAgent = vi.fn();
   const out = dispatchFix({ pr: 7, itemNum: '7', lane: 2, laneRef: 'lane/7-x', scope: ['we:a.mjs'], headRefOid: 'a'.repeat(40) }, {
     root: '/repo', repo: 'we', executorDecision: { executor: 'claude', source: 'test' },
@@ -2923,9 +2924,9 @@ it('routes a repeated finding from the Claude fixer to the mechanical launcher',
 });
 
 it('keeps infrastructure stalls and distinct em-dash findings on the ordinary executor route', () => {
-  const review = summary => ({ author: { login: 'web-everything' }, body: `🔁 review — changes requested\n### Findings (1)\n**correctness/bug** (1)\n- \`a.mjs:10\` — ${summary}` });
-  const end = infraStall => ({ author: { login: 'web-everything' }, body: buildFixEndComment({ who: 'fix-7', infraStall }) });
-  for (const prefix of [[], [{ author: { login: 'chalbert' }, body: `scope-baseline: ${'b'.repeat(40)}` }]]) {
+  const review = summary => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `🔁 review — changes requested\n### Findings (1)\n**correctness/bug** (1)\n- \`a.mjs:10\` — ${summary}` });
+  const end = infraStall => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildFixEndComment({ who: 'fix-7', infraStall }) });
+  for (const prefix of [[], [{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `scope-baseline: ${'b'.repeat(40)}` }]]) {
     for (const history of [[review('same bug'), end(true), review('same bug')],
       [review('ID validation is wrong — whitespace-only IDs are accepted'), end(false),
         review('ID validation is wrong — valid Unicode IDs are rejected')],

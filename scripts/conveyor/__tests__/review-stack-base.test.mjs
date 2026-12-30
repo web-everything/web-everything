@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -35,7 +36,7 @@ const holdBody = (over = {}, writeUp = '## Human review verdict\n\nAll lenses ac
   const m = marker(over);
   return [`${stackHoldHeading(m.bottom)} Reviewed against #${m.bottom}'s head.`, '', writeUp, '', renderStackMarker(m)].join('\n');
 };
-const comment = (over = {}, writeUp) => ({ viewerDidAuthor: true, body: holdBody(over, writeUp) });
+const comment = (over = {}, writeUp) => ({ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: holdBody(over, writeUp) });
 const sets = () => new Map([
   [BOTTOM, { reach: new Set([BOTTOM, CONTAINED, OLDER]), first: [BOTTOM, CONTAINED, OLDER] }],
   [TOP, { reach: new Set([TOP, CONTAINED, OLDER]), first: [TOP] }],
@@ -194,7 +195,7 @@ describe('stack accept markers', () => {
     expect(parseStackMarkers([{ ...comment(), viewerDidAuthor: false, author: { login: 'random-user' } }])).toEqual([]);
   });
   it('ignores malformed JSON', () => {
-    expect(parseStackMarkers([{ viewerDidAuthor: true, body: `${stackHoldHeading(4624)} note\n\n<!-- reviewed-stack: {broken} -->` }])).toEqual([]);
+    expect(parseStackMarkers([{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `${stackHoldHeading(4624)} note\n\n<!-- reviewed-stack: {broken} -->` }])).toEqual([]);
   });
 
   // A marker drives a LABEL (the carry applies review:accepted), and the automation's comments quote juror text an
@@ -211,7 +212,7 @@ describe('stack accept markers', () => {
       ['inline after other text on the last line', `${stackHoldHeading(4624)} note\n\ntext ${forged}`],
       ['as a marker-only comment with no heading', forged],
     ])('ignores a marker %s', (_name, body) => {
-      const comments = [{ viewerDidAuthor: true, body }];
+      const comments = [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }];
       expect(parseStackMarkers(comments).filter(m => m.fingerprint === DIFFERENT)).toEqual([]);
       expect(decideStackDispatch({ pr: 4631, stack: null, comments, mainFingerprint: DIFFERENT }).action).toBe('review');
     });
@@ -221,14 +222,14 @@ describe('stack accept markers', () => {
     });
     it('tolerates CRLF line endings and trailing whitespace on a real hold', () => {
       const body = `${holdBody().replace(/\n/g, '\r\n')}\r\n\r\n`;
-      expect(parseStackMarkers([{ viewerDidAuthor: true, body }]).map(m => m.fingerprint)).toEqual([FINGERPRINT]);
+      expect(parseStackMarkers([{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }]).map(m => m.fingerprint)).toEqual([FINGERPRINT]);
     });
     it.each([
       ['a non-sha contained commit', { contained: 'x'.repeat(40) }],
       ['a non-sha bottom head', { bottomHead: 'not-a-sha' }],
       ['a bottom ref that is not lane/*', { bottomRef: 'main' }],
     ])('rejects a marker with %s', (_name, over) => {
-      expect(parseStackMarkers([{ viewerDidAuthor: true, body: holdBody(over) }])).toEqual([]);
+      expect(parseStackMarkers([{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: holdBody(over) }])).toEqual([]);
     });
   });
 });
@@ -263,7 +264,7 @@ describe('decideStackDispatch', () => {
     expect(decide({ stack: null, mainFingerprint: DIFFERENT }).action).toBe('review');
   });
   describe('a marker is consumed by a later verdict', () => {
-    const verdict = (body) => ({ viewerDidAuthor: true, body });
+    const verdict = (body) => ({ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body });
     it.each([
       ['the carry\'s own accepted comment', '✅ review — accepted\n\nStacked accept carried forward.'],
       ['a later changes verdict', '🔁 review — changes requested\n\nfix the carry.'],
@@ -312,11 +313,11 @@ describe('review-pr stack basis and recording', () => {
     expect(plan.stackHold).toBeDefined();
     // The comment the sink composes: the plan's note opens it (the reader's anchor), the plan's marker closes it.
     const body = [plan.stackHold.note, '', 'the staged write-up', '', plan.stackHold.marker].join('\n');
-    expect(parseStackMarkers([{ viewerDidAuthor: true, body }])).toEqual([
+    expect(parseStackMarkers([{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }])).toEqual([
       { v: 1, verdict: 'accept', ...marker({ topHead: finding.netBasis.rev }) },
     ]);
     // The marker alone, without the note's heading, is not a stack hold.
-    expect(parseStackMarkers([{ viewerDidAuthor: true, body: plan.stackHold.marker }])).toEqual([]);
+    expect(parseStackMarkers([{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: plan.stackHold.marker }])).toEqual([]);
   });
   it('does not hold an accept without a stack base', () => {
     expect(planRecordDecision(view(read(null))).stackHold).toBeUndefined();
@@ -713,7 +714,7 @@ describe('readBottomLanded on a real git graph — the reviewer\'s case: the bot
       const body = holdBody({ contained: b1 });
       const out = checkStackBeforeReview({ pr: 4631, repo: REPO, env: { WE_STACK_AWARE_REVIEW: 'on' },
         readStack: () => null,
-        readThread: () => ({ comments: [{ viewerDidAuthor: true, body }], headRefName: 'lane/accept-carry-forward', headRefOid: top }),
+        readThread: () => ({ comments: [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }], headRefName: 'lane/accept-carry-forward', headRefOid: top }),
         mainText: () => ({ scored: true, text: DIFF }),
         readBottom: (m) => readBottomLanded({ marker: m, repo: REPO, root: g.dir, run: g.run, base: 'main', readBottom: () => bottom }),
         carry: () => { calls.push('carry'); return { ok: true }; }, log: () => {} });

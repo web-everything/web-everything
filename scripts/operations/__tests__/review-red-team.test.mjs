@@ -3,6 +3,7 @@
  * Claude re-checks its claims; a confirmed break is a miss for the accepting seat and the builder. No real codex,
  * agy, claude, git or GitHub process: every effect is a fake.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync } from 'node:fs';
@@ -251,7 +252,7 @@ describe('x00g3tt — the red team fires on ACCEPT only', () => {
     expect(redTeamAlreadyRan(prior, 5, REV, REPO)).toBe(true);
     expect(redTeamAlreadyRan(prior, 5, 'c'.repeat(40), REPO)).toBe(false);
     // The pass finished (its comment is up), so nothing is owed. When the comment is missing, see the resume tests.
-    const { io, calls } = fakeIo({ readRecords: () => prior, listComments: () => [{ body: redTeamMarker(5, REV), author: { login: 'web-everything' } }] });
+    const { io, calls } = fakeIo({ readRecords: () => prior, listComments: () => [{ body: redTeamMarker(5, REV), author: { login: 'web-everything', ...gqlAccount('web-everything') } }] });
     expect((await runRedTeam({ pr: 5, repo: REPO, lanePath: '/lane', loopPayload: payload('accept'), env: {} }, io)).status).toBe('already-ran');
     expect(calls.some((c) => c[0] === 'seat' || c[0] === 'post')).toBe(false);
   });
@@ -416,10 +417,10 @@ describe('x00g3tt — the ONE advisory comment, deduped by a trusted marker', ()
 
   it('a trusted marker already there dedups; a forged one from another login does not', async () => {
     const body = `${redTeamMarker(5, REV)}\nold`;
-    expect(redTeamCommentPosted([{ body, author: { login: 'web-everything' } }], 5, REV)).toBe(true);
+    expect(redTeamCommentPosted([{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }], 5, REV)).toBe(true);
     expect(redTeamCommentPosted([{ body, author: { login: 'mallory' } }], 5, REV)).toBe(false);
     expect(redTeamCommentPosted([body], 5, REV)).toBe(false);
-    const { io, calls } = fakeIo({ listComments: () => [{ body, author: { login: 'web-everything' } }] });
+    const { io, calls } = fakeIo({ listComments: () => [{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] });
     expect((await runRedTeam({ pr: 5, repo: REPO, lanePath: '/lane', loopPayload: payload('accept'), env: {} }, io)).comment.status).toBe('deduped');
     expect(calls.some((c) => c[0] === 'post')).toBe(false);
   });
@@ -448,7 +449,7 @@ describe('x00g3tt — the ONE advisory comment, deduped by a trusted marker', ()
 describe('x00g3tt — a clean seat row never strands an unfinished effect (PR #2735 review)', () => {
   const DELEGATED = `Claims: adds a guard.\n\n${buildDelegationMarker({ provider: 'codex', model: 'gpt-6-astra', taskType: 'bugfix' })}`;
   const run = (io, over = {}) => runRedTeam({ pr: 5, repo: REPO, lanePath: '/lane', loopPayload: payload('accept'), env: {}, ...over }, io);
-  const trustedMarker = () => [{ body: `${redTeamMarker(5, REV)}\nold`, author: { login: 'web-everything' } }];
+  const trustedMarker = () => [{ body: `${redTeamMarker(5, REV)}\nold`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
 
   it('resumes a completed zero-finding row for PR 5848 and posts its missing comment', async () => {
     const rev = 'bc0ffddd262712cf405cafbf7e8118b335c267ff';

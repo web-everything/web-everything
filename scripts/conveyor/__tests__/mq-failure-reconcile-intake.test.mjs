@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -134,7 +135,7 @@ describe('mq failure integration completeness', () => {
       number: identity.pr, state: 'OPEN', headRefName: 'lane/mq-recovery', headRefOid: identity.head,
       labels: [{ name: 'review:changes' }], mergeStateStatus: 'CLEAN',
       statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'success' }],
-      comments: [{ body, author: { login: 'chalbert' } }],
+      comments: [{ body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }],
       files: [{ path: 'src/unrelated.mjs' }],
     };
     for (const filesComplete of [undefined, false, true]) {
@@ -163,7 +164,7 @@ describe('mq failure integration completeness', () => {
     expect(evidence).toMatchObject({ complete: false,
       failedJobs: ['outside-diff tests', 'unidentified failing tests'], testFiles: ['tests/widget.test.mjs'] });
     const parsed = parseMqFailureRoute({ expected: identity,
-      comment: { body: buildMqFailureRoute({ ...identity, ...evidence }), author: { login: 'chalbert' } } });
+      comment: { body: buildMqFailureRoute({ ...identity, ...evidence }), author: { login: 'chalbert', ...gqlAccount('chalbert') } } });
     const input = { ...identity, route: parsed, changedFiles };
     expect(classifyMqFailureIntake(input)).toBe('fix');
     expect(admitMqFailureRoute(input)).toMatchObject({ kind: 'fix', recoveryAction: 'fix', evidence });
@@ -229,7 +230,7 @@ describe('mq failure production changed-files intake', () => {
       const pr = { number: identity.pr, state: 'OPEN', headRefName: 'topic', headRefOid: identity.head,
         labels: [{ name: 'review:changes' }], mergeStateStatus: 'CLEAN',
         statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'success' }],
-        comments: [{ body, author: { login: 'chalbert' } }], files: [{ path: 'src/unrelated.mjs' }] };
+        comments: [{ body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }], files: [{ path: 'src/unrelated.mjs' }] };
       const readHead = vi.fn(() => identity.head);
       if (mode === 'head changed before') readHead.mockReturnValue('c'.repeat(40));
       if (mode === 'head changed during') readHead.mockReturnValueOnce(identity.head).mockReturnValue('c'.repeat(40));
@@ -273,7 +274,7 @@ const routedPr = (overrides = {}) => ({
   number: identity.pr, state: 'OPEN', headRefName: 'lane/mq-recovery', headRefOid: identity.head,
   labels: [{ name: 'review:changes' }], mergeStateStatus: 'CLEAN',
   statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'success' }],
-  comments: [{ body: buildMqFailureRoute({ ...route, repo: wePrRepo }), author: { login: 'chalbert' } }],
+  comments: [{ body: buildMqFailureRoute({ ...route, repo: wePrRepo }), author: { login: 'chalbert', ...gqlAccount('chalbert') } }],
   files: [{ path: 'src/unrelated.mjs' }], filesComplete: true, ...overrides,
 });
 const plan = (pr, extra = {}) => planReconcile({ repo: 'we', prs: [pr], agents: [], durableCounts: {}, ...extra });

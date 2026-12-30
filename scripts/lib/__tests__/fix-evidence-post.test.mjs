@@ -1,11 +1,12 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { buildFixEvidenceComment, isConcreteCitation, parseEvidenceCitations, sendBackItems, renderRequiredCitations } from '../fix-evidence-post.mjs';
 import { openOperatorSendBacks } from '../operator-send-backs.mjs';
 
 const head = 'b'.repeat(40);
 const comments = [
-  { id: '1001', author: { login: 'chalbert' }, body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nat head aaaaaaa\n1. Keep cursor\n2) Keep selection' },
-  { id: '1002', author: { login: 'chalbert' }, body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nat head aaaaaaa\nKeep focus' },
+  { id: '1001', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nat head aaaaaaa\n1. Keep cursor\n2) Keep selection' },
+  { id: '1002', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\nat head aaaaaaa\nKeep focus' },
 ];
 const openSendBacks = openOperatorSendBacks({ comments, headRefOid: head });
 const evidenceText = '- send-back 1001 item 1: src/cursor.mjs:12\n- send-back 1001 item 2: scripts/x/__tests__/y.test.mjs:24\n- send-back 1002 item 1: src/focus.mjs:3';
@@ -14,7 +15,7 @@ const build = (extra = {}) => buildFixEvidenceComment({ openSendBacks, evidenceT
 const longReaderSendBack = () => {
   const tail = '\n2. Keep selection\n3. Keep focus';
   const text = 'at head aaaaaaa\n1. Keep cursor\n'.padEnd(5121 - tail.length, 'x') + tail;
-  const comment = { id: '1001', author: { login: 'chalbert' },
+  const comment = { id: '1001', author: { login: 'chalbert', ...gqlAccount('chalbert') },
     body: `🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.\n\n${text}` };
   return { comment, item: openOperatorSendBacks({ comments: [comment], headRefOid: head })[0] };
 };
@@ -159,7 +160,7 @@ describe('fix evidence publication', () => {
     expect(result.body.match(/<!-- addresses-operator-send-back: 1002 -->/g)).toHaveLength(1);
     expect(result.body).toContain(`Citations\n${evidenceText}`);
     expect(openOperatorSendBacks({ headRefOid: head, comments: [...comments,
-      { author: { login: 'web-everything' }, body: result.body }] })).toEqual([]);
+      { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: result.body }] })).toEqual([]);
   });
   it('withholds the entire body when one item is uncited', () => {
     expect(build({ evidenceText: evidenceText.replace(/^- send-back 1001 item 2:.*\n/m, '') }))

@@ -4,6 +4,7 @@
  *   finding on the live head"). The tool now lists them under `disputed` (with the disputed block's id), accepts
  *   `--finding` (+ `--supersedes`) for them, and names the block. Replays the exact live thread (fixture).
  */
+import { gqlAccount, numberOurAccounts } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -26,14 +27,14 @@ const asGenuineDispute = (fx) => ({ ...fx, comments: fx.comments.map((c) => {
   const toCard = (x) => (x.result === 'not-real' ? { ...x, result: 'card', card: DEFERRAL_CARD } : x);
   return { ...c, body: renderReferralRecord({ ...rec, rulings: rec.rulings.map(toCard), ...(rec.carried ? { carried: rec.carried.map(toCard) } : {}) }) };
 }) });
-const recorded = JSON.parse(readFileSync(join(dir, 'pr-4361-live-disputed.json'), 'utf8'));
+const recorded = numberOurAccounts(JSON.parse(readFileSync(join(dir, 'pr-4361-live-disputed.json'), 'utf8')));
 const fx = asGenuineDispute(recorded);
 const CARD = { requested: 'xidoch3', ref: 'we:backlog/x.md@pr4427', readable: true };
 const BLOCK = 'review-pr-818f371c-ad92-48f4-909e-c0a52de29c37:0';
 const LOC = 'scripts/conveyor/build-dispatch-orphan-adopt.mjs:393';
 const o = openReferralFindings({ comments: fx.comments, repo: fx.repo, pr: fx.pr, head: fx.headRefOid, body: fx.body,
   createdAt: fx.createdAt, cardReadable: () => true });
-const read = { identity: { login: 'chalbert', type: 'User' }, head: fx.headRefOid, open: o.open, ruled: o.ruled, disputed: o.disputed, malformed: o.malformed, card: CARD,
+const read = { identity: { login: 'chalbert', type: 'User', id: 760299 }, head: fx.headRefOid, open: o.open, ruled: o.ruled, disputed: o.disputed, malformed: o.malformed, card: CARD,
   now: '2026-10-08T11:30:00.000Z', clearerId: 's' };
 const input = (extra = {}) => ({ repo: fx.repo, pr: fx.pr, finding: LOC, ruling: 'card', actor: 'chalbert', channel: 'chat',
   reason: 'Card', ...extra });
@@ -51,7 +52,7 @@ describe('live #4361: the disputed block is a valid supersede target', () => {
   it('--finding for the disputed finding alone supersedes its block, and the dispute clears', () => {
     const plan = planOperatorRuling(read, input());
     expect(plan.supersedes).toEqual([BLOCK]);
-    const after = [...fx.comments, { author: { login: 'chalbert' }, createdAt: read.now, body: plan.body }];
+    const after = [...fx.comments, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: read.now, body: plan.body }];
     expect(ignoredRulings(prOf(after))).toBeNull();
   });
   it('--finding with an explicit --supersedes works too', () => {

@@ -1,5 +1,6 @@
 // @vitest-environment node
 // (node: the carried-check writer reads its App id setting through a file: URL, as the daemon does.)
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { runReviewJob, createReviewJobIo } from '../review-job.mjs';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
@@ -27,7 +28,7 @@ vi.mock('../../lib/github-app-identity.mjs', async original => ({ ...await origi
 const { readFileSync: readRollbackBody } = await vi.importActual('node:fs');
 const a = 'a'.repeat(40), b = 'b'.repeat(40), p = 'c'.repeat(40);
 const checkApp = { id: 1 };
-const trusted = body => ({ author: { login: 'chalbert' }, body });
+const trusted = body => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body });
 const idleWitness = () => ({ rawWriter: { parsed: null }, seats: [], markers: { retry: false, redispatch: null } });
 // #6606: a carry needs a publishable result on the source head. This is the canonical policy-clear result, and the
 // gate decision is bound to it, as the gate records one (a carry moves only decisions made on the carried result).
@@ -55,7 +56,7 @@ describe('merge-only carry jobs', () => {
     const io = fixture(), comments = [trusted(`<!-- reviewed-sha: ${a} -->`), trusted(clearA), trusted(gateA),
       trusted(buildExitRulingMark({ repo, pr: 1, head: a, fixRounds: 0, reviewRounds: 0, key: 'review.loop.exit.PR1', setAt: '2026-12-13 12:00 ET' })),
       // Only producer-rendered, head-bound CI evidence can cross the merge proof.
-      { author: { login: 'plateau-merger' }, body: buildMqFailureRoute({ repo, pr: 1, head: a,
+      { author: { login: 'plateau-merger', ...gqlAccount('plateau-merger') }, body: buildMqFailureRoute({ repo, pr: 1, head: a,
         complete: true, failureProven: true, failedJobs: ['test'], testFiles: [], assertions: [] }) }]
       .filter((_, index) => withHeadBoundNotes || index < 3);
     comments.forEach((c, i) => { c.id = `fixture-${i}`; c.createdAt = `2026-12-13T12:0${i}:00Z`; });
@@ -351,7 +352,7 @@ describe('merge-only carry jobs', () => {
       if (kind === 'head') e.headSha = p;
       if (kind === 'hold') e.labels.push('review:human');
       if (kind === 'unknown comment') e.comments.push(trusted('Do not merge'));
-      if (kind === 'unbound queue removal') e.comments.push({ author: { login: 'plateau-merger' }, body: 'Removed from the merge queue: CI FAILURE.' });
+      if (kind === 'unbound queue removal') e.comments.push({ author: { login: 'plateau-merger', ...gqlAccount('plateau-merger') }, body: 'Removed from the merge queue: CI FAILURE.' });
       if (kind === 'reviews') e.reviews = null;
     } return e; };
     expect(run(io)).toMatchObject({ outcome: 'carry-refused' });
@@ -520,7 +521,7 @@ describe('review job carried check outbox wiring', () => {
         }
         if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ headRefOid: b, labels: [] });
         if (String(args).includes('/issues/1/comments'))
-          return `${JSON.stringify({ id: 'n1', url: 'u', author: { login: 'web-everything' }, body, createdAt: '2026-11-07T12:00:00Z' })}\n`;
+          return `${JSON.stringify({ id: 'n1', url: 'u', author: { login: 'web-everything', ...gqlAccount('web-everything') }, body, createdAt: '2026-11-07T12:00:00Z' })}\n`;
         if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 1 } } } } });
         if (String(args[1]).includes('/check-runs')) return JSON.stringify({ total_count: runs.length, check_runs: runs });
         if (/\/status\?/.test(String(args[1]))) return JSON.stringify({ total_count: 0, statuses: [] }); // no hold to clear
@@ -583,13 +584,13 @@ describe('cleared-head carry (#7675)', () => {
   const repo = 'web-everything/web-everything';
   const diff = 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n';
   const fingerprint = normalizeDiffFingerprint(diff);
-  const record = (id, body) => ({ id, author: { login: 'chalbert' }, body });
+  const record = (id, body) => ({ id, author: { login: 'chalbert', ...gqlAccount('chalbert') }, body });
   const clear = sha => record(`IC_clear_${sha}`, `<!-- reviewed-sha: ${sha} -->\n<!-- reviewed-diff: ${fingerprint} -->\n<!-- cleared-human: chalbert -->`);
   const advisory = () => renderRedTeamComment({ pr: 1, rev: a, provider: 'codex', model: 'fixture', findings: [],
     recheckStatus: 'complete', foldedVerdict: 'accept', findingClasses: {} });
   const thread = () => [record('IC_accept', `<!-- reviewed-sha: ${a} -->`), record('IC_advisory', advisory()), clear(a),
     { ...record('IC_carrier', buildCarryRecordBody({ fromSha: a, toSha: b, fingerprint, actor: 'chalbert', headDiffText: diff, sourceId: `IC_clear_${a}` })),
-      author: { login: 'web-everything' } }];
+      author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'cleared-head-'));
     vi.stubEnv('WE_HUMAN_CLEARANCE_MECHANICAL_CARRY', 'refuse');
@@ -717,7 +718,7 @@ describe('cleared-head carry (#7675)', () => {
       if (attempted && kind === 'unreadable recovery') throw Error('comments unreadable');
       const comments = thread();
       if (attempted) comments.push({ ...record('IC_copy', kind === 'different body' ? `${body}\nchanged` : body),
-        author: { login: kind === 'untrusted copy' ? 'stranger' : 'chalbert' } });
+        author: { login: kind === 'untrusted copy' ? 'stranger' : 'chalbert', ...gqlAccount(kind === 'untrusted copy' ? 'stranger' : 'chalbert') } });
       return { headSha: b, comments };
     });
     expect(run(io).outcome).not.toBe('carried'); expect(io.runLoop).toHaveBeenCalledOnce();

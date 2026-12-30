@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -11,7 +12,7 @@ import { redTeamGateMarker } from '../red-team-gate.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import * as mechanicalCarrySetting from '../human-clearance-mechanical-carry-setting.mjs';
 const a = 'a'.repeat(40), b = 'b'.repeat(40), p = 'c'.repeat(40);
-const comment = body => ({ author: { login: 'chalbert' }, body });
+const comment = body => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body });
 describe('verdict carry', () => {
   it('validates markers and decisions', () => {
     expect(parseVerdictCarriedMarker(buildVerdictCarriedMarker({ fromSha: a, toSha: b, patchId: p }))).toEqual({ fromSha: a, toSha: b, patchId: p });
@@ -155,7 +156,7 @@ describe('cleared-head red-team carry (#7675)', () => {
     recheckStatus: 'complete', foldedVerdict: 'accept', findingClasses: {} });
   const thread = () => [accept(a), { ...comment(advisory()), id: 'IC_advisory' }, clear(a),
     { ...comment(buildCarryRecordBody({ fromSha: a, toSha: b, fingerprint, actor: 'chalbert', headDiffText: diff,
-      sourceId: `IC_clear_${a}` })), id: 'IC_carrier', author: { login: 'web-everything' } }];
+      sourceId: `IC_clear_${a}` })), id: 'IC_carrier', author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
   const find = comments => carry.findClearedHeadCarriableVerdict({ comments, headSha: b, pr: 1 });
   const envelope = () => [buildVerdictCarriedMarker({ fromSha: a, toSha: b, patchId: p }),
     'Review verdict carried across an identical contribution.', advisory().replace(`rev=${a}`, `rev=${b}`)].join('\n');
@@ -181,7 +182,7 @@ describe('cleared-head red-team carry (#7675)', () => {
       cs.splice(2, 0, ...outcomes.map(x => comment(redTeamGateMarker(1, a, x))));
     }]),
     ['chained source', cs => { cs[1].body = `${buildVerdictCarriedMarker({ fromSha: p, toSha: a, patchId: p })}\nReview verdict carried across an identical contribution.\n${advisory()}`; }],
-    ['untrusted source', cs => { cs[1].author.login = 'stranger'; }],
+    ['untrusted source', cs => { cs[1].author = { login: 'stranger' }; }],
     ['malformed source', cs => { cs[1].body = `<!-- we:red-team-advisory pr=1 rev=${a} -->`; }],
     ['source shaped line', cs => { cs[1].body += '\n1. [confirmed] malformed'; }],
     ['absent source', cs => cs.splice(1, 1)],

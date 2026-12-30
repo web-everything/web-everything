@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { loadSameLineConflictSetting, resolveSameLineConflictSetting } from '../conflict-watch-same-line.mjs';
@@ -7,9 +8,9 @@ import { CONFLICT_FIX_COMMENT_MARKER } from '../conflict-fix-round-count.mjs';
 
 const setting = value => ({ conflictWatch: { sameLineConflict: value } });
 const labels = (...names) => names.map(name => ({ name }));
-const marker = actor => ({ body: buildStandDownComment({ actor, reason: 'conflict' }), author: { login: 'web-everything' } });
+const marker = actor => ({ body: buildStandDownComment({ actor, reason: 'conflict' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 const watcher = () => marker(WATCHER_STAND_DOWN_ACTOR);
-const supersede = () => ({ body: buildSupersedeStandDownComment({ number: 5017 }), author: { login: 'web-everything' } });
+const supersede = () => ({ body: buildSupersedeStandDownComment({ number: 5017 }), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 
 function harness({ thread = [], prLabels = labels('review:pending'), mode = 'fixer', ...overrides } = {}) {
   const order = [];
@@ -151,10 +152,10 @@ describe('same-line routing — live #5017 (2026-10-13)', () => {
     const h = harness({ thread, now, prLabels: labels('review:changes', CONFLICT_LABEL) });
     h.postFinding.mockImplementation(() => thread.push({
       body: buildConflictFindingBody({ num: 5017 }, { sameLineConflict: true }),
-      author: { login: 'web-everything' }, createdAt: new Date(h.options.now).toISOString(),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: new Date(h.options.now).toISOString(),
     }));
     h.sweep();
-    thread.push({ body: CONFLICT_FIX_COMMENT_MARKER, author: { login: 'web-everything' },
+    thread.push({ body: CONFLICT_FIX_COMMENT_MARKER, author: { login: 'web-everything', ...gqlAccount('web-everything') },
       createdAt: new Date(now + 60_000).toISOString() });
     h.options.now = now + 120_000;
     h.options.listPrs = () => [{ number: 5017, headRefName: 'lane/builder-priority',
@@ -214,7 +215,7 @@ describe('same-line routing — live #5017 (2026-10-13)', () => {
     const now = Date.parse('2026-10-13T12:00:00Z');
     const thread = scenario === 'existing finding' ? [{
       body: buildConflictFindingBody({ num: 5017 }, { sameLineConflict: true }),
-      author: { login: 'web-everything' }, createdAt: new Date(now - 60_000).toISOString(),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: new Date(now - 60_000).toISOString(),
     }] : [];
     const h = harness({
       thread, now, prLabels: labels('review:accepted', 'ready-to-merge', CONFLICT_LABEL),
@@ -231,7 +232,7 @@ describe('same-line routing — live #5017 (2026-10-13)', () => {
   });
   it.each([{ prLabels: labels('review:pending') }, { prLabels: labels('review:accepted', CONFLICT_LABEL) }])('dedups same-line findings for an active episode (%j)', ({ prLabels }) => {
     const thread = [{ body: buildConflictFindingBody({ num: 5017 }, { sameLineConflict: true }),
-      author: { login: 'web-everything' }, createdAt: new Date().toISOString() }];
+      author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: new Date().toISOString() }];
     const h = harness({ thread, prLabels, labelRemovedAtMs: () => 0 });
     h.sweep();
     expect(h.postFinding).not.toHaveBeenCalled();

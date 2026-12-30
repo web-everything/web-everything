@@ -3,6 +3,7 @@
 // 3,147 lines); the re-approval was refused because the gate summed every older head's stale referrals, and the review
 // daemon would not review the new head (cap exhausted). The latest earlier head's completed CLEAN run carries — only on
 // an identical strict net diff, and only as that head's own live verdict (its records and rulings re-evaluated).
+import { gqlAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -30,7 +31,7 @@ function ruled(record, result) {
   return { ...record, rulings: [{ id: 'r1', key: record.referrals[0].key, reviewerId: record.reviewer.id,
     lens: 'correctness', result, rationale: 'Checked the diff', evidence: ['diff'] }] };
 }
-const comment = record => ({ body: renderReferralRecord(record), author: { login: 'web-everything' } });
+const comment = record => ({ body: renderReferralRecord(record), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 // An old head still holding an unruled referral (merge-gate-check.mjs:128) and a prior head whose own referral the
 // reviewer ruled not-real — the shape the gate saw: stale holds on old heads, a cleared record on the approved head.
 const stateFor = (head = HEAD, extra = []) => ({ state: 'OPEN', labels: ['review:human'], headRefOid: head, body: authorBody,
@@ -163,7 +164,7 @@ describe('referral evidence carry across an identical-diff head move (#4708)', (
   // hold that belongs to the CURRENT head — a malformed record, or a record-shaped comment from an untrusted author —
   // was never consulted again once the carry returned. Carrying evidence must not launder the current head's own holds.
   it('does not carry over a hold the current head itself carries (malformed or untrusted referral records)', () => {
-    const record = (body, login = 'web-everything') => ({ body, author: { login } });
+    const record = (body, login = 'web-everything') => ({ body, author: { login, ...gqlAccount(login) } });
     const marker = value => `<!-- mandatory-referrals-v1: ${encodeURIComponent(JSON.stringify(value))} -->`;
     const holds = {
       'decoded record lacks required fields': record(marker({ version: 1, repo, pr, head: HEAD })),
@@ -201,7 +202,7 @@ describe('clear-human on #4708\'s shape writes the durable carry record', () => 
     try {
       runReviewLabelCli({ argv: [String(pr), `--repo=${repo}`, '--to=clear-human', `--expect-head=${state.headRefOid}`, '--actor=operator', '--reason=I approve 4708'],
         allowClearHuman: true, defaultActor: 'operator', emit: line => output.push(line), referralOptions,
-        provider: { readPostingIdentity: () => ({ login: 'chalbert', type: 'User' }), readPrState: () => state, readLabels: () => state.labels,
+        provider: { readPostingIdentity: () => ({ login: 'chalbert', type: 'User', id: 760299 }), readPrState: () => state, readLabels: () => state.labels,
           postComment: (_, __, body) => posted.push(body), setLabels: (_, __, { add, remove }) => {
             state.labels = [...state.labels.filter(l => !remove.includes(l)), add];
           } },

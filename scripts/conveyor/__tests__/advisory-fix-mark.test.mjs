@@ -5,6 +5,7 @@
  *   recovers the attempt count from the PR's own comment thread. #3383 — also pins that ONLY a trusted author
  *   (automation or the repo operator) counts at all; no test file existed for this counter before this item.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { createHash } from 'node:crypto';
 import standDown3507 from './fixtures/stand-down-3507.json';
@@ -22,7 +23,7 @@ import { STAND_DOWN_MARKER } from '../stand-down.mjs';
 import { openOperatorSendBacks } from '../../lib/operator-send-backs.mjs';
 import { isKnownMachineBody } from '../../lib/accept-carry-forward.mjs';
 
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 const FRESH_NOTE = `${ADVISORY_NOTE_MARKER}\n\nan ordinary advise-step advisory note`;
 
 describe('a repair of a note that a newer one overtook', () => {
@@ -103,7 +104,7 @@ describe('#3507 — advisory supersede stays inside the fix cycle', () => {
   ];
   it.each(boundaries)('an intervening %s ends the old fix cycle', (body) => {
     for (const login of ['web-everything', 'chalbert']) {
-      const boundary = { body, author: { login } };
+      const boundary = { body, author: { login, ...gqlAccount(login) } };
       expect(isAdvisoryMechanismStandDownSuperseded([note, fix, boundary, stop], 3)).toBe(false);
       expect(isAdvisoryMechanismStandDownSuperseded([note, boundary, fix, stop], 3)).toBe(true);
       expect(isAdvisoryMechanismStandDownSuperseded([note, fix, boundary, fix, stop], 4)).toBe(true);
@@ -171,7 +172,7 @@ describe('countAdvisoryFixComments — the durable, restart-surviving advisory-f
   });
 
   it('an advisory-fix marker posted by the repo operator still counts', () => {
-    expect(countAdvisoryFixComments([{ body: `${ADVISORY_FIX_COMMENT_MARKER}\naddressed`, author: { login: 'chalbert' } }])).toBe(1);
+    expect(countAdvisoryFixComments([{ body: `${ADVISORY_FIX_COMMENT_MARKER}\naddressed`, author: { login: 'chalbert', ...gqlAccount('chalbert') } }])).toBe(1);
   });
 });
 
@@ -226,7 +227,7 @@ describe('#xconv1-evidence (web-everything/web-everything#2766/#2767 misfire) �
 });
 
 describe('#xconv1-evidence FOLLOW-UP (web-everything/web-everything#2766/#2767, 2026-09-27) — countCompletedAdvisoryEpisodes', () => {
-  const AUTO = { login: 'web-everything' };
+  const AUTO = { login: 'web-everything', ...gqlAccount('web-everything') };
   it('a single note with no fix at all is ZERO completed episodes', () => {
     expect(countCompletedAdvisoryEpisodes([{ body: FRESH_NOTE, author: AUTO }])).toBe(0);
   });

@@ -6,6 +6,7 @@
  *     #4271 (head 8f07252b: four disputed findings) and #4361 (head 5328ffbf: build-dispatch-orphan-adopt.mjs:393).
  *   Every `it` that needs `--supersedes` or the new `ruled` list is RED on the old code.
  */
+import { gqlAccount, numberOurAccounts } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -16,7 +17,7 @@ import { planRulingNeededLabel } from '../../conveyor/ruling-needed-sweep.mjs';
 import { openReferralFindings, planOperatorRuling } from '../record-referral-ruling.mjs';
 
 const dir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'conveyor', '__tests__', 'fixtures');
-const load = (name) => JSON.parse(readFileSync(join(dir, name), 'utf8'));
+const load = (name) => numberOurAccounts(JSON.parse(readFileSync(join(dir, name), 'utf8')));
 const CARD = { requested: 'xidoch3', ref: 'we:backlog/xidoch3-build-delivered-evidence-hardening-follow-up-to-4361.md@pr4427', readable: true };
 const NOW = '2026-10-08T11:30:00.000Z';
 
@@ -44,13 +45,13 @@ const pr = (fx, comments = fx.comments, labels = []) => ({ number: fx.pr, headRe
   createdAt: fx.createdAt, labels: labels.map((name) => ({ name })), comments });
 const readOf = (fx, comments = fx.comments) => {
   const o = openReferralFindings({ comments, ...ctxOf(fx) });
-  return { identity: { login: 'chalbert', type: 'User' }, head: fx.headRefOid, open: o.open, ruled: o.ruled, malformed: o.malformed, card: CARD, now: NOW, clearerId: 'session-x' };
+  return { identity: { login: 'chalbert', type: 'User', id: 760299 }, head: fx.headRefOid, open: o.open, ruled: o.ruled, malformed: o.malformed, card: CARD, now: NOW, clearerId: 'session-x' };
 };
 const input = (fx, extra = {}) => ({ repo: fx.repo, pr: fx.pr, finding: 'all-open', ruling: 'card', actor: 'chalbert',
   channel: 'claude-code-chat', reason: 'Operator 2026-10-08 ~06:55 ET in chat: "Card"', ...extra });
 /** The block ids standing on the live head (what the refusal lists to the operator). */
 const blockIds = (read) => [...new Set(read.ruled.flatMap((r) => r.standing.filter((s) => s.result === 'block').map((s) => s.id)))];
-const post = (fx, plan, login = 'chalbert') => [...fx.comments, { author: { login }, createdAt: NOW, body: plan.body }];
+const post = (fx, plan, login = 'chalbert') => [...fx.comments, { author: { login, ...gqlAccount(login) }, createdAt: NOW, body: plan.body }];
 
 describe.each(cases)('replay $name: a carried block can be superseded', ({ fx: loadFx, file }) => {
   const fx = loadFx();
@@ -120,7 +121,7 @@ describe.each(cases)('replay $name: a carried block can be superseded', ({ fx: l
     const operatorIds = read2.ruled.flatMap((r) => r.standing.filter((s) => s.source === 'operator').map((s) => s.id));
     expect(operatorIds.length).toBeGreaterThan(0);
     const block = planOperatorRuling({ ...read2, card: null }, input(fx, { ruling: 'block', supersedes: operatorIds.join(',') }));
-    const afterBlock = [...afterCard, { author: { login: 'chalbert' }, createdAt: NOW, body: block.body }];
+    const afterBlock = [...afterCard, { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: NOW, body: block.body }];
     expect(mandatoryReferralState(afterBlock, ctxOf(fx)).blocked.length).toBeGreaterThan(0);
   });
 });
@@ -139,8 +140,8 @@ describe('operator ruling ids', () => {
     const rec = JSON.parse(Buffer.from(trailer, 'base64').toString());
     rec.rulings[0].supersedes = 'not-a-list';
     const body = plan.body.replace(trailer, Buffer.from(JSON.stringify(rec)).toString('base64'));
-    expect(readOperatorRulings([{ author: { login: 'chalbert' }, body }]).malformed).toBe(true);
-    expect(readOperatorRulings([{ author: { login: 'chalbert' }, body }]).rulings).toEqual([]);
+    expect(readOperatorRulings([{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body }]).malformed).toBe(true);
+    expect(readOperatorRulings([{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body }]).rulings).toEqual([]);
   });
 });
 

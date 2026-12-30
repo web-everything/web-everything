@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -23,7 +24,7 @@ const repo = 'web-everything/web-everything', pr = 6416;
 const head = 'a'.repeat(40), old = 'b'.repeat(40);
 const acceptedAt = Date.parse('2026-10-25T12:00:00Z');
 const iso = ms => new Date(ms).toISOString();
-const trusted = (body, createdAt = iso(acceptedAt)) => ({ body, createdAt, author: { login: 'web-everything' } });
+const trusted = (body, createdAt = iso(acceptedAt)) => ({ body, createdAt, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 const accept = (sha = head) => trusted(`✅ review — accepted\n<!-- reviewed-sha: ${sha} -->`);
 const payload = (verdict = 'needs-human', rev = head) => ({
   verdict: { verdict, humanRequired: false }, findings: { read: { netBasis: { rev } } },
@@ -177,7 +178,7 @@ describe('non-accept verdicts retain pending', () => {
     'stored changes with %s neither dispatches nor settles pending', kind => {
       const o = runFixture({ readEvidence: () => evidence({ loopPayload: payload('changes') }) });
       if (kind === 'missing accept') o.rawPrs[0].comments = [];
-      if (kind === 'untrusted accept') o.rawPrs[0].comments[0].author.login = 'outsider';
+      if (kind === 'untrusted accept') o.rawPrs[0].comments[0].author = { login: 'outsider' };
       if (kind === 'wrong accept head') o.rawPrs[0].comments = [accept(old)];
       if (kind === 'formal hold') o.rawPrs[0].reviews = [{ state: 'CHANGES_REQUESTED', submittedAt: iso(acceptedAt + 1) }];
       const row = mod.runRedTeamOnSkip(o).rows[0];
@@ -561,7 +562,7 @@ describe('policy-clear needs a proven acceptance even without a pending label', 
     const f = notOwedFixture();
     const o = runFixture({ ...f, now: () => f.now });
     o.rawPrs[0].labels = o.rawPrs[0].labels.filter(label => (label.name ?? label) !== 'red-team:pending');
-    o.rawPrs[0].comments = [{ author: { login: 'web-everything' }, createdAt: iso(acceptedAt),
+    o.rawPrs[0].comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: iso(acceptedAt),
       body: `\u{1F501} review \u2014 changes requested\n\nFix it.\n<!-- reviewed-sha: ${head} -->` }];
     mod.runRedTeamOnSkip(o);
     expect(o.settle).not.toHaveBeenCalled();

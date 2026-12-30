@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { sweepMissingRunRecovery, triggerCiForPr } from '../ci-red-recovery-watch.mjs';
 import { buildMissingRunComment } from '../main-red-recovery.mjs';
@@ -53,7 +54,7 @@ describe('missing-run recovery — ruleset-only required checks (live #5060)', (
   it('bounds a permanently absent ruleset check across successive head SHAs', () => {
     const comments = [];
     const options = { maxRetriesPerSha: 1, readComments: () => comments,
-      postComment: (_, facts) => comments.push({ viewerDidAuthor: true, body: buildMissingRunComment(facts) }) };
+      postComment: (_, facts) => comments.push({ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment(facts) }) };
     expect(sweep(options).trigger).toHaveBeenCalledTimes(1);
     const { result, trigger } = sweep({ ...options, pr: { ...PR_5060, headRefOid: 'next-head' } });
     expect(result.dispatch).toEqual([]);
@@ -70,7 +71,7 @@ describe('missing-run recovery — ruleset-only required checks (live #5060)', (
   it('does not refund the PR-wide budget when main becomes green on a different SHA', () => {
     const { result, trigger } = sweep({ maxRetriesPerSha: 1,
       mainRuns: [{ status: 'completed', conclusion: 'success', headSha: 'new-main', updatedAt: '2026-10-13T11:00:00Z' }],
-      readComments: () => [{ viewerDidAuthor: true,
+      readComments: () => [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') },
         body: buildMissingRunComment({ headSha: 'old-head', mainGreen: { sha: 'old-main', red: false } }) }] });
     expect(result.dispatch).toEqual([]);
     expect(trigger).not.toHaveBeenCalled();
@@ -91,7 +92,7 @@ describe('missing-run recovery — ruleset-only required checks (live #5060)', (
     const { result, trigger, restack } = sweep({
       pr: { ...PR_5060, headRefOid: 'fresh-head', baseRefName, statusCheckRollup },
       readComments: () => ['old-head-1', 'old-head-2'].map(headSha => ({
-        viewerDidAuthor: true, body: buildMissingRunComment({ headSha }),
+        viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment({ headSha }),
       })),
     });
     expect(result.dispatch).toHaveLength(1);
@@ -103,7 +104,7 @@ describe('missing-run recovery — ruleset-only required checks (live #5060)', (
     const { result, trigger } = sweep({
       pr: { ...PR_5060, statusCheckRollup: [done('smoke')] },
       readComments: () => [1, 2].map(() => ({
-        viewerDidAuthor: true, body: buildMissingRunComment({ headSha: PR_5060.headRefOid }),
+        viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment({ headSha: PR_5060.headRefOid }),
       })),
     });
     expect(result.dispatch).toEqual([]);
@@ -118,7 +119,7 @@ describe('missing-run recovery — ruleset-only required checks (live #5060)', (
         return null;
       },
       readComments: () => ['old-head-1', 'old-head-2'].map(headSha => ({
-        viewerDidAuthor: true, body: buildMissingRunComment({ headSha }),
+        viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment({ headSha }),
       })),
     });
     expect(result.dispatch).toHaveLength(1);
@@ -132,7 +133,7 @@ describe('missing-run recovery — ruleset-only required checks (live #5060)', (
       mainRuns: green ? [{ status: 'completed', conclusion: 'success', headSha: 'new-main',
         updatedAt: '2026-10-13T11:00:00Z' }] : [],
       readComments: () => ['old-head-1', 'old-head-2'].map(headSha => ({
-        viewerDidAuthor: true, body: buildMissingRunComment({ headSha,
+        viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment({ headSha,
           mainGreen: { sha: 'old-main', red: false } }),
       })),
     });
@@ -147,7 +148,7 @@ describe('missing-run recovery — ruleset-only required checks (live #5060)', (
     const comments = [];
     const options = { pr: { ...PR_5060, headRefOid: sha }, maxRetriesPerSha: 1,
       trigger: (d, opts) => triggerCiForPr(d, { ...opts, exec }), readComments: () => comments,
-      postComment: (_, facts) => comments.push({ viewerDidAuthor: true, body: buildMissingRunComment(facts) }) };
+      postComment: (_, facts) => comments.push({ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment(facts) }) };
     expect(sweep(options).result.applied).toEqual([expect.objectContaining({ ok: false, error: expect.stringContaining('fork') })]);
     expect(sweep(options).result.dispatch).toEqual([]);
     expect(exec).toHaveBeenCalledTimes(1);

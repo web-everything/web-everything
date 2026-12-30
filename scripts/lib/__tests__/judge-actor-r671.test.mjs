@@ -1,4 +1,5 @@
 /** R671 red-first contract: judgeActor policy + actor= on the existing gate marker. */
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import * as authorship from '../marker-authorship.mjs';
 import { assertHumanOperator, isHumanOperatorComment, isRulingComment, judgePolicyOnce, operatorBoundComments } from '../operator-identity.mjs';
@@ -24,7 +25,7 @@ const attribution = 'Ruled by acting judge (R10), not the operator';
 const head = 'a'.repeat(40), pr = 71;
 const botLogin = authorship.AUTOMATION_LOGINS[0];
 const opLogin = authorship.OPERATOR_LOGINS[0];
-const comment = (body, login = botLogin) => ({ body, author: { login }, createdAt: '2026-11-07T12:00:00Z' });
+const comment = (body, login = botLogin) => ({ body, author: { login, ...gqlAccount(login) }, createdAt: '2026-11-07T12:00:00Z' });
 const result = comment(renderRedTeamComment({ pr, rev: head, provider: 'codex', model: 'm',
   recheckStatus: 'ok', foldedVerdict: 'changes', findings: [{ summary: 'live break', category: 'edge-case',
     findingClass: 'coverage-or-style', impactIfUnfixed: 'broken', file: 'src/x.js', line: 7, confirmedByRecheck: true }] }));
@@ -85,7 +86,7 @@ describe('R671 judge readers bind actor and automation author', () => {
     });
   it.each(['mallory', opLogin, undefined])('ignores judge marker by other/missing author %s even with viewerDidAuthor', login => {
     const block = judgeGate('operator-block', '- 1 confirmed break(s) sent back to the fixer (#1).', login);
-    block.author = login === undefined ? undefined : { login };
+    block.author = login === undefined ? undefined : { login, ...gqlAccount(login) };
     block.viewerDidAuthor = true;
     expect(operatorBoundComments([block])).toEqual([]);
     expect(operatorRulingsOnLiveResult([result, block], pr, head).blocked.size).toBe(0);
@@ -256,8 +257,8 @@ describe('#6494 ignoredRulings with judge structured blocks', () => {
       authorBody: '<!-- authored-by-actor: author -->', attempted: true,
       referrals: [{ key, seat: 'judge', original, finding: normalizeFinding(original) }], rulings: [] };
   };
-  const recComment = (rec, n) => ({ body: renderReferralRecord(rec), createdAt: t(n), author: { login: botLogin } });
-  const rulingComment = (rec, n, { who = actor, login = botLogin, supersedes } = {}) => ({ author: { login }, createdAt: t(n),
+  const recComment = (rec, n) => ({ body: renderReferralRecord(rec), createdAt: t(n), author: { login: botLogin, ...gqlAccount(botLogin) } });
+  const rulingComment = (rec, n, { who = actor, login = botLogin, supersedes } = {}) => ({ author: { login, ...gqlAccount(login) }, createdAt: t(n),
     body: buildOperatorRulingComment({ version: 1, repo, pr: rec.pr, head: rec.head, actor: who, channel: 'review daemon',
       reason: who === actor ? `${attribution}\nblocked: the pointer list is incomplete` : 'still blocked', at: t(n), clearerId: '',
       rulings: [{ runId: rec.runId, key: rec.referrals[0].key, result: 'block', ...(supersedes ? { supersedes } : {}) }] }) });

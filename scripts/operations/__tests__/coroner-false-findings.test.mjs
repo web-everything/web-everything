@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { guessFalseFindingCause, falseFindingsForPr, summarizeFalseFindings, collectFalseFindings, runFalseFindings } from '../coroner-false-findings.mjs';
 import { buildOperatorRulingComment } from '../../lib/jury-core.mjs';
@@ -7,7 +8,7 @@ const at = '2026-10-12T00:00:00Z';
 const ruling = (over = {}) => ({ version: 1, repo: 'o/r', pr: 5242, head: 'a'.repeat(40),
   rulings: [{ runId: 'r1', key: JSON.stringify(['judgeSecurity', 'scripts/settings/operator-task.json', 8, 'edge-load still ON by default']), result: 'not-real' }],
   actor: 'chalbert', channel: 'chat', reason: 'Prose was read instead of behaviour; edgeLoad and liveProof are false', at, clearerId: 's', ...over });
-const comment = r => ({ body: buildOperatorRulingComment(r), createdAt: r.at, author: { login: 'chalbert' } });
+const comment = r => ({ body: buildOperatorRulingComment(r), createdAt: r.at, author: { login: 'chalbert', ...gqlAccount('chalbert') } });
 const extract = comments => falseFindingsForPr({ repo: 'o/r', pr: 5242, prType: 'code', comments, window });
 describe('false-finding cause fixtures', () => {
   it.each([
@@ -34,12 +35,12 @@ describe('false-finding cause fixtures', () => {
   });
   it('parses real red-team numbered items and keeps each recheck separate', () => {
     const body = '### Post-accept red team — 2 possible break(s)\n· red team codex/gpt-6.1-sol · re-check ok\n\n1. [not confirmed] (correctness, broken) `scripts/a.mjs:58` — Reads detached sidecars\n   - Scenario: detached snapshot\n   - Re-check: readers not in the diff\n2. [not confirmed] (security, degraded) `scripts/b.mjs:8` — Claim\n   - Re-check: design choice';
-    expect(extract([{ body, createdAt: at, author: { login: 'web-everything' } }])).toMatchObject([
+    expect(extract([{ body, createdAt: at, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toMatchObject([
       { cause: 'diff-only-recheck', file: 'scripts/a.mjs', line: 58, seat: 'codex/gpt-6.1-sol' }, { cause: 'other', file: 'scripts/b.mjs' },
     ]);
   });
   it('includes stand-downs only with the explicit reproduction statement', () => {
-    const c = body => ({ body, createdAt: at, author: { login: 'web-everything' } });
+    const c = body => ({ body, createdAt: at, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     expect(extract([c('conveyor fix — stood down: does not reproduce; already fixed on dbf2a9956'), c('conveyor fix — stood down: review hold')])).toMatchObject([{ source: 'fixer', cause: 'stale-head-reraise' }]);
   });
   it('caps examples per group and separates unmatched shadow findings', () => {

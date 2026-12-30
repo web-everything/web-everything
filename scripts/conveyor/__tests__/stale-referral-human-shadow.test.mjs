@@ -1,5 +1,6 @@
 // @vitest-environment node
 /** R375: red-first contract for the standalone, read-only human-hold shadow. */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -22,7 +23,7 @@ const repo = 'web-everything/web-everything';
 const movedHead = 'a'.repeat(40);
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/pr-5775-stale-referral-hold.json', import.meta.url), 'utf8'));
 const trustedComments = fixture.comments.map(c => ({ ...c,
-  author: { login: c.author?.login === 'plateau-reviewer' ? 'web-everything' : c.author?.login },
+  author: { login: c.author?.login === 'plateau-reviewer' ? 'web-everything' : c.author?.login, ...gqlAccount(c.author?.login === 'plateau-reviewer' ? 'web-everything' : c.author?.login) },
 }));
 const originalRecord = readReferralRecords(trustedComments, { head: fixture.headRefOid }).records
   .find(r => r.repo === repo && r.pr === fixture.number && r.head === fixture.headRefOid);
@@ -36,12 +37,12 @@ const enabled = { value: { enabled: true }, sources: { enabled: 'standard' } };
 const disabled = { value: { enabled: false }, sources: { enabled: 'tool' } };
 
 function referralComment(record) {
-  return { author: { login: 'web-everything' }, authorAssociation: 'MEMBER',
+  return { author: { login: 'web-everything', ...gqlAccount('web-everything') }, authorAssociation: 'MEMBER',
     body: renderReferralRecord(record), createdAt: '2026-10-21T12:00:00Z' };
 }
 
 function ruling(record, result = 'not-real') {
-  return { author: { login: 'chalbert' }, authorAssociation: 'OWNER', createdAt: '2026-10-21T12:01:00Z',
+  return { author: { login: 'chalbert', ...gqlAccount('chalbert') }, authorAssociation: 'OWNER', createdAt: '2026-10-21T12:01:00Z',
     body: buildOperatorRulingComment({ version: 1, repo, pr: fixture.number, head: record.head,
       rulings: [{ runId: record.runId, key: finding.key, result }], actor: 'chalbert',
       channel: 'test', reason: 'Finding-specific operator ruling', at: '2026-10-21T12:01:00Z', clearerId: '' }) };
@@ -357,7 +358,7 @@ describe('decideStaleReferralHumanHold: stale referral must be the ONLY cause', 
 
   it('requested changes in reviews independently retains the human hold', async () => {
     const { pr, options } = clean();
-    pr.reviews = [{ state: 'CHANGES_REQUESTED', author: { login: 'chalbert' }, commit: { oid: pr.headRefOid } }];
+    pr.reviews = [{ state: 'CHANGES_REQUESTED', author: { login: 'chalbert', ...gqlAccount('chalbert') }, commit: { oid: pr.headRefOid } }];
     checked(await decideStaleReferralHumanHold(pr, options), 'requested-changes', 'present');
   });
 
@@ -425,7 +426,7 @@ describe('decideStaleReferralHumanHold: stale referral must be the ONLY cause', 
 
   it('malformed referral record -> no (unknown)', async () => {
     const { pr, options } = clean();
-    pr.comments.push({ author: { login: 'web-everything' }, body: '<!-- mandatory-referrals-v1: %not-json -->' });
+    pr.comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: '<!-- mandatory-referrals-v1: %not-json -->' });
     checked(await decideStaleReferralHumanHold(pr, options), 'referral-state', 'unknown');
   });
 

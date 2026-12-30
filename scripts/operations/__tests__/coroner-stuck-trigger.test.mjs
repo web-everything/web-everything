@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { vi } from 'vitest';
 import { evaluateStuckTriggers, buildStuckPostmortem } from '../coroner-stuck-trigger.mjs';
@@ -25,14 +26,14 @@ describe('R90 stuck triggers', () => {
   });
   it('counts eight distinct observed rounds and rejects spoofed markers', () => {
     const input = raw();
-    input.comments = Array.from({length:8},(_,i) => ({createdAt:`2026-10-01T0${i}:00:00.000Z`,author:{login:'web-everything'},
+    input.comments = Array.from({length:8},(_,i) => ({createdAt:`2026-10-01T0${i}:00:00.000Z`,author:{login:'web-everything', ...gqlAccount('web-everything')},
       body:`🔁 review — changes requested\nRecorded by agent\nfor head \`${String(i).repeat(40)}\`\n### Findings\n**judge/correctness** (1)\n- \`src/a.js:2\` — missing guard`}));
     expect(evaluateStuckTriggers(input,{now})[1]).toMatchObject({trigger:'fix-rounds',status:'fired'});
-    input.comments.forEach(c => {c.author.login = 'untrusted';});
+    input.comments.forEach(c => {c.author = { login: 'untrusted' };});
     expect(evaluateStuckTriggers(input,{now})[1].status).toBe('unknown');
   });
   it('does not infer recurrence, fix causation, daemon reasons, dependencies, or cap hits from prose or proximity', () => {
-    const input = raw(); input.comments = [{createdAt:openedAt,author:{login:'web-everything'},body:'already fixed; waiting on PR #4; round cap; daemon idle'}];
+    const input = raw(); input.comments = [{createdAt:openedAt,author:{login:'web-everything', ...gqlAccount('web-everything')},body:'already fixed; waiting on PR #4; round cap; daemon idle'}];
     expect(evaluateStuckTriggers(input,{now}).slice(1).map(t => t.status)).toEqual(Array(5).fill('unknown'));
   });
   it('ends deterministic portable reports with evidence-based prevention and never includes hostile PR text', () => {
@@ -47,7 +48,7 @@ describe('R90 stuck triggers', () => {
 describe('R90 structured timeline evidence (implementation pending)', () => {
   const at = hour => new Date(Date.parse(openedAt) + hour * 3600000).toISOString();
   const head = round => String(round).repeat(40);
-  const comment = (hour, body) => ({ createdAt:at(hour), author:{login:'web-everything'}, body });
+  const comment = (hour, body) => ({ createdAt:at(hour), author:{login:'web-everything', ...gqlAccount('web-everything')}, body });
   const key = JSON.stringify(['judgeCorrectnessAdvisory', 'src/a.js', 2, 'missing guard']);
   const referral = (round, findingKey = key) => comment(round * 3,
     `Mandatory review owner: 7 (correctness).\nAttempt recorded: true. Rulings: ${JSON.stringify([{key:findingKey,result:'block'}])}\n<!-- mandatory-referrals-v1: ${encodeURIComponent(JSON.stringify({version:1,head:head(round)}))} -->`);
@@ -260,7 +261,7 @@ describe('R90 structured timeline evidence (implementation pending)', () => {
 
 describe('stuck trigger evidence and rendering regressions', () => {
   const observedRounds = () => Array.from({length:8}, (_,i) => ({
-    createdAt:`2026-10-01T0${i}:00:00.000Z`, author:{login:'web-everything'},
+    createdAt:`2026-10-01T0${i}:00:00.000Z`, author:{login:'web-everything', ...gqlAccount('web-everything')},
     body:`🔁 review — changes requested\nRecorded by agent\nfor head \`${String(i).repeat(40)}\`\n### Findings\n**judge/correctness** (1)\n- \`src/a.js:2\` — missing guard`,
   }));
 

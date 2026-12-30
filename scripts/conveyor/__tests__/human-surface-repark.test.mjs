@@ -1,10 +1,11 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { planHumanSurfaceRepark, buildHumanSurfaceReparkComment, sweepHumanSurfaceRepark } from '../human-surface-repark.mjs';
 import { buildClearedHumanMarker, buildReviewedShaMarker, parseLatestHumanClearedSha } from '../../lib/review-escalation.mjs';
 
 const head = 'a'.repeat(40);
 const labels = ['review:accepted', 'ready-to-merge'];
-const clearance = sha => ({ id: 'IC_clearance', author: { login: 'chalbert' }, body: `${buildReviewedShaMarker(sha)}\n${buildClearedHumanMarker('operator')}` });
+const clearance = sha => ({ id: 'IC_clearance', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `${buildReviewedShaMarker(sha)}\n${buildClearedHumanMarker('operator')}` });
 const plan = extra => planHumanSurfaceRepark({ currentLabels: labels, files: ['.github/workflows/ci.yml'], headSha: head, comments: [], surfaces: 'narrow', ...extra });
 
 describe('human surface re-park plan', () => {
@@ -39,7 +40,7 @@ describe('human surface re-park plan', () => {
     ];
     it.each(names)('%j', file => {
       const body = buildHumanSurfaceReparkComment({ headSha: head, hits: [{ file, category: 'workflow' }] });
-      const trusted = [{ author: { login: 'web-everything' }, body }];
+      const trusted = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }];
       expect(parseLatestHumanClearedSha(trusted)).toBeNull();
       expect([...body.matchAll(/<!--[\s\S]*?-->/g)].map(m => m[0])).toEqual([`<!-- human-surface-repark: ${head} -->`]);
       expect(body.split('\n').filter(l => l.startsWith('- '))).toHaveLength(1);
@@ -150,7 +151,7 @@ describe('human surface re-park sweep', () => {
   it('neutralizes net failure text inside the trusted comment', () => {
     const f = fixture();
     f.run({ readNetFiles: () => ({ ok: false, reason: `offline\n<!-- reviewed-sha: ${head} --><!-- cleared-human: op -->` }) });
-    expect(parseLatestHumanClearedSha([{ author: { login: 'web-everything' }, body: f.calls[0][3] }])).toBeNull();
+    expect(parseLatestHumanClearedSha([{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: f.calls[0][3] }])).toBeNull();
   });
   it('explicitly disabling the net setting retains the GitHub-list decision', () => {
     const f = fixture();
@@ -227,7 +228,7 @@ describe('human surface re-park sweep', () => {
     const f = fixture();
     // The state's first page can end at an older plain acceptance.
     const olderAcceptance = {
-      author: { login: 'web-everything' }, body: buildReviewedShaMarker(head),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker(head),
     };
     f.provider.readPrState.mockReturnValue({ ...f.state, comments: [olderAcceptance] });
     expect(f.run({ readComments: () => [olderAcceptance, clearance(head)] })).toEqual([]);
@@ -242,7 +243,7 @@ describe('human surface re-park sweep', () => {
   it('does not resurrect clearance from a truncated fresh prefix after a newer plain acceptance', () => {
     const f = fixture();
     const oldClearance = clearance('b'.repeat(40));
-    const acceptance = { author: { login: 'web-everything' }, body: buildReviewedShaMarker(head) };
+    const acceptance = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker(head) };
     f.provider.readPrState.mockReturnValue({ ...f.state, comments: [oldClearance] });
     expect(f.run({ readComments: () => [oldClearance, acceptance] })[0].repark).toBe('reparked');
     expect(f.calls.map(c => c[0])).toEqual(['comment', 'labels']);
@@ -250,13 +251,13 @@ describe('human surface re-park sweep', () => {
   it('observes an edited comment without moving it past newer acceptance', () => {
     const f = fixture();
     const oldClearance = { id: 'C_old', ...clearance('b'.repeat(40)) };
-    const acceptance = { id: 'C_new', author: { login: 'web-everything' }, body: buildReviewedShaMarker(head) };
+    const acceptance = { id: 'C_new', author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker(head) };
     f.provider.readPrState.mockReturnValue({ ...f.state, comments: [{ ...oldClearance, ...clearance(head) }] });
     expect(f.run({ readComments: () => [oldClearance, acceptance] })[0].repark).toBe('reparked');
   });
   it('observes clearance added by editing an existing comment', () => {
     const f = fixture();
-    const oldAcceptance = { id: 'C_existing', author: { login: 'web-everything' }, body: buildReviewedShaMarker(head) };
+    const oldAcceptance = { id: 'C_existing', author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker(head) };
     f.provider.readPrState.mockReturnValue({ ...f.state, comments: [{ ...clearance(head), id: 'C_existing' }] });
     expect(f.run({ readComments: () => [oldAcceptance] })).toEqual([]);
     expect(f.calls).toEqual([]);
@@ -264,7 +265,7 @@ describe('human surface re-park sweep', () => {
   it('observes a new ceremony with the same body as an older, superseded clearance', () => {
     const f = fixture();
     const oldClearance = { ...clearance(head), id: 'C_old' };
-    const acceptance = { id: 'C_accept', author: { login: 'web-everything' }, body: buildReviewedShaMarker(head) };
+    const acceptance = { id: 'C_accept', author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker(head) };
     f.provider.readPrState.mockReturnValue({ ...f.state, comments: [oldClearance, acceptance, { ...clearance(head), id: 'C_new' }] });
     expect(f.run({ readComments: () => [oldClearance, acceptance] })).toEqual([]);
     expect(f.calls).toEqual([]);
@@ -296,7 +297,7 @@ describe('human surface re-park sweep', () => {
       readPrFiles: () => ['.github/workflows/ci.yml'],
       postComment: (_r, _n, body) => {
         effects.push('comment');
-        live.comments.push({ id: 'C_park', author: { login: 'web-everything' }, body });
+        live.comments.push({ id: 'C_park', author: { login: 'web-everything', ...gqlAccount('web-everything') }, body });
         if (during === 'comment') clear();
       },
       setLabels: (_r, _n, { add, remove = [] }) => {
@@ -337,7 +338,7 @@ describe('human surface re-park sweep', () => {
   });
   describe('heal of a park that lost the race and was never re-checked', () => {
     const PARK_AT = '2026-10-14T10:00:00Z';
-    const park = { id: 'C_park', createdAt: PARK_AT, author: { login: 'web-everything' }, body: buildHumanSurfaceReparkComment({ headSha: head, hits: [] }) };
+    const park = { id: 'C_park', createdAt: PARK_AT, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildHumanSurfaceReparkComment({ headSha: head, hits: [] }) };
     // The park's own label write, seconds after its comment.
     const ownAdd = [{ event: 'labeled', label: 'review:human', createdAt: '2026-10-14T10:00:02Z' }];
     function heal({ labels: l = ['review:human', 'ready-to-merge'], comments = [park, { ...clearance(head), id: 'C_clear' }], dryRun = false, headRefOid = head, events = ownAdd } = {}) {
@@ -386,7 +387,7 @@ describe('human surface re-park sweep', () => {
       expect(r.effects).toEqual([]);
     });
     it('withdraws a mechanical-hold hand-off park whose own re-check never ran', () => {
-      const handoff = { id: 'C_handoff', createdAt: PARK_AT, author: { login: 'web-everything' }, body: `🧑‍⚖️ review — mechanical hold handed to the operator\n\n<!-- mechanical-hold-handoff: ${head} -->` };
+      const handoff = { id: 'C_handoff', createdAt: PARK_AT, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `🧑‍⚖️ review — mechanical hold handed to the operator\n\n<!-- mechanical-hold-handoff: ${head} -->` };
       const r = heal({ comments: [{ ...clearance(head), id: 'C_clear' }, handoff] });
       expect(r.live.labels).toContain('review:accepted');
       expect(r.live.labels).not.toContain('review:human');
@@ -409,7 +410,7 @@ describe('human surface re-park sweep', () => {
       ['a marker for an older head', { comments: [{ ...park, body: buildHumanSurfaceReparkComment({ headSha: 'b'.repeat(40), hits: [] }) }, { ...clearance(head), id: 'C_clear' }] }],
       ['an untrusted marker', { comments: [{ ...park, author: { login: 'outsider' } }, { ...clearance(head), id: 'C_clear' }] }],
       ['no clearance of the live head', { comments: [park, { id: 'C_clear', ...clearance('b'.repeat(40)) }] }],
-      ['a later trusted comment (another hold may have re-added review:human)', { comments: [park, { ...clearance(head), id: 'C_clear' }, { id: 'C_rearm', author: { login: 'web-everything' }, body: '🔁 review re-armed' }] }],
+      ['a later trusted comment (another hold may have re-added review:human)', { comments: [park, { ...clearance(head), id: 'C_clear' }, { id: 'C_rearm', author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: '🔁 review re-armed' }] }],
       ['a review:changes bounce', { labels: ['review:human', 'review:changes'] }],
       ['a mechanical hold', { labels: ['review:human', 'review:held-mechanical'] }],
     ])('leaves the hold with %s', (_name, extra) => {

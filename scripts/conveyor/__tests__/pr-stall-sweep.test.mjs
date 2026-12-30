@@ -2,6 +2,7 @@
  * @description Slice 2 of the automatic PR stall sweep: settings + kill switch, the shadow pass and its audit log, the
  *   rate limits, and the hard rule that shadow mode makes ZERO GitHub writes.
  */
+import { restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import * as sweepModule from '../pr-stall-sweep.mjs';
 import * as redTeamPolicy from '../../lib/red-team-gate.mjs';
 import * as roundJudgePolicy from '../round-judge-shadow.mjs';
@@ -261,7 +262,7 @@ describe('the shadow pass', () => {
   it('a referral hold with no findings block still runs the judge for its own trigger (never a null verdict)', async () => {
     const pr = { ...PRS[0], number: 14, labels: [] };
     const { gh } = fakeGh({ prs: [pr] });
-    const hold = [[{ user: { login: AUTOMATION_LOGINS[0] }, created_at: new Date(NOW - 2 * 3600_000).toISOString(), body: 'review paused: 2 referrals need a ruling; it resumes on a new push, a ruling, or a send-back\n\n<!-- review-referral-hold: a1b5166bcd74 -->' }]];
+    const hold = [[{ user: { login: AUTOMATION_LOGINS[0], ...restAccount(AUTOMATION_LOGINS[0]) }, created_at: new Date(NOW - 2 * 3600_000).toISOString(), body: 'review paused: 2 referrals need a ruling; it resumes on a new push, a ruling, or a send-back\n\n<!-- review-referral-hold: a1b5166bcd74 -->' }]];
     const wrapped = (bin, args, o) => (/\/comments\?/.test(String(args.at(-1))) ? JSON.stringify(hold) : gh(bin, args, o));
     const out = await runStallSweep({ now: NOW, env: {}, settings: shadow(), gh: wrapped, read: reader(strictGh(wrapped)), dir: auditDir(), log: () => {} });
     // the REAL judge ran (a verdict, not null) on empty evidence, so it fails closed to the operator with its own reason
@@ -285,9 +286,9 @@ describe('the shadow pass', () => {
     const pr = PRS[1]; const { gh } = fakeGh({ prs: [pr] }); const dir = auditDir();
     // The sweep reader observes a later commit time and selects at-round-limit; the judge requires a later
     // verdict to settle the hold because its named head still equals the live head.
-    const comments = [{ user: { login: AUTOMATION_LOGINS[0] }, created_at: new Date(NOW - 4 * 3600_000).toISOString(),
+    const comments = [{ user: { login: AUTOMATION_LOGINS[0], ...restAccount(AUTOMATION_LOGINS[0]) }, created_at: new Date(NOW - 4 * 3600_000).toISOString(),
       body: `review paused: head ${pr.headRefOid} was already reviewed\n\nWaiting on your ruling (block, card or not-real):\n- \`src/a.mjs:5\` — x\n\n<!-- review-referral-hold: a1b5166bcd74 -->` }];
-    if (settled) comments.push({ user: { login: AUTOMATION_LOGINS[0] }, created_at: new Date(NOW - 2 * 3600_000).toISOString(),
+    if (settled) comments.push({ user: { login: AUTOMATION_LOGINS[0], ...restAccount(AUTOMATION_LOGINS[0]) }, created_at: new Date(NOW - 2 * 3600_000).toISOString(),
       body: `🔁 review — changes requested\n\nRecorded by babysit-2019.\n\nhead ${pr.headRefOid}\n- \`src/a.mjs:5\` — not real here` });
     const wrapped = (bin, args, o) => /\/comments\?/.test(String(args.at(-1))) ? JSON.stringify([comments]) : gh(bin, args, o);
     const judge = vi.fn(judgeRound);

@@ -16,6 +16,7 @@ vi.mock('../operator-override-reader.mjs', async importOriginal => {
 });
 // Exercise the real reader/cascade with a temporary store via its explicit file seam.
 const operatorEnv = file => { operatorFixture.file = file; return {}; };
+import { gqlAccount, restAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, renameSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -2001,7 +2002,7 @@ describe('decided red-team queue heads', () => {
     readCheckFact: () => ({ ok: true }),
   };
   const result = (pr, rev, blocked = false, login = 'web-everything') => ({
-    author: { login },
+    author: { login, ...gqlAccount(login) },
     body: `<!-- we:red-team-advisory pr=${pr} rev=${rev} -->
 Advisory only: recorded result · recorded verdict \`${blocked ? 'changes' : 'accept'}\`.
 ${blocked ? '1. [**confirmed**] (edge-case, broken) `src/example.mjs:1` — Fix required.' : 'The red team tried to break this change and reported nothing.'}`,
@@ -2643,7 +2644,7 @@ ${blocked ? '1. [**confirmed**] (edge-case, broken) `src/example.mjs:1` — Fix 
       const f = rerunnable();
       const id = redTeamResultId(redTeamForHead(f.raw.comments, 1, head(1)));
       if (mode === 'wrong break key') f.status.sealedBreaks = sealedBreakKeys([{ ...f.finding, line: 2 }]);
-      const gate = (outcome, body, at, rev = head(1)) => ({ author: { login: OPERATOR_LOGINS[0], type: 'User' },
+      const gate = (outcome, body, at, rev = head(1)) => ({ author: { login: OPERATOR_LOGINS[0], id: restAccount(OPERATOR_LOGINS[0]).id, type: 'User' },
         createdAt: at, body: `${redTeamGateMarker(1, rev, outcome, id)}\n${body}` });
       f.raw.comments.push(gate('round-cap', '- 1 confirmed break(s) NOT sent back: cap (#1).', '2026-12-11T20:01:00Z'));
       if (mode !== 'no ruling') f.raw.comments.push(gate('operator-card',
@@ -2810,7 +2811,7 @@ it('rolls back decided-head eviction and its sync filter when the runner throws'
   const before = f.open().entries();
   expect(() => runWithRedTeamQueue({ queue: f.queue, ...inputs([1]),
     readLivePr: () => ({ state: 'OPEN', labels: [], headRefOid: head(1), comments: [{
-      author: { login: 'web-everything' },
+      author: { login: 'web-everything', ...gqlAccount('web-everything') },
       body: `<!-- we:red-team-advisory pr=1 rev=${head(1)} -->
 Advisory only: recorded result · recorded verdict \`accept\`.
 The red team tried to break this change and reported nothing.`,

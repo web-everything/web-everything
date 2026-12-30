@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { buildRedTeamCardInput } from '../../operations/red-team-gate-apply.mjs';
 import { createHash } from 'node:crypto';
 /**
@@ -17,7 +18,7 @@ const HEAD = 'ea117e881164c3b6366b0bb78a3660c9a00503b1';
 const OTHER = '1111111111111111111111111111111111111111';
 // The live comment on PR #4722, 2026-10-10T02:04:41Z, verbatim.
 export const BODY_4722 = "<!-- we:red-team-advisory pr=4722 rev=ea117e881164c3b6366b0bb78a3660c9a00503b1 -->\n### Post-accept red team — 2 possible break(s), 2 confirmed by Claude's re-check\n\nAdvisory only: this pass never blocks or unblocks the merge. Head `ea117e881164` · red team codex/gpt-6-astra · re-check ok · recorded verdict `changes`.\n\n1. [**confirmed**] (edge-case, broken) `scripts/conveyor/resource-sampler-daemon.mjs:31` — A child claiming its job during replacement escapes retirement and remains a second snapshot writer.\n   - Scenario: During an upgrade, store.list() reads the old job as launching with handle=null. Before retire(live), that child claims the record and starts sampling. retire receives the stale null handle, so sends no signal; the subsequent unconditional update marks the now-running job failed and clears its handle, then queues its replacement. An in-memory probe reproduced observedHandle=null alongside an actual claimed handle, followed by old=failed and new=queued. The orphan continues sampling: runJob checks supersession between steps, but this job's single runSamplerLoop step never returns. Both processe\n   - Re-check: retire(live) uses the stale list-time record (null handle → no signal), then store.update marks it failed unconditionally without rechecking the current record. A child that claims in that window is never signalled. The window is narrow, and the runtime's reaction to a failed record isn't visible, but the non-atomic sequence is in the diff.\n2. [**confirmed**] (failing-input, degraded) `scripts/conveyor/resource-sampler-daemon.mjs:29` — Restarting with changed sampler configuration silently preserves the old configuration forever.\n   - Scenario: Start normally with WE_COORDINATION_ROOT=/coord-old, then restart the supervisor at the same commit with WE_COORDINATION_ROOT=/coord-new, keeping the same daemon-jobs directory. ensureSamplerJob compares only codeSha and retains the infinite job with root=/coord-old. Readers using /coord-new never receive snapshots. Changing --interval-ms is likewise ignored. An in-memory probe requesting root=/coord-new and intervalMs=1000 returned enqueued=false with root=/coord-old and intervalMs=10000. Reattachment should compare effective job inputs and safely replace or reconfigure the job when they chan\n   - Re-check: ensureSamplerJob returns the live job whenever live.job.codeSha === codeSha, and never compares input (root, intervalMs, checkoutRoot). A restart at the same commit with a new --root or --interval-ms keeps the old job's input.\n\nA confirmed break is recorded as a miss for the accepting review and for the builder's model.";
-const bot = (body, createdAt = '2026-10-10T02:04:41Z') => ({ author: { login: 'web-everything' }, body, createdAt });
+const bot = (body, createdAt = '2026-10-10T02:04:41Z') => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body, createdAt });
 
 describe('parseRedTeamComment', () => {
   it('reads the live #4722 comment: finding 1 confirmed broken, finding 2 confirmed degraded', () => {
@@ -284,8 +285,8 @@ describe('sendBackStepState — a grant after the cap reopens the send-back step
 describe('readRedTeamDisposition: only a human operator releases a break held at the round cap', () => {
   const PR = 7001;
   const head = 'b'.repeat(40);
-  const automation = { author: { login: 'web-everything' } };
-  const human = { author: { login: 'chalbert' } };
+  const automation = { author: { login: 'web-everything', ...gqlAccount('web-everything') } };
+  const human = { author: { login: 'chalbert', ...gqlAccount('chalbert') } };
   const result = { ...automation, body: renderRedTeamComment({ pr: PR, rev: head, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
     findings: [{ summary: 'break', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }] }) };
   const capped = { ...automation, body: `${redTeamGateMarker(PR, head, 'round-cap')}\n- 1 confirmed break(s) NOT sent back: review round 5 has reached the round cap (5). The operator rules on them.` };
@@ -308,7 +309,7 @@ describe('readRedTeamDisposition: only a human operator releases a break held at
     expect(heldBy(record(automation, 'round-cap', CARD))).toBe(1);
   });
   it('a bot-shaped login never counts as the human operator', () => {
-    expect(heldBy(record({ author: { login: 'chalbert[bot]' } }, 'operator-card', CARD))).toBe(1);
+    expect(heldBy(record({ author: { login: 'chalbert[bot]', ...gqlAccount('chalbert[bot]') } }, 'operator-card', CARD))).toBe(1);
   });
   it('the gate\'s own sent-back and card-queued records still release what they decided', () => {
     expect(heldBy(record(automation, 'card-queued', CARD))).toBe(0);
@@ -330,7 +331,7 @@ describe('readRedTeamDisposition: only a human operator releases a break held at
     const clear = who => ({ ...who, body: clearBody });
     it('posted by automation never releases the held break', () => {
       expect(heldBy(clear(automation))).toBe(1);
-      expect(heldBy(clear({ author: { login: 'chalbert[bot]' } }))).toBe(1);
+      expect(heldBy(clear({ author: { login: 'chalbert[bot]', ...gqlAccount('chalbert[bot]') } }))).toBe(1);
     });
     it('posted by a human operator releases it', () => expect(heldBy(clear(human))).toBe(0));
     // The plain `clear(human)` above has no field and releases; a field that names nothing in the thread must not.
@@ -468,7 +469,7 @@ describe('finding class gate', () => {
     const id = redTeamResultId(parsed);
     const comments = [bot(body),
       bot(`${redTeamGateMarker(4722, HEAD, GATE_OUTCOMES.ROUND_CAP, id)}\n- 1 confirmed break(s) NOT sent back: cap (#1).`),
-      { author: { login: 'chalbert' }, createdAt: '2026-10-10T02:05:41Z',
+      { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-10T02:05:41Z',
         body: `${redTeamGateMarker(4722, HEAD, 'operator-block', id)}\n- 1 confirmed break(s) sent back to the fixer (#1).` }];
     const read = setting => readRedTeamDisposition({ comments, pr: 4722, head: HEAD, setting, env: {} });
     expect(planRedTeamActions(parsed, classSetting).card).toHaveLength(1);

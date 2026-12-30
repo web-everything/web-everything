@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -15,7 +16,7 @@ const base = { subject: { kind: 'pr', id: 5017 }, repo: 'web-everything/web-ever
 const HEAD7 = 'f7c7dcd37' + '0'.repeat(31), OLD7 = '1c2cf7cc9' + '0'.repeat(31);
 const staleAdvisoryPr = (extra = {}) => ({ state: 'OPEN', labels: ['review:human'], headRefOid: HEAD7,
   commits: [{ oid: OLD7, messageHeadline: 'fix' }, { oid: HEAD7, messageHeadline: 'ci: recover missing PR checks', messageBody: 'Conveyor-Missing-Run-Recovery: x' }],
-  comments: [{ author: { login: 'web-everything' }, body: `${ADVISORY_NOTE_MARKER}\n\n**Verdict:** accept\n\nok\n\n---\n\nNet basis: \`${'c'.repeat(40)}..${OLD7}\` — 1 net changed file(s) vs current main` }], ...extra });
+  comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `${ADVISORY_NOTE_MARKER}\n\n**Verdict:** accept\n\nok\n\n---\n\nNet basis: \`${'c'.repeat(40)}..${OLD7}\` — 1 net changed file(s) vs current main` }], ...extra });
 const item = { ...base, subject: { kind: 'item', id: '5754' }, card: { status: 'open' } };
 describe('why first-match owner rules', () => {
   const rows = [
@@ -50,7 +51,7 @@ describe('why first-match owner rules', () => {
     expect(out.waitingFor).toBe('advisory re-run on f7c7dcd37');
   });
   it('why says so when the advisory is unreadable', () => {
-    const pr = staleAdvisoryPr({ comments: [{ author: { login: 'web-everything' }, body: `${ADVISORY_NOTE_MARKER}\n\nno basis` }] });
+    const pr = staleAdvisoryPr({ comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `${ADVISORY_NOTE_MARKER}\n\nno basis` }] });
     const out = explainWhy({ ...base, pr, advisoryHeadMove: advisoryHeadMoveState(pr), advisoryReviewOnHumanHandoff: 'on' });
     expect(out.owner).toBe('operator');
     expect(out.waitingFor).toMatch(/advisory unreadable/);
@@ -62,15 +63,15 @@ describe('why first-match owner rules', () => {
     expect(out.waitingFor).toBe('human review / park');
   });
   it.each(['off', undefined])('why does not claim an unreadable rerun was refused when setting is %s', advisoryReviewOnHumanHandoff => {
-    const pr = staleAdvisoryPr({ comments: [{ author: { login: 'web-everything' }, body: `${ADVISORY_NOTE_MARKER}\n\nno basis` }] });
+    const pr = staleAdvisoryPr({ comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `${ADVISORY_NOTE_MARKER}\n\nno basis` }] });
     const out = explainWhy({ ...base, pr, advisoryHeadMove: advisoryHeadMoveState(pr), advisoryReviewOnHumanHandoff });
     expect(out.owner).toBe('operator');
     expect(out.waitingFor).toBe('human review / park');
   });
   it.each(['verdict', 'human clearance'])('why does not report unreadable history over current-head %s', kind => {
     const pr = staleAdvisoryPr({ comments: [
-      { author: { login: 'web-everything' }, body: `${ADVISORY_NOTE_MARKER}\n\nno basis` },
-      { author: { login: 'web-everything' }, body: `${buildReviewedShaMarker(HEAD7)}\n${kind === 'human clearance' ? buildClearedHumanMarker('chalbert') : ''}` },
+      { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `${ADVISORY_NOTE_MARKER}\n\nno basis` },
+      { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `${buildReviewedShaMarker(HEAD7)}\n${kind === 'human clearance' ? buildClearedHumanMarker('chalbert') : ''}` },
     ] });
     expect(explainWhy({ ...base, pr, advisoryHeadMove: advisoryHeadMoveState(pr), advisoryReviewOnHumanHandoff: 'on' }).waitingFor).toBe('human review / park');
   });
@@ -115,7 +116,7 @@ describe('stand-down ownership', () => {
   });
 });
 describe('why review:human with an operator send-back', () => {
-  const sendBack = (createdAt, extra = {}) => ({ body: '🔁 review — changes requested\n\nRecorded by operator via chat.', createdAt, author: { login: 'chalbert' }, authorAssociation: 'MEMBER', ...extra });
+  const sendBack = (createdAt, extra = {}) => ({ body: '🔁 review — changes requested\n\nRecorded by operator via chat.', createdAt, author: { login: 'chalbert', ...gqlAccount('chalbert') }, authorAssociation: 'MEMBER', ...extra });
   const human = { labels: ['review:human'], comments: [sendBack('2026-11-13T12:00:00Z')] };
   const withHead = (pr, extra = {}) => explainWhy({ ...base, pr: { ...human, ...pr }, headCommittedDate: '2026-11-13T11:00:00Z', operatorLogins: ['chalbert'], ...extra });
   it('names the fix daemon with the live fixer session when a send-back is current', () => {
@@ -140,7 +141,7 @@ describe('why review:human with an operator send-back', () => {
     expect(out.owner).toBe('operator');
   });
   it('keeps operator when the latest verdict is an acceptance after the send-back, or head date is unknown', () => {
-    expect(withHead({ comments: [sendBack('2026-11-13T12:00:00Z'), { body: '✅ review — accepted\n', createdAt: '2026-11-13T12:30:00Z', author: { login: 'chalbert' }, authorAssociation: 'MEMBER' }] }).owner).toBe('operator');
+    expect(withHead({ comments: [sendBack('2026-11-13T12:00:00Z'), { body: '✅ review — accepted\n', createdAt: '2026-11-13T12:30:00Z', author: { login: 'chalbert', ...gqlAccount('chalbert') }, authorAssociation: 'MEMBER' }] }).owner).toBe('operator');
     expect(withHead({}, { headCommittedDate: undefined }).owner).toBe('operator');
   });
 });
@@ -174,7 +175,7 @@ it('injects all external reads and preserves failed-source gaps', () => {
 it.each(['readable', 'unreadable'].flatMap(history => ['on', 'off', 'unreadable'].map(setting => ({ history, setting }))))
 ('why honours setting $setting with $history history through the real io seam (commits requested)', ({ history, setting }) => {
   const pr = staleAdvisoryPr(history === 'unreadable'
-    ? { comments: [{ author: { login: 'web-everything' }, body: `${ADVISORY_NOTE_MARKER}\n\nno basis` }] } : {});
+    ? { comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `${ADVISORY_NOTE_MARKER}\n\nno basis` }] } : {});
   const run = (cmd, args) => {
     const joined = [cmd, ...(args ?? [])].join(' ');
     if (!/ pr view /.test(` ${joined} `)) return '';
