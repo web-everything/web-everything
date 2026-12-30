@@ -663,6 +663,16 @@ describe('merge-gate reads main\'s OWN CI status from GitHub (operator ruling 20
     expect(evaluatePrGates(f).results.find((r) => r.id === 'red-main-freeze')).toMatchObject({ status });
   });
 
+  it('holds the main-fix PR when its author account cannot be read, and still judges the other gates', () => {
+    const listed = { ...FIX_PR, id: 'PR_gate_author_unread', author: { login: 'app/web-everything' } };
+    const exec = (cmd, args) => { if (cmd === 'gh' && args[0] === 'api' && args.includes('graphql')) throw new Error('account lookup down'); return prExec(listed)(cmd, args); };
+    const mainCi = readMainCiFact({ repo: 'o/r', defaultBranch: 'main', exec: ghRuns(RED_RUNS) });
+    const f = gatherPrFacts({ repo: 'o/r', num: 1, cwd: '/nowhere', defaultBranch: 'main', ledgerConfig: { authority: 'labels' }, exec, redMain: CLEAR, mainCi });
+    const { results } = evaluatePrGates(f);
+    expect(results.find((r) => r.id === 'red-main-freeze')).toMatchObject({ status: 'hold' });
+    expect(results.length).toBeGreaterThan(1);
+  });
+
   it('a newer GREEN run from a fork PR whose branch is also named `main` (event pull_request) cannot hide a red main', () => {
     const forkGreen = { ...run('success', '2026-10-11T02:00:00Z', 'f'.repeat(40)), event: 'pull_request' };
     expect(row({ runs: [...RED_RUNS.map((r) => ({ ...r, event: 'push' })), forkGreen] })).toMatchObject({ status: 'hold' });

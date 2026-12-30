@@ -299,6 +299,18 @@ describe('the io shell', () => {
     expect(() => read({ repo: 'o/r' })).toThrow(/account lookup down/);
   });
 
+  it('continues readable PRs when another comment account is unreadable, and marks the read incomplete', () => {
+    const listed = (number) => ({ number, title: 't', labels: [], state: 'OPEN', headRefOid: `abc12${number}` });
+    const read = createPrReader({ reconcile: true, run: (_bin, argv) => {
+      if (argv[0] === 'api' && argv.some((a) => String(a).includes('IC_mixed_unread'))) throw new Error('gh: account lookup down');
+      if (argv.includes('comments')) return JSON.stringify({ comments: argv[2] === '1' ? [{ id: 'IC_mixed_unread', body: 'note', author: { login: 'web-everything' } }] : [] });
+      return argv[0] === 'api' ? '' : JSON.stringify([listed(1), listed(2)]);
+    } });
+    const out = read({ repo: 'o/r' });
+    expect(out.prs.map((p) => p.number)).toEqual([2]);
+    expect(out.truncated).toBe(true);
+  });
+
   it('reads a PR and its head-keyed checks through one injected runner', () => {
     const seen = [];
     const read = createPrReader({ run: (_bin, argv) => {

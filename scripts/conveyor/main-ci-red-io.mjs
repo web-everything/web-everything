@@ -27,7 +27,7 @@ import {
   planPriority, admitMainFixDispatch, planMainCiRerun, FLAKE_RERUN_ROUNDS, heldOwnerCandidates,
   mainCiRedSettingSource, assessOwnerProgress, planEscalation, planStalledRecovery,
 } from './main-ci-red-core.mjs';
-import { writeMainRedPriority, writeMainRedState } from '../lib/main-red-priority.mjs';
+import { readMainRedPriority, writeMainRedPriority, writeMainRedState } from '../lib/main-red-priority.mjs';
 import { costFields, measuredMs, sumKnown, normalizeFailingTests } from '../lib/failure-record-fields.mjs';
 
 // Preserve the owner module's public reader API while sharing one read-only implementation.
@@ -100,6 +100,7 @@ export async function probeAndOwnMainCi({
   readRuns = (o) => probeMainCiRuns(o), readPrs = () => readOpenPrsForOwner({ repoSlug }),
   listAgents = async () => (await import('../operations/dispatch-lane-io.mjs')).defaultListAgents(),
   gates = defaultGates, dispatch = defaultDispatchOwner, publishPriority = writeMainRedPriority,
+  readPriority = () => readMainRedPriority({ now }),
   publishState = writeMainRedState,
   rerun = (runId) => rerunMainRun(runId, { repoSlug }),
   readPrCi = (pr) => readFixPrCi(pr, { repoSlug }),
@@ -213,7 +214,16 @@ export async function probeAndOwnMainCi({
   const ownerPrs = prs === null ? [] : findOwnerPrs({ firstRed: state.firstRed, prs, settings });
   const priority = prs === null ? null : planPriority({ state, ownerPrs, now, settings });
   // A possible owner with an unreadable author: the set of fix PRs is not fully known this tick.
-  const ownersHeld = prs !== null && heldOwnerCandidates({ firstRed: state.firstRed, prs, settings }).length > 0;
+  const heldOwners = prs === null ? [] : heldOwnerCandidates({ firstRed: state.firstRed, prs, settings });
+  const ownersHeld = heldOwners.length > 0;
+  // One already published for this red window keeps its place beside the readable ones.
+  if (priority && ownersHeld) {
+    const published = readPriority();
+    if (published?.repo === priority.repo && published.firstRedSha === priority.firstRedSha) {
+      const before = Array.isArray(published.prs) ? published.prs : [published.pr];
+      priority.prs.push(...heldOwners.map((pr) => pr.number).filter((n) => before.includes(n)));
+    }
+  }
   // card 302: read each owner PR's CI once, shared with the combine rule.
   const ciRead = new Map();
   const ownerCi = (pr) => {

@@ -176,11 +176,16 @@ export function defaultListPrs({ repo, exec = execFileSync }) {
   return readableRows(withListedCommentAccountsPerPr(rows, { gh: parsedGh(exec) }), { pass: 'delegated-clear-human' });
 }
 
+/** The PRs this pass looks at: the runner's snapshot (with or without its incomplete mark), else its own listing. */
+export function readPassPrs({ prsFile, repo, readFile = readFileSync, listPrs = defaultListPrs }) {
+  return prsFile ? parsePrsSnapshot(readFile(prsFile, 'utf8')) : listPrs({ repo });
+}
+
 async function main(argv) {
   const prsFile = argv.find((a) => a.startsWith('--prs-file='))?.slice('--prs-file='.length);
   const repo = argv.find((a) => a.startsWith('--repo='))?.slice('--repo='.length) || ghRepoSlug('we');
   const modeArg = argv.find((a) => a.startsWith('--mode='))?.slice('--mode='.length);
-  const prs = prsFile ? parsePrsSnapshot(readFileSync(prsFile, 'utf8')) : defaultListPrs({ repo });
+  const prs = readPassPrs({ prsFile, repo });
   const resolved = loadDelegatedClearHumanMode();
   const mode = modeArg || resolved.value;
   process.stderr.write(`delegatedClearHuman.mode=${mode} (${modeArg ? 'flag' : resolved.source})\n`);
