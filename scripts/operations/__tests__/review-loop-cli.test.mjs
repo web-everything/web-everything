@@ -45,7 +45,7 @@ import {
   runReviewLoopCliOnce, createReviewPassPrReader, defaultFindResumableRun, RESUME_MAX_ATTEMPTS, applyUnattendedActorDefault, buildFileItemArgv, fileItemForPrevention, fileItemForPreventionViaLandingJob,
   findFiledPreventionCard, findFiledRoundCardsCard, findHeldRoundCards, heldReceipts,findRetainedRoundCardsReceipt, QUEUED_RECEIPT_TTL_MS, retainedRoundCardsReceipt,
   runReviewLoopOnce as driveReviewLoopOnceRaw, UNATTENDED_REVIEW_ACTOR,
-  writeErrorDebugLog,
+  writeErrorDebugLog, createCliOutbox,
 } from '../review-loop-cli.mjs';
 import { createMemoryOutbox } from '../../lib/follow-up-outbox.mjs';
 import { roundCardsFindingKeys, splitRoundCardsFilingInput } from '../../lib/review-loop-policy.mjs';
@@ -1650,6 +1650,91 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
     expect(filed).toHaveLength(2);
     expect(filed[1]).toContain('small 2');
     expect(filed[1]).not.toContain('small 0');
+  });
+
+  // A run queued A's card and never published its accept; a later run on the same head raises A and B.
+  const oneMore = async ({ jobAlive = false, firstLanded = false } = {}) => {
+    const [a, b] = [1, 2].map((line) => ({ ...MANY_ANSWER.findings[0], line, summary: `changed set ${line === 1 ? 'first' : 'second'}` }));
+    const declaration = reviewPrOperation({ readPr: stubReader({ rev: HEAD_A, extra: { roundBudget: 3, reviewRound: 4 } }) });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const store = createMemoryRunStore(), dead = new Set(), filed = [];
+    const outbox = createMemoryOutbox({ alive: (pid) => !dead.has(pid) });
+    let landed = [];
+    const fileItem = async (input) => {
+      filed.push(input.digest);
+      if (filed.length === 1) return { code: 0, lines: [JSON.stringify({ queued: true, handle: 'pid:4242' })] };
+      return { code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/${7000 + filed.length}-card.md` } })] };
+    };
+    const stopped = { ...recordingSinks([]), [REVIEW_EFFECTS.LABEL]: async () => { throw new Error('network error'); } };
+    const drive = (id, findings, sinks) => driveReviewLoopOnce({ declaration, registry, argv: BASE_ARGV, store, sinks,
+      makeJudge: cannedJudge({ summary: 's', findings }), mintRunId: () => id, fileItem, outbox, findHeldRoundFindings: () => landed,
+      readAcceptancePr: () => ({ headRefOid: HEAD_A, comments: [] }) });
+    await drive('review-pr-changed-1', [a], stopped);
+    if (!jobAlive) dead.add(4242);
+    if (firstLanded) landed = [{ num: '1', path: 'backlog/1-card.md', queued: false, identities: outbox.list().records[0].keys }];
+    const second = await drive('review-pr-changed-2', [a, b], recordingSinks([]));
+    expect(second.stopped).toBe('complete');
+    const count = (which) => filed.filter((d) => d.includes(`changed set ${which}`)).length;
+    const atAccept = [count('first'), count('second')];
+    const owedAtAccept = outbox.list().records.map((r) => r.runs);
+    dead.add(4242);
+    for (const id of ['review-pr-changed-3', 'review-pr-changed-4']) await drive(id, [], recordingSinks([]));
+    return { atAccept, owedAtAccept, after: [count('first'), count('second')], owed: outbox.list().records };
+  };
+
+  it('queued job dead, accept stopped, one more finding: the first is filed again and nothing stays owed', async () => {
+    const got = await oneMore();
+    expect(got.atAccept).toEqual([2, 1]);
+    expect(got.owed).toEqual([]);
+  });
+
+  it('with the first job alive nothing is started twice, and its record names the second run', async () => {
+    const got = await oneMore({ jobAlive: true });
+    expect(got.atAccept).toEqual([1, 1]);
+    expect(got.owedAtAccept).toEqual([['review-pr-changed-1', 'review-pr-changed-2']]);
+    // The job died after all: the second run's published accept gets the card filed.
+    expect(got.after).toEqual([2, 1]);
+    expect(got.owed).toEqual([]);
+  });
+
+  it('with the first card landed only the new finding is filed, and nothing stays owed', async () => {
+    const got = await oneMore({ firstLanded: true });
+    expect(got.after).toEqual([1, 1]);
+    expect(got.owed).toEqual([]);
+  });
+
+  it('more cards than one start files, before an accept: held until every part is filed', async () => {
+    const many = { summary: 'many', findings: Array.from({ length: 90 }, (_, i) => ({ ...MANY_ANSWER.findings[0], line: i + 1,
+      summary: `bulk finding ${i} ${'x'.repeat(260)}` })) };
+    const declaration = reviewPrOperation({ readPr: stubReader({ rev: HEAD_A, extra: { roundBudget: 3, reviewRound: 4 } }) });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const store = createMemoryRunStore(), outbox = createMemoryOutbox(), filed = [], seen = [];
+    const fileItem = async (input) => {
+      filed.push(input.title);
+      return { code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/${7000 + filed.length}-part.md` } })] };
+    };
+    const drive = (id) => driveReviewLoopOnce({ declaration, registry, argv: BASE_ARGV, store, sinks: recordingSinks(seen),
+      makeJudge: cannedJudge(many), mintRunId: () => id, fileItem, outbox, readAcceptancePr: () => ({ headRefOid: HEAD_A, comments: [] }) });
+    const first = await drive('review-pr-bulk-1');
+    expect(first.stopped).toBe('confirm');
+    expect(seen.some((s) => s.type === REVIEW_EFFECTS.LABEL)).toBe(false);
+    expect(filed).toHaveLength(3);
+    let out = first;
+    for (let i = 2; i <= 8 && out.stopped !== 'complete'; i += 1) out = await drive(`review-pr-bulk-${i}`);
+    expect(out.stopped).toBe('complete');
+    expect(filed.length).toBeGreaterThan(3);
+    expect(new Set(filed).size).toBe(filed.length);
+  });
+
+  it('the command\'s own outbox keeps a record for the next process', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cli-outbox-'));
+    vi.stubEnv('WE_DAEMON_STATE_DIR', root);
+    onTestFinished(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
+    const ident = { repo: 'web-everything/web-everything', pr: 1234, head: HEAD_A, part: 'p1' };
+    createCliOutbox().owe(ident, 'review-pr-kept');
+    expect(createCliOutbox().list().records).toMatchObject([{ part: 'p1', runs: ['review-pr-kept'] }]);
   });
 
   it('--json carries roundCardsFiled', async () => {

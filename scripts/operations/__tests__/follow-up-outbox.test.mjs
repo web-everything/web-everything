@@ -115,6 +115,14 @@ describe('a claim is fenced by its token', () => {
     expect(stored().claim).toEqual({ pid: 42, start: 'start-job', token: second.token });
   });
 
+  it('a process that does not hold the claim hands nothing over, even with its token', () => {
+    const { second } = takenOver();
+    processes.set(42, 'start-job');
+    const before = stored();
+    open(300).handOver(key, 42, second.token);
+    expect(stored()).toEqual(before);
+  });
+
   it('only the holder releases', () => {
     const { first, second } = takenOver();
     open(100).release(key, 'x', { token: first.token });
@@ -219,6 +227,24 @@ describe('the record through the loop', () => {
     expect(later.list().records).toHaveLength(1);
     expect(fileItem).not.toHaveBeenCalled();
     // The accept comes later: filed once, record gone.
+    await restart({ store, fileItem, resume: 'review-pr-o1' });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(records()).toEqual([]);
+  });
+
+  it('the record of a run whose accept was not published waits untouched through later starts', async () => {
+    const store = createMemoryRunStore();
+    const real = open(100);
+    await loop({ store, fileItem: filed(), outbox: { ...real, owe: (...a) => { real.owe(...a); throw new Error('killed'); } } });
+    processes = new Map([[300, 'start-c']]);
+    const fileItem = filed();
+    const publishNeedsYou = vi.fn();
+    for (const id of ['review-pr-o2', 'review-pr-o3', 'review-pr-o4', 'review-pr-o5']) {
+      await restart({ store, fileItem, id, first: CLEAN, publishNeedsYou });
+    }
+    expect(records()).toMatchObject([{ tries: 0, alerted: false, claim: null }]);
+    expect(publishNeedsYou).not.toHaveBeenCalled();
+    expect(fileItem).not.toHaveBeenCalled();
     await restart({ store, fileItem, resume: 'review-pr-o1' });
     expect(fileItem).toHaveBeenCalledTimes(1);
     expect(records()).toEqual([]);

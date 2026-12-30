@@ -456,10 +456,22 @@ const NO_SCOPE = 'no follow-up finding cites a file, so the card has no scope';
 const TOO_LARGE = 'a follow-up finding is too large for a card';
 
 /** The kept receipt for a whole set of findings, or null. While any part still has a record, that record decides. */
-function keptWholeSet({ parts, outbox, run, store, op, repo, pr, head, fingerprint, nowMs }) {
+function keptWholeSet({ parts, cards, outbox, run, store, op, repo, pr, head, fingerprint, nowMs }) {
   if (parts.some((p) => outbox.has({ repo, pr, head, part: p.fingerprint }))) return null;
-  return retainedRoundCardsReceipt(run.input?.roundCardsFiling, { head, fingerprint, nowMs })
+  const kept = retainedRoundCardsReceipt(run.input?.roundCardsFiling, { head, fingerprint, nowMs })
     ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op, nowMs });
+  // A queued receipt is no proof while a record still owes one of the set's findings.
+  return kept && queuedOnly(kept) && recordsHolding(outbox, { repo, pr, head }, new Set(roundCardsFindingKeys(cards))).length
+    ? null : kept;
+}
+
+/** A receipt that shows a job, not a card. PURE. */
+const queuedOnly = (receipt) => receipt.queued === true && !receipt.path;
+
+/** The records of this request and commit that still owe one of these findings. */
+function recordsHolding(outbox, { repo, pr, head }, keys) {
+  return outbox.list().records.filter((r) => String(r.repo) === String(repo) && r.pr === Number(pr) && r.head === head
+    && r.keys?.some((k) => keys.has(k)));
 }
 
 /**
@@ -577,17 +589,23 @@ function recordOwedFilings({ run, outbox, store, op, findFiled, findHeld, now })
   const { repo, pr } = run.input;
   const head = run.findings?.read?.netBasis?.rev ?? null;
   // The parts the filing will make: what is filed already is owed nothing.
-  for (const { fingerprint, keys } of planRoundCardParts({ repo, pr, head, decision, run, store, op, findFiled, findHeld, now }).parts) {
+  const { parts, relies } = planRoundCardParts({ repo, pr, head, decision, run, store, op, findFiled, findHeld, now, outbox });
+  for (const { fingerprint, keys } of parts) {
     const ident = { repo, pr, head, part: fingerprint, keys };
     // A receipt with no record left is a card already there: nothing is owed for it.
     if (!outbox.has(ident) && findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op, nowMs: Date.parse(now()) })) continue;
     outbox.owe(ident, run.id);
   }
+  // A run that leans on a standing record is named on it, so a later start finds its published accept.
+  for (const record of relies) outbox.owe(record, run.id);
 }
 
 /** Did this run's accept go out: its record step is complete, or the label stands as applied. PURE. */
 const acceptPublished = (run) => run?.findings?.confirm === 'accept' && (Boolean(run.findings.record)
   || (run.effects ?? []).some((e) => e.type === REVIEW_EFFECTS.LABEL && e.status === 'applied'));
+
+/** The command's own outbox: the filings owed outlive the process, beside the other state of the automation. */
+export const createCliOutbox = () => createFileOutbox(join(automationStateRoot(), 'follow-up-outbox'));
 
 /** Filings started per start of the loop, old and new together. */
 export const OUTBOX_FINISH_PER_START = 3;
@@ -684,10 +702,11 @@ export function heldReceipts({ store, run, repo, pr, head, op, nowMs }) {
  * What is still to file of a round's findings. A finding counts as filed by its own key, held by a landed card or a kept
  * receipt, whichever split made it; the rest alone is split again. When the split of this answer already accounts for
  * everything filed, it is used as it is.
- * @returns {{parts: object[], prior: object[], byKey: number}} `prior` answers the findings the parts leave out, and
- *   `byKey` counts them: they are taken as filed by their key alone.
+ * A finding on a standing record is planned again as that record's own part, so its claim decides who files.
+ * @returns {{parts: object[], prior: object[], byKey: number, relies: object[]}} `prior` answers the findings the parts
+ *   leave out, `byKey` counts them (taken as filed by their key alone), `relies` are records counted on but not planned.
  */
-function planRoundCardParts({ repo, pr, head, decision, run, store, op, findFiled, findHeld, now }) {
+function planRoundCardParts({ repo, pr, head, decision, run, store, op, findFiled, findHeld, now, outbox }) {
   const split = (o) => splitRoundCardsFilingInput({ repo, pr, head, decision, fits: fitsCard, ...o });
   const parts = split();
   const nowMs = Date.parse(now());
@@ -698,21 +717,41 @@ function planRoundCardParts({ repo, pr, head, decision, run, store, op, findFile
       : (runReceipt(run, { head, fingerprint, nowMs }) ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op, nowMs }));
     return hit ? [{ ...hit, identities: keys }] : [];
   });
-  const current = answered(parts);
+  const found = answered(parts);
+  const held = [...findHeld({ repo, pr, head }), ...heldReceipts({ store, run, repo, pr, head, op, nowMs })];
+  const mine = new Set(parts.flatMap((p) => p.keys));
+  const records = recordsHolding(outbox, { repo, pr, head }, mine);
+  const landed = new Set([...found, ...held].filter((r) => !queuedOnly(r)).flatMap((r) => r.identities));
+  const again = [];
+  const taken = new Set(landed);
+  for (const record of records) {
+    if (!record.keys.every((k) => mine.has(k) && !taken.has(k))) continue;
+    const same = parts.find((p) => p.fingerprint === record.part);
+    const built = same ? [same] : split({ done: new Set([...mine].filter((k) => !record.keys.includes(k))) });
+    if (built.length !== 1 || built[0].keys.some((k) => taken.has(k))) continue;
+    again.push({ ...built[0], fingerprint: record.part });
+    for (const k of built[0].keys) taken.add(k);
+  }
+  // A queued receipt is no proof for what is planned again, or for a record whose job is dead.
+  const unproven = new Set([...again, ...records.filter((r) => !outbox.live(r.claim))].flatMap((r) => r.keys));
+  const proven = (r) => !(queuedOnly(r) && r.identities.some((k) => unproven.has(k)));
+  const relies = records.filter((r) => r.keys.every((k) => landed.has(k))
+    || (outbox.live(r.claim) && !again.some((p) => p.fingerprint === r.part)));
+  const current = found.filter(proven);
   const covered = new Set(current.flatMap((r) => r.identities));
-  const others = [...findHeld({ repo, pr, head }), ...heldReceipts({ store, run, repo, pr, head, op, nowMs })];
-  if (others.every((r) => r.identities.every((k) => covered.has(k)))) return { parts, prior: [], byKey: 0 };
+  const others = held.filter(proven);
+  if (!again.length && others.every((r) => r.identities.every((k) => covered.has(k)))) return { parts, prior: [], byKey: 0, relies };
   const done = new Set();
   // A filing that holds none of this set is not one of its cards, so it is never reported as one.
-  const mine = new Set(parts.flatMap((p) => p.keys));
   const prior = [...current, ...others].filter((r) => {
     const adds = r.identities.some((k) => mine.has(k) && !done.has(k));
     for (const k of r.identities) done.add(k);
     return adds;
   });
   // Only keys of this set count: a card may also hold findings this answer no longer raises.
-  const left = split({ done });
-  return { parts: left, prior, byKey: decision.cards.length - left.reduce((n, p) => n + p.cards.length, 0) };
+  for (const part of again) for (const k of part.keys) done.add(k);
+  const left = [...again, ...split({ done })];
+  return { parts: left, prior, byKey: decision.cards.length - left.reduce((n, p) => n + p.cards.length, 0), relies };
 }
 
 export const RESUME_STEP = 'mandatoryReferrals';
@@ -1471,13 +1510,13 @@ async function driveReviewRound({
     let stillOwed = 0;
     try {
       const { parts, prior, byKey } = planRoundCardParts({ repo, pr, head, decision, run: outcome.run, store: runsOnce, op: declaration.name,
-        findFiled: findCard, findHeld, now });
+        findFiled: findCard, findHeld, now, outbox });
       cardCount = parts.length + prior.length;
       heldByKey = byKey;
       // A resume of a completed run comes here again: a landed card or a kept receipt answers it, as in the round-cards path.
       // `unfiledTo`: a queued filing that fails later, in the landing job, is reported from there.
       const whole = roundCardsFilingKey(decision.cards);
-      const kept = keptWholeSet({ parts, outbox, run: outcome.run, store: runsOnce, op: declaration.name, repo, pr, head,
+      const kept = keptWholeSet({ parts, cards: decision.cards, outbox, run: outcome.run, store: runsOnce, op: declaration.name, repo, pr, head,
         fingerprint: whole, nowMs: Date.parse(now()) });
       const done = kept ? null : await fileRoundCardParts({ parts, prior, run: outcome.run, head, store: runsOnce, op: declaration.name, repo, pr,
         findFiled: findCard, fileItem, now, unfiledTo: { repo, pr, head }, outbox, budget });
@@ -1646,11 +1685,13 @@ async function driveReviewRound({
     let filingError = null;
     let heldByKey = 0;
     try {
-      const { parts, prior, byKey } = planRoundCardParts({ repo, pr, head, decision, run: outcome.run, store: runsOnce, op: declaration.name,
-        findFiled: findCard, findHeld, now });
+      const { parts, prior, byKey, relies } = planRoundCardParts({ repo, pr, head, decision, run: outcome.run, store: runsOnce, op: declaration.name,
+        findFiled: findCard, findHeld, now, outbox });
       heldByKey = byKey;
+      // This accept leans on those records: the run is named on them before it goes out.
+      for (const record of relies) outbox.owe(record, outcome.run.id);
       const kept = parts.length + prior.length > 1
-        ? keptWholeSet({ parts, outbox, run: outcome.run, store: runsOnce, op: declaration.name, repo, pr, head,
+        ? keptWholeSet({ parts, cards: decision.cards, outbox, run: outcome.run, store: runsOnce, op: declaration.name, repo, pr, head,
           fingerprint, nowMs: Date.parse(now()) })
         : null;
       done = kept ? { run: outcome.run, receipts: [kept], reused: true, error: null }
@@ -1882,8 +1923,7 @@ if (IS_CLI) {
     parallelJudges: parallelSeatsEnabled(),
     seatLanes: Number.isInteger(prFlag) && prFlag > 0 ? createSeatLaneProvider({ pr: prFlag, repo: argvFlag(argv, 'repo') }) : null,
     seatGate: createSeatGate(),
-    // The follow-up filings owed outlive this process, beside the other state of the automation.
-    outbox: createFileOutbox(join(automationStateRoot(), 'follow-up-outbox')),
+    outbox: createCliOutbox(),
   })
     .then(({ code, lines }) => {
       writeAllSync(1, `${lines.join('\n')}\n`);
