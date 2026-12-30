@@ -64,7 +64,8 @@ export class RouteViewElement extends HTMLElement {
   #where = null; // the last visit and where it leads to, until its page is drawn and told, or cleared
   #coming = null; // a navigation that is intercepted, and whose handler has not run yet
   #newest = null; // the last step of any kind, also one that is left to the browser
-  #gone = false; // it was taken out and gave up its content, and no visit has begun since
+  #asking = null; // the step that the leave guard is asked about right now
+  #gone = true; // new, or taken out with its content given up, and no visit has begun since
 
   connectedCallback() {
     const { signal } = this.#off = new AbortController();
@@ -76,6 +77,8 @@ export class RouteViewElement extends HTMLElement {
     }, { signal });
     // Moved between a navigation and its handler, as at currententrychange: the handler draws the page, once.
     if (this.#coming && !this.#coming.signal.aborted) { this.#latest = this.#coming; return; }
+    // Moved by the leave guard: nothing is loaded before its answer is known. After a no, the page stays as it is.
+    if (this.#asking && !this.#asking.signal.aborted) { this.#latest = this.#asking; return; }
     this.#load();
   }
 
@@ -207,7 +210,9 @@ export class RouteViewElement extends HTMLElement {
     // person and its page is on the screen.
     const leave = own || !event.cancelable || !this.#nodes.length ? undefined : this.#named(guards, shown?.definition.guardLeave, 'route:guard-leave');
     if (leave) {
-      const answer = leave({ ...to.target, info: event.info }, shown.target);
+      this.#asking = event;
+      let answer;
+      try { answer = leave({ ...to.target, info: event.info }, shown.target); } finally { this.#asking = null; }
       if (event.signal.aborted) return; // the guard has navigated on by itself
       if (typeof answer?.then === 'function') report('a leave guard answers at once; a promise cannot hold the person');
       if (answer === false || typeof answer === 'string') {
@@ -220,7 +225,6 @@ export class RouteViewElement extends HTMLElement {
         if (address) { visit.count += 1; navigation.navigate(address, { info: visit }); }
         return;
       }
-      this.#latest.first?.abort(); // the guard has moved the view in the page
     }
 
     // On a reload, on a filter (the query changes; a '#' part may stay or go) and on the way back the person stays in place.
@@ -251,7 +255,7 @@ export class RouteViewElement extends HTMLElement {
     const latest = this.#latest;
     if (!latest.signal?.aborted) return; // nothing was ended
     queueMicrotask(() => {
-      if (this.#newest === step && this.#latest === latest && this.isConnected && (this.#gone || (this.#where ? !this.#where.failed : !this.#drawn))) this.#load();
+      if (this.#newest === step && this.#latest === latest && this.isConnected && (this.#gone || (this.#where && !this.#where.failed))) this.#load();
     });
   }
 
@@ -410,6 +414,7 @@ export class RouteViewElement extends HTMLElement {
   /** Nothing is shown, and no page is current. */
   #clear() {
     this.#shown = this.#restart = this.#where = this.route = null;
+    this.#gone = false;
     this.#nodes.splice(0).forEach((node) => node.remove());
   }
 

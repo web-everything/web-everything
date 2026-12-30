@@ -1237,10 +1237,16 @@ test.describe('a step ends the visit under way and comes to nothing: the visit s
     // While it is, a test cannot ask the page anything, so the page notes by itself what happens, and says when to go on.
     const slow = (url: URL) => url.pathname.endsWith('/slow');
     const held: Route[] = [];
-    test.beforeEach(async ({ page }) => { held.length = 0; await page.route(slow, (route) => { held.push(route); }); });
+    let released = false;
+    const nothing = (route: Route) => route.fulfill({ status: 204 }).catch(() => {});
+    test.beforeEach(async ({ page }) => {
+      held.length = 0;
+      released = false;
+      await page.route(slow, (route) => { if (released) return nothing(route); held.push(route); });
+    });
     test.afterEach(async ({ page }) => { await page.unroute(slow); });
-    /** The server answers with nothing, and the page stays. */
-    const release = () => Promise.all(held.splice(0).map((route) => route.fulfill({ status: 204 }).catch(() => {})));
+    /** The server answers with nothing, and the page stays. A request may also reach the test only after this. */
+    const release = () => { released = true; return Promise.all(held.splice(0).map(nothing)); };
     const says = (page: Page, word: string) => page.waitForEvent('console', (message) => message.text() === word);
     const newer = {
       'another form': '<form method="post" action="/app/slow?2"><button id="press">press</button></form>',
@@ -1395,8 +1401,11 @@ test.describe('a step ends the visit under way and comes to nothing: the visit s
       await waiting(page, 1);
       await page.evaluate(() => { (window as any).navigation.addEventListener('navigate', (event: Event) => event.preventDefault(), { once: true }); });
       await page.evaluate(steps[what]);
+      await waiting(page, 2); // the guard is asked again
+      await answer(page, 0, true); // too late: this visit is over
       await settled(page);
-      await page.evaluate(() => { for (const one of (window as any).t.open) one.resolve(true); });
+      expect(await views(page)).toEqual(['']);
+      await answer(page, 1, true);
       await shows(page, 'asked');
       expect(await path(page)).toBe('/app/asked');
     });
@@ -3619,10 +3628,64 @@ test.describe('a view that is taken out of the document', () => {
     await set(page, 'leave', '() => { document.body.prepend(document.querySelector("route-view")); return true; }');
     await go(page, '/app/b');
     await shows(page, 'b');
-    await answer(page, 0, true);
     await settled(page);
+    expect(await page.evaluate(() => (window as any).t.open.length)).toBe(0); // the page being left is not asked for again
     expect([await views(page), await path(page)]).toEqual([['b'], '/app/b']);
   });
+
+  for (const under of ['nothing', '/app/asked', '/app/loaded'] as const) {
+    test(`keeps the page as it is when the leave guard moves it and says no: ${under} under way`, async ({ page }) => {
+      await open(page, '/app/leave');
+      await shows(page, 'leave');
+      await page.evaluate(() => { document.querySelector('route-view h1')!.insertAdjacentHTML('beforeend', '<b id="typed"></b>'); }); // in the page's own content
+      if (under !== 'nothing') {
+        await set(page, 'answer', 't.wait');
+        await set(page, 'load', 't.wait');
+        await start(page, under);
+        await waiting(page, 1);
+      }
+      const before = await path(page);
+      await set(page, 'leave', '() => { document.body.append(document.querySelector("route-view")); return false; }');
+      await start(page, '/app/a');
+      await settled(page);
+      await page.evaluate((value) => { for (const one of (window as any).t.open) one.resolve(value); }, under === '/app/asked' ? true : 'late');
+      await settled(page);
+      expect([await views(page), await path(page), await page.locator('#typed').count()]).toEqual([['leave'], before, 1]);
+      await pressLink(page, { href: '/app/file', download: 'x.txt' }); // the ended visit is over for good
+      await settled(page);
+      expect([await views(page), await page.locator('#typed').count()]).toEqual([['leave'], 1]);
+    });
+  }
+
+  test('starts the visit under way again when the leave guard moves it and says yes, and the step is then cancelled', async ({ page }) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await set(page, 'answer', 't.wait');
+    await start(page, '/app/asked');
+    await waiting(page, 1);
+    await set(page, 'leave', '() => { document.body.append(document.querySelector("route-view")); return true; }');
+    await page.evaluate(() => { (window as any).navigation.addEventListener('navigate', (event: Event) => event.preventDefault(), { once: true }); });
+    await start(page, '/app/a');
+    await waiting(page, 2);
+    await answer(page, 1, true);
+    await shows(page, 'asked');
+  });
+
+  for (const what of ['a download', 'a cancelled step'] as const) {
+    test(`a first load that its guard has refused does not start again: ${what}`, async ({ page }) => {
+      await open(page, '/app/asked', { first: () => { (window as any).prepare = (t: any) => { t.answer = t.wait; }; } });
+      await waiting(page, 1);
+      await answer(page, 0, false);
+      await settled(page);
+      if (what === 'a download') await pressLink(page, { href: '/app/file', download: 'x.txt' });
+      else {
+        await page.evaluate(() => { (window as any).navigation.addEventListener('navigate', (event: Event) => event.preventDefault(), { once: true }); });
+        await start(page, '/app/b');
+      }
+      await settled(page);
+      expect([await page.evaluate(() => (window as any).t.open.length), await views(page)]).toEqual([1, ['']]);
+    });
+  }
 
   test('is no navigation when it is put back: the person stays in place, and an address without a route gives an empty view', async ({ page }) => {
     await open(page, '/app/part#part');
