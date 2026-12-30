@@ -77,6 +77,8 @@ cannot read is reported as incomplete, with the name of each such key, and never
 A sample that fails several cases has a line for each. It MUST fail the keys of a line, and no others, in the case of
 that line, and MUST pass every case for which it has no line.
 The case names are short for `tooltip/hint/<name>`.
+The samples that make a tooltip a stop for `Tab` draw its box right after the control in the order of `Tab`, wherever
+the page wrote the tooltip.
 
 | Faulty sample | Case | Keys |
 |---|---|---|
@@ -220,6 +222,26 @@ The case names are short for `tooltip/hint/<name>`.
 | closes although the pointer is there | `words-longer-than-the-window` | `seen` |
 | makes the tooltip a stop for Tab | `words-longer-than-the-window` | `focused` |
 | makes a tooltip that scrolls a stop for Tab | `words-longer-than-the-window` | `readings` `focused` |
+| does not open when the pointer rests | `pressed-while-the-focus-stays` | `seen` |
+| does not open when the pointer rests | `pressed-while-the-pointer-stays` | `readings` |
+| does not open for the keyboard | `pressed-while-the-focus-stays` | `readings` |
+| does not open for the keyboard | `pressed-while-the-pointer-stays` | `seen` |
+| waits before opening for the keyboard | `pressed-while-the-focus-stays` | `readings` |
+| waits before opening for the keyboard | `pressed-while-the-pointer-stays` | `seen` |
+| opens when the focus comes from a press | `pressed-while-the-focus-stays` | `readings` |
+| opens when the focus comes from a press | `pressed-while-the-pointer-stays` | `readings` |
+| does not close on a press of the control | `pressed-while-the-focus-stays` | `readings` |
+| does not close on a press of the control | `pressed-while-the-pointer-stays` | `readings` |
+| opens again although the reader stayed | `pressed-while-the-focus-stays` | `readings` |
+| opens again although the reader stayed | `pressed-while-the-pointer-stays` | `readings` |
+| does not open again after Escape | `pressed-while-the-focus-stays` | `seen` |
+| does not open again after Escape | `pressed-while-the-pointer-stays` | `seen` |
+| makes the tooltip a stop for Tab | `pressed-while-the-focus-stays` | `focused` |
+| makes the tooltip a stop for Tab | `pressed-while-the-pointer-stays` | `readings` |
+| opens again once the pointer has left, although the focus stays | `pressed-while-the-focus-stays` | `readings` |
+| opens again once the focus has left, although the pointer stays | `pressed-while-the-pointer-stays` | `readings` |
+| opens again after a press once the pointer has left, although the focus stays | `pressed-while-the-focus-stays` | `readings` |
+| opens again after a press once the focus has left, although the pointer stays | `pressed-while-the-pointer-stays` | `readings` |
 
 ## Running them against an implementation
 
@@ -233,9 +255,9 @@ browser; elsewhere report those cases as not run.
 | Rule | Cases | Not graded |
 |---|---|---|
 | TT-1 | `told-also-while-not-seen` `beside-a-description-of-the-page` `no-for-warns` `an-unknown-for-warns` `a-control-that-comes-later` | what the warning says; the order of the descriptions; a warning about a control that comes later; a control inside a shadow tree of another tag, which `for` cannot name; a change of `for` |
-| TT-2 | `the-pointer-rests` `the-keyboard-opens-at-once` `focus-from-a-press-does-not-open` `one-tooltip-at-a-time` | how long the short moment is, beyond that it is more than none |
+| TT-2 | `the-pointer-rests` `the-keyboard-opens-at-once` `focus-from-a-press-does-not-open` `one-tooltip-at-a-time` | how long the short moment is, beyond that it is more than none; whether a tooltip that another one displaced comes back |
 | TT-3 | `the-pointer-moves-over-to-the-tooltip` `stays-while-the-control-has-the-focus` `stays-while-the-pointer-is-there` | how much time the way to the tooltip is given; both times are values of the organisation or the theme |
-| TT-4 | `closes-when-both-have-left` `a-press-on-the-control-closes` `escape-closes-only-the-tooltip` `closed-until-the-reader-comes-back` `escape-with-the-focus-elsewhere` `closed-while-the-focus-stays` `closed-while-the-pointer-stays` | how soon it closes after both have left; a press beside both |
+| TT-4 | `closes-when-both-have-left` `a-press-on-the-control-closes` `escape-closes-only-the-tooltip` `closed-until-the-reader-comes-back` `escape-with-the-focus-elsewhere` `closed-while-the-focus-stays` `closed-while-the-pointer-stays` `pressed-while-the-focus-stays` `pressed-while-the-pointer-stays` | how soon it closes after both have left; a press beside both |
 | TT-5 | `the-tooltip-takes-no-focus` `something-to-press-warns` `words-longer-than-the-window` | other content that is not words, such as a picture |
 | TT-6 | `the-side-asked-for` `start-in-a-right-to-left-page` `start-with-room-on-neither-side` `at-the-edge-it-turns` `a-box-that-cuts-off` `large-text-wraps` `the-keyboard-opens-at-once` | the side `end`; the distance to the control; other edges; a scroll while it is open |
 | TT-7 | `a-long-press-is-the-browsers` | that nothing the reader must know is only in a tooltip: it is the page's own duty, and no case can see it; whether a tooltip is seen at all on touch |

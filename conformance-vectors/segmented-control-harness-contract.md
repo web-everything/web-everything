@@ -171,6 +171,17 @@ The case names are short for `segmented-control/row/<name>`.
 | loses the choice when the options are drawn anew | `options-drawn-anew-keep-the-choice` | `chosen` |
 | clears the choice on a reset | `a-reset-goes-back-to-the-value-attribute` | `chosen` `sent` |
 | keeps the old form value on a reset | `a-reset-goes-back-to-the-value-attribute` | `sent` |
+| chooses the first when there is no value | `a-disabled-one-is-not-chosen-by-the-property` | `chosen` `value` `sent` |
+| chooses the first when there is no value | `a-disabled-one-is-not-chosen-by-the-attribute` | `chosen` `sent` |
+| sends an empty value when none is chosen | `a-disabled-one-is-not-chosen-by-the-property` | `sent` |
+| sends an empty value when none is chosen | `a-disabled-one-is-not-chosen-by-the-attribute` | `sent` |
+| lets the property choose a disabled one | `a-disabled-one-is-not-chosen-by-the-property` | `chosen` `value` `sent` |
+| lets the attribute choose a disabled one | `a-disabled-one-is-not-chosen-by-the-attribute` | `chosen` `sent` |
+| makes every option a stop | `the-stop-goes-with-the-arrows` | `chosen` `stops` |
+| enters at the first when another is chosen | `the-stop-goes-with-the-arrows` | `chosen` |
+| stops at the ends | `the-stop-goes-with-the-arrows` | `chosen` `stops` |
+| moves the focus without choosing | `the-stop-goes-with-the-arrows` | `chosen` `stops` |
+| keeps the stop where it was before an arrow chose | `the-stop-goes-with-the-arrows` | `stops` |
 
 ## Running them against an implementation
 
@@ -185,7 +196,7 @@ real browser; elsewhere report those cases as not run.
 |---|---|---|
 | SG-1 | `a-named-group-of-choices` `no-name-warns` | what the warning says; whether the name is seen (IN-2) |
 | SG-2 | `no-value-none-chosen` `unknown-value-none-chosen` `a-disabled-one-is-never-the-start` | |
-| SG-3 | `one-stop-at-the-chosen` `arrows-choose-and-go-round` `right-to-left` `up-and-down-in-a-right-to-left-page` `space-chooses-when-none-is-chosen` `home-and-end` `keys-with-a-modifier-stay-the-browsers` | that `Space` doesn't scroll the page; `Enter` on an option; `Shift` |
+| SG-3 | `one-stop-at-the-chosen` `arrows-choose-and-go-round` `the-stop-goes-with-the-arrows` `right-to-left` `up-and-down-in-a-right-to-left-page` `space-chooses-when-none-is-chosen` `home-and-end` `keys-with-a-modifier-stay-the-browsers` | that `Space` doesn't scroll the page; `Enter` on an option; `Shift` |
 | SG-4 | `choosing-sends-input-and-change-once` `pressing-the-chosen-sends-nothing` `set-by-property` `set-by-attribute` `value-taken-away` `a-value-before-its-option` `unknown-value-by-property-changes-nothing` `unknown-value-by-attribute-changes-nothing` | the property set to nothing; a value given before its option by the property, or while another option is chosen; what the reader chooses before that option comes |
 | SG-5 | `a-disabled-one-is-never-the-start` `a-disabled-one-is-passed-over` `the-whole-control-disabled` | how a disabled option looks; an option or the chosen one becoming disabled later; `Home` and `End` with a disabled first or last one |
 | SG-6 | `a-form-sends-the-chosen-value` `a-reset-goes-back-to-the-value-attribute` `none-chosen-nothing-sent` `unknown-value-by-attribute-changes-nothing` `the-whole-control-disabled` | |

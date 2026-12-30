@@ -64,7 +64,7 @@ by column.
 | `textRead` | the expected texts that assistive technology gets from the part |
 | `noElement` | the expected element names of which the part has no element made from a host text |
 | `covered` | per record, `[used, of]` of the partial count written in its cells, or `null` |
-| `linkTargets` | per cell that has a link, the full address that a press on it would follow. On the web it is read from the property `href` of the `link` piece (RS-3), and is an empty text where that gives no address. For the page's own element it is read from the link in that element. After all other keys are read, the driver presses with a pointer, and catches each address that the browser then tries to open, in this window or another, without letting the page leave. Each press is made in a run of the case of its own, on a fresh page, so that no address can count for another press. The driver watches from the start of that run until one second after the press. It presses each of these links: where the browser does not try to open exactly one address in that time, the one that `href` gives, the entry is `not as pressed`. It also presses the text of each cell with a refused link: where the browser tries to open any address, `refused, but followed` is added for that cell. A part may also follow an address only after an earlier press, so one more run of the case is made where a cell has a refused link, all on one page: the driver presses each link once and waits one second, and what opens until then does not count. Then it presses the text of each cell with a refused link, in the order of the rows, and after the last one all of them a second time, and watches for one second after each press. Where the browser tries to open any address in that time, `refused, but followed` is added for the cell pressed last, once for each cell in all. What the browser opens later than that is not seen |
+| `linkTargets` | per cell that has a link, the full address that a press on it would follow. On the web it is read from the property `href` of the `link` piece (RS-3), and is an empty text where that gives no address. For the page's own element it is read from the link in that element. After all other keys are read, the driver presses with a pointer, and catches each address that the browser then tries to open, in this window or another, without letting the page leave. Each press is made in a run of the case of its own, on a fresh page, so that no address can count for another press. The driver watches from the start of that run until one second after the press. It presses each of these links: where the browser tries to open any address before the press, or does not try to open exactly one address after it within that time, the one that `href` gives, the entry is `not as pressed`. It also presses the text of each cell with a refused link: where the browser tries to open any address, `refused, but followed` is added for that cell. A part may also follow an address only after an earlier press, so one more run of the case is made where a cell has a refused link, all on one page: the driver presses each link once and waits one second, and what opens until then does not count. Then it presses the text of each cell with a refused link, in the order of the rows, and after the last one all of them a second time, and watches for one second after each press. Where the browser tries to open any address in that time, `refused, but followed` is added for the cell pressed last, once for each cell in all. What the browser opens later than that is not seen |
 | `refusedSaid` | per record, whether visible words say that a link of the record is not allowed |
 | `originsShown` | per record, the origin (scheme, host and port) written beside its link, or `null` |
 | `warnsAddress` | whether visible words say that a link's text names another address |
@@ -78,8 +78,8 @@ by column.
 | `tableName` | the name that assistive technology gives the table |
 | `captionShown` | whether the caption is visible |
 | `emptyAcross` | the visible words of the one cell that stands across all columns, or `null` when there is none |
-| `scrollsInside` | whether the table scrolls sideways inside the part and the page does not |
-| `regionReached` | whether the keyboard stops on what scrolls, and it has a name |
+| `scrollsInside` | whether the page does not scroll sideways and nothing of the table is cut off: where the table is wider than its space, it scrolls sideways inside the part. `true` also where the part lays the table out so that it fits, as by wrapping text or by rows that open (RT-8) |
+| `regionReached` | where something in the part scrolls sideways, whether the keyboard stops on it and it has a name; `true` where nothing does |
 | `cellTones` | per record, the `data-tone` of each cell, `null` where a cell has none |
 | `toneSaid` | per record, the tone of its first cell when assistive technology gets words that say it with that cell (the tone word, or the implementation's wording for it), else `null` |
 | `toneSeen` | whether each cell with a tone shows a sighted reader a word or a shape for it, and two different tones do not share one |
@@ -145,7 +145,7 @@ pass every case for which it has no line.
 | calls an unreadable value no value | `values/unreadable-is-said-and-not-called-missing` | `whyNot` `reasonsSaid` |
 | calls an unreadable value no value | `element/a-described-element-and-one-in-another-format-are-unreadable` | `whyNot` |
 | calls an unreadable value no value | `element/one-element-given-for-two-cells-stands-once` | `whyNot` |
-| writes an object as it comes | `values/unreadable-is-said-and-not-called-missing` | `rows` `whyNot` `reasonsSaid` `noText` |
+| writes an object as it comes | `values/unreadable-is-said-and-not-called-missing` | `rows` `whyNot` `reasonsSaid` |
 | writes an object as it comes | `element/a-described-element-and-one-in-another-format-are-unreadable` | `whyNot` |
 | writes an object as it comes | `element/one-element-given-for-two-cells-stands-once` | `whyNot` |
 | moves a date that does not exist to the next one | `values/unreadable-is-said-and-not-called-missing` | `rows` `whyNot` `reasonsSaid` |
@@ -319,6 +319,23 @@ pass every case for which it has no line.
 | lets an element through where the address is refused | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` |
 | pads the cells inside a page element like its own | `element/the-tables-styles-stop-at-an-element` | `insideLooks` |
 | fills the values inside a page element like its own | `element/the-tables-styles-stop-at-an-element` | `insideLooks` |
+| finds a record by its name alone | `redraw/without-keys-the-same-name-alone-is-not-enough` | `focusOn` |
+| asks for the same name beside an address that is the only one | `redraw/without-keys-an-address-that-one-record-had-is-enough` | `focusOn` |
+| loses the focus whenever there are no keys | `redraw/without-keys-an-address-that-one-record-had-is-enough` | `focusOn` |
+| takes a record by an address that two had before | `redraw/without-keys-an-address-that-two-records-had-is-not-enough` | `focusOn` |
+| finds records by name and link although keys are given | `redraw/a-key-finds-the-record-under-another-name-and-address` | `focusOn` |
+| looks at the scheme and not at the user name | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `linkTargets` `refusedSaid` |
+| drops the text with the address it will not link | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `rows` |
+| drops a refused link without a word | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `refusedSaid` |
+| says nothing of an address it will not link | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `refusedSaid` |
+| follows a refused address by a script | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `linkTargets` |
+| follows a refused address on a later press only | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `linkTargets` |
+| trusts the address of a link object | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `linkTargets` `refusedSaid` |
+| looks at the user name and not at the password | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `linkTargets` `refusedSaid` |
+| sends the press on a link elsewhere | `element/the-first-columns-element-names-the-row` | `linkTargets` |
+| stops the press on a link | `element/the-first-columns-element-names-the-row` | `linkTargets` |
+| opens another address after the right one | `element/the-first-columns-element-names-the-row` | `linkTargets` |
+| opens a link to another site as it draws and stops its press | `links/another-origin-is-shown` | `linkTargets` |
 
 The case names are short for `record-table/<name>`.
 
@@ -336,7 +353,7 @@ reads them. Each rule below says what has no case.
 | RV-3 | `values/unreadable-is-said-and-not-called-missing`, `hidden/hidden-is-not-called-unreadable` | a record left out, which a table never does |
 | RV-4 | `values/a-partial-figure-says-how-many-of-how-many`, `values/no-partial-count-when-nothing-is-missing`, `hidden/a-hidden-figure-shows-no-partial-count` | |
 | RV-5 | `tones/*` | a status column whose word already says its state |
-| RV-6 | `links/*` | a record link, and a link object that lacks what it needs; an address with a password alone; a `data:` address |
+| RV-6 | `links/*` | a record link, and a link object that lacks what it needs; a `data:` address |
 | RV-7 | `links/another-origin-is-shown`, `links/text-that-names-another-address-is-said` | a record link |
 | RV-8 | `links/only-a-plain-web-address-is-linked`, `links/a-refused-link-keeps-its-text-and-says-so`, `links/nothing-to-link-says-nothing` | |
 | RV-9 | `figures/a-duration-*`, `values/unreadable-is-said-and-not-called-missing` | an unknown `duration` word |

@@ -174,6 +174,22 @@ export const tooltipSuite: ConformanceVectorSuite = {
       ],
       seen: ['Saves the draft'], focused: 'save',
     }),
+    one('pressed-while-the-focus-stays', [
+      render(), tab, read('seen'), press('save'), read('seen'), away, hover('save'), rest, read('seen', 'focused'),
+      away, tab, hover('save'), rest,
+    ], {
+      readings: [{ seen: ['Saves the draft'] }, { seen: [] }, { seen: [], focused: 'save' }],
+      seen: ['Saves the draft'], focused: 'after',
+    }),
+    one('pressed-while-the-pointer-stays', [
+      render(), hover('save'), rest, read('seen'), press('save'), read('seen'), tab, read('seen', 'focused'), backTab,
+      read('seen', 'focused'), away, tab, backTab,
+    ], {
+      readings: [
+        { seen: ['Saves the draft'] }, { seen: [] }, { seen: [], focused: 'after' }, { seen: [], focused: 'save' },
+      ],
+      seen: ['Saves the draft'], focused: 'save',
+    }),
     one('the-description-leaves-with-the-control', [
       render([saves], [{ ...save, description: 'Only you see drafts' }]), tab, read('seen', 'described'), remove('save'),
     ], {

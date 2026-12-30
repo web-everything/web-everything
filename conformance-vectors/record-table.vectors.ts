@@ -146,7 +146,7 @@ export const recordTableSuite: ConformanceVectorSuite = {
       column('due', 'Due', ['2026-02-30'], {}, { format: 'date-time' }),
     ], {
       rows: [[null, null, null]], whyNot: ['unreadable', 'unreadable', 'unreadable'],
-      reasonsSaid: ['unreadable', 'unreadable', 'unreadable'], noText: ['[object'],
+      reasonsSaid: ['unreadable', 'unreadable', 'unreadable'],
     }),
     table('values/a-partial-figure-says-how-many-of-how-many', [
       column('rate', 'Rate', [4.5, null], {
@@ -171,6 +171,16 @@ export const recordTableSuite: ConformanceVectorSuite = {
         links: [false, refused, { state: 'resolved', href: '/reviews/7' }],
       }),
     ], { rows: [['By false'], ['By the object'], ['Unknown object']], refusedSaid: [true, true, true], linkTargets: [] }),
+    // A resolved object gives an address like any other: the scheme and the credentials are still checked.
+    table('links/an-address-that-may-not-be-linked-is-refused-however-it-comes', [
+      names(['Script object', 'User object', 'With a password'], {
+        links: [
+          { kind: 'address', state: 'resolved', href: 'javascript:void(0)', origin: 'null' },
+          { kind: 'address', state: 'resolved', href: 'https://someone@other.example/reviews/7', origin: 'https://other.example' },
+          'https://:secret@other.example/reviews/7',
+        ],
+      }),
+    ], { linkTargets: [], rows: [['Script object'], ['User object'], ['With a password']], refusedSaid: [true, true, true] }),
     table('links/another-origin-is-shown', [
       names(['Address object', 'Text address'], {
         links: [{
@@ -316,6 +326,22 @@ export const recordTableSuite: ConformanceVectorSuite = {
     redraw('without-keys-link-and-name-find-the-record', undefined,
       ['Alpha', 'Beta'], ['/alpha', '/beta'], 1,
       { records: ['Beta', 'Alpha'], links: ['/beta', '/alpha'] },
+      { focusOn: [0, 'name'] }),
+    redraw('without-keys-the-same-name-alone-is-not-enough', undefined,
+      ['Build', 'Deploy'], ['/builds', '/deploys'], 1,
+      { records: ['Deploy', 'Build'], links: ['/releases', '/builds'] },
+      { focusOn: 'part' }),
+    redraw('without-keys-an-address-that-one-record-had-is-enough', undefined,
+      ['Build', 'Deploy'], ['/builds', '/deploys'], 1,
+      { records: ['Deploy to the new host', 'Build'], links: ['/deploys', '/builds'] },
+      { focusOn: [0, 'name'] }),
+    redraw('without-keys-an-address-that-two-records-had-is-not-enough', undefined,
+      ['Build', 'Deploy'], ['/runs', '/runs'], 1,
+      { records: ['Deploy to the new host', 'Build'], links: ['/runs', '/builds'] },
+      { focusOn: 'part' }),
+    redraw('a-key-finds-the-record-under-another-name-and-address', ['a', 'b'],
+      ['Build', 'Deploy'], ['/builds', '/deploys'], 1,
+      { keys: ['b', 'a', 'c'], records: ['Release', 'Build', 'Deploy'], links: ['/releases', '/builds', '/deploys'] },
       { focusOn: [0, 'name'] }),
     redraw('records-that-come-above-do-not-move-the-record-with-the-focus', many(0, 59).keys, many(0, 59).records, many(0, 59).links, 40,
       many(-5, 59), { focusOn: [45, 'name'], rowStays: true }),

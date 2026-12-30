@@ -44,6 +44,9 @@ something after it (`after`). Away from them stand a second control (`beside`) a
 A step that the platform does not allow, such as pressing a disabled button, is still tried, and then does nothing. A
 link that is followed is noted by the driver, which keeps the page as it is.
 
+A step is over when the control has finished and every `toggle` event that the step caused has reached the page. Only
+then comes the next step or reading: a platform may join two changes into one event while the first is not yet delivered.
+
 ## What a driver returns
 
 Each name in `observeVia` is a key of `expect`. The driver returns one value for it, read from the built control, never
@@ -478,6 +481,16 @@ The case names are short for `menu/button/<name>`.
 | lets a disabled link be opened by Enter with Control | `a-disabled-link-and-enter-with-control` | `followed` `clicks` |
 | sends a click to a natively disabled button | `a-press-on-a-natively-disabled-button` | `clicks` |
 | closes on a press on a natively disabled button | `a-press-on-a-natively-disabled-button` | `shown` `expanded` `events` |
+| does not open on a press | `a-press-on-a-link` | `readings` `followed` `clicks` `atClick` |
+| does not click a pressed item | `a-press-on-a-link` | `followed` `clicks` `atClick` |
+| clicks an item twice | `a-press-on-a-link` | `clicks` `atClick` |
+| stays open after a choice | `a-press-on-a-link` | `atClick` `shown` `focused` |
+| does not give the focus back after a choice | `a-press-on-a-link` | `atClick` `focused` |
+| does not follow a link | `a-press-on-a-link` | `followed` |
+| clicks before the menu has closed | `a-press-on-a-link` | `atClick` |
+| clicks before the focus is back on the button | `a-press-on-a-link` | `atClick` |
+| goes to the last item on every ArrowUp | `the-arrows-go-round` | `readings` |
+| leaves a press on a link to the browser | `a-press-on-a-link` | `atClick` `shown` `focused` |
 
 ## Running them against an implementation
 
@@ -490,11 +503,11 @@ browser; elsewhere report those cases as not run.
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| MN-1 | `says-that-it-opens-a-menu` `no-label-warns` `something-else-is-seen-on-the-button` | that the button is the platform's own element; what the warning says; a second press on the button |
+| MN-1 | `says-that-it-opens-a-menu` `no-label-warns` `something-else-is-seen-on-the-button` | that the button is the platform's own element; what the warning says (a second press on the button is graded under MN-6, `a-press-on-the-button-closes`) |
 | MN-2 | `the-pages-buttons-and-links-are-items` `a-separator-and-a-named-group` `an-element-that-is-no-item` `items-at-any-depth` | what the warning says; a group without a name |
 | MN-3 | `a-press-opens-at-the-first` `enter-opens-at-the-first` `space-opens-at-the-first` `arrow-down-opens-at-the-first` `arrow-up-opens-at-the-last` `the-page-opens-it-by-property-and-the-focus-stays` `the-page-opens-it-by-attribute-and-the-focus-stays` `the-page-opens-it-while-the-button-has-the-focus` `the-page-closes-it-by-property` `the-page-closes-it-by-attribute` `starts-open` `open-follows-the-reader` `enter-held-down-chooses-nothing` `space-held-down-chooses-nothing` | whether a control that starts open sends `toggle` |
 | MN-4 | `the-arrows-go-round` `home-and-end` `a-letter` `a-letter-that-two-items-begin-with` `keys-with-a-modifier-stay-the-browsers` | several letters typed quickly; letters with accents; `Shift` |
-| MN-5 | `a-press-chooses` `enter-chooses` `space-chooses` `the-focus-that-the-page-moved-after-a-press` `the-focus-that-the-page-moved-after-a-key` `a-link-is-followed` `space-on-a-link` `a-link-in-a-new-tab` | what a press with `Control` on a link does to the list and the focus; the middle button of a pointer; a dialog that the item opens later |
+| MN-5 | `a-press-chooses` `enter-chooses` `space-chooses` `the-focus-that-the-page-moved-after-a-press` `the-focus-that-the-page-moved-after-a-key` `a-link-is-followed` `space-on-a-link` `a-press-on-a-link` `a-link-in-a-new-tab` | what a press with `Control` on a link does to the list and the focus; the middle button of a pointer; a dialog that the item opens later |
 | MN-6 | `escape-closes-the-menu-only` `tab-closes-and-goes-on` `a-press-beside-closes` `a-press-on-the-button-closes` `closed-by-property-while-the-focus-is-in-the-list` `closed-by-attribute-while-the-focus-is-in-the-list` | `Shift` with `Tab`; a second `Escape` |
 | MN-7 | `an-aria-disabled-item-is-reached-and-does-nothing` `an-aria-disabled-link-is-not-followed` `a-natively-disabled-button-is-passed-over` `a-disabled-link-and-the-space-bar` `a-disabled-link-pressed-with-control` `a-disabled-link-and-enter-with-control` `a-press-on-a-natively-disabled-button` | a listener around the menu that hears the click before the control; letters and `Home` and `End` with disabled items; that it is the platform itself that tells a natively disabled button as disabled; where the focus is after a press on one |
 | MN-8 | `near-the-edge-of-the-window` `inside-something-that-cuts-off` `narrow-with-large-text` | which side the list turns to; the window resized or scrolled while open |

@@ -30,7 +30,8 @@ export const samples = [
   'says that an event can be cancelled', 'cannot close one that waits', 'sends an event for an unknown id',
   'lets one that waits move up while it clears', 'starts the time again when it is moved',
   'loses the ones that wait when it is moved', 'falls behind the page when it is moved', 'announces again when it is moved',
-  'announces a changed one while it waits', 'tells of a clear newest first',
+  'announces a changed one while it waits', 'tells of a clear newest first', 'says a danger politely',
+  'gives a danger the short time',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -56,6 +57,8 @@ type Note = {
   duration: string;
   action?: { label: string; id: string };
   left: number;
+  /** Shown with the word `danger`. */
+  danger?: boolean;
 };
 
 /** The model's own lengths. A case never names them. */
@@ -115,7 +118,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const full = (duration: string) => (duration === 'indefinite' ? Infinity : LENGTH[duration as 'short' | 'long']);
 
   const say = (note: Note) => {
-    const atOnce = (note.severity === 'warning' || note.severity === 'error') && !is('says everything politely');
+    const atOnce = (note.severity === 'warning' || note.severity === 'error') && !is('says everything politely')
+      && !(note.danger && is('says a danger politely'));
     let words = note.message;
     if (note.action && !is('leaves the words of the action out')) words += ` ${note.action.label}`;
     if (note.action && is('says the words of the close button after the action')) words += ' Close';
@@ -162,8 +166,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const id = given ?? `made-${made}`;
     ids.push(id);
     returned.push(given ?? (!step.id && is('returns nothing when no id is given') ? '' : 'new'));
-    const duration = timeFor(severity, step.duration, step.action);
-    const note: Note = { id, message: step.message!, severity, duration, action: step.action, left: full(duration) };
+    const danger = step.severity === 'danger';
+    const duration = danger && !step.duration && !step.action && is('gives a danger the short time')
+      ? 'short' : timeFor(severity, step.duration, step.action);
+    const note: Note = {
+      id, message: step.message!, severity, duration, action: step.action, left: full(duration), danger,
+    };
 
     const old = shown.find((n) => n.id === id);
     if (old && !is('adds a second one for the id of one that is shown')) {

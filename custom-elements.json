@@ -2552,7 +2552,7 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Reads and sets whether the dialog is shown. Opening moves the focus into it; after closing, the focus returns to where it was.",
+              "description": "Reads and sets whether the dialog is shown. Opening moves the focus into it; after closing, the focus returns to where it was before, or to the control pressed last where the browser gives a pressed button no focus; is that gone, to the dialog below, else the page's main content, else the start of the page (DG-6).",
               "reflects": true,
               "attribute": "open"
             },
@@ -9386,15 +9386,66 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Slider",
-          "description": "A control for selecting a numeric value — or a min–max range — along a track. It realizes the Selection Intent's range variant (SelectionVariant = 'boolean' | 'item' | 'range'), which no block delivered before. Native-first by construction: a single-thumb slider IS <input type=\"range\">, so the block's job is only the enhancements the native control cannot express alone — a dual-thumb (from–to) range, rich ticks and labelled marks, and locale-aware value formatting (units, number format) surfaced through aria-valuetext. It composes the Selection Intent (variant=range, constraints.min/max), the Input Intent (pointer drag vs keyboard vs touch modality), and the Locale / Translation intents (value formatting). Native stays the baseline; a custom track/thumb is used only when the native element is ruled out.",
+          "name": "SliderElement",
+          "description": "A field for choosing a number by its place along a line: the platform's own <input type=\"range\"> with a label, help, an error and the page's words for the value (not built yet). The page's rules SL-1 to SL-7 hold for this one thumb. It realizes the Selection Intent's range variant and composes the Input, Locale and Translation intents. A dual-thumb (from-to) range, marks along the line and an upright slider are a draft without rules.",
+          "customElement": true,
+          "tagName": "we-slider",
           "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen above or beside it."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "value-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The words for the value are only told, not seen."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "number"
+              },
+              "description": "The value the slider starts with; without it, the middle."
+            },
             {
               "name": "min",
               "type": {
                 "text": "number"
               },
-              "description": "Lower bound of the track (composed Selection Intent `constraints.min`).",
+              "description": "The lowest value allowed; also where the steps start.",
               "default": "0"
             },
             {
@@ -9402,7 +9453,7 @@
               "type": {
                 "text": "number"
               },
-              "description": "Upper bound of the track (`constraints.max`).",
+              "description": "The highest value allowed.",
               "default": "100"
             },
             {
@@ -9410,32 +9461,15 @@
               "type": {
                 "text": "number"
               },
-              "description": "Granularity of value changes along the track.",
+              "description": "The distance between two allowed values.",
               "default": "1"
-            },
-            {
-              "name": "value",
-              "type": {
-                "text": "number | [number, number]"
-              },
-              "description": "The current value — a single number, or a `[from, to]` pair for a dual-thumb range.",
-              "fieldName": "value"
-            },
-            {
-              "name": "range",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "Dual-thumb from–to range mode (the Selection range variant native `<input type=\"range\">` cannot express alone).",
-              "default": "false"
             },
             {
               "name": "disabled",
               "type": {
                 "text": "boolean"
               },
-              "description": "Disables the control.",
-              "default": "false"
+              "description": "The platform's disabled: not sent, takes no focus."
             }
           ],
           "members": [
@@ -9444,20 +9478,56 @@
               "name": "value",
               "privacy": "public",
               "type": {
-                "text": "number | [number, number]"
+                "text": "number"
               },
-              "description": "Gets or sets the value; arrow/Home/End follow the APG slider keyboard model.",
-              "reflects": true,
-              "attribute": "value"
+              "description": "The number that is on, never empty. Setting it sends no event."
             },
             {
               "kind": "field",
               "name": "valueText",
               "privacy": "public",
               "type": {
-                "text": "string"
+                "text": "string | ((value: number) => string)"
               },
-              "description": "Locale-aware formatted value surfaced through `aria-valuetext` (units, number format)."
+              "description": "The words for the value, a text or a function from the value to a text. Setting it, also to the same function, asks for the words again."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: each value on the way."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader let go or pressed a key."
             }
           ],
           "x-webeverything": {

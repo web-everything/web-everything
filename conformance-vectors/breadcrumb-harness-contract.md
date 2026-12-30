@@ -695,6 +695,16 @@ The case names are short for `breadcrumb/trail/<name>`.
 | warns although all is well | `the-login-of-the-page-refuses-no-link` | `warned` |
 | refuses relative addresses | `the-login-of-the-page-refuses-no-link` | `links` `warned` |
 | takes the login of the page for one of the link | `the-login-of-the-page-refuses-no-link` | `links` `warned` |
+| links every address | `the-login-of-the-page-allows-no-login` | `links` `followed` |
+| links a user name in the address | `the-login-of-the-page-allows-no-login` | `links` `followed` |
+| follows a refused address on a press | `the-login-of-the-page-allows-no-login` | `followed` |
+| hides the words of a refused address | `the-login-of-the-page-allows-no-login` | `drawn` |
+| does not warn about a refused address | `the-login-of-the-page-allows-no-login` | `warned` |
+| puts the address in the warning | `the-login-of-the-page-allows-no-login` | `inWarning` |
+| puts the user name in the warning | `the-login-of-the-page-allows-no-login` | `inWarning` |
+| refuses relative addresses | `the-login-of-the-page-allows-no-login` | `links` |
+| takes the login of the page for one of the link | `the-login-of-the-page-allows-no-login` | `links` |
+| lets every login through on a page with a login | `the-login-of-the-page-allows-no-login` | `links` `followed` |
 
 ## Running them against an implementation
 
@@ -709,7 +719,7 @@ browser; elsewhere report those cases as not run.
 |---|---|---|
 | BC-1 | `a-named-trail-in-an-ordered-list` `without-a-label-a-name-of-its-own` `a-label-of-blanks-only` `one-item-is-nothing` `no-item-is-nothing` `two-items-are-a-trail` `items-as-an-attribute` `a-text-in-place-of-the-list` `an-attribute-that-holds-no-list` `an-item-without-words` `an-item-with-blanks-for-words` `an-entry-that-is-no-item` | what a warning says; the word of its own, and its language; a change of `label` to blanks |
 | BC-2 | `the-last-item-is-the-current-page-also-with-an-address` `an-item-without-an-address-is-text` `an-empty-address-is-no-link` `a-press-leads-where-the-item-says` `a-press-that-the-page-cancels` | Back; the middle button of a pointer; `Enter` on a link; an event when the button is used |
-| BC-3 | `a-script-address-is-refused` `a-mail-address-is-refused` `a-user-name-in-the-address-is-refused` `a-password-in-the-address-is-refused` `a-user-name-in-an-address-without-a-scheme-is-refused` `a-script-address-after-a-space-is-refused` `a-script-address-with-a-tab-in-it-is-refused` `relative-and-https-addresses-are-linked` `the-login-of-the-page-refuses-no-link` | other schemes than the two of the cases; an address that the browser cannot read; a link object in place of a text |
+| BC-3 | `a-script-address-is-refused` `a-mail-address-is-refused` `a-user-name-in-the-address-is-refused` `a-password-in-the-address-is-refused` `a-user-name-in-an-address-without-a-scheme-is-refused` `a-script-address-after-a-space-is-refused` `a-script-address-with-a-tab-in-it-is-refused` `relative-and-https-addresses-are-linked` `the-login-of-the-page-refuses-no-link` `the-login-of-the-page-allows-no-login` | other schemes than the two of the cases; an address that the browser cannot read; a link object in place of a text |
 | BC-4 | `markup-in-words-stays-words` `markup-in-a-folded-item-stays-words` | markup in the words of an item when it is cut or shown on hover |
 | BC-5 | `a-separator-between-each-two` `separators-beside-the-button` `no-separator-before-a-button-that-comes-first` | how a separator looks; separators at the end of a line while the trail is open |
 | BC-6 | `room-for-all` `room-for-all-but-one` `room-for-all-but-two` `room-for-the-parent-and-the-current-only` `room-for-less-than-the-current` `room-for-less-than-the-parent` `a-press-shows-a-cut-item-in-full` `three-items-fold-the-first` `three-items-cut-the-current` `two-items-never-fold` `two-items-in-less-than-the-first` `narrower-and-wider-again` `the-cut-goes-when-there-is-room` `larger-text` `a-typeface-that-comes-late` `longer-items-fold` `shorter-items-unfold` | a width within one unit of a step; how much of the current item is seen when it is cut; whether it is cut while the parent is wider than the place; touch; where the focus goes when the item that has it folds away; turns between two forms |

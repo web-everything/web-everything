@@ -88,7 +88,7 @@ The case names are short for `checkbox/box/<name>` or `checkbox/group/<name>`.
 | sends events when the attribute changes | `set-by-attribute` | `events` |
 | does not take Space | `space-changes-enter-does-not` | `readings` `events` |
 | does not take Space | `changed-later-keeps-focus-and-state` | `checked` `sent` |
-| changes the box with Enter | `space-changes-enter-does-not` | `readings` |
+| changes the box with Enter | `space-changes-enter-does-not` | `readings` `enterLeft` |
 | keeps Enter from the form | `space-changes-enter-does-not` | `enterLeft` |
 | tells partly on as off | `partly-on-told-seen-not-sent` | `told` |
 | tells partly on as off | `press-ends-partly-on` | `readings` |
@@ -123,6 +123,13 @@ The case names are short for `checkbox/box/<name>` or `checkbox/group/<name>`.
 | sends only the pressed value | `one-change-from-the-group` | `values` |
 | sends a change when the page sets a box | `box-above-follows-the-page` | `changes` |
 | does not follow the page in the box above | `box-above-follows-the-page` | `selectAll` |
+| sends a disabled box | `box-above-passes-a-disabled-box-that-is-on` | `readings` |
+| sends only the first box of a group | `box-above-sets-every-box` | `readings` |
+| sends only the first box of a group | `box-above-passes-a-disabled-box-that-is-on` | `readings` |
+| sends only the first box of a group | `one-change-from-the-group` | `sent` |
+| keeps sending what the group sent at the start | `box-above-sets-every-box` | `readings` |
+| keeps sending what the group sent at the start | `box-above-passes-a-disabled-box-that-is-on` | `readings` |
+| keeps sending what the group sent at the start | `one-change-from-the-group` | `sent` |
 
 ## Running them against an implementation
 
@@ -139,7 +146,7 @@ elsewhere report those cases as not run.
 | CB-2 | `label-seen-and-pressed` | on which side of the box the label stands; a hidden or missing label (IN-2) |
 | CB-3 | `each-press-sends-input-and-change` `set-by-property` `set-by-attribute` `space-changes-enter-does-not` | the box's own `value` changed by the page |
 | CB-4 | `partly-on-told-seen-not-sent` `press-ends-partly-on` `partly-on-set-by-property` `partly-on-taken-by-attribute` | what the sign looks like, beyond that it is not the sign for off: a person looks; partly on ended by a press of `Space` or on the label |
-| CB-5 | `changed-later-keeps-focus-and-state` | a change of `disabled` or `required`; a change in a group, such as an option added |
+| CB-5 | `changed-later-keeps-focus-and-state` | a change of `required`; what a change of `disabled` does beyond sending and pressing, such as to the focus; a change in a group, such as an option added |
 | CB-6 | `named-by-its-label` `sends-the-values-that-are-on` `box-above-says-none-some-all` `box-above-sets-every-box` `box-above-passes-a-disabled-box-that-is-off` `box-above-passes-a-disabled-box-that-is-on` `one-change-from-the-group` `box-above-follows-the-page` | what the box above says while a disabled box differs from the rest; whether a disabled box that is on is among the values of a `change`; `input` events in a group; whether the label of the box above is seen |
 
 Also not graded: help, error and required (IN-3 to IN-5, graded for the fields), dark pages, the size of a control and

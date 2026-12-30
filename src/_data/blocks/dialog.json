@@ -29,7 +29,7 @@
       "type": "boolean",
       "reflects": true,
       "attribute": "open",
-      "description": "Reads and sets whether the dialog is shown. Opening moves the focus into it; after closing, the focus returns to where it was."
+      "description": "Reads and sets whether the dialog is shown. Opening moves the focus into it; after closing, the focus returns to where it was before, or to the control pressed last where the browser gives a pressed button no focus; is that gone, to the dialog below, else the page's main content, else the start of the page (DG-6)."
     },
     {
       "name": "returnValue",

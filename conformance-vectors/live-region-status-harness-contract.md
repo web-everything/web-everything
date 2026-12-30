@@ -17,7 +17,8 @@ times (on `mount`) fails the case. A harness that cannot set `lostAfter`, or can
 hold to `untilMs` or `maxWrites`, reports the case as incomplete and names that key.
 
 The cases that need a certain `lostAfter` set it. Where it is left out, the harness sets nothing: the announcer
-uses its own number, and `commit/lost-text-has-its-turn-with-nothing-set` allows any up to ten.
+uses its own number, and `commit/lost-text-has-its-turn-with-nothing-set` and
+`move/lost-text-has-its-turn-with-nothing-set` allow any up to ten.
 
 ## Keys
 
@@ -26,6 +27,7 @@ uses its own number, and `commit/lost-text-has-its-turn-with-nothing-set` allows
 | `said` | Every text written into the region, in order. |
 | `late` | The messages of `notAfter` (on `mount`) that are written later than their time, or never. |
 | `early` | The messages of `notBefore` (on `mount`) that are written sooner than their time. |
+| `commitsSaid` | Of the texts written into the region, in order, those that are the message of a `send` of kind `commit`. |
 
 Times are in milliseconds and take a settle window of 150 ms. A harness allows the same small slack on each.
 
@@ -122,6 +124,14 @@ other cases too.
 | keeps only the latest error | `error/waiting-errors-a-window-apart` | `said`, `late`, `early` |
 | says a message with no settle window | `error/waiting-errors-a-window-apart` | `early` |
 | says the commit with no time after an error | `error/waiting-errors-a-window-apart` | `early` |
+| says the newest commit first | `commit/lost-text-has-its-turn-with-nothing-set` | `commitsSaid` |
+| holds no more than ten waiting commits | `commit/lost-text-has-its-turn-with-nothing-set` | `commitsSaid` |
+| drops a count or loading message that is passed | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
+| lets a lost text wait for ever | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
+| counts only commits toward the turn of a lost text | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
+| counts only commits toward the turn of a lost text when no number is set | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
+| has no number for a lost text when none is set | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
+| lets eleven go ahead of a lost text when no number is set | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
 
 ## Running them
 

@@ -149,6 +149,8 @@ The case names are short for `tabs/group/<name>`.
 | scrolls the page to show the tab that starts | `tab-that-starts-comes-into-view` | `pageMoved` |
 | scrolls the page to show the tab chosen by the page | `tab-chosen-by-the-page-comes-into-view` | `pageMoved` |
 | leaves the tab with the focus out of view | `tab-with-the-focus-comes-into-view` | `focusedInView` |
+| leaves the focus on the other tab after a cancel | `event-cancelled-on-a-press` | `focused` |
+| takes no notice of a cancel when a tab is pressed | `event-cancelled-on-a-press` | `selected` `shown` `focused` |
 
 ## Running them against an implementation
 
@@ -169,7 +171,7 @@ report those cases as not run.
 | TB-6 | `manual-arrow-moves-the-focus-only` `manual-enter-and-space-choose` `unknown-activation-is-automatic` `setting-changed-or-group-moved` | how the new setting behaves after a change |
 | TB-7 | `arrows-pass-over-a-disabled-tab` `disabled-tab-by-press-and-by-the-page` `default-names-a-disabled-tab` | Enter and Space on a tab that cannot be chosen; a tab that stops being choosable later |
 | TB-8 | `typed-text-is-still-there` `panel-with-only-text` `panel-with-a-button` | scroll position and other state; content that arrives in a panel later |
-| TB-9 | `event-comes-before-the-change` `event-cancelled-in-automatic` `event-cancelled-in-manual` `chosen-tab-pressed-again` | |
+| TB-9 | `event-comes-before-the-change` `event-cancelled-in-automatic` `event-cancelled-in-manual` `event-cancelled-on-a-press` `chosen-tab-pressed-again` | |
 | TB-10 | `set-by-the-page` `disabled-tab-by-press-and-by-the-page` | |
 | TB-11 | `group-in-a-panel` | a press on a tab of the inner group |
 | TB-12 | `tab-added-later` `chosen-tab-removed` | whether a removal sends an event; the last tab removed |

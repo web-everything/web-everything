@@ -41,8 +41,8 @@ const grid = (id: string, records: Entry[], expect: Record<string, unknown>, ext
 const hidden = { reason: 'hidden' };
 const unknown = { reason: 'unknown' };
 
-/** Enough columns, with long names, to be wider than the space. */
-const wide: Entry[] = Array.from({ length: 12 }, (_, i): Entry => ['Ada', `Working day number ${i + 1}`, i + 1]);
+/** Enough columns, each named with one long word, that a grid does not fit the space unless it is made to wrap. */
+const wide: Entry[] = Array.from({ length: 12 }, (_, i): Entry => ['Ada', `Working_day_number_${i + 1}`, i + 1]);
 
 export const recordHeatSuite: ConformanceVectorSuite = {
   standard: 'record-heat',

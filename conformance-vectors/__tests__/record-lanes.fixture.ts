@@ -28,9 +28,10 @@ export const samples = [
   'links a script address', 'links an address with a user name',
   'follows a refused address by a script', 'follows a refused address on a later press only',
   'sends the press on a link elsewhere', 'stops the press on a link',
-  'reads a label as markup',
+  'reads a label as markup', 'hides only where the reason is the word hidden', 'links an address with a password alone',
   'gives the marks no name', 'uses a name of its own without x-', 'marks the missing reason on the words only',
-  'finds records by their place', 'folds the rows again after a redraw', 'gives the part that takes the focus no name',
+  'finds records by their place', 'finds records by name and link although keys are given',
+  'folds the rows again after a redraw', 'gives the part that takes the focus no name',
   'gives the focus to the record now at that place when its key is gone', 'draws after each change', 'writes the key on the mark',
   'reads only the first entry of a list of entries',
 ] as const;
@@ -151,7 +152,7 @@ export function runVector(
   const records = shown.map((r) => {
     const given = p.labels[r.place];
     const raw = p.absences?.[r.place];
-    const hides = (one: Entry) => one?.reason === 'hidden' || one?.hidden === true;
+    const hides = (one: Entry) => one?.reason === 'hidden' || (one?.hidden === true && !is('hides only where the reason is the word hidden'));
     const entry = Array.isArray(raw) ? raw[0] : raw;
     const hidden = Array.isArray(raw)
       ? (is('reads only the first entry of a list of entries') ? hides(raw[0]) : raw.some(hides))
@@ -178,7 +179,9 @@ export function runVector(
         const web = url.protocol === 'https:' || url.protocol === 'http:';
         const user = url.username !== '' || url.password !== '';
         barred = !web || user;
-        if ((web || is('links a script address')) && (!user || is('links an address with a user name'))) {
+        const passwordAlone = url.username === '' && url.password !== '';
+        if ((web || is('links a script address')) && (!user || is('links an address with a user name')
+          || (passwordAlone && is('links an address with a password alone')))) {
           target = url.href;
           if (url.origin !== PAGE.origin && url.origin !== 'null' && !is('leads away without showing where')) origin = url.origin;
         } else refused = !is('drops a refused link without a word') && !is('says nothing of an address it will not link');
@@ -264,7 +267,9 @@ export function runVector(
   if (focus) {
     const was = focus.record!;
     const key = step.properties.keys![was];
-    const found = (p.keys ?? []).flatMap((other, i) => (other === key ? [i] : []));
+    const alike = (i: number) => p.labels[i] === step.properties.labels[was] && p.links?.[i] === step.properties.links?.[was];
+    const found = (p.keys ?? []).flatMap((other, i) => (
+      (is('finds records by name and link although keys are given') ? alike(i) : other === key) ? [i] : []));
     if (found.length === 1) focusOn = is('finds records by their place') ? was : found[0];
     else if (is('gives the focus to the record now at that place when its key is gone')) focusOn = was;
   }

@@ -28,6 +28,8 @@ export const samples = [
   'opens again once the focus has left, although the pointer stays',
   'leaves its description on a control that is removed',
   'takes the description of the page from a control that is removed',
+  'opens again after a press once the pointer has left, although the focus stays',
+  'opens again after a press once the focus has left, although the pointer stays',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -73,6 +75,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let aroundOpen = page.around !== undefined;
   let open: Held[] = [];
   const dismissed = new Set<Held>();
+  /** Of those, the ones that a press on the control closed. */
+  const byPress = new Set<Held>();
   const longPressLeft: boolean[] = [];
   const readings: Record<string, unknown>[] = [];
 
@@ -93,8 +97,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const pointerLeft = pointer.tip !== t && pointer.control !== t.for;
       if ((!reached(t) && !is('does not open again after Escape'))
         || (pointerLeft && is('opens again once the pointer has left, although the focus stays'))
-        || (focused !== t.for && is('opens again once the focus has left, although the pointer stays'))) {
+        || (focused !== t.for && is('opens again once the focus has left, although the pointer stays'))
+        || (byPress.has(t) && pointerLeft
+          && is('opens again after a press once the pointer has left, although the focus stays'))
+        || (byPress.has(t) && focused !== t.for
+          && is('opens again after a press once the focus has left, although the pointer stays'))) {
         dismissed.delete(t);
+        byPress.delete(t);
       }
     }
     open = open.filter((t) => reached(t) || is('stays open when pointer and focus have left'));
@@ -102,7 +111,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   /** Whether the words are too many for the window, so that the reader scrolls them. */
   const scrolls = (t: Held) => page.width === 'narrow' && page.textSize === 'large' && t.words.length > 2000;
-  // The tooltips stand before the controls in the page, and a browser goes in that order.
+  // A part with a fault that makes a tooltip a stop draws its box right after the control, in the order of `Tab`.
   const stopsInOrder = () => [
     ...(is('makes a tooltip that scrolls a stop for Tab') && open.some(scrolls) ? ['tooltip'] : []),
     ...controls.flatMap((c) => (is('makes the tooltip a stop for Tab') && tipOf(c.id) ? [c.id, 'tooltip'] : [c.id])),
@@ -204,7 +213,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const t = tipOf(s.on!);
       if (!t) continue;
       if (is('opens when the focus comes from a press')) show(t);
-      else if (!is('does not close on a press of the control')) dismiss(t);
+      else if (!is('does not close on a press of the control')) {
+        byPress.add(t);
+        dismiss(t);
+      }
     } else if (s.do === 'long-press') {
       longPressLeft.push(!is('blocks the long press'));
     } else if (s.do === 'key') {

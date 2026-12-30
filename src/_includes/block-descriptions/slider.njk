@@ -1,11 +1,31 @@
-<h2>Slider — value or range along a track</h2>
-<p>The <strong>slider</strong> selects a numeric value, or a min–max <strong>range</strong>, by position along a track. The <a href="/intents/selection/">Selection Intent</a> already declares a <code>range</code> variant (<code>SelectionVariant = 'boolean' | 'item' | 'range'</code>), but no block realized it — the slider fills that gap. It <strong>composes existing intents</strong> rather than inventing a paradigm: the value model from <a href="/intents/selection/">Selection</a>, drag/keyboard/touch modality from <a href="/intents/input/">Input</a>, and formatted value output from the <a href="/intents/locale/">Locale</a> / <a href="/intents/translation/">Translation</a> intents.</p>
+<h2>Slider — a value along a track</h2>
+<p>The <strong>slider</strong> selects a numeric value, or a min–max <strong>range</strong> (a draft without rules), by position along a track. The <a href="/intents/selection/">Selection Intent</a> already declares a <code>range</code> variant (<code>SelectionVariant = 'boolean' | 'item' | 'range'</code>), but no block realized it — the slider fills that gap. It <strong>composes existing intents</strong> rather than inventing a paradigm: the value model from <a href="/intents/selection/">Selection</a>, drag/keyboard/touch modality from <a href="/intents/input/">Input</a>, and formatted value output from the <a href="/intents/locale/">Locale</a> / <a href="/intents/translation/">Translation</a> intents.</p>
+
+<h3 id="slider-rules">Rules</h3>
+<p><a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a> hold, on light and dark pages. The rules are for a slider with one thumb, <code>we-slider</code>. It is not built yet.</p>
+<ul>
+  <li id="sl-1"><strong>SL-1 The same field.</strong> <code>we-slider</code> is a field like the <a href="/blocks/input-family/#input-rules">text field</a>: <a href="/blocks/input-family/#in-2">IN-2</a> to <a href="/blocks/input-family/#in-8">IN-8</a> hold (<code>label</code>, <code>label-hidden</code>, <code>help</code>, <code>error</code>, <code>name</code>, <code>value</code>, <code>disabled</code>), except <code>required</code> and <code>readonly</code>, which the platform's range input doesn't have: given all the same, the developer is warned and nothing else happens. The control is the platform's own <code>&lt;input type="range"&gt;</code>; its keys, its pointer and its form entry are the platform's. A reset of the form goes back to the value from the start and sends no <code>input</code> or <code>change</code>.</li>
+  <li id="sl-2"><strong>SL-2 Value.</strong> <code>min</code>, <code>max</code> and <code>step</code> are the platform's (0, 100 and 1 by default). <code>value</code> is a number and never empty: without one it starts in the middle, as on the platform. A value outside the limits, or between two steps, goes to the nearest allowed one, as on the platform; <code>value</code> then reads what is really on. <code>min</code>, <code>max</code>, <code>step</code> and <code>value</code> set in one turn count as one change, in any order: a value set before its <code>max</code> is never cut down to the old limit.</li>
+  <li id="sl-3"><strong>SL-3 What the value means.</strong> The page gives the words for the value: the property <code>valueText</code>, a text or a function from the value to a text ("Tue 29 December, 14:00", "40 %"). The words are told in place of the number, and seen beside the label unless <code>value-hidden</code> is set. Without words the number is told and seen. The words told always belong to the value that is on, also right after a key, a pull or a set by script. Setting <code>valueText</code>, also to the same function, asks for the words again, though the value stays. The function gets the value as a number and works from that alone; it is asked before the page hears <code>input</code>. The words beside the label are not announced by themselves. Words are text, never HTML.</li>
+  <li id="sl-4"><strong>SL-4 Events.</strong> <code>input</code> for each value on the way, <code>change</code> once when the reader lets go or presses a key, both the platform's. Setting anything by script sends none.</li>
+  <li id="sl-5"><strong>SL-5 Limits that move.</strong> <code>min</code> and <code>max</code> can change while the slider is in use (a time bar whose end is now). The value that is on stays the same number as long as it is allowed; else it goes to the nearest limit. Steps count from <code>min</code>: if <code>min</code> moves by something else than whole steps, the value goes to the nearest step. The focus stays, no event is sent, and a pull under way isn't cut off: where a browser would cut it off, the part holds the new limit until the reader lets go. A page that wants "always the end" sets the value itself.</li>
+  <li id="sl-6"><strong>SL-6 Right to left.</strong> The start is on the right on a page written from right to left; the arrow keys follow the platform.</li>
+  <li id="sl-7"><strong>SL-7 Shared.</strong> The thumb has a target of at least 24 by 24 CSS pixels (<a href="https://www.w3.org/TR/WCAG22/#target-size-minimum">WCAG 2.2, 2.5.8</a>), and the line and the thumb stand out from what is behind them by 3 to 1 (<a href="https://www.w3.org/TR/WCAG22/#non-text-contrast">1.4.11</a>). It never makes the page scroll sideways.</li>
+</ul>
+<p>Not covered: two thumbs for a span, marks along the line, an upright slider, a picture behind the line (the page's own) and playing by itself. What this page says below about a range with two thumbs, marks and an upright slider is a draft without rules.</p>
+{% highlight "html" %}
+<we-slider id="shown" label="Time shown" name="shown" min="0" max="48"></we-slider>
+<script>
+  document.querySelector('#shown').valueText = (hours) => `hour ${hours} of 48`;
+</script>
+{% endhighlight %}
 
 <blockquote>
-  <p><strong>A single-thumb slider <em>is</em> <code>&lt;input type="range"&gt;</code>.</strong> The block defaults to the native control — keyboard, step, focus, and form submission come free — and adds custom code only for what the platform can't express: a dual-thumb range, rich ticks, vertical tracks, and locale-aware value text.</p>
+  <p><strong>A single-thumb slider <em>is</em> <code>&lt;input type="range"&gt;</code>.</strong> The block defaults to the native control — keyboard, step, focus, and form submission come free — and adds the words around it and the words for the value. A dual-thumb range, rich ticks and an upright slider are a draft without rules; nothing above asks for them.</p>
 </blockquote>
 
 <h3>Native-first — enhance only the gaps</h3>
+<p>The rows for a range, marks and an upright slider are a draft without rules.</p>
 <p>The platform already ships a complete single-thumb slider. The feature inventory below marks where the native element suffices (<code>built-in</code>, tier 1) versus where the block must compose another intent or fall back to a custom track/thumb.</p>
 <we-data-table>
 <table class="data-table">
@@ -18,25 +38,16 @@
     <tr><td>Pointer-drag / keyboard / touch modality</td><td><code>compose</code> — <a href="/intents/input/">Input Intent</a></td><td>1</td><td>The Input Intent owns how the value is changed; the slider does not redefine modality.</td></tr>
     <tr><td>Dual-thumb (from–to) range</td><td><code>built-in</code> — custom track, two coordinated thumbs</td><td>2</td><td>No native dual-thumb element exists. Two bound, ordered values over one track (see decisions).</td></tr>
     <tr><td>Ticks, steps, labelled marks</td><td><code>built-in</code> — custom rendering over native steps</td><td>2</td><td>Snapping uses the native <code>step</code>; visible marks/labels are the enhancement.</td></tr>
-    <tr><td>Formatted value text (units, number format, %)</td><td><code>compose</code> — <a href="/intents/locale/">Locale</a> / <a href="/intents/translation/">Translation</a></td><td>2</td><td>Published via <code>aria-valuetext</code> ("$1,200", "40%"); <code>aria-valuenow</code> keeps the raw number.</td></tr>
-    <tr><td>Vertical orientation, RTL track</td><td><code>built-in</code> — custom track when native is unreliable</td><td>2</td><td>RTL flips direction so "increase" still maps to reading order.</td></tr>
+    <tr><td>Formatted value text (units, number format, %)</td><td><code>compose</code> — <a href="/intents/locale/">Locale</a> / <a href="/intents/translation/">Translation</a></td><td>2</td><td>The page gives the words as <code>valueText</code> (<a href="#sl-3">SL-3</a>); they are told in place of the number.</td></tr>
+    <tr><td>Right to left</td><td><code>built-in</code> — native <code>&lt;input type="range"&gt;</code></td><td>1</td><td>The platform puts the start on the right (<a href="#sl-6">SL-6</a>).</td></tr>
+    <tr><td>Upright slider (draft)</td><td><code>built-in</code> — custom track when native is unreliable</td><td>2</td><td>No rules yet.</td></tr>
     <tr><td>Precise numeric entry / spinner</td><td><code>compose</code> — future numeric/stepper input</td><td>3</td><td>Out of scope: the slider is the <em>continuous-along-a-track</em> member, not a number field.</td></tr>
   </tbody>
 </table>
 </we-data-table>
 
-<h3>Altitude 1 — native single-thumb, enhanced in place</h3>
-<p>The common case writes no JavaScript. The native element carries the value and the form; the block layers ticks and formatted output on top:</p>
-{% highlight "html" %}
-<!-- Single value: the native control IS the slider -->
-<label for="vol">Volume</label>
-<input id="vol" type="range" min="0" max="100" step="5" value="40"
-       selection="variant=range"            <!-- Selection Intent: the value model -->
-       aria-valuetext="40%">                 <!-- Locale Intent formats the spoken value -->
-{% endhighlight %}
-
-<h3>Altitude — dual-thumb range (the native gap)</h3>
-<p>A from–to range has no single native element, so the block coordinates two thumbs over one track. Each thumb is a value with its own <code>aria-valuenow/min/max</code>, kept ordered so the low thumb never crosses the high thumb, and reported as a pair:</p>
+<h3>Draft: dual-thumb range (the native gap)</h3>
+<p>No rules yet. A from–to range has no single native element, so the block coordinates two thumbs over one track. Each thumb is a value with its own <code>aria-valuenow/min/max</code>, kept ordered so the low thumb never crosses the high thumb, and reported as a pair:</p>
 {% highlight "html" %}
 <div class="slider" role="group" aria-label="Price range"
      selection="variant=range;constraints.min=0;constraints.max=2000">
@@ -53,7 +64,7 @@
 
 <h3>Boundaries</h3>
 <ul>
-  <li><strong>Native is the baseline, not a fallback.</strong> The single-thumb case stays the real <code>&lt;input type="range"&gt;</code> — form-associated, accessible, zero-JS. Custom track/thumb code appears only when a feature (dual-thumb, vertical, rich ticks) rules the native element out.</li>
+  <li><strong>Native is the baseline, not a fallback.</strong> The single-thumb case stays the real <code>&lt;input type="range"&gt;</code> — form-associated, accessible, zero-JS. Custom track/thumb code appears only when a feature of the draft (dual-thumb, vertical, rich ticks) rules the native element out.</li>
   <li><strong>Value text is formatted, raw stays raw.</strong> <code>aria-valuetext</code> carries the human value ("3.5&nbsp;km", "40%") via the Locale Intent; <code>aria-valuenow</code> keeps the bare number so AT can compute percentages and ranges.</li>
   <li><strong>Not a number field.</strong> Precise numeric entry belongs to a future stepper/numeric input — the slider is for choosing a value by <em>position</em>. Both are Selection-Intent members; keeping them distinct stops the slider absorbing spinner concerns.</li>
 </ul>

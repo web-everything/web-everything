@@ -131,6 +131,10 @@ export const breadcrumbSuite: ConformanceVectorSuite = {
     one('the-login-of-the-page-refuses-no-link', [
       trail([home, { id: 'near', words: 'Near by', href: 'saws/' }, blade], { opened: 'login' }),
     ], { drawn: ['home', 'near', 'blade'], links: ['home', 'near'], warned: false }),
+    one('the-login-of-the-page-allows-no-login', [
+      trail([home, { id: 'bad', words: 'Saved search', href: 'https://sam:word@shop.example/' }, blade], { opened: 'login' }),
+      press('bad'),
+    ], { drawn: ['home', 'bad', 'blade'], links: ['home'], followed: [], warned: true, inWarning: [] }),
 
     // BC-4 Text is text.
     one('markup-in-words-stays-words', [

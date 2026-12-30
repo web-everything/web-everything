@@ -1,7 +1,7 @@
 /**
  * Behavioral conformance vectors for the text field and the number field (IN-1 to IN-13) and for the date, time, and
- * date and time fields (DT-1 to DT-6), and for the select field (SE-1 to SE-7). Steps and keys:
- * `input-family-harness-contract.md`.
+ * date and time fields (DT-1 to DT-6), for the select field (SE-1 to SE-7) and for the slider (SL-1 to SL-7). Steps
+ * and keys: `input-family-harness-contract.md`.
  */
 import type { ConformanceStep, ConformanceVectorSuite } from './schema.js';
 
@@ -21,7 +21,7 @@ const leave: ConformanceStep = { do: 'leave' };
 const scroll: ConformanceStep = { do: 'scroll' };
 const type = (words: string): ConformanceStep => ({ do: 'type', text: words });
 const press = (button: 'less' | 'more'): ConformanceStep => ({ do: 'press', button });
-const key = (name: 'ArrowUp' | 'ArrowDown'): ConformanceStep => ({ do: 'key', key: name });
+const key = (name: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'): ConformanceStep => ({ do: 'key', key: name });
 const change = (attributes: Attributes): ConformanceStep => ({ do: 'change', attributes });
 const read = (...of: string[]): ConformanceStep => ({ do: 'read', of });
 
@@ -41,6 +41,7 @@ const stay = (from: Attributes = {}, to: Attributes = {}): ConformanceStep => da
 );
 const enter = (value: string, which?: 2): ConformanceStep => ({ do: 'enter', value, ...(which ? { field: which } : {}) });
 const half = (value: string, leaveOut: string): ConformanceStep => ({ do: 'enter', value, leaveOut });
+const typed = (value: string): ConformanceStep => ({ do: 'enter', value, typed: true });
 const set = (value: string): ConformanceStep => ({ do: 'set', value });
 const changeSecond = (attributes: Attributes): ConformanceStep => ({ do: 'change', field: 2, attributes });
 
@@ -87,6 +88,27 @@ const reset: ConformanceStep = { do: 'reset' };
 const mark: ConformanceStep = { do: 'mark' };
 const pick = 'Pick one';
 const long = 'A very long name of a fruit that does not fit into a narrow place, however hard it tries';
+
+/** The words a page gives for the value of a slider: a plain text, or a function as the contract describes it. */
+type ValueWords = { text: string } | { made: { before: string; add: number; after: string; noted?: boolean } };
+const slider = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => ({
+  do: 'render', part: 'slider', attributes: { label: 'Volume', name: 'volume', ...attributes }, ...page,
+});
+/** A slider whose limits are written out, for the cases that read them. */
+const bounded = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => (
+  slider({ min: '0', max: '100', ...attributes }, page));
+const percent: ValueWords = { made: { before: '', add: 0, after: ' percent' } };
+const worded = (attributes: Attributes = {}, valueText: ValueWords = percent): ConformanceStep => (
+  slider({ value: '30', ...attributes }, { valueText }));
+const giveWords = (valueText: ValueWords | null): ConformanceStep => ({ do: 'setValueText', valueText });
+const sameWords: ConformanceStep = { do: 'setValueText', same: true };
+const setNumber = (value: number): ConformanceStep => ({ do: 'set', value });
+const take: ConformanceStep = { do: 'take' };
+const move = (to: number | 'start' | 'end'): ConformanceStep => ({ do: 'move', to });
+const letGo: ConformanceStep = { do: 'letGo' };
+const once = ['input', 'change'];
+const heard = (value: number) => ({ value, told: `${value} percent`, shown: `${value} percent` });
+const longWords = 'A very long wording of how loud that is, far longer than a narrow place can hold in one line';
 
 export const inputFamilySuite: ConformanceVectorSuite = {
   standard: 'input-family',
@@ -310,6 +332,15 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       readings: [{ value: '', badInput: false, invalid: false }, { value: '', badInput: true, invalid: true }],
       text: ['complete'], descriptionHas: ['complete'], noText: ['missing'],
     }),
+    field('date-half-entered-not-left', [day(), focus, half('2026-12-30', 'year'), read('badInput')], {
+      readings: [{ badInput: true }], value: '', invalid: false, noText: ['complete'],
+    }),
+    field('date-limit-comes-while-half-entered', [
+      day(), focus, half('2027-04-16', 'year'), leave, change({ max: '2027-03-24' }), read('value', 'badInput', 'invalid'),
+      focus, enter('2027-04-16'), leave,
+    ], {
+      readings: [{ value: '', badInput: true, invalid: true }], value: '2027-04-16', invalid: true, text: ['24', 'March'],
+    }),
 
     // DT-3: no time zone
     field('date-east-of-utc', [
@@ -387,6 +418,18 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       readings: [{ value: '2027-03-15', invalid: false }], value: '2027-03-15', invalid: true,
       text: ['18', 'March'], descriptionHas: ['18', 'March'],
     }),
+    field('date-typed-past-max-not-left', [day(limits), focus, typed('2027-04-16')], {
+      value: '2027-04-16', invalid: false, noText: ['March'],
+    }),
+    field('date-typed-past-max-and-left', [day(limits), focus, typed('2027-04-16'), leave], {
+      value: '2027-04-16', invalid: true, text: ['24', 'March'],
+    }),
+    field('date-picked-past-max', [day(limits), focus, enter('2027-04-16')], {
+      value: '2027-04-16', invalid: true, text: ['24', 'March'],
+    }),
+    field('date-limit-in-thai', [day({ ...limits, value: '2027-03-05' }, { lang: 'th' })], {
+      invalid: true, text: ['11', 'มีนาคม', '2027'], noText: ['2570'],
+    }),
 
     // DT-5: two fields for a span
     field('span-two-named-fields', [stay()], { group: { name: 'Stay', inputs: ['From', 'To'] }, wrongFields: [] }),
@@ -411,6 +454,9 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       values: ['2027-03-30', '2027-03-24'], wrongFields: [1],
       limits: [{ min: null, max: '2027-03-24' }, { min: null, max: null }],
     }),
+    field('span-limit-comes-while-from-is-half-entered', [
+      stay(), focus, half('2027-03-11', 'day'), leave, enter('2027-03-24', 2), change({ max: '2027-03-24' }),
+    ], { values: ['', '2027-03-24'], wrongFields: [1], text: ['complete'] }),
 
     // DT-6: words stay words
     field('date-markup-stays-words', [
@@ -647,5 +693,228 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('select-long-label-in-a-narrow-place', [
       select({ label: long }, { own: fruit, room: 'narrow' }),
     ], { sideways: false, inPlace: true, name: long }),
+
+    // SL-1: the same field
+    field('slider-label-seen-and-pressed', [slider(), { do: 'pressLabel' }], {
+      native: true, inputType: 'range', name: 'Volume', labelSeen: true, focused: 'field', focusSeen: true,
+    }),
+    field('slider-label-hidden', [slider({ 'label-hidden': true })], {
+      name: 'Volume', labelSeen: false, warned: false,
+    }),
+    field('slider-label-missing', [{ do: 'render', part: 'slider', attributes: { name: 'volume' } }], { warned: true }),
+    field('slider-moved-and-sent', [slider({ value: '30' }), focus, key('ArrowRight'), leave], {
+      sent: { volume: '31' },
+    }),
+    field('slider-help-and-error-told', [slider({ help: 'For this room only', error: 'Too loud at night' })], {
+      text: ['For this room only', 'Too loud at night'], seenBelow: ['For this room only'],
+      descriptionHas: ['For this room only', 'Too loud at night'], invalid: true,
+    }),
+    field('slider-error-comes-and-goes', [
+      slider({ help: 'For this room only' }), focus, change({ error: 'Too loud at night' }),
+      read('invalid', 'announced', 'focused'), change({ error: null }),
+    ], {
+      readings: [{
+        invalid: true, announced: [{ words: 'Too loud at night', politeness: 'polite' }], focused: 'field',
+      }],
+      noText: ['Too loud at night'], notSaid: ['Too loud at night'], invalid: false, text: ['For this room only'],
+    }),
+    field('slider-disabled-later', [
+      slider({ value: '40' }), focus, read('focused', 'sent'), leave, change({ disabled: true }), focus,
+      key('ArrowRight'),
+    ], {
+      readings: [{ focused: 'field', sent: { volume: '40' } }], sent: {}, focused: null, value: 40, events: [],
+    }),
+    field('slider-words-change-while-in-field', [
+      slider({ value: '40', 'data-row': '1' }), focus, key('ArrowRight'), change({ label: 'Loudness' }),
+      change({ help: 'For this room only' }), change({ 'data-row': '2' }),
+    ], {
+      name: 'Loudness', focused: 'field', value: 41, events: once, onInput: { 'data-row': '2' },
+      text: ['For this room only'],
+    }),
+    field('slider-required-warns', [
+      slider({ value: '40' }), read('warned'), change({ required: true }), focus, key('ArrowRight'),
+    ], {
+      readings: [{ warned: false }], warned: true, requiredTold: false, requiredSeen: false, invalid: false, value: 41,
+      events: once,
+    }),
+    field('slider-read-only-warns', [
+      slider({ value: '40' }), read('warned'), change({ readonly: true }), focus, key('ArrowRight'),
+    ], { readings: [{ warned: false }], warned: true, value: 41, events: once }),
+    field('slider-reset-goes-back-to-the-start', [
+      slider({ value: '30' }), focus, key('ArrowRight'), read('value'), reset,
+    ], { readings: [{ value: 31 }], value: 30, thumbAt: 0.3, sent: { volume: '30' }, events: once }),
+    field('slider-reset-goes-back-to-the-middle', [slider(), setNumber(80), read('value'), reset], {
+      readings: [{ value: 80 }], value: 50, events: [],
+    }),
+
+    // SL-2: the value
+    field('slider-starts-in-the-middle', [slider()], { value: 50, thumbAt: 0.5, sent: { volume: '50' } }),
+    field('slider-starts-in-the-middle-of-its-limits', [slider({ min: '10', max: '30' })], {
+      value: 20, thumbAt: 0.5,
+    }),
+    field('slider-starts-at-the-value', [slider({ value: '30' })], { value: 30, thumbAt: 0.3 }),
+    field('slider-start-above-max', [slider({ value: '150' })], { value: 100, thumbAt: 1, sent: { volume: '100' } }),
+    field('slider-start-below-min', [slider({ min: '10', max: '30', value: '-5' })], { value: 10, thumbAt: 0 }),
+    field('slider-start-between-two-steps', [slider({ step: '10', value: '37' })], {
+      value: 40, sent: { volume: '40' },
+    }),
+    field('slider-page-sets-outside-and-between', [
+      slider({ step: '10' }), setNumber(150), read('value'), setNumber(-50), read('value'), setNumber(37),
+    ], { readings: [{ value: 100 }, { value: 0 }], value: 40, events: [] }),
+    field('slider-start-far-above-100', [
+      slider({ value: '1700000000000', max: '2000000000000', min: '1000000000000' }),
+    ], { value: 1700000000000, thumbAt: 0.7 }),
+    field('slider-value-before-limits-in-one-turn', [
+      bounded({ value: '10' }),
+      together(setNumber(1700000000000), change({ max: '2000000000000' }), change({ min: '1000000000000' })),
+    ], {
+      value: 1700000000000, thumbAt: 0.7, limits: [{ min: '1000000000000', max: '2000000000000' }], events: [],
+    }),
+    field('slider-limits-before-value-in-one-turn', [
+      bounded({ value: '10' }),
+      together(change({ min: '1000000000000' }), change({ max: '2000000000000' }), setNumber(1700000000000)),
+    ], {
+      value: 1700000000000, thumbAt: 0.7, limits: [{ min: '1000000000000', max: '2000000000000' }], events: [],
+    }),
+    field('slider-lower-limits-and-value-in-one-turn', [
+      slider({ min: '1000', max: '2000', value: '1500' }), read('value'),
+      together(setNumber(5), change({ max: '10' }), change({ min: '0' })),
+    ], { readings: [{ value: 1500 }], value: 5, thumbAt: 0.5, limits: [{ min: '0', max: '10' }], events: [] }),
+    field('slider-step-and-value-in-one-turn', [
+      slider({ step: '10', value: '20' }), read('value'), together(setNumber(25), change({ step: '5' })), read('value'),
+      together(change({ step: '1' }), setNumber(27)),
+    ], { readings: [{ value: 20 }, { value: 25 }], value: 27, events: [] }),
+
+    // SL-3: what the value means
+    field('slider-words-from-a-function', [worded()], {
+      value: 30, told: '30 percent', shownValue: '30 percent',
+    }),
+    field('slider-words-as-a-plain-text', [worded({}, { text: 'About a third' })], {
+      told: 'About a third', shownValue: 'About a third',
+    }),
+    field('slider-words-hidden-from-sight', [
+      worded(), read('told', 'shownValue'), change({ 'value-hidden': true }),
+    ], { readings: [{ told: '30 percent', shownValue: '30 percent' }], told: '30 percent', shownValue: '' }),
+    field('slider-number-without-words', [
+      slider({ value: '30' }), read('told', 'shownValue'), focus, key('ArrowRight'),
+    ], { readings: [{ told: '30', shownValue: '30' }], told: '31', shownValue: '31' }),
+    field('slider-words-taken-away', [worded(), read('told', 'shownValue'), giveWords(null)], {
+      readings: [{ told: '30 percent', shownValue: '30 percent' }], told: '30', shownValue: '30',
+    }),
+    field('slider-words-after-a-key', [worded(), read('told', 'shownValue'), focus, key('ArrowRight')], {
+      readings: [{ told: '30 percent', shownValue: '30 percent' }], told: '31 percent', shownValue: '31 percent',
+    }),
+    field('slider-words-after-a-pull', [worded(), read('told'), focus, take, move(60), letGo], {
+      readings: [{ told: '30 percent' }], value: 60, told: '60 percent', shownValue: '60 percent',
+    }),
+    field('slider-words-after-a-set', [worded(), read('told'), setNumber(70)], {
+      readings: [{ told: '30 percent' }], value: 70, told: '70 percent', shownValue: '70 percent',
+    }),
+    field('slider-words-heard-with-a-key', [worded(), focus, key('ArrowRight')], { heard: [heard(31)] }),
+    field('slider-words-heard-during-a-pull', [worded(), focus, take, move(40), move(50), letGo], {
+      heard: [heard(40), heard(50)],
+    }),
+    field('slider-same-function-asked-anew', [
+      worded({}, { made: { before: '', add: 0, after: ' percent', noted: true } }), read('told'),
+      { do: 'setNote', text: ' of full' }, sameWords,
+    ], {
+      readings: [{ told: '30 percent' }], told: '30 percent of full', shownValue: '30 percent of full', value: 30,
+      events: [],
+    }),
+    field('slider-another-plain-text', [
+      worded({}, { text: 'About a third' }), read('told'), giveWords({ text: 'Nearly a third' }),
+    ], {
+      readings: [{ told: 'About a third' }], told: 'Nearly a third', shownValue: 'Nearly a third', value: 30,
+      events: [],
+    }),
+    field('slider-function-gets-a-number', [
+      worded({}, { made: { before: 'Seat ', add: 1, after: '' } }), read('told'), setNumber(40),
+    ], { readings: [{ told: 'Seat 31' }], told: 'Seat 41', shownValue: 'Seat 41' }),
+    field('slider-words-with-markup-stay-words', [worded({}, { made: { before: '<b>', add: 0, after: '</b>' } })], {
+      told: '<b>30</b>', shownValue: '<b>30</b>',
+    }),
+    field('slider-seen-words-are-not-announced', [worded(), focus, key('ArrowRight'), setNumber(60)], {
+      shownValue: '60 percent', announced: [],
+    }),
+
+    // SL-4: events
+    field('slider-arrow-keys', [
+      slider({ value: '30' }), focus, key('ArrowRight'), read('value'), key('ArrowUp'), read('value'), key('ArrowLeft'),
+      read('value'), key('ArrowDown'),
+    ], {
+      readings: [{ value: 31 }, { value: 32 }, { value: 31 }], value: 30,
+      events: ['input', 'change', 'input', 'change', 'input', 'change', 'input', 'change'],
+    }),
+    field('slider-pull', [
+      slider({ value: '20' }), focus, take, move(30), move(40), move(60), read('value', 'events'), letGo,
+    ], {
+      readings: [{ value: 60, events: ['input', 'input', 'input'] }], value: 60, thumbAt: 0.6,
+      events: ['input', 'input', 'input', 'change'],
+    }),
+    field('slider-key-at-the-upper-end', [
+      slider({ value: '99' }), focus, key('ArrowRight'), read('value', 'events'), key('ArrowRight'), key('ArrowUp'),
+    ], { readings: [{ value: 100, events: once }], value: 100, events: once }),
+    field('slider-key-at-the-lower-end', [
+      slider({ value: '1' }), focus, key('ArrowLeft'), read('value', 'events'), key('ArrowLeft'), key('ArrowDown'),
+    ], { readings: [{ value: 0, events: once }], value: 0, events: once }),
+    field('slider-script-sends-no-events', [
+      worded(), setNumber(60), read('value'), change({ max: '50' }), read('value'), change({ min: '10' }),
+      change({ step: '15' }), giveWords({ text: 'Half' }),
+    ], {
+      readings: [{ value: 60 }, { value: 50 }], value: 40, limits: [{ min: '10', max: '50' }], told: 'Half', events: [],
+    }),
+
+    // SL-5: limits that move
+    field('slider-max-grows', [bounded({ value: '60' }), focus, change({ max: '200' })], {
+      value: 60, thumbAt: 0.3, limits: [{ min: '0', max: '200' }], focused: 'field', events: [],
+    }),
+    field('slider-max-falls-below-the-value', [bounded({ value: '60' }), focus, change({ max: '40' })], {
+      value: 40, thumbAt: 1, limits: [{ min: '0', max: '40' }], focused: 'field', events: [],
+    }),
+    field('slider-min-rises-above-the-value', [bounded({ value: '30' }), focus, change({ min: '70' })], {
+      value: 70, thumbAt: 0, limits: [{ min: '70', max: '100' }], focused: 'field', events: [],
+    }),
+    field('slider-min-moves-by-half-a-step', [
+      bounded({ step: '10', value: '30' }), focus, change({ min: '5' }),
+    ], { value: 35, limits: [{ min: '5', max: '100' }], focused: 'field', events: [] }),
+    field('slider-max-grows-during-a-pull', [
+      bounded({ value: '20' }), focus, take, move(40), change({ max: '200' }), read('value'), move('start'), letGo,
+    ], {
+      readings: [{ value: 40 }], value: 0, events: ['input', 'input', 'change'], limits: [{ min: '0', max: '200' }],
+      focused: 'field',
+    }),
+    field('slider-max-falls-during-a-pull', [
+      bounded({ value: '20' }), focus, take, move(80), change({ max: '50' }), move('start'), letGo,
+    ], {
+      value: 0, events: ['input', 'input', 'change'], limits: [{ min: '0', max: '50' }], focused: 'field',
+    }),
+
+    // SL-6: right to left
+    field('slider-right-to-left-starts-on-the-right', [
+      slider({ value: '0' }, { direction: 'rtl' }), read('thumbAt'), setNumber(80),
+    ], { readings: [{ thumbAt: 1 }], value: 80, thumbAt: 0.2 }),
+    field('slider-right-to-left-up-and-down', [
+      slider({ value: '30', step: '10' }, { direction: 'rtl' }), focus, key('ArrowUp'), read('value', 'thumbAt'),
+      key('ArrowDown'), key('ArrowDown'),
+    ], {
+      readings: [{ value: 40, thumbAt: 0.6 }], value: 20, thumbAt: 0.8,
+      events: ['input', 'change', 'input', 'change', 'input', 'change'],
+    }),
+
+    // SL-7: shared
+    field('slider-thumb-large-enough', [slider()], { target: true }),
+    field('slider-line-and-thumb-stand-out', [slider()], { standsOut: ['line', 'thumb'] }),
+    field('slider-line-and-thumb-stand-out-on-a-dark-page', [slider({}, { scheme: 'dark' })], {
+      standsOut: ['line', 'thumb'],
+    }),
+    field('slider-long-label-in-a-narrow-place', [slider({ label: long }, { room: 'narrow' })], {
+      sideways: false, inPlace: true, name: long,
+    }),
+    field('slider-long-words-in-a-narrow-place', [
+      slider({ value: '30' }, { room: 'narrow', valueText: { text: longWords } }),
+    ], { sideways: false, inPlace: true, told: longWords, shownValue: longWords }),
+    field('slider-long-label-and-words-in-a-narrow-place', [
+      slider({ label: long, value: '30' }, { room: 'narrow', valueText: { text: longWords } }),
+    ], { sideways: false, inPlace: true, name: long, shownValue: longWords }),
   ],
 };

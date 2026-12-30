@@ -53,7 +53,7 @@
 
 <h4>Option A: Invoker Commands + name attribute (Recommended)</h4>
 <we-code-view><pre><code class="language-html">&lt;div tab-group&gt;
-  &lt;nav tab-list&gt;
+  &lt;nav tab-list aria-label="Views"&gt;
     &lt;!-- Uses Invoker Commands API for triggers --&gt;
     &lt;button commandfor="counter-panel" command="--tab-show"&gt;Counter&lt;/button&gt;
     &lt;button commandfor="todos-panel" command="--tab-show"&gt;Todo List&lt;/button&gt;
@@ -71,7 +71,7 @@
 
 <h4>Option B: Shorthand (attribute-based linking)</h4>
 <we-code-view><pre><code class="language-html">&lt;div tab-group="demo"&gt;
-  &lt;nav tab-list&gt;
+  &lt;nav tab-list aria-label="Views"&gt;
     &lt;button tab-trigger="counter"&gt;Counter&lt;/button&gt;
     &lt;button tab-trigger="todos"&gt;Todo List&lt;/button&gt;
   &lt;/nav&gt;
@@ -84,14 +84,14 @@
 <p><strong>Pros:</strong> More concise, auto-generates IDs and commandfor/command</p>
 
 <h4>Option C: Custom Element</h4>
-<we-code-view><pre><code class="language-html">&lt;we-tabs&gt;
+<we-code-view><pre><code class="language-html">&lt;we-tabs aria-label="Views"&gt;
   &lt;we-tab-trigger slot="triggers" panel="counter"&gt;Counter&lt;/we-tab-trigger&gt;
   &lt;we-tab-trigger slot="triggers" panel="todos"&gt;Todo List&lt;/we-tab-trigger&gt;
 
   &lt;we-tab-panel slot="panels" name="counter"&gt;Counter content...&lt;/we-tab-panel&gt;
   &lt;we-tab-panel slot="panels" name="todos"&gt;Todo content...&lt;/we-tab-panel&gt;
 &lt;/we-tabs&gt;</code></pre></we-code-view>
-<p><strong>Pros:</strong> More encapsulated, clearer component boundary</p>
+<p><strong>Pros:</strong> More encapsulated, clearer component boundary. The <code>aria-label</code> or <code>aria-labelledby</code> that the page puts on <code>we-tabs</code> names its list (<a href="#tb-3">TB-3</a>).</p>
 
 <h3>ARIA Implementation</h3>
 <p>Follows <a href="https://www.w3.org/WAI/ARIA/apg/patterns/tabs/">WAI-ARIA Tabs Pattern</a>:</p>

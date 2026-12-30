@@ -118,12 +118,12 @@
       "options": [
         {
           "name": "Attribute-based (recommended)",
-          "example": "<div tab-list><button tab-trigger=\"panel1\">Tab 1</button></div><div tab-panels><section tab-panel=\"panel1\">Content</section></div>",
+          "example": "<div tab-list aria-label=\"Views\"><button tab-trigger=\"panel1\">Tab 1</button></div><div tab-panels><section tab-panel=\"panel1\">Content</section></div>",
           "rationale": "Works with any markup, progressive enhancement"
         },
         {
           "name": "Custom element",
-          "example": "<we-tabs><we-tab-trigger slot=\"triggers\">Tab 1</we-tab-trigger><we-tab-panel slot=\"panels\">Content</we-tab-panel></we-tabs>",
+          "example": "<we-tabs aria-label=\"Views\"><we-tab-trigger slot=\"triggers\" panel=\"panel1\">Tab 1</we-tab-trigger><we-tab-panel slot=\"panels\" name=\"panel1\">Content</we-tab-panel></we-tabs>",
           "rationale": "More encapsulated, but less flexible"
         }
       ],

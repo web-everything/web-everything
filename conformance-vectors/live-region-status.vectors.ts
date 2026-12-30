@@ -23,10 +23,16 @@ const spoken = (
   id: string,
   sends: Send[],
   said: string[] | undefined,
-  { notAfter, notBefore, pauseMs = 1000, lostAfter }:
-    { notAfter?: Record<string, number>; notBefore?: Record<string, number>; pauseMs?: number; lostAfter?: number } = {},
+  { notAfter, notBefore, pauseMs = 1000, lostAfter, commitsSaid }: {
+    notAfter?: Record<string, number>; notBefore?: Record<string, number>; pauseMs?: number; lostAfter?: number;
+    /** The commits as they are written, among whatever else is written. */
+    commitsSaid?: string[];
+  } = {},
 ) => {
-  const expect = { ...(said ? { said } : {}), ...(notAfter ? { late: [] } : {}), ...(notBefore ? { early: [] } : {}) };
+  const expect = {
+    ...(said ? { said } : {}), ...(notAfter ? { late: [] } : {}), ...(notBefore ? { early: [] } : {}),
+    ...(commitsSaid ? { commitsSaid } : {}),
+  };
   return {
     id: `live-region-status/${id}`,
     contract,
@@ -172,6 +178,13 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
     spoken('commit/lost-text-has-its-turn-with-nothing-set', [
       send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
       ...Array.from({ length: 15 }, (_, i) => commit(0, `Row ${i + 1} dropped`, `row-${i + 1}`)),
+    ], undefined, {
+      notAfter: { '9 items': 11150 }, commitsSaid: Array.from({ length: 15 }, (_, i) => `Row ${i + 1} dropped`),
+    }),
+    // Moves count toward the turn too, also where nothing is set.
+    spoken('move/lost-text-has-its-turn-with-nothing-set', [
+      send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
+      ...Array.from({ length: 15 }, (_, i) => send(0, 'move', `Row ${i + 1} at 2`, `row-${i + 1}`)),
     ], undefined, { notAfter: { '9 items': 11150 } }),
   ],
 };

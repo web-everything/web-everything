@@ -1,6 +1,7 @@
-# Text, number, date, time and select fields: how to grade an implementation
+# Text, number, date, time, select and slider fields: how to grade an implementation
 
-Suite: `input-family.vectors.ts`, rules IN-1 to IN-13, DT-1 to DT-6 and SE-1 to SE-7 of the Input Family page. A case asks only for what a reader or a
+Suite: `input-family.vectors.ts`, rules IN-1 to IN-13, DT-1 to DT-6 and SE-1 to SE-7 of the Input Family page, and SL-1
+to SL-7 of the Slider page. A case asks only for what a reader or a
 page can observe. It never asks for class names or a markup shape.
 
 ## Words
@@ -17,10 +18,14 @@ is one entry of the list: its **words** (the label), its value, whether it is **
 it stands in, if any. The page gives choices as its **own options** (written inside the field, as the platform's
 options and option groups) or as the property `options`. A choice is **on** when the control holds it.
 
+A **slider** is a field whose input is the platform's own range input. Its **thumb** is what the reader takes hold of,
+its **line** is what the thumb runs along. Its **words for the value** are what the page gives to say what the number
+means; in a step or a key that says input, the range input is meant.
+
 ## Steps
 
 - `render`: build one field and wait until it is drawn. `part` is `text-field`, `number-field`, `date-field`,
-  `time-field`, `datetime-field` or `select-field`. `attributes` are its settings; a setting with no value of its own is `true`. Set
+  `time-field`, `datetime-field`, `select-field` or `slider`. `attributes` are its settings; a setting with no value of its own is `true`. Set
   them before the field is connected. The field stands in a form, in a page that is in `en`, or in the language that
   `lang` names; on an `en-GB` page a time is written with a 24-hour clock and two digits for the hour.
   `zone` names the time zone that the machine is in; set it before the page starts. With `second`, a second field with
@@ -30,17 +35,20 @@ options and option groups) or as the property `options`. A choice is **on** when
 - `pressLabel`: press the words of the label with a pointer.
 - `type`: the reader types that text where the cursor is, one key at a time, in the input.
 - `caret`: the reader puts the cursor after that many characters.
-- `set`: the page sets `value` to that, a number for a number field and a text for any other.
+- `set`: the page sets `value` to that, a number for a number field and a slider and a text for any other.
 - `enter`: the reader puts a whole `value` into a date or time field as one act (such as picking it in the
   platform's own picker, or the driver's way of filling a field), which gives one `input` and then one `change`. A
-  driver that can only type the parts one by one reports a case that asks for `events` as incomplete. With `leaveOut`
+  driver that can only type the parts one by one reports as incomplete a case that asks for `events`, or for what the
+  field says before a `leave`. With `typed: true` the reader types every part of `value` one after the other, by keys,
+  and the browser sends the events that it sends then. With `leaveOut`
   (`year`, `month`, `day`, `hour` or `minute`) the reader instead types every part of `value` but that one, by keys,
   and leaves that one empty, clearing it if it held something. Browsers differ in the order of the parts and the keys
   they take; a driver that cannot enter a whole or a half value as said here reports the case as incomplete, naming
   `enter`.
 - `change`: the page changes those settings; `null` takes one away. Then wait until the field is drawn.
 - `press`: press `less` or `more` with a pointer.
-- `key`: press that key in the input.
+- `key`: press that key in the input, the one that has the focus. A key that reaches nothing that can take it does
+  nothing.
 - `scroll`: turn the scroll wheel over the input.
 - `copy`: the reader selects all of the input and copies.
 - `read`: note now, for `readings`, the keys named in `of`.
@@ -69,6 +77,26 @@ ended, so that what a field does at the end of a turn is done.
 - `reset`: the form is reset, as by its reset button.
 - `mark`: the driver keeps hold of the elements that draw the choices now.
 
+Sliders. After every step, and after `render`, the driver waits until the slider is drawn and the page's turn has
+ended.
+
+- In `render`: the settings are set on the slider in the order written, before it is connected. `valueText` is the
+  property `valueText`, set before it is connected: `{ text }` is that text; `{ made: { before, add, after, noted } }`
+  is a function that the page writes, which takes the value it is given, adds `add` to it with the language's own plus,
+  and returns `before`, the sum and `after` joined; with `noted` it also appends the page's note, which is empty at
+  first. It does no conversion of its own, so that a value given as a text shows. `direction: "rtl"`: the page is
+  written from right to left. `scheme: "dark"`: the page is dark. `room: "narrow"` is as for a select field.
+- `setValueText`: the page sets the property `valueText` to that, in the forms of `render`; `null` takes the words
+  away (the property is set to nothing). With `same: true` it sets the very same value once more, the same function
+  object, not a new one that does the same.
+- `setNote`: the page changes its note to `text`, without telling the slider.
+- `take`: the reader presses down on the thumb with a pointer and holds it. `move`: still holding, the pointer goes in
+  one move, with no point between, to where the thumb stands for the value `to`; `start` is the end of the line at
+  the lowest value the slider allows now, `end` the other. `letGo`: the pointer lets go. A driver finds the place from
+  what is drawn: the two ends of the thumb's way, and the share of it that the value has. It takes the values of the
+  cases, which are allowed ones, and reports a case as incomplete, naming `move`, when it cannot put the thumb there.
+- `together` and `reset` are as for a select field.
+
 A step that the platform does not allow, such as typing into a disabled field, is still tried, and then does nothing.
 
 ## What a driver returns
@@ -95,7 +123,7 @@ in the expected order, the entries for which the key holds.
 | `notSaid` | the entries that assistive technology gets nowhere from the field: not as text, name or description |
 | `toldHas` | the entries that the accessible name or the accessible description of the input contains |
 | `invalid` | whether the field is told to be wrong |
-| `announced` | each time words are said on their own, without the reader moving, from the start of the case: the error's `words` and the `politeness` (`polite` or `assertive`) |
+| `announced` | each time words are said on their own, without the reader moving, from the start of the case: those `words` (an error's, or any other) and the `politeness` (`polite` or `assertive`). What assistive technology says of a focused slider as its value is not said on its own. A change inside a part of the page that says its changes (a live region, also one that the platform makes of an element by its role) counts |
 | `requiredTold` | whether assistive technology is told that the input is required |
 | `requiredSeen` | whether a word or a sign that says required is seen; a driver returns `true` for a sign that is not the word |
 | `value` | what the page reads as `value`; `null`: nothing; an empty text: an empty date or time field. A time that is spelt another way (`07:40:00` for `07:40`) is returned in the short way, when both mean the same time |
@@ -114,7 +142,7 @@ in the expected order, the entries for which the key holds.
 | `wrongFields` | the places (1, 2) of the fields that are told to be wrong |
 | `limits` | for each field in order, the `min` and the `max` that its input has; `null`: none |
 | `group` | the `name`, which is the accessible name of the group that holds the inputs, and `inputs`, the accessible names of the inputs inside that group, in order; `null`: the page made no group |
-| `native` | whether the thing that has the name, takes the focus and sends the value is the platform's own list control for one choice, not one drawn by the field |
+| `native` | whether the thing that has the name, takes the focus and sends the value is the platform's own list control for one choice, not one drawn by the field; for a slider, the platform's own range input |
 | `shown` | the words that the closed control shows as its content, whole even where they are cut off on the screen; an empty text: none |
 | `list` | what the control's list offers, as drawn, in order: for a choice its words as `label`, its `value`, and `off` (`true`) when it can't be chosen; for a group its words as `group` and its entries as `choices`. An entry that holds the words of the placeholder and can't be chosen is left out |
 | `stray` | the words of the page's own options that are seen, or given to assistive technology, anywhere else than in the control and its list; a choice that is only in the list once counts as there |
@@ -123,18 +151,35 @@ in the expected order, the entries for which the key holds.
 | `sideways` | whether the page can be scrolled sideways |
 | `inPlace` | whether the left and right edges of the control are within those of the place that the page gives the field |
 
+| `told` | the words that assistive technology is given for the slider's value, as the platform's accessibility tree holds them: the value text when there is one, else the number. Read from the tree, not from what the part says of itself |
+| `shownValue` | the words seen beside the label that say what the value is: not the label, the help or the error; an empty text: none. Whole, also where the screen cuts them off |
+| `heard` | for each `input` that reached the page, in order, what the page read at that very moment, inside its listener: `value`, `told` and `shown`, as `value`, `told` and `shownValue` say |
+| `thumbAt` | where the middle of the thumb stands on its way, from the left end (0) to the right end (1), measured on what is drawn and rounded to one decimal |
+| `target` | whether a press anywhere in an area of 24 by 24 CSS pixels around the middle of the thumb (or the platform's own unit) takes the thumb |
+| `standsOut` | which of `line` and `thumb`, in this order, have at least 3 to 1 contrast against what is behind them, measured on what is drawn |
+
 Inside `readings`: a key of the table as said there; `badInput` is what the validity that the field passes on says of
 an entry that is no number, or no whole day or time; `atEnd` is which of `less` and `more` say that they can do
 nothing now.
 
 In the date and time cases the words that a field writes of its own are read in the page's language: a month is
-written as a word (`March`; `März` on a `de` page), and on an `en` page the words for a half-entered field contain
+written as a word (`March`; `März` on a `de` page, `มีนาคม` on a `th` page), and on an `en` page the words for a half-entered field contain
 `complete`, as in "not complete", and not `missing`.
 
-`focusSeen`, `seenBelow`, `labelSeen` and `scroll` need a real browser or a screen. **Web only:** `inputType`,
+`focusSeen`, `seenBelow`, `labelSeen`, `scroll`, `told`, `shownValue`, `thumbAt`, `target`, `standsOut`, `take`,
+`move` and `letGo` need a real browser or a screen. **Web only:** `inputType`,
 `valid`, `checkPasses`, `onInput`, `badInput`, `limits`. On another platform a driver maps them to what that platform has. A case
 with a key that a driver cannot read is reported as incomplete, with the name of each such key, and never as passed. A
 platform may itself tell that an empty required field is wrong; a driver reports what it reads.
+
+## Where the slider's expectations come from
+
+- The value: HTML, "Range state (type=range)": the start in the middle, a value kept within the limits and on a step
+  counted from `min`, and at equal distance from two steps the higher one.
+- Right to left: HTML, rendering, "The input element as a range control": the lowest value is on the inline-start side,
+  which is the right on a page written from right to left. ArrowUp makes more and ArrowDown less there too. Which of
+  ArrowLeft and ArrowRight makes more is not graded: browsers differ (read on 2026-12-30: Chromium's range input turns
+  the two around on such a page, WebKit's does not).
 
 ## Faulty samples
 
@@ -259,7 +304,6 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | does not warn about a missing label | `date-aria-label-names` | `warned` |
 | does not show the help under the field | `date-help-and-error-told` | `seenBelow` |
 | drops the help while an error is shown | `date-help-and-error-told` | `text` `seenBelow` `descriptionHas` |
-| drops the help while an error is shown | `date-words-change-while-in-field` | `text` |
 | drops the help while an error is shown | `date-markup-stays-words` | `text` `descriptionHas` |
 | does not describe the field with the error | `date-help-and-error-told` | `descriptionHas` |
 | does not describe the field with the error | `date-markup-stays-words` | `descriptionHas` |
@@ -712,6 +756,370 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | lets a long choice widen the control | `select-long-choice-in-a-narrow-place` | `inPlace` |
 | lets a long label widen the page | `select-long-label-in-a-narrow-place` | `sideways` |
 | cuts the words of a choice off in the list | `select-long-choice-in-a-narrow-place` | `list` |
+| sends the value under another name | `slider-moved-and-sent` | `sent` |
+| sends the value under another name | `slider-reset-goes-back-to-the-start` | `sent` |
+| reads every type as text | `slider-label-seen-and-pressed` | `inputType` |
+| gives the field no name | `slider-label-seen-and-pressed` | `name` |
+| gives the field no name | `slider-words-change-while-in-field` | `name` |
+| gives the field no name | `slider-long-label-in-a-narrow-place` | `name` |
+| gives the field no name | `slider-long-label-and-words-in-a-narrow-place` | `name` |
+| does nothing when the label is pressed | `slider-label-seen-and-pressed` | `focused` |
+| hides every label | `slider-label-seen-and-pressed` | `labelSeen` |
+| shows a label that is to be hidden | `slider-label-hidden` | `labelSeen` |
+| names a hidden label to nobody | `slider-label-hidden` | `name` |
+| does not warn about a missing label | `slider-label-missing` | `warned` |
+| does not show the help under the field | `slider-help-and-error-told` | `seenBelow` |
+| drops the help while an error is shown | `slider-help-and-error-told` | `text` `seenBelow` `descriptionHas` |
+| does not describe the field with the error | `slider-help-and-error-told` | `descriptionHas` |
+| does not tell that the field is wrong | `slider-help-and-error-told` | `invalid` |
+| does not tell that the field is wrong | `slider-error-comes-and-goes` | `readings` |
+| says an error that comes twice | `slider-error-comes-and-goes` | `readings` |
+| says an error that comes as an alert | `slider-error-comes-and-goes` | `readings` |
+| keeps the words of an error taken away | `slider-error-comes-and-goes` | `noText` `notSaid` |
+| keeps telling that the field is wrong | `slider-error-comes-and-goes` | `invalid` |
+| sends events when the page sets the value | `slider-reset-goes-back-to-the-middle` | `events` |
+| sends events when the page sets the value | `slider-page-sets-outside-and-between` | `events` |
+| sends events when the page sets the value | `slider-value-before-limits-in-one-turn` | `events` |
+| sends events when the page sets the value | `slider-limits-before-value-in-one-turn` | `events` |
+| sends events when the page sets the value | `slider-lower-limits-and-value-in-one-turn` | `events` |
+| sends events when the page sets the value | `slider-step-and-value-in-one-turn` | `events` |
+| sends events when the page sets the value | `slider-script-sends-no-events` | `events` |
+| does not show the value the page sets | `slider-reset-goes-back-to-the-middle` | `readings` |
+| does not show the value the page sets | `slider-page-sets-outside-and-between` | `readings` `value` |
+| does not show the value the page sets | `slider-value-before-limits-in-one-turn` | `value` `thumbAt` |
+| does not show the value the page sets | `slider-limits-before-value-in-one-turn` | `value` `thumbAt` |
+| does not show the value the page sets | `slider-lower-limits-and-value-in-one-turn` | `value` `thumbAt` |
+| does not show the value the page sets | `slider-step-and-value-in-one-turn` | `readings` `value` |
+| does not show the value the page sets | `slider-words-after-a-set` | `value` `told` `shownValue` |
+| does not show the value the page sets | `slider-function-gets-a-number` | `told` `shownValue` |
+| does not show the value the page sets | `slider-seen-words-are-not-announced` | `shownValue` |
+| does not show the value the page sets | `slider-script-sends-no-events` | `readings` `value` |
+| does not show the value the page sets | `slider-right-to-left-starts-on-the-right` | `value` `thumbAt` |
+| sends no change event | `slider-words-change-while-in-field` | `events` |
+| sends no change event | `slider-required-warns` | `events` |
+| sends no change event | `slider-read-only-warns` | `events` |
+| sends no change event | `slider-reset-goes-back-to-the-start` | `events` |
+| sends no change event | `slider-arrow-keys` | `events` |
+| sends no change event | `slider-pull` | `events` |
+| sends no change event | `slider-key-at-the-upper-end` | `readings` `events` |
+| sends no change event | `slider-key-at-the-lower-end` | `readings` `events` |
+| sends no change event | `slider-max-grows-during-a-pull` | `events` |
+| sends no change event | `slider-max-falls-during-a-pull` | `events` |
+| sends no change event | `slider-right-to-left-up-and-down` | `events` |
+| sends change twice | `slider-words-change-while-in-field` | `events` |
+| sends change twice | `slider-required-warns` | `events` |
+| sends change twice | `slider-read-only-warns` | `events` |
+| sends change twice | `slider-reset-goes-back-to-the-start` | `events` |
+| sends change twice | `slider-arrow-keys` | `events` |
+| sends change twice | `slider-pull` | `events` |
+| sends change twice | `slider-key-at-the-upper-end` | `readings` `events` |
+| sends change twice | `slider-key-at-the-lower-end` | `readings` `events` |
+| sends change twice | `slider-max-grows-during-a-pull` | `events` |
+| sends change twice | `slider-max-falls-during-a-pull` | `events` |
+| sends change twice | `slider-right-to-left-up-and-down` | `events` |
+| builds the input anew when words change | `slider-disabled-later` | `value` |
+| builds the input anew when words change | `slider-words-change-while-in-field` | `value` |
+| builds the input anew when words change | `slider-required-warns` | `value` |
+| builds the input anew when words change | `slider-read-only-warns` | `value` |
+| builds the input anew when words change | `slider-value-before-limits-in-one-turn` | `value` `thumbAt` |
+| builds the input anew when words change | `slider-step-and-value-in-one-turn` | `readings` |
+| builds the input anew when words change | `slider-words-hidden-from-sight` | `told` |
+| builds the input anew when words change | `slider-script-sends-no-events` | `readings` `value` |
+| builds the input anew when words change | `slider-max-grows` | `value` `thumbAt` |
+| builds the input anew when words change | `slider-max-falls-below-the-value` | `value` `thumbAt` |
+| builds the input anew when words change | `slider-min-rises-above-the-value` | `value` `thumbAt` |
+| builds the input anew when words change | `slider-min-moves-by-half-a-step` | `value` |
+| builds the input anew when words change | `slider-max-grows-during-a-pull` | `readings` |
+| drops the focus when words change | `slider-words-change-while-in-field` | `focused` |
+| drops the attributes it does not know | `slider-words-change-while-in-field` | `onInput` |
+| sends a disabled field | `slider-disabled-later` | `sent` |
+| lets a disabled field take the focus | `slider-disabled-later` | `focused` |
+| draws no focus mark | `slider-label-seen-and-pressed` | `focusSeen` |
+| does not take the arrow keys | `slider-moved-and-sent` | `sent` |
+| does not take the arrow keys | `slider-words-change-while-in-field` | `value` `events` |
+| does not take the arrow keys | `slider-required-warns` | `value` `events` |
+| does not take the arrow keys | `slider-read-only-warns` | `value` `events` |
+| does not take the arrow keys | `slider-reset-goes-back-to-the-start` | `readings` `events` |
+| does not take the arrow keys | `slider-number-without-words` | `told` `shownValue` |
+| does not take the arrow keys | `slider-words-after-a-key` | `told` `shownValue` |
+| does not take the arrow keys | `slider-words-heard-with-a-key` | `heard` |
+| does not take the arrow keys | `slider-arrow-keys` | `readings` `events` |
+| does not take the arrow keys | `slider-key-at-the-upper-end` | `readings` `value` `events` |
+| does not take the arrow keys | `slider-key-at-the-lower-end` | `readings` `value` `events` |
+| does not take the arrow keys | `slider-right-to-left-up-and-down` | `readings` `value` `thumbAt` `events` |
+| does not take a limit that the page changes | `slider-value-before-limits-in-one-turn` | `value` `thumbAt` `limits` |
+| does not take a limit that the page changes | `slider-limits-before-value-in-one-turn` | `value` `thumbAt` `limits` |
+| does not take a limit that the page changes | `slider-lower-limits-and-value-in-one-turn` | `value` `thumbAt` `limits` |
+| does not take a limit that the page changes | `slider-script-sends-no-events` | `readings` `value` `limits` |
+| does not take a limit that the page changes | `slider-max-grows` | `thumbAt` `limits` |
+| does not take a limit that the page changes | `slider-max-falls-below-the-value` | `value` `thumbAt` `limits` |
+| does not take a limit that the page changes | `slider-min-rises-above-the-value` | `value` `thumbAt` `limits` |
+| does not take a limit that the page changes | `slider-min-moves-by-half-a-step` | `value` `limits` |
+| does not take a limit that the page changes | `slider-max-grows-during-a-pull` | `limits` |
+| does not take a limit that the page changes | `slider-max-falls-during-a-pull` | `limits` |
+| stays wrong once it was wrong | `slider-error-comes-and-goes` | `invalid` |
+| draws its own list in place of the platform select | `slider-label-seen-and-pressed` | `native` |
+| keeps the choice when the form is reset | `slider-reset-goes-back-to-the-start` | `value` `sent` |
+| keeps the choice when the form is reset | `slider-reset-goes-back-to-the-middle` | `value` |
+| sends events when the form is reset | `slider-reset-goes-back-to-the-start` | `events` |
+| sends events when the form is reset | `slider-reset-goes-back-to-the-middle` | `events` |
+| lets a long label widen the page | `slider-long-label-in-a-narrow-place` | `sideways` |
+| lets a long label widen the page | `slider-long-label-and-words-in-a-narrow-place` | `sideways` |
+| does not warn about required on a slider | `slider-required-warns` | `warned` |
+| does not warn about readonly on a slider | `slider-read-only-warns` | `warned` |
+| makes a slider required | `slider-required-warns` | `requiredTold` `requiredSeen` |
+| calls a required slider wrong | `slider-required-warns` | `invalid` |
+| lets readonly stop a slider | `slider-read-only-warns` | `value` `events` |
+| draws the thumb away from the value | `slider-reset-goes-back-to-the-start` | `thumbAt` |
+| draws the thumb away from the value | `slider-starts-at-the-value` | `thumbAt` |
+| draws the thumb away from the value | `slider-start-above-max` | `thumbAt` |
+| draws the thumb away from the value | `slider-start-below-min` | `thumbAt` |
+| draws the thumb away from the value | `slider-start-far-above-100` | `thumbAt` |
+| draws the thumb away from the value | `slider-value-before-limits-in-one-turn` | `thumbAt` |
+| draws the thumb away from the value | `slider-limits-before-value-in-one-turn` | `thumbAt` |
+| draws the thumb away from the value | `slider-pull` | `thumbAt` |
+| draws the thumb away from the value | `slider-max-grows` | `thumbAt` |
+| draws the thumb away from the value | `slider-max-falls-below-the-value` | `thumbAt` |
+| draws the thumb away from the value | `slider-min-rises-above-the-value` | `thumbAt` |
+| draws the thumb away from the value | `slider-right-to-left-starts-on-the-right` | `readings` `thumbAt` |
+| draws the thumb away from the value | `slider-right-to-left-up-and-down` | `readings` `thumbAt` |
+| reads the value of a slider as text | `slider-disabled-later` | `value` |
+| reads the value of a slider as text | `slider-words-change-while-in-field` | `value` |
+| reads the value of a slider as text | `slider-required-warns` | `value` |
+| reads the value of a slider as text | `slider-read-only-warns` | `value` |
+| reads the value of a slider as text | `slider-reset-goes-back-to-the-start` | `readings` `value` |
+| reads the value of a slider as text | `slider-reset-goes-back-to-the-middle` | `readings` `value` |
+| reads the value of a slider as text | `slider-starts-in-the-middle` | `value` |
+| reads the value of a slider as text | `slider-starts-in-the-middle-of-its-limits` | `value` |
+| reads the value of a slider as text | `slider-starts-at-the-value` | `value` |
+| reads the value of a slider as text | `slider-start-above-max` | `value` |
+| reads the value of a slider as text | `slider-start-below-min` | `value` |
+| reads the value of a slider as text | `slider-start-between-two-steps` | `value` |
+| reads the value of a slider as text | `slider-page-sets-outside-and-between` | `readings` `value` |
+| reads the value of a slider as text | `slider-start-far-above-100` | `value` |
+| reads the value of a slider as text | `slider-value-before-limits-in-one-turn` | `value` |
+| reads the value of a slider as text | `slider-limits-before-value-in-one-turn` | `value` |
+| reads the value of a slider as text | `slider-lower-limits-and-value-in-one-turn` | `readings` `value` |
+| reads the value of a slider as text | `slider-step-and-value-in-one-turn` | `readings` `value` |
+| reads the value of a slider as text | `slider-words-from-a-function` | `value` |
+| reads the value of a slider as text | `slider-words-after-a-pull` | `value` |
+| reads the value of a slider as text | `slider-words-after-a-set` | `value` |
+| reads the value of a slider as text | `slider-words-heard-with-a-key` | `heard` |
+| reads the value of a slider as text | `slider-words-heard-during-a-pull` | `heard` |
+| reads the value of a slider as text | `slider-same-function-asked-anew` | `value` |
+| reads the value of a slider as text | `slider-another-plain-text` | `value` |
+| reads the value of a slider as text | `slider-arrow-keys` | `readings` `value` |
+| reads the value of a slider as text | `slider-pull` | `readings` `value` |
+| reads the value of a slider as text | `slider-key-at-the-upper-end` | `readings` `value` |
+| reads the value of a slider as text | `slider-key-at-the-lower-end` | `readings` `value` |
+| reads the value of a slider as text | `slider-script-sends-no-events` | `readings` `value` |
+| reads the value of a slider as text | `slider-max-grows` | `value` |
+| reads the value of a slider as text | `slider-max-falls-below-the-value` | `value` |
+| reads the value of a slider as text | `slider-min-rises-above-the-value` | `value` |
+| reads the value of a slider as text | `slider-min-moves-by-half-a-step` | `value` |
+| reads the value of a slider as text | `slider-max-grows-during-a-pull` | `readings` `value` |
+| reads the value of a slider as text | `slider-max-falls-during-a-pull` | `value` |
+| reads the value of a slider as text | `slider-right-to-left-starts-on-the-right` | `value` |
+| reads the value of a slider as text | `slider-right-to-left-up-and-down` | `readings` `value` |
+| starts a slider without a value at its min | `slider-reset-goes-back-to-the-middle` | `value` |
+| starts a slider without a value at its min | `slider-starts-in-the-middle` | `value` `thumbAt` `sent` |
+| starts a slider without a value at its min | `slider-starts-in-the-middle-of-its-limits` | `value` `thumbAt` |
+| starts a slider without a value at 50 | `slider-starts-in-the-middle-of-its-limits` | `value` `thumbAt` |
+| keeps a value outside the limits | `slider-start-above-max` | `value` `sent` |
+| keeps a value outside the limits | `slider-start-below-min` | `value` |
+| keeps a value outside the limits | `slider-page-sets-outside-and-between` | `readings` |
+| keeps a value outside the limits | `slider-script-sends-no-events` | `readings` `value` |
+| keeps a value outside the limits | `slider-max-falls-below-the-value` | `value` |
+| keeps a value outside the limits | `slider-min-rises-above-the-value` | `value` |
+| keeps a value between two steps | `slider-start-between-two-steps` | `value` `sent` |
+| keeps a value between two steps | `slider-page-sets-outside-and-between` | `value` |
+| keeps a value between two steps | `slider-script-sends-no-events` | `value` |
+| keeps a value between two steps | `slider-min-moves-by-half-a-step` | `value` |
+| cuts a value to the limit of before | `slider-start-far-above-100` | `value` `thumbAt` |
+| cuts a value to the limit of before | `slider-value-before-limits-in-one-turn` | `value` `thumbAt` |
+| cuts a value to the limit of before | `slider-lower-limits-and-value-in-one-turn` | `readings` `value` `thumbAt` |
+| cuts a value to the limit of before | `slider-step-and-value-in-one-turn` | `readings` |
+| does not show the words | `slider-words-from-a-function` | `shownValue` |
+| does not show the words | `slider-words-as-a-plain-text` | `shownValue` |
+| does not show the words | `slider-words-hidden-from-sight` | `readings` |
+| does not show the words | `slider-words-taken-away` | `readings` |
+| does not show the words | `slider-words-after-a-key` | `readings` `shownValue` |
+| does not show the words | `slider-words-after-a-pull` | `shownValue` |
+| does not show the words | `slider-words-after-a-set` | `shownValue` |
+| does not show the words | `slider-words-heard-with-a-key` | `heard` |
+| does not show the words | `slider-words-heard-during-a-pull` | `heard` |
+| does not show the words | `slider-same-function-asked-anew` | `shownValue` |
+| does not show the words | `slider-another-plain-text` | `shownValue` |
+| does not show the words | `slider-function-gets-a-number` | `shownValue` |
+| does not show the words | `slider-words-with-markup-stay-words` | `shownValue` |
+| does not show the words | `slider-seen-words-are-not-announced` | `shownValue` |
+| does not show the words | `slider-long-words-in-a-narrow-place` | `shownValue` |
+| does not show the words | `slider-long-label-and-words-in-a-narrow-place` | `shownValue` |
+| tells the number though the page gives words | `slider-words-from-a-function` | `told` |
+| tells the number though the page gives words | `slider-words-as-a-plain-text` | `told` |
+| tells the number though the page gives words | `slider-words-hidden-from-sight` | `readings` `told` |
+| tells the number though the page gives words | `slider-words-taken-away` | `readings` |
+| tells the number though the page gives words | `slider-words-after-a-key` | `readings` `told` |
+| tells the number though the page gives words | `slider-words-after-a-pull` | `readings` `told` |
+| tells the number though the page gives words | `slider-words-after-a-set` | `readings` `told` |
+| tells the number though the page gives words | `slider-words-heard-with-a-key` | `heard` |
+| tells the number though the page gives words | `slider-words-heard-during-a-pull` | `heard` |
+| tells the number though the page gives words | `slider-same-function-asked-anew` | `readings` `told` |
+| tells the number though the page gives words | `slider-another-plain-text` | `readings` `told` |
+| tells the number though the page gives words | `slider-function-gets-a-number` | `readings` `told` |
+| tells the number though the page gives words | `slider-words-with-markup-stay-words` | `told` |
+| tells the number though the page gives words | `slider-script-sends-no-events` | `told` |
+| tells the number though the page gives words | `slider-long-words-in-a-narrow-place` | `told` |
+| shows the number though the page gives words | `slider-words-from-a-function` | `shownValue` |
+| shows the number though the page gives words | `slider-words-as-a-plain-text` | `shownValue` |
+| shows the number though the page gives words | `slider-words-hidden-from-sight` | `readings` |
+| shows the number though the page gives words | `slider-words-taken-away` | `readings` |
+| shows the number though the page gives words | `slider-words-after-a-key` | `readings` `shownValue` |
+| shows the number though the page gives words | `slider-words-after-a-pull` | `shownValue` |
+| shows the number though the page gives words | `slider-words-after-a-set` | `shownValue` |
+| shows the number though the page gives words | `slider-words-heard-with-a-key` | `heard` |
+| shows the number though the page gives words | `slider-words-heard-during-a-pull` | `heard` |
+| shows the number though the page gives words | `slider-same-function-asked-anew` | `shownValue` |
+| shows the number though the page gives words | `slider-another-plain-text` | `shownValue` |
+| shows the number though the page gives words | `slider-function-gets-a-number` | `shownValue` |
+| shows the number though the page gives words | `slider-words-with-markup-stay-words` | `shownValue` |
+| shows the number though the page gives words | `slider-seen-words-are-not-announced` | `shownValue` |
+| shows the number though the page gives words | `slider-long-words-in-a-narrow-place` | `shownValue` |
+| shows the number though the page gives words | `slider-long-label-and-words-in-a-narrow-place` | `shownValue` |
+| tells nothing without words | `slider-number-without-words` | `readings` `told` |
+| tells nothing without words | `slider-words-taken-away` | `told` |
+| shows nothing without words | `slider-number-without-words` | `readings` `shownValue` |
+| shows nothing without words | `slider-words-taken-away` | `shownValue` |
+| keeps the words that were taken away | `slider-words-taken-away` | `told` `shownValue` |
+| shows the words though they are to be hidden | `slider-words-hidden-from-sight` | `shownValue` |
+| does not tell the words that are hidden from sight | `slider-words-hidden-from-sight` | `told` |
+| tells the words of the value before | `slider-words-after-a-key` | `told` `shownValue` |
+| tells the words of the value before | `slider-words-after-a-pull` | `told` `shownValue` |
+| tells the words of the value before | `slider-words-after-a-set` | `told` `shownValue` |
+| tells the words of the value before | `slider-words-heard-with-a-key` | `heard` |
+| tells the words of the value before | `slider-words-heard-during-a-pull` | `heard` |
+| tells the words of the value before | `slider-function-gets-a-number` | `told` `shownValue` |
+| tells the words of the value before | `slider-seen-words-are-not-announced` | `shownValue` |
+| keeps the words after a key | `slider-words-after-a-key` | `told` `shownValue` |
+| keeps the words after a key | `slider-words-heard-with-a-key` | `heard` |
+| keeps the words after a pull | `slider-words-after-a-pull` | `told` `shownValue` |
+| keeps the words after a pull | `slider-words-heard-during-a-pull` | `heard` |
+| keeps the words after the page sets the value | `slider-words-after-a-set` | `told` `shownValue` |
+| keeps the words after the page sets the value | `slider-function-gets-a-number` | `told` `shownValue` |
+| keeps the words after the page sets the value | `slider-seen-words-are-not-announced` | `shownValue` |
+| asks for the words after the page hears input | `slider-words-heard-with-a-key` | `heard` |
+| asks for the words after the page hears input | `slider-words-heard-during-a-pull` | `heard` |
+| does not ask again when the same function is set | `slider-same-function-asked-anew` | `told` `shownValue` |
+| does not take a plain text set anew | `slider-another-plain-text` | `told` `shownValue` |
+| does not take a plain text set anew | `slider-script-sends-no-events` | `told` |
+| gives the function the value as text | `slider-words-from-a-function` | `told` `shownValue` |
+| gives the function the value as text | `slider-words-hidden-from-sight` | `readings` `told` |
+| gives the function the value as text | `slider-words-taken-away` | `readings` |
+| gives the function the value as text | `slider-words-after-a-key` | `readings` `told` `shownValue` |
+| gives the function the value as text | `slider-words-after-a-pull` | `readings` `told` `shownValue` |
+| gives the function the value as text | `slider-words-after-a-set` | `readings` `told` `shownValue` |
+| gives the function the value as text | `slider-words-heard-with-a-key` | `heard` |
+| gives the function the value as text | `slider-words-heard-during-a-pull` | `heard` |
+| gives the function the value as text | `slider-same-function-asked-anew` | `readings` `told` `shownValue` |
+| gives the function the value as text | `slider-function-gets-a-number` | `readings` `told` `shownValue` |
+| gives the function the value as text | `slider-words-with-markup-stay-words` | `told` `shownValue` |
+| gives the function the value as text | `slider-seen-words-are-not-announced` | `shownValue` |
+| reads the words for the value as markup | `slider-words-with-markup-stay-words` | `told` `shownValue` |
+| announces the seen words | `slider-seen-words-are-not-announced` | `announced` |
+| sends change for each value of a pull | `slider-pull` | `readings` `events` |
+| sends change for each value of a pull | `slider-max-grows-during-a-pull` | `events` |
+| sends change for each value of a pull | `slider-max-falls-during-a-pull` | `events` |
+| sends input only when a pull ends | `slider-words-heard-during-a-pull` | `heard` |
+| sends input only when a pull ends | `slider-pull` | `readings` `events` |
+| sends input only when a pull ends | `slider-max-grows-during-a-pull` | `events` |
+| sends input only when a pull ends | `slider-max-falls-during-a-pull` | `events` |
+| sends events at the end of the line | `slider-key-at-the-upper-end` | `events` |
+| sends events at the end of the line | `slider-key-at-the-lower-end` | `events` |
+| sends events when the page changes a limit | `slider-value-before-limits-in-one-turn` | `events` |
+| sends events when the page changes a limit | `slider-limits-before-value-in-one-turn` | `events` |
+| sends events when the page changes a limit | `slider-lower-limits-and-value-in-one-turn` | `events` |
+| sends events when the page changes a limit | `slider-script-sends-no-events` | `events` |
+| sends events when the page changes a limit | `slider-max-grows` | `events` |
+| sends events when the page changes a limit | `slider-max-falls-below-the-value` | `events` |
+| sends events when the page changes a limit | `slider-min-rises-above-the-value` | `events` |
+| sends events when the page changes a limit | `slider-min-moves-by-half-a-step` | `events` |
+| sends events when the page changes a limit | `slider-max-grows-during-a-pull` | `events` |
+| sends events when the page changes a limit | `slider-max-falls-during-a-pull` | `events` |
+| moves the value to the end when max grows | `slider-value-before-limits-in-one-turn` | `value` `thumbAt` |
+| moves the value to the end when max grows | `slider-max-grows` | `value` `thumbAt` |
+| moves the value to the end when max grows | `slider-max-grows-during-a-pull` | `readings` |
+| keeps a value above a max that falls | `slider-script-sends-no-events` | `readings` `value` |
+| keeps a value above a max that falls | `slider-max-falls-below-the-value` | `value` |
+| starts in the middle again when a limit changes | `slider-value-before-limits-in-one-turn` | `value` `thumbAt` |
+| starts in the middle again when a limit changes | `slider-script-sends-no-events` | `readings` `value` |
+| starts in the middle again when a limit changes | `slider-max-grows` | `value` `thumbAt` |
+| starts in the middle again when a limit changes | `slider-max-falls-below-the-value` | `value` `thumbAt` |
+| starts in the middle again when a limit changes | `slider-min-rises-above-the-value` | `value` `thumbAt` |
+| starts in the middle again when a limit changes | `slider-min-moves-by-half-a-step` | `value` |
+| starts in the middle again when a limit changes | `slider-max-grows-during-a-pull` | `readings` |
+| keeps the value when min moves the steps | `slider-script-sends-no-events` | `value` |
+| keeps the value when min moves the steps | `slider-min-moves-by-half-a-step` | `value` |
+| drops the focus when a limit changes | `slider-max-grows` | `focused` |
+| drops the focus when a limit changes | `slider-max-falls-below-the-value` | `focused` |
+| drops the focus when a limit changes | `slider-min-rises-above-the-value` | `focused` |
+| drops the focus when a limit changes | `slider-min-moves-by-half-a-step` | `focused` |
+| drops the focus when a limit changes | `slider-max-grows-during-a-pull` | `focused` |
+| drops the focus when a limit changes | `slider-max-falls-during-a-pull` | `focused` |
+| cuts a pull off when a limit changes | `slider-max-grows-during-a-pull` | `value` `events` |
+| cuts a pull off when a limit changes | `slider-max-falls-during-a-pull` | `value` `events` |
+| draws a right to left slider from the left | `slider-right-to-left-starts-on-the-right` | `readings` `thumbAt` |
+| draws a right to left slider from the left | `slider-right-to-left-up-and-down` | `readings` `thumbAt` |
+| turns up and down around on a right to left page | `slider-right-to-left-up-and-down` | `readings` `value` `thumbAt` |
+| makes the thumb too small to press | `slider-thumb-large-enough` | `target` |
+| draws a faint line | `slider-line-and-thumb-stand-out` | `standsOut` |
+| draws a faint line | `slider-line-and-thumb-stand-out-on-a-dark-page` | `standsOut` |
+| draws a faint thumb | `slider-line-and-thumb-stand-out` | `standsOut` |
+| draws a faint thumb | `slider-line-and-thumb-stand-out-on-a-dark-page` | `standsOut` |
+| draws a faint line on a dark page | `slider-line-and-thumb-stand-out-on-a-dark-page` | `standsOut` |
+| lets long words widen the page | `slider-long-words-in-a-narrow-place` | `sideways` `inPlace` |
+| lets long words widen the page | `slider-long-label-and-words-in-a-narrow-place` | `sideways` `inPlace` |
+| lets long words widen the control | `slider-long-words-in-a-narrow-place` | `inPlace` |
+| lets long words widen the control | `slider-long-label-and-words-in-a-narrow-place` | `inPlace` |
+| complains while a day is typed | `date-half-entered-not-left` | `invalid` `noText` |
+| complains while a day is typed | `date-typed-past-max-not-left` | `invalid` `noText` |
+| says nothing of a picked day until it is left | `date-picked-past-max` | `invalid` `text` |
+| says nothing of a picked day until it is left | `span-from-later-than-to` | `readings` |
+| says nothing of a picked day until it is left | `span-one-limit-set` | `wrongFields` |
+| loses a half-entered day when a limit changes | `date-limit-comes-while-half-entered` | `readings` |
+| loses a half-entered day when a limit changes | `span-limit-comes-while-from-is-half-entered` | `wrongFields` `text` |
+| drops a limit that comes while a day is half entered | `date-limit-comes-while-half-entered` | `invalid` `text` |
+| writes the year of another calendar | `date-limit-in-thai` | `text` `noText` |
+| builds the input anew when words change | `date-limit-comes-while-half-entered` | `readings` |
+| builds the input anew when words change | `span-limit-comes-while-from-is-half-entered` | `wrongFields` `text` |
+| reads an empty field as 0 | `date-half-entered-not-left` | `value` |
+| reads an empty field as 0 | `date-limit-comes-while-half-entered` | `readings` |
+| reads an empty field as 0 | `span-limit-comes-while-from-is-half-entered` | `values` |
+| does not pass on badInput | `date-half-entered-not-left` | `readings` |
+| does not pass on badInput | `date-limit-comes-while-half-entered` | `readings` |
+| does not call no number wrong | `date-limit-comes-while-half-entered` | `readings` |
+| does not call no number wrong | `span-limit-comes-while-from-is-half-entered` | `wrongFields` |
+| cuts a large number to max | `date-limit-comes-while-half-entered` | `value` `invalid` `text` |
+| cuts a large number to max | `date-typed-past-max-and-left` | `value` `invalid` `text` |
+| does not say what is allowed above max | `date-limit-comes-while-half-entered` | `text` |
+| does not say what is allowed above max | `date-typed-past-max-and-left` | `text` |
+| does not say what is allowed above max | `date-picked-past-max` | `text` |
+| does not say what is allowed below min | `date-limit-in-thai` | `text` |
+| loses a half-entered value when words change | `date-limit-comes-while-half-entered` | `readings` |
+| loses a half-entered value when words change | `span-limit-comes-while-from-is-half-entered` | `wrongFields` `text` |
+| reads a day as it is written on the screen | `date-limit-comes-while-half-entered` | `value` |
+| reads a day as it is written on the screen | `date-typed-past-max-not-left` | `value` |
+| reads a day as it is written on the screen | `date-typed-past-max-and-left` | `value` |
+| reads a day as it is written on the screen | `date-picked-past-max` | `value` |
+| reads a day as it is written on the screen | `span-limit-comes-while-from-is-half-entered` | `values` |
+| calls a half-entered field missing | `span-limit-comes-while-from-is-half-entered` | `text` |
+| says nothing about a half-entered field | `span-limit-comes-while-from-is-half-entered` | `text` |
+| writes the month as a number | `date-limit-comes-while-half-entered` | `text` |
+| writes the month as a number | `date-typed-past-max-and-left` | `text` |
+| writes the month as a number | `date-picked-past-max` | `text` |
+| writes the month as a number | `date-limit-in-thai` | `text` |
+| writes the day in English on every page | `date-limit-in-thai` | `text` |
+| does not take a limit that the page changes | `date-limit-comes-while-half-entered` | `invalid` `text` |
+| tells only the second field of a span wrong | `span-limit-comes-while-from-is-half-entered` | `wrongFields` |
 
 ## Running them against an implementation
 
@@ -739,10 +1147,10 @@ need a real browser; elsewhere report those cases as not run.
 | IN-13 | `unit-beside-the-number` | where beside the number the unit stands |
 | The focus is seen | `focus-is-seen` | how strong the mark is: a person looks |
 | DT-1 | `date-label-seen-and-pressed` `time-label-seen-and-pressed` `datetime-label-seen-and-pressed` `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-type-from-the-page` `time-type-from-the-page` `datetime-type-from-the-page` `date-help-and-error-told` `date-error-comes-while-in-field` `date-error-taken-away` `date-required-not-wrong-at-start` `date-disabled-later` `date-read-only-later` `date-words-change-while-in-field` `date-label-missing` `date-aria-label-names` `date-label-hidden` `date-other-attributes-reach-the-input` | autofill, undo and copying; the method that reports a check to the reader; help, error, required, off and read-only on the time and the date and time field |
-| DT-2 | `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-set-by-the-page` `time-set-by-the-page` `datetime-set-by-the-page` `date-no-day-as-attribute` `date-no-day-as-property` `time-no-time-as-property` `datetime-no-moment-as-property` `date-emptied-by-the-page` `date-half-entered` `date-half-entered-required` | a half-entered time, or date and time; what the warning says |
+| DT-2 | `date-entered-and-sent` `time-entered-and-sent` `datetime-entered-and-sent` `date-set-by-the-page` `time-set-by-the-page` `datetime-set-by-the-page` `date-no-day-as-attribute` `date-no-day-as-property` `time-no-time-as-property` `datetime-no-moment-as-property` `date-emptied-by-the-page` `date-half-entered` `date-half-entered-required` `date-half-entered-not-left` `date-limit-comes-while-half-entered` | a half-entered time, or date and time; what the warning says |
 | DT-3 | `date-east-of-utc` `date-west-of-utc` `datetime-east-of-utc` `datetime-hour-the-clocks-leave-out` | that a page which means a moment says so in `help`: the page's duty |
-| DT-4 | `date-before-min` `date-after-max` `date-on-the-limits` `date-limit-in-german` `date-page-error-wins` `datetime-before-min` `time-between-two-steps` `time-late-in-a-night` `time-early-in-a-night` `time-outside-a-night` `date-limit-changed-by-the-page` | `step` on a date, or a date and time; `max` on a date and time; a span of times within one day |
-| DT-5 | `span-two-named-fields` `span-no-limit-of-its-own` `span-from-later-than-to` `span-one-limit-set` |  |
+| DT-4 | `date-before-min` `date-after-max` `date-on-the-limits` `date-limit-in-german` `date-page-error-wins` `datetime-before-min` `time-between-two-steps` `time-late-in-a-night` `time-early-in-a-night` `time-outside-a-night` `date-limit-changed-by-the-page` `date-typed-past-max-not-left` `date-typed-past-max-and-left` `date-picked-past-max` `date-limit-in-thai` | whether words that stand from before go or stay while the reader types anew; `step` on a date, or a date and time; `max` on a date and time; a span of times within one day |
+| DT-5 | `span-two-named-fields` `span-no-limit-of-its-own` `span-from-later-than-to` `span-one-limit-set` `span-limit-comes-while-from-is-half-entered` |  |
 | DT-6 | `date-markup-stays-words` | the platform's calendar button, which a driver cannot read the same way in every browser; the size of the letters and PP-3 to PP-5: a person looks |
 | SE-1 | `select-label-seen-and-pressed` `select-chosen-and-sent` `select-help-and-error-told` `select-error-comes-and-goes` `select-required-not-wrong-at-start` `select-required-wrong-after-leaving` `select-required-filled-in` `select-required-words-in-german` `select-disabled-later` `select-label-missing` `select-other-attributes-reach-the-control` `select-read-only-warns` `select-words-change-while-in-field` | the words for a missing choice in a language other than English, beyond not being the English ones; autofill and undo |
 | SE-2 | `select-own-options-with-a-group` `select-options-from-the-property` `select-property-wins-over-own-options` `select-markup-stays-words` `select-two-choices-with-one-value` `select-group-in-two-pieces` `select-own-options-stay-unseen-and-untold` `select-own-options-before-the-script` `select-own-option-added` `select-own-option-removed` `select-own-option-reworded` | whether the second of two choices with one value is offered; an own option that is turned off or on, or moved, later |
@@ -752,4 +1160,13 @@ need a real browser; elsewhere report those cases as not run.
 | SE-6 | `select-choice-sends-events` `select-choice-that-is-on-sends-none` `select-choice-by-keys` `select-script-sends-no-events` | |
 | SE-7 | `select-long-choice-in-a-narrow-place` `select-long-label-in-a-narrow-place` | how the cut off words look, and that the platform's open list shows them whole on the screen: a person looks; PP-3 to PP-5: a person looks |
 
-Also not graded: dark pages, the size of a button (PP-4) and colours (PP-5).
+| SL-1 | `slider-label-seen-and-pressed` `slider-label-hidden` `slider-label-missing` `slider-moved-and-sent` `slider-help-and-error-told` `slider-error-comes-and-goes` `slider-disabled-later` `slider-words-change-while-in-field` `slider-required-warns` `slider-read-only-warns` `slider-reset-goes-back-to-the-start` `slider-reset-goes-back-to-the-middle` | what the warning says; autofill; the field's validity and its methods for checking |
+| SL-2 | `slider-starts-in-the-middle` `slider-starts-in-the-middle-of-its-limits` `slider-starts-at-the-value` `slider-start-above-max` `slider-start-below-min` `slider-start-between-two-steps` `slider-page-sets-outside-and-between` `slider-start-far-above-100` `slider-value-before-limits-in-one-turn` `slider-limits-before-value-in-one-turn` `slider-lower-limits-and-value-in-one-turn` `slider-step-and-value-in-one-turn` | a `max` below `min`, and a step that is no number above 0: the platform's own |
+| SL-3 | `slider-words-from-a-function` `slider-words-as-a-plain-text` `slider-words-hidden-from-sight` `slider-number-without-words` `slider-words-taken-away` `slider-words-after-a-key` `slider-words-after-a-pull` `slider-words-after-a-set` `slider-words-heard-with-a-key` `slider-words-heard-during-a-pull` `slider-same-function-asked-anew` `slider-another-plain-text` `slider-function-gets-a-number` `slider-words-with-markup-stay-words` `slider-seen-words-are-not-announced` | that the function uses nothing but the number: the page's duty |
+| SL-4 | `slider-arrow-keys` `slider-pull` `slider-key-at-the-upper-end` `slider-key-at-the-lower-end` `slider-script-sends-no-events` | the keys Home, End, Page Up and Page Down, and a press on the line: the platform's own; a pull by touch |
+| SL-5 | `slider-max-grows` `slider-max-falls-below-the-value` `slider-min-rises-above-the-value` `slider-min-moves-by-half-a-step` `slider-max-grows-during-a-pull` `slider-max-falls-during-a-pull` | where the thumb and the value stand while a pull goes on after a limit has changed: a part may hold the new limit until the reader lets go |
+| SL-6 | `slider-right-to-left-starts-on-the-right` `slider-right-to-left-up-and-down` | which of ArrowLeft and ArrowRight makes more on a right-to-left page: browsers differ |
+| SL-7 | `slider-thumb-large-enough` `slider-line-and-thumb-stand-out` `slider-line-and-thumb-stand-out-on-a-dark-page` `slider-long-label-in-a-narrow-place` `slider-long-words-in-a-narrow-place` `slider-long-label-and-words-in-a-narrow-place` | that the slider's words are never hidden by the page (PP-3): the page's duty |
+
+Also not graded: dark pages (but for the slider's line and thumb), the size of a button (PP-4) and colours (PP-5, but
+for the contrast of the slider's line and thumb).

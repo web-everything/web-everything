@@ -33,7 +33,7 @@ in a row column by column, in the order shown.
 | `fills` | per row, per cell, the strength of its fill: `0` for none, then `1` for the lightest fill in this grid, `2` for the next, and so on; equal fills have the same number |
 | `sameFillsWithout` | whether every cell has the same fill as in a second build where each record with a hidden entry has no value and no wording |
 | `darkestSaid` | the value that the visible words say the darkest shade stands for, as written, or `null` when they say none |
-| `readable` | whether every value written has a contrast of at least 4.5 to 1 against what is behind it |
+| `readable` | whether every value written has the contrast against what is behind it that WCAG 2.2 1.4.3 asks for its size and weight: at least 4.5 to 1, or 3 to 1 for large text (at least 24 CSS pixels, or about 18.7 in bold) |
 | `zeroRead` | per cell with a value, whether what is written reads as the number zero |
 | `countsSaid` | the numbers in the visible words about records that are not shown, in the order said; an empty list when nothing is said |
 | `tables` | how many tables assistive technology finds in the part |
@@ -41,8 +41,8 @@ in a row column by column, in the order shown.
 | `columnHeaders` | the names of the headers over the columns of cells, in order, without a header over the row headers |
 | `tableName` | the name that assistive technology gives the table |
 | `captionShown` | whether the caption is visible |
-| `scrollsInside` | whether the grid scrolls sideways inside the part and the page does not |
-| `regionReached` | whether the keyboard stops on what scrolls, and it has a name |
+| `scrollsInside` | whether the page does not scroll sideways and nothing of the grid is cut off: where the grid is wider than its space, it scrolls sideways inside the part. `true` also where the grid fits, as by wrapping text |
+| `regionReached` | whether the keyboard stops on the grid's region (what scrolls sideways when the grid is wider than its space), and it has a name |
 | `places` | the numbers of all `data-record` in the part, in the order shown |
 | `piecesHeld` | the expected `data-piece` names that the part carries |
 | `foreignPieces` | the `data-piece` names on the part that are neither in the list of RS-1 nor start with `x-` |

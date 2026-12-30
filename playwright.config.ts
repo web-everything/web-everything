@@ -33,6 +33,19 @@ const PREBUILT_SITE = !!process.env.WE_PREBUILT_SITE;
 // live backlog/ directory (see that file's header comment for the full rationale).
 const VISUAL_FIXTURE_PORT = Number(process.env.WE_VISUAL_FIXTURE_PORT) || 8099;
 
+// #8775 — how the end of a reload is told apart when the account changes in place differs between engines. These cases
+// of tests/interaction/router-example.spec.ts can run in WebKit too, on a machine that has it (CI has not):
+//   WE_WEBKIT=1 WE_INTERACTION_ONLY=1 npx playwright test --project=interaction-webkit
+// It is Playwright's build of the engine, not Safari itself.
+const ROUTER_IN_WEBKIT = [
+  '5. a whole new document is loaded when the reload is stopped',
+  '5. a newer step that overtakes the reload goes on in the same document',
+  '5. a whole new document is loaded when a step to another document overtakes the reload and brings none',
+  'at a change of language alone the old content stays until the new is drawn',
+  '1. a draft is saved once, for the account whose content is drawn',
+  '3. a router that is taken out during the change does not hold it up',
+];
+
 export default defineConfig({
   testDir: './',
   testMatch: [
@@ -154,5 +167,15 @@ export default defineConfig({
       testMatch: ['tests/interaction/**/*.spec.ts'],
       use: { ...devices['Desktop Chrome'], baseURL: `http://localhost:${INTERACTION_PORT}` },
     },
+    ...(process.env.WE_WEBKIT
+      ? [
+          {
+            name: 'interaction-webkit',
+            testMatch: ['tests/interaction/router-example.spec.ts'],
+            grep: new RegExp(ROUTER_IN_WEBKIT.map((title) => title.replace(/\./g, '\\.')).join('|')),
+            use: { ...devices['Desktop Safari'], baseURL: `http://localhost:${INTERACTION_PORT}` },
+          },
+        ]
+      : []),
   ],
 });

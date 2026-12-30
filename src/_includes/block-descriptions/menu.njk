@@ -53,7 +53,7 @@
     <tr><th>Intent</th><th>What it contributes to a menu</th></tr>
   </thead>
   <tbody>
-    <tr><td><a href="/intents/command/">Command</a></td><td><strong>The thesis.</strong> Every <code>menuitem</code> invokes a command (a <code>--</code>-prefixed <code>CommandEvent</code> via the Invoker Commands API). Invocation, never value-commit.</td></tr>
+    <tr><td><a href="/intents/command/">Command</a></td><td><strong>The thesis.</strong> Every <code>menuitem</code> invokes a command. In the menu behind a button the item is the page's own button or link, and its own <code>click</code> is the command: the menu adds no event of its own. A page may give an item that is a button a <code>--</code>-prefixed <code>CommandEvent</code> through the Invoker Commands API. Invocation, never value-commit.</td></tr>
     <tr><td><a href="/intents/focus-delegation/">Focus Delegation</a></td><td>One tab stop; arrows move within. <strong>Fixed <code>roving</code></strong> (overriding the droplist family's <code>virtual</code> default), <code>selectionFollowsFocus = independent</code>.</td></tr>
     <tr><td><a href="/intents/anchor/">Anchor</a></td><td>The tethered surface for popup and context shapes (and every submenu): placement, collision flip/shift, dismissal (Esc / outside-click) and focus return to the trigger.</td></tr>
     <tr><td><a href="/intents/type-ahead/">Type-Ahead</a></td><td>Typing a prefix seeks the matching item — the same first-character navigation APG specifies for menus.</td></tr>
