@@ -127,7 +127,7 @@ import { withCodexUsage } from './lib/codex-usage-ledger.mjs';
 import { admissionLockRoot } from './readiness/heavy-admission.mjs';
 
 import {
-  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, CODEX_TIER_EFFORT, assertCodexModel, resolveCodexEffort, parseRolloutUsageBucket,
+  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_OUTSIDE_ACCESS_OFF, CODEX_START_ENV_ALLOWLIST, codexStartEnv,CODEX_TIER_EFFORT, assertCodexModel, resolveCodexEffort, parseRolloutUsageBucket,
 } from './lib/codex-model-routing.mjs';
 import { resolveCodexTaskRoute } from './lib/codex-task-route.mjs';
 
@@ -246,6 +246,8 @@ export function assertResumeRequest({ resumeThreadId, ephemeral = false, outputS
     throw new TypeError('codex-direct-task: --resume requires --dir=<checkout> (the checkout the resumed thread already edited)');
   }
 }
+
+export { CODEX_START_ENV_ALLOWLIST as CODEX_BUILD_ENV_ALLOWLIST, codexStartEnv as codexBuildEnv };
 
 /** R650: directory of refusing vitest/playwright/npx shims, prepended to PATH inside Codex runs only. */
 export const CODEX_SHIM_DIR = resolve(process.env.WE_CODEX_SHIM_DIR || join(dirname(new URL(import.meta.url).pathname), 'codex-shims'));
@@ -1146,6 +1148,8 @@ export async function runCodexDirectExec({
   const outputLastMessageFile = join(gitDir, preflight ? `codex-sandbox-preflight-${randomUUID()}-last-message.txt` : review ? `codex-self-review-${randomUUID()}-last-message.txt` : 'codex-direct-task-last-message.txt');
   route ??= resolveCodexTaskRoute({ kind: taskKind ?? (review ? 'review' : 'worker'), size, epic, decision, care, mandatoryLens, model, effort, env, log });
   const argv = buildCodexDirectTaskArgv({ env, route, cwd: dir, outputLastMessageFile, outputSchemaFile, model, effort, ephemeral, review, writableRoots, tempRoot, resumeThreadId });
+  // Before anything is written or started, so a refused name leaves nothing behind.
+  const startEnv = codexStartEnv(env);
   const prompt = preflight ? `Run exactly this command once in the target checkout: ${SANDBOX_PREFLIGHT_COMMAND}\nDo not run any other command. Do not modify files. Return the command result through command execution.` : buildCodexPrompt(task, { review, policy, dir });
   writeFileSync(logFile, '', { flag: resumeThreadId ? 'a' : 'w' });
   // A resumed turn that emits no final file must not reuse an earlier completion report.
@@ -1154,8 +1158,8 @@ export async function runCodexDirectExec({
   return new Promise((resolvePromise, reject) => {
     let child;
     try {
-      // The build starts without variables it doesn't need.
-      const { SSH_AUTH_SOCK, SSH_AGENT_PID, ...childEnv } = review ? env : { ...env, PATH: codexShimPath(env), ...(tempRoot ? { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot } : {}) };
+      // Codex starts without variables it doesn't need: build and review get the listed ones only.
+      const childEnv = review ? startEnv : { ...startEnv, PATH: codexShimPath(env), ...(tempRoot ? { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot } : {}) };
       child = spawnFn(cli, argv, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], detached: true, env: childEnv });
     } catch (e) {
       reject(Object.assign(new Error(`codex-direct-task: could not start \`${cli}\`: ${e.message}`, { cause: e }), { code: e.code, errno: e.errno }));
@@ -1357,6 +1361,8 @@ export function validateSandboxPreflight(run, root) {
  * @returns {Promise<object>} the full report — see the CLI's `--json` output for its exact shape.
  */
 export async function codexDirectTask(opts = {}) {
+  // First of all, so a refused name in WE_CODEX_PASS_ENV leaves no folder, clone or file behind.
+  codexStartEnv(opts.env);
   if (opts.dir) return runCodexDirectTask(opts);
   const guard = createScratchGuard({ execFn: opts.execFn });
   let report;

@@ -202,9 +202,11 @@ The case names are short for `record-story/entries/<name>`.
 | drops an entry without a time | `a-missing-time-keeps-its-place` | `lists` `when` |
 | drops an entry without a time | `an-entry-without-a-time-stays-under-the-day-before-it` | `lists` `when` |
 | drops an entry without a time | `no-gap-beside-a-missing-time` | `gaps` |
+| drops an entry without a time | `an-end-counts-though-its-start-is-missing` | `gaps` |
 | moves an entry without a time to the end | `a-missing-time-keeps-its-place` | `lists` |
 | moves an entry without a time to the end | `an-entry-without-a-time-stays-under-the-day-before-it` | `lists` |
 | moves an entry without a time to the end | `no-gap-beside-a-missing-time` | `gaps` |
+| moves an entry without a time to the end | `an-end-counts-though-its-start-is-missing` | `gaps` |
 | calls an unknown time no value | `an-unknown-time-says-why` | `when` |
 | calls an unreadable time missing | `a-time-without-an-offset-is-unreadable` | `when` |
 | calls an unreadable time missing | `an-unreadable-time-keeps-its-place` | `when` |
@@ -243,6 +245,7 @@ The case names are short for `record-story/entries/<name>`.
 | sorts the entries oldest first | `no-gap-beside-a-date-alone` | `gaps` |
 | sorts the entries oldest first | `both-ends-left-out-newest-first` | `gaps` `lists` |
 | sorts the entries oldest first | `entries-added-above-the-focus` | `lists` `headings` |
+| sorts the entries oldest first | `an-end-counts-though-its-start-is-missing` | `gaps` |
 | turns the entries round for newest first | `newest-first-as-the-page-gives-it` | `lists` `warned` |
 | turns the entries round for newest first | `days-newest-first` | `headings` `lists` `warned` |
 | turns the entries round for newest first | `a-gap-newest-first` | `gaps` `gapsToldFirst` `gapsBetween` |
@@ -268,6 +271,7 @@ The case names are short for `record-story/entries/<name>`.
 | takes newest first when no order is given | `names-for-styling` | `pieces` |
 | takes newest first when no order is given | `no-gap-after-an-end-that-cannot-be-read` | `gaps` |
 | takes newest first when no order is given | `no-gap-until-the-day-of-an-end-is-over` | `gaps` |
+| takes newest first when no order is given | `an-end-counts-though-its-start-is-missing` | `gaps` |
 | moves an entry against the order to its time | `an-entry-against-the-order-stays` | `lists` `gaps` |
 | does not warn about an entry against the order | `an-entry-against-the-order-stays` | `warned` |
 | says a gap beside an entry against the order | `an-entry-against-the-order-stays` | `gaps` |
@@ -373,9 +377,12 @@ The case names are short for `record-story/entries/<name>`.
 | measures from the start of the earlier | `a-gap-after-an-entry-inside-a-longer-one` | `gaps` |
 | measures from the start of the earlier | `no-gap-after-an-end-that-cannot-be-read` | `gaps` |
 | measures from the start of the earlier | `no-gap-until-the-day-of-an-end-is-over` | `gaps` |
+| measures from the start of the earlier | `an-end-counts-though-its-start-is-missing` | `gaps` |
 | measures from the end of the entry just before | `a-gap-after-an-entry-inside-a-longer-one` | `gaps` |
+| measures from the end of the entry just before | `an-end-counts-though-its-start-is-missing` | `gaps` |
 | says no gap over a change of day | `a-gap-over-a-change-of-day` | `gaps` `gapsToldFirst` `gapsBetween` |
 | says no gap over a change of day | `names-for-styling` | `pieces` |
+| says no gap over a change of day | `an-end-counts-though-its-start-is-missing` | `gaps` |
 | puts the gap before the newer entry | `a-gap-newest-first` | `gaps` `gapsToldFirst` `gapsBetween` |
 | puts the gap before the newer entry | `both-ends-left-out-newest-first` | `gaps` |
 | says no gap newest first | `a-gap-newest-first` | `gaps` `gapsToldFirst` `gapsBetween` |
@@ -441,6 +448,7 @@ The case names are short for `record-story/entries/<name>`.
 | measures from the start of an entry whose end is a date alone | `no-gap-until-the-day-of-an-end-is-over` | `gaps` |
 | forgets an end that is a date alone after the next entry | `no-gap-until-the-day-of-an-end-is-over` | `gaps` |
 | says no gap any more after an end that is a date alone | `no-gap-until-the-day-of-an-end-is-over` | `gaps` |
+| forgets the end of an entry without a start | `an-end-counts-though-its-start-is-missing` | `gaps` |
 | reads the label as markup | `words-with-markup-in-them-stay-words` | `listNames` `noElement` |
 | reads a row's name as markup | `words-with-markup-in-them-stay-words` | `who` `text` `noElement` |
 | reads a title as markup | `words-with-markup-in-them-stay-words` | `text` `noElement` |
@@ -455,7 +463,7 @@ The case names are short for `record-story/entries/<name>`.
 | RO-3 | `a-missing-time-keeps-its-place` `an-unknown-time-says-why` `a-hidden-time-is-given-away-nowhere` `a-time-hidden-later-is-taken-away` `a-hidden-end-gives-no-length` `an-unreadable-time-keeps-its-place` `hidden-said-by-a-flag-hides-too` | Whether what was given is shown beside *unreadable* |
 | RO-4 | `oldest-first-when-no-order-is-given` `newest-first-as-the-page-gives-it` `an-entry-against-the-order-stays` `two-entries-at-one-time` | Which entry is against the order where more than one reading is possible; the order of dates alone |
 | RO-5 | `two-days-stand-under-their-headings` `one-day-has-no-heading` `days-off-takes-the-headings-away` `the-level-of-the-day-headings` `midnight-of-the-parts-zone-divides-the-days` `an-entry-without-a-time-stays-under-the-day-before-it` `a-date-alone-under-its-day` `days-newest-first` `a-first-entry-without-a-readable-time-stands-under-the-first-day` | A day that comes twice because an entry is against the order; an unreadable `heading-level` |
-| RO-6 | `a-stretch-of-exactly-gap-over-is-not-said` `a-stretch-just-over-gap-over-is-said` `without-gap-over-no-gap-is-said` `an-unreadable-gap-over-counts-as-not-given` `a-gap-over-a-change-of-day` `a-gap-newest-first` `a-gap-after-an-entry-inside-a-longer-one` `no-gap-beside-a-missing-time` `no-gap-beside-a-date-alone` `no-gap-after-the-start-of-an-ongoing-entry` `no-gap-after-an-end-that-cannot-be-read` `no-gap-until-the-day-of-an-end-is-over` | That the part says nothing about completeness: a person reads its words |
+| RO-6 | `a-stretch-of-exactly-gap-over-is-not-said` `a-stretch-just-over-gap-over-is-said` `without-gap-over-no-gap-is-said` `an-unreadable-gap-over-counts-as-not-given` `a-gap-over-a-change-of-day` `a-gap-newest-first` `a-gap-after-an-entry-inside-a-longer-one` `no-gap-beside-a-missing-time` `an-end-counts-though-its-start-is-missing` `no-gap-beside-a-date-alone` `no-gap-after-the-start-of-an-ongoing-entry` `no-gap-after-an-end-that-cannot-be-read` `no-gap-until-the-day-of-an-end-is-over` | That the part says nothing about completeness: a person reads its words |
 | RO-7 | `earlier-entries-left-out` `newer-entries-left-out` `both-ends-left-out-newest-first` `a-count-that-cannot-be-read` | The control for more: it is Record List's (RL-8, RL-9), and the page places it outside the part |
 | RO-8 | `who-stands-before-the-title-each-time` `a-hidden-who-is-said-to-be-hidden` | |
 | RO-9 | `empty-says-the-pages-words` `empty-without-words-says-that-nothing-is-recorded` `entries-added-keep-the-focus-and-the-place` `entries-added-above-the-focus` `the-words-for-empty-with-markup-stay-words` | Entries taken away or changed (RV-16 says where the focus goes) |

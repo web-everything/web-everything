@@ -59,7 +59,7 @@ export const samples = [
   'keeps the link of a hidden title', 'keeps a hidden title in an attribute', "says a hidden title in the action's name",
   'puts a first entry without a time under the last day', 'says a gap after an end that it cannot read',
   'measures from the start of an entry whose end is a date alone', 'forgets an end that is a date alone after the next entry',
-  'says no gap any more after an end that is a date alone',
+  'says no gap any more after an end that is a date alone', 'forgets the end of an entry without a start',
   'reads the label as markup', "reads a row's name as markup", 'reads a title as markup',
   'reads the words for empty as markup',
 ] as const;
@@ -254,7 +254,8 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
       if (before.some(mayStillLast) && !is('measures from the start of an entry whose end is a date alone')
         && !is('measures from the start of the earlier')) continue;
       if (before.some((e) => e.ongoing) && !is('says gaps after an ongoing entry')) continue;
-      const endOf = (e: (typeof entries)[number]) => moment(e.end) ?? moment(e.start);
+      const endOf = (e: (typeof entries)[number]) => (moment(e.start) === undefined && is('forgets the end of an entry without a start')
+        ? undefined : moment(e.end) ?? moment(e.start));
       let end = Math.max(...before.map(endOf).filter((ms): ms is number => ms !== undefined), from);
       if (is('measures from the end of the entry just before')) end = endOf(earlier) ?? from;
       if (is('measures from the start of the earlier')) end = from;

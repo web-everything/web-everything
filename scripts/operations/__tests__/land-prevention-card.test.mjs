@@ -1562,6 +1562,45 @@ describe('prevention batch landing', () => {
       expect(calls.at(-1).args).toContain('release');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+  it('fold mode reports the kind of a failure, never its text, in the --json output', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fold-reason-test-'));
+    mkdirSync(join(dir, 'backlog'));
+    const rel = 'backlog/x123456-prevention.md';
+    const exec = (cmd, args) => {
+      if (args.includes('list')) return JSON.stringify(['made up value one', 'made up\nover two lines', 'token_x=madeupva'].map((_, i) => (
+        { number: i + 1, headRefName: `lane/x12345${i}-prevention-card`, headRefOid: 'a'.repeat(40), files: [{ path: rel }] })));
+      if (args.includes('diff')) return `A\t${rel}\n`;
+      if (args.includes('show')) return 'card bytes';
+      return '';
+    };
+    const reasons = ['password = "made up value one"', 'token_x=made up\nover two lines', 'key token_x=madeupva'];
+    const batch = vi.fn(async () => ({ batched: false, reason: reasons.shift() }));
+    try {
+      const result = await foldOpenSingles({ lane: dir }, { exec, batch, write: () => {} });
+      expect(result.notFolded).toHaveLength(3);
+      expect(JSON.stringify(result)).not.toMatch(/made up|madeupva|two lines/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+  it('a recognised failure keeps its own kind in the --json output and the log', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'fold-kind-test-'));
+    mkdirSync(join(dir, 'backlog'));
+    const rel = 'backlog/x123456-prevention.md';
+    const exec = (cmd, args) => {
+      if (args.includes('list')) return JSON.stringify([0, 1].map(i => ({ number: i + 1, headRefName: `lane/x12345${i}-prevention-card`,
+        headRefOid: 'a'.repeat(40), files: [{ path: rel }] })));
+      if (args.includes('diff')) return `A\t${rel}\n`;
+      if (args.includes('show')) return 'card bytes';
+      return '';
+    };
+    const reasons = ['lease-held by another token_x=madeupva', 'permission denied for made up value'];
+    const batch = vi.fn(async () => ({ batched: false, reason: reasons.shift() }));
+    const write = vi.fn();
+    try {
+      const result = await foldOpenSingles({ lane: dir }, { exec, batch, write });
+      expect(result.notFolded.map(n => n.reason)).toEqual(['lease-held', 'permission']);
+      expect(write.mock.calls.flat().join('')).toMatch(/#1 — lease-held[\s\S]*#2 — permission/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   it('fold mode admits only a single added card and never mutates the old PR', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'fold-prevention-test-'));
     mkdirSync(join(dir, 'backlog'));
@@ -1581,7 +1620,7 @@ describe('prevention batch landing', () => {
     try {
       const result = await foldOpenSingles({ lane: dir }, { exec, batch, write: () => {} });
       expect(result.folded).toEqual([1]);
-      expect(result.notFolded).toEqual([{ pr: 2, reason: 'not exactly one added backlog card' }]);
+      expect(result.notFolded).toEqual([{ pr: 2, reason: 'unclassified' }]);
       expect(batch.mock.calls[0][0]).toMatchObject({ idemKey: 'prevention:x123456',
         source: { pr: 1, head: 'a'.repeat(40), note: 'folded from #1' } });
       expect(existsSync(join(dir, rel))).toBe(false);

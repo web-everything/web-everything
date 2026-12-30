@@ -532,6 +532,7 @@ non-accept, unreadable evidence, recorded row without a status, or any prior res
 prevents dispatch, except a finished `skipped` status with `skipCardOnly === true` and a
 stored card-only net read with non-empty trimmed `diffText` and `netBasis.rev` matching the status head: that historical gap dispatches fresh to settle the skip. A structured result with an absent policy, or with a policy other than `card-only` or `no-way-in`, never heals; legacy string `skipped` remains eligible as card-only.
 A finished `{status: 'skipped', policy: 'no-way-in'}` result with no result comment and no seat also dispatches fresh (`redTeamSkipMayRestart`), with or without `skipCardOnly`. The job's runner asks again: while the exemption holds it skips and settlement posts the clearance; once it does not (setting `redTeam.skipNoWayIn` off, a break recorded since, the review no longer proving it) the pass runs, so the head never waits without a result.
+While that exemption holds, a finding is a follow-up only in a plainly harmless category (coverage, test-coverage, missing-test, wording, style, speed, performance, simplification, layout) with cosmetic or degraded impact, or a broken one labelled exactly `COVERAGE:`. Security, every other or no category, any other broken finding, unrecoverable and unrated ones, confirmed red-team breaks, `review:human` heads and open operator send-backs hold.
 `noWayInStillHolds` (`red-team-skip-outcome.mjs`) reads the live setting and the stored red-team history, so `redTeamSkipNeedsSettlement` is not pure for this policy. First settlement and the retry both ask it, and both need the finished review of that exact head (`loopPayload`); without it no `no-way-in` clearance is posted.
 The dispatcher carries the selected mode into the job. At job time, resume requires a clean row selected by `priorRedTeamRow` from a strict scorecard-store read, plus a finished `ran` or `resumed` status without a posted comment. Fresh mode re-reads and refuses any status or red-team seat row for that head; admission treats the validated historical card-only skip as fresh while retaining the seat-row and comment guards. Unreadable scorecards refuse with `red-team-not-owed`; inspect the stored evidence before retrying.
 
@@ -4597,8 +4598,18 @@ open-PR context advances persisted per-id verification (50 review records total 
 backfills are staged, never published. Indexed payloads still pass the same PR/head, ordering and
 unfinished-review checks. Missing/corrupt/unverified/overflowed hints take the original bounded scan;
 `scan-capped` still holds. Indexed payload read attempts and the fallback share one
-`runs.scan.maxParses` budget, including failed reads; cached indexed payloads count once.
-Index bounds are 512 PR keys, 32 ids per key and 1 MiB per file. Per-PR
+`runs.scan.maxParses` budget (standard default 300), including failed reads; cached indexed payloads
+count once.
+The drain and recovery find a PR's runs by name in the live runs directory. A record may be left
+unread only when those names exceed the scan budget, and only when the full backfill has read it,
+found it belongs to another PR, and its file identity (device, inode, size, change and birth time,
+modification time) is still the same. A record of this PR, and any new, changed or unverified record,
+is read. A left-out record that changes or goes away during the scan restarts it once, then holds.
+Index bounds are 512 PR keys and 32 ids per key. The index file is at most 4 MiB. The backfill
+progress file (`.backfill`) and the side files are at most 8 MiB each, and the store at most 24,000
+records. A list longer than 1,000 rows moves beside the index into `.files-open`, `.files-full` or
+`.verified`, and the index keeps its digest. Failed-append markers live in `.poison/`; more than
+1,000 of them are recorded as one digest. These files must be regular files. Per-PR
 overflow becomes an empty sentinel, forcing fallback instead of silently discarding a review.
 On a persistent backfill error or overflow, inspect omitted records manually; the index cannot clear
 unknown evidence. The scoped regressions are `review-run-index`, `drain-red-team-evidence`,

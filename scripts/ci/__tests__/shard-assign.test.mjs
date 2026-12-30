@@ -249,6 +249,7 @@ const NOT_RUN = [
   { file: 'scripts/__tests__/lane-pool-git-diet.test.mjs', via: 'scripts/conveyor/soak/breaks/lane-pool-git-diet.soak.test.mjs', reason: 'run by the soak test that imports it' },
   { file: 'scripts/__tests__/lane-pool-release-unpushed-guard.test.mjs', via: 'scripts/conveyor/soak/breaks/lane-pool-release-unpushed-guard.soak.test.mjs', reason: 'run by the soak test that imports it' },
   { file: 'tests/build/site-asset-size.test.mjs', reason: 'run with node --test by .github/workflows/ci.yml, step "Guard full-build asset sizes"' },
+  { file: 'scripts/probes/codex-start-list-real-check.mjs', reason: 'run by hand with node --test: it needs a signed-in Codex, which CI does not have' },
   { file: 'scripts/conveyor/__tests__/pr-file-test-helpers.mjs', reason: 'helper of listed tests' },
   { file: 'scripts/conveyor/soak/define-break-test.mjs', reason: 'helper of the soak tests' },
   { file: 'scripts/lib/__tests__/verdict-ledger-store-conformance.mjs', reason: 'helper of listed tests' },

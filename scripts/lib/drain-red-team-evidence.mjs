@@ -14,7 +14,7 @@ import { foreignStaleOwnerDead } from './red-team-foreign-host-stale.mjs';
 import { writeJsonAtomic, withFileLock } from './atomic-json-file.mjs';
 import { NAME_RE, isRunRecordTerminal, listRunIds, readRun, resolveRunsDir, sharedRunsDir } from '../operations/run-store.mjs';
 import { createNewestRunFinder, resolveRunScanSettings, RUN_SCAN_CAPPED } from './stream-filter-runs.mjs';
-import { assertReviewRunEvidence, readNamedCandidates, readReviewRunIndex } from './review-run-index.mjs';
+import { assertReviewRunEvidence, readNamedCandidates, readReviewRunIndex, readVerifiedOtherPrRecords } from './review-run-index.mjs';
 import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
 import { pidNamespace, pidStartTime } from './pid-alive.mjs';
 
@@ -618,13 +618,25 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
             catch (error) { hardHold = error.code !== 'ENOENT'; }
             break;
           }
-          try { runScan(before.ids, true); }
-          catch { hardHold = true; scan = null; break; }
+          let leftOut = new Map(); // this attempt's only; reads and their budget carry over to a retry
+          try {
+            let ids = before.ids;
+            // Only where reading every name cannot fit the budget: leave out records already verified,
+            // unchanged, as another PR's. The after-scan change check below covers them too.
+            if (ids.length > maxParses) {
+              leftOut = readVerifiedOtherPrRecords(runsDir, repo, pr, ids, { stat: id => stat(join(runsDir, `${id}.json`)) });
+              ids = ids.filter(id => !leftOut.has(id));
+            }
+            runScan(ids, true);
+          } catch { hardHold = true; scan = null; break; }
           const after = readNamedCandidates(runsDir, repo, pr, { list });
           let unchanged = true;
           try {
             for (const [id, identity] of indexIdentities) {
               if (currentIdentity(id) !== identity) { unchanged = false; break; }
+            }
+            for (const [id, row] of leftOut) {
+              if (currentIdentity(id) !== JSON.stringify([row.mtimeMs, ...row.identity])) { unchanged = false; break; }
             }
           } catch { unchanged = false; }
           if (after !== null && before.snapshot === after.snapshot && unchanged) break;

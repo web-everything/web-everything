@@ -127,6 +127,20 @@ describe('note lines and the action of a record list row on the model', () => {
     }
   });
 
+  it('every key that a line names is asked by a case of that line', () => {
+    const left = lines.flatMap((line) => line.keys
+      .filter((key) => !line.where.some((name) => cases.find((v) => short(v.id) === name)?.observeVia.includes(key)))
+      .map((key) => `${line.words}: ${key}`));
+    expect(left).toEqual([]);
+  });
+
+  it('a key that is `null` in one case has another value in some other case', () => {
+    const values = (key: string) => cases.filter((v) => v.observeVia.includes(key)).map((v) => (v.expect as Record<string, unknown>)[key]);
+    const keys = [...new Set(cases.flatMap((v) => v.observeVia))].filter((key) => values(key).includes(null));
+    expect(keys).toContain('pressTitle');
+    expect(keys.filter((key) => values(key).every((value) => value === null))).toEqual([]);
+  });
+
   it('every key of every case is broken by a line of its own', () => {
     const left = cases.flatMap((v) => v.observeVia
       .filter((key) => !lines.some((line) => line.where.includes(short(v.id)) && line.keys.includes(key)))

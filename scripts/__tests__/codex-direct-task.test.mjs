@@ -55,6 +55,7 @@ import {
   runGate,
   runCodexDirectExec,
   codexDirectTask,
+  CODEX_BUILD_ENV_ALLOWLIST,
 } from '../codex-direct-task.mjs';
 
 import * as gateBudgets from '../codex-direct-task.mjs';
@@ -1587,19 +1588,19 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
     const dir = mkdtempSync(join(tmpdir(), 'we-codex-permissions-test-'));
     weCheckout(dir);
     const allocated = [];
-    const env = { ...process.env, LANE_POOL_ROOT: join(dir, 'pool override'), TMPDIR: '/old/tmp' };
+    const env = { PATH: '/usr/bin:/bin', HOME: dir, LANE_POOL_ROOT: join(dir, 'pool override'), TMPDIR: '/old/tmp' };
     const execFn = (bin, args) => args.includes('--absolute-git-dir') ? join(dir, 'metadata') : args.includes('rev-parse') ? 'sha' : '';
     try {
       for (const review of [false, false, true]) {
         const { fn: spawnFn, seen } = fakeSpawn('{}\n');
         await codexDirectTask({ dir, task: 't', review, env, execFn, spawnFn, stream: false });
         if (review) {
-          const { SSH_AUTH_SOCK, SSH_AGENT_PID, ...passedOn } = env;
-          expect(seen.opts.env).toEqual(passedOn);
+          expect(seen.opts.env).toEqual(env);
           expect(flagValue(seen.argv, '-s')).toBe('read-only');
           expect(seen.argv.some((v) => /sandbox_workspace_write|shell_environment_policy/.test(v))).toBe(false);
         } else {
           const root = seen.opts.env.TMPDIR;
+          expect(Object.keys(seen.opts.env).filter((name) => !CODEX_BUILD_ENV_ALLOWLIST.includes(name))).toEqual([]);
           expect(allocated).not.toContain(root);
           allocated.push(root);
           expect(statSync(root).isDirectory()).toBe(true);

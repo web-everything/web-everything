@@ -60,7 +60,9 @@ export const recordStripSuite: ConformanceVectorSuite = {
     vector('name/without-a-label', [{ do: 'render', width: 800, attributes: {}, properties: { texts: ['yes', 'no'] } }], {
       images: 1, nameStart: null, nameItems: [[null, 'yes', 1], [null, 'no', 1]],
     }),
-    strip('name/many-groups-are-all-accounted-for', { texts: steps(14) }, { listComplete: true }),
+    strip('name/many-groups-are-all-accounted-for', { texts: steps(14) }, {
+      listComplete: true, firstItems: steps(12).map((text) => [null, text, 1]),
+    }),
 
     strip('name/twelve-groups-are-said-before-the-list-may-end', { texts: steps(12) }, {
       nameItems: steps(12).map((text) => [null, text, 1]),
@@ -139,6 +141,7 @@ export const recordStripSuite: ConformanceVectorSuite = {
       texts: steps(60), sizes: from(1, 60).map(() => 1), tones: from(1, 60).map((n) => (n % 2 ? 'success' : 'error')),
     }, {
       wideEnough: true, cutOff: false, mixedCells: true, mixedUnlikeTones: true, listComplete: true,
+      firstItems: steps(12).map((text) => [null, text, 1]),
     }, { width: 100 }),
     share('share/only-neighbours-too-narrow-are-drawn-together', {
       texts: ['pack', 'road', 'sign', 'wait'], sizes: [1, 1000, 1, 1],

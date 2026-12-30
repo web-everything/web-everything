@@ -9,6 +9,7 @@
  * remaining standards are the #1042 L3-completion backfill.
  */
 export * from './schema.js';
+export { microtasksRun } from './microtasks.js';
 export { validatorResolutionSuite } from './validator-resolution.vectors.js';
 export { sessionReplayEnvelopeSuite } from './session-replay-envelope.vectors.js';
 export { notificationSuite } from './notification.vectors.js';

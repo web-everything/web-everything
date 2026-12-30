@@ -297,6 +297,19 @@ describe('detail panel cases on the model', () => {
     expect(judged(beside, { abortedReads: own(['not a row'], []), liveReads: ['6'], readsBegun }, { readsAllRows: true }).wrong).toEqual(['abortedReads']);
   });
 
+  it('judges the reads by a list of its own, whatever the methods and the second answers of the given one say', () => {
+    const v = lifecycle('read-ahead-after-a-jump');
+    const right = ['1', '13', '24', '12'].map((id) => ({ id, shown: id, running: false }));
+    const far = { id: '20', shown: '12', running: false };
+    expect(broken(v, { readsBegun: [...right, far] })).toEqual(['readsBegun']);
+    const lying = Object.assign([...right, far], { filter: () => [], every: () => true, slice: () => [], findIndex: () => -1 });
+    expect(broken(v, { readsBegun: lying })).toEqual(['readsBegun']);
+    let asked = 0;
+    const turning = { shown: '12', running: false, get id() { asked += 1; return asked === 1 ? '20' : '12'; } };
+    expect(broken(v, { readsBegun: [...right, turning] })).toEqual(['readsBegun']);
+    expect(asked).toBe(1);
+  });
+
   it('names what differs in a case that is not graded', () => {
     const v = lifecycle('abort-back-and-forth');
     const readsBegun = ['9', '5', '6'].map((id) => ({ id, shown: id, running: false }));

@@ -105,7 +105,7 @@ export const samples = [
   'leaves the origin out of the text on hover and focus',
   'leaves the warning out of the text on hover and focus',
   'gives the origin of a linked box only on hover and focus',
-  'gives the warning of a linked box only on hover and focus',
+  'gives the warning of a linked box only on hover and focus', 'gives a link only the name of its record',
   'gives a hidden amount in the text on hover and focus',
   'reads the text on hover as markup',
   'reads the text on focus as markup',
@@ -706,6 +706,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (is('gives a box only the words it shows as its name')) return wordsIn(item.r);
       if (is('gives a linked box no name') && boxLink(tree, item)) return [];
       const link = boxLink(tree, item);
+      if (link && is('gives a link only the name of its record')) return ['name'];
       const origin = link?.saysOrigin && !is('does not say where a box leads')
         && !(fit(item.r) === 'none' && is('does not say where a box without words leads'))
         && !is('gives the origin of a linked box only on hover and focus');

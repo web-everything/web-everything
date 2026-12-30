@@ -29,6 +29,8 @@ export const CLAUDE_ALERT_KIND = 'review-provider-limit';
 /** How long a broken store may keep a review waiting: an unreadable file, or a due try that cannot be claimed. */
 // Both waits end on purpose: a review that stands still for good is worse than one start too many.
 export const CLAUDE_BROKEN_STORE_HOLD_MS = QUOTA_COOLOFF_MS;
+/** How far a file time may lie ahead of the clock and still count. */
+const FILE_TIME_SLACK_MS = 60_000;
 /** How many heads are remembered at once; the longest untouched one goes first. */
 export const CLAUDE_HEADS_MAX = 200;
 
@@ -90,7 +92,7 @@ function clampedHold(hold, now) {
   if (out.until !== null) out.until = Math.min(out.until, now + CLAUDE_LIMIT_MAX_HOLD_MS);
   out.nextAt = Math.min(out.nextAt, now + CLAUDE_PAUSE_MAX_MS);
   // A refusal dated ahead of now would keep every answer from ending the hold.
-  if ((out.refusedAt ?? out.since) > now) out.refusedAt = now;
+  if ((out.refusedAt ?? out.since) > now + QUOTA_COOLOFF_MS) out.refusedAt = now;
   return ['until', 'nextAt', 'refusedAt'].some((key) => out[key] !== hold[key]) ? out : hold;
 }
 
@@ -145,7 +147,19 @@ export function createClaudeLimitHold({
     const hold = clampedHold(state.hold, now());
     if (hold === state.hold) return state;
     try { update((fresh) => { fresh.hold = clampedHold(fresh.hold, now()); }); }
-    catch (error) { log(`claude limit hold: a time too far ahead could not be cut back (${codeOf(error)})`); }
+    catch (error) {
+      log(`claude limit hold: a time too far ahead could not be cut back (${codeOf(error)})`);
+      // A sound reset time bounds the wait by itself and stays.
+      if (hold.until !== null && hold.until === state.hold.until) return { ...state, hold };
+      // Otherwise the wait is counted from the file's own time, like an unreadable one.
+      let changedAt;
+      try { changedAt = statSync(path).mtimeMs; } catch { return empty(); }
+      // A file time ahead of the clock says nothing about the file's age.
+      if (changedAt > now() + FILE_TIME_SLACK_MS) return empty();
+      const end = changedAt + CLAUDE_BROKEN_STORE_HOLD_MS;
+      if (now() >= end) return empty();
+      return { ...state, hold: { ...hold, until: end, nextAt: Math.min(hold.nextAt, end) } };
+    }
     return { ...state, hold };
   };
 
@@ -171,22 +185,27 @@ export function createClaudeLimitHold({
     return empty();
   };
 
-  /** An ended hold and its heads are removed. A newer hold written since the look stays. */
+  /** An ended hold and its heads are removed. Gives back what is stored then: a newer hold stays. */
   const retire = () => {
     try {
-      update((fresh) => {
-        if (!hasEnded(fresh.hold, now())) return;
-        fresh.hold = null;
-        fresh.heads = {};
+      return update((fresh) => {
+        if (hasEnded(fresh.hold, now())) {
+          fresh.hold = null;
+          fresh.heads = {};
+        }
+        return fresh.hold;
       });
-    } catch (error) { log(`claude limit hold: the ended hold could not be removed (${codeOf(error)})`); }
+    } catch (error) {
+      log(`claude limit hold: the ended hold could not be removed (${codeOf(error)})`);
+      return readState(path).hold;
+    }
   };
 
   /** The hold in force. Its end time is looked at first: the account is asked only about a hold still running. */
   const standing = (state) => {
-    const { hold } = state;
-    if (!hold) return null;
-    if (hasEnded(hold, now())) { retire(); return null; }
+    let { hold } = state;
+    if (hold && hasEnded(hold, now())) hold = retire();
+    if (!hold || hasEnded(hold, now())) return null;
     return claudeHoldStands(hold, now(), account()) ? hold : null;
   };
 
@@ -267,12 +286,14 @@ export function createClaudeLimitHold({
         update((state) => {
           // Switched since the seat started: a hold that stands for the current account is not this refusal's to write.
           if (who !== current && state.hold?.account !== who && claudeHoldStands(state.hold, now(), current)) return;
-          const old = claudeHoldStands(state.hold, now(), who) ? state.hold : null;
+          let old = claudeHoldStands(state.hold, now(), who) ? state.hold : null;
+          // A known account is never replaced by "unknown": the one signed in now, else the one the hold names.
+          const owner = who ?? (old?.account ? current ?? old.account : null);
+          // Another account's hold gives this one nothing: not its reset time, its pauses or its heads.
+          if (old?.account && old.account !== owner) old = null;
           const tries = old ? old.tries + (old.claimed ? 1 : 0) : 1;
           // A later refusal never shortens the hold of the same account.
           const resets = [old?.until, until].filter(Number.isFinite);
-          // A known account is never replaced by "unknown": the one signed in now, else the one the hold names.
-          const owner = who ?? (old?.account ? current ?? old.account : null);
           // A new hold: the heads of an earlier one are of no use.
           if (!old) state.heads = {};
           state.hold = {
@@ -286,6 +307,24 @@ export function createClaudeLimitHold({
         // Nothing could be stored: this run still waits, on what the answer itself says.
         log(`claude limit hold: the refusal could not be written (${codeOf(error)}); this run waits`);
         return { wait: { provider: 'claude', ...describeHold({ since: now(), until, nextAt: now() + claudePauseMs(1) }) } };
+      }
+    },
+
+    /**
+     * After a good try: the wait that still counts for the other seats, or null. An answer asked after the last
+     * refusal speaks for the account it was asked under, also when that cannot be told and the hold cannot be ended.
+     */
+    waitAfterAnswer({ askedAt, startedAs }) {
+      try {
+        const state = load();
+        const hold = standing(state);
+        if (!hold) return null;
+        const speaksFor = !state.broken && askedAt > (hold.refusedAt ?? hold.since)
+          && (!startedAs || hold.account === null || hold.account === startedAs);
+        return speaksFor ? null : { wait: { provider: 'claude', ...describeHold(hold) } };
+      } catch (error) {
+        log(`claude limit hold: could not be checked (${codeOf(error)})`);
+        return null;
       }
     },
 

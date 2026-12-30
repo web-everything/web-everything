@@ -14,7 +14,7 @@ never asks for class names or a markup shape.
   cannot hold it.
 - `set`: on the same row, still in the page, set these `attributes` and `properties` in one turn of the script. After a
   refusal or a hidden entry, first read in that same turn, without waiting, what must be gone: `noText`, `notTold`,
-  `pressAction` and `followed`. Then wait until the row is drawn and read every key, these four again; a key that was
+  `pressTitle`, `pressAction` and `followed`. Then wait until the row is drawn and read every key, these five again; a key that was
   read twice holds only if both readings do. After anything else wait until it is drawn.
 - Where `render` has `elements`, build each one as below and give it to the row in the place that its `slot` names
   (on the web a child of the row with that `slot`), in the order of the list, before the row is connected. Its `id` is
@@ -64,6 +64,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `tabStops` | the names of what the keyboard stops on in the row, in order |
 | `actionWords` | the visible text of the `action` piece |
 | `actionPieces` | the `data-piece` names on the action's link |
+| `pressTitle` | the one path followed when the middle of the title's words is pressed, or of the words in its place where it is hidden; `null` when the press follows nothing. The address of a link or a script under the press counts as the path, also when the browser goes nowhere with it. Where the words are gone and nothing stands in their place yet, `null` only if the row holds no link to that address |
 | `pressAction` | the one path followed, and nothing else, when the middle of the action is pressed, or of its word where it has no link; `null` when the press follows nothing, or the row shows neither; the address of a link or a script under the press counts as the path, also when the browser goes nowhere with it |
 | `pressRowSafe` | whether a press on each of these follows the title's link or nothing: the middle of each other piece, each gap between pieces and just inside each of the row's four corners, all away from the title's words and outside the action's own box |
 | `rowPressIsLink` | whether, wherever such a press follows the title's link, what lies under it is that link, so that it opens in a new tab too |
@@ -145,13 +146,15 @@ a button that leads nowhere.
 | does not know the attribute that refuses | `refused-by-attribute-says-so` `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` `pressAction` |
 | shows no refusal where there is no address | `refused-by-attribute-with-no-address` | `text` `saysRefused` |
 | draws a button for a refused action | `refused-by-attribute-with-no-address` `a-refused-action-beside-an-element-says-so` | `tabStops` `pressAction` |
-| keeps its first drawing when something is set later | `refusal-set-later` `address-set-later` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-refusal-that-comes-later-takes-the-element-out` | `tabStops` `saysRefused` `pressAction` `noText` `notTold` `saysHidden` |
+| keeps its first drawing when something is set later | `refusal-set-later` `address-set-later` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-refusal-that-comes-later-takes-the-element-out` | `tabStops` `saysRefused` `pressTitle` `pressAction` `noText` `notTold` `saysHidden` |
 | leaves the place of a hidden title blank | `a-hidden-title-has-no-link` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-hidden-title-shows-no-element` | `saysHidden` |
 | shows a hidden title | `a-hidden-title-has-no-link` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-hidden-title-shows-no-element` | `noText` `notTold` |
-| keeps the link of a hidden title | `a-hidden-title-has-no-link` `a-title-hidden-later-loses-its-link` | `tabStops` |
+| keeps the link of a hidden title | `a-hidden-title-has-no-link` `a-title-hidden-later-loses-its-link` | `tabStops` `pressTitle` |
+| keeps the link of a hidden title until the redraw | `a-title-hidden-later-loses-its-link` | `pressTitle` |
+| shows the title without its link | `title-link-and-action` `narrow-screen-keeps-the-action` `the-keyboard-reaches-the-pages-controls` | `tabStops` `pressTitle` |
 | names the action after a title that is hidden | `hidden-title-set-later` `a-hidden-title-shows-no-element` | `notTold` |
 | drops the action with a hidden title | `hidden-title-set-later` `a-hidden-title-shows-no-element` | `actionShown` |
-| takes away what is refused or hidden only with the redraw | `refusal-set-later` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-refusal-that-comes-later-takes-the-element-out` | `noText` `notTold` `pressAction` `followed` |
+| takes away what is refused or hidden only with the redraw | `refusal-set-later` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-refusal-that-comes-later-takes-the-element-out` | `noText` `notTold` `pressTitle` `pressAction` `followed` |
 | takes false for no link given | `refused-by-false-says-so` | `tabStops` `saysRefused` |
 | keeps one line on a narrow screen | `narrow-screen-keeps-the-action` | `sideScroll` |
 | hides the action on a narrow screen | `narrow-screen-keeps-the-action` | `actionShown` `tabStops` |

@@ -88,7 +88,7 @@ key MUST fail.
 | `pageMoved` | whether anything of the page outside the panel changed place or size when the panel opened |
 | `cutOff` | whether any of the panel is cut off by what the part stands in; `null`: not shown |
 | `inWindow` | whether the whole panel lies inside the window; `null`: not shown |
-| `reachable` | the content items that the reader can bring fully into view, by looking or by scrolling inside the panel; `null`: not shown |
+| `reachable` | the content items of which the reader can bring every part into view, not necessarily all at once, by looking or by scrolling inside the panel; `null`: not shown |
 | `inSight` | of `title` (the heading) and `close`, those seen without scrolling; `null`: not shown |
 | `typed` | the text that is in the field `note`; empty: none |
 | `scrollPlace` | the content item that stands at the top of what is seen after a `scroll` step; empty: the panel was not scrolled |

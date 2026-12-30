@@ -28,6 +28,7 @@ name" is the name that assistive technology gets for the image of the strip.
 | `images` | how many images assistive technology finds in the part |
 | `nameStart` | the words that stand in the name before the first group of cells and before the summary, or `null` when no words stand there |
 | `nameItems` | the groups of cells that the name says, in order, each as [the cell's label or `null`, its state, how many cells]. The state is the host's text; for a cell with a value and no text it is the value as written; for a cell without a value it is the reason that the words give: `hidden`, `unknown`, `none` or `unreadable`. Words said once with a number of cells are one group with that number; with no number, 1. An empty list when the name says no group |
+| `firstItems` | the first of those groups, in the form of `nameItems`, as many as `expect` lists; fewer where the name says fewer |
 | `nameHas` | the expected texts that the name contains, in the order of the expected list |
 | `nameCounts` | the numbers that the part itself says in the name about cells, by kind: `not-read` (no value, or not known), `unreadable`, `hidden` and `left-out`. A kind that is not said is not in the answer |
 | `listComplete` | whether every cell that the limit of equal cells did not leave out is accounted for: it is in one of the groups that the name says, which are the first groups in order, or it is counted in the number that the name says follows them |
@@ -93,8 +94,8 @@ no line.
 | leaves the counts out of the name | `share/a-hidden-size-stops-the-shares` | `numbersInName` `nameCounts` |
 | leaves the counts out of the name | `share/a-hidden-size-beside-a-whole-leaves-no-rest` | `numbersInName` `nameCounts` |
 | leaves the counts out of the name | `share/a-hidden-size-beside-a-small-whole-gives-no-warning` | `nameCounts` |
-| ends a long list without saying how many follow | `name/many-groups-are-all-accounted-for` | `listComplete` |
-| ends a long list without saying how many follow | `share/more-cells-than-the-place-can-hold` | `listComplete` |
+| ends a long list without saying how many follow | `name/many-groups-are-all-accounted-for` | `listComplete` `firstItems` |
+| ends a long list without saying how many follow | `share/more-cells-than-the-place-can-hold` | `listComplete` `firstItems` |
 | ends a long list without saying how many follow | `name/twelve-groups-are-said-before-the-list-may-end` | `nameItems` |
 | draws what has no value like a zero | `values/what-has-no-value-does-not-look-like-zero` | `unlikeZero` |
 | calls a hidden value unreadable when what stands there cannot be read | `values/what-has-no-value-does-not-look-like-zero` | `nameCounts` |
@@ -147,7 +148,7 @@ no line.
 | gives a mixed cell the tone of its first | `share/more-cells-than-the-place-can-hold` | `mixedUnlikeTones` |
 | never draws cells together | `share/more-cells-than-the-place-can-hold` | `cutOff` `mixedCells` |
 | applies max-cells to shares | `share/widths-follow-the-sizes-and-none-is-left-out` | `tenths` `places` `leftOutSaid` |
-| applies max-cells to shares | `share/more-cells-than-the-place-can-hold` | `mixedCells` |
+| applies max-cells to shares | `share/more-cells-than-the-place-can-hold` | `mixedCells` `firstItems` |
 | draws a size of zero | `share/a-size-of-zero-is-said-and-not-drawn` | `places` |
 | leaves a size of zero out of the name | `share/a-size-of-zero-is-said-and-not-drawn` | `nameHas` |
 | draws an unreadable size by its amount | `share/a-size-that-cannot-be-drawn-is-unreadable` | `places` `tenths` `nameCounts` |
@@ -216,6 +217,10 @@ no line.
 | draws every cell together once the room runs out | `share/only-neighbours-too-narrow-are-drawn-together` | `places` |
 | takes small cells together across a large one | `share/only-neighbours-too-narrow-are-drawn-together` | `places` |
 | ends the list before twelve groups | `name/twelve-groups-are-said-before-the-list-may-end` | `nameItems` |
+| ends the list before twelve groups | `name/many-groups-are-all-accounted-for` | `firstItems` |
+| ends the list before twelve groups | `share/more-cells-than-the-place-can-hold` | `firstItems` |
+| ends the list after ten groups where there are more than twelve | `name/many-groups-are-all-accounted-for` | `firstItems` |
+| ends the list after ten groups where there are more than twelve | `share/more-cells-than-the-place-can-hold` | `firstItems` |
 | warns of a whole beside a hidden size | `share/a-hidden-size-beside-a-small-whole-gives-no-warning` | `warned` |
 
 The case names are short for `record-strip/<name>`.
