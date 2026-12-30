@@ -702,7 +702,7 @@ describe('a security finding and a possible break are remembered', () => {
     const io = { env: ON, log: vi.fn(), readRecords: () => [], append: r => rows.push(r), listComments: () => [],
       postComment: ({ body }) => posted.push({ body }) };
     const findings = applyRecheck([found], { checks: [{ index: 0, confirmed: false, unverifiable: false,
-      reason: 'relevant code refutes claim', filesRead: ['a.ts'] }] });
+      reason: 'relevant code refutes claim', filesRead: ['a.ts'], findingClass: 'live-reproduced', classBasis: 'read' }] });
     await completeRedTeam({ repo, pr, loopPayload: review(), pass: { rev: head, provider: 'codex', model: 'm', effort: 'high', callId: 'c',
       call: { status: 'ok' }, parsed: { 'red-team': { ok: true, verdict: 'changes', findings: [found] } }, findings, recheckStatus: 'ok',
       evidence: {}, quota: {}, body: '' } }, io);

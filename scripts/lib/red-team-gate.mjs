@@ -68,6 +68,42 @@ export const RED_TEAM_SUB_LINES = Object.freeze([
   /^ {3}- Security: (?:possible|none)$/,
 ]);
 export const isRedTeamSubLine = line => RED_TEAM_SUB_LINES.some(re => re.test(line));
+
+/** The sub-lines of one finding in the order the writer puts them, each at most once. */
+const WRITER_SUB_ORDER = Object.freeze([
+  RED_TEAM_SUB_LINES[1], RED_TEAM_SUB_LINES[2], /^ {3}- Security class: security-reachable-today$/, RED_TEAM_SUB_LINES[3],
+  /^ {3}- Scenario: [^\r\n]*$/, /^ {3}- Re-check: [^\r\n]*$/, /^ {3}- Files read: [^\r\n]*$/,
+]);
+const WRITER_HEAD_LINE_RE = /^Advisory only: this comment changes no label itself; the red-team gate \(setting `redTeam\.confirmedBreaks`\) sends a confirmed broken break back to the fixer\. Head `[0-9a-f]{12}` · red team [^\n`]+ · recorded verdict `(?:accept|changes|needs-human|null)`\.$/;
+
+/**
+ * Is this body, from its first line to its last, what `renderRedTeamComment` writes? A reader may take a "no" only from
+ * such a comment: a missing, added, repeated, moved or shortened line is none. PURE.
+ */
+export function isWriterRedTeamComment(body) {
+  const lines = String(body ?? '').replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n');
+  const marker = MARKER_RE.exec(lines[0]);
+  if (!marker || lines[0] !== redTeamMarker(marker[1], marker[2]) || lines[2] !== '' || lines[4] !== ''
+    || !WRITER_HEAD_LINE_RE.test(lines[3] ?? '')) return false;
+  let count = 0, confirmed = 0, next = 0;
+  const found = lines.length > 6;
+  for (const line of found ? lines.slice(5, -2) : []) {
+    const f = FINDING_RE.exec(line);
+    if (f) {
+      if (Number(f[1]) !== ++count) return false;
+      if (f[2] === RED_TEAM_CONFIRMED_TAG) confirmed += 1;
+      next = 0;
+      continue;
+    }
+    const at = WRITER_SUB_ORDER.findIndex((re, i) => i >= next && re.test(line));
+    if (!count || at < 0) return false;
+    next = at + 1;
+  }
+  const heading = count ? `${count} possible break(s), ${confirmed} confirmed by Claude's re-check` : 'no break found';
+  if (lines[1] !== `### Post-accept red team — ${heading}`) return false;
+  if (!found) return lines.length === 6 && lines[5] === 'The red team tried to break this change and reported nothing.';
+  return count > 0 && lines.at(-2) === '' && lines.at(-1) === "A confirmed break is recorded as a miss for the accepting review and for the builder's model.";
+}
 // The reason excludes every control and line/paragraph separator, so a line other readers split never counts as one.
 const POLICY_CLEAR_LINE_RE = /^Red team not required on this head: [^\p{Cc}\p{Zl}\p{Zp}]*[^\s\p{Cc}][^\p{Cc}\p{Zl}\p{Zp}]*$/u;
 // Any reviewed-sha marker the shared parser reads (full or abbreviated, any case), and a case variant of the marker

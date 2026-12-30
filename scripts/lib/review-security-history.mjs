@@ -5,7 +5,7 @@
 import { BOUNCE_PREFIX, basisLineOf } from '../conveyor/mechanical-round-cap.mjs';
 import { isTrustedMarkerAuthor } from './marker-authorship.mjs';
 import { CONVERTED_ADVISORY_NOTE_MARKER } from './review-escalation.mjs';
-import { parseRedTeamComment } from './red-team-gate.mjs';
+import { isWriterRedTeamComment, parseRedTeamComment } from './red-team-gate.mjs';
 import { storedCouldBeSecurity } from './review-red-team-policy.mjs';
 
 /** What a review comment looks like, with or without its mark. */
@@ -26,9 +26,11 @@ const REVIEW_LEADS = [
 /** The mark at the end of a `Net basis` line; only the full-review anchor may follow it. */
 const MARK = / Security findings: (none|seen)\.(?: Full-review anchor: `[0-9a-f]{40}`\.)?$/;
 
-/** A red-team comment counts when it is not a finished result, or holds a confirmed, unverifiable, unrated or security
- *  finding. A re-check that could not run is a possible break, as the stored row with `recheckStatus: 'error'` is. */
-const redTeamCommentCounts = p => Boolean(p.shapedLines.length) || !(p.completedReview || p.policyClear)
+/** A red-team comment counts when it is not a finished result exactly as its writer writes one, or holds a confirmed,
+ *  unverifiable, unrated or security finding. A re-check that could not run is a possible break, as the stored row with
+ *  `recheckStatus: 'error'` is. */
+const redTeamCommentCounts = (p, body) => Boolean(p.shapedLines.length)
+  || !(p.policyClear || (p.completedReview && isWriterRedTeamComment(body)))
   || p.findings.some(f => f.confirmed || f.recheckOutcome === 'unverifiable' || f.category === 'uncategorised' || storedCouldBeSecurity(f));
 
 /**
@@ -42,7 +44,7 @@ export function hadSecurityFinding(comments) {
   return comments.some(c => {
     if (typeof c?.body !== 'string') return true;
     const redTeam = parseRedTeamComment(c.body);
-    if (redTeam) return redTeamCommentCounts(redTeam);
+    if (redTeam) return redTeamCommentCounts(redTeam, c.body);
     const mark = MARK.exec(basisLineOf(c)?.line ?? '')?.[1];
     if (mark) return mark === 'seen' || !isTrustedMarkerAuthor(c);
     return REVIEW_COMMENT.test(c.body) || REVIEW_LEADS.some(lead => c.body.trimStart().startsWith(lead));

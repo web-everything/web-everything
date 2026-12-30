@@ -17,7 +17,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, answerCouldBeSecurity, couldBeSecurity, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamRowUnfinished, seatFindingSaysNo } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
@@ -493,8 +493,10 @@ export function parseSeatAnswer(text, seats) {
       || !['accept', 'changes'].includes(entry.verdict) || !Array.isArray(entry.findings)) {
       out[s.key] = { ok: false, verdict: null, findings: [] }; continue;
     }
-    // Normalizing may leave out text (a class it does not know): a yes on the answer as written stays with the finding.
-    const keepSecurity = (raw, out) => (out && couldBeSecurity(raw) && !couldBeSecurity(out) ? { ...out, couldBeSecurity: true } : out);
+    // Normalizing may leave out text (a class it does not know): the question is asked of the answer as written, and a
+    // red-team finding that does not say "no" in its form stays a yes.
+    const asWritten = raw => (s.key === RED_TEAM_SEAT.key ? !seatFindingSaysNo(raw) : couldBeSecurity(raw));
+    const keepSecurity = (raw, out) => (out && asWritten(raw) && !couldBeSecurity(out) ? { ...out, couldBeSecurity: true } : out);
     const findings = entry.findings.map((finding) => isObject(finding)
       && Object.keys(finding).every((key) => findingKeys.has(key) || (s.key === RED_TEAM_SEAT.key && classificationKeys.has(key)))
       && [...findingKeys].every((key) => Object.hasOwn(finding, key))
@@ -1373,10 +1375,13 @@ export function redTeamCommentPosted(comments, pr, rev) {
   });
 }
 
-/** The latest completed execution for this identity, including confirmed breaks. PURE. */
+/** The latest completed execution for this identity, including confirmed breaks. A row that does not hold up is no
+ *  completed pass: it is not published and the pass runs again, once, since the new row is whole. PURE. */
 export function priorRedTeamRow(records, pr, rev, repo) {
   if (typeof repo !== 'string' || !repo.trim()) return null;
-  return seatRows(records).filter((r) => r.seat === RED_TEAM_SEAT.seat && r.repo === repo && r.pr === Number(pr) && r.rev === rev && completedRedTeamSeat(r)).at(-1) ?? null;
+  const last = seatRows(records).filter((r) => r.seat === RED_TEAM_SEAT.seat && r.repo === repo && r.pr === Number(pr) && r.rev === rev && completedRedTeamSeat(r)).at(-1);
+  // Only the newest is asked: an older clean one never stands in for it.
+  return last && !redTeamRowUnfinished(last) ? last : null;
 }
 
 export { redTeamBrokePr };
@@ -1558,18 +1563,11 @@ export function applyRecheck(findings, value) {
   for (const c of checks) {
     if (Number.isInteger(c?.index) && typeof c.confirmed === 'boolean') byIndex.set(c.index, c);
   }
-  const plain = a => a !== null && typeof a === 'object' && !Array.isArray(a);
-  const answers = (a, i) => plain(a) && a.index != null && Number(a.index) === i;
-  const asked = a => !plain(a) || a.couldBeSecurity === true || answerCouldBeSecurity(a);
-  // Whatever answers no finding may be about any of them: a yes there is a yes for all.
-  const outside = Array.isArray(value?.checks) ? { ...value, checks: undefined } : value;
-  const loose = answerCouldBeSecurity({ outside })
-    || checks.some(a => a != null && !findings.some((_, i) => answers(a, i)) && asked(a));
+  // Asked here of the whole answer as written: the merge below keeps one class basis at most, and shortens or
+  // replaces the rest. Only a complete "no" counts; the finding's own words are asked later.
+  const checkedSecurity = !recheckSaysNo(value, findings.length);
   return findings.map((f, i) => {
     const c = byIndex.get(i);
-    // Asked here of every answer about this finding as written: the merge below keeps one class basis at most, and
-    // shortens or replaces the rest. The finding's own words are asked later.
-    const checkedSecurity = loose || checks.some(a => answers(a, i) && asked(a));
     const filesRead = publishableFilesRead(c?.filesRead);
     // Each reviewer's class stands only with that reviewer's own non-empty basis. A reviewer without one blocks under
     // any policy (classAction), and the merged record keeps a single basis, so the merge is unclassified (fix-now)
@@ -2216,7 +2214,7 @@ export async function speculateRedTeam({
       } catch {
         // Provider errors may contain raw model output, including out-of-repo reads.
         recheckStatus = 'error';
-        findings = rawFindings.map((f) => ({ ...f, confirmedByRecheck: false, recheckOutcome: 'unverifiable', filesRead: [], recheckReason: 'the Claude re-check did not complete' }));
+        findings = rawFindings.map((f) => ({ ...f, confirmedByRecheck: false, recheckOutcome: 'unverifiable', filesRead: [], recheckReason: 'the Claude re-check did not complete', couldBeSecurity: true }));
       }
     }
     return {
@@ -2507,7 +2505,7 @@ export function createRedTeamIo({ env = process.env, root = REPO_ROOT, storePath
         return { ...value, checks: value.checks.map(c => {
           if (!c || typeof c !== 'object' || Array.isArray(c)) return c;
           const kept = { ...c, filesRead: publishableFilesRead(c.filesRead, readsRepo ? cwd : null) };
-          return answerCouldBeSecurity(c) && !answerCouldBeSecurity(kept) ? { ...kept, couldBeSecurity: true } : kept;
+          return !recheckEntrySaysNo(c) && recheckEntrySaysNo(kept) ? { ...kept, couldBeSecurity: true } : kept;
         }) };
       } finally {
         if (scratch) base.removeScratch(scratch);

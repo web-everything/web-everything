@@ -458,7 +458,7 @@ describe('x00g3tt — a clean seat row never strands an unfinished effect (PR #2
     const prior = {
       dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: RED_TEAM_SEAT.seat, status: 'ok',
       provider: 'codex', model: 'm', callId: 'call-1', rev, pr: 5848, repo: REPO,
-      findings: [], recheckStatus: 'not-needed', foldedVerdict: 'accept',
+      findings: [], findingsCount: 0, confirmedMissCount: 0, recheckStatus: 'not-needed', foldedVerdict: 'accept',
     };
     const p = payload('accept');
     p.findings.read.netBasis.rev = rev;
@@ -475,7 +475,7 @@ describe('x00g3tt — a clean seat row never strands an unfinished effect (PR #2
     const prior = {
       dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: RED_TEAM_SEAT.seat, status: 'ok',
       provider: 'codex', model: secret, callId: 'call-1', rev: REV, pr: 5, repo: REPO,
-      findings: [], recheckStatus: 'not-needed', foldedVerdict: 'accept',
+      findings: [], findingsCount: 0, confirmedMissCount: 0, recheckStatus: 'not-needed', foldedVerdict: 'accept',
     };
     const body = renderRedTeamComment(prior);
     expect(body).toContain(secret);
@@ -496,7 +496,7 @@ describe('x00g3tt — a clean seat row never strands an unfinished effect (PR #2
     const prior = {
       dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: RED_TEAM_SEAT.seat, status: 'ok',
       provider: 'codex', model: 'm', callId: 'call-1', rev: REV, pr: 5, repo: REPO, recheckStatus: 'ok', foldedVerdict: 'accept',
-      findings: [{ ...BREAK, summary, couldBeSecurity: stored, confirmedByRecheck: false, filesRead: ['x.mjs'], recheckOutcome: 'not confirmed' }],
+      findingsCount: 1, findings: [{ ...BREAK, summary, couldBeSecurity: stored, confirmedByRecheck: false, filesRead: ['x.mjs'], recheckOutcome: 'not confirmed' }],
     };
     const { io } = fakeIo({ readRecords: () => [prior] });
     const r = await run(io);
@@ -547,7 +547,8 @@ describe('x00g3tt — a clean seat row never strands an unfinished effect (PR #2
   it.each([[12, false], [13, true]])('%i findings: one past the bound still counts as security', async (count, counts) => {
     const found = Array.from({ length: count }, (_, i) => (i === 12 ? { ...BREAK, summary: 'the token is printed' } : BREAK));
     const { io, rows } = fakeIo({ runSeat: seatSays(found),
-      runRecheck: async () => ({ checks: found.slice(0, 12).map((_f, index) => ({ index, confirmed: false, reason: 'not reproduced', filesRead: ['x.mjs'] })) }) });
+      runRecheck: async () => ({ checks: found.slice(0, 12).map((_f, index) => ({ index, confirmed: false, unverifiable: false,
+        reason: 'not reproduced', filesRead: ['x.mjs'], findingClass: 'live-reproduced', classBasis: 'not reproduced' })) }) });
     const r = await run(io);
     expect(rows[0].findings).toHaveLength(12);
     expect(rows[0].droppedFindings).toBe(counts ? 1 : undefined);
@@ -978,6 +979,7 @@ describe('repo-grounded red-team re-check and card-only skips', () => {
     const root = mkdtempSync(join(tmpdir(), 'red-team-recheck-test-'));
     const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' }).trim();
     let cwd;
+    const full = { index: 0, confirmed: false, unverifiable: false, reason: 'relevant code refutes claim', findingClass: 'live-reproduced', classBasis: 'read' };
     try {
       git('init', '--quiet');
       git('config', 'user.name', 'Recheck Test');
@@ -1001,11 +1003,11 @@ describe('repo-grounded red-team re-check and card-only skips', () => {
         symlinkSync(join(root, 'caller.mjs'), join(cwd, 'outside.mjs'));
         symlinkSync('caller.mjs', join(cwd, 'inside.mjs'));
         if (fail) throw new Error('recheck failed');
-        return { value: { checks: [{ index: 0, confirmed: false, filesRead: ['caller.mjs', 'missing.mjs', 'outside.mjs', 'inside.mjs', '.git', '.git/config'] }] } };
+        return { value: { checks: [{ ...full, filesRead: ['caller.mjs', 'missing.mjs', 'outside.mjs', 'inside.mjs', '.git', '.git/config'] }] } };
       } });
       const request = { pr: 5, lanePath: root, rev, ...buildRecheckRequest({ pr: 5, repo: REPO, findings: [BREAK] }) };
       if (fail) await expect(io.runRecheck(request)).rejects.toThrow('recheck failed');
-      else expect(await io.runRecheck(request)).toEqual({ checks: [{ index: 0, confirmed: false, filesRead: ['caller.mjs', 'inside.mjs'] }] });
+      else expect(await io.runRecheck(request)).toEqual({ checks: [{ ...full, filesRead: ['caller.mjs', 'inside.mjs'] }] });
       expect(existsSync(cwd)).toBe(false);
       expect(readFileSync(join(root, 'caller.mjs'), 'utf8')).toBe('export const guard = false;');
     } finally { rmSync(root, { recursive: true, force: true }); }

@@ -6,15 +6,52 @@ import { advisoryLabelOutcome } from './review-advisory-outcome.mjs';
 import { couldLetSomebodyIn } from './could-let-somebody-in.mjs';
 import { completedRedTeamSeat, isSecurityFinding } from './red-team-run-result.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
+import { FINDING_CLASSES } from './finding-class-policy.mjs';
 
 const named = value => typeof value === 'string' && value.trim() !== '';
 
 const repoPath = p => typeof p === 'string' && /^[\w./@+-]+$/.test(p)
   && !p.split('/').some(part => !part || part === '.' || part === '..' || part === '.git' || part.startsWith('--'));
 
+const plainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+const isText = v => typeof v === 'string';
+const optionalText = v => v === undefined || v === null || isText(v);
+const textOrNull = v => v === null || isText(v);
+
+/** A "no" is read only from a fixed form: every required field there, every value of its type, no other field. */
+const inForm = (value, required, optional = {}) => plainObject(value)
+  && Object.entries(required).every(([key, ok]) => Object.hasOwn(value, key) && ok(value[key]))
+  && Object.keys(value).every(key => Object.hasOwn(required, key) || (Object.hasOwn(optional, key) && optional[key](value[key])));
+
+/** A red-team finding as its reviewer wrote it (we:scripts/operations/review-extra-seats.mjs#parseSeatAnswer). */
+const SEAT_FINDING = { summary: named, category: named, file: textOrNull, line: v => v === null || Number.isInteger(v),
+  impactIfUnfixed: named, failure_scenario: isText };
+const SEAT_FINDING_OPTIONAL = { findingClass: v => FINDING_CLASSES.includes(v), classBasis: isText };
+export const seatFindingSaysNo = raw => inForm(raw, SEAT_FINDING, SEAT_FINDING_OPTIONAL) && !couldBeSecurity(raw);
+
+/** One re-check answer as written: every field of the answer shape, both negatives explicit. */
+const RECHECK_ENTRY = { index: Number.isInteger, confirmed: v => v === false, unverifiable: v => v === false, reason: isText,
+  filesRead: v => Array.isArray(v) && Array.from(v).every(isText), findingClass: v => FINDING_CLASSES.includes(v), classBasis: isText };
+export const recheckEntrySaysNo = entry => inForm(entry, RECHECK_ENTRY) && !answerCouldBeSecurity(entry);
+
+/** The whole re-check answer: exactly one such entry for each of the `count` findings, by index, and nothing else. */
+export const recheckSaysNo = (value, count) => inForm(value, { checks: Array.isArray }) && value.checks.length === count
+  && Array.from(value.checks).every(c => recheckEntrySaysNo(c) && c.index >= 0 && c.index < count)
+  && new Set(value.checks.map(c => c.index)).size === count;
+
+/** The fields a stored finding may carry, with the type each must have. */
+const STORED_FINDING = { summary: named, category: named, confirmedByRecheck: v => v === false, couldBeSecurity: v => v === false,
+  filesRead: Array.isArray };
+const STORED_FINDING_OPTIONAL = { file: optionalText, line: v => v === null || v === undefined || Number.isInteger(v),
+  impactIfUnfixed: optionalText, failure_scenario: optionalText, recheckReason: optionalText, classBasis: optionalText,
+  recheckOutcome: v => v === undefined || v === 'not confirmed', confirmed: v => v === undefined || v === false,
+  unverifiable: v => v === undefined || v === false, confirmedByClaude: v => v === undefined || v === null || typeof v === 'boolean',
+  findingClass: v => v === undefined || FINDING_CLASSES.includes(v), alsoClasses: v => v === undefined || Array.isArray(v),
+  securityReachableToday: v => v === undefined || v === false };
+
 /** A stored finding holds unless it is plainly not confirmed, names the repository files that were read for that
  *  answer, and is not about security, asked as of a published finding. PURE. */
-const mayBeBreak = f => !f || typeof f !== 'object' || Array.isArray(f) || f.confirmedByRecheck !== false
+const mayBeBreak = f => !inForm(f, STORED_FINDING, STORED_FINDING_OPTIONAL) || f.confirmedByRecheck !== false
   // The other flag the seal reads as confirmed (`sealedBreakKeys`): only absent or `false` denies it.
   || (f.confirmed !== undefined && f.confirmed !== false)
   || (f.recheckOutcome !== undefined && f.recheckOutcome !== 'not confirmed') || f.unverifiable === true
@@ -35,6 +72,16 @@ const heldByDetail = r => !(Number.isSafeInteger(r.findingsCount) && r.findingsC
   || (r.recheckStatus !== undefined && r.recheckStatus !== 'ok'
     && !(r.recheckStatus === 'not-needed' && Array.isArray(r.findings) && !r.findings.length))
   || (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.some(mayBeBreak)));
+
+/** A finished row with no recorded break that does not hold up as it stands: its count and list differ, or its list is
+ *  empty without saying in full that nothing was found. Nothing is published from it; the pass is unfinished. A row
+ *  without a readable list, with a recorded break, of a ruled rerun, or with a count or verdict that cannot be read as
+ *  harmless is left to the resume's own checks: they publish nothing from unreadable evidence and run nothing again. PURE. */
+export const redTeamRowUnfinished = r => Array.isArray(r?.findings)
+  && !((r.confirmedMissCount !== undefined && r.confirmedMissCount !== 0) || ![undefined, null, 'accept'].includes(r.foldedVerdict)
+    || r.findings.some(f => f?.confirmedByRecheck === true) || r.ruledResult != null || !r.findings.every(plainObject))
+  && !(r.findingsCount === r.findings.length
+    && (r.findings.length > 0 || (!heldByDetail(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept')));
 
 /** Did a red team already break this PR, on any head? Then its fix is rechecked, whatever the paths say. Only a finished
  *  pass that says 0 confirmed breaks and `accept` is harmless; records that are no list, and a row that cannot be read,
