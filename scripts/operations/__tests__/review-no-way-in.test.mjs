@@ -532,10 +532,23 @@ describe('a security finding and a possible break are remembered', () => {
   it('a single recheck row that is unverifiable or malformed counts as a possible break', () => {
     const row = findings => ({ dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: 'red-team', repo, pr, status: 'ok',
       confirmedMissCount: 0, foldedVerdict: 'accept', recheckStatus: 'ok', findings });
-    expect(redTeamBrokePr([row([{ confirmedByRecheck: false, recheckOutcome: 'not confirmed' }])], pr, repo)).toBe(false);
-    for (const bad of [{ confirmedByRecheck: false, recheckOutcome: 'unverifiable' }, { confirmedByRecheck: false, unverifiable: true },
-      {}, { confirmedByRecheck: 'false' }, { confirmedByRecheck: false, recheckOutcome: 'confirmed' }, [], 'x', 7, null]) {
+    const clean = { category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, recheckOutcome: 'not confirmed', filesRead: ['a.ts'] };
+    expect(redTeamBrokePr([row([clean])], pr, repo)).toBe(false);
+    for (const bad of [{ ...clean, recheckOutcome: 'unverifiable' }, { ...clean, unverifiable: true },
+      {}, { ...clean, confirmedByRecheck: 'false' }, { ...clean, recheckOutcome: 'confirmed' }, [], 'x', 7, null]) {
       expect(redTeamBrokePr([row([bad])], pr, repo), JSON.stringify(bad)).toBe(true);
+    }
+  });
+
+  it('a stored negative re-check counts only with proof of files read and nothing about security', () => {
+    const row = finding => ({ dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: 'red-team', repo, pr, status: 'ok',
+      confirmedMissCount: 0, foldedVerdict: 'accept', recheckStatus: 'ok', findings: [finding] });
+    const clean = { category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, recheckOutcome: 'not confirmed', filesRead: ['src/a.ts'] };
+    expect(redTeamBrokePr([row(clean)], pr, repo)).toBe(false);
+    for (const over of [{ filesRead: undefined }, { filesRead: [] }, { filesRead: 'src/a.ts' }, { filesRead: [7] }, { filesRead: ['/abs/a.ts'] },
+      { filesRead: ['../a.ts'] }, { filesRead: ['src/a.ts', ''] }, { category: 'security' }, { category: 'uncategorised' },
+      { category: undefined }, { summary: 'the token is logged' }, { failure_scenario: 'a password is printed' }]) {
+      expect(redTeamBrokePr([row({ ...clean, ...over })], pr, repo), JSON.stringify(over)).toBe(true);
     }
   });
 
@@ -664,7 +677,8 @@ describe('a security finding and a possible break are remembered', () => {
   });
 
   it('a row with a clean second check, or none needed, is harmless', async () => {
-    for (const more of [{ recheckStatus: 'ok', findings: [{ confirmedByRecheck: false }] }, { recheckStatus: 'not-needed', findings: [] }]) {
+    const clean = { category: 'edge-case', summary: 'the loop is wrong', confirmedByRecheck: false, filesRead: ['a.ts'] };
+    for (const more of [{ recheckStatus: 'ok', findings: [clean] }, { recheckStatus: 'not-needed', findings: [] }]) {
       expect(await produce(review(), { records: [{ ...row, ...more }] }), JSON.stringify(more)).toEqual(noWayIn);
     }
   });

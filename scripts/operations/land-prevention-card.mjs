@@ -300,7 +300,7 @@ export function postLandingRetraction({ repo, pr, headSha, session, result }, {
     return false;
   }
   try {
-    exec('gh', ['pr', 'comment', String(pr), '--repo', String(repo), '--body', body], { encoding: 'utf8' });
+    exec('gh', ['pr', 'comment', String(pr), '--repo', String(repo), '--body', body], { encoding: 'utf8', stdio: 'pipe' });
     return true;
   } catch (e) {
     write(`land-prevention-card: retraction comment failed to post on ${repo}#${pr} — ${failureKind(e)}\n`);
@@ -341,7 +341,7 @@ export function runCardDedupe(input, {
   lane, root = REPO_ROOT, env = process.env, write = () => {},
   loadPolicy = () => loadCardDedupePolicy({ root, env }),
   readCards = (dir) => readOpenCards(dir),
-  readPrCards = (dir) => readPrHostedCards({ exec: (c, a, o) => String(execFileSyncThrottled(c, a, o)), cwd: dir }),
+  readPrCards = (dir) => readPrHostedCards({ exec: (c, a, o) => String(execFileSyncThrottled(c, a, { ...o, stdio: 'pipe' })), cwd: dir }),
 } = {}) {
   const policy = loadPolicy();
   write(`land-prevention-card: dedupe policy ${formatCardDedupePolicy(policy)}\n`);
@@ -366,8 +366,9 @@ export function buildPrMentionComment({ card, lines }) {
     + `filing a new card. Carry them onto the card when it lands.\n\n${lines.join('\n')}\n`;
 }
 
-const defaultExec = (cmd, args, opts = {}) => String(execFileSync(cmd, args, {
-  encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...opts,
+// Without `stdio`, Node copies a child's stderr into this process's log; piped, only the kind of failure gets there.
+export const defaultExec = (cmd, args, opts = {}) => String(execFileSync(cmd, args, {
+  encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...opts, stdio: 'pipe',
 }));
 const errorReason = (error) => String(error?.message || error).split('\n')[0];
 /** The job log and the PR get one of these words for a failure, never its text: a reason may carry private values. */

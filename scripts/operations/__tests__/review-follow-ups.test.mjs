@@ -18,7 +18,7 @@ import { applyRedTeamGate } from '../red-team-gate-apply.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
 import { buildRoundCardsFilingInput, roundCardsFindingsFingerprint, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
-import { couldBeSecurity, missingTestOnly, redTeamNoWayIn } from '../../lib/review-red-team-policy.mjs';
+import { SECURITY_MARKS, couldBeSecurity, missingTestOnly, redTeamNoWayIn, securityMark } from '../../lib/review-red-team-policy.mjs';
 
 const repo = 'web-everything/web-everything', head = 'a'.repeat(40), PLAIN = 'blocks/button/button.ts';
 
@@ -153,6 +153,34 @@ describe('review: ordinary findings become follow-ups', () => {
   it.each(['rootCause', 'prevention', 'detail', 'recheckReason'])('a security concern named only in %s holds', field => {
     const f = finding({ disposition: 'nit', [field]: 'an authorization check is missing' });
     expect(couldBeSecurity({ ...f, category: 'correctness/style' })).toBe(true);
+  });
+
+  const CONCERN = 'an authorization check is missing';
+  it.each([
+    ['rootCause', { rootCause: CONCERN }], ['prevention', { prevention: CONCERN, preventionCaptured: true }],
+    ['detail', { detail: CONCERN }], ['recheckReason', { recheckReason: CONCERN }],
+    ['an unknown field', { remarks: CONCERN }], ['a nested field', { extra: { why: [CONCERN] } }],
+    ['reviewerCategory', { reviewerCategory: CONCERN, category: 'style' }],
+  ])('through the reducer, a security concern named only in %s stays a bounce', (_name, over) => {
+    const run = f => reduce({ correctness: { summary: 's', findings: [f] } });
+    expect(run(finding()).verdict).toBe('accept');
+    const v = run(finding(over));
+    expect(v.verdict).toBe('changes');
+    expect(v.followUps).toBeUndefined();
+    // The shortened finding may have lost the words; the mark and the exemption still have the answer.
+    expect(securityMark(v)).toBe(SECURITY_MARKS.SEEN);
+    const read = shapeReadFinding(reader()({ pr: 7, repo }), { pr: 7, repo });
+    const bare = { ...v, findings: [], deferredAdvisory: [], referrals: [] };
+    expect(redTeamNoWayIn({ repo, read, loopPayload: { verdict: { ...bare, securityRaised: undefined } } })).toBe(true);
+    expect(redTeamNoWayIn({ repo, read, loopPayload: { verdict: bare } })).toBe(false);
+    // The same finding from an advisory seat, with the other seats clean.
+    const declaration = reviewPrOperation({ readPr: reader(), codexAdvisory: true, minNonClaudeSeats: 0 });
+    const advisory = f => declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: CLEAN, judgeSecurity: CLEAN, judgeAdvisory: { summary: 's', findings: [f] } } });
+    expect(advisory(finding()).securityRaised).toBeFalsy();
+    const a = advisory(finding(over));
+    expect(a.securityRaised).toBe(true);
+    expect(securityMark(a)).toBe(SECURITY_MARKS.SEEN);
   });
 
   it('a claim retired on one answer keeps follow-ups off', () => {

@@ -9,12 +9,18 @@ import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
 
 const named = value => typeof value === 'string' && value.trim() !== '';
 
-/** A finding row that does not plainly say "not confirmed" may be a break. PURE. */
-const mayBeBreak = f => !f || typeof f !== 'object' || Array.isArray(f) || f.confirmedByRecheck !== false
-  || (f.recheckOutcome !== undefined && f.recheckOutcome !== 'not confirmed') || f.unverifiable === true;
+const repoPath = p => typeof p === 'string' && /^[\w./@+-]+$/.test(p)
+  && !p.split('/').some(part => !part || part === '.' || part === '..' || part === '.git' || part.startsWith('--'));
 
-/** A finished row may still hold a break: its second check did not end well, or it lists a finding that is not plainly
- *  unconfirmed. A row that names no second check is judged by its count and verdict alone. PURE. */
+/** A stored finding holds unless it is plainly not confirmed, names the repository files that were read for that
+ *  answer, and is not about security, asked as of a published finding. PURE. */
+const mayBeBreak = f => !f || typeof f !== 'object' || Array.isArray(f) || f.confirmedByRecheck !== false
+  || (f.recheckOutcome !== undefined && f.recheckOutcome !== 'not confirmed') || f.unverifiable === true
+  || !(Array.isArray(f.filesRead) && f.filesRead.length && f.filesRead.every(repoPath))
+  || f.category === 'uncategorised' || couldBeSecurity(f);
+
+/** A finished row may still hold a break: its second check did not end well, or it lists a finding that may be one.
+ *  A row that names no second check is judged by its count and verdict alone. PURE. */
 const heldByDetail = r => (r.recheckStatus !== undefined && r.recheckStatus !== 'ok'
     && !(r.recheckStatus === 'not-needed' && Array.isArray(r.findings) && !r.findings.length))
   || (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.some(mayBeBreak)));
@@ -159,6 +165,11 @@ export function couldBeSecurity(f) {
   return [text, apart].some(t => SECURITY_WORDS.test(t.toLowerCase().replace(/[-_./\s]+/g, ' ')));
 }
 
+/** The same question of a finding as its reviewer wrote it, every field still on it; the lens is part of its category,
+ *  as in the panel's list. Ask before the finding is shortened. PURE. */
+export const rawCouldBeSecurity = (raw, lens) => !raw || typeof raw !== 'object' || Array.isArray(raw)
+  || couldBeSecurity({ ...raw, category: raw.category ? `${lens}/${raw.category}` : lens, reviewerCategory: [raw.reviewerCategory, raw.category] });
+
 /** The sentence a review comment's `Net basis` line carries to say whether that round raised a security finding. It is
  *  read back by we:scripts/lib/review-security-history.mjs. */
 export const SECURITY_MARKS = Object.freeze({ NONE: ' Security findings: none.', SEEN: ' Security findings: seen.' });
@@ -167,7 +178,7 @@ export const SECURITY_MARKS = Object.freeze({ NONE: ' Security findings: none.',
 export function securityMark(verdict) {
   const { lenses, findings, deferredAdvisory, referrals } = verdict ?? {};
   const clean = Array.isArray(lenses) && lenses.includes('security') && [findings, deferredAdvisory, referrals].every(Array.isArray)
-    && !verdict.uncorroboratedRetirements?.length && !verdict.referrals.some(r => r?.seat === 'judgeSecurity')
+    && !verdict.securityRaised && !verdict.uncorroboratedRetirements?.length && !verdict.referrals.some(r => r?.seat === 'judgeSecurity')
     && [...findings, ...deferredAdvisory, ...(verdict.admittedFindings ?? []), ...referrals.map(r => r?.original)]
       .every(f => !couldBeSecurity(f));
   return clean ? SECURITY_MARKS.NONE : SECURITY_MARKS.SEEN;
@@ -188,6 +199,8 @@ export function redTeamNoWayIn({ repo, read, loopPayload } = {}) {
   if (!Object.values(VERDICTS).includes(verdict?.verdict) || ![verdict.lenses, verdict.findings, verdict.deferredAdvisory, verdict.referrals].every(Array.isArray)) return false;
   // The panel writes a finding's category as `<lens>` or `<lens>/<category>`; a referral is a confirmed serious claim.
   if (!verdict.lenses.includes('security') || verdict.referrals.length) return false;
+  // Asked of the findings as written; the shortened ones below cannot take that answer back.
+  if (verdict.securityRaised) return false;
   if ([...verdict.findings, ...verdict.deferredAdvisory].some(couldBeSecurity)) return false;
   return redTeamPathsNoWayIn({ repo, read });
 }

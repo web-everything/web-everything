@@ -1,5 +1,5 @@
 import { carbonNonShadowAllowed } from '../lib/review-seat-settings.mjs';
-import { followUpOnly, holdsNoWayIn, missingTestOnly, securityMark, redTeamCardOnly, redTeamEnabled, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
+import { followUpOnly, holdsNoWayIn, missingTestOnly, rawCouldBeSecurity, securityMark, redTeamCardOnly, redTeamEnabled, redTeamNoWayIn, redTeamOwedFor } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { resolveExternalJurorSettings } from '../lib/review-seat-settings.mjs';
@@ -3013,8 +3013,11 @@ export function reviewPrOperation({
         const lenses = [];
         const summaries = [];
         const skippedSeats = [];
+        // Asked of each finding as written, before any step below shortens it; the verdict carries the answer.
+        let securityRaised = false;
         for (const seat of seats) {
           const answer = seat.answer && typeof seat.answer === 'object' ? seat.answer : {};
+          securityRaised ||= Array.isArray(answer.findings) && answer.findings.some((f) => rawCouldBeSecurity(f, seat.lens));
           if (answer.skipped && !ADVISORY_SEAT_STEPS.includes(seat.step)) {
             throw new Error(`blocked-on-infra: mandatory seat ${seat.step} skipped; retry when the provider recovers`);
           }
@@ -3175,7 +3178,7 @@ export function reviewPrOperation({
         const noWayIn = [VERDICTS.CHANGES, VERDICTS.ACCEPT, VERDICTS.PREVENTION_OUTSTANDING].includes(panelVerdict)
           && readRedTeamProbes({ env: process.env }).value.skipNoWayIn === true
           && followUpOnly({ repo: read.repo, read, referrals,
-            verdict: { verdict: panelVerdict, lenses, findings, deferredAdvisory } })
+            verdict: { verdict: panelVerdict, lenses, findings, deferredAdvisory, securityRaised } })
           // Only a stored history that is proven clean lets the lighter rule apply; unreadable or missing holds.
           && !redTeamMayHaveBrokenPr({ pr: read.pr, repo: read.repo });
         const referred = noWayIn ? referrals.filter((r) => !(missingTestOnly(r.original) && !holdsNoWayIn(r.original))) : referrals;
@@ -3208,6 +3211,8 @@ export function reviewPrOperation({
           // Every lone-answer retirement on this head, held or not; `acceptHeld` says it is the only reason for `needs-human`.
           ...(retiredOnOneAnswer.length ? { uncorroboratedRetirements: retiredOnOneAnswer } : {}),
           ...(acceptHeld ? { acceptHeld: true } : {}),
+          // Read by the comment's mark and the red-team exemption; only ever set, never `false`.
+          ...(securityRaised ? { securityRaised: true } : {}),
           // #4815 — the confirmation turn's recorded outcomes (`reproduced` / `not-reproduced`, never `failed`) for the referral
           // record, and the claims it turned into advisory notes. Both absent when no tool-less seat made a qualifying claim, so a
           // run without one is byte-identical to before.
