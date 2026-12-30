@@ -1938,6 +1938,199 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/copy-button/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "CopyButtonElement",
+          "description": "A button that copies a text, says in words whether it worked, and, where the browser has no clipboard or refuses, shows the text in a field to copy from (not built yet). The page's rules CB-1 to CB-8 hold. It realizes the copy-out half of the Data Transfer intent.",
+          "customElement": true,
+          "tagName": "we-copy-button",
+          "attributes": [
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "The text to copy. It wins over from."
+            },
+            {
+              "name": "from",
+              "type": {
+                "text": "string"
+              },
+              "description": "The id of an element in the same tree whose text, or value, is copied at the press."
+            },
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the button; without it the part's own word for copying."
+            },
+            {
+              "name": "no-field",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "A refusal shows no field with the text. About the screen only; it is no protection."
+            },
+            {
+              "name": "copied-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words after a copy that worked."
+            },
+            {
+              "name": "failed-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words after a refusal."
+            },
+            {
+              "name": "empty-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words when there is nothing to copy."
+            },
+            {
+              "name": "field-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field with the text."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The text to copy. Setting it does not write the attribute."
+            },
+            {
+              "kind": "field",
+              "name": "from",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The id of the element to copy from."
+            },
+            {
+              "kind": "field",
+              "name": "label",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The name of the button."
+            },
+            {
+              "kind": "field",
+              "name": "noField",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Whether a refusal shows no field."
+            },
+            {
+              "kind": "field",
+              "name": "copiedLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The words after a copy that worked."
+            },
+            {
+              "kind": "field",
+              "name": "failedLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The words after a refusal."
+            },
+            {
+              "kind": "field",
+              "name": "emptyLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The words when there is nothing to copy."
+            },
+            {
+              "kind": "field",
+              "name": "fieldLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The name of the field."
+            }
+          ],
+          "events": [
+            {
+              "name": "copy-done",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "After each attempt, with detail.ok. It bubbles, can't be cancelled and does not carry the text."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "button",
+              "description": "The button."
+            },
+            {
+              "name": "status",
+              "description": "The words beside the button."
+            },
+            {
+              "name": "field",
+              "description": "The field with the text, when the clipboard can't take it."
+            }
+          ],
+          "x-webeverything": {
+            "implementsIntent": "data-transfer",
+            "composesIntents": [
+              "data-transfer",
+              "live-region-status"
+            ],
+            "webStandards": {
+              "clipboard": {
+                "usage": "navigator.clipboard.writeText. No older way of copying is tried before the field, because its yes is no proof.",
+                "reference": "https://www.w3.org/TR/clipboard-apis/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "CopyButton",
+          "declaration": {
+            "name": "CopyButton",
+            "module": "@frontierui/blocks/copy-button/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/renderers/data-grid/index.ts",
       "declarations": [
         {
@@ -2021,6 +2214,237 @@
           "declaration": {
             "name": "registerDataGrid",
             "module": "@frontierui/blocks/renderers/data-grid/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/data-state/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "DataStateElement",
+          "description": "One line that says how far a figure, a table or a panel can be trusted: what is there, and how old it is (not built yet). The page's rules DS-1 to DS-8 hold. It never speaks by itself; the page says once, by a status line, that data is late.",
+          "customElement": true,
+          "tagName": "we-data-state",
+          "attributes": [
+            {
+              "name": "state",
+              "type": {
+                "text": "'whole' | 'part' | 'empty' | 'unread' | 'withheld' | 'reading'"
+              },
+              "description": "What is there. Without it, whole, which says nothing of its own, or part where used or of is given. An unknown word or an empty one counts as unread."
+            },
+            {
+              "name": "used",
+              "type": {
+                "text": "number"
+              },
+              "description": "With part, how many there are of the data that was used: a whole number from 0, not above of."
+            },
+            {
+              "name": "of",
+              "type": {
+                "text": "number"
+              },
+              "description": "With part, how many there are in all: a whole number from 0."
+            },
+            {
+              "name": "as-of",
+              "type": {
+                "text": "string"
+              },
+              "description": "The moment the data is from, with its zone. The line then says its age, or that the age is not known."
+            },
+            {
+              "name": "heard-at",
+              "type": {
+                "text": "string"
+              },
+              "description": "The moment the source last gave a sign of life. Late is counted from the later of it and as-of."
+            },
+            {
+              "name": "late-after",
+              "type": {
+                "text": "number"
+              },
+              "description": "The age in seconds from which the line says late."
+            },
+            {
+              "name": "very-late-after",
+              "type": {
+                "text": "number"
+              },
+              "description": "The age in seconds from which the tone is a warning."
+            },
+            {
+              "name": "from",
+              "type": {
+                "text": "string"
+              },
+              "description": "A moment from which age and lateness are counted; they then stand still."
+            },
+            {
+              "name": "why",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own sentence, seen after the part's words, as text."
+            },
+            {
+              "name": "for",
+              "type": {
+                "text": "string"
+              },
+              "description": "The ids of the tables, panels or groups that the line speaks of, set apart by blanks. It is added to their description."
+            },
+            {
+              "name": "short",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "One mark and one word, for a single figure. Assistive technology still gets the whole line."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "state",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute state. Set to undefined or null, it writes an empty one, which counts as unread."
+            },
+            {
+              "kind": "field",
+              "name": "used",
+              "privacy": "public",
+              "type": {
+                "text": "number | null"
+              },
+              "description": "The attribute used."
+            },
+            {
+              "kind": "field",
+              "name": "of",
+              "privacy": "public",
+              "type": {
+                "text": "number | null"
+              },
+              "description": "The attribute of."
+            },
+            {
+              "kind": "field",
+              "name": "asOf",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute as-of."
+            },
+            {
+              "kind": "field",
+              "name": "heardAt",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute heard-at."
+            },
+            {
+              "kind": "field",
+              "name": "lateAfter",
+              "privacy": "public",
+              "type": {
+                "text": "number | null"
+              },
+              "description": "The attribute late-after."
+            },
+            {
+              "kind": "field",
+              "name": "veryLateAfter",
+              "privacy": "public",
+              "type": {
+                "text": "number | null"
+              },
+              "description": "The attribute very-late-after."
+            },
+            {
+              "kind": "field",
+              "name": "from",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute from."
+            },
+            {
+              "kind": "field",
+              "name": "why",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute why."
+            },
+            {
+              "kind": "field",
+              "name": "htmlFor",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute for."
+            },
+            {
+              "kind": "field",
+              "name": "short",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute short."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "Words that are seen without script."
+            }
+          ],
+          "events": [
+            {
+              "name": "data-late",
+              "type": {
+                "text": "Event"
+              },
+              "description": "Sent once when the line becomes late, by itself or by a new setting, and not again before it was fresh in between. It goes out in a task of its own, bubbles and carries nothing that the attributes don't say. None is sent while from is set."
+            }
+          ],
+          "x-webeverything": {
+            "composesIntents": [
+              "status-indicator"
+            ],
+            "webStandards": {
+              "description": {
+                "usage": "The line is part of the description of what it speaks of.",
+                "reference": "https://www.w3.org/TR/wai-aria-1.2/#aria-describedby"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "StateoftheData",
+          "declaration": {
+            "name": "StateoftheData",
+            "module": "@frontierui/blocks/data-state/index.ts"
           }
         }
       ]
@@ -5389,6 +5813,84 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/press-area/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "PressAreaElement",
+          "description": "A larger area to press round the page's own small link or button, such as a number in a sentence, a table cell or a row. Nothing moves for it, it never lies over anything else that can be pressed, and the link stays the link (not built yet). The page's rules PA-1 to PA-9 hold.",
+          "customElement": true,
+          "tagName": "we-press-area",
+          "attributes": [
+            {
+              "name": "size",
+              "type": {
+                "text": "number"
+              },
+              "description": "The least width and height of the area, in CSS pixels. What is no number counts as not set.",
+              "default": "44"
+            },
+            {
+              "name": "row",
+              "type": {
+                "text": "string"
+              },
+              "description": "The area is the whole row. With no value only where the pointer in use is coarse (touch); `always` for every pointer."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "size",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "The least width and height of the area, in CSS pixels."
+            },
+            {
+              "kind": "field",
+              "name": "row",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "As the attribute: nothing for no row, an empty text for touch only, `always` for every pointer."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The page's own link or button, one of them. The part makes none and changes neither."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "targetSize": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 2.5.8 Target Size (Minimum) and 2.5.5 Target Size (Enhanced)",
+                "usage": "Under 24 by 24 CSS pixels the developer is told; the default size is 44.",
+                "reference": "https://www.w3.org/TR/WCAG22/#target-size-minimum"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "PressArea",
+          "declaration": {
+            "name": "PressArea",
+            "module": "@frontierui/blocks/press-area/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/progress/index.ts",
       "declarations": [
         {
@@ -7800,6 +8302,149 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/relative-time/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RelativeTimeElement",
+          "description": "A time said by how far it is from now, such as \"4 min. ago\", that stays right by itself, says nothing to assistive technology when it changes, and keeps the exact time in reach (not built yet). The page's rules RE-1 to RE-8 hold.",
+          "customElement": true,
+          "tagName": "we-relative-time",
+          "attributes": [
+            {
+              "name": "datetime",
+              "type": {
+                "text": "string"
+              },
+              "description": "The moment, a date and time with its zone (Z or an offset). Any other text is no moment."
+            },
+            {
+              "name": "full",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The exact time is seen beside the words, with the day when it is not today."
+            },
+            {
+              "name": "length",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The time between the moment and now alone, for the middle of a sentence."
+            },
+            {
+              "name": "past",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The moment has been: one that lies ahead shows as now."
+            },
+            {
+              "name": "from",
+              "type": {
+                "text": "string"
+              },
+              "description": "A moment to count from instead of now; the words then stand still."
+            },
+            {
+              "name": "zone",
+              "type": {
+                "text": "string"
+              },
+              "description": "The IANA time zone of the exact time. Without it, the reader's zone."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "dateTime",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute datetime."
+            },
+            {
+              "kind": "field",
+              "name": "full",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute full."
+            },
+            {
+              "kind": "field",
+              "name": "length",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute length."
+            },
+            {
+              "kind": "field",
+              "name": "past",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute past."
+            },
+            {
+              "kind": "field",
+              "name": "from",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute from."
+            },
+            {
+              "kind": "field",
+              "name": "zone",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute zone."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The time in words that is seen without script, and that stays where datetime is no moment."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "timeElement": {
+                "usage": "The moment is carried by the platform's time element.",
+                "reference": "https://html.spec.whatwg.org/multipage/text-level-semantics.html#the-time-element"
+              },
+              "relativeTimeFormat": {
+                "usage": "The words are the platform's own relative time in the reader's language.",
+                "reference": "https://tc39.es/ecma402/#relativetimeformat-objects"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RelativeTime",
+          "declaration": {
+            "name": "RelativeTime",
+            "module": "@frontierui/blocks/relative-time/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/renderers/reorderable-list/index.ts",
       "declarations": [
         {
@@ -9391,6 +10036,158 @@
           "declaration": {
             "name": "statusIndicatorHTML",
             "module": "@frontierui/blocks/renderers/status-indicator/renderStatusIndicator.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/status-line/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "StatusLineElement",
+          "description": "A line of status that is seen on the page and said once, politely, when it changes: not at the first drawing, not again when the page is drawn anew, and on request not while the reader is busy (not built yet). The page's rules LS-1 to LS-9 hold. It says its words through the shared region of the Live Region Status Intent.",
+          "customElement": true,
+          "tagName": "we-status-line",
+          "attributes": [
+            {
+              "name": "text",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words seen. Without it, the words inside the tag are the text."
+            },
+            {
+              "name": "say",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words for the voice. With it, only a change of these words is said; empty, nothing is said."
+            },
+            {
+              "name": "say-first",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The first words are said too."
+            },
+            {
+              "name": "key",
+              "type": {
+                "text": "string"
+              },
+              "description": "The same for a line that the page builds anew, so that it takes over what the last one had said."
+            },
+            {
+              "name": "wait",
+              "type": {
+                "text": "'idle'"
+              },
+              "description": "With idle, the words are said when the reader has rested for a second, and after 30 seconds all the same."
+            },
+            {
+              "name": "keep-room",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The line keeps its room while it has no text."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "text",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words seen, as the attribute text."
+            },
+            {
+              "kind": "field",
+              "name": "say",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The words for the voice; nothing: the text is said."
+            },
+            {
+              "kind": "field",
+              "name": "sayFirst",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute say-first."
+            },
+            {
+              "kind": "field",
+              "name": "key",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute key."
+            },
+            {
+              "kind": "field",
+              "name": "wait",
+              "privacy": "public",
+              "type": {
+                "text": "'' | 'idle'"
+              },
+              "description": "The attribute wait."
+            },
+            {
+              "kind": "field",
+              "name": "keepRoom",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute keep-room."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "Words that are seen without script, and that are the text when the attribute text is absent."
+            }
+          ],
+          "events": [
+            {
+              "name": "statuschange",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Sent when words are to be said, to the shared region of the Live Region Status intent: detail.kind is count, detail.message the words, detail.tag a name of the line's own, detail.lang the nearest lang of the line, where it has one. It bubbles and can be cancelled; a region that takes it cancels it."
+            }
+          ],
+          "x-webeverything": {
+            "implementsIntent": "live-region-status",
+            "composesIntents": [
+              "live-region-status"
+            ],
+            "webStandards": {
+              "statusMessages": {
+                "usage": "A status that is not given the focus is told to assistive technology, politely.",
+                "reference": "https://www.w3.org/TR/WCAG22/#status-messages"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "StatusLine",
+          "declaration": {
+            "name": "StatusLine",
+            "module": "@frontierui/blocks/status-line/index.ts"
           }
         }
       ]

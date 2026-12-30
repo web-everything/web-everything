@@ -1,0 +1,35 @@
+{
+  "id": "press-area",
+  "tagName": [
+    { "tag": "we-press-area", "class": "PressAreaElement" }
+  ],
+  "attributes": [
+    { "name": "size", "type": "number", "default": 44, "description": "The least width and height of the area, in CSS pixels. What is no number counts as not set." },
+    { "name": "row", "type": "string", "description": "The area is the whole row. With no value only where the pointer in use is coarse (touch); `always` for every pointer." }
+  ],
+  "properties": [
+    { "name": "size", "type": "number", "description": "The least width and height of the area, in CSS pixels." },
+    { "name": "row", "type": "string | null", "description": "As the attribute: nothing for no row, an empty text for touch only, `always` for every pointer." }
+  ],
+  "slots": [
+    { "name": "", "description": "The page's own link or button, one of them. The part makes none and changes neither." }
+  ],
+  "events": [],
+  "name": "Press Area",
+  "status": "draft",
+  "type": "Component",
+  "summary": "A larger area to press round the page's own small link or button, such as a number in a sentence, a table cell or a row. Nothing moves for it, it never lies over anything else that can be pressed, and the link stays the link (not built yet). The page's rules PA-1 to PA-9 hold.",
+  "designDecisions": [
+    "The area is the link's own, not a script that passes a press on: a new tab, the menu of the right button, a long press and dragging stay the browser's.",
+    "The part lays areas, not things: where two stand too close the developer is told, and the page's things stay where they are.",
+    "A whole row is pressed only where the pointer in use is coarse, so that the text of a row can still be selected with a mouse; `row=\"always\"` asks for the other choice."
+  ],
+  "webStandards": {
+    "targetSize": {
+      "status": "W3C Recommendation",
+      "pattern": "WCAG 2.2 2.5.8 Target Size (Minimum) and 2.5.5 Target Size (Enhanced)",
+      "usage": "Under 24 by 24 CSS pixels the developer is told; the default size is 44.",
+      "reference": "https://www.w3.org/TR/WCAG22/#target-size-minimum"
+    }
+  }
+}
