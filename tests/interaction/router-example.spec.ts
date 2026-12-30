@@ -1535,6 +1535,23 @@ test('one listener takes the view out, a later one puts it back, and the step is
   expect(await path(page)).toBe('/app/a');
 });
 
+test('a refusal is final, also when a later listener cancels the way back', async ({ page }) => {
+  await open(page, '/app/a');
+  await shows(page, 'a');
+  await page.evaluate(() => {
+    document.querySelector('route-view h1')!.id = 'edited';
+    const { t, navigation } = window as any;
+    t.back = 0;
+    navigation.addEventListener('navigate', (event: any) => { if (new URL(event.destination.url).pathname === '/app/a') { t.back += 1; event.preventDefault(); } });
+  });
+  await set(page, 'answer', '() => false');
+  await start(page, '/app/asked');
+  await poll(() => read(page, 'back')).toBeGreaterThan(0);
+  await settled(page);
+  expect([(await read(page, 'asked')).length, await read(page, 'back')]).toEqual([1, 1]);
+  expect(await page.evaluate(() => !!document.getElementById('edited'))).toBe(true);
+});
+
 test('a no while another visit is under way ends that visit: a later step that is cancelled does not start it again', async ({ page }) => {
   await open(page, '/app/leave');
   await shows(page, 'leave');
@@ -3764,8 +3781,10 @@ test.describe('a view that is taken out of the document', () => {
   for (const says of ['true', 'false']) {
     test(`a leave guard navigates by itself to a page that is still loading, moves the view, and answers ${says}: that page comes`, async ({ page }) => {
       await leaving(page, `if (t.sent) return true; t.sent = true; t.load = t.wait; navigation.navigate('/app/loaded').finished.catch(() => {}); move()`, `return ${says}`);
-      const last = await opened(page) - 1; // a router may start it at once, and again after the move, or only later
-      expect(await page.evaluate((at) => (window as any).t.open[at].signal.aborted, last)).toBe(false);
+      // A router may start it at once, and again after the move, or only later. The first one open is the guard's, without a signal.
+      const running = () => page.evaluate(() => { const { open } = (window as any).t; return open.at(-1).signal?.aborted === false ? open.length - 1 : 0; });
+      await poll(running).toBeGreaterThan(0);
+      const last = await running();
       await answer(page, last, 'data');
       await shows(page, 'loaded');
       await answerOthers(page, last, true); // too late: these visits are over
@@ -3894,16 +3913,32 @@ test.describe('a view that is taken out of the document', () => {
     expect([await views(page), await path(page)]).toEqual([['y'], '/app/y']);
   });
 
-  for (const says of ['true', 'false']) {
-    test(`a leave guard takes the view out, writes another address and puts it back, and answers ${says}: ${says === 'true' ? 'the page of that address comes' : 'the page stays'}`, async ({ page }) => {
+  for (const [says, failed] of [['true', false], ['false', false], ['true', true], ['false', true]] as const) {
+    test(`a leave guard takes the view out, writes another address and puts it back, and answers ${says}: ${says === 'true' ? 'the page of that address comes' : 'the page stays'}${failed ? ', also after a visit that has failed' : ''}`, async ({ page }) => {
       await open(page, '/app/leave');
       await shows(page, 'leave');
+      if (failed) {
+        await set(page, 'answer', '() => { throw new Error("broken"); }');
+        expect(await go(page, '/app/asked')).toContain('broken');
+      }
       await set(page, 'leave', `() => { const view = document.querySelector('route-view'); view.remove(); history.pushState(null, '', '/app/b'); document.body.append(view); return ${says}; }`);
       await start(page, '/app/a');
       await settled(page);
       expect([await views(page), await path(page)]).toEqual([[says === 'true' ? 'b' : 'leave'], '/app/b']);
     });
   }
+
+  test('a leave guard takes the view out after a visit that has failed, writes the address of the page shown and puts it back: the page stays', async ({ page }) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await page.evaluate(() => { document.querySelector('route-view h1')!.insertAdjacentHTML('beforeend', '<b id="typed"></b>'); });
+    await set(page, 'answer', '() => { throw new Error("broken"); }');
+    expect(await go(page, '/app/asked')).toContain('broken');
+    await set(page, 'leave', `() => { const view = document.querySelector('route-view'); view.remove(); history.pushState(null, '', '/app/leave'); document.body.append(view); return true; }`);
+    await start(page, '/app/a');
+    await settled(page);
+    expect([await views(page), await path(page), await page.locator('#typed').count()]).toEqual([['leave'], '/app/leave', 1]);
+  });
 
   /**
    * Every order of at most two of: navigate, move the view, a step that comes to nothing; then yes or no. A step to

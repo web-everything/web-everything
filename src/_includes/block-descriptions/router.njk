@@ -192,7 +192,7 @@ viewInjector.set('customContexts:route', {
 <p>When <code>navigation.addEventListener('navigate', ...)</code> fires, <code>&lt;route-view&gt;</code> executes this sequence. A move that changes only the part after <code>#</code> of the page shown is no navigation of the router: no guard, no loader, no drawing, and the browser's own scrolling and focus hold; <code>currentRoute.url</code> and the <code>hash</code> of <code>@route</code> follow, and nothing else in them changes. A form sent with <code>POST</code> and a download go their normal way too.</p>
 <ol>
   <li><strong>Match route</strong> &mdash; URLPattern match against all route definitions, in order. The first match wins. This holds for the primary view and for each named outlet by itself.</li>
-  <li><strong>canDeactivate</strong> &mdash; Run current route's <code>route:guard-leave</code> function (looked up from <code>@routeGuard</code> context). If it returns <code>false</code>, call <code>event.preventDefault()</code>. If it returns a string, redirect. Where <code>event.cancelable</code> is <code>false</code>, do not ask.</li>
+  <li><strong>canDeactivate</strong> &mdash; Run current route's <code>route:guard-leave</code> function (looked up from <code>@routeGuard</code> context). If it returns <code>false</code>, call <code>event.preventDefault()</code>. If it returns a string, redirect, unless the guard has begun a navigation by itself, also a download: that one counts (<a href="#guard-rules">guard rules</a>). Where <code>event.cancelable</code> is <code>false</code>, do not ask.</li>
   <li><strong>event.intercept()</strong> &mdash; Commit to the navigation. URL updates. Inside the async handler:</li>
   <li><strong>canActivate</strong> &mdash; Run target route's <code>route:guard</code> function. Only <code>true</code> shows the route (<a href="#guard-rules">guard rules</a>).</li>
   <li><strong>Loader</strong> &mdash; Run <code>route:loader</code> function with <code>{ params, query, signal }</code>. The <code>signal</code> aborts if a new navigation supersedes this one, or if <a href="#clear-prefetched"><code>clearPrefetched()</code></a> starts the visit again. A router MAY leave out the loader of a visit that is overtaken before the loader has started. A fresh result that was fetched ahead takes the loader's place (<a href="#prefetch-rules">prefetch rules</a>).</li>
@@ -292,7 +292,8 @@ type RouteGuardFn = (
 
 /**
  * Leave guard (route:guard-leave). It answers at once, so it gives no promise.
- * false keeps the person on the page, an address sends them there. It is not asked
+ * false keeps the person on the page, an address sends them there, unless the guard has
+ * begun a navigation by itself, also a download: that one counts. It is not asked
  * about a step that cannot be cancelled. to.info is the info of the navigation.
  */
 type RouteLeaveGuardFn = (
