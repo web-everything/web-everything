@@ -123,6 +123,9 @@ const earlierRun = async () => {
   return { sha: NEW, at: 0, ...fixture.saved[0][5] };
 };
 
+// Records from before the list of requests seen: only the head, the time and (later) the kind.
+const forms = [['with a kind', 'push'], ['from before kinds', undefined]];
+
 // The stop table of the design note, through the real store: a pushing run, then what the next borrowed run does.
 describe('the debt of a borrowed repair', () => {
   let dir, store;
@@ -594,6 +597,17 @@ describe('the debt of a borrowed repair', () => {
       expect((await pay({ thread: [verdict(OLD, 10), comment] })).out).toMatchObject({ newJob: true });
     });
 
+    it('reports no new work when somebody else has commented since the push', async () => {
+      await push({ readFails: true });
+      const comment = { author: { login: 'fixture-stranger' }, createdAt: new Date(Date.now() + 60_000).toISOString(), body: 'Please look at the export again.' };
+      expect((await pay({ thread: [verdict(OLD, 10), comment] })).out).toMatchObject({ paid: true, newJob: false });
+    });
+
+    it('does not ask for the command again when the request was closed meanwhile', async () => {
+      await push({ readFails: true });
+      expect((await pay({ state: 'CLOSED' })).out).toMatchObject({ newJob: true });
+    });
+
     it('posts its record past a copy by an unknown login', async () => {
       await push({ readFails: true });
       const notes = [verdict(OLD, 10), verdict(NEW, 12)];
@@ -656,8 +670,6 @@ describe('the debt of a borrowed repair', () => {
     });
   });
 
-  // Records from before the list of requests seen: only the head, the time and (later) the kind.
-  const forms = [['with a kind', 'push'], ['from before kinds', undefined]];
   const seedOld = kind => writeFileSync(join(dir, 'fixture_example-7.json'), JSON.stringify({ sha: NEW, at: Date.now(), ...(kind && { kind }) }));
   const soon = () => new Date(Date.now() + 60_000).toISOString();
   const byOperator = body => ({ author: { login: 'chalbert' }, createdAt: soon(), body });
