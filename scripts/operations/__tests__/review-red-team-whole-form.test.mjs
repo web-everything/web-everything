@@ -4,7 +4,8 @@ import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { applyRecheck, parseSeatAnswer, priorRedTeamRow, RED_TEAM_SEAT, renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
 import { redTeamBrokePr } from '../../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../../lib/review-security-history.mjs';
-import { isWriterRedTeamComment } from '../../lib/red-team-gate.mjs';
+import { isRedTeamSubLine, isWholeRedTeamComment, isWriterRedTeamComment, parseRedTeamComment, redTeamHoldDecision,
+  redTeamMarker } from '../../lib/red-team-gate.mjs';
 import { isKnownMachineBody } from '../../lib/accept-carry-forward.mjs';
 import { informationalProvenance } from '../../lib/carried-provenance.mjs';
 import { planRedTeamRecovery } from '../../lib/review-red-team-on-skip.mjs';
@@ -12,7 +13,8 @@ import { REVIEW_SEAT_DISPATCH_KIND } from '../../lib/provider-routing.mjs';
 import { publishStoredRedTeamResult } from '../../lib/red-team-withheld-publish.mjs';
 
 const REPO = 'web-everything/web-everything', PR = 5, REV = 'a'.repeat(40);
-const found = { summary: 'the loop is wrong', category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', failure_scenario: 'x' };
+const found = { summary: 'the loop is wrong', category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', failure_scenario: 'x',
+  findingClass: 'live-reproduced', classBasis: 'read' };
 const check = (index = 0) => ({ index, confirmed: false, unverifiable: false, reason: 'relevant code refutes claim', filesRead: ['a.ts'],
   findingClass: 'live-reproduced', classBasis: 'read' });
 const stored = { summary: 'the loop is wrong', category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', couldBeSecurity: false,
@@ -341,7 +343,6 @@ describe('an unfinished pass gets one more pass', () => {
 const one = finding => () => row({ findings: [finding] });
 const malformed = [
   ['an extra field', one({ ...stored, note: 'a security concern that was not checked' })],
-  ['"confirmed" beside "not confirmed"', one({ ...stored, confirmed: true })],
   ['"unverifiable" beside "not confirmed"', one({ ...stored, unverifiable: true })],
   ['a re-check flag as text', one({ ...stored, confirmedByRecheck: 'true' })],
   ['a "no" without the re-check flag', one(without(stored, 'confirmedByRecheck'))],
@@ -389,6 +390,110 @@ describe('a malformed nonempty row is no finished pass', () => {
     expect((await w.run()).status).toBe('error');
     expect(w.asked).not.toHaveBeenCalled();
     expect(w.posted).toEqual([]);
+  });
+});
+
+// The seal counts either confirmation flag, so a row whose flags disagree is held: no pass, no comment, no new pass.
+describe('a row with conflicting confirmation flags is held', () => {
+  const conflicting = () => row({ findings: [{ ...stored, confirmed: true }] });
+  const publish = (over) => {
+    const posted = vi.fn(), written = [];
+    const out = publishStoredRedTeamResult({ status: { repo: REPO, pr: PR, head: REV }, statusDir: '/nowhere',
+      withLock: (_path, run) => run(), writeStatus: next => written.push(next), publishNeedsYou: () => {},
+      listComments: () => [], postComment: posted, readStatus: () => ({ repo: REPO, pr: PR, head: REV, status: 'finished', result: 'ran' }),
+      ...over });
+    return { out, posted, written };
+  };
+
+  it.each([['the normal way', {}], ['the recovery way', { redTeamMode: 'fresh' }], ['a resume', { redTeamMode: 'resume' }]])(
+    'no new pass and no comment, %s', async (_name, extra) => {
+      const w = world({ records: [conflicting()] });
+      expect(w.plan().mode).not.toBe('fresh');
+      expect((await w.run(extra)).status).not.toMatch(/^(ran|resumed)$/);
+      expect(w.asked).not.toHaveBeenCalled();
+      expect(w.posted).toEqual([]);
+      expect(w.records).toHaveLength(1);
+    });
+
+  it('the publisher holds it', () => {
+    const { out, posted } = publish({ readSeatRow: () => priorRedTeamRow([conflicting()], PR, REV, REPO) });
+    expect(out).toEqual({ status: 'held' });
+    expect(posted).not.toHaveBeenCalled();
+  });
+
+  it.each([['a string', 'x'], ['null', null], ['a list', []]])('the publisher holds a row listing %s', (_name, entry) => {
+    const { out, posted, written } = publish({ readSeatRow: () => row({ findings: [entry] }) });
+    expect(out).toEqual({ status: 'held' });
+    expect(posted).not.toHaveBeenCalled();
+    expect(written.some(next => Array.isArray(next.sealedBreaks))).toBe(false);
+  });
+
+  it('a stored result listing a non-object is sealed as unreadable and not posted', () => {
+    const { out, posted, written } = publish({ readStatus: () => ({ repo: REPO, pr: PR, head: REV, status: 'finished',
+      result: { status: 'ran', comment: 'withheld', findings: ['x'] } }) });
+    expect(out).toEqual({ status: 'retry' });
+    expect(posted).not.toHaveBeenCalled();
+    expect(written.at(-1).sealedBreaks).toBe('unreadable');
+  });
+
+  it('the hold decision reads such a list as unreadable', () => {
+    expect(redTeamHoldDecision({ comments: [], pr: PR, head: REV, sealed: { findings: ['x'] } }).held).toBe(true);
+    expect(redTeamHoldDecision({ comments: [], pr: PR, head: REV, sealed: { findings: [] } }).held).toBe(false);
+  });
+});
+
+describe('a reviewer\'s "no" carries its class and basis', () => {
+  it.each(['findingClass', 'classBasis'])('without %s it is no "no"', key => expect(seatNo(without(found, key))).toBe(false));
+  it('a blank basis is no basis', () => expect(seatNo({ ...found, classBasis: ' ' })).toBe(false));
+});
+
+describe('the comment a "no" is read from', () => {
+  it('names only known extra classes', () => {
+    const also = word => comment().replace('\n   - Security: none', `\n   - Also class: ${word}\n   - Security: none`);
+    expect(commentNo(also('coverage-or-style'))).toBe(true);
+    expect(commentNo(also('open-door'))).toBe(false);
+    expect(commentNo(also('coverage-or-style, open-door'))).toBe(false);
+  });
+
+  it.each(['/etc/hosts', '../x.ts', 'a/../b.ts', '.git/config', 'a//b.ts'])('names repository files only: %s', path => {
+    const body = comment().replace('Files read: a.ts', `Files read: a.ts, ${path}`);
+    expect(isWriterRedTeamComment(body)).toBe(false);
+    expect(commentNo(body)).toBe(false);
+  });
+
+  it('asks the files read for security words', () => {
+    const body = comment().replace('Files read: a.ts', 'Files read: scripts/lib/auth.mjs');
+    expect(isWriterRedTeamComment(body)).toBe(true);
+    expect(commentNo(body)).toBe(false);
+  });
+
+  const quick = (run) => {
+    const start = performance.now();
+    const out = run();
+    expect(performance.now() - start).toBeLessThan(500);
+    return out;
+  };
+  const long = 'a'.repeat(30_000);
+  it('is read quickly with two long fields', () => {
+    const body = comment().replace('(basis: read)', `(basis: ${long})`).replace('Scenario: x', `Scenario: ${long}`);
+    expect(quick(() => isWholeRedTeamComment(body))).toBe(true);
+    expect(quick(() => isWholeRedTeamComment(body.replace('relevant code refutes claim', 'demonstrated break')))).toBe(false);
+  });
+
+  it('is not whole when longer than GitHub allows', () => {
+    const body = comment().replace('Scenario: x', `Scenario: ${'a'.repeat(66_000)}`);
+    expect(isWholeRedTeamComment(body)).toBe(false);
+  });
+
+  it.each([
+    ['a finding-shaped line', `1. [${' '.repeat(60_000)}x`],
+    ['a class line', `1. [not confirmed] (a, b) — s\n   - Class: ${' → fix-now (basis: '.repeat(3_000)}`],
+    ['a head line', `\n\n\nAdvisory only: this comment changes no label itself; the red-team gate (setting \`redTeam.confirmedBreaks\`) sends a confirmed broken break back to the fixer. Head \`aaaaaaaaaaaa\` · red team ${'/'.repeat(60_000)} x`],
+    ['a policy line', `Red team not required on this head: ${'a'.repeat(60_000)}\u0001`],
+    ['blank lines', `${'\n'.repeat(60_000)}x`],
+  ])('%s is read quickly', (_name, text) => {
+    const body = `${redTeamMarker(PR, REV)}\n${text}`;
+    quick(() => [parseRedTeamComment(body), isWholeRedTeamComment(body), isRedTeamSubLine(text.split('\n').at(-1))]);
   });
 });
 

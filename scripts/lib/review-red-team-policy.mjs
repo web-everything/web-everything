@@ -7,11 +7,9 @@ import { couldLetSomebodyIn } from './could-let-somebody-in.mjs';
 import { completedRedTeamSeat, isSecurityFinding } from './red-team-run-result.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
 import { FINDING_CLASSES } from './finding-class-policy.mjs';
+import { isRepoPath } from './red-team-gate.mjs';
 
 const named = value => typeof value === 'string' && value.trim() !== '';
-
-const repoPath = p => typeof p === 'string' && /^[\w./@+-]+$/.test(p)
-  && !p.split('/').some(part => !part || part === '.' || part === '..' || part === '.git' || part.startsWith('--'));
 
 const plainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const isText = v => typeof v === 'string';
@@ -25,9 +23,8 @@ const inForm = (value, required, optional = {}) => plainObject(value)
 
 /** A red-team finding as its reviewer wrote it (we:scripts/operations/review-extra-seats.mjs#parseSeatAnswer). */
 const SEAT_FINDING = { summary: named, category: named, file: textOrNull, line: v => v === null || Number.isInteger(v),
-  impactIfUnfixed: named, failure_scenario: isText };
-const SEAT_FINDING_OPTIONAL = { findingClass: v => FINDING_CLASSES.includes(v), classBasis: isText };
-export const seatFindingSaysNo = raw => inForm(raw, SEAT_FINDING, SEAT_FINDING_OPTIONAL) && !couldBeSecurity(raw);
+  impactIfUnfixed: named, failure_scenario: isText, findingClass: v => FINDING_CLASSES.includes(v), classBasis: named };
+export const seatFindingSaysNo = raw => inForm(raw, SEAT_FINDING) && !couldBeSecurity(raw);
 
 /** The one re-check reason that agrees with "not confirmed". */
 const REFUTED = 'relevant code refutes claim';
@@ -60,7 +57,7 @@ const mayBeBreak = f => !inForm(f, STORED_FINDING, STORED_FINDING_OPTIONAL) || f
   // The other flag the seal reads as confirmed (`sealedBreakKeys`): only absent or `false` denies it.
   || (f.confirmed !== undefined && f.confirmed !== false)
   || (f.recheckOutcome !== undefined && f.recheckOutcome !== 'not confirmed') || f.unverifiable === true
-  || !(Array.isArray(f.filesRead) && f.filesRead.length && f.filesRead.every(repoPath))
+  || !(Array.isArray(f.filesRead) && f.filesRead.length && f.filesRead.every(isRepoPath))
   || f.category === 'uncategorised' || storedCouldBeSecurity(f);
 
 /** The most text of one finding's field that is stored or posted. */
@@ -93,7 +90,7 @@ const WRITTEN_FINDING = {
   confirmedByRecheck: isBoolean, couldBeSecurity: isBoolean, securityReachableToday: isBoolean, confirmedByClaude: isBoolean,
   confirmed: isFalse, unverifiable: isFalse, findingClass: knownClass,
   recheckOutcome: v => v === 'not confirmed' || v === 'unverifiable',
-  filesRead: v => Array.isArray(v) && Array.from(v).every(repoPath),
+  filesRead: v => Array.isArray(v) && Array.from(v).every(isRepoPath),
   alsoClasses: v => Array.isArray(v) && Array.from(v).every(knownClass),
 };
 /** The fields the writer stores as `null` when it has no value; in any other field `null` is a damaged value. */
@@ -116,6 +113,12 @@ const listHoldsUp = r => r.findings.every(publishableAsStored) && r.recheckStatu
   && (r.droppedFindings === undefined || r.droppedFindings === 0 || !r.findings.some(saysNoSecurity))
   && (r.confirmedMissCount === 0 || !r.findings.some(f => saysNoSecurity(f) && f.recheckReason === REFUTED));
 
+/** Either confirmation flag records a break: the seal counts both (`sealedBreakKeys`). PURE. */
+export const recordedBreak = f => f?.confirmedByRecheck === true || f?.confirmed === true;
+/** The two flags disagree: a break is recorded that the second check's flag does not show. Nothing is published from
+ *  such a finding and nothing replaces it; a person reads the stored evidence. PURE. */
+export const conflictingBreakFlags = f => f?.confirmed === true && f.confirmedByRecheck !== true;
+
 /** A finished row with no recorded break that does not hold up as it stands: its count and list differ, a finding is not
  *  in the form the writer stores, or its list is empty without saying in full that nothing was found. Nothing is
  *  published from it; the pass is unfinished. A row without a readable list, with a recorded break, of a ruled rerun, or
@@ -123,7 +126,7 @@ const listHoldsUp = r => r.findings.every(publishableAsStored) && r.recheckStatu
  *  unreadable evidence and run nothing again. PURE. */
 export const redTeamRowUnfinished = r => Array.isArray(r?.findings)
   && !((r.confirmedMissCount !== undefined && r.confirmedMissCount !== 0) || ![undefined, null, 'accept'].includes(r.foldedVerdict)
-    || r.findings.some(f => f?.confirmedByRecheck === true) || r.ruledResult != null || !r.findings.every(plainObject))
+    || r.findings.some(recordedBreak) || r.ruledResult != null || !r.findings.every(plainObject))
   && !(r.findingsCount === r.findings.length
     && (r.findings.length > 0 ? listHoldsUp(r)
       : !heldByDetail(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept'));

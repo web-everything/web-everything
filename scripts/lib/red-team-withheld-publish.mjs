@@ -5,7 +5,8 @@ import { writeJsonAtomic, withFileLock } from './atomic-json-file.mjs';
 import { redTeamStatusDir } from './drain-red-team-evidence.mjs';
 import { renderRedTeamComment, redTeamCommentPosted as markerPosted, priorRedTeamRow } from '../operations/review-extra-seats.mjs';
 import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
-import { redTeamMarker, parseRedTeamComment, sealedBreakKeys, postedBreakKeys, redTeamBreaksAgree, redTeamHoldDecision } from './red-team-gate.mjs';
+import { redTeamMarker, parseRedTeamComment, sealedBreakKeys, postedBreakKeys, redTeamBreaksAgree, redTeamHoldDecision, isFindingList } from './red-team-gate.mjs';
+import { conflictingBreakFlags } from './review-red-team-policy.mjs';
 import { scrubPublish } from './secret-scrub.mjs';
 import { createGhProvider } from './review-label-provider.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
@@ -57,7 +58,7 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
     let sealDirty = false;
     const seal = findings => {
       // Stored findings that cannot be read seal as unreadable (every reader holds), never as "no breaks".
-      if (!Array.isArray(findings)) {
+      if (!isFindingList(findings)) {
         if (status.sealedBreaks !== 'unreadable') { const { sealedPosted: _p, ...rest } = status; status = { ...rest, sealedBreaks: 'unreadable' }; sealDirty = true; }
         return;
       }
@@ -84,7 +85,7 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
     // Throws unless the exact-head seat row is complete and self-consistent.
     const recoverLegacy = () => {
       const row = readSeatRow({ repo, pr, head });
-      if (!row || row.rev !== head || !Array.isArray(row.findings)
+      if (!row || row.rev !== head || !isFindingList(row.findings) || row.findings.some(conflictingBreakFlags)
         || !['accept', 'changes', 'needs-human'].includes(row.foldedVerdict)
         || !Number.isInteger(row.confirmedMissCount) || row.confirmedMissCount < 0
         || row.confirmedMissCount !== row.findings.filter(f => f.confirmedByRecheck === true).length
@@ -174,7 +175,7 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
     }
     if (status.publishAttempts >= 2) return escalate();
     try {
-      if (!Array.isArray(result.findings)) throw Error('red-team findings unreadable');
+      if (!isFindingList(result.findings)) throw Error('red-team findings unreadable');
       const input = renderInput(result);
       const full = renderFull(input);
       let body = full;
