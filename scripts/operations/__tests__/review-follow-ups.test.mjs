@@ -16,7 +16,7 @@ import { spawnPreventionLandingJob } from '../../lib/prevention-landing-job.mjs'
 import { validateEntry } from '../../conveyor/learnings-drop.mjs';
 import { applyRedTeamGate } from '../red-team-gate-apply.mjs';
 import { renderRedTeamComment } from '../review-extra-seats.mjs';
-import { buildRoundCardsFilingInput, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
+import { buildRoundCardsFilingInput, roundCardsFindingsFingerprint, ROUND_CARD_RULES } from '../../lib/review-loop-policy.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS } from '../../lib/red-team-gate.mjs';
 import { couldBeSecurity, missingTestOnly, redTeamNoWayIn } from '../../lib/review-red-team-policy.mjs';
 
@@ -26,7 +26,8 @@ const repo = 'web-everything/web-everything', head = 'a'.repeat(40), PLAIN = 'bl
 const blankScope = vi.hoisted(() => ({ on: false }));
 vi.mock('../../lib/review-loop-policy.mjs', async importOriginal => {
   const original = await importOriginal();
-  return { ...original, buildRoundCardsFilingInput: o => ({ ...original.buildRoundCardsFilingInput(o), ...(blankScope.on ? { scope: '   ' } : {}) }) };
+  return { ...original, splitRoundCardsFilingInput: o => original.splitRoundCardsFilingInput(o)
+    .map(part => ({ ...part, input: { ...part.input, ...(blankScope.on ? { scope: '   ' } : {}) } })) };
 });
 
 // The lighter rule applies only with a stored red-team history that is proven clean: give each test its own empty one.
@@ -301,7 +302,7 @@ describe('review: ordinary findings become follow-ups', () => {
 });
 
 describe('review loop: the follow-up card never stands before the merge', () => {
-  async function loop(fileItem, { json = false, appendLearning = vi.fn(() => ({ path: 'pool.jsonl' })), first = BLOCKING, store = createMemoryRunStore(), resume = false } = {}) {
+  async function loop(fileItem, { json = false, appendLearning = vi.fn(() => ({ path: 'pool.jsonl' })), first = BLOCKING, store = createMemoryRunStore(), resume = false, findFiledRoundCards = () => null, now } = {}) {
     const publishNeedsYou = vi.fn();
     const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
     const registry = createRegistry();
@@ -311,7 +312,7 @@ describe('review loop: the follow-up card never stands before the merge', () => 
     const out = await runReviewLoopOnce({ declaration, registry, argv: resume ? ['--resume=r-follow-up'] : ['--pr=1234', `--repo=${repo}`, ...(json ? ['--json'] : [])], store, appendLearning, publishNeedsYou,
       sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async payload => { seen.push({ type, payload }); return { ok: true }; }])),
       makeJudge: () => async () => judgeOutcome(calls++ === 0 ? first : CLEAN, {}), mintRunId: () => 'r-follow-up', fileItem,
-      findFiledRoundCards: () => null, findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
+      findFiledRoundCards, ...(now ? { now } : {}), findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
       advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null });
     return { out, seen, appendLearning, publishNeedsYou };
   }
@@ -496,6 +497,131 @@ describe('review loop: the follow-up card never stands before the merge', () => 
     expect(cards[0].digest).toContain(`${PLAIN}:4`);
     expect(JSON.stringify(seen)).toContain('Follow-ups, not blockers');
     expect(out.lines.join('\n')).toContain('1 finding(s) filed as a follow-up card');
+  });
+
+  const many = { summary: 'many small findings', findings: Array.from({ length: 30 }, (_, i) => finding({ impactIfUnfixed: 'cosmetic',
+    summary: `layout issue number ${i} ${'x'.repeat(260)}`, line: i + 1 })) };
+  const cardLines = text => (text.match(/^\d+\. /gm) ?? []).length;
+
+  it('a set too large for one card is split over several, none cut, and a resume files none again', async () => {
+    const store = createMemoryRunStore(), cards = [];
+    const fileItem = vi.fn(async input => { cards.push(input); return { code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/x-${cards.length}.md` } })] }; });
+    const { out } = await loop(fileItem, { store, first: many });
+    const count = cards.length;
+    expect(count).toBeGreaterThan(1);
+    for (const card of cards) {
+      expect(card.digest.length).toBeLessThanOrEqual(8000);
+      expect(card.scope.length).toBeGreaterThan(0);
+    }
+    expect(cards.reduce((n, card) => n + cardLines(card.digest), 0)).toBe(out.run.findings.reduce.followUps.length);
+    expect(out.lines.join('\n')).toContain(`filed as ${count} follow-up cards`);
+    await loop(fileItem, { store, resume: true });
+    expect(fileItem).toHaveBeenCalledTimes(count);
+  });
+
+  it('part 1 landed, the others queued: a resume after the receipts expire files only the queued parts again', async () => {
+    const store = createMemoryRunStore(), filed = [];
+    const fileItem = vi.fn(async input => { filed.push(input.title); return { code: 0, lines: [JSON.stringify({ queued: true, handle: 'pid:4242' })] }; });
+    let landedSet = null;
+    const findFiledRoundCards = (input, o) => {
+      if (/part 1 of/.test(input.title)) landedSet ??= o.fingerprint;
+      return o.fingerprint === landedSet ? { num: 7001, path: 'backlog/7001-part.md' } : null;
+    };
+    await loop(fileItem, { store, first: many, findFiledRoundCards });
+    const queuedParts = [...filed];
+    expect(queuedParts.length).toBeGreaterThan(0);
+    await loop(fileItem, { store, resume: true, findFiledRoundCards });
+    expect(filed).toEqual(queuedParts);
+    await loop(fileItem, { store, resume: true, findFiledRoundCards, now: () => new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString() });
+    expect(filed).toEqual([...queuedParts, ...queuedParts]);
+    expect(filed.join()).not.toMatch(/part 1 of/);
+  });
+
+  const carded = async first => {
+    const cards = [];
+    const fileItem = vi.fn(async input => { cards.push(input); return { code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/x-${cards.length}.md` } })] }; });
+    const { out } = await loop(fileItem, { first });
+    return { cards, out };
+  };
+
+  it('a part whose findings cite no file borrows a cited place, and none is lost', async () => {
+    const uncited = Array.from({ length: 30 }, (_, i) => finding({ impactIfUnfixed: 'cosmetic', summary: `uncited issue ${i} ${'x'.repeat(260)}`,
+      file: undefined, line: undefined }));
+    const { cards, out } = await carded({ summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic' }), ...uncited] });
+    expect(cards.length).toBeGreaterThan(1);
+    expect(cards.at(-1).digest).not.toContain(`${PLAIN}:4`);
+    for (const card of cards) expect(card.scope).toBe(`we:${PLAIN}`);
+    expect(cards.reduce((n, card) => n + cardLines(card.digest), 0)).toBe(out.run.findings.reduce.followUps.length);
+  });
+
+  it('a set whose scope is too long for one card is split, and the parts together hold every file', async () => {
+    const paths = Array.from({ length: 16 }, (_, i) => `blocks/${'d'.repeat(150)}/file-${i}.ts`);
+    const { cards } = await carded({ summary: 's', findings: paths.map((file, i) => finding({ impactIfUnfixed: 'cosmetic', summary: `issue ${i}`, file })) });
+    expect(cards.length).toBeGreaterThan(1);
+    for (const card of cards) expect(card.scope.length).toBeLessThanOrEqual(2000);
+    expect(cards.flatMap(card => card.scope.split(',')).sort()).toEqual(paths.map(path => `we:${path}`).sort());
+  });
+
+  // The rule: a card's scope names only the reviewed repository; another repository's place stays on its line as text.
+  it('a finding citing another repository adds nothing to the scope', async () => {
+    const { cards } = await carded({ summary: 's', findings: [finding({ impactIfUnfixed: 'cosmetic', summary: 'local one' }),
+      finding({ impactIfUnfixed: 'cosmetic', summary: 'foreign one', file: 'plateau:src/view.ts' })] });
+    expect(cards).toHaveLength(1);
+    expect(cards[0].scope).toBe(`we:${PLAIN}`);
+    expect(cards[0].digest).toContain('`plateau:src/view.ts:4`');
+  });
+
+  it('when one part cannot be filed, only its findings go to the pool and the filed part is not filed again', async () => {
+    const store = createMemoryRunStore(), cards = [];
+    let calls = 0;
+    const fileItem = vi.fn(async input => {
+      calls += 1;
+      if (calls === 2) return { code: 1, lines: ['lane pool exhausted'] };
+      cards.push(input);
+      return { code: 0, lines: [JSON.stringify({ verdict: { rel: `backlog/x-${calls}.md` } })] };
+    });
+    const { appendLearning } = await loop(fileItem, { store, first: many });
+    const parts = calls;
+    expect(appendLearning).toHaveBeenCalledTimes(1);
+    expect(appendLearning.mock.calls[0][0].summary).not.toContain('with 30 follow-up');
+    await loop(fileItem, { store, first: many, resume: true });
+    // Only the part that failed is started again.
+    expect(fileItem).toHaveBeenCalledTimes(parts + 1);
+    expect(cards.reduce((n, card) => n + cardLines(card.digest), 0)).toBeGreaterThanOrEqual(30);
+  });
+
+  it.each([
+    ['web-everything/web-everything', 'we:'],
+    ['frontier-ui/frontierui', 'fui:'],
+    ['plateauapp/plateau-app', 'plateau:'],
+  ])('a card for %s names its places with %s, and a right prefix already there stays', (reviewed, locus) => {
+    const cards = [finding({ file: 'src/a.ts', line: 3, summary: 'see src/a.ts and src/other.ts' }), finding({ file: `${locus}src/b.ts`, line: 5 })];
+    const input = buildRoundCardsFilingInput({ repo: reviewed, pr: 7, head, decision: { rule: ROUND_CARD_RULES.NO_WAY_IN, cards } });
+    expect(input.scope).toBe(`${locus}src/a.ts,${locus}src/b.ts`);
+    expect(input.digest).toContain(`\`${locus}src/a.ts:3\``);
+    expect(input.digest).toContain(`\`${locus}src/b.ts:5\``);
+    expect(input.digest).toContain(`see ${locus}src/a.ts and ${locus}src/other.ts`);
+    for (const other of ['we:', 'fui:', 'plateau:'].filter(p => p !== locus)) expect(input.digest).not.toContain(`${other}src/`);
+  });
+
+  it('two kinds of finding at one place are two; a reworded finding is still one', () => {
+    const print = (...cards) => roundCardsFindingsFingerprint(cards);
+    const style = finding({ category: 'correctness/style' });
+    expect(print({ ...style, category: 'correctness/speed' })).not.toBe(print(style));
+    expect(print({ ...style, summary: 'worded another way' })).toBe(print(style));
+    expect(print({ ...style, category: 'correctness/Style' })).toBe(print(style));
+  });
+
+  it('a finding that was only put off goes on the follow-up card too, once', () => {
+    const readPr = args => ({ ...reader()(args), latestFix: { priorHead: 'b'.repeat(40), head, files: {} } });
+    const declaration = reviewPrOperation({ readPr, codexAdvisory: true, minNonClaudeSeats: 0 });
+    const read = shapeReadFinding(readPr({ pr: 7, repo }), { pr: 7, repo });
+    const later = finding({ summary: 'the label wraps', line: 8, disposition: 'nit', impactIfUnfixed: 'cosmetic' });
+    const v = declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: CLEAN, judgeSecurity: CLEAN, judgeAdvisory: { summary: 's', findings: [later, later] } } });
+    expect(v.deferredAdvisory.length).toBeGreaterThan(0);
+    expect(v.verdict).toBe('accept');
+    expect(v.followUps.map(f => f.summary)).toEqual(['the label wraps']);
   });
 
   it('names an owed guard on the card', async () => {

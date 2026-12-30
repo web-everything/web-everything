@@ -476,7 +476,8 @@ export async function foldOpenSingles({ lane }, {
       }
       reason = result.reason;
     } catch (error) { reason = errorReason(error); }
-    summary.notFolded.push({ pr: pr.number, reason });
+    // The `--json` output carries the kind only, as the log line does: a reason can quote command text.
+    summary.notFolded.push({ pr: pr.number, reason: failureKind(reason) });
     write(`land-prevention-card: not folded #${pr.number} — ${failureKind(reason)}\n`);
   }
   return summary;

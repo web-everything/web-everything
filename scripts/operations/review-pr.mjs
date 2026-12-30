@@ -3193,6 +3193,10 @@ export function reviewPrOperation({
           const [f] = buildPanelFindings({ [seats.find((s) => s.step === seat).lens]: [original] });
           if (!carded.has(cardKey(f))) { carded.add(cardKey(f)); followUps.push(f); }
         }
+        // Findings only put off are still findings: an accept that leaves follow-ups cards them too.
+        for (const f of deferredAdvisory) {
+          if (!carded.has(cardKey(f))) { carded.add(cardKey(f)); followUps.push(f); }
+        }
         const acceptHeld = retiredOnOneAnswer.length > 0
           && (judged === VERDICTS.ACCEPT || judged === VERDICTS.PREVENTION_OUTSTANDING);
         const verdict = acceptHeld && judged === VERDICTS.ACCEPT ? VERDICTS.NEEDS_HUMAN : judged;

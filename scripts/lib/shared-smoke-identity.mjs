@@ -10,7 +10,7 @@ export const SHARED_SMOKE_MARKER_READERS = Object.freeze({
   consumers: Object.freeze({
     'scripts/lib/daemon-job-snapshots.mjs': 'd76d13de90035010ffe59924799cf6c07987371d',
     'scripts/lib/daemon-rebuild/deps-job.mjs': '14e4eca0f3f6cd3248046924d1d0d378eaba14f7',
-    'scripts/operations/needs-you-feed.mjs': '2d839a492b30ae6b15c1904f2d2dc38a7ef7b21e',
+    'scripts/operations/needs-you-feed.mjs': 'ad8546e798258ba23d35484e30de2b34ce8a033c',
   }),
   mentionOnly: Object.freeze([
     'scripts/conveyor/__tests__/health-watch-jobs.test.mjs',

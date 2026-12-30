@@ -340,6 +340,28 @@ it('keeps round-cap operator notes in the feed while the cap still needs a perso
     .toEqual([expect.objectContaining({ pr: 5403, kind: 'at-round-limit', reason: 'round cap exhausted' })]);
 });
 
+describe('one unreadable stored entry', () => {
+  it('is stepped over: the other entries still clear and new ones are still published', () => {
+    const stored = ['o/r#NaN@abc:needs-you', 'o/r#null@abc:follow-up-findings-unfiled', 'o/r#12@abc:needs-you'];
+    const result = diffFeed(stored, [{ repo: 'o/r', pr: 13, head: 'def', kind: 'needs-you', reason: 'r' }], '2026-10-15T13:00:00Z',
+      { clearKinds: REPORT_KINDS, alsoClear: GATE_KINDS });
+    expect(result.lines.map(l => l.split(' ').slice(0, 2).join(' '))).toEqual(['NEEDS-YOU o/r#13', 'NEEDS-YOU-CLEARED o/r#12']);
+    expect(result.openKeys).toEqual(['o/r#13@def:needs-you']);
+    expect(() => diffFeed(stored, [], '2026-10-15T13:00:00Z')).not.toThrow();
+  });
+
+  it('writes one line for each stored key it drops', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'feed-dropped-'));
+    const path = join(dir, 'needs-you-events.jsonl'), log = vi.fn();
+    writeFileSync(sidecarsOf(path).state, JSON.stringify({ openKeys: ['o/r#NaN@abc:needs-you', 'o/r#null@abc:needs-you'] }));
+    const settings = { enabled: { value: true }, intervalMinutes: { value: 2 }, path: { value: path }, allowPrimary: { value: true } };
+    await runOnce({ exec: async () => JSON.stringify({ ready: [] }), settings, env: {}, log, liveGate: false,
+      checkoutRoot: join(dir, 'workspace/.lanes/we/lane-1') });
+    expect(log.mock.calls.flat().filter(l => String(l).includes('dropped an unreadable stored key'))).toHaveLength(2);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
 describe('gateReadyItems: "your review" is re-checked against the live PR (#5768)', () => {
   const repo = 'o/r';
   const head = '18088fcad0000000000000000000000000000000';
