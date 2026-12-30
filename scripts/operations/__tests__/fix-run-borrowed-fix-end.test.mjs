@@ -501,6 +501,17 @@ describe('the debt of a borrowed repair', () => {
     expect(countCompletedAdvisoryEpisodes([verdict(OLD, 10), verdict(NEW, 12), ...asComments(second.posted)])).toBe(2);
   });
 
+  it('publishes a single-episode record when identical advisory comments arrive during the repair', async () => {
+    const original = { ...verdict(OLD, 10), id: 'IC_A' };
+    const duplicates = ['IC_B', 'IC_C'].map(id => ({ ...original, id }));
+    const newer = { ...verdict(NEW, 12), id: 'IC_D' };
+    const fixture = await push({ thread: [original], during: [...duplicates, newer] });
+    const thread = [original, ...duplicates, newer, ...asComments(fixture.posted)];
+    expect(fixture.posted).toContain(buildOvertakenRepairComment({ actor: 'fixture-fixer', noteKey: advisoryNoteKey(original) }));
+    expect(countCompletedAdvisoryEpisodes(thread)).toBe(1);
+    expect(plan(NEW, thread).dispatch.filter(row => row.kind === 'fix')).toHaveLength(1);
+  });
+
   describe('paid for an ordinary fixer', () => {
     const pay = async (options = {}) => {
       const thread = options.thread ?? [verdict(OLD, 10)];

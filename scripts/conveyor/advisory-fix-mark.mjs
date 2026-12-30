@@ -124,9 +124,15 @@ export function buildAdvisoryFixComment({ actor = 'conveyor fix agent' } = {}) {
  *  an accept carried forward takes it for a machine note. */
 export const OVERTAKEN_REPAIR_MARKER = '🔔 conveyor — repair of an earlier advisory note, counted';
 
-/** Pure: what tells one advisory note from any other. */
-export function advisoryNoteKey(c) {
+/** The pre-ID key remains readable for repair records already posted on a thread. */
+function legacyAdvisoryNoteKey(c) {
   return createHash('sha256').update(`${c?.createdAt}\n${c?.body}`).digest('hex');
+}
+
+/** Pure: distinct comment IDs remain distinct even when the timestamp and body coincide. */
+export function advisoryNoteKey(c) {
+  if (c?.id == null || c.id === '') return legacyAdvisoryNoteKey(c);
+  return createHash('sha256').update(JSON.stringify([c.id, c.createdAt, c.body])).digest('hex');
 }
 
 /** Pure: the record that the note `noteKey` names had its repair. */
@@ -219,9 +225,21 @@ export function countCompletedAdvisoryEpisodes(comments) {
     if (!body.startsWith(OVERTAKEN_REPAIR_MARKER) || !isTrustedMarkerAuthor(c)) return [];
     return /<!-- advisory-note: ([a-f0-9]{64}) -->/.exec(body)?.[1] ?? [];
   }));
+  // A retry after the key upgrade may publish the ID-specific form of a legacy record. Prefer the
+  // precise identity anywhere in the duplicate group, rather than charging its ambiguous alias too.
+  for (const index of noteIndices) {
+    const key = advisoryNoteKey(comments[index]);
+    const legacyKey = legacyAdvisoryNoteKey(comments[index]);
+    if (key !== legacyKey && overtaken.has(key)) overtaken.delete(legacyKey);
+  }
   let completed = 0;
   for (let k = 0; k < noteIndices.length; k += 1) {
-    if (overtaken.has(advisoryNoteKey(comments[noteIndices[k]]))) { completed += 1; continue; }
+    const note = comments[noteIndices[k]];
+    // Consume records once: old keys (and ID-less reads) can ambiguously name several notes. Repeated
+    // publication of the same record still pays only one episode, including when both key formats exist.
+    const recorded = overtaken.delete(advisoryNoteKey(note));
+    const legacyRecorded = overtaken.delete(legacyAdvisoryNoteKey(note));
+    if (recorded || legacyRecorded) { completed += 1; continue; }
     const start = noteIndices[k] + 1;
     const end = k + 1 < noteIndices.length ? noteIndices[k + 1] : comments.length;
     for (let j = start; j < end; j += 1) {

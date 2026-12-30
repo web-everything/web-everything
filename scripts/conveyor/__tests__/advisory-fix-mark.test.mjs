@@ -6,6 +6,7 @@
  *   (automation or the repo operator) counts at all; no test file existed for this counter before this item.
  */
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import standDown3507 from './fixtures/stand-down-3507.json';
 import { FIX_BEGIN_MARKER, FIX_END_MARKER } from '../fix-procedure.mjs';
 import { REARM_COMMENT_MARKER } from '../rearm-review.mjs';
@@ -34,6 +35,41 @@ describe('a repair of a note that a newer one overtook', () => {
     expect(countCompletedAdvisoryEpisodes(thread)).toBe(1);
     expect(countAdvisoryFixComments(thread)).toBe(0);
     expect(isLatestAdvisoryFindingAddressed(thread)).toBe(false);
+  });
+
+  it('binds each repair to its comment ID when bodies and timestamps coincide', () => {
+    const notes = ['IC_A', 'IC_B', 'IC_C'].map(id => ({ ...older, id }));
+    const repaired = note => ({ body: buildOvertakenRepairComment({ noteKey: advisoryNoteKey(note) }), author: AUTOMATION });
+    expect(new Set(notes.map(advisoryNoteKey)).size).toBe(3);
+    const oneRepair = [repaired(notes[1])];
+    const thread = [...notes, newer, ...oneRepair, ...oneRepair];
+    expect(countCompletedAdvisoryEpisodes(thread)).toBe(1);
+    expect(countCompletedAdvisoryEpisodes([...thread, repaired(notes[0])])).toBe(2);
+    expect(countCompletedAdvisoryEpisodes([...thread, repaired(notes[0]), repaired(notes[2])])).toBe(3);
+    expect(isLatestAdvisoryFindingAddressed(thread)).toBe(false);
+  });
+
+  it('uses an ambiguous ID-less repair key for at most one episode', () => {
+    expect(countCompletedAdvisoryEpisodes([older, { ...older }, { ...older }, newer, record(), record()])).toBe(1);
+  });
+
+  it('keeps pre-ID records counted once after comment IDs become available', () => {
+    const notes = ['IC_A', 'IC_B', 'IC_C'].map(id => ({ ...older, id }));
+    const legacyKey = createHash('sha256').update(`${older.createdAt}\n${older.body}`).digest('hex');
+    const legacy = { body: buildOvertakenRepairComment({ noteKey: legacyKey }), author: AUTOMATION };
+    expect(countCompletedAdvisoryEpisodes([...notes, newer, legacy, legacy])).toBe(1);
+    for (const note of notes) {
+      const current = { body: buildOvertakenRepairComment({ noteKey: advisoryNoteKey(note) }), author: AUTOMATION };
+      expect(countCompletedAdvisoryEpisodes([...notes, newer, legacy, current])).toBe(1);
+    }
+  });
+
+  it('does not spend another episode for an unknown or untrusted ID-specific record', () => {
+    const note = { ...older, id: 'IC_A' };
+    const other = { ...older, id: 'IC_missing' };
+    const body = buildOvertakenRepairComment({ noteKey: advisoryNoteKey(other) });
+    const forged = { body: buildOvertakenRepairComment({ noteKey: advisoryNoteKey(note) }), author: { login: 'fixture-stranger' } };
+    expect(countCompletedAdvisoryEpisodes([note, newer, { body, author: AUTOMATION }, forged])).toBe(0);
   });
 
   it('counts its note once when a mark is there too', () => {
