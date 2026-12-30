@@ -1765,7 +1765,7 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
   if (prior.findings === undefined && redTeamCommentPosted(io.listComments({ pr, repo }), pr, rev)) {
     return { status: 'already-ran', reason: `a completed red-team seat row already exists for #${pr} at ${rev.slice(0, 12)}` };
   }
-  if (!Array.isArray(prior.findings)) {
+  if (!Array.isArray(prior.findings) || !prior.findings.every(isObject)) {
     return { status: 'error', reason: 'completed red-team row has unreadable findings; inspect stored evidence — no call launched' };
   }
   const confirmedCount = (prior.findings ?? []).filter(f => f?.confirmedByRecheck === true).length;

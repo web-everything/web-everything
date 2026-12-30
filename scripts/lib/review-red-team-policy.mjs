@@ -80,15 +80,50 @@ const heldByDetail = r => !(Number.isSafeInteger(r.findingsCount) && r.findingsC
     && !(r.recheckStatus === 'not-needed' && Array.isArray(r.findings) && !r.findings.length))
   || (r.findings !== undefined && (!Array.isArray(r.findings) || r.findings.some(mayBeBreak)));
 
-/** A finished row with no recorded break that does not hold up as it stands: its count and list differ, or its list is
- *  empty without saying in full that nothing was found. Nothing is published from it; the pass is unfinished. A row
- *  without a readable list, with a recorded break, of a ruled rerun, or with a count or verdict that cannot be read as
- *  harmless is left to the resume's own checks: they publish nothing from unreadable evidence and run nothing again. PURE. */
+const isBoolean = v => typeof v === 'boolean';
+const isFalse = v => v === false;
+const writtenText = v => isText(v) && v.length <= STORED_TEXT_LIMIT;
+const knownClass = v => FINDING_CLASSES.includes(v);
+
+/** Every field a stored finding may hold, whatever it answers, as the writer stores it. Resume publishes a fixed list of
+ *  fields and normalizes their values, so anything else could be lost on the way to the comment. */
+const WRITTEN_FINDING = {
+  summary: writtenText, category: writtenText, file: writtenText, line: Number.isInteger, impactIfUnfixed: writtenText,
+  failure_scenario: writtenText, classBasis: writtenText, recheckReason: writtenText, reportedSecurityClass: writtenText,
+  confirmedByRecheck: isBoolean, couldBeSecurity: isBoolean, securityReachableToday: isBoolean, confirmedByClaude: isBoolean,
+  confirmed: isFalse, unverifiable: isFalse, findingClass: knownClass,
+  recheckOutcome: v => v === 'not confirmed' || v === 'unverifiable',
+  filesRead: v => Array.isArray(v) && Array.from(v).every(repoPath),
+  alsoClasses: v => Array.isArray(v) && Array.from(v).every(knownClass),
+};
+/** These two answer a question, so `null` is a damaged answer; in any other field it says the value is absent. */
+const NEVER_NULL = ['confirmedByRecheck', 'couldBeSecurity'];
+
+/** May this finding be published from a stored row without saying more than the row does? A field may be missing (an
+ *  older writer), but a finding that says "no" about security must carry what that "no" is published with. PURE. */
+const publishableAsStored = f => Object.entries(f).every(([key, v]) => v === undefined || (v === null && !NEVER_NULL.includes(key))
+    || (Object.hasOwn(WRITTEN_FINDING, key) && WRITTEN_FINDING[key](v)))
+  && !(f.alsoClasses?.length && !f.findingClass)
+  && (f.couldBeSecurity !== false || (f.confirmedByRecheck === false && !f.reportedSecurityClass
+    && named(f.summary) && named(f.category) && f.category !== 'uncategorised'));
+
+/** A list that is not empty holds up: every finding publishes as it stands, and the row-level values resume would fill
+ *  in are not made up (a `null` second check reads as `ok`, and a published "no", which needs the refuting reason, needs
+ *  the recorded miss count of 0). PURE. */
+const listHoldsUp = r => r.findings.every(publishableAsStored) && r.recheckStatus !== null
+  && (r.confirmedMissCount === 0 || !r.findings.some(f => f.couldBeSecurity === false && f.recheckReason === REFUTED));
+
+/** A finished row with no recorded break that does not hold up as it stands: its count and list differ, a finding is not
+ *  in the form the writer stores, or its list is empty without saying in full that nothing was found. Nothing is
+ *  published from it; the pass is unfinished. A row without a readable list, with a recorded break, of a ruled rerun, or
+ *  with a count or verdict that cannot be read as harmless is left to the resume's own checks: they publish nothing from
+ *  unreadable evidence and run nothing again. PURE. */
 export const redTeamRowUnfinished = r => Array.isArray(r?.findings)
   && !((r.confirmedMissCount !== undefined && r.confirmedMissCount !== 0) || ![undefined, null, 'accept'].includes(r.foldedVerdict)
     || r.findings.some(f => f?.confirmedByRecheck === true) || r.ruledResult != null || !r.findings.every(plainObject))
   && !(r.findingsCount === r.findings.length
-    && (r.findings.length > 0 || (!heldByDetail(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept')));
+    && (r.findings.length > 0 ? listHoldsUp(r)
+      : !heldByDetail(r) && r.confirmedMissCount === 0 && r.foldedVerdict === 'accept'));
 
 /** THE question "is this pass finished and whole?", for one seat row. Planner, guard and resume all ask it. PURE. */
 export const finishedWholeRedTeamSeat = row => completedRedTeamSeat(row) && !redTeamRowUnfinished(row);

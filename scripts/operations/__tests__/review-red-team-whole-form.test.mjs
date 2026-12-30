@@ -335,3 +335,70 @@ describe('an unfinished pass gets one more pass', () => {
       expect(priorRedTeamRow(w.records, PR, REV, REPO)).toBe(w.records[0]);
     });
 });
+
+// Resume publishes a fixed list of fields; a row it would drop or rewrite something from is no finished pass.
+const one = finding => () => row({ findings: [finding] });
+const malformed = [
+  ['an extra field', one({ ...stored, note: 'a security concern that was not checked' })],
+  ['"confirmed" beside "not confirmed"', one({ ...stored, confirmed: true })],
+  ['"unverifiable" beside "not confirmed"', one({ ...stored, unverifiable: true })],
+  ['a re-check flag as text', one({ ...stored, confirmedByRecheck: 'true' })],
+  ['a "no" without the re-check flag', one(without(stored, 'confirmedByRecheck'))],
+  ['an unknown outcome', one({ ...stored, recheckOutcome: 'maybe' })],
+  ['"confirmed" outcome without the flag', one({ ...stored, recheckOutcome: 'confirmed' })],
+  ['one bad path among good ones', one({ ...stored, filesRead: ['a.ts', '../x'] })],
+  ['an unknown extra class', one({ ...stored, findingClass: 'live-reproduced', alsoClasses: ['open-door'] })],
+  ['an extra class without a class', one({ ...stored, alsoClasses: ['live-reproduced'] })],
+  ['a security flag as text', one({ ...stored, securityReachableToday: 'yes' })],
+  ['a reported security class beside "no"', one({ ...stored, reportedSecurityClass: 'security-reachable-today' })],
+  ['a line as text', one({ ...stored, line: '1' })],
+  ['a basis that is no text', one({ ...stored, classBasis: { note: 'x' } })],
+  ['text longer than the writer stores', one({ ...stored, failure_scenario: 'x'.repeat(601) })],
+  ['no category beside "no"', one(without(stored, 'category'))],
+  ['a null second check', () => row({ recheckStatus: null })],
+  ['no miss count beside a published "no"', () => without(row({ findings: [rendered] }), 'confirmedMissCount')],
+];
+
+describe('a malformed nonempty row is no finished pass', () => {
+  it.each(malformed)('%s: nothing is published and one fresh pass runs', async (_name, makeRow) => {
+    const w = world({ records: [makeRow()] });
+    expect(priorRedTeamRow(w.records, PR, REV, REPO)).toBeNull();
+    expect(w.plan()).toMatchObject({ mode: 'fresh', retry: true });
+    expect(w.posted).toEqual([]);
+    expect(await w.run({ redTeamMode: 'fresh' })).toMatchObject({ status: 'ran' });
+    expect(w.asked).toHaveBeenCalledTimes(1);
+  });
+
+  it('a list holding something that is no finding is not published', async () => {
+    const w = world({ records: [row({ findings: ['x'] })] });
+    expect((await w.run()).status).toBe('error');
+    expect(w.asked).not.toHaveBeenCalled();
+    expect(w.posted).toEqual([]);
+  });
+});
+
+describe('an honest row that does not say "no" is still published, never rerun', () => {
+  it.each([
+    ['possible security', one({ ...stored, couldBeSecurity: true })],
+    ['unverifiable with no file read', one({ ...stored, recheckOutcome: 'unverifiable', filesRead: [] })],
+    ['a failed second check', () => row({ recheckStatus: 'error', findings: [{ ...stored, couldBeSecurity: true, recheckOutcome: 'unverifiable', filesRead: [] }] })],
+    ['dropped findings', () => row({ droppedFindings: 1 })],
+    ['a legacy finding with no security answer', one({ summary: 's', filesRead: ['a.ts'] })],
+  ])('%s', async (_name, makeRow) => {
+    const w = world({ records: [makeRow()] });
+    expect(await w.run()).toMatchObject({ status: 'resumed' });
+    expect(w.asked).not.toHaveBeenCalled();
+    expect(commentNo(w.posted[0])).toBe(false);
+  });
+
+  it.each([
+    ['a security finding', [{ ...found, summary: 'an auth bypass', findingClass: 'live-reproduced', classBasis: 'read' }], 'changes'],
+    ['a finding with an extra class', [{ ...found, findingClass: 'live-reproduced', classBasis: 'read' }], 'changes'],
+    ['an unclassified finding', [{ ...found, findingClass: 'live-reproduced', classBasis: '' }], 'changes'],
+  ])('the real writer\'s row for %s is finished', async (_name, findings, verdict) => {
+    const w = world({ records: [], verdict, findings });
+    expect((await w.run()).status).toBe('ran');
+    expect(priorRedTeamRow(JSON.parse(JSON.stringify(w.records)), PR, REV, REPO)).not.toBeNull();
+    expect(priorRedTeamRow(w.records, PR, REV, REPO)).toBe(w.records[0]);
+  });
+});
