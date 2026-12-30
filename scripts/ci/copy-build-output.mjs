@@ -5,12 +5,15 @@
 //   node scripts/ci/copy-build-output.mjs site <output> <new folder>      the built site
 //   node scripts/ci/copy-build-output.mjs images <output> <folder>        the screenshots: PNG files, one level
 //
-// Only folders and regular files are taken. A refusal ends the job. No file name and no content is ever printed.
+// Only folders and regular files are taken. A screenshot is taken only under the name of a page of
+// tests/visual/pages.json in this program's own checkout, and only as a whole PNG with picture chunks alone.
+// A refusal ends the job. No file name and no content is ever printed.
 import {
-  closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, realpathSync,
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, opendirSync, openSync, readFileSync, writeFileSync, realpathSync,
 } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { crc32, inflateSync } from 'node:zlib';
 
 const MIB = 1024 * 1024;
 export const LIMITS = Object.freeze({ entries: 100_000, fileBytes: 100 * MIB, totalBytes: 2048 * MIB, depth: 32 });
@@ -19,8 +22,74 @@ export const LIMITS = Object.freeze({ entries: 100_000, fileBytes: 100 * MIB, to
 // from the clean checkout.
 export const STEERING_NAMES = Object.freeze(['_headers', '_redirects', '_worker.js', '_routes.json', '.assetsignore', '.wrangler']);
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PAGES = fileURLToPath(new URL('../../tests/visual/pages.json', import.meta.url));
+const MAX_PIXELS = 64_000_000;
+/** Bytes per pixel of the two colour types a screenshot has: RGB and RGBA. */
+const CHANNELS = { 2: 3, 6: 4 };
+/** The chunks that may stand between the header and the picture data, each once, with its one length. */
+const EXTRA_CHUNKS = { sRGB: () => 1, gAMA: () => 4, cHRM: () => 32, pHYs: () => 9, sBIT: channels => channels };
 
 export class Refused extends Error {}
+
+/** The file names the screenshots of the listed pages have. */
+export function screenshotNames(pagesFile = PAGES) {
+  const { pages } = JSON.parse(readFileSync(pagesFile, 'utf8'));
+  return new Set(pages.filter(page => /^[a-z0-9][a-z0-9-]*$/.test(page.name)).map(page => `${page.name}-chromium-linux.png`));
+}
+
+/**
+ * Whether `data` is one whole PNG and nothing more: known chunks with right lengths and checksums, picture data that
+ * fills the stated size exactly, and the end mark as the last bytes. Text chunks are not among the known ones.
+ */
+export function isWholePng(data) {
+  if (!data.subarray(0, PNG.length).equals(PNG)) return false;
+  let header;
+  let ended = false;
+  let dataDone = false;
+  const seen = new Set();
+  const picture = [];
+  let at = PNG.length;
+  while (at < data.length) {
+    if (ended || at + 12 > data.length) return false;
+    const length = data.readUInt32BE(at);
+    const next = at + 12 + length;
+    if (next > data.length || crc32(data.subarray(at + 4, next - 4)) !== data.readUInt32BE(next - 4)) return false;
+    const type = data.toString('latin1', at + 4, at + 8);
+    const body = data.subarray(at + 8, next - 4);
+    if (!header) {
+      if (type !== 'IHDR' || length !== 13) return false;
+      header = { width: body.readUInt32BE(0), height: body.readUInt32BE(4), channels: CHANNELS[body[9]] };
+      // Eight bits a channel, the one compression and filter method, not interlaced.
+      if (!header.channels || body[8] !== 8 || body[10] || body[11] || body[12]) return false;
+      if (!header.width || !header.height || header.width * header.height > MAX_PIXELS) return false;
+    } else if (type === 'IDAT') {
+      if (dataDone) return false;
+      picture.push(body);
+    } else {
+      if (picture.length) dataDone = true;
+      if (type === 'IEND') {
+        if (length) return false;
+        ended = true;
+      } else {
+        if (!Object.hasOwn(EXTRA_CHUNKS, type) || seen.has(type) || picture.length) return false;
+        if (length !== EXTRA_CHUNKS[type](header.channels)) return false;
+        seen.add(type);
+      }
+    }
+    at = next;
+  }
+  if (!ended || !picture.length) return false;
+  const row = 1 + header.width * header.channels;
+  const packed = Buffer.concat(picture);
+  try {
+    const { buffer, engine } = inflateSync(packed, { info: true, maxOutputLength: row * header.height });
+    if (engine.bytesWritten !== packed.length || buffer.length !== row * header.height) return false;
+    for (let line = 0; line < buffer.length; line += row) if (buffer[line] > 4) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
 
 /** Why a name is not taken, or null. */
 export function refusedName(name) {
@@ -50,10 +119,20 @@ export function copyOutput(mode, from, to, limits = LIMITS) {
   if (there && !images) throw new Refused('the target folder is there already');
   if (there && !there.isDirectory()) throw new Refused('the target is not a folder');
   if (!there) mkdirSync(target);
+  const known = images ? screenshotNames() : undefined;
   let entries = 0;
   let bytes = 0;
+  // One name at a time, so that no folder is listed whole before the count is checked.
+  function* namesIn(dir) {
+    const folder = opendirSync(dir);
+    try {
+      for (let entry = folder.readSync(); entry !== null; entry = folder.readSync()) yield entry.name;
+    } finally {
+      folder.closeSync();
+    }
+  }
   const walk = (dir, into, depth) => {
-    for (const name of readdirSync(dir)) {
+    for (const name of namesIn(dir)) {
       const why = refusedName(name);
       if (why) throw new Refused(why);
       if (++entries > limits.entries) throw new Refused('too many files and folders');
@@ -65,7 +144,7 @@ export function copyOutput(mode, from, to, limits = LIMITS) {
         mkdirSync(join(into, name));
         walk(path, join(into, name), depth + 1);
       } else if (stat.isFile()) {
-        if (images && !/^[A-Za-z0-9][\w.-]*\.png$/.test(name)) throw new Refused('a file that is not a screenshot');
+        if (images && !known.has(name)) throw new Refused('a file that is not a screenshot');
         const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
         try {
           const open = fstatSync(fd);
@@ -74,7 +153,7 @@ export function copyOutput(mode, from, to, limits = LIMITS) {
           bytes += open.size;
           if (bytes > limits.totalBytes) throw new Refused('too many bytes in all');
           const data = readFileSync(fd);
-          if (images && !data.subarray(0, PNG.length).equals(PNG)) throw new Refused('a file that is not a screenshot');
+          if (images && !isWholePng(data)) throw new Refused('a file that is not a screenshot');
           const destination = join(into, name);
           const old = images ? statOrNone(destination) : undefined;
           if (old && !old.isFile()) throw new Refused('a link or a special file where a screenshot goes');
