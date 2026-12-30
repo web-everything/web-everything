@@ -374,17 +374,24 @@ describe('one unreadable stored entry', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('cleans and cuts a dropped key before it is logged', async () => {
+  it('logs only the position and type or length of a dropped key, never its content', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'feed-dropped-long-'));
     const path = join(dir, 'needs-you-events.jsonl'), log = vi.fn();
-    writeFileSync(sidecarsOf(path).state, JSON.stringify({ openKeys: [`o/r#NaN\u0007\n@${'a'.repeat(400)}:needs-you`] }));
+    // Made-up values only.
+    const texts = ['password = "made up value"', 'token_x=madeupvalue', 'o/r#NaN@line one\nmade up line two:needs-you', 'key=madeupva'];
+    const objects = [{ secret: 'made up value' }, ['token_x=madeupvalue'], 7, null];
+    const openKeys = ['o/r#12@abc:needs-you', ...texts, ...objects];
+    writeFileSync(sidecarsOf(path).state, JSON.stringify({ openKeys }));
     const settings = { enabled: { value: true }, intervalMinutes: { value: 2 }, path: { value: path }, allowPrimary: { value: true } };
     await runOnce({ exec: async () => JSON.stringify({ ready: [] }), settings, env: {}, log, liveGate: false,
       checkoutRoot: join(dir, 'workspace/.lanes/we/lane-1') });
-    const prefix = 'needs-you-feed: dropped an unreadable stored key: ';
-    const [line] = log.mock.calls.flat().map(String).filter(l => l.startsWith(prefix));
-    expect(line.slice(prefix.length)).toBe(`o/r#NaN  @${'a'.repeat(190)}`);
-    expect(line.slice(prefix.length)).toHaveLength(200);
+    const lines = log.mock.calls.flat().map(String).filter(l => l.includes('dropped an unreadable stored key'));
+    const say = rest => `needs-you-feed: dropped an unreadable stored key: ${rest}`;
+    expect(lines.sort()).toEqual([
+      ...texts.map((t, i) => say(`position ${i + 1}, text of length ${t.length}`)),
+      ...['object', 'array', 'number', 'null'].map((type, i) => say(`position ${i + 5}, type ${type}`)),
+    ].sort());
+    expect(lines.join('\n')).not.toMatch(/made up|madeup/);
     rmSync(dir, { recursive: true, force: true });
   });
 });

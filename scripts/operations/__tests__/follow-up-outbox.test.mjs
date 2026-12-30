@@ -8,13 +8,15 @@ import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { roundCardsHeadMarker } from '../../lib/review-loop-policy.mjs';
+import { buildRoundCardsFilingInput, roundCardsFindingKeys, roundCardsHeadMarker, roundCardsHeldKeys } from '../../lib/review-loop-policy.mjs';
+import { parseFilingItems, reduceFilingInput } from '../../lib/card-dedupe.mjs';
+import { withReadSink } from '../../lib/review-speculative-red-team.mjs';
 import { createFileOutbox, outboxAt, outboxKey } from '../../lib/follow-up-outbox.mjs';
 import { createRegistry } from '../registry.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
 import { judgeOutcome } from '../cli-adapter.mjs';
 import { REVIEW_EFFECTS, reviewPrOperation } from '../review-pr.mjs';
-import { findFiledRoundCardsCard, runReviewLoopOnce } from '../review-loop-cli.mjs';
+import { createReviewPassPrReader, findFiledRoundCardsCard, runReviewLoopOnce } from '../review-loop-cli.mjs';
 import { runLandPreventionCardCli } from '../land-prevention-card.mjs';
 import { spawnPreventionLandingJob } from '../../lib/prevention-landing-job.mjs';
 
@@ -181,13 +183,13 @@ describe('what the outbox promises', () => {
 
 /** One start of the loop over a shared run store and record folder, as process `pid`. */
 async function loop({ store, fileItem, pid = 100, id = 'review-pr-o1', resume = null, outbox = open(pid), label, publishNeedsYou = vi.fn(), findHeld = () => [], answer = null, failing = null, first = BLOCKING,
-  findFiled = () => null, thread = () => ({ headRefOid: head, comments: [] }), log = () => {} }) {
-  const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
+  findFiled = () => null, thread = () => ({ headRefOid: head, comments: [] }), log = () => {}, pr = 1234, extra = {} }) {
+  const declaration = reviewPrOperation({ readPr: input => ({ ...reader()(input), ...extra }), minNonClaudeSeats: 0 });
   const registry = createRegistry();
   registry.register(declaration);
   const seen = [];
   let calls = 0;
-  const out = await runReviewLoopOnce({ declaration, registry, argv: resume ? [`--resume=${resume}`, ...(answer ? [`--answer=${answer}`] : [])] : ['--pr=1234', `--repo=${repo}`], store,
+  const out = await runReviewLoopOnce({ declaration, registry, argv: resume ? [`--resume=${resume}`, ...(answer ? [`--answer=${answer}`] : [])] : [`--pr=${pr}`, `--repo=${repo}`], store,
     outbox, fileItem, publishNeedsYou, appendLearning: vi.fn(), mintRunId: () => id,
     sinks: Object.fromEntries(Object.values(REVIEW_EFFECTS).map(type => [type, async () => {
       if (type === REVIEW_EFFECTS.LABEL && label) await label();
@@ -496,8 +498,81 @@ describe('a queued receipt kept before the outbox', () => {
   });
 });
 
+describe('a start that files for an earlier run', () => {
+  it.each([['of the same request', 1234], ['of another request', 99]])('never sinks the read of an earlier run %s', async (_name, pr) => {
+    const plain = createMemoryRunStore();
+    await loop({ store: plain, fileItem: filed(), outbox: { ...open(100), claim: () => { throw new Error('killed'); } } });
+    processes = new Map([[300, 'start-c']]);
+    const sunk = [];
+    const store = withReadSink(plain, '/tmp/sink.json', { request: { pr, repo }, write: (_p, t) => sunk.push(JSON.parse(t)) });
+    const fileItem = filed();
+    await restart({ store, fileItem, id: 'review-pr-o2', first: CLEAN, pr });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(sunk.map(s => [s.runId, Number(s.pr)])).toEqual([['review-pr-o2', pr]]);
+    expect(plain.read('review-pr-o1').input.roundCardsParts).toHaveLength(1);
+  });
+});
+
+describe('a refused claim counts only the job that holds it', () => {
+  const extra = { roundBudget: 3, reviewRound: 4 };
+
+  it('a dead job\'s receipt is no card while the replacement has started no job', async () => {
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0');
+    const store = createMemoryRunStore();
+    processes.set(2001, 'start-job');
+    const first = await loop({ store, extra, fileItem: queued(2001), failing: REVIEW_EFFECTS.LABEL });
+    expect(first.seen).not.toContain(REVIEW_EFFECTS.LABEL);
+    expect(records()).toMatchObject([{ claim: { pid: 2001 } }]);
+    // The job dies; another start takes the claim and has not started its job yet.
+    processes = new Map([[200, 'start-b'], [300, 'start-c']]);
+    let release, entered;
+    const gate = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => { entered = resolve; });
+    const replacement = loop({ store, extra, pid: 200, id: 'review-pr-o2',
+      fileItem: vi.fn(async () => { entered(); await gate; return { code: 1, lines: ['lane pool exhausted'] }; }) });
+    await started;
+    const fileItem = filed();
+    const { out, seen } = await loop({ store, extra, pid: 300, id: 'review-pr-o3', fileItem });
+    release();
+    const other = await replacement;
+    expect(out.lines.join('\n')).toContain('another start is filing this card');
+    expect(seen).not.toContain(REVIEW_EFFECTS.LABEL);
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(other.seen).not.toContain(REVIEW_EFFECTS.LABEL);
+  });
+
+  it('after an accept, a claim with no started job leaves the card owed, not queued', async () => {
+    processes.set(200, 'start-b');
+    const real = open(100);
+    const fileItem = filed();
+    const { out } = await loop({ store: createMemoryRunStore(), fileItem,
+      outbox: { ...real, claim: (ident, runId, o) => { open(200).claim(ident, 'r-other'); return real.claim(ident, runId, o); } } });
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(out.lines.join('\n')).toContain('1 of 1 follow-up cards are still owed');
+    expect(records()).toHaveLength(1);
+  });
+});
+
+describe('a finding dropped as tracked takes its id with it', () => {
+  it('the reduced card holds the id of the finding it kept and not of the other', () => {
+    const cards = [{ summary: 'first one', file: PLAIN, line: 4 }, { summary: 'second one', file: PLAIN, line: 40 }];
+    const keys = roundCardsFindingKeys(cards);
+    const input = buildRoundCardsFilingInput({ repo, pr: 1234, head, keys, decision: { rule: 'round-budget', round: 4, k: 3, cards } });
+    const items = parseFilingItems(input.digest);
+    expect(items).toHaveLength(2);
+    const held = digest => roundCardsHeldKeys(`# T\n\n${digest}\n`);
+    expect(held(input.digest)).toEqual(keys);
+    const reduced = reduceFilingInput(input, [items[1]], [{ item: items[0], card: { id: 'x1y2z3' } }]);
+    expect(held(reduced.digest)).toEqual([keys[1]]);
+    expect(reduced.digest).not.toContain(keys[0]);
+  });
+});
+
 describe('an accept that reached GitHub and was not noted', () => {
-  const stamp = (login, sha = head) => () => ({ headRefOid: head, comments: [{ author: { login }, body: `<!-- reviewed-sha: ${sha} -->` }] });
+  const LABELLED = { labels: [{ name: 'review:accepted' }] };
+  const stamp = (login, sha = head, live = LABELLED) => () => ({ headRefOid: head, ...live,
+    comments: [{ author: { login }, body: `<!-- reviewed-sha: ${sha} -->` }] });
+  const merged = oid => stamp('web-everything', head, { state: 'MERGED', headRefOid: oid, labels: [] });
   const unreadable = () => { throw new Error('password = "made up value"\ntoken_x=madeupva'); };
 
   it.each([
@@ -506,6 +581,10 @@ describe('an accept that reached GitHub and was not noted', () => {
     ['files nothing for an accept the thread does not show', () => ({ headRefOid: head, comments: [] }), 0],
     ['does not take the marker of another account', stamp('mallory'), 0],
     ['does not take the marker of another commit', stamp('web-everything', 'b'.repeat(40)), 0],
+    ['does not take a marker alone: the label comes after it', stamp('web-everything', head, { labels: [{ name: 'review:pending' }] }), 0],
+    ['does not take a marker whose request shows nothing', stamp('web-everything', head, {}), 0],
+    ['takes a marker on a request merged with this head', merged(head), 1],
+    ['does not take a marker on a request merged with another head', merged('b'.repeat(40)), 0],
   ])('%s', async (_name, thread, filings) => {
     const store = createMemoryRunStore();
     await loop({ store, fileItem: filed(), failing: REVIEW_EFFECTS.LABEL });
@@ -517,6 +596,23 @@ describe('an accept that reached GitHub and was not noted', () => {
     expect(records()).toHaveLength(1 - filings);
     expect(said.join('\n').includes('stays owed')).toBe(thread === unreadable);
     expect(said.join('\n')).not.toMatch(/made up|madeupva/);
+  });
+});
+
+describe('the acceptance read of the recovery', () => {
+  it('asks for state and labels only when the recovery asks', () => {
+    const asked = [];
+    const exec = vi.fn((_cmd, args) => {
+      asked.push(args.at(-1));
+      return JSON.stringify(args.at(-1).startsWith('state')
+        ? { state: 'MERGED', labels: [{ name: 'a' }], headRefOid: head } : { headRefOid: head, body: 'b', createdAt: 'd' });
+    });
+    const read = createReviewPassPrReader({ exec, readComments: () => [] });
+    const plain = read({ repo, pr: 7 }, { refreshHead: true });
+    expect(plain).not.toHaveProperty('state');
+    expect(read({ repo, pr: 7 }, { refreshHead: true, acceptState: true }))
+      .toMatchObject({ state: 'MERGED', labels: [{ name: 'a' }], headRefOid: head });
+    expect(asked).toEqual(['headRefOid,body,createdAt', 'headRefOid,body,createdAt', 'state,labels,headRefOid']);
   });
 });
 

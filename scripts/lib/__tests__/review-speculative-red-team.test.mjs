@@ -44,7 +44,7 @@ describe('the loop\'s read sink', () => {
     const written = [];
     const writes = [];
     const store = { write: (run) => { writes.push(run.id); return 'ok'; }, read: (id) => id };
-    const s = withReadSink(store, '/tmp/sink.json', { write: (p, t) => written.push([p, JSON.parse(t)]) });
+    const s = withReadSink(store, '/tmp/sink.json', { request: { pr: '5', repo: 'o/r' }, write: (p, t) => written.push([p, JSON.parse(t)]) });
     expect(s.write({ id: 'r1', input: { pr: 5, repo: 'o/r' }, findings: {} })).toBe('ok');
     expect(written).toEqual([]);
     s.write({ id: 'r1', input: { pr: 5, repo: 'o/r' }, findings: { read: { netBasis: { rev: 'a' } } } });
@@ -57,8 +57,29 @@ describe('the loop\'s read sink', () => {
   it('no sink → the store itself; a failing sink write never fails the review', () => {
     const store = { write: () => 'ok' };
     expect(withReadSink(store, null)).toBe(store);
-    const s = withReadSink(store, '/tmp/sink.json', { write: () => { throw new Error('disk full'); } });
-    expect(s.write({ findings: { read: {} } })).toBe('ok');
+    const s = withReadSink(store, '/tmp/sink.json', { request: { pr: 5, repo: 'o/r' }, write: () => { throw new Error('disk full'); } });
+    expect(s.write({ input: { pr: 5, repo: 'o/r' }, findings: { read: {} } })).toBe('ok');
+  });
+
+  it('sinks only the read of the named request: another one is stored, not sunk, and uses up nothing', () => {
+    const written = [];
+    const writes = [];
+    const store = { write: (run) => { writes.push(run.id); } };
+    const s = withReadSink(store, '/tmp/sink.json', { request: { pr: 5, repo: 'o/r' }, write: (p, t) => written.push(JSON.parse(t).runId) });
+    const read = { netBasis: { rev: 'a' } };
+    s.write({ id: 'other-pr', input: { pr: 6, repo: 'o/r' }, findings: { read } });
+    s.write({ id: 'other-repo', input: { pr: 5, repo: 'o/x' }, findings: { read } });
+    s.write({ id: 'mine', input: { pr: 5, repo: 'o/r' }, findings: { read } });
+    expect(writes).toEqual(['other-pr', 'other-repo', 'mine']);
+    expect(written).toEqual(['mine']);
+    expect(s.unsunk).toBe(store);
+  });
+
+  it('a start that names no request sinks nothing', () => {
+    const written = [];
+    const s = withReadSink({ write: () => {} }, '/tmp/sink.json', { write: (p, t) => written.push(t) });
+    s.write({ input: {}, findings: { read: {} } });
+    expect(written).toEqual([]);
   });
 });
 
