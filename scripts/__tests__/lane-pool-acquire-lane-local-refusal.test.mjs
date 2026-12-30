@@ -184,9 +184,13 @@ describe('the refusal memo never writes through a symlink', () => {
 describe('unproven unpushed evidence stays a pool-wide failure', () => {
   it('a failed remote-sha probe (empty set) is NOT tagged lane-local: no refusal memo, growth stays stopped', () => {
     stashInLane1();
-    // A non-standard fetch mapping makes localRemoteShas() fail closed with an EMPTY set (its tracking refs prove nothing).
-    git(['config', '--replace-all', 'remote.origin.fetch', '+refs/heads/main:refs/remotes/origin/main'], laneDir(1));
-    const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1']);
+    // An unreadable listing of the tracking refs makes localRemoteShas() fail closed with an EMPTY set.
+    // (A lane's own non-standard fetch lines no longer do: the pool writes them back before it fetches.)
+    const shimDir = join(base, 'probebin');
+    mkdirSync(shimDir, { recursive: true });
+    const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(shimDir, 'git'), `#!/bin/sh\ncase "$*" in *"for-each-ref --format=%(objectname) %(refname) %(symref)"*) exit 1 ;; esac\nexec "${realGit}" "$@"\n`, { mode: 0o755 });
+    const r = runPool(['acquire', ...REPO(), '--session=picker', '--no-free-list', '--growth-max-new=1'], { PATH: `${shimDir}:${process.env.PATH}` });
     expect(r.code, r.err + r.out).not.toBe(0);
     expect(existsSync(join(poolRoot, 'localref', '.acquire-refused-lane-1.json'))).toBe(false);
     expect(r.err).toMatch(/failed to provision/);

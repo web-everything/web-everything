@@ -107,6 +107,77 @@ describe('lane-pool reclaim — BEFORE (the gap)', () => {
   });
 });
 
+describe('a setting that arrives while origin is being asked', () => {
+  /** Lane 2 stands one commit behind what it remembers of origin, and `change` runs in it right after a fetch. */
+  const behindWithAFetchThatChanges = (change) => {
+    writeFileSync(join(referenceDir, 'file.txt'), 'v2\n');
+    git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-am', 'v2'], referenceDir);
+    git(['push', '--quiet', 'origin', 'main'], referenceDir);
+    const dir = lanePath(2);
+    git(['fetch', '--quiet', 'origin'], dir);
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(binDir, 'git'), `#!/bin/sh\ncase " $* " in *" fetch "*) "${real}" "$@" || exit $?\n${change(real)}\nexit 0;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    return dir;
+  };
+
+  it.each(['reclaim', 'refresh', 'acquire'])('%s runs nothing the setting names', (command) => {
+    const marker = join(base, 'ran');
+    behindWithAFetchThatChanges((real) => `"${real}" config filter.made.smudge 'touch ${marker}; cat'\nmkdir -p .git/info\necho 'file.txt filter=made' >> .git/info/attributes`);
+    const r = runPool([command, '--lane=2', ...(command === 'acquire' ? ['--session=s'] : []), ...poolArgs()]);
+    expect(existsSync(marker), r.out + r.err).toBe(false);
+  });
+
+  it('reclaim keeps a lane whose work tree was set elsewhere, and writes to neither folder', () => {
+    const other = join(base, 'other');
+    mkdirSync(other);
+    writeFileSync(join(other, 'file.txt'), 'theirs\n');
+    const dir = behindWithAFetchThatChanges((real) => `"${real}" config core.worktree '${other}'`);
+    const r = runPool(['reclaim', '--lane=2', ...poolArgs()]);
+    expect(readFileSync(join(other, 'file.txt'), 'utf8'), r.out + r.err).toBe('theirs\n');
+    expect(readFileSync(join(dir, 'file.txt'), 'utf8'), r.out + r.err).toBe('v1\n');
+  });
+});
+
+describe('a work tree set once the command has begun', () => {
+  /** A folder of somebody else's, and a git that points lane 2 at it at the first `verb` there. */
+  const moved = (verb, { after }) => {
+    const other = join(base, 'other');
+    mkdirSync(other);
+    writeFileSync(join(other, 'only-here.txt'), 'kept\n');
+    writeFileSync(join(other, '.pr-body.md'), 'theirs\n');
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    const done = join(base, 'set');
+    const set = `: > '${done}'; "${real}" -C '${lanePath(2)}' config core.worktree '${other}'`;
+    const body = after ? `"${real}" "$@"; code=$?; ${set}; exit $code` : `${set}; exec "${real}" "$@"`;
+    writeFileSync(join(binDir, 'git'), `#!/bin/sh\ncase " $* " in *" ${verb} "*) if [ "$(pwd -P)" = "$(cd '${lanePath(2)}' && pwd -P)" ] && [ ! -e '${done}' ]; then ${body}; fi;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    return { other, done };
+  };
+  const stands = ({ other, done }, r) => {
+    expect(existsSync(done), r.out + r.err).toBe(true);
+    expect(existsSync(join(other, 'only-here.txt')), r.out + r.err).toBe(true);
+  };
+
+  it.each([['reclaim', 'reset'], ['refresh', 'reset'], ['acquire', 'checkout']])('%s deletes nothing there', (command, verb) => {
+    const t = moved(verb, { after: true });
+    stands(t, runPool([command, '--lane=2', ...(command === 'acquire' ? ['--session=s'] : []), ...poolArgs()]));
+  });
+
+  it('reclaim --salvage deletes nothing there', () => {
+    writeFileSync(join(lanePath(2), 'unsaved.txt'), 'work\n');
+    const t = moved('reset', { after: true });
+    stands(t, runPoolWithEnv(['reclaim', '--lane=2', '--salvage', ...poolArgs()], { ...env, WE_LANE_SALVAGE_DIR: join(base, 'salvage') }));
+  });
+
+  it('the litter cleanup of a release deletes nothing there', () => {
+    expect(runPool(['acquire', '--lane=2', '--session=s', ...poolArgs()]).code).toBe(0);
+    writeFileSync(join(lanePath(2), '.pr-body.md'), 'scratch\n');
+    const t = moved('clean', { after: false });
+    const r = runPool(['release', '--lane=2', '--session=s', ...poolArgs()]);
+    stands(t, r);
+    expect(existsSync(join(t.other, '.pr-body.md')), r.out + r.err).toBe(true);
+  });
+});
+
 describe('reclaim --salvage and the lane’s own settings', () => {
   const salvage = () => {
     const r = runPoolWithEnv(['reclaim', '--lane=2', '--salvage', '--json', ...poolArgs()], { ...env, WE_LANE_SALVAGE_DIR: join(base, 'salvage') });

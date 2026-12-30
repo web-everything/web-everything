@@ -187,6 +187,27 @@ describe('lane-pool constellation sibling clones (#2166 → #2282 → #2349)', (
     expect(existsSync(join(poolRoot, 'web-everything', 'frontierui'))).toBe(false);
   });
 
+  it('deletes nothing in a folder a sibling is pointed at once its reset has run', () => {
+    expect(provisionWePool().code).toBe(0);
+    const fuiDir = join(poolRoot, 'web-everything', 'frontierui');
+    const other = join(base, 'other');
+    const bin = join(base, 'bin');
+    const done = join(base, 'set');
+    mkdirSync(other);
+    mkdirSync(bin);
+    writeFileSync(join(other, 'only-here.txt'), 'kept\n');
+    const real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$(pwd -P) $* " in *web-everything/frontierui*" reset "*) "${real}" "$@"; code=$?; : > '${done}'; "${real}" -C '${fuiDir}' config core.worktree '${other}'; exit $code;; esac\nexec "${real}" "$@"\n`, { mode: 0o755 });
+
+    // `--force`: the sibling's own build leaves it dirty, which alone would skip its reset.
+    const r = runPool(
+      ['refresh', '--force', `--reference=${referenceDir}`, '--name=web-everything', '--branch=main', '--no-install'],
+      { LANE_POOL_ROOT: poolRoot, PATH: `${bin}:${process.env.PATH}` },
+    );
+    expect(existsSync(done), r.err + r.out).toBe(true);
+    expect(existsSync(join(other, 'only-here.txt')), r.err + r.out).toBe(true);
+  });
+
   it('provisions NO siblings for a non-WE pool (no PORT_BANDS entry)', () => {
     makeSiblingPrimary('frontierui', { withBuildTools: true });
     makeSiblingPrimary('plateau-app', { withBuildTools: false });

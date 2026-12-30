@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path';
 import { platformPreference, resolveCascade } from './policy-cascade.mjs';
 import { readDeclaredSettings } from './settings-files.mjs';
 import { DIRTY_PROBE_ARGS, hasHiddenIndexFlags, laneGitEnv } from './git-transport-branch.mjs';
-import { hardenLaneGitArgs, laneGitHardeningEnv, scrubInheritedGitEnv, laneFilterDrivers, configKeyCandidates, LANE_CONFIG_LIST_ARGS } from './lane-git-hardening.mjs';
+import { hardenLaneGitArgs, laneGitHardeningEnv, scrubInheritedGitEnv, laneFilterDrivers, configKeyCandidates, LANE_CONFIG_LIST_ARGS, isRepositoryMode } from './lane-git-hardening.mjs';
 
 export function resolveLaneScanPolicy({ env = process.env,
   platform = platformPreference('healthWatch', { env }), tool = readDeclaredSettings().settings?.healthWatch,
@@ -202,7 +202,7 @@ export function freshLaneSafety({ path, exec = execFileSync, now = Date.now, rea
     // Status can enter submodules with their own untrusted filter config. Do not run that recursive probe.
     const staged = git(['ls-files', '--stage', '-z']);
     if (!wellFormedStageList(staged)) return unsafe('staged index listing unparseable');
-    if (staged.split('\0').some(entry => entry.startsWith('160000 '))) {
+    if (staged.split('\0').some(entry => isRepositoryMode(parseInt(entry, 8)))) {
       return unsafe('submodule safety requires separate inspection');
     }
     // Share destructive cleanup's probe: ignored files and submodule work must remain visible.
