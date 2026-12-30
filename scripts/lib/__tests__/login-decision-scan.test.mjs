@@ -63,7 +63,7 @@ export const LOGIN_LINES_ALLOWED = Object.freeze({
   'scripts/lib/approval-record.mjs': [1, CLAIM],
   'scripts/lib/author-stamp-restore.mjs': [2, SAME],
   'scripts/lib/clear-human-gates.mjs': [1, OTHER],
-  'scripts/lib/codex-model-routing.mjs': [2, `${OTHER} (cuts a list of names to our own before a child gets it)`],
+  'scripts/lib/codex-model-routing.mjs': [3, `${OTHER} (cuts a list of names to our own before a child gets it)`],
   'scripts/lib/comment-accounts.mjs': [1, `${OTHER} (picks which rows to look up; the account then decides)`],
   'scripts/lib/daemon-overlays.mjs': [1, OWN],
   'scripts/lib/daemon-rebuild/adopt.mjs': [2, CLAIM],
