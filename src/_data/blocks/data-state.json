@@ -4,7 +4,7 @@
     { "tag": "we-data-state", "class": "DataStateElement" }
   ],
   "attributes": [
-    { "name": "state", "type": "'whole' | 'part' | 'empty' | 'unread' | 'withheld' | 'reading'", "description": "What is there. Without it, whole, which says nothing of its own, or part where used or of is given. An unknown word or an empty one counts as unread." },
+    { "name": "state", "type": "'whole' | 'part' | 'empty' | 'unread' | 'withheld' | 'reading'", "description": "What is there. Without it, whole, which says nothing of its own, or part where used or of is given. An unknown word or an empty one counts as unread. Whole with used below of counts as part." },
     { "name": "used", "type": "number", "description": "With part, how many there are of the data that was used: a whole number from 0, not above of." },
     { "name": "of", "type": "number", "description": "With part, how many there are in all: a whole number from 0." },
     { "name": "as-of", "type": "string", "description": "The moment the data is from, with its zone. The line then says its age, or that the age is not known." },
@@ -36,9 +36,14 @@
     { "name": "data-late", "class": "Event", "description": "Sent once when the line becomes late, by itself or by a new setting, and not again before it was fresh in between. It goes out in a task of its own, bubbles and carries nothing that the attributes don't say. None is sent while from is set." }
   ],
   "name": "State of the Data",
+  "implementedBy": "@frontierui/blocks/data-state/index.ts",
+  "exports": [
+    "DataStateElement",
+    "registerDataState"
+  ],
   "status": "draft",
   "type": "Component",
-  "summary": "One line that says how far a figure, a table or a panel can be trusted: what is there, and how old it is (not built yet). The page's rules DS-1 to DS-8 hold. It never speaks by itself; the page says once, by a status line, that data is late.",
+  "summary": "One line that says how far a figure, a table or a panel can be trusted: what is there, and how old it is. The page's rules DS-1 to DS-8 hold. It never speaks by itself; the page says once, by a status line, that data is late.",
   "composesIntents": [
     "status-indicator"
   ],
