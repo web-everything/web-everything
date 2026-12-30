@@ -412,6 +412,28 @@ describe('spec tier (opt-in)', () => {
     write('scripts/code.mjs'); commit(); expect(cli()).toBe('light=false\n');
   }));
 
+  it('standards tier over real git: request and queue group are judged from fresh main, one other change means full', () => fixture(({ git, write, commit, cli }) => {
+    const main = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', main);
+    const flags = ['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`];
+    const full = 'light=false\n';
+    const standards = 'light=true\ntier=standards\n';
+    write('conformance-vectors/a.vectors.ts', 'export {}'); const first = commit();
+    for (const event of ['pull_request', 'merge_group']) expect(cli(flags, event)).toBe(standards);
+    // Off without the flag, without a fresh main, and for a stacked base.
+    for (const event of ['pull_request', 'merge_group']) {
+      expect(cli(['--base-ref=main', `--fresh-main-sha=${main}`], event)).toBe(full);
+      expect(cli(['--standards-tier=1', '--base-ref=main', '--fresh-main-sha='], event)).toBe(full);
+      expect(cli(['--standards-tier=1', '--base-ref=lane/x', `--fresh-main-sha=${main}`], event)).toBe(full);
+    }
+    for (const event of ['push', 'workflow_dispatch']) expect(cli(flags, event)).toBe(full);
+    // A group whose LAST entry is standards only, behind an entry that changes a script: judged as a whole.
+    write('scripts/code.mjs'); const scripts = commit();
+    write('custom-elements.json', '{}'); commit();
+    expect(cli(flags, 'merge_group', scripts)).toBe(full);
+    expect(first).not.toBe(scripts);
+  }));
+
   it.each(['delete', 'rename', 'executable', 'symlink'])('refuses %s of spec evidence', (kind) => fixture(({ git, write, commit, cli, cwd }) => {
     if (kind === 'delete') git('rm', 'src/_data/intents/x.json');
     if (kind === 'rename') git('mv', 'scripts/x.json', 'src/_data/intents/new.json');

@@ -67,7 +67,7 @@ case " \${test_args[*]} " in
 *) echo "full=true" >> "\${GITHUB_OUTPUT:-/dev/null}" ;;
 esac`;
 const mirroredRuns = {
-  changes: ["SPEC_TIER_ARG=0\nif [ \"$SPEC_TIER\" = \"pr\" ] && [ \"$EVENT_NAME\" = \"pull_request\" ]; then\n  if timeout 20 git diff --quiet --no-ext-diff --no-textconv \"HEAD^1\" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then\n    SPEC_TIER_ARG=1\n  fi\nfi\nFRESH_MAIN_SHA=\"\"\nif [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n  BASE_SHA=\"$MG_BASE_SHA\"\nfi\nif [ \"$BASE_REF\" = \"main\" ]; then\n  if sh scripts/ci/fetch-main-history.sh; then\n    FRESH_MAIN_SHA=$(git rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}') || FRESH_MAIN_SHA=\"\"\n  else\n    echo \"ci-card-only: main fetch failed; full suite\" >&2\n  fi\nfi\nnode scripts/ci-card-only.mjs --event=\"$EVENT_NAME\" --base=\"$BASE_SHA\" --base-ref=\"$BASE_REF\" --fresh-main-sha=\"$FRESH_MAIN_SHA\" --head=HEAD --spec-tier=\"$SPEC_TIER_ARG\" >> \"$GITHUB_OUTPUT\"",
+  changes: ["SPEC_TIER_ARG=0\nif [ \"$SPEC_TIER\" = \"pr\" ] && [ \"$EVENT_NAME\" = \"pull_request\" ]; then\n  if timeout 20 git diff --quiet --no-ext-diff --no-textconv \"HEAD^1\" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then\n    SPEC_TIER_ARG=1\n  fi\nfi\nSTANDARDS_TIER_ARG=0\nDECIDERS_SAME=0\nif [ \"$EVENT_NAME\" = \"pull_request\" ] || [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n  if timeout 20 git diff --quiet --no-ext-diff --no-textconv \"HEAD^1\" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then\n    DECIDERS_SAME=1\n  fi\nfi\nFRESH_MAIN_SHA=\"\"\nif [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n  BASE_SHA=\"$MG_BASE_SHA\"\n  if [ \"$MG_BASE_REF\" = \"refs/heads/main\" ]; then BASE_REF=main; fi\nfi\nif [ \"$BASE_REF\" = \"main\" ]; then\n  fetched=0\n  if [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n    if timeout 240 git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin +refs/heads/main:refs/remotes/origin/main; then fetched=1; fi\n  elif sh scripts/ci/fetch-main-history.sh; then\n    fetched=1\n  fi\n  if [ \"$fetched\" = \"1\" ]; then\n    FRESH_MAIN_SHA=$(git rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}') || FRESH_MAIN_SHA=\"\"\n  else\n    echo \"ci-card-only: main fetch failed; full suite\" >&2\n  fi\nfi\nif [ \"$DECIDERS_SAME\" = \"1\" ] && [ -n \"$FRESH_MAIN_SHA\" ]; then\n  MAIN_BASE=$(git merge-base --all \"$FRESH_MAIN_SHA\" HEAD) || MAIN_BASE=\"\"\n  if [[ \"$MAIN_BASE\" =~ ^[0-9a-f]{40}$ ]]; then\n    if timeout 20 git diff --quiet --no-ext-diff --no-textconv \"$MAIN_BASE\" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then\n      STANDARDS_TIER_ARG=1\n    fi\n  fi\nfi\nnode scripts/ci-card-only.mjs --event=\"$EVENT_NAME\" --base=\"$BASE_SHA\" --base-ref=\"$BASE_REF\" --fresh-main-sha=\"$FRESH_MAIN_SHA\" --head=HEAD --spec-tier=\"$SPEC_TIER_ARG\" --standards-tier=\"$STANDARDS_TIER_ARG\" >> \"$GITHUB_OUTPUT\"",
     // PR ownership admission is checked by GitHub; local urgent runs have no PR event.
     "node scripts/ci/check-timings-bot-only.mjs",
     // Main-only optimization: urgent verification always runs the full local suites.
@@ -198,6 +198,21 @@ exit 1
 fi
 if [ "\${{ needs.spec-tests.result }}" != "success" ]; then
 echo "::error::Spec tests did not succeed."
+exit 1
+fi
+exit 0
+;;
+standards)
+if [ "\${{ github.event_name }}" != "pull_request" ] && [ "\${{ github.event_name }}" != "merge_group" ]; then
+echo "::error::Standards tier requires a pull request or a merge group; run full CI."
+exit 1
+fi
+if [ "\${{ needs.changes.outputs.light }}" != "true" ]; then
+echo "::error::Standards tier requires light=true; run full CI."
+exit 1
+fi
+if [ "\${{ needs.spec-tests.result }}" != "success" ]; then
+echo "::error::Standards-side tests did not succeed."
 exit 1
 fi
 exit 0
@@ -337,7 +352,7 @@ function mirroredRunContext(job, text) {
     } : job === 'changes' ? {
       EVENT_NAME: '${{ github.event_name }}', BASE_SHA: '${{ github.event.pull_request.base.sha }}',
       MG_BASE_SHA: '${{ github.event.merge_group.base_sha }}', BASE_REF: '${{ github.event.pull_request.base.ref }}',
-      SPEC_TIER: '${{ vars.WE_SPEC_LIGHT_TIER }}',
+      SPEC_TIER: '${{ vars.WE_SPEC_LIGHT_TIER }}', MG_BASE_REF: '${{ github.event.merge_group.base_ref }}',
     } : job === 'integration-part' && index === 1 ? { WE_INTEGRATION_GROUP: '${{ matrix.group }}' } : undefined,
   };
 }
@@ -349,7 +364,7 @@ export function ciRequiredJobs(workflow) {
     // Urgent verification executes the complete local suites, which include the spec tests.
     // Exempt only the reviewed conditional job; changed or missing evidence refuses.
     if (name === 'spec-tests') {
-      if (jobs?.[name]?.if !== "${{ needs.changes.result == 'success' && needs.changes.outputs.tier == 'spec' }}")
+      if (jobs?.[name]?.if !== "${{ needs.changes.result == 'success' && (needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards') }}")
         throw new Error('unreadable-ci-gates: spec-tests condition; update the urgent verification mirror');
       return;
     }

@@ -80,11 +80,12 @@ describe('ci.yml lightweight required test gate', () => {
   });
 
   describe.each(['pull_request', 'merge_group', 'push', 'workflow_dispatch'])('spec tier event=%s', event => {
-    it.each(['', 'spec', 'unknown'])('fails closed for every tier=%j, light and spec result combination', tier => {
+    it.each(['', 'spec', 'standards', 'unknown'])('fails closed for every tier=%j, light and spec result combination', tier => {
+      const events = { spec: ['pull_request'], standards: ['pull_request', 'merge_group'] };
       for (const light of ['true', 'false', '', 'unknown']) {
         for (const spec of ['success', 'failure', 'cancelled', 'skipped', '', 'unknown']) {
           const valid = tier === '' ? spec === 'skipped'
-            : tier === 'spec' && event === 'pull_request' && light === 'true' && spec === 'success';
+            : Boolean(events[tier]?.includes(event)) && light === 'true' && spec === 'success';
           expect(runGate({ tier, light, spec, event }), `${tier}/${light}/${spec}/${event}`).toBe(valid ? 0 : 1);
         }
       }
@@ -96,9 +97,11 @@ describe('ci.yml lightweight required test gate', () => {
     expect(jobs.test.steps[0].run).toContain('::error::Spec tests did not succeed.');
   });
 
-  it.each(['changes', 'integration', 'standards', 'host-paths'])('%s remains blocking before the spec return', name => {
+  it.each(['changes', 'integration', 'standards', 'host-paths'])('%s remains blocking before the spec and standards returns', name => {
     for (const result of ['failure', 'skipped', 'cancelled', '', 'unknown']) {
-      expect(runGate({ tier: 'spec', light: 'true', spec: 'success', results: { [name]: result } })).toBe(1);
+      for (const tier of ['spec', 'standards']) {
+        expect(runGate({ tier, light: 'true', spec: 'success', results: { [name]: result } })).toBe(1);
+      }
     }
   });
 });
