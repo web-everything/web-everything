@@ -17,6 +17,7 @@
  * Effort movement was mixed; on Astra, low == medium on that probe.
  */
 import { isAbsolute, resolve } from 'node:path';
+import { readBotLogins } from './github-app-identity.mjs';
 
 /**
  * IDENTITY, not a clamp: codex-judge-spawn's old clamp to `high` silently downgraded explicit levels.
@@ -131,8 +132,6 @@ export const STRICT_ENV_LIMITS = Object.freeze({
   laneHoldMinutes: 150,
   operatorLogins: Object.freeze(['chalbert']),
   botLogins: Object.freeze(['web-everything', 'plateau-worker', 'plateau-reviewer', 'plateau-ledger', 'plateau-observer', 'plateau-merger']),
-  // The bot list of a process pinned to no role Apps.
-  pinnedBotLogins: Object.freeze(['web-everything', 'web-everything[bot]']),
 });
 
 /**
@@ -202,13 +201,14 @@ const pinnedToNoRoleApps = (env) => String(env?.WE_DELIVERY_IDENTITY ?? '').trim
 
 /**
  * A parent with `WE_DELIVERY_IDENTITY=none` reads no role bots, and the child would read them again. So a parent with no
- * bot list of its own hands on the pinned one. A list it does have is handed on by the table above, cut to our bots.
- * `process.env` counts too, as it does for the reader of the real settings.
+ * bot list of its own in the environment hands on the one it reads itself, a configured list included, cut to our bots
+ * as the table above cuts a list it does have. `process.env` counts too, as it does for the reader of the real settings.
  */
-export function pinnedBotLoginsEnv(env) {
+export function pinnedBotLoginsEnv(env, { read } = {}) {
   if (!pinnedToNoRoleApps(env) && !pinnedToNoRoleApps(process.env)) return {};
   if (String(env.WE_DELIVERY_BOT_LOGINS ?? '').split(',').some((s) => s.trim())) return {};
-  return { WE_DELIVERY_BOT_LOGINS: STRICT_ENV_LIMITS.pinnedBotLogins.join(',') };
+  const own = readBotLogins({ env: { ...env, WE_DELIVERY_IDENTITY: 'none' }, ...(read ? { read } : {}) });
+  return { WE_DELIVERY_BOT_LOGINS: STRICT_ENV_TESTS.WE_DELIVERY_BOT_LOGINS(own.join(',')) };
 }
 
 /** The variables a Codex start gets from its caller. Anything else is left behind. */

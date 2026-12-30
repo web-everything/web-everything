@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, relative } from 'node:path';
 
 import {
-  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_TIER_EFFORT, assertCodexModel, resolveCodexEffort, codexStartEnv,
+  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_TIER_EFFORT, assertCodexModel, resolveCodexEffort, codexStartEnv, pinnedBotLoginsEnv,
   CODEX_MODEL_CATALOGUE, CODEX_TASK_KINDS, CODEX_MODEL_BY_TASK_DEFAULT, CODEX_USAGE_BUCKETS,
   classifyCodexTask, codexModelSupportsEffort, formatCodexRouteLine, logCodexRoute, parseRolloutUsageBucket,
 } from '../codex-model-routing.mjs';
@@ -74,6 +74,21 @@ describe('a child never trusts more bots than a parent pinned to no role Apps', 
       const child = start({ PATH: '/usr/bin:/bin' });
       expect(child.WE_DELIVERY_BOT_LOGINS).toBe('web-everything,web-everything[bot]');
     });
+  });
+
+  it.each([
+    ['one of our role bots', ['plateau-worker']],
+    ['ours and another account', ['plateau-worker', 'made-up-bot']],
+    ['only another account', ['made-up-bot']],
+    ['an empty list', []],
+  ])('a pinned parent with a configured bot list hands on that list, cut to our bots: %s', (_what, botLogins) => {
+    const read = () => ({ delivery: { botLogins, identity: { worker: { botLogin: 'plateau-ledger[bot]' } } } });
+    const parent = { PATH: '/usr/bin:/bin', WE_DELIVERY_IDENTITY: 'none' };
+    const child = pinnedBotLoginsEnv(parent, { read });
+    const ours = readBotLogins({ env: parent, read }).filter((login) => !login.startsWith('made-up'));
+    const seen = readBotLogins({ env: child, read }).filter((login) => !login.startsWith('-'));
+    expect(seen.sort()).toEqual(ours.sort());
+    expect(seen).not.toContain('plateau-ledger');
   });
 
   it('the pin itself is not handed on when asked for by name', () => {
