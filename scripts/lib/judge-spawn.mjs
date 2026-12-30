@@ -1019,6 +1019,17 @@ export function retrySessionId(sessionId, attempt) {
 }
 
 /**
+ * The CLI asks again when an answer misses the schema, and the security seat's run-along `letIn` field
+ * (`let-in-answer.mjs`) must never cause that: here it accepts anything. Any other schema is returned as it is.
+ * Written here, not imported: this module's imports are pinned.
+ */
+export function acceptAnyLetIn(shape) {
+  const letIn = shape?.properties?.letIn;
+  if (!letIn) return shape;
+  return { ...shape, properties: { ...shape.properties, letIn: { description: letIn.description } } };
+}
+
+/**
  * THE PURE HALF: the juror's argv. Spawns nothing, reads no environment, touches no disk.
  *
  * The order is FIXED so tests can assert the whole list, and so `--tools ""` is always followed by an
@@ -1115,7 +1126,7 @@ export function buildJudgeArgv({
     '--no-session-persistence',
     '--session-id', sessionId,
     '--append-system-prompt', mandate,
-    '--json-schema', JSON.stringify(shape),
+    '--json-schema', JSON.stringify(acceptAnyLetIn(shape)),
   ];
 }
 

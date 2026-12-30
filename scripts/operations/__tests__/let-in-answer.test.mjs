@@ -1,0 +1,205 @@
+/** The security seat's run-along "could this let somebody in?" answer: asked of one seat, stored, decided on by nothing. */
+import { afterAll, describe, it, expect } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { advance, advanceWhileRunning, runStatus, startRun } from '../engine.mjs';
+import { applyPendingEffects } from '../effect-executor.mjs';
+import { createRegistry } from '../registry.mjs';
+import { createMemoryRunStore } from '../run-store.mjs';
+import { REVIEW_EFFECTS, REVIEW_PR_OP, REVIEW_JUDGE_SHAPE, SECURITY_LENS, DEFAULT_LENS, SECURITY_JUDGE_MODEL,
+  buildReviewJudgeRequest, reviewPrOperation } from '../review-pr.mjs';
+import { LET_IN_FINGERPRINT, LET_IN_QUESTION, LET_IN_SCHEMA, readLetIn } from '../../lib/let-in-answer.mjs';
+import { acceptAnyLetIn, buildJudgeArgv } from '../../lib/judge-spawn.mjs';
+import { requireAllProperties, stripNulls } from '../../lib/codex-judge-spawn.mjs';
+import { buildLetInReport, renderLetInReport, runLetInReport } from '../let-in-report.mjs';
+
+const MARKER = 'MARKED-WAY-7731';
+const HEAD = 'c'.repeat(40);
+const CLEAN = { summary: 'nothing blocking', findings: [] };
+
+const readPr = (labels) => ({ pr, repo }) => ({
+  state: 'OPEN', comments: [], createdAt: '', headRefName: 'lane/thing', body: 'description',
+  detail: { pr, repo, title: 'a parked PR', url: 'https://example.invalid/1', labels,
+    humanRequired: labels.includes('review:human'), reviewClass: 'pending', escalationReason: [], diffStat: [] },
+  net: { paths: ['docs/notes.md'], base: 'abc123', rev: HEAD, scored: true },
+  diff: { text: '--- a/x\n+++ b/x\n+one line\n', scored: true },
+});
+
+/** Drive one whole review, applying every effect to a recorder. */
+async function drive(securityAnswer, labels = ['review:pending']) {
+  const registry = createRegistry();
+  registry.register(reviewPrOperation({ readPr: readPr(labels), codexAdvisory: true }));
+  const store = createMemoryRunStore(), effects = [], requests = {};
+  const sinks = Object.fromEntries(Object.values(REVIEW_EFFECTS).map((type) => [type, async (payload) => {
+    effects.push({ type, payload });
+    return { ok: true };
+  }]));
+  let run = startRun({ op: REVIEW_PR_OP, id: 'run-let-in', input: { pr: 1, repo: 'web-everything/web-everything' }, registry });
+  run = advanceWhileRunning(run, { registry });
+  for (let turn = 0; turn < 60; turn += 1) {
+    const status = runStatus(run, { registry });
+    if (status === 'awaiting-judge') {
+      const step = run.pending.step;
+      requests[step] = run.pending.request;
+      run = advanceWhileRunning(run, { registry, resume: { value: step === 'judgeSecurity' ? securityAnswer : CLEAN } });
+    } else if (status === 'awaiting-effect') {
+      ({ run } = await applyPendingEffects(run, { sinks, store }));
+      run = advanceWhileRunning(run, { registry });
+    } else if (status === 'awaiting-confirm') {
+      // A `review:human` PR cannot be accepted here; its advisory comment is already out by now.
+      run = advance(run, { registry, resume: { value: labels.includes('review:human') ? 'abstain' : 'accept' } });
+    } else if (status === 'running') {
+      run = advance(run, { registry });
+    } else break;
+  }
+  return { run, effects, requests, status: runStatus(run, { registry }) };
+}
+const without = ({ letIn: _letIn, ...rest }) => rest;
+
+describe('reading the answer', () => {
+  it.each([
+    ['no', { answer: 'no', way: '' }, { answer: 'no', way: '' }],
+    ['yes', { answer: 'yes', way: 'an open route' }, { answer: 'yes', way: 'an open route' }],
+    ['yes, no way named', { answer: 'yes', way: '  ' }, { answer: 'yes', way: '  ', remark: 'way missing' }],
+    ['yes, way absent', { answer: 'yes' }, { answer: 'yes', way: '', remark: 'way missing' }],
+    ['extra keys', { answer: 'no', way: '', other: 1 }, { answer: 'no', way: '' }],
+    ['missing', undefined, { answer: 'none', reason: 'missing' }],
+    ['null', null, { answer: 'none', reason: 'missing' }],
+    ['not an object', 'no', { answer: 'none', reason: 'malformed' }],
+    ['a list', ['no'], { answer: 'none', reason: 'malformed' }],
+    ['unknown word', { answer: 'maybe', way: '' }, { answer: 'none', reason: 'malformed' }],
+    ['wrong type of way', { answer: 'yes', way: 5 }, { answer: 'none', reason: 'malformed' }],
+  ])('%s', (_name, letIn, expected) => {
+    expect(readLetIn({ ...CLEAN, letIn })).toEqual(expected);
+  });
+
+  it('cuts an over-long way', () => {
+    expect(readLetIn({ letIn: { answer: 'yes', way: 'x'.repeat(5000) } }).way).toHaveLength(600);
+  });
+});
+
+describe('the question goes to the security seat only', () => {
+  it('leaves every other seat byte for byte as it was, and the field optional', async () => {
+    const { run, requests } = await drive(CLEAN);
+    const read = run.findings.read;
+    const correctness = buildReviewJudgeRequest({ read, lens: DEFAULT_LENS });
+    const security = buildReviewJudgeRequest({ read, lens: SECURITY_LENS });
+    expect(requests.judge.mandate).toBe(correctness.mandate);
+    expect(JSON.stringify(requests.judge.shape)).toBe(JSON.stringify(REVIEW_JUDGE_SHAPE));
+    expect(Object.keys(REVIEW_JUDGE_SHAPE.properties)).toEqual(['summary', 'findings']);
+    for (const [step, request] of Object.entries(requests)) {
+      if (step === 'judgeSecurity') continue;
+      expect(JSON.stringify(request)).not.toContain('letIn');
+      expect(request.mandate).not.toContain(LET_IN_QUESTION);
+    }
+    const asked = requests.judgeSecurity;
+    expect(asked.mandate).toBe(`${security.mandate}\n\n## One more question\n\n${LET_IN_QUESTION}`);
+    expect(asked.input).toBe(security.input);
+    expect(asked.shape.required).toEqual(REVIEW_JUDGE_SHAPE.required);
+    expect(without(asked.shape.properties)).toEqual(REVIEW_JUDGE_SHAPE.properties);
+  });
+
+  it('gives the Claude CLI a field that accepts anything, and leaves other schemas as they were', async () => {
+    const { requests } = await drive(CLEAN);
+    const schemaOf = (shape) => {
+      const argv = buildJudgeArgv({ mandate: 'm', shape, model: 'opus', effort: 'high', budget: 1, sessionId: 'f0000000-0000-4000-8000-000000000000' });
+      return argv[argv.indexOf('--json-schema') + 1];
+    };
+    expect(JSON.parse(schemaOf(requests.judgeSecurity.shape)).properties.letIn).toEqual({ description: LET_IN_SCHEMA.description });
+    expect(schemaOf(REVIEW_JUDGE_SHAPE)).toBe(JSON.stringify(REVIEW_JUDGE_SHAPE));
+    expect(acceptAnyLetIn(REVIEW_JUDGE_SHAPE)).toBe(REVIEW_JUDGE_SHAPE);
+  });
+
+  it('is a typed, nullable field for the strict Codex schema, and a null comes back as missing', async () => {
+    const { requests } = await drive(CLEAN);
+    const strict = requireAllProperties(requests.judgeSecurity.shape);
+    expect(strict.required).toContain('letIn');
+    expect(strict.properties.letIn.type).toEqual(['object', 'null']);
+    expect(strict.properties.letIn.required).toEqual(['answer', 'way']);
+    expect(strict.properties.letIn.properties.answer.type).toBe('string');
+    expect(readLetIn(stripNulls({ ...CLEAN, letIn: null }))).toEqual({ answer: 'none', reason: 'missing' });
+  });
+});
+
+describe('nothing depends on the answer', () => {
+  const variants = [
+    { answer: 'no', way: '' }, { answer: 'yes', way: MARKER }, { answer: 'maybe' }, `text ${MARKER}`,
+    { answer: 'yes', way: MARKER.repeat(400), extra: MARKER },
+  ];
+
+  it.each([[['review:pending']], [['review:human']]])('verdict and every effect are the same with and without it (%s)', async (labels) => {
+    const base = await drive(CLEAN, labels);
+    expect(base.run.verdict.letIn).toEqual({ answer: 'none', reason: 'missing', question: LET_IN_FINGERPRINT, model: SECURITY_JUDGE_MODEL, effort: 'high' });
+    expect(base.effects.length).toBeGreaterThan(0);
+    for (const letIn of variants) {
+      const other = await drive({ ...CLEAN, letIn }, labels);
+      expect(other.status).toBe(base.status);
+      expect(without(other.run.verdict)).toEqual(without(base.run.verdict));
+      expect(other.effects).toEqual(base.effects);
+      // Every public comment body and label reason is in the effect payloads; none holds the way.
+      const published = JSON.stringify([other.effects, other.run.findings.stageVerdict ?? null]);
+      expect(published).not.toContain(MARKER);
+      expect(published).not.toContain('letIn');
+    }
+  });
+
+  it('keeps the answer for this head in the run record', async () => {
+    const { run } = await drive({ ...CLEAN, letIn: { answer: 'yes', way: MARKER } });
+    expect(run.verdict.letIn).toMatchObject({ answer: 'yes', way: MARKER, question: LET_IN_FINGERPRINT });
+    expect(run.findings.read.netBasis.rev).toBe(HEAD);
+  });
+});
+
+describe('the report', () => {
+  const root = mkdtempSync(join(tmpdir(), 'let-in-'));
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  const record = (pr, at, letIn, { paths = ['docs/notes.md'], head = HEAD, model = 'opus' } = {}) => ({
+    at, run: { op: 'review-pr', input: { pr, repo: 'web-everything/web-everything' },
+      telemetry: [{ step: 'judgeSecurity', model, effort: 'high' }],
+      verdict: { verdict: 'accept', letIn: { question: 'q1', model: 'opus', effort: 'high', ...letIn } },
+      findings: { read: { netChangedFiles: paths, netBasis: { rev: head } } } },
+  });
+  const row = (pr, findings, extra = {}) => ({ seat: 'red-team', repo: 'web-everything/web-everything', pr, rev: HEAD,
+    status: 'ok', durationMs: 120_000, findings, ...extra });
+  const broken = { summary: MARKER, failure_scenario: MARKER, category: 'auth', findingClass: 'security-reachable-today', confirmedByRecheck: true };
+  const report = () => buildLetInReport({
+    records: [
+      record(1, 30, { answer: 'no', way: '' }),
+      record(2, 20, { answer: 'yes', way: MARKER }, { paths: ['scripts/lib/judge-spawn.mjs'] }),
+      record(3, 10, { answer: 'no', way: '' }, { model: 'older-model' }),
+      record(4, 5, { answer: 'no', way: '' }),
+    ],
+    rows: [row(1, [broken]), row(1, []), row(2, [], { tokens: 900 }), row(3, []), null],
+  });
+
+  it('lines up answer, path list, red-team result and cost, and lists a no beside a confirmed security break', () => {
+    const out = report();
+    expect(out.lines.map((l) => [l.request, l.answer, l.pathList])).toEqual([
+      ['web-everything/web-everything#1', 'no', 'no way in'],
+      ['web-everything/web-everything#2', 'yes', 'way in'],
+    ]);
+    expect(out.lines[0].cost).toEqual({ minutes: 4 });
+    expect(out.lines[1].cost).toEqual({ tokens: 900 });
+    expect(out.leftOut).toBe(1);
+    expect(out.damaged).toBe(1);
+    expect(out.noBesideSecurityBreak).toEqual([{ request: 'web-everything/web-everything#1', head: HEAD }]);
+    expect(out.sums).toMatchObject({ heads: 2, no: 1, yes: 1, headsWithSecurityBreak: 1, tokens: 900, minutes: 4 });
+  });
+
+  it('prints neither way nor finding texts', () => {
+    const out = report();
+    for (const text of [JSON.stringify(out), renderLetInReport(out)]) expect(text).not.toContain(MARKER);
+  });
+
+  it('reads the run folder and the usage records, skips a damaged record, and refuses an unknown flag', () => {
+    writeFileSync(join(root, 'review-pr-broken.json'), '{not json');
+    // No usage-record file under this state root: an empty store.
+    const env = { OPERATION_RUNS_DIR: root, CONVEYOR_STATE_ROOT: root };
+    const out = runLetInReport(['--json'], env);
+    expect(out.code).toBe(0);
+    expect(JSON.parse(out.text)).toMatchObject({ damaged: 1, lines: [] });
+    expect(runLetInReport(['--nope'], env).code).toBe(2);
+  });
+});
