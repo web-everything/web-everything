@@ -91,6 +91,66 @@ describe.each(Object.keys(readers))('the %s reader over the scan budget', reader
     expect(answer).toMatchObject({ ok: true, verdict: 'accept' });
   });
 
+  it('reads every changed left-out record before settling, including a later rejection with its old mtime', () => {
+    const f = fixture(), old = new Date(100_000), ownStart = 300_000;
+    const others = Array.from({ length: 20 }, (_, i) => place(f, record(f, { id: `review-pr-other-${i + 10}`, pr: 100 + i })));
+    for (const other of others) utimesSync(pathOf(f, other.id), old, old);
+    const own = place(f, record(f, { id: 'review-pr-own', startedAt: ownStart }));
+    utimesSync(pathOf(f, own.id), new Date(400_000), new Date(400_000));
+    expect(index.backfillAllReviewRuns({ runsDir: f.runsDir }).complete).toBe(true);
+    const readIds = [];
+    const answer = readers[reader](f, { read: (id, dir) => {
+      const run = read(f, id, dir);
+      readIds.push(id);
+      if (readIds.length === 1) {
+        // The first changed record remains harmless and sorts ahead of the cached accept.
+        place(f, record(f, { id: others[0].id, pr: 100, startedAt: ownStart + 60_000 }));
+        utimesSync(pathOf(f, others[0].id), new Date(500_000), new Date(500_000));
+        place(f, record(f, { id: others[1].id, verdict: 'reject', startedAt: ownStart + 60_000 }));
+        utimesSync(pathOf(f, others[1].id), old, old);
+      }
+      return run;
+    } });
+    expect(readIds).toEqual([own.id, others[0].id, others[1].id]);
+    expect(answer).toMatchObject({ ok: true, verdict: 'reject' });
+  });
+
+  it.each([1, 2])('a carried head requires every changed left-out record within the shared budget of %i', budget => {
+    const f = fixture(), old = new Date(100_000), sourceHead = f.head;
+    const others = Array.from({ length: 20 }, (_, i) => place(f, record(f, { id: `review-pr-other-${i + 10}`, pr: 100 + i })));
+    for (const other of others) utimesSync(pathOf(f, other.id), old, old);
+    const own = place(f, record(f, { id: 'review-pr-own', startedAt: 300_000 }));
+    utimesSync(pathOf(f, own.id), new Date(400_000), new Date(400_000));
+    expect(index.backfillAllReviewRuns({ runsDir: f.runsDir }).complete).toBe(true);
+    f.head = 'b'.repeat(40);
+    const statusDir = join(f.root, 'red-team-status');
+    mkdirSync(statusDir);
+    writeFileSync(join(statusDir, `${encodeURIComponent(f.repo)}-${f.pr}-${f.head}.json`), JSON.stringify({
+      repo: f.repo, pr: f.pr, head: f.head, status: 'finished', result: 'skipped', skipCardOnly: true,
+      loopPayload: { carriedFrom: sourceHead },
+    }));
+    // Control: a settled source panel can answer the carry without reading unchanged other-PR records.
+    const settings = scanSettings(budget);
+    expect(readers[reader](f, { scanSettings: settings }).ok).toBe(true);
+    const readIds = [];
+    const answer = readers[reader](f, { scanSettings: settings, warn: () => {}, read: (id, dir) => {
+      const run = read(f, id, dir);
+      readIds.push(id);
+      if (readIds.length === 1) {
+        place(f, record(f, { id: others[0].id, verdict: 'reject', startedAt: 360_000 }));
+        utimesSync(pathOf(f, others[0].id), old, old);
+      }
+      return run;
+    } });
+    if (budget === 1) {
+      expect(readIds).toEqual([own.id]);
+      expect(answer.result).toMatchObject({ ok: false, reason: 'scan-capped' });
+    } else {
+      expect(readIds).toEqual([own.id, others[0].id]);
+      expect(answer).toMatchObject({ ok: true, verdict: 'reject' });
+    }
+  });
+
   // Of two changed records either may be the one that rejects: the retry reads both, in whatever order they come.
   it.each([
     ['reads a left-out record', BUDGET, [0], 0, { ok: true, verdict: 'reject' }],
@@ -105,7 +165,9 @@ describe.each(Object.keys(readers))('the %s reader over the scan budget', reader
       place(f, record(f, { id: 'review-pr-own', startedAt: Date.now() }));
       expect(index.backfillAllReviewRuns({ runsDir: f.runsDir }).complete).toBe(true);
       let rewritten = false;
+      const readIds = new Set();
       const answer = readers[reader](f, { scanSettings: scanSettings(budget), read: (id, dir) => {
+        readIds.add(id);
         const run = read(f, id, dir);
         if (!rewritten) {
           rewritten = true;
@@ -119,6 +181,9 @@ describe.each(Object.keys(readers))('the %s reader over the scan budget', reader
       } });
       expect(rewritten).toBe(true);
       expect(answer).toMatchObject(expected);
+      if (expected.ok) {
+        for (const i of changed) expect(readIds.has(others[i].id)).toBe(true);
+      }
     });
 });
 
