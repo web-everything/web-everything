@@ -86,7 +86,6 @@ export const LOGIN_LINES_ALLOWED = Object.freeze({
   'scripts/operations/label-swap-reconcile.mjs': [1, OTHER],
   'scripts/operations/land-human-only-io.mjs': [1, OWN],
   'scripts/operations/land-human-only.mjs': [2, OWN],
-  'scripts/operations/migrate-raised-by.mjs': [1, OTHER],
   'scripts/operations/mq-requeue-timed-out-io.mjs': [1, OWN],
   'scripts/operations/mq-requeue-timed-out.mjs': [2, OWN],
   'scripts/operations/operator-controls.mjs': [1, CLAIM],

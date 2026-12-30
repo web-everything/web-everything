@@ -93,7 +93,7 @@ describe('runGhSync — a personal-login block never stalls App-shim-routed call
     expect(resolveGhCallLogMaxBytes({ WE_GH_CALL_LOG_MAX_BYTES: '10' })).toBe(DEFAULT_GH_CALL_LOG_MAX_BYTES);
     expect(rotateGhCallLogIfLarge(logPath, { maxBytes: 1024 * 1024 })).toBe(true);
     expect(statSync(`${logPath}.1`).size).toBe(2 * 1024 * 1024);
-    expect(JSON.parse(readFileSync(logPath, 'utf8').trim())).toMatchObject({ outcome: 'log_rotated', rotatedBytes: 2 * 1024 * 1024, maxBytes: 1024 * 1024 });
+    expect(JSON.parse(readFileSync(logPath, 'utf8').trim())).toMatchObject({ outcome: 'log_rotated', rotatedBytes: 2 * 1024 * 1024, maxBytes: 1024 * 1024, kept: 'calls.jsonl.1' });
     expect(rotateGhCallLogIfLarge(logPath, { maxBytes: 1024 * 1024 })).toBe(false);
     expect(rotateGhCallLogIfLarge(join(dir, 'missing.jsonl'))).toBe(false);
   });
