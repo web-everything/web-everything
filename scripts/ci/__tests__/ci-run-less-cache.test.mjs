@@ -6,7 +6,7 @@ import workflowText from '../../../.github/workflows/ci.yml?raw';
 const { jobs } = yaml.load(workflowText);
 const fuiJobs = ['standards', 'test-shard', 'integration-part', 'smoke', 'spec-tests'];
 const lightGuard = "needs.changes.outputs.light != 'true'";
-const smokeGuard = "needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec'";
+const smokeGuard = "needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards'";
 const integrationGuard = "steps.gate.outputs.run == 'true'";
 const paths = (value) => String(value ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
 

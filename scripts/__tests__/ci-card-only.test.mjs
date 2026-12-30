@@ -385,6 +385,7 @@ describe('spec tier (opt-in)', () => {
 
   function fixture(run) {
     const cwd = mkdtempSync(join(tmpdir(), 'spec-tier-'));
+    const copies = mkdtempSync(join(tmpdir(), 'standards-switch-'));
     const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_DATE: '2026-01-01T00:00:00Z', GIT_COMMITTER_DATE: '2026-01-01T00:00:00Z' };
     const git = (...args) => execFileSync('git', args, { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
     const write = (path, text = '{}') => { mkdirSync(dirname(join(cwd, path)), { recursive: true }); writeFileSync(join(cwd, path), text); };
@@ -393,11 +394,20 @@ describe('spec tier (opt-in)', () => {
       git('init', '-q', '-b', 'main');
       write('src/_data/intents/x.json'); write('backlog/1-x.md'); write('scripts/x.json');
       const base = commit();
-      const cli = (flags = ['--spec-tier=1'], event = 'pull_request', basis = base) => execFileSync(process.execPath,
-        [resolve(import.meta.dirname, '../ci-card-only.mjs'), `--event=${event}`, `--base=${basis}`, ...flags],
+      const own = resolve(import.meta.dirname, '../ci-card-only.mjs');
+      const cli = (flags = ['--spec-tier=1'], event = 'pull_request', basis = base, script = own) => execFileSync(process.execPath,
+        [script, `--event=${event}`, `--base=${basis}`, ...flags],
         { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-      return run({ git, write, commit, cli, cwd });
-    } finally { rmSync(cwd, { recursive: true, force: true }); }
+      // A copy of the program with the standards tier switched on or off, whatever the constant holds now.
+      const withStandardsTier = (on) => {
+        const switched = readFileSync(own, 'utf8')
+          .replace(/^export const STANDARDS_TIER_ENABLED = (true|false);$/m, `export const STANDARDS_TIER_ENABLED = ${on};`);
+        expect(switched).toContain(`STANDARDS_TIER_ENABLED = ${on};`);
+        writeFileSync(join(copies, `${on}.mjs`), switched);
+        return join(copies, `${on}.mjs`);
+      };
+      return run({ git, write, commit, cli, cwd, withStandardsTier });
+    } finally { for (const folder of [cwd, copies]) rmSync(folder, { recursive: true, force: true }); }
   }
 
   it('spec tier: a pull request of one intents JSON prints light=true and tier=spec', () => fixture(({ write, commit, cli }) => {
@@ -410,6 +420,39 @@ describe('spec tier (opt-in)', () => {
     expect(cli(['--spec-tier=1', '--base-ref=main'])).toBe('light=false\n');
     expect(cli(['--spec-tier=1'], 'pull_request', 'missing-history')).toBe('light=false\n');
     write('scripts/code.mjs'); commit(); expect(cli()).toBe('light=false\n');
+  }));
+
+  it('standards tier over real git: request and queue group are judged from fresh main, one other change means full', () => fixture(({ git, write, commit, cli: run, withStandardsTier }) => {
+    const on = withStandardsTier(true);
+    const cli = (flags, event, basis) => run(flags, event, basis, on);
+    const main = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', main);
+    const flags = ['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`];
+    const full = 'light=false\n';
+    const standards = 'light=true\ntier=standards\n';
+    write('conformance-vectors/a.vectors.ts', 'export {}'); const first = commit();
+    for (const event of ['pull_request', 'merge_group']) expect(cli(flags, event)).toBe(standards);
+    // Off without the flag, without a fresh main, and for a stacked base.
+    for (const event of ['pull_request', 'merge_group']) {
+      expect(cli(['--base-ref=main', `--fresh-main-sha=${main}`], event)).toBe(full);
+      expect(cli(['--standards-tier=1', '--base-ref=main', '--fresh-main-sha='], event)).toBe(full);
+      expect(cli(['--standards-tier=1', '--base-ref=lane/x', `--fresh-main-sha=${main}`], event)).toBe(full);
+    }
+    for (const event of ['push', 'workflow_dispatch']) expect(cli(flags, event)).toBe(full);
+    // A group whose LAST entry is standards only, behind an entry that changes a script: judged as a whole.
+    write('scripts/code.mjs'); const scripts = commit();
+    write('custom-elements.json', '{}'); commit();
+    expect(cli(flags, 'merge_group', scripts)).toBe(full);
+    expect(first).not.toBe(scripts);
+  }));
+
+  it('standards tier: with its one constant set to false, the same change gets the full run', () => fixture(({ git, write, commit, cli, withStandardsTier }) => {
+    const main = git('rev-parse', 'HEAD');
+    git('update-ref', 'refs/remotes/origin/main', main);
+    write('conformance-vectors/a.vectors.ts', 'export {}'); commit();
+    const answers = [true, false].map((on) => ['pull_request', 'merge_group'].map((event) => cli(
+      ['--standards-tier=1', '--base-ref=main', `--fresh-main-sha=${main}`], event, undefined, withStandardsTier(on))));
+    expect(answers).toEqual([Array(2).fill('light=true\ntier=standards\n'), Array(2).fill('light=false\n')]);
   }));
 
   it.each(['delete', 'rename', 'executable', 'symlink'])('refuses %s of spec evidence', (kind) => fixture(({ git, write, commit, cli, cwd }) => {

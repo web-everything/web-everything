@@ -59,6 +59,61 @@ export function isSpecOnlyRawDiff(raw) {
 }
 
 /**
+ * STANDARDS TIER (operator delivery.weStandardsOnlyFastQueue20261230): a change to the standards side only lands
+ * without the tests of our delivery tools, on the request and in the merge queue; main runs the full suite after.
+ * THE WAY BACK: set this to false. (The older WE_SPEC_LIGHT_TIER repository variable is separate and unchanged.)
+ */
+export const STANDARDS_TIER_ENABLED = true;
+
+// The list of what is ALLOWED. Everything else means the full suite. Nothing under scripts/, skills-src/,
+// .github/, .githooks/, .claude/ or agent-memory-src/ can match, and tests/interaction/serve.mjs (the server that
+// decides how the browser tests run) is deliberately not here.
+export const STANDARDS_PATHS = Object.freeze([
+  { why: 'spec registry data (the same folders as the spec tier)', match: isSpecDataPath },
+  { why: 'the element manifest', match: (p) => p === 'custom-elements.json' },
+  { why: 'conformance vectors, their harness contracts and their own tests', match: (p) => /^conformance-vectors\/(?:[^/]+\/)*[^/]+\.(?:ts|json|md)$/.test(p) },
+  { why: 'tests of blocks (not block code)', match: (p) => /^blocks\/(?:[^/]+\/)*__tests__\/(?:[^/]+\/)*[^/]+\.tsx?$/.test(p) },
+  { why: 'description templates, checked by the docs build', match: (p) => /^src\/_includes\/(?:[^/]+\/)*[^/]+\.njk$/.test(p) },
+  { why: 'the router example, run by its interaction test', match: (p) => /^src\/_includes\/block-descriptions\/router-example\/[^/]+\.mjs$/.test(p) },
+  { why: 'interaction tests', match: (p) => /^tests\/interaction\/[^/]+\.spec\.ts$/.test(p) },
+  { why: 'interaction test pages and their helpers', match: (p) => /^tests\/interaction\/fixtures\/[^/]+\.(?:html|mjs|ts)$/.test(p) },
+]);
+
+// Package files and test or build settings are refused wherever they sit, also inside an allowed folder.
+const SETTINGS_NAME = /^(?:package(?:-lock)?\.json|pnpm-.*|[tj]sconfig.*|(?:vite|vitest|playwright|eleventy)[.-].*|.*\.config\..*)$/i;
+
+/** @param {string} path */
+export function isStandardsPath(path) {
+  if (typeof path !== 'string' || !path) return false;
+  const parts = path.split('/');
+  // Plain names only: no dot names, no "..", no spaces, quotes, backslashes or line breaks.
+  if (parts.some((part) => !/^[A-Za-z0-9_][A-Za-z0-9._-]*(?![\s\S])/.test(part) || part === 'node_modules')) return false;
+  if (SETTINGS_NAME.test(parts.at(-1))) return false;
+  return STANDARDS_PATHS.some((rule) => rule.match(path));
+}
+
+/**
+ * Parse --raw -z --no-renames --no-abbrev output (a rename is a delete plus an add, so both names are judged).
+ * Plain 100644 files only. At least one standards path; cards and docs may ride along. Any doubt is false.
+ */
+export function isStandardsOnlyRawDiff(raw) {
+  if (typeof raw !== 'string' || !raw || Buffer.byteLength(raw, 'utf8') > SPEC_DIFF_MAX_BYTES || !raw.endsWith('\0')) return false;
+  const fields = raw.slice(0, -1).split('\0');
+  if (fields.length % 2 || fields.length > 1000) return false;
+  const modes = { A: '000000 100644', M: '100644 100644', D: '100644 000000' };
+  let hasStandards = false;
+  for (let i = 0; i < fields.length; i += 2) {
+    const header = /^:(\d{6} \d{6}) ([a-f0-9]{40}|[a-f0-9]{64}) ([a-f0-9]{40}|[a-f0-9]{64}) ([AMD])(?![\s\S])/.exec(fields[i]);
+    if (!header || header[2].length !== header[3].length || header[1] !== modes[header[4]]) return false;
+    const path = fields[i + 1];
+    const standards = isStandardsPath(path);
+    if (!standards && !isCardPath(path) && !isDocsPath(path)) return false;
+    hasStandards ||= standards;
+  }
+  return hasStandards;
+}
+
+/**
  * CI light path; local card-only gates retain their narrower classifier below.
  * @param {{event?: string, files?: string[]}} input
  * @returns {{light: boolean, reason: string}}
@@ -136,6 +191,26 @@ export function resolveCardOnlyBase({ exec, base, head = 'HEAD', baseRef, freshM
   }
 }
 
+/**
+ * The standards tier's basis for a merge group. The event's base_sha is the entry ahead in the queue, so a diff
+ * from it shows only the last change. The group is judged as a WHOLE: everything between fresh main and its head.
+ * Returns null on any doubt.
+ * @param {{exec: (cmd: string, args: string[]) => string, base: string, head: string, baseRef?: string, freshMainSha?: string}} o
+ */
+export function resolveQueueGroupBase({ exec, base, head, baseRef, freshMainSha } = {}) {
+  if (baseRef !== 'main' || typeof freshMainSha !== 'string' || !FULL_SHA.test(freshMainSha)) return null;
+  try {
+    const tip = exec('git', ['rev-parse', '--verify', '--end-of-options', `${FRESH_MAIN_REF}^{commit}`]).trim();
+    if (tip.toLowerCase() !== freshMainSha.toLowerCase()) return null;
+    const bases = exec('git', ['merge-base', '--all', '--end-of-options', tip, String(head)]).split('\n').map((l) => l.trim()).filter(Boolean);
+    if (bases.length !== 1 || !FULL_SHA.test(bases[0])) return null;
+    exec('git', ['merge-base', '--is-ancestor', '--end-of-options', bases[0], base]); // the event base sits on it
+    return bases[0];
+  } catch {
+    return null;
+  }
+}
+
 function main() {
   const flags = Object.fromEntries(process.argv.slice(2).filter((a) => a.startsWith('--')).map((a) => {
     const i = a.indexOf('=');
@@ -163,26 +238,35 @@ function main() {
       if (diffBase === null) throw new Error(`no trusted diff basis: ${note}`);
       // --no-renames lists BOTH sides of a rename, so a move out of backlog/ is never hidden.
       const passes = [];
+      const strictPass = (tier, from, accepts, accepted) => ({ tier, accepts, accepted,
+        rest: ['--raw', '-z', '--no-renames', '--no-abbrev', '--no-ext-diff', '--no-textconv', from, head, '--'],
+        limits: { timeout: 5000, maxBuffer: SPEC_DIFF_MAX_BYTES } });
       if (flags['spec-tier'] === '1' && flags.event === 'pull_request') {
-        passes.push({ strict: true,
-          rest: ['--raw', '-z', '--no-renames', '--no-abbrev', '--no-ext-diff', '--no-textconv', diffBase, head, '--'],
-          limits: { timeout: 5000, maxBuffer: SPEC_DIFF_MAX_BYTES } });
+        passes.push(strictPass('spec', diffBase, isSpecOnlyRawDiff, 'spec-only regular additions/modifications'));
+      }
+      if (STANDARDS_TIER_ENABLED && flags['standards-tier'] === '1') {
+        // Only ever from fresh main: an event base (stacked request, or no base ref) does not qualify.
+        const from = flags.event === 'merge_group'
+          ? resolveQueueGroupBase({ exec, base: flags.base, head, baseRef: flags['base-ref'], freshMainSha: flags['fresh-main-sha'] })
+          : basis === 'fresh-main-merge-base' ? diffBase : null;
+        if (from) passes.push(strictPass('standards', from, isStandardsOnlyRawDiff, 'standards side only'));
+        else process.stderr.write('ci-card-only: no fresh-main basis for the standards tier\n');
       }
       passes.push({ rest: ['--name-only', '--no-renames', '-z', diffBase, head, '--'] });
-      for (const { strict, rest, limits } of passes) {
+      for (const { tier, accepts, accepted, rest, limits } of passes) {
         try {
           const output = exec('git', ['diff', ...rest], limits);
-          if (strict) {
-            if (isSpecOnlyRawDiff(output)) {
-              process.stderr.write('ci-card-only: spec-only regular additions/modifications\n');
-              process.stdout.write('light=true\ntier=spec\n');
+          if (tier) {
+            if (accepts(output)) {
+              process.stderr.write(`ci-card-only: ${accepted}\n`);
+              process.stdout.write(`light=true\ntier=${tier}\n`);
               return;
             }
-            process.stderr.write('ci-card-only: strict spec diff declined; using legacy classifier\n');
+            process.stderr.write(`ci-card-only: strict ${tier} diff declined; using legacy classifier\n`);
           } else files = output.split('\0').filter(Boolean);
         } catch (e) {
-          if (!strict) throw e;
-          process.stderr.write(`ci-card-only: strict spec diff failed (${String(e.message).split('\n')[0]}); using legacy classifier\n`);
+          if (!tier) throw e;
+          process.stderr.write(`ci-card-only: strict ${tier} diff failed (${String(e.message).split('\n')[0]}); using legacy classifier\n`);
         }
       }
     } catch (e) {

@@ -32,8 +32,10 @@ function gateScript() {
   return body.join('\n');
 }
 
-function runGate({ scopeResult, run, shardResult, event = 'merge_group', shards, changesResult = 'success', reuse = 'false' }) {
+function runGate({ scopeResult, run, shardResult, event = 'merge_group', shards, changesResult = 'success', reuse = 'false', tier = '', light = 'false' }) {
   const values = {
+    'needs.changes.outputs.tier': tier,
+    'needs.changes.outputs.light': light,
     'github.event_name': event,
     'needs.daemon-soak-scope.result': scopeResult,
     'needs.daemon-soak-scope.outputs.run': run,
@@ -48,6 +50,28 @@ function runGate({ scopeResult, run, shardResult, event = 'merge_group', shards,
   });
   return spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '/dev/null' } }).status;
 }
+
+describe('daemon-soak gate in the standards tier', () => {
+  const ok = { tier: 'standards', light: 'true', scopeResult: 'success', run: 'true', shardResult: 'skipped' };
+
+  it('passes on a pull request and in the queue with no shard at all', () => {
+    for (const event of ['pull_request', 'merge_group']) expect(runGate({ ...ok, event }), event).toBe(0);
+  });
+
+  it('is red on any other event, result or tier', () => {
+    for (const bad of [
+      { event: 'push' }, { event: 'workflow_dispatch' }, { light: 'false' }, { light: '' },
+      { scopeResult: 'failure' }, { scopeResult: 'skipped' }, { scopeResult: 'cancelled' },
+      { shardResult: 'failure' }, { shardResult: 'cancelled' }, { shardResult: '' }, { shardResult: 'success' },
+      { tier: 'unknown' }, { changesResult: 'failure' }, { changesResult: 'cancelled' }, { changesResult: 'skipped' },
+    ]) expect(runGate({ ...ok, ...bad }), JSON.stringify(bad)).not.toBe(0);
+  });
+
+  it('is red on a pull request whose tier was never decided, or is unknown', () => {
+    expect(runGate({ event: 'pull_request', changesResult: 'failure', shardResult: 'skipped' })).not.toBe(0);
+    expect(runGate({ event: 'pull_request', tier: 'unknown', shardResult: 'skipped' })).not.toBe(0);
+  });
+});
 
 describe('daemon-soak aggregator gate (ci.yml) fails closed', () => {
   // R1068: soak shards run only in merge_group / main push / dispatch; on a pull_request the aggregator succeeds.

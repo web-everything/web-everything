@@ -29,6 +29,8 @@ export function judgeRun(run, jobs, sha) {
   if (run.status !== 'completed' || run.conclusion !== 'success') return { reuse: false, why: `run ${run.status}/${run.conclusion}` };
   const byName = new Map();
   for (const job of jobs ?? []) byName.set(String(job.name ?? ''), job);
+  // A light-tier run (spec or standards: `spec-tests (N)` ran) is never full evidence, whatever else it shows.
+  if ([...byName.keys()].some((name) => /^spec-tests \(\d+\)$/.test(name))) return { reuse: false, why: 'light-tier run: main runs the full suite' };
   for (const name of [...EXPECTED_MATRIX_JOBS, ...REQUIRED_JOBS]) {
     const job = byName.get(name);
     if (!job) return { reuse: false, why: `partial run: no ${name} job` };

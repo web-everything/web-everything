@@ -19,6 +19,11 @@ describe('ci.yml soak runs in the merge queue only (R1068)', () => {
     expect(jobs['soak-shard'].if).toMatch(/github\.event_name != 'pull_request'/);
   });
 
+  it('soak-shard is excluded for the standards tier, whose soak runs on main after landing', () => {
+    expect(jobs['soak-shard'].if).toMatch(/&& needs\.changes\.outputs\.tier != 'standards'/);
+    expect([jobs['soak-shard'].needs].flat()).toContain('changes');
+  });
+
   it('daemon-soak keeps its name, still needs the shards, and still fires on merge_group', () => {
     expect(jobs['daemon-soak'].needs).toContain('soak-shard');
     expect(jobs['daemon-soak'].if).toMatch(/merge_group/);
