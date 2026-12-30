@@ -75,7 +75,7 @@ describe('daemon-soak-scope', () => {
 const scopeJob = yaml.load(readFileSync(CI_YML, 'utf8')).jobs['daemon-soak-scope'];
 const scopeStep = scopeJob.steps.find(step => step.id === 'scope');
 const base = 'a'.repeat(40), head = 'b'.repeat(40), mb = 'c'.repeat(40);
-const ALL = 'run=true\nshards=[1,2,3,4,5,6,7,8]';
+const ALL = 'run=true\nshards=[1,2,3,4,5,6,7,8,9,10,11,12]';
 const ONE = 'run=false\nshards=[1]';
 const legacyPaths = ['skills-src/conveyor/SKILL.md', 'scripts/conveyor/drain.mjs', 'scripts/lib/daemon-rebuild.mjs',
   'scripts/lib/gh-app-shim.mjs', 'scripts/lib/main-staleness.mjs', 'scripts/lane-pool.mjs',

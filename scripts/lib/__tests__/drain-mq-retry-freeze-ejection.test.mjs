@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mqSameHeadGuard } from '../drain-queue-safety.mjs';
 import * as policyCascade from '../policy-cascade.mjs';
+import { UNIT_GROUPS } from '../../ci/mq-result-reuse.mjs';
 
 const repo = 'fixture/drain', pr = 6665;
 const head = 'a'.repeat(40), mergeCommit = 'b'.repeat(40);
@@ -327,7 +328,7 @@ describe('pending freeze beside a summary failed only by cancelled needs (#7496)
         s.summary.steps[1].name = name === 'test' ? 'Gate on shard results' : 'Require successful shards';
         const bound = { run_id: 45637335054, run_attempt: 1, head_sha: mergeCommit, status: 'completed' };
         s.jobs = [s.summary, { ...bound, id: 199, name: 'changes', conclusion: 'success' },
-          ...Array.from({ length: 10 }, (_, i) => ({ ...bound, id: 400 + i, name: `test-shard (${i + 1})`, conclusion: 'cancelled' }))];
+          ...Array.from({ length: UNIT_GROUPS }, (_, i) => ({ ...bound, id: 400 + i, name: `test-shard (${i + 1})`, conclusion: 'cancelled' }))];
         if (name === 'test') s.jobs.push(...['integration', 'standards', 'coverage-merge', 'host-paths'].map((n, i) => ({ ...bound, id: 500 + i, name: n, conclusion: 'success' })),
           { ...bound, id: 510, name: 'spec-tests', conclusion: 'skipped' });
       });
@@ -471,7 +472,7 @@ function redSummaryKind(s, name) {
   s.summary.steps[1].name = name === 'test' ? 'Gate on shard results' : 'Require successful shards';
   const bound = { run_id: 45637335054, run_attempt: 1, head_sha: mergeCommit, status: 'completed' };
   s.jobs = [s.summary, { ...bound, id: 199, name: 'changes', conclusion: 'success' },
-    ...Array.from({ length: 10 }, (_, i) => ({ ...bound, id: 400 + i, name: `test-shard (${i + 1})`, conclusion: 'cancelled' }))];
+    ...Array.from({ length: UNIT_GROUPS }, (_, i) => ({ ...bound, id: 400 + i, name: `test-shard (${i + 1})`, conclusion: 'cancelled' }))];
   if (name === 'test') s.jobs.push(...['integration', 'standards', 'coverage-merge', 'host-paths'].map((n, i) =>
     ({ ...bound, id: 500 + i, name: n, conclusion: 'success' })),
     { ...bound, id: 510, name: 'spec-tests', conclusion: 'skipped' });

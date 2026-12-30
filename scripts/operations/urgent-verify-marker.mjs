@@ -2,6 +2,7 @@
 import yaml from 'js-yaml';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { UNIT_COVERED_GROUPS, UNIT_GROUPS } from '../ci/mq-result-reuse.mjs';
 export const urgentKeyPath = home => `${home}/workspace/.operations/state/urgent-verify.key`;
 export const normalizeUrgentRepo = url => {
   const value = String(url ?? '').trim().replace(/\/+$/, '').replace(/\.git$/, '');
@@ -77,11 +78,11 @@ const mirroredRuns = {
     "echo \"Card-only change; no unit tests required by the changes classifier.\"",
     `
 set -o pipefail
-list=$(node scripts/ci/shard-assign.mjs --suite=unit --group=covered --shard=\${{ matrix.shard }}/9) || { echo "::error::shard-assign failed; refusing to run an unfiltered suite"; exit 1; }
+list=$(node scripts/ci/shard-assign.mjs --suite=unit --group=covered --shard=\${{ matrix.shard }}/${UNIT_COVERED_GROUPS}) || { echo "::error::shard-assign failed; refusing to run an unfiltered suite"; exit 1; }
 [ -n "$list" ] || { echo "::error::shard-assign returned an empty file list"; exit 1; }
 files=()
 while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done <<< "$list"
-echo "unit shard \${{ matrix.shard }}/9: \${#files[@]} files"
+echo "unit shard \${{ matrix.shard }}/${UNIT_COVERED_GROUPS}: \${#files[@]} files"
 ${fullTestInvocation('npm run test:coverage:shard -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs)', true)}
 `,
     `
@@ -135,7 +136,7 @@ echo "::error::Unit shards did not succeed; refusing incomplete coverage. See th
 exit 1
 fi
 `,
-    "npm run coverage:merge -- coverage-shards --threshold=80 --expect=9",
+    `npm run coverage:merge -- coverage-shards --threshold=80 --expect=${UNIT_COVERED_GROUPS}`,
   ],
   'host-paths': [
     "node scripts/lint-host-paths.mjs",
@@ -268,7 +269,7 @@ const mirroredActions = {
   ],
   integration: [],
   'test-shard': [...siblingActions.map(step => ({ ...step, if: "${{ needs.changes.outputs.light != 'true' }}" })),
-    { name: 'Upload shard coverage', if: "${{ needs.changes.outputs.light != 'true' && (matrix.shard != 10) }}", uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', with: {
+    { name: 'Upload shard coverage', if: `\${{ needs.changes.outputs.light != 'true' && (matrix.shard != ${UNIT_GROUPS}) }}`, uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', with: {
       name: 'coverage-shard-${{ matrix.shard }}', path: 'web-everything/coverage/coverage-final.json', 'if-no-files-found': 'error',
     } },
     { name: 'Upload shard timings', if: "${{ needs.changes.outputs.light != 'true' && (always()) }}", uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', with: {
@@ -302,7 +303,7 @@ const mirroredActions = {
 const unavailable = 'Incomplete shard timing evidence; inspect completed jobs and wait for a fresh CI run.';
 if (!Number.isInteger(data.total_count) || data.total_count > 100 || !Array.isArray(data.jobs)
   || data.jobs.length !== data.total_count || data.jobs.some(job => typeof job?.name !== 'string')) throw new Error(unavailable);
-const expected = Array.from({ length: 10 }, (_, i) => \`test-shard (\${i + 1})\`);
+const expected = Array.from({ length: ${UNIT_GROUPS} }, (_, i) => \`test-shard (\${i + 1})\`);
 const shards = data.jobs.filter(job => job.name.startsWith('test-shard'));
 if (shards.length !== expected.length || expected.some(name => shards.filter(job => job.name === name).length !== 1)) throw new Error(unavailable);
 const durations = shards.map(job => {
@@ -329,8 +330,8 @@ function mirroredRunContext(job, text) {
       || (job === 'test-shard' && [1, 2, 3].includes(index)) || (job === 'integration-part' && index === 1) ? 'web-everything' : undefined;
   const condition = job === 'test-shard' ? (setup ? fullUnit : [
     "${{ needs.changes.outputs.light == 'true' }}",
-    "${{ needs.changes.outputs.light != 'true' && (matrix.shard != 10) }}",
-    "${{ needs.changes.outputs.light != 'true' && (matrix.shard == 10) }}",
+    `\${{ needs.changes.outputs.light != 'true' && (matrix.shard != ${UNIT_GROUPS}) }}`,
+    `\${{ needs.changes.outputs.light != 'true' && (matrix.shard == ${UNIT_GROUPS}) }}`,
     "${{ always() && needs.changes.outputs.light != 'true' }}",
     fullUnit,
     "${{ needs.changes.outputs.light != 'true' && (steps.covered.outputs.full == 'true' || steps.nocov.outputs.full == 'true') }}",
