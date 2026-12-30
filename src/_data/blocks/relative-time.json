@@ -24,9 +24,14 @@
   ],
   "events": [],
   "name": "Relative Time",
+  "implementedBy": "@frontierui/blocks/relative-time/index.ts",
+  "exports": [
+    "RelativeTimeElement",
+    "registerRelativeTime"
+  ],
   "status": "draft",
   "type": "Component",
-  "summary": "A time said by how far it is from now, such as \"4 min. ago\", that stays right by itself, says nothing to assistive technology when it changes, and keeps the exact time in reach (not built yet). The page's rules RE-1 to RE-8 hold.",
+  "summary": "A time said by how far it is from now, such as \"4 min. ago\", that stays right by itself, says nothing to assistive technology when it changes, and keeps the exact time in reach. The page's rules RE-1 to RE-8 hold.",
   "designDecisions": [
     "The words are the platform's own, in the nearest language: one unit, cut and never rounded up, and past 30 days the day itself.",
     "A change of the words is quiet: many times on a page would else speak all the time.",

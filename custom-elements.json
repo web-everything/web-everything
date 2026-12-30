@@ -8442,7 +8442,7 @@
         {
           "kind": "class",
           "name": "RelativeTimeElement",
-          "description": "A time said by how far it is from now, such as \"4 min. ago\", that stays right by itself, says nothing to assistive technology when it changes, and keeps the exact time in reach (not built yet). The page's rules RE-1 to RE-8 hold.",
+          "description": "A time said by how far it is from now, such as \"4 min. ago\", that stays right by itself, says nothing to assistive technology when it changes, and keeps the exact time in reach. The page's rules RE-1 to RE-8 hold.",
           "customElement": true,
           "tagName": "we-relative-time",
           "attributes": [
@@ -8570,9 +8570,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "RelativeTime",
+          "name": "RelativeTimeElement",
           "declaration": {
-            "name": "RelativeTime",
+            "name": "RelativeTimeElement",
+            "module": "@frontierui/blocks/relative-time/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRelativeTime",
+          "declaration": {
+            "name": "registerRelativeTime",
             "module": "@frontierui/blocks/relative-time/index.ts"
           }
         }

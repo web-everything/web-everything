@@ -1,0 +1,129 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { relativeTimeSuite } from '../relative-time.vectors.js';
+import { assertConformanceSuite } from '../schema.js';
+import { conformanceSuites } from '../index.js';
+import { runVector, samples, type Sample } from './relative-time.fixture.js';
+
+const short = (id: string) => id.replace('relative-time/time/', '');
+const cases = relativeTimeSuite.vectors;
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+type Count = { n: number; unit: string };
+type Value = {
+  ago?: Count; ahead?: Count; now?: true; day?: { at: string; year: boolean }; length?: Count; underMinute?: true;
+  notKnown?: true; exact?: { at: string; shown: string }; tip?: string; lang?: string; zone?: string;
+};
+
+/** A word value of a case in words, as the contract says. */
+function words(value: unknown): unknown {
+  if (value === null || typeof value !== 'object') return value;
+  const v = value as Value;
+  const lang = v.lang ?? 'en';
+  const timeZone = v.zone ?? 'UTC';
+  const relative = (n: number, unit: string, numeric: 'always' | 'auto' = 'always') =>
+    new Intl.RelativeTimeFormat(lang, { style: 'short', numeric }).format(n, unit as Intl.RelativeTimeFormatUnit);
+  const date = (at: string, options: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat(lang, { ...options, timeZone }).format(Date.parse(at));
+  if (v.tip !== undefined) return date(v.tip, { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const parts: string[] = [];
+  if (v.ago) parts.push(relative(-v.ago.n, v.ago.unit));
+  if (v.ahead) parts.push(relative(v.ahead.n, v.ahead.unit));
+  if (v.now) parts.push(relative(0, 'second', 'auto'));
+  if (v.day) parts.push(date(v.day.at, { day: 'numeric', month: 'short', ...(v.day.year ? { year: 'numeric' as const } : {}) }));
+  if (v.length) {
+    parts.push(new Intl.NumberFormat(lang, { style: 'unit', unit: v.length.unit, unitDisplay: 'long' }).format(v.length.n));
+  }
+  if (v.underMinute) parts.push(lang === 'de' ? 'weniger als eine Minute' : 'under a minute');
+  if (v.notKnown) parts.push(lang === 'de' ? 'nicht bekannt' : 'not known');
+  if (v.exact) {
+    const { at, shown } = v.exact;
+    parts.push(date(at, {
+      hour: 'numeric', minute: '2-digit', ...(shown !== 'time' ? { day: 'numeric' as const, month: 'short' as const } : {}),
+      ...(shown === 'year' ? { year: 'numeric' as const } : {}),
+    }));
+  }
+  return parts.join(', ');
+}
+
+/** What a key of a case expects, with its word values in words. */
+function wanted(key: string, value: unknown): unknown {
+  if (key === 'seen' || key === 'tip') return (value as unknown[]).map(words);
+  if (key === 'readings') {
+    return (value as Record<string, unknown>[]).map((r) => Object.fromEntries(
+      Object.entries(r).map(([k, v]) => [k, wanted(k, v)]),
+    ));
+  }
+  return value;
+}
+
+/** The keys of the case that do not come out as expected. */
+function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
+  return v.observeVia.filter((key) => !same(got[key], wanted(key, (v.expect as Record<string, unknown>)[key])));
+}
+
+const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../relative-time-harness-contract.md');
+const contract = readFileSync(contractPath, 'utf8');
+const section = (heading: string) => {
+  const from = contract.indexOf(heading);
+  const to = contract.indexOf('\n## ', from + heading.length);
+  return contract.slice(from, to < 0 ? undefined : to).split('\n').filter((line) => line.startsWith('| '));
+};
+const quoted = (cell: string) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1] ?? '');
+const lines = section('## Faulty samples')
+  .filter((line) => !line.startsWith('| Faulty'))
+  .map((line) => {
+    const [, sample = '', where = '', keys = ''] = line.split('|').map((cell) => cell.trim());
+    return { words: sample as Sample, where: quoted(where), keys: quoted(keys) };
+  });
+
+describe('the relative time on the model', () => {
+  it('is a well-formed suite, and registered', () => {
+    expect(() => assertConformanceSuite(relativeTimeSuite)).not.toThrow();
+    expect(conformanceSuites).toContain(relativeTimeSuite);
+    expect(cases).toHaveLength(85);
+  });
+
+  it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
+    expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  it('every faulty sample has a line, and every line a faulty sample', () => {
+    expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
+  });
+
+  it.each(samples)('fails the cases of its lines and no other: %s', (sample) => {
+    const named = lines.filter((line) => line.words === sample).flatMap((line) => line.where);
+    expect(cases.filter((v) => broken(v, runVector(v, sample)).length > 0).map((v) => short(v.id)).sort()).toEqual([...named].sort());
+  });
+
+  it.each(lines.map((line) => [line.words, line.where.join(' '), line] as const))('%s breaks exactly the keys of its line in %s', (sample, _, line) => {
+    expect(line.where).toHaveLength(1);
+    const v = cases.find((one) => short(one.id) === line.where[0])!;
+    expect(broken(v, runVector(v, sample)).sort()).toEqual([...line.keys].sort());
+  });
+
+  it('no two samples give the same result everywhere', () => {
+    const results = samples.map((sample) => JSON.stringify(cases.map((v) => runVector(v, sample))));
+    expect(new Set(results).size).toBe(samples.length);
+  });
+
+  it('every case has a sample of its own', () => {
+    expect(cases.map((v) => short(v.id)).filter((name) => !lines.some((line) => line.where.includes(name)))).toEqual([]);
+  });
+
+  it('every key is defined once and broken by a sample', () => {
+    const defined = section('## What a driver returns').filter((line) => line.startsWith('| `'))
+      .map((line) => quoted(line.split('|')[1] ?? '')[0]);
+    const asked = [...new Set(cases.flatMap((v) => v.observeVia))];
+    expect([...defined].sort()).toEqual([...asked].sort());
+    expect(asked.filter((key) => !lines.some((line) => line.keys.includes(key)))).toEqual([]);
+  });
+
+  it('every case stands in a rule line', () => {
+    const named = section('## Rules, their cases').flatMap((line) => quoted(line.split('|')[2] ?? ''));
+    expect([...named].sort()).toEqual(cases.map((v) => short(v.id)).sort());
+  });
+});
