@@ -9,6 +9,7 @@ import { isKnownMachineBody } from '../../lib/accept-carry-forward.mjs';
 import { informationalProvenance } from '../../lib/carried-provenance.mjs';
 import { planRedTeamRecovery } from '../../lib/review-red-team-on-skip.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from '../../lib/provider-routing.mjs';
+import { publishStoredRedTeamResult } from '../../lib/red-team-withheld-publish.mjs';
 
 const REPO = 'web-everything/web-everything', PR = 5, REV = 'a'.repeat(40);
 const found = { summary: 'the loop is wrong', category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', failure_scenario: 'x' };
@@ -357,6 +358,13 @@ const malformed = [
   ['no category beside "no"', one(without(stored, 'category'))],
   ['a null second check', () => row({ recheckStatus: null })],
   ['no miss count beside a published "no"', () => without(row({ findings: [rendered] }), 'confirmedMissCount')],
+  ['an unknown field that is null', one({ ...stored, note: null })],
+  ...['securityReachableToday', 'confirmed', 'unverifiable', 'alsoClasses', 'recheckOutcome', 'couldBeSecurity']
+    .map(key => [`a null ${key}`, one({ ...stored, [key]: null })]),
+  ['a null reported security class', one({ ...stored, reportedSecurityClass: null })],
+  ['an empty reported security class', one({ ...stored, reportedSecurityClass: '' })],
+  ['a dropped finding beside "no"', () => row({ droppedFindings: 1, findings: [rendered] })],
+  ['a security word only in the files read', one({ ...stored, filesRead: ['scripts/lib/auth.mjs'] })],
 ];
 
 describe('a malformed nonempty row is no finished pass', () => {
@@ -365,6 +373,13 @@ describe('a malformed nonempty row is no finished pass', () => {
     expect(priorRedTeamRow(w.records, PR, REV, REPO)).toBeNull();
     expect(w.plan()).toMatchObject({ mode: 'fresh', retry: true });
     expect(w.posted).toEqual([]);
+    // The second publisher reads the row through the same question.
+    const published = vi.fn();
+    publishStoredRedTeamResult({ status: { repo: REPO, pr: PR, head: REV }, statusDir: '/nowhere',
+      withLock: (_path, run) => run(), readStatus: () => ({ repo: REPO, pr: PR, head: REV, status: 'finished', result: 'ran' }),
+      writeStatus: () => {}, publishNeedsYou: () => {}, listComments: () => [], postComment: published,
+      readSeatRow: () => priorRedTeamRow(w.records, PR, REV, REPO) });
+    expect(published).not.toHaveBeenCalled();
     expect(await w.run({ redTeamMode: 'fresh' })).toMatchObject({ status: 'ran' });
     expect(w.asked).toHaveBeenCalledTimes(1);
   });
@@ -382,7 +397,7 @@ describe('an honest row that does not say "no" is still published, never rerun',
     ['possible security', one({ ...stored, couldBeSecurity: true })],
     ['unverifiable with no file read', one({ ...stored, recheckOutcome: 'unverifiable', filesRead: [] })],
     ['a failed second check', () => row({ recheckStatus: 'error', findings: [{ ...stored, couldBeSecurity: true, recheckOutcome: 'unverifiable', filesRead: [] }] })],
-    ['dropped findings', () => row({ droppedFindings: 1 })],
+    ['dropped findings', () => row({ droppedFindings: 1, findings: [{ ...stored, couldBeSecurity: true }] })],
     ['a legacy finding with no security answer', one({ summary: 's', filesRead: ['a.ts'] })],
   ])('%s', async (_name, makeRow) => {
     const w = world({ records: [makeRow()] });
@@ -395,6 +410,8 @@ describe('an honest row that does not say "no" is still published, never rerun',
     ['a security finding', [{ ...found, summary: 'an auth bypass', findingClass: 'live-reproduced', classBasis: 'read' }], 'changes'],
     ['a finding with an extra class', [{ ...found, findingClass: 'live-reproduced', classBasis: 'read' }], 'changes'],
     ['an unclassified finding', [{ ...found, findingClass: 'live-reproduced', classBasis: '' }], 'changes'],
+    ['a refuted finding its reviewer called "uncategorised"',
+      [{ ...found, category: 'uncategorised', findingClass: 'live-reproduced', classBasis: 'read' }], 'changes'],
   ])('the real writer\'s row for %s is finished', async (_name, findings, verdict) => {
     const w = world({ records: [], verdict, findings });
     expect((await w.run()).status).toBe('ran');

@@ -89,29 +89,32 @@ const knownClass = v => FINDING_CLASSES.includes(v);
  *  fields and normalizes their values, so anything else could be lost on the way to the comment. */
 const WRITTEN_FINDING = {
   summary: writtenText, category: writtenText, file: writtenText, line: Number.isInteger, impactIfUnfixed: writtenText,
-  failure_scenario: writtenText, classBasis: writtenText, recheckReason: writtenText, reportedSecurityClass: writtenText,
+  failure_scenario: writtenText, classBasis: writtenText, recheckReason: writtenText, reportedSecurityClass: named,
   confirmedByRecheck: isBoolean, couldBeSecurity: isBoolean, securityReachableToday: isBoolean, confirmedByClaude: isBoolean,
   confirmed: isFalse, unverifiable: isFalse, findingClass: knownClass,
   recheckOutcome: v => v === 'not confirmed' || v === 'unverifiable',
   filesRead: v => Array.isArray(v) && Array.from(v).every(repoPath),
   alsoClasses: v => Array.isArray(v) && Array.from(v).every(knownClass),
 };
-/** These two answer a question, so `null` is a damaged answer; in any other field it says the value is absent. */
-const NEVER_NULL = ['confirmedByRecheck', 'couldBeSecurity'];
+/** The fields the writer stores as `null` when it has no value; in any other field `null` is a damaged value. */
+const MAY_BE_NULL = ['category', 'file', 'line', 'impactIfUnfixed', 'failure_scenario', 'classBasis', 'recheckReason', 'confirmedByClaude'];
+const saysNoSecurity = f => f.couldBeSecurity === false;
 
 /** May this finding be published from a stored row without saying more than the row does? A field may be missing (an
- *  older writer), but a finding that says "no" about security must carry what that "no" is published with. PURE. */
-const publishableAsStored = f => Object.entries(f).every(([key, v]) => v === undefined || (v === null && !NEVER_NULL.includes(key))
-    || (Object.hasOwn(WRITTEN_FINDING, key) && WRITTEN_FINDING[key](v)))
+ *  older writer), but a finding that says "no" about security must carry what that "no" is published with. The comment
+ *  readers do not parse the files read, so a "no" also needs those paths to say nothing about security. PURE. */
+const publishableAsStored = f => Object.entries(f).every(([key, v]) => v === undefined
+    || (Object.hasOwn(WRITTEN_FINDING, key) && (v === null ? MAY_BE_NULL.includes(key) : WRITTEN_FINDING[key](v))))
   && !(f.alsoClasses?.length && !f.findingClass)
-  && (f.couldBeSecurity !== false || (f.confirmedByRecheck === false && !f.reportedSecurityClass
-    && named(f.summary) && named(f.category) && f.category !== 'uncategorised'));
+  && (!saysNoSecurity(f) || (f.confirmedByRecheck === false && f.reportedSecurityClass === undefined
+    && named(f.summary) && named(f.category) && !answerCouldBeSecurity({ filesRead: f.filesRead ?? [] })));
 
-/** A list that is not empty holds up: every finding publishes as it stands, and the row-level values resume would fill
- *  in are not made up (a `null` second check reads as `ok`, and a published "no", which needs the refuting reason, needs
- *  the recorded miss count of 0). PURE. */
+/** A list that is not empty holds up: every finding publishes as it stands, and the row-level values agree with it. A
+ *  `null` second check would read as `ok`; with findings left out no kept one says "no"; and a published "no", which
+ *  needs the refuting reason, needs the recorded miss count of 0. PURE. */
 const listHoldsUp = r => r.findings.every(publishableAsStored) && r.recheckStatus !== null
-  && (r.confirmedMissCount === 0 || !r.findings.some(f => f.couldBeSecurity === false && f.recheckReason === REFUTED));
+  && (r.droppedFindings === undefined || r.droppedFindings === 0 || !r.findings.some(saysNoSecurity))
+  && (r.confirmedMissCount === 0 || !r.findings.some(f => saysNoSecurity(f) && f.recheckReason === REFUTED));
 
 /** A finished row with no recorded break that does not hold up as it stands: its count and list differ, a finding is not
  *  in the form the writer stores, or its list is empty without saying in full that nothing was found. Nothing is
