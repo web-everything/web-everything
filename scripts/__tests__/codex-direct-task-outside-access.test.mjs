@@ -157,10 +157,10 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     expect(environment()).toMatchObject({ WE_CONVEYOR_WORKER: '0', WE_GITHUB_APP_ROLE: '' });
   });
 
-  it.each([',', ' ', ' , ,'])('an operator list of only %j goes on as an empty one', async (value) => {
+  it.each([',', ' ', ' , ,'])('an operator list of only %j goes on as it is: it trusts nobody', async (value) => {
     const { cli, environment } = madeUpCodex('nothing-is-refused', ['WE_OPERATOR_LOGINS']);
     expect((await run(cli, { env: { PATH: '/usr/bin:/bin', WE_OPERATOR_LOGINS: value } })).code).toBe(0);
-    expect(environment()).toEqual({ WE_OPERATOR_LOGINS: '' });
+    expect(environment()).toEqual({ WE_OPERATOR_LOGINS: value });
   });
 
   const LOOSE = {WE_GITHUB_AUTH: 'personal', WE_GH_AUTH_PERSONAL_FALLBACK: 'allow', WE_OVERLAY_NO_PR: 'warn' };

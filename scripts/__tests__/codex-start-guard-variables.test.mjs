@@ -11,11 +11,12 @@
  * that a name is placed. That a loose value of it stays behind is checked beside each start.
  */
 // @repo-scanning-test scope=full: reads the guards and what they load (see scripts/lib/repo-scan-tests.mjs)
+import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { CODEX_START_ENV_ALLOWLIST, STRICT_ENV_LIMITS } from '../lib/codex-model-routing.mjs';
+import { CODEX_START_ENV_ALLOWLIST, STRICT_ENV_LIMITS, envValueToHandOn } from '../lib/codex-model-routing.mjs';
 import { CODEX_SPAWN_ENV_ALLOWLIST } from '../lib/codex-judge-spawn.mjs';
 import { BUILT_IN_LANE_HOLD_SETTINGS } from '../lib/lane-lease.mjs';
 import { SOURCE_OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
@@ -117,6 +118,18 @@ describe('every variable a guard reads reaches the child', () => {
   it('the values written out beside the lists are the ones the readers use', () => {
     expect(STRICT_ENV_LIMITS.laneHoldMinutes).toBe(BUILT_IN_LANE_HOLD_SETTINGS.holdMinutes);
     expect(STRICT_ENV_LIMITS.operatorLogins).toEqual([...SOURCE_OPERATOR_LOGINS]);
+  });
+
+  it('the child trusts the same operator accounts as its caller, also when that is nobody', () => {
+    const read = (value) => execFileSync(process.execPath, ['--input-type=module', '-e',
+      `import { OPERATOR_LOGINS } from ${JSON.stringify(pathToFileURL(join(ROOT, 'scripts/lib/marker-authorship.mjs')).href)};`
+      + 'process.stdout.write(JSON.stringify(OPERATOR_LOGINS));'],
+    { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME, WE_OPERATOR_LOGINS: value } });
+    for (const value of ['', ' , ', '  ', 'chalbert', 'Chalbert, ']) {
+      expect(read(envValueToHandOn('WE_OPERATOR_LOGINS', value)), JSON.stringify(value)).toBe(read(value));
+    }
+    expect(read(' , ')).toBe('[]');
+    expect(envValueToHandOn('WE_OPERATOR_LOGINS', 'chalbert,somebody')).toBeUndefined();
   });
 
   it('a name written down as not handed on is on no list', () => {

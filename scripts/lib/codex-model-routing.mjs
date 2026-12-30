@@ -67,13 +67,9 @@ const logins = (value) => String(value).split(',').map((s) => s.trim().toLowerCa
 const STRICT_ENV_TESTS = Object.freeze({
   // A hold at least as long as the built-in one.
   WE_LANE_HOLD_MINUTES: (value) => (Number(value) >= STRICT_ENV_LIMITS.laneHoldMinutes ? value : undefined),
-  // No account beyond the built-in one. Set at all, it also switches the delegation off. A value with no login in it
-  // goes on as an empty one, which the reader reads as its default and not as an empty list.
-  WE_OPERATOR_LOGINS: (value) => {
-    const given = logins(value);
-    if (!given.every((l) => STRICT_ENV_LIMITS.operatorLogins.includes(l))) return undefined;
-    return given.length ? value : '';
-  },
+  // No account beyond the built-in one, and the value as it is: a list with no login in it trusts nobody, and the
+  // child must read the same. Set at all, it also switches the delegation off.
+  WE_OPERATOR_LOGINS: (value) => (logins(value).every((l) => STRICT_ENV_LIMITS.operatorLogins.includes(l)) ? value : undefined),
 });
 
 /**

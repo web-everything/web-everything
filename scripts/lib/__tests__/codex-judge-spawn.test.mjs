@@ -404,8 +404,8 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
     WE_LANE_HOLD_MINUTES: '150', WE_LANE_AHEAD_EQUIVALENCE: 'every', WE_POC_BRANCH_SYNC: '0',
   };
 
-  it('the role bots\' list stays behind, and an operator list of only commas goes on as an empty one', () => {
-    expect(defaultCodexSpawnEnv({ WE_AUTOMATION_LOGINS: 'web-everything,web-everything[bot]', WE_OPERATOR_LOGINS: ' , ' })).toEqual({ WE_OPERATOR_LOGINS: '' });
+  it('the role bots\' list stays behind, and an operator list of only commas goes on as it is', () => {
+    expect(defaultCodexSpawnEnv({ WE_AUTOMATION_LOGINS: 'web-everything,web-everything[bot]', WE_OPERATOR_LOGINS: ' , ' })).toEqual({ WE_OPERATOR_LOGINS: ' , ' });
   });
 
   it('CI and LANE_SESSION are not handed on, nor are config-directory names to the judge', () => {
