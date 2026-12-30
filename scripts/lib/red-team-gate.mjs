@@ -76,6 +76,7 @@ const WRITER_SUB_ORDER = Object.freeze([
 ]);
 /** Captures: the head's short sha, the second check's status, the recorded verdict. */
 const WRITER_HEAD_LINE_RE = /^Advisory only: this comment changes no label itself; the red-team gate \(setting `redTeam\.confirmedBreaks`\) sends a confirmed broken break back to the fixer\. Head `([0-9a-f]{12})` · red team [^\s`]+\/[^\s`]+(?: · re-check (ok|pending|not-needed|error))? · recorded verdict `(accept|changes|needs-human|null)`\.$/;
+const WRITER_FILES_READ_RE = /^ {3}- Files read: (?!none$)[\w./@+-]+(?:, [\w./@+-]+)*$/;
 
 /**
  * All sub-lines of a `not confirmed` finding, the only kind a "no" can rest on: its class with a basis, a "none" for
@@ -87,7 +88,7 @@ const REFUTED_SUB_LINES_RE = new RegExp('^'
   + ' {3}- Security: none\\n'
   + ' {3}- Scenario: [^\\n]*\\S[^\\n]*\\n'
   + ' {3}- Re-check: relevant code refutes claim\\n'
-  + ' {3}- Files read: (?!none$)[\\w./@+-]+(?:, [\\w./@+-]+)*$');
+  + WRITER_FILES_READ_RE.source.slice(1));
 
 /** Reads a comment in the writer's line order, or null: a missing, added, repeated, moved or shortened line. PURE. */
 function writerShape(body) {
@@ -117,6 +118,8 @@ function writerShape(body) {
   }
   const heading = count ? `${count} possible break(s), ${confirmed} confirmed by Claude's re-check` : 'no break found';
   if (lines[1] !== `### Post-accept red team — ${heading}`) return null;
+  // The writer can say "not confirmed" only with files read, and always emits that evidence for the finding.
+  if (refuted.some(subs => !subs.some(line => WRITER_FILES_READ_RE.test(line)))) return null;
   const shape = { rev: marker[2], head, count, confirmed, refuted };
   if (!found) return lines.length === 6 && lines[5] === 'The red team tried to break this change and reported nothing.' ? shape : null;
   return count > 0 && lines.at(-2) === '' && lines.at(-1) === "A confirmed break is recorded as a miss for the accepting review and for the builder's model." ? shape : null;
