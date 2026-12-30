@@ -92,6 +92,9 @@ export function parseRedTeamComment(body) {
     }
     if (line === '   - Security class: security-reachable-today' && findings.length)
       findings.at(-1).securityReachableToday = true;
+    // The writer's answer from the full text; the text shown here may be cut.
+    const asked = /^ {3}- Security: (possible|none)$/.exec(line);
+    if (asked && findings.length) findings.at(-1).couldBeSecurity = asked[1] === 'possible';
     const also = /^ {3}- Also class: ([a-z-]+(?:, [a-z-]+)*)$/.exec(line);
     if (also && findings.length) findings.at(-1).alsoClasses = also[1].split(', ').filter(c => FINDING_CLASSES.includes(c));
     const classification = /^ {3}- Class: (.*?) → (?:fix-now|defer-card)(?: \(basis: (.*)\))?$/.exec(line);

@@ -2351,7 +2351,7 @@ describe('planRedTeamOnSkip — heal a previously skipped card-only head', () =>
 
   // The clearance post failed, then the exemption stopped applying: the skip ran no pass, so one is still owed.
   /** A stored review that does prove no-way-in, so that only the case's own change stops the clearance. */
-  const provenPayload = () => ({ verdict: { verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [] },
+  const provenPayload = () => ({ verdict: { verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [], securityRaised: false },
     findings: { read: { repo, title: 't', body: '', diffText: 'diff --git a/x b/x\n+x\n', degraded: false, hasReferralRecord: false,
       hadSecurityFinding: false, diffScored: true, netChangedFiles: ['blocks/button/button.ts'], netRenameSources: [], netBasis: { rev: head, scored: true } } } });
 

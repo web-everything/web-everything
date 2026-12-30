@@ -17,7 +17,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, mayBeCut, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
@@ -118,7 +118,7 @@ export const REVIEW_SEAT_RUBRIC = 'review-seat.1';
 export const CAP_TIMEZONE = 'America/New_York';
 
 const MAX_FINDINGS_PER_SEAT = 12;
-const MAX_TEXT = 600;
+const MAX_TEXT = STORED_TEXT_LIMIT;
 const MAX_ANSWER_SCAN_CHARS = 256 * 1024;
 const MAX_RAW_ANSWER_BYTES = 64 * 1024;
 const RAW_ANSWER_CUT = '\n[truncated at 64 KB; remaining evidence requires a new seat call or manual review]\n';
@@ -1639,10 +1639,13 @@ export function renderRedTeamComment({ pr, rev, provider, model, findings, reche
     const at = Number.isInteger(f.line) ? ':' + f.line : '';
     const where = f.file ? ' ' + BT + file + at + BT : '';
     const cls = (v, fallback) => one(publishable(v)).replace(CLASS_UNSAFE, ' ').trim() || fallback;
+    // The reader of this comment sees cut text, so a cut finding states the answer taken from the full one.
+    const asked = mayBeCut(f) ? (f.couldBeSecurity === false ? 'none' : 'possible') : f.couldBeSecurity === true ? 'possible' : null;
     return `${i + 1}. [${tag}] (${cls(f.category, 'uncategorised')}, ${cls(f.impactIfUnfixed, 'impact?')})${where} — ${one(publishable(f.summary))}`
       + `${FINDING_CLASSES.includes(f.findingClass) ? `\n   - Class: ${one(publishable(f.findingClass))} → ${classAction(f, findingClasses)}${typeof f.classBasis === 'string' ? ` (basis: ${one(publishable(f.classBasis))})` : ''}` : ''}`
       + `${validAlsoClasses(f.alsoClasses, f.findingClass).length && f.findingClass ? `\n   - Also class: ${validAlsoClasses(f.alsoClasses, f.findingClass).join(', ')}` : ''}`
       + `${f.securityReachableToday === true ? '\n   - Security class: security-reachable-today' : ''}`
+      + `${asked ? `\n   - Security: ${asked}` : ''}`
       + `${f.failure_scenario ? `\n   - Scenario: ${one(publishable(f.failure_scenario))}` : ''}`
       + `${f.recheckReason ? `\n   - Re-check: ${one(publishable(f.recheckReason))}` : ''}`
       + `${Array.isArray(f.filesRead) ? `\n   - Files read: ${one(f.filesRead.map(publishable).join(', ')) || 'none'}` : ''}`;
@@ -1759,6 +1762,7 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
     summary: f.summary, findingClass: f.findingClass, classBasis: f.classBasis, alsoClasses: f.alsoClasses,
     ...(f.reportedSecurityClass ? { reportedSecurityClass: f.reportedSecurityClass } : {}),
     ...(f.securityReachableToday === true ? { securityReachableToday: true } : {}), category: f.category ?? null, file: f.file ?? null, line: f.line ?? null, impactIfUnfixed: f.impactIfUnfixed ?? null,
+    ...(f.couldBeSecurity !== undefined ? { couldBeSecurity: f.couldBeSecurity !== false } : {}),
     recheckOutcome: f.recheckOutcome ?? (f.confirmedByRecheck ? 'confirmed' : f.filesRead?.length ? 'not confirmed' : 'unverifiable'), filesRead: f.filesRead,
     failure_scenario: f.failure_scenario ?? null, confirmedByRecheck: f.confirmedByRecheck === true, recheckReason: f.recheckReason ?? null,
   }));
@@ -2223,7 +2227,9 @@ export async function completeRedTeam({ pr, repo, loopPayload, pass, post = true
     const recheckStatus = publishableRecheckStatus(pass.recheckStatus);
     // Mark juror overlap before folding, just as buildSeatRows does. Keep every
     // confirmed break in the fold: an accepting jury may have waived its own finding.
-    const findings = pass.findings.map(f => ({ ...withFileReadEvidence(f),
+    // Security is asked here, of the text as written: everything stored or posted below is cut.
+    const written = parsed?.[RED_TEAM_SEAT.key]?.findings ?? [];
+    const findings = pass.findings.map((f, i) => ({ ...withFileReadEvidence(f), couldBeSecurity: [written[i] ?? f, f].some(couldBeSecurity),
       confirmedByClaude: claudeFindings ? Boolean(findingCorroboratedBy(f, claudeFindings)) : null }));
     let records = [];
     try { records = io.readRecords(); } catch (e) { io.log(`red team: could not read the scorecard store (${e.message}) — treating it as empty`); }
@@ -2252,7 +2258,7 @@ export async function completeRedTeam({ pr, repo, loopPayload, pass, post = true
         ...f, findingClass: findings[i]?.findingClass, classBasis: publishable(findings[i]?.classBasis), alsoClasses: findings[i]?.alsoClasses,
         ...(findings[i]?.reportedSecurityClass ? { reportedSecurityClass: findings[i].reportedSecurityClass } : {}),
         ...(findings[i]?.securityReachableToday === true ? { securityReachableToday: true } : {}), category: publishable(findings[i]?.category), failure_scenario: publishable(findings[i]?.failure_scenario),
-        recheckOutcome: findings[i]?.recheckOutcome, filesRead: findings[i]?.filesRead,
+        recheckOutcome: findings[i]?.recheckOutcome, filesRead: findings[i]?.filesRead, couldBeSecurity: findings[i]?.couldBeSecurity,
         confirmedByRecheck: findings[i]?.confirmedByRecheck ?? false, recheckReason: publishable(findings[i]?.recheckReason),
       })),
     };

@@ -15,9 +15,23 @@ const repoPath = p => typeof p === 'string' && /^[\w./@+-]+$/.test(p)
 /** A stored finding holds unless it is plainly not confirmed, names the repository files that were read for that
  *  answer, and is not about security, asked as of a published finding. PURE. */
 const mayBeBreak = f => !f || typeof f !== 'object' || Array.isArray(f) || f.confirmedByRecheck !== false
+  // The other flag the seal reads as confirmed (`sealedBreakKeys`): only absent or `false` denies it.
+  || (f.confirmed !== undefined && f.confirmed !== false)
   || (f.recheckOutcome !== undefined && f.recheckOutcome !== 'not confirmed') || f.unverifiable === true
   || !(Array.isArray(f.filesRead) && f.filesRead.length && f.filesRead.every(repoPath))
-  || f.category === 'uncategorised' || couldBeSecurity(f);
+  || f.category === 'uncategorised' || storedCouldBeSecurity(f);
+
+/** The most text of one finding's field that is stored or posted. */
+export const STORED_TEXT_LIMIT = 600;
+
+/** A field that reaches the limit may have lost its end. PURE. */
+export const mayBeCut = f => [f.summary, f.failure_scenario, f.scenario, f.classBasis, f.category]
+  .some(v => typeof v === 'string' && v.length >= STORED_TEXT_LIMIT);
+
+/** The security question of a finding read back from a row or comment. `couldBeSecurity` on it is the answer taken from
+ *  the full text; without one, a text that may be cut is unsure. PURE. */
+export const storedCouldBeSecurity = f => couldBeSecurity(f)
+  || (f.couldBeSecurity === undefined ? mayBeCut(f) : f.couldBeSecurity !== false);
 
 /** A finished row may still hold a break: its second check did not end well, or it lists a finding that may be one.
  *  A row that names no second check is judged by its count and verdict alone. PURE. */
@@ -178,7 +192,7 @@ export const SECURITY_MARKS = Object.freeze({ NONE: ' Security findings: none.',
 export function securityMark(verdict) {
   const { lenses, findings, deferredAdvisory, referrals } = verdict ?? {};
   const clean = Array.isArray(lenses) && lenses.includes('security') && [findings, deferredAdvisory, referrals].every(Array.isArray)
-    && !verdict.securityRaised && !verdict.uncorroboratedRetirements?.length && !verdict.referrals.some(r => r?.seat === 'judgeSecurity')
+    && verdict.securityRaised === false && !verdict.uncorroboratedRetirements?.length && !verdict.referrals.some(r => r?.seat === 'judgeSecurity')
     && [...findings, ...deferredAdvisory, ...(verdict.admittedFindings ?? []), ...referrals.map(r => r?.original)]
       .every(f => !couldBeSecurity(f));
   return clean ? SECURITY_MARKS.NONE : SECURITY_MARKS.SEEN;
@@ -199,8 +213,9 @@ export function redTeamNoWayIn({ repo, read, loopPayload } = {}) {
   if (!Object.values(VERDICTS).includes(verdict?.verdict) || ![verdict.lenses, verdict.findings, verdict.deferredAdvisory, verdict.referrals].every(Array.isArray)) return false;
   // The panel writes a finding's category as `<lens>` or `<lens>/<category>`; a referral is a confirmed serious claim.
   if (!verdict.lenses.includes('security') || verdict.referrals.length) return false;
-  // Asked of the findings as written; the shortened ones below cannot take that answer back.
-  if (verdict.securityRaised) return false;
+  // Asked of the findings as written; the shortened ones below cannot take that answer back. A verdict that does not
+  // say is no answer.
+  if (verdict.securityRaised !== false) return false;
   if ([...verdict.findings, ...verdict.deferredAdvisory].some(couldBeSecurity)) return false;
   return redTeamPathsNoWayIn({ repo, read });
 }

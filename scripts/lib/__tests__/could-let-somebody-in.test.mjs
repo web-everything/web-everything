@@ -413,7 +413,7 @@ describe('the skip switches are safety keys', () => {
 describe('may the red team be skipped', () => {
   const read = (change = {}) => ({ repo: WE, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true, netBasis: { rev: 'a'.repeat(40), scored: true },
     netChangedFiles: ['blocks/button/button.ts'], netRenameSources: [], ...change });
-  const verdict = (change = {}) => ({ verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [], ...change });
+  const verdict = (change = {}) => ({ verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [], securityRaised: false, ...change });
   const skip = (r = read(), v = verdict(), flags = {}) => redTeamNoWayIn({ repo: WE, read: r, loopPayload: { verdict: v, ...flags } });
 
   it('yes for a plain change with a quiet security answer', () => {
