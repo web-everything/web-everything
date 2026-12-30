@@ -100,7 +100,7 @@ export const dialogSuite: ConformanceVectorSuite = {
     }),
     one('without-a-title-the-focus-goes-to-close', [render([note], {}, {}), focus, open], { focused: 'close' }),
     one('tab-stays-in-the-dialog', [render([note]), focus, open, tab, tab, tab, tab], {
-      tabReached: ['close', 'done', 'note'], tabAgain: true,
+      tabReached: ['close', 'done', 'note'], tabAgain: true, contentFirst: true,
     }),
     one('the-close-control-closes', [render(), focus, open, read('shown'), press('close')], {
       readings: [{ shown: ['first'] }], shown: [], openProperty: false, events: closedByReader,

@@ -3524,33 +3524,34 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Drawer",
-          "description": "The edge-anchored, sliding concrete member of the dialog family — a panel that enters from a viewport edge (a navigation drawer, a filter panel, a detail pane). It does NOT re-implement the modal-surface machinery: it extends the abstract dialog block (focus containment, escape/outside/backdrop dismissal, scroll-lock, modal/non-modal mode, top-layer mount are all inherited) and fixes the configuration to an edge — the Modal Intent's placement=start|end (RTL-aware), with a slide-in/out motion and swipe-to-dismiss added on top of the inherited dismissal. Relationship to the dialog family mirrors dropdown to droplist: a concrete member, not a standalone widget and not a flag on one widget. Its siblings are the centered modal (placement=center) and the bottom sheet (placement=bottom).",
+          "name": "DrawerElement",
+          "description": "A dialog at an edge of the window: navigation, filters, the details of one thing. The tag `we-drawer` follows the rules of the dialog (DG-1 to DG-11) with the same attributes, slots, events and part names, and adds the edge (`side`: `start`, `end` or `bottom`), the room it leaves, closing when a link inside is followed, and movement (DW-1 to DW-5). It is not closed by a swipe. At the lower edge it is often called a sheet; that is a drawer too.",
+          "customElement": true,
+          "tagName": "we-drawer",
           "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The title of the drawer, seen at its top, and its name."
+            },
             {
               "name": "open",
               "type": {
                 "text": "boolean"
               },
-              "description": "Whether the drawer is shown; inherits the dialog family top-layer + focus model.",
+              "description": "Whether the drawer is shown.",
               "default": "false",
               "fieldName": "open"
             },
             {
-              "name": "placement",
+              "name": "side",
               "type": {
-                "text": "'start' | 'end'"
+                "text": "'start' | 'end' | 'bottom'"
               },
-              "description": "Which viewport edge the panel slides in from (RTL-aware) — the Modal Intent `placement=start|end`.",
+              "description": "The edge of the window the drawer stands at. `start` and `end` follow the direction of writing. Another word counts as `start`, and the developer is warned (DW-2).",
               "default": "start"
-            },
-            {
-              "name": "dismissible",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "Whether backdrop/outside-click and swipe-to-dismiss close the drawer (on top of the inherited Escape dismissal).",
-              "default": "true"
             }
           ],
           "members": [
@@ -3561,15 +3562,84 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Gets or sets the shown state; while open as a modal the rest of the page is `inert`.",
+              "description": "Reads and sets whether the drawer is shown. Opening moves the focus into it; after closing, the focus returns to where it was before, or to the control pressed last where the browser gives a pressed button no focus; is that gone, to the dialog below, else the page's main content, else the start of the page (DG-6).",
               "reflects": true,
               "attribute": "open"
+            },
+            {
+              "kind": "field",
+              "name": "returnValue",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The value of the button that closed the drawer through a form with `method=\"dialog\"`; empty again at each opening."
+            },
+            {
+              "kind": "field",
+              "name": "side",
+              "privacy": "public",
+              "type": {
+                "text": "'start' | 'end' | 'bottom'"
+              },
+              "description": "Reads and sets the edge the drawer stands at. It can change while the drawer is open (DW-2).",
+              "reflects": true,
+              "attribute": "side"
             }
           ],
           "slots": [
             {
               "name": "",
-              "description": "The drawer content (default slot)."
+              "description": "The content of the drawer (default slot)."
+            },
+            {
+              "name": "actions",
+              "description": "The buttons at the end."
+            }
+          ],
+          "events": [
+            {
+              "name": "dialog-opened",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The drawer has opened. Does not bubble."
+            },
+            {
+              "name": "dialog-closed",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The drawer has closed; `detail.reason` is `escape`, `outside`, `explicit` or `link`. Does not bubble."
+            },
+            {
+              "name": "dialog-cancel",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Sent before the reader closes the drawer by Close, Escape, a press beside or the system's way back, with the same `detail.reason` as `dialog-closed`; the page can stop it. Not sent for a link. Does not bubble."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "panel",
+              "description": "The surface container that holds the content."
+            },
+            {
+              "name": "title",
+              "description": "The title at the top."
+            },
+            {
+              "name": "close",
+              "description": "The control named Close."
+            },
+            {
+              "name": "content",
+              "description": "The place of the content."
+            },
+            {
+              "name": "actions",
+              "description": "The place of the buttons at the end."
             }
           ],
           "x-webeverything": {
@@ -3581,7 +3651,7 @@
             ],
             "webStandards": {
               "dialog": {
-                "usage": "The edge-anchored member of the dialog family: the same native `<dialog>` top-layer + focus model, sliding in from a viewport edge.",
+                "usage": "A modal `<dialog>` at an edge of the window: the same top layer and focus model as the dialog.",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/API/HTMLDialogElement"
               },
               "inertAttribute": {
@@ -3597,9 +3667,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Drawer",
+          "name": "DrawerElement",
           "declaration": {
-            "name": "Drawer",
+            "name": "DrawerElement",
+            "module": "@frontierui/blocks/drawer/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerDrawer",
+          "declaration": {
+            "name": "registerDrawer",
             "module": "@frontierui/blocks/drawer/index.ts"
           }
         }
