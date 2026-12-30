@@ -63,6 +63,8 @@ export class RouteViewElement extends HTMLElement {
   #stop = null; // ends the visit of that run, as long as it runs
   #where = null; // the last visit and where it leads to, until its page is drawn and told, or cleared
   #coming = null; // a navigation that is intercepted, and whose handler has not run yet
+  #newest = null; // the last step of any kind, also one that is left to the browser
+  #gone = false; // it was taken out and gave up its content, and no visit has begun since
 
   connectedCallback() {
     const { signal } = this.#off = new AbortController();
@@ -100,7 +102,7 @@ export class RouteViewElement extends HTMLElement {
       else if (visit.count <= limit) this.#visit(event, to, visit, where).finally(() => { if (this.#latest === event) this.#stay(); }).catch(reportError);
       else {
         report('refused, started again too often:', to.target.path);
-        if (this.#where.drawn && this.#nodes.length) this.#where = null; // the page drawn last stays, and is not drawn again
+        if (again && this.#where.drawn && this.#nodes.length) this.#where = null; // the page drawn last stays, and is not drawn again
         else this.#refuse(to, visit);
       }
     };
@@ -125,6 +127,7 @@ export class RouteViewElement extends HTMLElement {
       if (this.isConnected) return;
       this.#restart = this.route = null;
       this.#nodes.splice(0).forEach((node) => node.remove());
+      this.#gone = true;
       if (this.#where) this.#where.drawing = false;
     });
   }
@@ -164,11 +167,23 @@ export class RouteViewElement extends HTMLElement {
   }
 
   #onNavigate(event) {
-    // A form sent with POST and a download go their normal way.
-    if (!event.canIntercept || event.defaultPrevented || event.formData || event.downloadRequest != null) return;
-    const { first } = this.#latest;
+    // Whatever kind of step it is, it has ended the visit under way. A later listener may still cancel it, before its
+    // handler runs, and also when the router leaves it to the browser.
+    this.#newest = event;
+    let runs = false;
+    event.signal.addEventListener('abort', () => {
+      if (runs) return;
+      if (this.#coming === event) this.#coming = null;
+      if (event.defaultPrevented) this.#recover(event); // else a newer step has ended it, or somebody has stopped the page
+    });
+    // The browser ends only visits of its own. A first load, and a visit that was started again, end here, at every kind of step.
+    this.#latest.first?.abort();
+    if (this.#newest !== event) return; // a listener to route-load-end has navigated on
+    // An earlier listener has cancelled it, or it leads to no page: a download, or an address for another program, as mailto:
+    if (event.defaultPrevented || event.downloadRequest != null || /^(?!https?:|file:|blob:|about:)/.test(event.destination.url)) { this.#recover(event); return; }
+    // A form sent with POST and a step to another site go their normal way.
+    if (!event.canIntercept || event.formData) return;
     this.#latest = event;
-    first?.abort(); // it overtakes the first load
     if (event.signal.aborted || !this.isConnected) return; // a listener to route-load-end has navigated on, or taken the view out
     const to = this.#match(event);
     if (!to) return;
@@ -197,6 +212,8 @@ export class RouteViewElement extends HTMLElement {
       if (typeof answer?.then === 'function') report('a leave guard answers at once; a promise cannot hold the person');
       if (answer === false || typeof answer === 'string') {
         event.preventDefault();
+        // The visit that this step has ended is over: started again, it would take away the page that the person stays on.
+        if (this.#where) this.#where.failed = true;
         if (!this.isConnected) return; // the guard has taken the view out: nobody is sent on, and the page does not move
         this.#stay();
         const address = addressFrom(answer, left);
@@ -217,18 +234,24 @@ export class RouteViewElement extends HTMLElement {
       scroll: 'manual', // the router moves the page itself, once it is drawn
       focusReset: stays || (url.hash && type !== 'traverse') ? 'manual' : 'after-transition', // at a '#' see #toStart
       handler: async () => {
+        runs = true;
         if (this.#coming === event) this.#coming = null;
         if (type === 'traverse') this.#moved = true;
         if (type === 'reload') this.#throwAway();
         await this.#visit(event, to, visit, { stays, place, goes: true }).finally(() => { if (this.#latest === event) this.#stay(); });
       },
     });
-    // A later listener may cancel it, and no handler runs. The visit that it has ended still owes the page of the present
-    // address, so that one is loaded, unless something newer comes in the same step.
-    event.signal.addEventListener('abort', () => {
-      if (this.#coming !== event) return;
-      this.#coming = null;
-      queueMicrotask(() => { if (this.#latest === event && this.isConnected && (this.#where ? !this.#where.failed : !this.#drawn)) this.#load(); });
+  }
+
+  /**
+   * After a step that came to nothing. The visit that it has ended still owes the page of the present address, and so does a
+   * view that gave up its content: that page is loaded, unless something newer has begun: only the newest `step` counts.
+   */
+  #recover(step) {
+    const latest = this.#latest;
+    if (!latest.signal?.aborted) return; // nothing was ended
+    queueMicrotask(() => {
+      if (this.#newest === step && this.#latest === latest && this.isConnected && (this.#gone || (this.#where ? !this.#where.failed : !this.#drawn))) this.#load();
     });
   }
 
@@ -244,6 +267,7 @@ export class RouteViewElement extends HTMLElement {
     return new Promise((resolve, reject) => {
       const ends = AbortSignal.any([event.signal, this.#off.signal]); // a newer visit, or the view is taken out
       if (ends.aborted) { resolve(); return; }
+      this.#gone = false;
       this.#where = { ...where, visit, href: to.target.url.href, entry: navigation.currentEntry, type: to.target.navigationType, drawing: false, drawn: false, failed: false };
       ends.addEventListener('abort', resolve);
       const former = this.#stop;
