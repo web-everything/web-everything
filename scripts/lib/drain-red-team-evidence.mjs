@@ -479,7 +479,7 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
   let parsed = 0;
   const budgetExhausted = Symbol('shared review parse budget exhausted');
   let hardHold = false;
-  const runScan = (indexedIds, allCandidates = false) => {
+  const runScan = (indexedIds, allCandidates = false, mustRead = []) => {
     const slots = Object.fromEntries(TIE_ORDERS.map(order => [order, { newer: newerBy(order), newest: null, exact: null, unfinished: null, unfinishedExact: null, since: -Infinity, active: -Infinity, undecided: true }]));
     const startless = []; // ids and mtimes only, never payloads
     const mtimes = new Map();
@@ -572,7 +572,9 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
       const { exact, newest } = slots[tieBreak];
       boundary = nextAt;
       if (newest !== null && reviewStartedAt(newest) > nextAt + RUN_MTIME_SLACK_MS) newestSettled = true;
-      return (!indexedIds || allCandidates) && exact !== null && reviewStartedAt(exact) > nextAt + RUN_MTIME_SLACK_MS;
+      // A record that must be read keeps the scan going: its mtime says nothing about its place in the order.
+      return (!indexedIds || allCandidates) && exact !== null && reviewStartedAt(exact) > nextAt + RUN_MTIME_SLACK_MS
+        && mustRead.every(id => indexReads.has(id));
     }); } catch (error) {
       if (error !== budgetExhausted) throw error;
       end = RUN_SCAN_CAPPED;
@@ -610,6 +612,7 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
     if (!scan) {
       // Injected listing fixtures retain the index/fallback seam; production uses names.
       if (list === listRunIds) {
+        const moved = new Set(); // left out once, then changed or gone: a retry reads each one still there
         for (let attempt = 0; attempt < 2; attempt++) {
           const before = readNamedCandidates(runsDir, repo, pr, { list });
           if (before === null) {
@@ -625,9 +628,12 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
             // unchanged, as another PR's. The after-scan change check below covers them too.
             if (ids.length > maxParses) {
               leftOut = readVerifiedOtherPrRecords(runsDir, repo, pr, ids, { stat: id => stat(join(runsDir, `${id}.json`)) });
-              ids = ids.filter(id => !leftOut.has(id));
+              ids = ids.filter(id => moved.has(id) || !leftOut.has(id));
             }
-            runScan(ids, true);
+            const mustRead = ids.filter(id => moved.has(id));
+            runScan(ids, true, mustRead);
+            // Not reached within the budget: no answer may rest on the others.
+            if (!mustRead.every(id => indexReads.has(id))) { hardHold = true; scan = null; break; }
           } catch { hardHold = true; scan = null; break; }
           const after = readNamedCandidates(runsDir, repo, pr, { list });
           let unchanged = true;
@@ -635,10 +641,12 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
             for (const [id, identity] of indexIdentities) {
               if (currentIdentity(id) !== identity) { unchanged = false; break; }
             }
-            for (const [id, row] of leftOut) {
-              if (currentIdentity(id) !== JSON.stringify([row.mtimeMs, ...row.identity])) { unchanged = false; break; }
-            }
           } catch { unchanged = false; }
+          for (const [id, row] of leftOut) { // every one, not only the first: the retry needs them all
+            let same = false;
+            try { same = currentIdentity(id) === JSON.stringify([row.mtimeMs, ...row.identity]); } catch { /* gone */ }
+            if (!same) { moved.add(id); unchanged = false; }
+          }
           if (after !== null && before.snapshot === after.snapshot && unchanged) break;
           scan = null;
           if (attempt === 1) hardHold = true;

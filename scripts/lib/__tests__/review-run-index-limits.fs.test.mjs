@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -90,6 +90,36 @@ describe.each(Object.keys(readers))('the %s reader over the scan budget', reader
     expect(gone).toBe(true);
     expect(answer).toMatchObject({ ok: true, verdict: 'accept' });
   });
+
+  // Of two changed records either may be the one that rejects: the retry reads both, in whatever order they come.
+  it.each([
+    ['reads a left-out record', BUDGET, [0], 0, { ok: true, verdict: 'reject' }],
+    ['holds for want of budget on a left-out record', 1, [0], 0, { ok: false }],
+    ['reads both left-out records, the first a rejection,', BUDGET, [0, 1], 0, { ok: true, verdict: 'reject' }],
+    ['reads both left-out records, the second a rejection,', BUDGET, [0, 1], 1, { ok: true, verdict: 'reject' }],
+  ])(
+    '%s rewritten during the scan with the old time put back', (_name, budget, changed, rejecting, expected) => {
+      const f = fixture(), old = new Date(100_000);
+      const others = Array.from({ length: 20 }, (_, i) => place(f, record(f, { id: `review-pr-other-${i + 10}`, pr: 100 + i })));
+      for (const other of others) utimesSync(pathOf(f, other.id), old, old);
+      place(f, record(f, { id: 'review-pr-own', startedAt: Date.now() }));
+      expect(index.backfillAllReviewRuns({ runsDir: f.runsDir }).complete).toBe(true);
+      let rewritten = false;
+      const answer = readers[reader](f, { scanSettings: scanSettings(budget), read: (id, dir) => {
+        const run = read(f, id, dir);
+        if (!rewritten) {
+          rewritten = true;
+          for (const i of changed) {
+            const now = i === rejecting ? { verdict: 'reject' } : { pr: 100 + i };
+            place(f, record(f, { id: others[i].id, startedAt: Date.now() + 60_000, ...now }));
+            utimesSync(pathOf(f, others[i].id), old, old);
+          }
+        }
+        return run;
+      } });
+      expect(rewritten).toBe(true);
+      expect(answer).toMatchObject(expected);
+    });
 });
 
 /** Run one reader in a child, so that a read that waits on a pipe fails the test instead of hanging it. */
