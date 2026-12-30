@@ -7,6 +7,8 @@
 const { execSync } = require("node:child_process");
 
 function gitSha() {
+  // The locked deploy build has no .git; it names the commit here.
+  if (/^[0-9a-f]{7,40}$/.test(process.env.WE_BUILD_SHA || "")) return process.env.WE_BUILD_SHA;
   try {
     return execSync("git rev-parse --short HEAD", { stdio: ["ignore", "pipe", "ignore"] })
       .toString()
