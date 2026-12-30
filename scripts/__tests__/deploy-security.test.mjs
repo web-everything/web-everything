@@ -1771,7 +1771,7 @@ describe('deploy: the commit is checked before it is used', () => {
     { uses: 'actions/setup-node', with: { 'node-version-file': 'clean/.nvmrc' } },
     { name: 'Build WE site', run: 'node clean/scripts/ci/locked-build.mjs site web-everything frontierui locked-out' },
     { name: 'Copy the built site', run: 'node clean/scripts/ci/copy-build-output.mjs site locked-out clean/_site' },
-    { name: 'Guard asset sizes', 'working-directory': 'clean', run: 'node scripts/check-site-asset-size.mjs _site' },
+    { name: 'Guard asset sizes', 'working-directory': 'clean', run: 'node scripts/check-site-asset-size.mjs _site --no-names' },
     {
       name: 'Prepare the deploy folder',
       run: 'mkdir publish\ncp clean/worker.js clean/wrangler.toml clean/package.json clean/package-lock.json publish/\nmv clean/_site publish/_site\n',

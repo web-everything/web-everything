@@ -102,8 +102,11 @@ async function runStep({ source, argv }, show) {
   if (!source) return ended(spawn('docker', argv, { stdio: ['ignore', shown, shown] }));
   const tar = spawn('tar', ['-C', source, '--exclude=.git', '-cf', '-', '.'], { stdio: ['ignore', 'pipe', shown] });
   const docker = spawn('docker', argv, { stdio: [tar.stdout, shown, shown] });
-  const [packed, loaded] = await Promise.all([ended(tar), ended(docker)]);
-  return loaded || packed;
+  const packing = ended(tar);
+  const loaded = await ended(docker);
+  // A container that never started reads nothing: tar would wait for ever on its full pipe.
+  if (loaded !== 0) tar.kill();
+  return loaded || await packing;
 }
 
 const HOW_TO_FIND = 'What the containers print is not shown here. The same page build (npm run build:docs) runs in the ci '

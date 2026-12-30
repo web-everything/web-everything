@@ -211,7 +211,7 @@ jobs:
 
       - name: Guard asset sizes
         working-directory: clean
-        run: node scripts/check-site-asset-size.mjs _site
+        run: node scripts/check-site-asset-size.mjs _site --no-names
 
       # A folder with the Worker, its config, the lock file and the pages only.
       - name: Prepare the deploy folder

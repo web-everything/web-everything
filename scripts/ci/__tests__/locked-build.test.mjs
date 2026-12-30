@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import { HOME, LABEL, NODE_IMAGE, VOLUME, plan } from '../locked-build.mjs';
 import { LIMITS, STEERING_NAMES, copyOutput, refusedName } from '../copy-build-output.mjs';
+import { GUARD_FLOOR } from '../../lib/protected-path-floor.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const BUILD = join(ROOT, 'scripts/ci/locked-build.mjs');
@@ -91,6 +92,14 @@ describe('the locked build: what each container gets', () => {
       + `cd ${HOME}/web-everything\nnpm run build:docs\ncp -R _site/. /out/`);
   });
 
+  it('visual: takes the screenshots anew, in the pinned Playwright image, and hands them out', () => {
+    const { argv } = planOf('visual').at(-1);
+    expect(argv[imageAt(argv)]).toBe(PLAYWRIGHT);
+    expect(argv.at(-1)).toContain('--update-snapshots');
+    expect(argv.at(-1)).toMatch(/rendered-site-visual\.spec\.ts-snapshots[^\n]* \/out\//);
+    expect(after(argv, '-e')).toEqual(expect.arrayContaining(['WE_PREBUILT_SITE=1', 'WE_ELEVENTY_PORT=8080']));
+  });
+
   it.each([undefined, 'mcr.microsoft.com/playwright:v1.58.1-jammy', 'made-up@sha256:PLACEHOLDER'])(
     'refuses a screenshot image that is not named by its digest: %s', image => {
       expect(() => plan({ mode: 'visual', we: '/a', fui: '/b', out: '/c', sha: 'x', playwrightImage: image })).toThrow(/digest/);
@@ -129,6 +138,7 @@ describe('the locked build, run with a stand-in for docker', () => {
   const DOCKER = `#!/usr/bin/env node
 const { appendFileSync, readFileSync } = require('node:fs');
 const argv = process.argv.slice(2);
+if (process.env.NEVER_READS && argv.includes('-i')) process.exit(125);
 let piped = '';
 if (argv.includes('-i')) piped = readFileSync(0).toString('latin1');
 appendFileSync(process.env.CALLS, JSON.stringify({ argv, git: piped.includes('made-up-git-config'), source: piped.includes('made-up-page') }) + '\\n');
@@ -174,6 +184,16 @@ if (argv[0] === 'ps') process.stdout.write(process.env.LEFT || '');
     expect(said).toContain('failed (exit 3)');
     expect(said).toContain('job `smoke`');
     expect(said).not.toMatch(PRIVATE);
+    expect(calls.at(-1).argv.slice(0, 2)).toEqual(['volume', 'rm']);
+  });
+
+  it('ends when a container never starts and so never reads the sources', () => {
+    // More than a pipe holds, so tar waits for a reader that isn't there.
+    mkdirSync(join(dir, 'web-everything'));
+    writeFileSync(join(dir, 'web-everything', 'large'), Buffer.alloc(4 * 1024 * 1024));
+    const { exit, said, calls } = run({ NEVER_READS: '1' });
+    expect(exit, said).toBe(1);
+    expect(said).toContain('copy in web-everything failed (exit 125)');
     expect(calls.at(-1).argv.slice(0, 2)).toEqual(['volume', 'rm']);
   });
 
@@ -313,6 +333,12 @@ describe('the workflows use it so', () => {
   const text = step => JSON.stringify(step);
   const secretSteps = list => list.filter(step => /secrets\.|github\.token/.test(text(step))).map(step => step.name);
 
+  it('every scripts/ci program these two jobs run is on the floor of guarded files', () => {
+    const run = [...steps, ...VISUAL.steps].flatMap(step => [...(step.run ?? '').matchAll(/\bscripts\/ci\/[\w.-]+\.mjs/g)].map(match => match[0]));
+    expect([...new Set(run)].sort()).toEqual(['scripts/ci/copy-build-output.mjs', 'scripts/ci/locked-build.mjs']);
+    for (const path of run) expect(GUARD_FLOOR).toContain(path);
+  });
+
   it('no checkout of the deploy or of the baselines keeps its token', () => {
     for (const list of [steps, VISUAL.steps]) {
       const checkouts = list.filter(step => String(step.uses).startsWith('actions/checkout@'));
@@ -351,6 +377,7 @@ describe('the workflows use it so', () => {
     expect(steps[at('Copy the built site')].run).toBe('node clean/scripts/ci/copy-build-output.mjs site locked-out clean/_site');
     expect(at('Copy the built site')).toBe(at('Build WE site') + 1);
     expect(steps[at('Guard asset sizes')]['working-directory']).toBe('clean');
+    expect(steps[at('Guard asset sizes')].run).toMatch(/ --no-names$/); // the names come from the build, the log is public
     expect(steps[at('Prepare the deploy folder')].run).not.toContain('web-everything');
     expect(steps[at('Deploy Worker + assets')].with).toMatchObject({ workingDirectory: 'publish', wranglerVersion: '4.106.0' });
     expect(steps[at('Install Wrangler')].run).toBe('npm ci --ignore-scripts');
@@ -367,8 +394,8 @@ describe('the workflows use it so', () => {
       return Object.entries(doc.jobs).filter(([, job]) => {
         const rights = job.permissions ?? doc.permissions;
         const writes = rights === undefined || rights === 'write-all' || Object.values(rights).includes('write');
-        const secrets = [...JSON.stringify([doc.env, job]).matchAll(/secrets\.(\w+)/g)].map(match => match[1]);
-        const builds = (job.steps ?? []).some(step => /build:docs|eleventy|npm run (build|dev)\b|check:visual|playwright test/.test(step.run ?? ''));
+        const secrets = [...JSON.stringify([doc.env, job]).matchAll(/secrets(?:\.|\[')(\w+)/g)].map(match => match[1]);
+        const builds = (job.steps ?? []).some(step => /build:docs|eleventy|\bp?npm (run )?(build|dev)\b|check:visual|playwright test/.test(step.run ?? ''));
         return builds && (writes || secrets.some(name => name !== 'FUI_READ_TOKEN'));
       }).map(([id]) => `${file} ${id}`);
     });
