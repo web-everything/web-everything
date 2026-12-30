@@ -789,9 +789,10 @@ async function finishOwedFilings({ outbox, store, op, findFiled, findHeld, fileI
         }
         else {
           // Several runs raised them: each owed finding from a run of the record that has it, never fewer under this key.
-          const found = new Map();
+          const found = new Map(), lenders = [];
           for (const source of [run, ...runs.filter((r) => r && r !== run)]) {
             const cards = decisionOf(source)?.cards ?? [];
+            lenders.push(...cards);
             roundCardsFindingKeys(cards).forEach((k, i) => { if (owedKeys.includes(k) && !found.has(k)) found.set(k, cards[i]); });
           }
           const have = owedKeys.filter((k) => found.has(k));
@@ -800,7 +801,7 @@ async function finishOwedFilings({ outbox, store, op, findFiled, findHeld, fileI
           const leftover = { repo, pr, head, part: `${record.part}~${lacking.join(',')}`, keys: lacking };
           if (have.length) {
             const base = decisionOf(run) ?? runs.map(decisionOf).find(Boolean);
-            const built = split({ decision: { ...base, cards: have.map((k) => found.get(k)) }, keys: have });
+            const built = split({ decision: { ...base, cards: have.map((k) => found.get(k)) }, keys: have, lenders });
             if (built.length) {
               if (!movedTo(built, lacking.length ? leftover : undefined)) continue;
               part = built[0];

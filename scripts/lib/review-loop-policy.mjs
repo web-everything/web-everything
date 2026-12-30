@@ -1333,11 +1333,12 @@ export function buildRoundCardsFilingInput({ repo, pr, head = null, decision, qu
  * while they fit one, and when the set has one that is not in `done`, all of them are built again: a second line is
  * better than a finding that gets no card.
  * @param {{repo: string, pr: number|string, head?: string|null, decision: object, queue?: string,
- *   fits: (input: object) => boolean, done?: Set<string>, keys?: string[]}} o  `keys` are the findings' keys where they
+ *   fits: (input: object) => boolean, done?: Set<string>, keys?: string[], lenders?: object[]}} o  `keys` are the findings' keys where they
  *   were set elsewhere (findings put together from several runs); by default they are read off the set itself.
+ *   `lenders` are further findings of the same reviews: on no card here, only a cited place may be borrowed from them.
  * @returns {Array<{input: object, cards: object[], keys: string[], fingerprint: string, tooLarge?: true}>}
  */
-export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, queue, fits, done = new Set(), keys: given }) {
+export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, queue, fits, done = new Set(), keys: given, lenders = [] }) {
   const every = Array.isArray(decision?.cards) ? decision.cards : [];
   const everyKey = given ?? roundCardsFindingKeys(every);
   const keyOf = new Map(every.map((f, i) => [f, everyKey[i]]));
@@ -1348,7 +1349,7 @@ export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, qu
   const keys = (cards) => cards.map((f) => keyOf.get(f));
   const build = (cards, o = {}) => buildRoundCardsFilingInput({ repo, pr, head, queue, decision: { ...decision, cards }, keys: keys(cards), ...o });
   // A card whose findings cite no file borrows one cited place of the whole set, one card or a part.
-  const borrowed = build(every).scope.split(',')[0];
+  const borrowed = buildRoundCardsFilingInput({ repo, pr, decision: { ...decision, cards: [...every, ...lenders] } }).scope.split(',')[0];
   const whole = build(all, { fallbackScope: borrowed });
   if (fits(whole)) return [{ input: whole, cards: all, keys: keys(all), fingerprint: roundCardsFilingKey(all, keys(all)) }];
   // Findings that cite a file go first, so the parts have a scope of their own as far as possible.

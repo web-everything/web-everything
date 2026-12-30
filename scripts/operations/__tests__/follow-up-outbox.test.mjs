@@ -777,6 +777,26 @@ describe('a debt over several findings is never paid by some of them', () => {
     expect(records()).toEqual([]);
   });
 
+  it('findings put together from several runs borrow a cited place from the other findings of those runs', async () => {
+    const { store } = await split(['review-pr-a', 'review-pr-b']);
+    const [{ key, ...record }] = open().list().records;
+    const done = store.read('review-pr-a');
+    const [cited] = done.verdict.followUps;
+    const bare = ['no place one', 'no place two'].map((summary) => ({ ...cited, file: null, line: null, summary }));
+    const other = { ...cited, file: 'scripts/scope.mjs', line: 7, summary: 'another finding' };
+    store.write({ ...done, verdict: { ...done.verdict, followUps: [bare[0], other] } });
+    store.write({ ...done, id: 'review-pr-b', verdict: { ...done.verdict, followUps: [bare[1], other] } });
+    const keys = bare.map((f) => roundCardsFindingKeys([f])[0]);
+    writeFileSync(join(dir, `${key}.json`), JSON.stringify({ ...record, keys }));
+    const fileItem = filed();
+    await recover(store, fileItem);
+    expect(fileItem.mock.calls.map(([input]) => input.scope)).toEqual(['we:scripts/scope.mjs']);
+    // Only the place is borrowed: the other finding is on no line and in no list of this card.
+    expect(fileItem.mock.calls[0][0].digest).not.toContain('another finding');
+    expect(heldBy(fileItem).flat().sort()).toEqual([...keys].sort());
+    expect(records()).toEqual([]);
+  });
+
   it('a finding no run can rebuild keeps a record of its own', async () => {
     const { store, keys } = await split(['review-pr-a', 'review-pr-gone']);
     const fileItem = filed();
