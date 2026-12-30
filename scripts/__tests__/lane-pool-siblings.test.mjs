@@ -14,6 +14,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, existsSync, symlinkSync, lstatSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import foreignGitDirBreak from '../conveyor/soak/breaks/pool-clone-foreign-git-dir.mjs';
 
 const SCRIPT = resolve(process.cwd(), 'scripts/lane-pool.mjs');
 
@@ -99,6 +100,10 @@ function provisionWePool() {
 }
 
 describe('lane-pool constellation sibling clones (#2166 → #2282 → #2349)', () => {
+  it('checks foreign Git directories by pool position for present and future clone names', async () => {
+    expect(foreignGitDirBreak.judge(await foreignGitDirBreak.run())).toEqual([]);
+  });
+
   it('provisions REAL pushable clones (not symlinks) for frontierui + plateau-app on the WE pool', () => {
     const r = provisionWePool();
     expect(r.code).toBe(0);
@@ -208,22 +213,21 @@ describe('lane-pool constellation sibling clones (#2166 → #2282 → #2349)', (
     expect(existsSync(join(other, 'only-here.txt')), r.err + r.out).toBe(true);
   });
 
-  it.each([
-    ['a commondir file', 'refresh', (own, other) => writeFileSync(join(own, 'commondir'), `${other}\n`)],
-    ['a commondir file', 'provision', (own, other) => writeFileSync(join(own, 'commondir'), `${other}\n`)],
-    ['a linked .git', 'refresh', (own, other) => { rmSync(own, { recursive: true, force: true }); symlinkSync(other, own); }],
-    ['a linked .git', 'provision', (own, other) => { rmSync(own, { recursive: true, force: true }); symlinkSync(other, own); }],
-  ])('changes nothing in the repository a sibling is pointed at by %s (%s --force)', (_how, command, point) => {
+  it.each(['frontierui', 'plateau-app'].flatMap((name) => ['refresh', 'provision'].flatMap((command) => [
+    [name, command, 'a commondir file', (own, other) => writeFileSync(join(own, 'commondir'), `${other}\n`)],
+    [name, command, 'a linked .git', (own, other) => { rmSync(own, { recursive: true, force: true }); symlinkSync(other, own); }],
+    [name, command, 'a .git file', (own, other) => { rmSync(own, { recursive: true, force: true }); writeFileSync(own, `gitdir: ${other}\n`); }],
+  ])))('%s changes nothing through a foreign Git directory (%s --force, %s)', (name, command, _how, point) => {
     expect(provisionWePool().code).toBe(0);
     const other = join(base, 'other');
-    git(['clone', '--quiet', join(base, 'frontierui-origin.git'), other]);
+    git(['clone', '--quiet', join(base, `${name}-origin.git`), other]);
     writeFileSync(join(other, 'only-here.txt'), 'kept\n');
     git(['add', 'only-here.txt'], other);
     git(['-c', 'user.email=t@t.com', '-c', 'user.name=t', 'commit', '--quiet', '-m', 'not pushed'], other);
     git(['remote', 'set-url', 'origin', join(base, 'elsewhere.git')], other);
     const work = git(['rev-parse', 'refs/heads/main'], other);
     const settings = readFileSync(join(other, '.git', 'config'), 'utf8');
-    point(join(poolRoot, 'web-everything', 'frontierui', '.git'), join(other, '.git'));
+    point(join(poolRoot, 'web-everything', name, '.git'), join(other, '.git'));
 
     const r = runPool(
       [command, '--force', ...(command === 'provision' ? ['--count=1', `--origin=${originDir}`] : []), `--reference=${referenceDir}`, '--name=web-everything', '--branch=main', '--no-install'],
@@ -232,7 +236,9 @@ describe('lane-pool constellation sibling clones (#2166 → #2282 → #2349)', (
     expect(r.code, r.err + r.out).toBe(0);
     expect(git(['rev-parse', 'refs/heads/main'], other), r.err + r.out).toBe(work);
     expect(readFileSync(join(other, '.git', 'config'), 'utf8')).toBe(settings);
-    expect(r.err + r.out).toMatch(/frontierui sibling: SKIPPED/);
+    expect(readFileSync(join(other, 'only-here.txt'), 'utf8')).toBe('kept\n');
+    expect(r.err + r.out).toContain(`${name} sibling: SKIPPED`);
+    expect(r.err + r.out).toContain('its .git is not a folder of its own');
   });
 
   it('provisions NO siblings for a non-WE pool (no PORT_BANDS entry)', () => {

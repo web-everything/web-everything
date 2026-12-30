@@ -380,6 +380,40 @@ describe('a lane whose git folder is not its own', () => {
 
 describe('a lane that holds a nested repository', () => {
   let marker;
+  it('pins submodule.recurse=false and diff.ignoreSubmodules=dirty independently of the pin list', () => {
+    const hardened = laneGitHardeningEnv({});
+    const values = new Map(Array.from({ length: Number(hardened.GIT_CONFIG_COUNT) }, (_, i) =>
+      [hardened[`GIT_CONFIG_KEY_${i}`], hardened[`GIT_CONFIG_VALUE_${i}`]]));
+    expect(values.get('submodule.recurse')).toBe('false');
+    expect(values.get('diff.ignoreSubmodules')).toBe('dirty');
+  });
+
+  it('a direct hardened reset leaves an active submodule alone despite submodule.recurse=true', () => {
+    const source = join(base, 'sub-origin');
+    git(['init', '--quiet', source], base);
+    const oldSub = commit(source, 'old.txt');
+    git(['-c', 'protocol.file.allow=always', 'submodule', 'add', '--quiet', source, 'sub'], two);
+    git([...who, 'commit', '--quiet', '-am', 'old submodule'], two);
+    const oldParent = git(['rev-parse', 'HEAD'], two);
+    const sub = join(two, 'sub');
+    const newSub = commit(sub, 'new.txt');
+    git(['add', 'sub'], two);
+    git([...who, 'commit', '--quiet', '-m', 'new submodule'], two);
+    const newParent = git(['rev-parse', 'HEAD'], two);
+    git(['config', 'submodule.recurse', 'true'], two);
+    expect(git(['config', '--get', 'submodule.sub.active'], two)).toBe('true');
+    execFileSync('git', ['reset', '--hard', oldParent], { cwd: two, env: laneGitHardeningEnv(process.env), stdio: 'pipe' });
+    expect(git(['rev-parse', 'HEAD'], two)).toBe(oldParent);
+    expect(git(['rev-parse', 'HEAD:sub'], two)).toBe(oldSub);
+    expect(git(['rev-parse', 'HEAD'], sub)).toBe(newSub);
+    expect(readFileSync(join(sub, 'new.txt'), 'utf8')).toBe('new.txt\n');
+    // Positive control: this fixture really recurses without the hardening environment.
+    git(['reset', '--hard', newParent], two);
+    git(['reset', '--hard', oldParent], two);
+    expect(git(['rev-parse', 'HEAD'], sub)).toBe(oldSub);
+    expect(existsSync(join(sub, 'new.txt'))).toBe(false);
+  });
+
   /** A repository inside lane 2 that the lane's index holds as a submodule, with a filter and a file watcher of its
    *  own, and a file that is nowhere else. `pushed` leaves the lane itself clean and up to date. */
   const nest = ({ programs = true, pushed = false } = {}) => {

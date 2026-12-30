@@ -43,6 +43,35 @@ beforeEach(() => {
 });
 afterEach(() => { rmSync(base, { recursive: true, force: true }); });
 
+describe('a remembered origin ref that changes after the reclaim fetch', () => {
+  it('keeps HEAD and files when origin/main moves after the first fetch ancestry check', () => {
+    const dir = lane();
+    const head = git(['rev-parse', 'HEAD'], dir);
+    writeFileSync(join(dir, 'file.txt'), 'not fetched\n');
+    commit(dir, 'not fetched');
+    const notFetched = git(['rev-parse', 'HEAD'], dir);
+    git(['reset', '--hard', head], dir);
+    writeFileSync(join(referenceDir, 'file.txt'), 'v2\n');
+    commit(referenceDir, 'v2');
+    git(['push', '--quiet', 'origin', 'main'], referenceDir);
+    const fetched = join(base, 'fetched');
+    const moved = join(base, 'moved');
+    // Return the first check's real successful result, then change the ref before reclaim's final check.
+    stub(`case " $* " in
+*" fetch "*" --refmap= "*) "${real}" "$@"; code=$?; if [ "$(pwd -P)" = '${dir}' ] && [ "$code" -eq 0 ]; then : > '${fetched}'; fi; exit $code;;
+*" merge-base --is-ancestor refs/remotes/origin/main FETCH_HEAD "*) "${real}" "$@"; code=$?; if [ "$(pwd -P)" = '${dir}' ] && [ -e '${fetched}' ] && [ ! -e '${moved}' ] && [ "$code" -eq 0 ]; then "${real}" update-ref refs/remotes/origin/main '${notFetched}'; : > '${moved}'; fi; exit $code;;
+esac`);
+    const r = runPool(['reclaim', '--lane=2', '--json']);
+    expect(r.code, r.err + r.out).toBe(0);
+    expect(existsSync(moved), r.err + r.out).toBe(true);
+    expect(git(['rev-parse', 'refs/remotes/origin/main'], dir)).toBe(notFetched);
+    expect(git(['rev-parse', 'HEAD'], dir), r.err + r.out).toBe(head);
+    expect(readFileSync(join(dir, 'file.txt'), 'utf8')).toBe('v1\n');
+    expect(r.out).toContain('"kept": true');
+    expect(r.out).toContain("origin/main is not what this fetch brought from the pool's origin");
+  });
+});
+
 describe('a setting that arrives once a salvage save is made', () => {
   it('is read before the reset, so nothing it names runs', () => {
     const ran = join(base, 'ran');
