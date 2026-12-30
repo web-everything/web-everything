@@ -90,6 +90,13 @@ describe('selectScanTests', () => {
     const { full } = selectScanTests({ changedFiles: [`scripts/new-writer.${ext}`] });
     expect(full.map(e => e.test)).toContain('scripts/conveyor/__tests__/pr-label-mirror.test.mjs');
   });
+  it('a change to a workflow of the locked page build selects its scanner', () => {
+    for (const path of ['.github/workflows/deploy.yml', '.github/workflows/update-visual-baselines.yml', '.nvmrc']) {
+      expect(selectScanTests({ changedFiles: [path] }).full.map(e => e.test))
+        .toContain('scripts/ci/__tests__/locked-build.test.mjs');
+    }
+  });
+
   it('a changed file inside a scanner reach selects it, scoped to that file', () => {
     const { scoped, full, scopedFiles } = selectScanTests({ changedFiles: ['scripts/lib/new-thing.mjs'] });
     expect(scoped.map((e) => e.test)).toContain(MULTI);

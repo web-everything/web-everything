@@ -76,6 +76,12 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/__tests__/deploy-security.test.mjs'],
   },
   {
+    test: 'scripts/ci/__tests__/locked-build.test.mjs', scope: 'full',
+    why: 'no workflow builds pages beside a key or a write token, and deploy.yml and update-visual-baselines.yml run the locked build as written; reads every workflow and .nvmrc from disk',
+    matches: (f) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(f) || f === '.nvmrc',
+    inputs: ['scripts/ci/__tests__/locked-build.test.mjs', 'scripts/ci/locked-build.mjs', 'scripts/ci/copy-build-output.mjs'],
+  },
+  {
     test: 'scripts/lib/__tests__/could-let-somebody-in.test.mjs', scope: 'full',
     why: 'follows the imports of the deploy build, check-standards, the operations and the services from file to file, and looks for guard-like names and exports in every folder, so a changed-file list would not show the whole chain',
     matches: (f) => (/\.(?:[cm]?[jt]sx?|njk|html)$/.test(f) || /^src\/.*\.(?:md|liquid)$/.test(f)) && !skipped(f),
