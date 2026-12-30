@@ -42,7 +42,7 @@ describe('FUI sibling checkout uses FUI_READ_TOKEN only', () => {
 
   it('update-visual-baselines.yml: no checkout keeps its token, because the job serves its files to a browser', () => {
     const checkouts = steps(sources['update-visual-baselines.yml']).filter((s) => /uses:\s*actions\/checkout@/.test(s));
-    expect(checkouts).toHaveLength(2);
+    expect(checkouts).toHaveLength(3); // the named branch, FrontierUI, and the default branch's helpers
     for (const s of checkouts) expect(s).toMatch(/^\s+persist-credentials:\s*false\s*$/m);
   });
 
