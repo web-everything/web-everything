@@ -31,10 +31,13 @@ something after it (`after`). Away from them stands a second control (`beside`).
   platform uses to open a link in a new tab. A step on a thing that is not there does nothing.
 - `focus`: the focus is moved to `on`, the `button` or the item with that `id`, as the keyboard would move it.
 - `key`: press that key where the focus is.
-- `walk`: put the focus on `before`, then press `Tab` until `after` has the focus, noting what had it on the way.
+- `walk`: put the focus on `before`, then press `Tab` until `after` has the focus, noting what had it on the way. A walk
+  also ends after 50 presses, or when something has the focus for the second time; the driver then returns what it met,
+  with `stuck` at the end.
 - `room`: the width of the place becomes `to`. Then wait until the part is drawn.
 - `text`: the reader makes the text twice its usual size. `typeface`: a clearly wider typeface that the page asked for
-  arrives after the part has been drawn (each word at least a fifth wider), with no other change. Then wait until the part
+  arrives after the part has been drawn, with no other change. Each word is then about a quarter wider, not much more or
+  less (on the web: the same typeface, loaded late, with `size-adjust: 125%`). Then wait until the part
   is drawn.
 - `items`: the page sets `items` to `to`, as `render` does. `label`: the page sets `label` to `to`, or takes it away
   (`null`). Then wait until the part is drawn.
@@ -48,10 +51,13 @@ and clicks are listened for from the start of the case, and every one is listed:
 
 ## The room
 
-Before the case, the driver builds the part with the items of `render` in a place far wider than they need, and measures
-each item, the separator and the button. The **folding order** is: the second item, the third and so on up to the item
-before the parent, then the first item. With two items nothing is in it. The words of every item in that order MUST be
-clearly wider than the button. `room` is one of these, and the place keeps it until a `room` step, also when items, text or
+Before the case, the driver builds a part of its own with the items of `render` in a place far wider than they need, and
+measures each item and the separator. The **folding order** is: the second item, the third and so on up to the item
+before the parent, then the first item. With two items nothing is in it, and no room of such a case counts a button. With
+three items or more, the driver then makes the place narrower than the words of the parent, where the button is there,
+and measures the button; where none comes, it takes 24 CSS pixels (or the platform's own unit) for it. It takes that part
+away, and builds the part of the case in the case's `room`. The words of every item in the folding order MUST be clearly
+wider than the button. `room` is one of these, and the place keeps it until a `room` step, also when items, text or
 typeface change. Without `room` it is `wide`.
 
 | `room` | Width of the place |
@@ -86,21 +92,21 @@ key, one sample that breaks that key MUST fail.
 | `button` | whether a button is seen |
 | `buttonTold` | whether it is told as a button |
 | `buttonNamed` | whether it has a name that is told and isn't blank |
-| `expanded` | whether the button is told as open; `null` without a button |
+| `expanded` | `true` when the button is told as open, `false` when it is told as closed, `"not told"` when it says neither; `null` without a button |
 | `rows` | `one` when the trail stands on one line, `more` when it stands on several, `null` when nothing is drawn |
 | `cut` | the items that are not seen whole |
 | `cutSign` | of those, the items that show a sign that they go on |
 | `hoverShows` | of those, the items whose whole words are seen when a mouse pointer rests on them |
 | `parentCut` | whether the parent is not seen whole, where the reader has scrolled to it |
-| `parentReached` | whether the reader can bring the whole parent into view, by looking or by scrolling the trail |
+| `parentReached` | whether the reader can read all of the parent's words, by looking or by scrolling the trail; where the place is narrower than the words, one part after another. Words that the part itself shortens are not reached |
 | `scrolls` | whether the trail has to be scrolled to reach some of it |
 | `inPlace` | whether nothing that the part draws shows outside its place or lets the page scroll sideways |
 | `separators` | each thing seen as a separator, as `a+b` for one between `a` and `b`, `+a` for one before the first and `a+` for one after the last |
 | `toldExtra` | what the trail tells besides its items and its button, each text in order; a separator that is read out is one |
 | `focused` | what has the focus: the `id` of an item, `button`, `before`, `after` or `beside`; `trail`: the part or its list; `null`: none of these |
-| `tabItems` | the items that had the focus during the last `walk`, in order, the button left out |
+| `tabItems` | the items that had the focus during the last `walk`, in order, the button left out; `stuck` last when the walk did not get to `after` |
 | `outerOpen` | whether the thing that the part stands in is still open |
-| `clicks` | each click that the page's click handler got on an item, as its `id`, in order |
+| `clicks` | each click that the page's click handler got on a link of the trail, as its `id`, in order; a press on an item that is text is none |
 | `followed` | each address that the browser was led to, or ran, in order, as the item gave it, with ` in a new tab` after it when it opened in one |
 | `cancelledBefore` | each click that was already cancelled when the page's handler got it, as the `id` |
 | `events` | each event of the part's own that the page hears on the part, in order, by name |
@@ -153,6 +159,7 @@ The case names are short for `breadcrumb/trail/<name>`.
 | does not tell an ordered list | `a-named-trail-in-an-ordered-list` | `listTold` |
 | draws a trail of one item | `one-item-is-nothing` | `drawn` `landmark` `listTold` |
 | draws a trail of one item | `items-set-to-one-take-the-trail-away` | `drawn` `landmark` |
+| draws a trail of one item | `an-open-trail-that-is-taken-away-comes-back-folded` | `readings` |
 | keeps a landmark when nothing is drawn | `one-item-is-nothing` | `landmark` |
 | keeps a landmark when nothing is drawn | `no-item-is-nothing` | `landmark` |
 | keeps a landmark when nothing is drawn | `a-text-in-place-of-the-list` | `landmark` |
@@ -309,6 +316,9 @@ The case names are short for `breadcrumb/trail/<name>`.
 | wraps instead of folding | `the-items-fit-while-open` | `readings` `focused` |
 | wraps instead of folding | `the-button-keeps-the-focus` | `readings` `focused` `button` |
 | wraps instead of folding | `the-part-names-for-styling` | `parts` |
+| wraps instead of folding | `a-focused-link-that-folds-away-gives-the-button-the-focus` | `focused` `button` `drawn` |
+| wraps instead of folding | `an-open-trail-that-is-taken-away-comes-back-folded` | `readings` `expanded` `drawn` `focused` |
+| wraps instead of folding | `new-items-fold-the-focused-link-and-the-button-gets-the-focus` | `focused` `drawn` |
 | does not fold | `markup-in-a-folded-item-stays-words` | `readings` |
 | does not fold | `separators-beside-the-button` | `drawn` `separators` |
 | does not fold | `no-separator-before-a-button-that-comes-first` | `drawn` `separators` |
@@ -347,6 +357,9 @@ The case names are short for `breadcrumb/trail/<name>`.
 | does not fold | `the-items-fit-while-open` | `readings` `focused` |
 | does not fold | `the-button-keeps-the-focus` | `readings` `focused` `button` |
 | does not fold | `the-part-names-for-styling` | `parts` |
+| does not fold | `a-focused-link-that-folds-away-gives-the-button-the-focus` | `focused` `button` `drawn` |
+| does not fold | `an-open-trail-that-is-taken-away-comes-back-folded` | `readings` `expanded` `drawn` `focused` |
+| does not fold | `new-items-fold-the-focused-link-and-the-button-gets-the-focus` | `focused` `drawn` |
 | folds everything that may fold at once | `markup-in-a-folded-item-stays-words` | `readings` |
 | folds everything that may fold at once | `separators-beside-the-button` | `drawn` `separators` |
 | folds everything that may fold at once | `room-for-all-but-one` | `drawn` `toldNames` `tabItems` |
@@ -396,6 +409,9 @@ The case names are short for `breadcrumb/trail/<name>`.
 | never folds the first item | `narrower-and-wider-again` | `readings` |
 | never folds the first item | `the-first-of-several-that-came-has-the-focus` | `focused` |
 | never folds the first item | `stays-open-when-it-gets-narrower` | `drawn` |
+| never folds the first item | `a-focused-link-that-folds-away-gives-the-button-the-focus` | `drawn` |
+| never folds the first item | `an-open-trail-that-is-taken-away-comes-back-folded` | `expanded` `drawn` |
+| never folds the first item | `new-items-fold-the-focused-link-and-the-button-gets-the-focus` | `drawn` |
 | folds the item before the current one too | `room-for-less-than-the-current` | `drawn` `cut` `cutSign` `hoverShows` `toldNames` |
 | folds the item before the current one too | `room-for-less-than-the-parent` | `drawn` `scrolls` |
 | folds the item before the current one too | `a-press-shows-a-cut-item-in-full` | `readings` |
@@ -428,6 +444,9 @@ The case names are short for `breadcrumb/trail/<name>`.
 | puts the button at the end | `escape-from-the-button-folds-and-closes-nothing-else` | `drawn` |
 | puts the button at the end | `stays-open-when-it-gets-narrower` | `drawn` |
 | puts the button at the end | `not-open-any-more-when-it-folds-again` | `drawn` |
+| puts the button at the end | `a-focused-link-that-folds-away-gives-the-button-the-focus` | `drawn` |
+| puts the button at the end | `an-open-trail-that-is-taken-away-comes-back-folded` | `drawn` |
+| puts the button at the end | `new-items-fold-the-focused-link-and-the-button-gets-the-focus` | `drawn` |
 | folds a trail that just fits | `markup-in-a-folded-item-stays-words` | `readings` |
 | folds a trail that just fits | `separators-beside-the-button` | `drawn` `separators` |
 | folds a trail that just fits | `room-for-all` | `drawn` `button` |
@@ -446,6 +465,8 @@ The case names are short for `breadcrumb/trail/<name>`.
 | folds a trail that just fits | `not-open-any-more-when-it-folds-again` | `drawn` |
 | folds a trail that just fits | `the-closed-button-with-the-focus-goes` | `button` `focused` |
 | folds a trail that just fits | `the-part-names-for-styling` | `readings` |
+| folds a trail that just fits | `a-focused-link-that-folds-away-gives-the-button-the-focus` | `readings` |
+| folds a trail that just fits | `new-items-fold-the-focused-link-and-the-button-gets-the-focus` | `readings` |
 | hides folded items from sight only | `room-for-all-but-one` | `toldNames` |
 | hides folded items from sight only | `room-for-all-but-two` | `toldNames` |
 | hides folded items from sight only | `room-for-the-parent-and-the-current-only` | `toldNames` |
@@ -499,11 +520,14 @@ The case names are short for `breadcrumb/trail/<name>`.
 | does not measure anew when the room changes | `the-closed-button-with-the-focus-goes` | `button` `focused` |
 | does not measure anew when the room changes | `the-focus-goes-to-the-first-link-not-to-text` | `button` `focused` |
 | does not measure anew when the room changes | `the-part-names-for-styling` | `parts` |
+| does not measure anew when the room changes | `a-focused-link-that-folds-away-gives-the-button-the-focus` | `focused` `button` `drawn` |
 | does not measure anew when the text grows | `larger-text` | `button` |
 | does not measure anew when the typeface changes | `a-typeface-that-comes-late` | `button` |
 | does not measure anew when the items change | `longer-items-fold` | `button` |
 | does not measure anew when the items change | `shorter-items-unfold` | `button` `drawn` |
 | does not measure anew when the items change | `the-items-fit-while-open` | `button` `focused` |
+| does not measure anew when the items change | `an-open-trail-that-is-taken-away-comes-back-folded` | `expanded` `drawn` |
+| does not measure anew when the items change | `new-items-fold-the-focused-link-and-the-button-gets-the-focus` | `focused` `drawn` |
 | does not tell the button as a button | `the-button-says-closed-and-then-open` | `buttonTold` |
 | gives the button no name | `the-button-says-closed-and-then-open` | `buttonNamed` |
 | does not say that it is open | `the-button-says-closed-and-then-open` | `expanded` |
@@ -521,11 +545,13 @@ The case names are short for `breadcrumb/trail/<name>`.
 | does not say that it is open | `everything-fits-and-a-link-keeps-the-focus` | `readings` |
 | does not say that it is open | `not-open-any-more-when-it-folds-again` | `readings` |
 | does not say that it is open | `the-items-fit-while-open` | `readings` |
+| does not say that it is open | `an-open-trail-that-is-taken-away-comes-back-folded` | `readings` |
 | keeps saying open after it has folded | `a-second-press-folds` | `expanded` |
 | keeps saying open after it has folded | `escape-from-an-item-folds-and-closes-nothing-else` | `expanded` |
 | keeps saying open after it has folded | `escape-from-the-button-folds-and-closes-nothing-else` | `expanded` |
 | keeps saying open after it has folded | `stays-open-when-it-gets-narrower` | `expanded` |
 | keeps saying open after it has folded | `not-open-any-more-when-it-folds-again` | `expanded` |
+| keeps saying open after it has folded | `an-open-trail-that-is-taken-away-comes-back-folded` | `expanded` |
 | does not open on a press | `markup-in-a-folded-item-stays-words` | `shownWords` |
 | does not open on a press | `a-press-shows-a-cut-item-in-full` | `drawn` `cut` `rows` |
 | does not open on a press | `the-button-says-closed-and-then-open` | `expanded` `drawn` `rows` |
@@ -547,6 +573,7 @@ The case names are short for `breadcrumb/trail/<name>`.
 | does not open on a press | `the-items-fit-while-open` | `readings` |
 | does not open on a press | `the-size-of-a-control` | `drawn` |
 | does not open on a press | `the-link-styles-of-the-page-reach-the-links` | `drawn` `styledLinks` |
+| does not open on a press | `an-open-trail-that-is-taken-away-comes-back-folded` | `readings` |
 | does not open on Enter | `enter-opens` | `expanded` `drawn` `focused` |
 | does not open on Space | `space-opens` | `expanded` `drawn` `focused` |
 | leaves the focus on the button when it opens | `the-first-item-that-came-has-the-focus` | `focused` |
@@ -590,6 +617,7 @@ The case names are short for `breadcrumb/trail/<name>`.
 | keeps the button when everything fits | `the-focus-goes-to-the-first-link-not-to-text` | `button` `focused` |
 | keeps the button when everything fits | `the-items-fit-while-open` | `button` `focused` |
 | remembers that it was open | `not-open-any-more-when-it-folds-again` | `expanded` `drawn` |
+| remembers that it was open | `an-open-trail-that-is-taken-away-comes-back-folded` | `expanded` `drawn` |
 | loses the focus when the button goes | `everything-fits-and-the-button-with-the-focus-goes` | `focused` |
 | loses the focus when the button goes | `the-closed-button-with-the-focus-goes` | `focused` |
 | loses the focus when the button goes | `the-focus-goes-to-the-first-link-not-to-text` | `focused` |
@@ -600,6 +628,7 @@ The case names are short for `breadcrumb/trail/<name>`.
 | loses the focus of a link on any change of the items | `without-the-focused-link-the-last-link-gets-it` | `focused` |
 | loses the focus of a link on any change of the items | `the-same-words-with-another-address-are-not-the-same-item` | `focused` |
 | loses the focus of a link on any change of the items | `the-same-address-with-other-words-is-not-the-same-item` | `focused` |
+| loses the focus of a link on any change of the items | `new-items-fold-the-focused-link-and-the-button-gets-the-focus` | `focused` |
 | keeps the focus by place | `the-focused-link-that-is-still-there-keeps-the-focus` | `focused` |
 | takes the same words for the same item | `the-same-words-with-another-address-are-not-the-same-item` | `focused` |
 | takes the same address for the same item | `the-same-address-with-other-words-is-not-the-same-item` | `focused` |
@@ -609,6 +638,7 @@ The case names are short for `breadcrumb/trail/<name>`.
 | takes the focus from the button when the items change | `the-button-keeps-the-focus` | `focused` |
 | sends the focus to the trail when no link is left | `with-no-link-left-the-focus-goes-nowhere` | `focused` |
 | takes the focus when the items change | `the-focus-elsewhere-stays` | `focused` |
+| takes the focus when the items change | `an-open-trail-that-is-taken-away-comes-back-folded` | `focused` |
 | does not draw items set anew | `longer-items-fold` | `button` |
 | does not draw items set anew | `shorter-items-unfold` | `button` `drawn` |
 | does not draw items set anew | `stays-open-when-the-items-change` | `drawn` |
@@ -625,11 +655,14 @@ The case names are short for `breadcrumb/trail/<name>`.
 | does not draw items set anew | `items-set-to-one-take-the-trail-away` | `drawn` `landmark` |
 | does not draw items set anew | `items-set-wrong-take-the-trail-away` | `drawn` `landmark` `warned` |
 | does not draw items set anew | `items-that-come-later-are-drawn` | `drawn` `landmark` |
+| does not draw items set anew | `an-open-trail-that-is-taken-away-comes-back-folded` | `readings` `expanded` `drawn` `focused` |
+| does not draw items set anew | `new-items-fold-the-focused-link-and-the-button-gets-the-focus` | `focused` `drawn` |
 | does not read the attribute set anew | `items-set-anew-as-an-attribute` | `drawn` |
 | does not take up a new label | `a-label-set-anew` | `landmark` |
 | keeps the old name when the label is taken away | `a-label-that-is-taken-away` | `namedBy` |
 | does not take the trail away | `items-set-to-one-take-the-trail-away` | `drawn` `landmark` |
 | does not take the trail away | `items-set-wrong-take-the-trail-away` | `drawn` `landmark` |
+| does not take the trail away | `an-open-trail-that-is-taken-away-comes-back-folded` | `readings` `expanded` `drawn` `focused` |
 | draws what is pressed smaller than a control | `the-size-of-a-control` | `readings` `smallTargets` |
 | gives the trail no part name | `the-part-names-for-styling` | `readings` `parts` |
 | names the current item as an item | `the-part-names-for-styling` | `readings` `parts` |
@@ -703,8 +736,64 @@ The case names are short for `breadcrumb/trail/<name>`.
 | puts the address in the warning | `the-login-of-the-page-allows-no-login` | `inWarning` |
 | puts the user name in the warning | `the-login-of-the-page-allows-no-login` | `inWarning` |
 | refuses relative addresses | `the-login-of-the-page-allows-no-login` | `links` |
+| refuses relative addresses | `new-items-fold-the-focused-link-and-the-button-gets-the-focus` | `focused` |
 | takes the login of the page for one of the link | `the-login-of-the-page-allows-no-login` | `links` |
 | lets every login through on a page with a login | `the-login-of-the-page-allows-no-login` | `links` `followed` |
+| stays open when the items are taken away | `an-open-trail-that-is-taken-away-comes-back-folded` | `readings` `expanded` `drawn` `focused` |
+| loses the focus of a link that folds away | `a-focused-link-that-folds-away-gives-the-button-the-focus` | `focused` |
+| loses the focus of a link that folds away | `new-items-fold-the-focused-link-and-the-button-gets-the-focus` | `focused` |
+| says nothing about being closed | `the-button-says-closed-and-then-open` | `readings` |
+| says nothing about being closed | `a-second-press-folds` | `expanded` |
+| says nothing about being closed | `escape-from-an-item-folds-and-closes-nothing-else` | `expanded` |
+| says nothing about being closed | `escape-from-the-button-folds-and-closes-nothing-else` | `expanded` |
+| says nothing about being closed | `stays-open-when-it-gets-narrower` | `expanded` |
+| says nothing about being closed | `not-open-any-more-when-it-folds-again` | `expanded` |
+| says nothing about being closed | `an-open-trail-that-is-taken-away-comes-back-folded` | `expanded` |
+| gives the focus to the last link on every change | `the-focused-link-that-is-still-there-keeps-the-focus` | `focused` |
+| gives the focus to the last link on every change | `new-items-fold-the-focused-link-and-the-button-gets-the-focus` | `focused` |
+| holds the focus when Tab is pressed | `room-for-all-but-one` | `tabItems` |
+| holds the focus when Tab is pressed | `room-for-all-but-two` | `tabItems` |
+| holds the focus when Tab is pressed | `room-for-the-parent-and-the-current-only` | `tabItems` |
+| holds the focus when Tab is pressed | `the-items-that-came-are-reached-with-tab` | `tabItems` |
+| holds the focus when Tab is pressed | `a-first-item-that-is-text-takes-the-focus` | `tabItems` |
+| holds the focus when Tab is pressed | `tab-out-leaves-it-open` | `focused` |
+| leaves items without an address out | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` `drawn` |
+| links every item with any text as address | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` |
+| wraps instead of folding | `a-focused-link-that-larger-text-folds-away-gives-the-button-the-focus` | `focused` `button` |
+| wraps instead of folding | `a-focused-link-that-a-late-typeface-folds-away-gives-the-button-the-focus` | `focused` `button` |
+| wraps instead of folding | `a-focused-link-that-folds-into-a-button-already-there` | `readings` `focused` `drawn` |
+| wraps instead of folding | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` `drawn` |
+| does not fold | `a-focused-link-that-larger-text-folds-away-gives-the-button-the-focus` | `focused` `button` |
+| does not fold | `a-focused-link-that-a-late-typeface-folds-away-gives-the-button-the-focus` | `focused` `button` |
+| does not fold | `a-focused-link-that-folds-into-a-button-already-there` | `readings` `focused` `drawn` |
+| does not fold | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` `drawn` |
+| folds everything that may fold at once | `a-focused-link-that-folds-into-a-button-already-there` | `readings` `focused` |
+| folds the first item first | `a-focused-link-that-a-late-typeface-folds-away-gives-the-button-the-focus` | `focused` |
+| folds from the side of the current item | `a-focused-link-that-folds-into-a-button-already-there` | `readings` `focused` |
+| never folds the first item | `a-focused-link-that-folds-into-a-button-already-there` | `drawn` |
+| never folds the first item | `the-last-link-is-folded-and-the-button-gets-the-focus` | `drawn` |
+| puts the button at the end | `a-focused-link-that-folds-into-a-button-already-there` | `drawn` |
+| puts the button at the end | `the-last-link-is-folded-and-the-button-gets-the-focus` | `drawn` |
+| folds a trail that just fits | `a-focused-link-that-larger-text-folds-away-gives-the-button-the-focus` | `readings` |
+| folds a trail that just fits | `a-focused-link-that-a-late-typeface-folds-away-gives-the-button-the-focus` | `readings` |
+| folds a trail that just fits | `a-focused-link-that-folds-into-a-button-already-there` | `readings` `focused` |
+| does not measure anew when the room changes | `a-focused-link-that-folds-into-a-button-already-there` | `focused` `drawn` |
+| does not measure anew when the text grows | `a-focused-link-that-larger-text-folds-away-gives-the-button-the-focus` | `focused` `button` |
+| does not measure anew when the typeface changes | `a-focused-link-that-a-late-typeface-folds-away-gives-the-button-the-focus` | `focused` `button` |
+| does not measure anew when the items change | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` |
+| loses the focus of a link on any change of the items | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` |
+| keeps the focus by place | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` |
+| does not draw items set anew | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` |
+| refuses relative addresses | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` |
+| loses the focus of a link that folds away | `a-focused-link-that-larger-text-folds-away-gives-the-button-the-focus` | `focused` |
+| loses the focus of a link that folds away | `a-focused-link-that-a-late-typeface-folds-away-gives-the-button-the-focus` | `focused` |
+| loses the focus of a link that folds away | `a-focused-link-that-folds-into-a-button-already-there` | `focused` |
+| loses the focus of a link that folds away | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` |
+| keeps the focus on a link that larger text folds away | `a-focused-link-that-larger-text-folds-away-gives-the-button-the-focus` | `focused` |
+| keeps the focus on a link that a typeface folds away | `a-focused-link-that-a-late-typeface-folds-away-gives-the-button-the-focus` | `focused` |
+| moves the focus to the button only when the button is new | `a-focused-link-that-folds-into-a-button-already-there` | `focused` |
+| moves the focus to the button only when the button is new | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` |
+| leaves the focus on a last link that is folded | `the-last-link-is-folded-and-the-button-gets-the-focus` | `focused` |
 
 ## Running them against an implementation
 
@@ -722,7 +811,7 @@ browser; elsewhere report those cases as not run.
 | BC-3 | `a-script-address-is-refused` `a-mail-address-is-refused` `a-user-name-in-the-address-is-refused` `a-password-in-the-address-is-refused` `a-user-name-in-an-address-without-a-scheme-is-refused` `a-script-address-after-a-space-is-refused` `a-script-address-with-a-tab-in-it-is-refused` `relative-and-https-addresses-are-linked` `the-login-of-the-page-refuses-no-link` `the-login-of-the-page-allows-no-login` | other schemes than the two of the cases; an address that the browser cannot read; a link object in place of a text |
 | BC-4 | `markup-in-words-stays-words` `markup-in-a-folded-item-stays-words` | markup in the words of an item when it is cut or shown on hover |
 | BC-5 | `a-separator-between-each-two` `separators-beside-the-button` `no-separator-before-a-button-that-comes-first` | how a separator looks; separators at the end of a line while the trail is open |
-| BC-6 | `room-for-all` `room-for-all-but-one` `room-for-all-but-two` `room-for-the-parent-and-the-current-only` `room-for-less-than-the-current` `room-for-less-than-the-parent` `a-press-shows-a-cut-item-in-full` `three-items-fold-the-first` `three-items-cut-the-current` `two-items-never-fold` `two-items-in-less-than-the-first` `narrower-and-wider-again` `the-cut-goes-when-there-is-room` `larger-text` `a-typeface-that-comes-late` `longer-items-fold` `shorter-items-unfold` | a width within one unit of a step; how much of the current item is seen when it is cut; whether it is cut while the parent is wider than the place; touch; where the focus goes when the item that has it folds away; turns between two forms |
-| BC-7 | `the-button-says-closed-and-then-open` `the-items-that-came-are-reached-with-tab` `the-first-item-that-came-has-the-focus` `the-first-of-several-that-came-has-the-focus` `a-first-item-that-is-text-takes-the-focus` `enter-opens` `space-opens` `a-second-press-folds` `escape-from-an-item-folds-and-closes-nothing-else` `escape-from-the-button-folds-and-closes-nothing-else` `a-press-beside-leaves-it-open` `tab-out-leaves-it-open` `escape-outside-the-trail-leaves-it-open` `stays-open-when-it-gets-narrower` `stays-open-when-the-items-change` `everything-fits-and-the-button-with-the-focus-goes` `everything-fits-and-a-link-keeps-the-focus` `not-open-any-more-when-it-folds-again` `the-closed-button-with-the-focus-goes` `the-focus-goes-to-the-first-link-not-to-text` `the-items-fit-while-open` | the words of the button's name; that the button is the platform's own element; where the button stands while the trail is open; `Escape` while nothing is open |
-| BC-8 | `the-focused-link-that-is-still-there-keeps-the-focus` `without-the-focused-link-the-last-link-gets-it` `the-same-words-with-another-address-are-not-the-same-item` `the-same-address-with-other-words-is-not-the-same-item` `the-button-keeps-the-focus` `with-no-link-left-the-focus-goes-nowhere` `the-focus-elsewhere-stays` `items-set-anew-are-drawn` `items-set-anew-as-an-attribute` `a-label-set-anew` `a-label-that-is-taken-away` `items-set-to-one-take-the-trail-away` `items-set-wrong-take-the-trail-away` `items-that-come-later-are-drawn` | several changes at once; a change of `items` that keeps a focus on a plain item; where the focus is after the trail is taken away |
+| BC-6 | `room-for-all` `room-for-all-but-one` `room-for-all-but-two` `room-for-the-parent-and-the-current-only` `room-for-less-than-the-current` `room-for-less-than-the-parent` `a-press-shows-a-cut-item-in-full` `three-items-fold-the-first` `three-items-cut-the-current` `two-items-never-fold` `two-items-in-less-than-the-first` `narrower-and-wider-again` `the-cut-goes-when-there-is-room` `larger-text` `a-typeface-that-comes-late` `longer-items-fold` `shorter-items-unfold` `a-focused-link-that-folds-away-gives-the-button-the-focus` `a-focused-link-that-larger-text-folds-away-gives-the-button-the-focus` `a-focused-link-that-a-late-typeface-folds-away-gives-the-button-the-focus` `a-focused-link-that-folds-into-a-button-already-there` | a width within one unit of a step; how much of the current item is seen when it is cut; whether it is cut while the parent is wider than the place; touch; turns between two forms |
+| BC-7 | `the-button-says-closed-and-then-open` `the-items-that-came-are-reached-with-tab` `the-first-item-that-came-has-the-focus` `the-first-of-several-that-came-has-the-focus` `a-first-item-that-is-text-takes-the-focus` `enter-opens` `space-opens` `a-second-press-folds` `escape-from-an-item-folds-and-closes-nothing-else` `escape-from-the-button-folds-and-closes-nothing-else` `a-press-beside-leaves-it-open` `tab-out-leaves-it-open` `escape-outside-the-trail-leaves-it-open` `stays-open-when-it-gets-narrower` `stays-open-when-the-items-change` `everything-fits-and-the-button-with-the-focus-goes` `everything-fits-and-a-link-keeps-the-focus` `not-open-any-more-when-it-folds-again` `the-closed-button-with-the-focus-goes` `the-focus-goes-to-the-first-link-not-to-text` `the-items-fit-while-open` `an-open-trail-that-is-taken-away-comes-back-folded` | the words of the button's name; that the button is the platform's own element; where the button stands while the trail is open; `Escape` while nothing is open |
+| BC-8 | `the-focused-link-that-is-still-there-keeps-the-focus` `new-items-fold-the-focused-link-and-the-button-gets-the-focus` `the-last-link-is-folded-and-the-button-gets-the-focus` `without-the-focused-link-the-last-link-gets-it` `the-same-words-with-another-address-are-not-the-same-item` `the-same-address-with-other-words-is-not-the-same-item` `the-button-keeps-the-focus` `with-no-link-left-the-focus-goes-nowhere` `the-focus-elsewhere-stays` `items-set-anew-are-drawn` `items-set-anew-as-an-attribute` `a-label-set-anew` `a-label-that-is-taken-away` `items-set-to-one-take-the-trail-away` `items-set-wrong-take-the-trail-away` `items-that-come-later-are-drawn` | several changes at once; a change of `items` that keeps a focus on a plain item; where the focus is after the trail is taken away |
 | BC-9 | `the-size-of-a-control` `the-part-names-for-styling` `the-link-styles-of-the-page-reach-the-links` | that nothing is hidden by the page (PP-3), and colours and dark pages (PP-5): both are asked of the page that styles the part, and need the page's theme |
