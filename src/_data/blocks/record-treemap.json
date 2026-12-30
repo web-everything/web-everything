@@ -4,6 +4,11 @@
   "status": "draft",
   "type": "Component",
   "summary": "A read-only tree map: amounts in a tree drawn as boxes whose area stands for the amount. One level is shown at a time, also as rows of text, and a box opens to show what is in it. The shared record value rules are on the Record Table page.",
+  "implementedBy": "@frontierui/blocks/record-treemap/index.ts",
+  "exports": [
+    "RecordTreemapElement",
+    "registerRecordTreemap"
+  ],
   "tagName": "we-record-treemap",
   "relatedProject": "webblocks",
   "dependsOn": [],

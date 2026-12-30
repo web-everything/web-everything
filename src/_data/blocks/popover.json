@@ -4,6 +4,11 @@
   "status": "draft",
   "type": "Component",
   "summary": "A small panel with any content that a button of the page opens: beside the button, over the page, in a wide window, and a sheet from the lower edge in a narrow one, where it is a dialog by the dialog's rules.",
+  "implementedBy": "@frontierui/blocks/popover/index.ts",
+  "exports": [
+    "PopoverElement",
+    "registerPopover"
+  ],
   "tagName": "we-popover",
   "relatedProject": "webblocks",
   "dependsOn": [],

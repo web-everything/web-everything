@@ -17,6 +17,8 @@ const send: Control = { id: 'send', name: 'Send' };
 const saves: Tip = { for: 'save', words: 'Saves the draft' };
 const sends: Tip = { for: 'send', words: 'Sends it to the team' };
 const long = 'Saves the draft on this device, so that you can go on with it later, also after you closed the page';
+/** More than a window of that width shows at once, however high it is on a real device. */
+const endless = Array.from({ length: 60 }, () => long).join('. ');
 
 const render = (tooltips: Tip[] = [saves], controls: Control[] = [save], page: Page = {}): ConformanceStep => ({
   do: 'render', part: 'tooltip', controls, tooltips, ...page,
@@ -130,6 +132,13 @@ export const tooltipSuite: ConformanceVectorSuite = {
     one('large-text-wraps', [
       render([{ for: 'save', words: long }], [save], { width: 'narrow', textSize: 'large' }), tab,
     ], { seen: [long], whole: true, covers: false }),
+    one('words-longer-than-the-window', [
+      render([{ for: 'save', words: endless }], [save], { width: 'narrow', textSize: 'large' }),
+      hover('save'), rest, read('seen', 'focused'), tab, read('seen', 'focused'), tab,
+    ], {
+      readings: [{ seen: [endless], focused: null }, { seen: [endless], focused: 'save' }],
+      seen: [endless], focused: 'after',
+    }),
     one('changed-words-are-told-and-seen', [
       render(), tab, read('seen', 'described'), words('save', 'Keeps the draft'),
     ], {

@@ -3,6 +3,7 @@
  * a driver observe, or what a part with one named fault would. It proves no driver.
  */
 import type { ConformanceVector } from '../schema.js';
+import { asTheContractSays, cellsFollowed, type Runs } from './refused-presses.js';
 
 /** The faulty samples, by the words of their line in the harness contract. */
 export const samples = [
@@ -51,7 +52,9 @@ const TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2
 /** What the clock of a faulty part says. */
 const NOW = Date.parse('2026-12-01T00:00:00Z');
 
-export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+export function runVector(
+  vector: ConformanceVector, fault?: Sample, runs: Runs = asTheContractSays,
+): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
   const step = steps[0];
   const set = steps.find((s) => s.do === 'set');
@@ -269,12 +272,17 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /** What a press on a link opens: its address, or that it is another one or none. */
   const pressed = (href: string) => (is('stops the press on a link') || is('sends the press on a link elsewhere') ? 'not as pressed' : href);
 
+  /** The refused links that a driver sees followed, by their place. */
+  const refusedAt = rows.flatMap((r, i) => (!r.target && (r.refused || r.barred) ? [i] : []));
+  const followed = cellsFollowed(refusedAt, runs, (before) => is('follows a refused address by a script')
+    || (before > 0 && is('follows a refused address on a later press only')));
+
   return {
     rowLabels: rows.map((r) => r.label),
     reasonsSaid: rows.flatMap((r) => (r.missing ? [is('takes every missing label for no value') ? 'none' : r.missing] : [])),
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
-    linkTargets: rows.flatMap((r) => (r.target ? [pressed(r.target)]
-      : (r.refused || r.barred) && (is('follows a refused address by a script') || is('follows a refused address on a later press only')) ? ['refused, but followed'] : [])),
+    linkTargets: rows.flatMap((r, i) => (r.target ? [pressed(r.target)]
+      : followed.has(i) ? ['refused, but followed'] : [])),
     originsShown: rows.map((r) => r.origin),
     refusedSaid: rows.map((r) => r.refused),
     leftOut: counts,

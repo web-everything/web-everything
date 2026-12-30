@@ -5091,7 +5091,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Popover",
+          "name": "PopoverElement",
           "description": "A small panel with any content that a button of the page opens: beside the button, over the page, in a wide window, and a sheet from the lower edge in a narrow one, where it is a dialog by the dialog's rules.",
           "customElement": true,
           "tagName": "we-popover",
@@ -5176,9 +5176,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Popover",
+          "name": "PopoverElement",
           "declaration": {
-            "name": "Popover",
+            "name": "PopoverElement",
+            "module": "@frontierui/blocks/popover/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerPopover",
+          "declaration": {
+            "name": "registerPopover",
             "module": "@frontierui/blocks/popover/index.ts"
           }
         }
@@ -6913,7 +6921,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "RecordStory",
+          "name": "RecordStoryElement",
           "description": "A record list whose entries have a time: what happened to one thing, in the order the page gives, under day headings, with long stretches without an entry said in words. The entries are the rows of a Record List.",
           "customElement": true,
           "tagName": "we-record-story",
@@ -7017,9 +7025,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "RecordStory",
+          "name": "RecordStoryElement",
           "declaration": {
-            "name": "RecordStory",
+            "name": "RecordStoryElement",
+            "module": "@frontierui/blocks/record-story/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordStory",
+          "declaration": {
+            "name": "registerRecordStory",
             "module": "@frontierui/blocks/record-story/index.ts"
           }
         }
@@ -7031,7 +7047,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "RecordStrip",
+          "name": "RecordStripElement",
           "description": "A read-only strip of small cells: several things of one record in their order, either all as wide as each other or each as wide as its share. The strip is one picture with one name that says what the cells say. The shared record value rules are on the Record Table page.",
           "customElement": true,
           "tagName": "we-record-strip",
@@ -7167,9 +7183,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "RecordStrip",
+          "name": "RecordStripElement",
           "declaration": {
-            "name": "RecordStrip",
+            "name": "RecordStripElement",
+            "module": "@frontierui/blocks/record-strip/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordStrip",
+          "declaration": {
+            "name": "registerRecordStrip",
             "module": "@frontierui/blocks/record-strip/index.ts"
           }
         }
@@ -7407,7 +7431,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "RecordTreemap",
+          "name": "RecordTreemapElement",
           "description": "A read-only tree map: amounts in a tree drawn as boxes whose area stands for the amount. One level is shown at a time, also as rows of text, and a box opens to show what is in it. The shared record value rules are on the Record Table page.",
           "customElement": true,
           "tagName": "we-record-treemap",
@@ -7591,9 +7615,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "RecordTreemap",
+          "name": "RecordTreemapElement",
           "declaration": {
-            "name": "RecordTreemap",
+            "name": "RecordTreemapElement",
+            "module": "@frontierui/blocks/record-treemap/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordTreemap",
+          "declaration": {
+            "name": "registerRecordTreemap",
             "module": "@frontierui/blocks/record-treemap/index.ts"
           }
         }
@@ -7605,7 +7637,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "RecordTrend",
+          "name": "RecordTrendElement",
           "description": "A read-only trend: the readings of one number in their order as a small line without axes, with the last reading as text beside it. The line is one picture with one name. The shared record value rules are on the Record Table page.",
           "customElement": true,
           "tagName": "we-record-trend",
@@ -7717,9 +7749,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "RecordTrend",
+          "name": "RecordTrendElement",
           "declaration": {
-            "name": "RecordTrend",
+            "name": "RecordTrendElement",
+            "module": "@frontierui/blocks/record-trend/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordTrend",
+          "declaration": {
+            "name": "registerRecordTrend",
             "module": "@frontierui/blocks/record-trend/index.ts"
           }
         }
@@ -10437,7 +10477,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "ViewSwitcher",
+          "name": "ViewSwitcherElement",
           "description": "The page's own links to the views of one thing, in one row, or behind one button when the row does not fit. The links stay links: the current one is the page's to mark, and following one is the browser's.",
           "customElement": true,
           "tagName": "we-view-switcher",
@@ -10514,9 +10554,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "ViewSwitcher",
+          "name": "ViewSwitcherElement",
           "declaration": {
-            "name": "ViewSwitcher",
+            "name": "ViewSwitcherElement",
+            "module": "@frontierui/blocks/view-switcher/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerViewSwitcher",
+          "declaration": {
+            "name": "registerViewSwitcher",
             "module": "@frontierui/blocks/view-switcher/index.ts"
           }
         }

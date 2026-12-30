@@ -4,6 +4,11 @@
   "status": "draft",
   "type": "Component",
   "summary": "A read-only strip of small cells: several things of one record in their order, either all as wide as each other or each as wide as its share. The strip is one picture with one name that says what the cells say. The shared record value rules are on the Record Table page.",
+  "implementedBy": "@frontierui/blocks/record-strip/index.ts",
+  "exports": [
+    "RecordStripElement",
+    "registerRecordStrip"
+  ],
   "tagName": "we-record-strip",
   "relatedProject": "webblocks",
   "dependsOn": [],

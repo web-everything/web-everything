@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { recordLanesSuite } from '../record-lanes.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
 import { runVector, samples, type Sample } from './record-lanes.fixture.js';
+import { eachOnItsOwnPage } from './refused-presses.js';
 
 const short = (id: string) => id.replace('record-lanes/', '');
 const cases = recordLanesSuite.vectors;
@@ -78,6 +79,18 @@ describe('record lanes on the model', () => {
     const v = cases.find((one) => short(one.id) === line.where[0])!;
     const wrong = broken(v, runVector(v, words));
     expect(line.keys.filter((key) => !wrong.includes(key))).toEqual([]);
+  });
+
+  it('a driver that presses each refused link once, on a page of its own, misses one that is followed later', () => {
+    const later: Sample = 'follows a refused address on a later press only';
+    const own = lines.filter((line) => line.words === later);
+    expect(own.length).toBeGreaterThan(0);
+    for (const line of own) {
+      const v = cases.find((one) => short(one.id) === line.where[0])!;
+      expect(broken(v, runVector(v, later, eachOnItsOwnPage))).toEqual([]);
+      expect(broken(v, runVector(v, later))).toEqual(['linkTargets']);
+      expect(broken(v, runVector(v, 'follows a refused address by a script', eachOnItsOwnPage))).toEqual(['linkTargets']);
+    }
   });
 
   it('every case has a sample of its own', () => {
