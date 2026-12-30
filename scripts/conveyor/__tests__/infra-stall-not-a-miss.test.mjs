@@ -10,6 +10,7 @@
  *   2. the ladder does not count a marked fix-end (opt back in with WE_FIXER_LADDER_COUNT_INFRA_STALLS=1);
  *   3. the retry cool-off is configurable (WE_INFRA_RETRY_COOLOFF_MINUTES), default unchanged.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -77,7 +78,7 @@ describe('fix-end stamps an infra stall (the #3890 shape)', () => {
 });
 
 describe('the fixer-escalation ladder does not count an infra stall as a miss', () => {
-  const trusted = (body, min) => ({ body, createdAt: iso(min), author: { login: 'web-everything' } });
+  const trusted = (body, min) => ({ body, createdAt: iso(min), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
   const basePr = (comments) => ({ number: 3794, state: 'OPEN', headRefName: 'lane/xcs4nce-policy', headRefOid: H2,
     labels: [{ name: 'review:human' }, { name: 'advisory:changes' }], mergeStateStatus: 'CLEAN',
     statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }], comments });

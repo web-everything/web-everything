@@ -3,6 +3,7 @@
  * `planConflictLabelChange` + IO-shell tests over injected fakes (no `gh` process anywhere in this file),
  * mirroring `we:scripts/conveyor/__tests__/review-status-tag.test.mjs`'s own shape.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -795,7 +796,7 @@ describe('watchParkedPrConflicts — IO shell over injected fakes (no gh process
       const pr = { number: 1920, mergeable: 'MERGEABLE', labels: [{ name: CONFLICT_LABEL }, { name: 'review:changes' }] };
 
       it('firstRearmDeferredCreatedAtMs: finds the EARLIEST marker after `sinceMs`, ignores an untrusted forger, ignores one from a PRIOR episode', () => {
-        const trusted = (createdAt) => ({ body: `${REARM_DEFERRED_MARKER}\n\nwithheld`, createdAt, author: { login: 'web-everything' } });
+        const trusted = (createdAt) => ({ body: `${REARM_DEFERRED_MARKER}\n\nwithheld`, createdAt, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
         expect(firstRearmDeferredCreatedAtMs([
           trusted('2026-09-26T10:00:00Z'), trusted('2026-09-26T09:00:00Z'),
         ])).toBe(Date.parse('2026-09-26T09:00:00Z'));
@@ -830,7 +831,7 @@ describe('watchParkedPrConflicts — IO shell over injected fakes (no gh process
         const provider = fakeProvider();
         const since = 1_000_000;
         const now = since + REARM_DEFERRED_BOUND_MS - 1; // just under the bound
-        const comments = [{ body: `${REARM_DEFERRED_MARKER}\n\nwithheld`, createdAt: new Date(since).toISOString(), author: { login: 'web-everything' } }];
+        const comments = [{ body: `${REARM_DEFERRED_MARKER}\n\nwithheld`, createdAt: new Date(since).toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
         const results = watchParkedPrConflicts({ sameLineConflict: 'stand-down',
           repo: 'o/n', listPrs: () => [pr], provider, postRearm: () => { throw new Error('must never rearm while deferred'); },
           listAgents: () => [liveFixAgent], listPrComments: () => comments, now,
@@ -847,7 +848,7 @@ describe('watchParkedPrConflicts — IO shell over injected fakes (no gh process
         const provider = fakeProvider();
         const since = 1_000_000;
         const now = since + REARM_DEFERRED_BOUND_MS + 1; // just over the bound
-        const comments = [{ body: `${REARM_DEFERRED_MARKER}\n\nwithheld`, createdAt: new Date(since).toISOString(), author: { login: 'web-everything' } }];
+        const comments = [{ body: `${REARM_DEFERRED_MARKER}\n\nwithheld`, createdAt: new Date(since).toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
         let rearmed = false;
         const results = watchParkedPrConflicts({ sameLineConflict: 'stand-down',
           repo: 'o/n', listPrs: () => [pr], provider, postRearm: () => { rearmed = true; },
@@ -871,8 +872,8 @@ describe('watchParkedPrConflicts — IO shell over injected fakes (no gh process
         const now = since + REARM_DEFERRED_BOUND_MS + 1;
         const note = { kind: 'liveness-wait-exhausted', prNumber: 1920, since: new Date(since).toISOString(), text: 'already surfaced' };
         const comments = [
-          { body: `${REARM_DEFERRED_MARKER}\n\nwithheld`, createdAt: new Date(since).toISOString(), author: { login: 'web-everything' } },
-          { body: buildNoteComment(note), author: { login: 'web-everything' } },
+          { body: `${REARM_DEFERRED_MARKER}\n\nwithheld`, createdAt: new Date(since).toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+          { body: buildNoteComment(note), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
         ];
         const results = watchParkedPrConflicts({ sameLineConflict: 'stand-down',
           repo: 'o/n', listPrs: () => [pr], provider, postRearm: () => {},
@@ -911,7 +912,7 @@ describe('watchParkedPrConflicts — IO shell over injected fakes (no gh process
         let results = sweep(REAL_RESOLVED_AT, thread);
         expect(results[0].routedTo).toBe('rearm-deferred (fix agent still live)');
         expect(rearmed).toBe(false);
-        thread = [{ body: `${REARM_DEFERRED_MARKER}\n\nwithheld`, createdAt: new Date(REAL_RESOLVED_AT).toISOString(), author: { login: 'web-everything' } }];
+        thread = [{ body: `${REARM_DEFERRED_MARKER}\n\nwithheld`, createdAt: new Date(REAL_RESOLVED_AT).toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
 
         // Sweep 2, 89 real minutes later — still under the bound, still quiet.
         results = sweep(REAL_RESOLVED_AT + 89 * 60 * 1000, thread);
@@ -1049,7 +1050,7 @@ describe('#4118 — hasRecentConflictAlertComment / latestConflictAlertCreatedAt
     expect(CONFLICT_ALERT_MARKER_RE.test('some unrelated comment')).toBe(false);
   });
 
-  const trusted = { login: 'web-everything' };
+  const trusted = { login: 'web-everything', ...gqlAccount('web-everything') };
   const forged = { login: 'some-random-user' };
 
   it('hasRecentConflictAlertComment: true within the window, false once it ages out', () => {
@@ -1142,7 +1143,7 @@ describe('#4118 — crash-safety: the label applies LAST, after the alert + disp
       // window between the alert/dispatch succeeding and the label write actually landing.
       ensureLabel: () => { throw new Error('simulated crash: never reaches the gh label write'); },
       setLabels: () => {},
-      postComment: (repo, num, body) => postedComments.push({ body, createdAt: new Date().toISOString(), author: { login: 'web-everything' } }),
+      postComment: (repo, num, body) => postedComments.push({ body, createdAt: new Date().toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } }),
     };
     const routed = [];
     // The fake `postFinding` simulates what `defaultPostConflictFinding` really does on success: leaves a
@@ -1152,7 +1153,7 @@ describe('#4118 — crash-safety: the label applies LAST, after the alert + disp
       repo: 'o/n', listPrs: () => [pr], provider: crashingProvider,
       postFinding: (o) => {
         routed.push(o);
-        postedComments.push({ body: buildConflictFindingBody({ num: pr.number }), createdAt: new Date().toISOString(), author: { login: 'web-everything' } });
+        postedComments.push({ body: buildConflictFindingBody({ num: pr.number }), createdAt: new Date().toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
       },
       postStandDown: () => {},
     });
@@ -1187,7 +1188,7 @@ describe('#4118 — crash-safety: the label applies LAST, after the alert + disp
     const postedComments = [];
     const provider1 = {
       ensureLabel: () => {}, setLabels: () => {},
-      postComment: (repo, num, body) => postedComments.push({ body, createdAt: new Date().toISOString(), author: { login: 'web-everything' } }),
+      postComment: (repo, num, body) => postedComments.push({ body, createdAt: new Date().toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } }),
     };
     const first = watchParkedPrConflicts({ sameLineConflict: 'stand-down',
       repo: 'o/n', listPrs: () => [pr], provider: provider1,
@@ -1234,7 +1235,7 @@ describe('#4118 — crash-safety: the label applies LAST, after the alert + disp
 // the fresh-path stand-down dedup was not scoped at all. The episode boundary is the latest time the
 // CONFLICT_LABEL was REMOVED (`labelRemovedAtMs`): a marker posted before it belongs to a closed episode.
 describe('#4118 — marker dedups are scoped to the CURRENT conflict episode', () => {
-  const trusted = { login: 'web-everything' };
+  const trusted = { login: 'web-everything', ...gqlAccount('web-everything') };
   const now = Date.parse('2026-09-25T12:00:00Z');
   const iso = (msAgo) => new Date(now - msAgo).toISOString();
   const fakeProvider = () => {
@@ -1812,12 +1813,12 @@ describe('findWatcherStandDownComment', () => {
   it('finds a stand-down comment posted by the watch itself', () => {
     const body = buildStandDownComment({ actor: WATCHER_STAND_DOWN_ACTOR, reason: 'conflict' });
     // #3383 — the watch posts under the automation's own login; a trusted author is now required to count.
-    expect(findWatcherStandDownComment([{ body, author: { login: 'web-everything' } }])).toEqual({ body, createdAt: null });
+    expect(findWatcherStandDownComment([{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toEqual({ body, createdAt: null });
   });
 
   it('null: a fix agent\'s own judgment stand-down does not match', () => {
     const body = buildStandDownComment({ actor: 'conveyor fix agent', reason: 'needs-judgment' });
-    expect(findWatcherStandDownComment([{ body, author: { login: 'web-everything' } }])).toBeNull();
+    expect(findWatcherStandDownComment([{ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBeNull();
   });
 
   it('null: no comments at all', () => {
@@ -1910,8 +1911,8 @@ describe('watchParkedPrConflicts — #xu2krte Fork 2 review-human statute amendm
 
 describe('watchParkedPrConflicts — #xu2krte Fork 2 recheck of an ALREADY stood-down parked PR (live PR #2549 shape)', () => {
   // #3383 — every marker (this one included) now requires a trusted author; both are posted by the automation.
-  const watcherMarkerComment = { body: buildStandDownComment({ actor: WATCHER_STAND_DOWN_ACTOR, reason: 'conflict' }), author: { login: 'web-everything' } };
-  const humanJudgmentComment = { body: buildStandDownComment({ actor: 'conveyor fix agent', reason: 'needs-judgment' }), author: { login: 'web-everything' } };
+  const watcherMarkerComment = { body: buildStandDownComment({ actor: WATCHER_STAND_DOWN_ACTOR, reason: 'conflict' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
+  const humanJudgmentComment = { body: buildStandDownComment({ actor: 'conveyor fix agent', reason: 'needs-judgment' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
   const alreadyLabelledPr = (over = {}) => ({
     number: 2549, mergeable: 'CONFLICTING', headRefName: 'lane/3681-ratify-daemon-lifecycle',
     labels: [{ name: 'review:human' }, { name: CONFLICT_LABEL }], ...over,
@@ -2026,7 +2027,7 @@ describe('watchParkedPrConflicts — #xu2krte Fork 2 recheck of an ALREADY stood
     const STAND_DOWN_ID = 'IC_kwDORBt1-c8AAAABY-kEBg';
     const stoodDown = { ...watcherMarkerComment, id: STAND_DOWN_ID };
     const answerBody = buildOperatorAnswer({ standDownId: STAND_DOWN_ID, reason: 'Resume and re-sync with main', actor: 'chalbert', channel: 'claude-code-chat' });
-    const operatorAnswer = (over = {}) => ({ body: answerBody, author: { login: 'chalbert' }, ...over });
+    const operatorAnswer = (over = {}) => ({ body: answerBody, author: { login: 'chalbert', ...gqlAccount('chalbert') }, ...over });
     // whole-diff statute-tier + a hunk overlap that, alone, keeps the stand-down (the pre-fix behaviour)
     const stuckInputs = (over = {}) => ({
       repo: 'o/n', listPrs: () => [alreadyLabelledPr({ number: 3771 })],
@@ -2087,7 +2088,7 @@ describe('watchParkedPrConflicts — #xu2krte Fork 2 recheck of an ALREADY stood
 
     it('an answer naming a DIFFERENT comment id, or from a stranger, does not lift it', () => {
       const other = buildOperatorAnswer({ standDownId: 'IC_other', reason: 'go', actor: 'chalbert', channel: 'chat' });
-      for (const answer of [{ body: other, author: { login: 'chalbert' } }, operatorAnswer({ author: { login: 'mallory' } })]) {
+      for (const answer of [{ body: other, author: { login: 'chalbert', ...gqlAccount('chalbert') } }, operatorAnswer({ author: { login: 'mallory' } })]) {
         const routed = [];
         const results = watchParkedPrConflicts(stuckInputs({ sameLineConflict: 'stand-down',
           provider: fakeProvider(), listPrComments: () => [stoodDown, answer], computeConflictDisposition: () => 'real',
@@ -2287,7 +2288,7 @@ describe('approved PRs that drift into a conflict (x832e2v)', () => {
     // the ONLY new fact is that `postFinding`'s own comment (`defaultPostConflictFinding`, via
     // `reconcile-finding.mjs`) is now on the thread, exactly as it would be after a real `gh pr comment` landed.
     const postedComments = [{
-      body: buildConflictFindingBody({ num: 2514 }), createdAt: new Date().toISOString(), author: { login: 'web-everything' },
+      body: buildConflictFindingBody({ num: 2514 }), createdAt: new Date().toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') },
     }];
     const [second] = watchParkedPrConflicts({ sameLineConflict: 'stand-down',
       ...opts, listPrComments: () => postedComments, labelRemovedAtMs: () => 0,
@@ -2431,7 +2432,7 @@ describe('approved PRs that drift into a conflict (x832e2v)', () => {
     const oldAlert = {
       body: buildConflictComment({ num: 2514 }, {}),
       createdAt: new Date(Date.now() - (QUEUED_CONFLICT_GRACE_MS + 5 * 60 * 1000)).toISOString(),
-      author: { login: 'web-everything' },
+      author: { login: 'web-everything', ...gqlAccount('web-everything') },
     };
     const listPrs = () => [{ number: 2514, mergeable: 'CONFLICTING', labels: L('review:accepted', CONFLICT_LABEL) }];
     const [r] = watchParkedPrConflicts({ sameLineConflict: 'stand-down',
@@ -2457,7 +2458,7 @@ describe('approved PRs that drift into a conflict (x832e2v)', () => {
 
   it('#4118 (b) — a fallback alert comment that has not YET sat past grace still waits (no premature bounce)', () => {
     const routed = [];
-    const recentAlert = { body: buildConflictComment({ num: 2514 }, {}), createdAt: new Date().toISOString(), author: { login: 'web-everything' } };
+    const recentAlert = { body: buildConflictComment({ num: 2514 }, {}), createdAt: new Date().toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const listPrs = () => [{ number: 2514, mergeable: 'CONFLICTING', labels: L('review:accepted', CONFLICT_LABEL) }];
     watchParkedPrConflicts({ sameLineConflict: 'stand-down',
       repo: 'o/n', listPrs, provider: fakeProvider(), postFinding: (o) => routed.push(o.pr.number), postStandDown: () => {},
@@ -2501,7 +2502,7 @@ describe('approved PRs that drift into a conflict (x832e2v)', () => {
       provider: fakeProvider(), postFinding: () => routed.push('finding'), postStandDown: () => routed.push('sd'),
       labelAgeMs: () => QUEUED_CONFLICT_GRACE_MS * 2, listPrFiles: () => statuteFiles,
       // #3383 — a trusted author is now required for the marker read-back to count.
-      listPrComments: () => [{ body: STAND_DOWN_MARKER, author: { login: 'web-everything' } }],
+      listPrComments: () => [{ body: STAND_DOWN_MARKER, author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
       labelRemovedAtMs: () => 0,
     });
     expect(later).toEqual([]);
@@ -2513,8 +2514,8 @@ describe('approved PRs that drift into a conflict (x832e2v)', () => {
     const statuteFiles = [{ path: 'docs/agent/platform-decisions.md' }];
     const routed = [];
     const removedAt = Date.parse('2026-09-20T00:00:00Z');
-    const oldStandDown = { body: STAND_DOWN_MARKER, createdAt: '2026-09-19T00:00:00Z', author: { login: 'web-everything' } };
-    const newStandDown = { body: STAND_DOWN_MARKER, createdAt: '2026-09-21T00:00:00Z', author: { login: 'web-everything' } };
+    const oldStandDown = { body: STAND_DOWN_MARKER, createdAt: '2026-09-19T00:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } };
+    const newStandDown = { body: STAND_DOWN_MARKER, createdAt: '2026-09-21T00:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const run = (comments) => watchParkedPrConflicts({ sameLineConflict: 'stand-down',
       repo: 'o/n', listPrs: () => [{ number: 2506, mergeable: 'CONFLICTING', labels: L('review:accepted', CONFLICT_LABEL) }],
       provider: fakeProvider(), postFinding: () => routed.push('finding'), postStandDown: () => routed.push('sd'),
@@ -2978,7 +2979,7 @@ describe('unowned PRs that conflict with no review-workflow label at all (#xs81o
     it('below the cap: attempts as usual and does NOT surface a note', () => {
       const provider = fakeProvider();
       const priorAttempts = Array.from({ length: UNOWNED_REBASE_ATTEMPT_CAP - 1 }, () => ({
-        body: `${UNOWNED_REBASE_ATTEMPT_MARKER}\n\nattempted`, author: { login: 'web-everything' },
+        body: `${UNOWNED_REBASE_ATTEMPT_MARKER}\n\nattempted`, author: { login: 'web-everything', ...gqlAccount('web-everything') },
       }));
       const listPrs = () => [{ number: 1854, mergeable: 'CONFLICTING', headRefName: 'lane/1854-x', labels: [] }];
       let rebaseCalls = 0;
@@ -2999,7 +3000,7 @@ describe('unowned PRs that conflict with no review-workflow label at all (#xs81o
       notifyDesktopChecked.mockClear();
       const provider = fakeProvider();
       const atCapComments = Array.from({ length: UNOWNED_REBASE_ATTEMPT_CAP }, () => ({
-        body: `${UNOWNED_REBASE_ATTEMPT_MARKER}\n\nattempted`, author: { login: 'web-everything' },
+        body: `${UNOWNED_REBASE_ATTEMPT_MARKER}\n\nattempted`, author: { login: 'web-everything', ...gqlAccount('web-everything') },
       }));
       const listPrs = () => [{ number: 1854, mergeable: 'CONFLICTING', headRefName: 'lane/1854-x', labels: [] }];
       const routed = [];
@@ -3038,9 +3039,9 @@ describe('unowned PRs that conflict with no review-workflow label at all (#xs81o
       };
       const atCapComments = [
         ...Array.from({ length: UNOWNED_REBASE_ATTEMPT_CAP }, () => ({
-          body: `${UNOWNED_REBASE_ATTEMPT_MARKER}\n\nattempted`, author: { login: 'web-everything' },
+          body: `${UNOWNED_REBASE_ATTEMPT_MARKER}\n\nattempted`, author: { login: 'web-everything', ...gqlAccount('web-everything') },
         })),
-        { body: buildNoteComment(note), author: { login: 'web-everything' } },
+        { body: buildNoteComment(note), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
       ];
       const listPrs = () => [{ number: 1854, mergeable: 'CONFLICTING', headRefName: 'lane/1854-x', labels: [] }];
       const results = watchParkedPrConflicts({ sameLineConflict: 'stand-down',
@@ -3090,7 +3091,7 @@ describe('unowned PRs that conflict with no review-workflow label at all (#xs81o
         outcomes.push({ sweep, attemptsBeforeThisSweep, routedTo: entry.routedTo, capExhausted: !!entry.unownedRebaseCapExhausted });
         if (!entry.unownedRebaseCapExhausted) {
           // Mirrors the durable marker the real `provider.postComment` write would leave for the NEXT sweep to read.
-          thread = [...thread, { body: `${UNOWNED_REBASE_ATTEMPT_MARKER}\n\nattempted`, author: { login: 'web-everything' } }];
+          thread = [...thread, { body: `${UNOWNED_REBASE_ATTEMPT_MARKER}\n\nattempted`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
         }
       }
       // Sweeps 1–3: the durable count climbs 0→1→2 BEFORE each attempt, never yet at the cap — a real attempt
@@ -3196,7 +3197,7 @@ describe('watchParkedPrConflicts — idle conflict-bounce re-assertion (landing-
     const postFinding = vi.fn();
     const alreadyReasserted = [{
       body: buildConflictFindingBody({ num: 2793, headRefName: PR_2793.headRefName }),
-      createdAt: '2026-09-27T05:00:00Z', author: { login: 'web-everything' },
+      createdAt: '2026-09-27T05:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') },
     }];
     const results = watchParkedPrConflicts({ sameLineConflict: 'stand-down',
       repo: 'web-everything/web-everything', listPrs: () => [PR_2793], provider, postFinding,
@@ -3210,8 +3211,8 @@ describe('watchParkedPrConflicts — idle conflict-bounce re-assertion (landing-
     const provider = fakeProvider();
     const postFinding = vi.fn();
     const thread = [
-      { body: buildConflictFindingBody({ num: 2793, headRefName: PR_2793.headRefName }), createdAt: '2026-09-27T02:00:00Z', author: { login: 'web-everything' } },
-      { body: `${CONFLICT_FIX_COMMENT_MARKER}\n\nround 2`, createdAt: '2026-09-27T04:00:00Z', author: { login: 'web-everything' } },
+      { body: buildConflictFindingBody({ num: 2793, headRefName: PR_2793.headRefName }), createdAt: '2026-09-27T02:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { body: `${CONFLICT_FIX_COMMENT_MARKER}\n\nround 2`, createdAt: '2026-09-27T04:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     ];
     const results = watchParkedPrConflicts({ sameLineConflict: 'stand-down',
       repo: 'web-everything/web-everything', listPrs: () => [PR_2793], provider, postFinding,
@@ -3229,7 +3230,7 @@ describe('watchParkedPrConflicts — idle conflict-bounce re-assertion (landing-
     const provider = fakeProvider();
     const postFinding = vi.fn();
     const atCap = Array.from({ length: CONFLICT_FIX_ROUND_CAP }, (_, i) => ({
-      body: `${CONFLICT_FIX_COMMENT_MARKER}\n\nround ${i + 1}`, createdAt: `2026-09-27T0${i + 1}:00:00Z`, author: { login: 'web-everything' },
+      body: `${CONFLICT_FIX_COMMENT_MARKER}\n\nround ${i + 1}`, createdAt: `2026-09-27T0${i + 1}:00:00Z`, author: { login: 'web-everything', ...gqlAccount('web-everything') },
     }));
     const results = watchParkedPrConflicts({ sameLineConflict: 'stand-down',
       repo: 'web-everything/web-everything', listPrs: () => [PR_2793], provider, postFinding,
@@ -3519,7 +3520,7 @@ describe('#xconflres1 — statute-tier classification narrows to the ACTUALLY-co
   it('graceDue: a PRIOR watcher stand-down (the false-positive #2772 already posted) is SUPERSEDED, not left contradicting the new dispatch', () => {
     const provider = fakeProvider();
     const routed = [];
-    const priorStandDown = { body: buildStandDownComment({ reason: 'conflict', actor: WATCHER_STAND_DOWN_ACTOR }), createdAt: '2026-09-27T01:44:54Z', author: { login: 'web-everything' } };
+    const priorStandDown = { body: buildStandDownComment({ reason: 'conflict', actor: WATCHER_STAND_DOWN_ACTOR }), createdAt: '2026-09-27T01:44:54Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const listPrs = () => [{
       number: 2772, mergeable: 'CONFLICTING', baseRefName: 'main', labels: L('review:accepted', 'ready-to-merge', CONFLICT_LABEL),
     }];
@@ -3579,7 +3580,7 @@ describe('#xconflres1 — statute-tier classification narrows to the ACTUALLY-co
   it('recheckCandidate (a review:human parked PR, previously stood down): narrowing to "no longer statute-tier" now supersedes and dispatches too', () => {
     const provider = fakeProvider();
     const routed = [];
-    const priorStandDown = { body: buildStandDownComment({ reason: 'conflict', actor: WATCHER_STAND_DOWN_ACTOR }), createdAt: '2026-09-20T00:00:00Z', author: { login: 'web-everything' } };
+    const priorStandDown = { body: buildStandDownComment({ reason: 'conflict', actor: WATCHER_STAND_DOWN_ACTOR }), createdAt: '2026-09-20T00:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const listPrs = () => [{
       number: 2549, mergeable: 'CONFLICTING', labels: L('review:human', CONFLICT_LABEL),
     }];
@@ -3635,7 +3636,7 @@ describe('#xconflres1 — statute-tier classification narrows to the ACTUALLY-co
   // the queued labels, so a finding posted before a failed supersede would strand the PR behind its old
   // stand-down with nothing ever picking it up again.
   it('graceDue retries superseding across sweeps when the supersede post fails (two-sweep fault injection)', () => {
-    const priorStandDown = { body: buildStandDownComment({ reason: 'conflict', actor: WATCHER_STAND_DOWN_ACTOR }), createdAt: '2026-09-27T01:44:54Z', author: { login: 'web-everything' } };
+    const priorStandDown = { body: buildStandDownComment({ reason: 'conflict', actor: WATCHER_STAND_DOWN_ACTOR }), createdAt: '2026-09-27T01:44:54Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const thread = [priorStandDown];
     let labels = L('review:accepted', 'ready-to-merge', CONFLICT_LABEL);
     const routed = [];
@@ -3651,7 +3652,7 @@ describe('#xconflres1 — statute-tier classification narrows to the ACTUALLY-co
       postStandDown: () => routed.push(['stand-down']),
       postSupersedeComment: () => {
         if (failSupersede) throw new Error('gh: 502');
-        thread.push({ body: buildSupersedeStandDownComment({ number: 2772 }), author: { login: 'web-everything' } });
+        thread.push({ body: buildSupersedeStandDownComment({ number: 2772 }), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
       },
       computeConflictDisposition: () => 'real',
       computeConflictingPaths: () => onlyRealConflictPath,
@@ -3673,7 +3674,7 @@ describe('#xconflres1 — statute-tier classification narrows to the ACTUALLY-co
   });
 
   it('graceDue: a finding that fails AFTER a good supersede is retried alone next sweep (no second supersede)', () => {
-    const priorStandDown = { body: buildStandDownComment({ reason: 'conflict', actor: WATCHER_STAND_DOWN_ACTOR }), createdAt: '2026-09-27T01:44:54Z', author: { login: 'web-everything' } };
+    const priorStandDown = { body: buildStandDownComment({ reason: 'conflict', actor: WATCHER_STAND_DOWN_ACTOR }), createdAt: '2026-09-27T01:44:54Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const thread = [priorStandDown];
     let supersedes = 0;
     const routed = [];
@@ -3701,8 +3702,8 @@ describe('#xconflres1 — statute-tier classification narrows to the ACTUALLY-co
 
   it('graceDue: a SUPERSEDED watcher stand-down does not silence a fresh one when the conflict turns human-only again', () => {
     const thread = [
-      { body: buildStandDownComment({ reason: 'conflict', actor: WATCHER_STAND_DOWN_ACTOR }), createdAt: '2026-09-27T01:44:54Z', viewerDidAuthor: true, author: { login: 'web-everything' } },
-      { body: buildSupersedeStandDownComment({ number: 2772 }), createdAt: '2026-09-27T02:00:00Z', viewerDidAuthor: true, author: { login: 'web-everything' } },
+      { body: buildStandDownComment({ reason: 'conflict', actor: WATCHER_STAND_DOWN_ACTOR }), createdAt: '2026-09-27T01:44:54Z', viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { body: buildSupersedeStandDownComment({ number: 2772 }), createdAt: '2026-09-27T02:00:00Z', viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } },
     ];
     const routed = [];
     const [r] = watchParkedPrConflicts({ sameLineConflict: 'stand-down',
@@ -3722,7 +3723,7 @@ describe('#xconflres1 — statute-tier classification narrows to the ACTUALLY-co
   });
 
   it('recheckCandidate: a failed supersede is not reported as superseded', () => {
-    const priorStandDown = { body: buildStandDownComment({ reason: 'conflict', actor: WATCHER_STAND_DOWN_ACTOR }), createdAt: '2026-09-20T00:00:00Z', author: { login: 'web-everything' } };
+    const priorStandDown = { body: buildStandDownComment({ reason: 'conflict', actor: WATCHER_STAND_DOWN_ACTOR }), createdAt: '2026-09-20T00:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const [r] = watchParkedPrConflicts({ sameLineConflict: 'stand-down',
       repo: 'o/n',
       listPrs: () => [{ number: 2549, mergeable: 'CONFLICTING', labels: L('review:human', CONFLICT_LABEL) }],

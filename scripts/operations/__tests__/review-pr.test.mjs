@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { reviewSeatOptionsForRun } from '../review-pr.mjs';
 import { ADVISORY_NOTE_MARKER, countAdvisoryComments } from '../../conveyor/advisory-round-count.mjs';
 import { readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -276,7 +277,7 @@ async function driveToRecordDeclared({
 const BASE_INPUT = { pr: 1234, repo: 'web-everything/web-everything' };
 
 it('cannot reduce clean juror answers to accept while an operator send-back remains open', () => {
-  const comments = [{ id: 'SB1', author: { login: 'chalbert' }, createdAt: '2026-10-14T20:07:00Z',
+  const comments = [{ id: 'SB1', author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-14T20:07:00Z',
     body: '🔁 review — changes requested\n\nRecorded by chalbert via console.\n\nOperator send-back at head e5ed9cb74.\nMUST FIX the original guard.' }];
   const { registry } = registryFor({ comments, netRev: '245c40542' + 'b'.repeat(31) });
   const { run, requests } = atConfirm({ registry, input: BASE_INPUT, id: 'operator-send-back-reduction' });
@@ -1677,7 +1678,7 @@ describe('the write-up reports the seats that ACTUALLY judged, and no others', (
       expect(render({ ...pinned, deltaReview: { anchor } })).toContain(`Full-review anchor: \`${anchor}\``);
     }
     // The anchor rides on the basis line, so a posted bounce still names the head it judged and its anchor.
-    const bounce = { author: { login: 'web-everything' }, body: buildVerdictComment({ to: 'changes', actor: 'op', channel: REVIEW_PR_CHANNEL,
+    const bounce = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildVerdictComment({ to: 'changes', actor: 'op', channel: REVIEW_PR_CHANNEL,
       body: renderVerdictWriteUp({ read: { ...pinned, deltaReview: { anchor } }, verdict, answer: 'changes', actor: 'op' }) }) };
     expect(reviewedHeadsOf(bounce)).toEqual(['d'.repeat(40)]);
     expect(fullReviewAnchor([bounce], 'd'.repeat(40))).toBe(anchor);
@@ -3966,7 +3967,7 @@ describe('#4315 incident-shaped mandatory referral', () => {
     const sinks = createReviewPrSinks({ out: () => {}, mirrorReferral: () => {}, referralJudge: judge,
       labelProvider: {
         readPrState: () => { trace.push('read'); return structuredClone(state); },
-        postComment: (repo, pr, body) => { trace.push('post'); state.comments.push({ id: `comment-${state.comments.length}`, body, author: { login: 'web-everything' } }); },
+        postComment: (repo, pr, body) => { trace.push('post'); state.comments.push({ id: `comment-${state.comments.length}`, body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); },
         editComment: (id, body) => { trace.push('edit'); state.comments.find(c => c.id === id).body = body; },
         setLabels: (repo, pr, plan) => { trace.push(plan.add); state.labels = [...new Set([...state.labels.filter(l => !plan.remove.includes(l)), plan.add])]; },
       } });
@@ -3998,7 +3999,7 @@ describe('#4315 operation / I/O restart soak', () => {
       const trace = [], judge = vi.fn(async () => ({ value: { rulings: [] } }));
       const provider = {
         readPrState: () => { trace.push('read'); return structuredClone(state); },
-        postComment: (repo, pr, body) => { trace.push('post'); state.comments.push({ id: `comment-${state.comments.length}`, body, author: { login: 'web-everything' } }); },
+        postComment: (repo, pr, body) => { trace.push('post'); state.comments.push({ id: `comment-${state.comments.length}`, body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); },
         editComment: (id, body) => { trace.push('edit'); state.comments.find(c => c.id === id).body = body; },
         setLabels: (repo, pr, plan) => { trace.push(`label:${plan.add}`); state.labels = [...state.labels.filter(l => !plan.remove.includes(l)), plan.add]; },
       };
@@ -4034,7 +4035,7 @@ describe('#4315 operation / I/O restart soak', () => {
     const { registry } = registryFor({ netRev: PINNED_HEAD }, { correctnessAdvisory: true });
     const state = { headRefOid: PINNED_HEAD, body: '<!-- authored-by-actor: author -->', comments: [], labels: ['review:pending'] };
     const provider = { readPrState: () => structuredClone(state),
-      postComment: (repo, pr, body) => state.comments.push({ id: `comment-${state.comments.length}`, body, author: { login: 'web-everything' } }),
+      postComment: (repo, pr, body) => state.comments.push({ id: `comment-${state.comments.length}`, body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }),
       editComment: (id, body) => { state.comments.find(c => c.id === id).body = body; }, setLabels: () => {} };
     let run = advanceWhileRunning(startRun({ op: REVIEW_PR_OP, id: 'run-ruling', input: { pr: 7, repo: 'o/r' }, registry }), { registry });
     while (run.pending?.kind === 'judge') {
@@ -4064,8 +4065,8 @@ describe('#4315 operation / I/O restart soak', () => {
 describe('xfkqowg historical ruling replay', () => {
   async function drive({ records = [], source, result = 'not-real', human = true, runId = 'ruling-replay', body = '<!-- authored-by-actor: author -->', head = PINNED_HEAD } = {}) {
     const { registry } = registryFor({ labels: [human ? 'review:human' : 'review:pending'], netRev: head, body,
-      comments: records.map(r => ({ body: renderReferralRecord(r), author: { login: 'web-everything' } })) }, { antigravityReview: true });
-    const state = { headRefOid: head, body, labels: [human ? 'review:human' : 'review:pending'], comments: records.map((r, i) => ({ id: `comment-${i}`, body: renderReferralRecord(r), author: { login: 'web-everything' } })) };
+      comments: records.map(r => ({ body: renderReferralRecord(r), author: { login: 'web-everything', ...gqlAccount('web-everything') } })) }, { antigravityReview: true });
+    const state = { headRefOid: head, body, labels: [human ? 'review:human' : 'review:pending'], comments: records.map((r, i) => ({ id: `comment-${i}`, body: renderReferralRecord(r), author: { login: 'web-everything', ...gqlAccount('web-everything') } })) };
     const trace = [];
     const judge = vi.fn(async request => {
       if (result === 'unavailable') throw new Error('ruling unavailable');
@@ -4075,7 +4076,7 @@ describe('xfkqowg historical ruling replay', () => {
         evidence: ['reviewed diff'], card: result === 'card' ? 'we:backlog/7-filed.md' : '' })) } };
     });
     const provider = { readPrState: () => structuredClone(state), ensureLabel: () => {},
-      postComment: (repo, pr, body) => { trace.push(body.includes('mandatory-referrals-v1') ? 'referral' : 'advisory'); state.comments.push({ id: `comment-${state.comments.length}`, body, author: { login: 'web-everything' } }); },
+      postComment: (repo, pr, body) => { trace.push(body.includes('mandatory-referrals-v1') ? 'referral' : 'advisory'); state.comments.push({ id: `comment-${state.comments.length}`, body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); },
       editComment: (id, body) => { trace.push('referral'); state.comments.find(c => c.id === id).body = body; },
       setLabels: (repo, pr, plan) => { trace.push(plan.add); state.labels = [...state.labels.filter(l => !plan.remove.includes(l)), plan.add]; } };
     // R1062: these historical records came from a seated advisory reviewer.
@@ -4187,7 +4188,7 @@ describe('#5135 later-round reduce and advisory note', () => {
     expect(note).toContain('`aaaaaaaa..bbbbbbbb`');
     expect(note).toContain(`- \`simplicity\` \`${finding.file}:20\` — add guard`);
     expect(note).toContain('**Advisory outcome:** `accept`');
-    expect(countAdvisoryComments([{ body: note, author: { login: 'web-everything' } }])).toBe(1);
+    expect(countAdvisoryComments([{ body: note, author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBe(1);
   });
   it.each([{ scope: 'all' }, { line: 103 }, { fix: { priorHead: null } }])('keeps counted findings for %j', options => {
     const result = reduce(options);
@@ -4858,7 +4859,7 @@ describe('#4815 the confirmation turn on a tool-less seat\'s CONFIRMED claim', (
     const record = (over = {}, head = PINNED_HEAD) => ({ version: 1, repo: 'o/n', pr: 7, head, runId: `run-prior-${head.slice(0, 4)}`,
       authorBody: '<!-- authored-by-actor: author -->', reviewer: mandatoryReferralReviewer(`run-prior-${head.slice(0, 4)}`), attempted: false,
       referrals: [{ key: findingKeyOf(seatStep, claim), seat: seatStep, original: claim, finding: normalizeFindingOf(claim) }], rulings: [], ...over });
-    const comments = (...records) => records.map((r) => ({ body: renderReferralRecord(r), author: { login: 'web-everything' } }));
+    const comments = (...records) => records.map((r) => ({ body: renderReferralRecord(r), author: { login: 'web-everything', ...gqlAccount('web-everything') } }));
     const key = findingKeyOf(seatStep, claim);
     const antigravity = { judgeAntigravityReview: { summary: 'one confirmed defect', findings: [claim] } };
 
@@ -4868,7 +4869,7 @@ describe('#4815 the confirmation turn on a tool-less seat\'s CONFIRMED claim', (
       expect(rows(comments(record({ verified: [{ key, outcome: 'not-reproduced', reason: 'fine' }] })))).toEqual([{ head: PINNED_HEAD, key, outcome: 'not-reproduced', reason: 'fine' }]);
       expect(rows(comments(record()))).toEqual([{ head: PINNED_HEAD, key, outcome: 'referred' }]);
       expect(rows([])).toBeUndefined();
-      expect(rows([{ body: '<!-- mandatory-referrals-v1: %7Bbroken', author: { login: 'web-everything' } }])).toBeUndefined();
+      expect(rows([{ body: '<!-- mandatory-referrals-v1: %7Bbroken', author: { login: 'web-everything', ...gqlAccount('web-everything') } }])).toBeUndefined();
     });
 
     it('SAME HEAD, not-reproduced before: the claim is downgraded with NO new verifier turn (a re-run never respawns it)', () => {

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as ghThrottle from '../gh-throttle.mjs';
@@ -67,10 +68,10 @@ function fixture() {
 }
 // A completed clean review from the real renderer: the head-bound proof (RL A0) accepts only a publishable result, so a
 // bare "no break found" heading is no longer proof of a result on the head.
-const cleanResultComment = f => ({ author: { login: 'web-everything' }, body: renderRedTeamComment({ pr: f.pr, rev: f.head,
+const cleanResultComment = f => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: renderRedTeamComment({ pr: f.pr, rev: f.head,
   findings: [], provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'accept' }) });
 // The comment the review job posts when policy skips the red team for a card-only diff: a policy-clear result.
-const policyClearComment = f => ({ author: { login: 'web-everything' }, body:
+const policyClearComment = f => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body:
   `<!-- we:red-team-advisory pr=${f.pr} rev=${f.head} -->\nRed team not required on this head: card-only diff.` });
 // Seal at finish (#6535, operator ruling R907): the seat's sealer is the shared publisher in seal-only mode over the
 // exact-head seat row. This one runs it for real over a fixture row and thread.
@@ -120,14 +121,14 @@ describe('card-only carry round publication', () => {
       });
       if (args[0] === 'api' && args.includes('--paginate')) {
         const escape = value => value.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/\t/g, '\\t');
-        return live.comments.map(c => [c.body, c.createdAt, c.author.login, c.id].map(escape).join('\t')).join('\n');
+        return live.comments.map(c => [c.body, c.createdAt, c.author.login, c.id, '', c.author.__typename ?? '', String(c.author.databaseId ?? '')].map(escape).join('\t')).join('\n');
       }
       if (args[0] === 'api' && args[1] === `repos/${key.repo}/issues/${key.pr}/comments`) {
         if (!args.includes('POST')) return JSON.stringify(live.comments);
         expect(state().step).toBe('label');
         order.push('comment');
         live.comments.push({ ...JSON.parse(opts.input), id: `IC_${live.comments.length + 1}`,
-          createdAt: new Date().toISOString(), author: { login: 'web-everything' } });
+          createdAt: new Date().toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
         return '{}';
       }
       if (args[0] === 'api' && args[1] === `repos/${key.repo}/check-runs`) {
@@ -163,7 +164,7 @@ describe('card-only carry round publication', () => {
     expect(f.order).toEqual(['label', 'comment', 'check']);
     expect(f.writeStatus).toHaveBeenCalledTimes(1);
     // The status writer must observe the posted result through its own read under the claim.
-    expect(f.writerComments).toHaveReturnedWith(f.live.comments);
+    expect(f.writerComments).toHaveReturnedWith(f.live.comments.map(c => ({ ...c, author: { login: c.author.login, type: c.author.__typename, id: c.author.databaseId } })));
     expect(f.writerComments.mock.invocationCallOrder[0]).toBeGreaterThan(f.writeStatus.mock.invocationCallOrder[0]);
     expect(f.publications.at(-1)).toMatchObject({ context: 'red-team/publication #42', state: 'success' });
     expect(f.state().step).toBe('done');
@@ -346,7 +347,7 @@ describe('card-only carry round publication', () => {
       const sendBack = () => {
         expect(f.live.comments).toHaveLength(1);
         f.live.comments.push({ id: 'IC_send_back', createdAt: new Date().toISOString(),
-          author: { login: 'web-everything' },
+          author: { login: 'web-everything', ...gqlAccount('web-everything') },
           body: renderRedTeamComment({ pr: f.key.pr, rev: f.key.head, provider: 'fixture', model: 'fixture',
             recheckStatus: 'ok', foldedVerdict: 'changes', findings: [{ category: 'correctness', impact: 'broken',
               summary: 'confirmed break arriving after the carry cache read', confirmedByRecheck: true }] }) });
@@ -382,7 +383,7 @@ describe('card-only carry round publication', () => {
     const f = carryFixture();
     f.options.checkpoint = step => {
       if (step !== 'after-comment') return;
-      f.live.comments.push({ author: { login: 'web-everything' }, body: kind === 'later verdict'
+      f.live.comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: kind === 'later verdict'
         ? `🔁 review — changes requested\n<!-- reviewed-sha: ${f.key.head} -->`
         : renderRedTeamComment({ pr: f.key.pr, rev: f.key.head, provider: 'fixture', model: 'fixture',
           recheckStatus: 'ok', foldedVerdict: 'changes', findings: [{ category: 'correctness', impact: 'broken',
@@ -616,7 +617,7 @@ describe('status persistence and check publication share one claim', () => {
       function readable() {
         const t = setup(), findings = [finding()];
         // Real renderer + trusted author, matching the real finish seal: no disposition mocks.
-        t.options.comments = [{ author: { login: 'web-everything' }, body: renderRedTeamComment({
+        t.options.comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: renderRedTeamComment({
           pr: t.f.pr, rev: t.f.head, findings, provider: 'fixture', model: 'fixture',
           recheckStatus: 'ok', foldedVerdict: 'changes' }) }];
         t.options.sealFinished = sealAtFinish(t.f, { findings, comments: t.options.comments });
@@ -896,7 +897,7 @@ describe('status persistence and check publication share one claim', () => {
     it('a withheld comment is posted by the finish sealer, then the one check is success', () => {
       const f = fixture(), checks = [], thread = [], posted = [];
       const sealFinished = key => publishStoredRedTeamResult({ status: key, statusDir: redTeamStatusDir(f.env),
-        listComments: () => thread, postComment: ({ body }) => { posted.push(body); thread.push({ author: { login: 'web-everything' }, body }); },
+        listComments: () => thread, postComment: ({ body }) => { posted.push(body); thread.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }); },
         readSeatRow: () => seatRow(key.head), publishNeedsYou: () => {} });
       expect(recordRedTeamStatus(finished(f), finishOptions(f, checks, { comments: thread, sealFinished }))).toEqual({ published: true });
       expect(posted).toHaveLength(1);
@@ -2243,7 +2244,7 @@ it.each([
 });
 
 describe('capped evidence never hides a recorded confirmed break', () => {
-  const breakComment = f => ({ author: { login: 'web-everything' }, body: renderRedTeamComment({ pr: f.pr, rev: f.head,
+  const breakComment = f => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: renderRedTeamComment({ pr: f.pr, rev: f.head,
     findings: [{ summary: 'break', category: 'edge-case', impactIfUnfixed: 'broken', confirmedByRecheck: true }],
     provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes' }) });
   it.each(['scan-capped', 'review-unfinished', 'run-start-missing'])('enqueue hold keeps send-back precedence on %s evidence', reason => {
@@ -2468,16 +2469,16 @@ describe('settleUnknownEvidenceByComment: result older than the unfinished revie
   const pr = 6416, head = 'c'.repeat(40), other = 'd'.repeat(40);
   const T = Date.parse('2026-11-06T14:42:13Z');
   const iso = ms => new Date(ms).toISOString();
-  const result = (rev = head, login = 'web-everything', findings = []) => ({ author: { login }, createdAt: iso(T),
+  const result = (rev = head, login = 'web-everything', findings = []) => ({ author: { login, ...gqlAccount(login) }, createdAt: iso(T),
     body: renderRedTeamComment({ pr, rev, findings, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: findings.length ? 'changes' : 'accept' }) });
-  const accept = (sha = head, at = T + 14 * 60e3, login = 'web-everything') => ({ author: { login }, createdAt: iso(at),
+  const accept = (sha = head, at = T + 14 * 60e3, login = 'web-everything') => ({ author: { login, ...gqlAccount(login) }, createdAt: iso(at),
     body: `Cleared by operator.\n<!-- reviewed-sha: ${sha} -->\n<!-- cleared-human: chalbert -->` });
   const started = T + 6 * 60e3; // unfinished review began after the result
   const bounds = o => ({ unfinishedUndecided: true, unfinishedStartedAt: started, unfinishedActiveAt: T + 16 * 60e3, evaluatedAt: T + 2 * 3600e3,
     completeHeadRead: () => ({ complete: true, blocked: false }), ...o });
   const unknown = o => Object.defineProperty({ ok: false, reason: 'review-unfinished' }, 'settleBounds', { value: bounds(o), enumerable: false });
   const settle = (ev, comments, reviews = []) => settleUnknownEvidenceByComment(ev, comments, pr, head, reviews);
-  const review = (state, at, login = 'chalbert') => ({ state, submittedAt: iso(at), author: { login } });
+  const review = (state, at, login = 'chalbert') => ({ state, submittedAt: iso(at), author: { login, ...gqlAccount(login) } });
 
   it('holds when a formal COMMENTED review was submitted after the accept (operator hold)', () => {
     expect(settle(unknown(), [result(), accept()], [review('COMMENTED', T + 20 * 60e3)])).toMatchObject({ ok: false });
@@ -2487,21 +2488,21 @@ describe('settleUnknownEvidenceByComment: result older than the unfinished revie
   });
   // "Nothing held after the accept" across the comment channels, not only formal reviews.
   it('holds when a later trusted comment is a body-derived hold (manifest baseline mismatch)', () => {
-    const park = { author: { login: 'web-everything' }, createdAt: iso(T + 20 * 60e3), body: 'Drain parked: manifest baseline mismatch on this head.' };
+    const park = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: iso(T + 20 * 60e3), body: 'Drain parked: manifest baseline mismatch on this head.' };
     expect(settle(unknown(), [result(), accept(), park])).toMatchObject({ ok: false });
   });
   it('holds when a later human comment is unrecognised (e.g. a "hold" note), from any author', () => {
     for (const login of ['chalbert', 'web-everything']) {
-      const note = { author: { login }, createdAt: iso(T + 20 * 60e3), body: 'hold — do not merge until I have looked at this' };
+      const note = { author: { login, ...gqlAccount(login) }, createdAt: iso(T + 20 * 60e3), body: 'hold — do not merge until I have looked at this' };
       expect(settle(unknown(), [result(), accept(), note])).toMatchObject({ ok: false });
     }
   });
   it('holds when a later comment is a changes-requested verdict', () => {
-    const verdict = { author: { login: 'web-everything' }, createdAt: iso(T + 20 * 60e3), body: '🔁 review — changes requested\n\nfix the thing' };
+    const verdict = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: iso(T + 20 * 60e3), body: '🔁 review — changes requested\n\nfix the thing' };
     expect(settle(unknown(), [result(), accept(), verdict])).toMatchObject({ ok: false });
   });
   it('still settles when the only later comment is a recognised machine note (non-regression pin)', () => {
-    const note = { author: { login: 'web-everything' }, createdAt: iso(T + 20 * 60e3), body: '' };
+    const note = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: iso(T + 20 * 60e3), body: '' };
     expect(settle(unknown(), [result(), accept(), note])).toMatchObject({ ok: true, settledByComment: 'review-unfinished' });
   });
   it('holds (fails closed) when the formal reviews are unreadable or not supplied', () => {

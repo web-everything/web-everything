@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -58,7 +59,7 @@ describe('red-team check run contract', () => {
     started_at: '2026-11-07T10:00:00Z', ...over });
 
   describe('publishRedTeamCheckFromLive', () => {
-    const resultComment = (rev = HEAD) => ({ author: { login: 'web-everything', type: 'Bot' },
+    const resultComment = (rev = HEAD) => ({ author: { login: 'web-everything', id: 332649731, type: 'Bot' },
       created_at: '2026-11-07T12:00:00Z',
       body: renderRedTeamComment({ pr: 7, rev, provider: 'codex', model: 'fixture',
         findings: [], recheckStatus: 'not-needed', foldedVerdict: 'accept' }) });
@@ -190,7 +191,7 @@ describe('red-team check run contract', () => {
             }, options);
           },
           readLive: () => ({ headRefOid: headSha, labels: [] }),
-          readComments: () => [{ author: { login: 'web-everything', type: 'Bot' },
+          readComments: () => [{ author: { login: 'web-everything', type: 'Bot', id: 332649731 },
             created_at: '2026-11-07T12:00:00Z',
             body: renderRedTeamComment({ pr: 7, rev: headSha, provider: 'codex', model: 'fixture',
               findings: [], recheckStatus: 'not-needed', foldedVerdict: 'accept' }) }],
@@ -441,7 +442,7 @@ describe('red-team check run contract', () => {
 
     // A verdict carry posts ONE comment: carried marker, prose, then the re-keyed result. The clock evidence must
     // read the same carried record the disposition reader recognises, or a valid carry can never clear a failure.
-    const carryComment = (created_at, author = { login: 'web-everything', type: 'Bot' }) => ({ author, created_at,
+    const carryComment = (created_at, author = { login: 'web-everything', type: 'Bot', id: 332649731 }) => ({ author, created_at,
       body: [`<!-- review-verdict-carried from=${OLD_HEAD} to=${HEAD} patch-id=${'c'.repeat(40)} -->`,
         'Review verdict carried across an identical contribution.', resultComment().body].join('\n') });
     it.each([
@@ -464,7 +465,7 @@ describe('red-team check run contract', () => {
         `<!-- we:red-team-advisory pr=7 rev=${rev} -->\n\nRed team not required on this head: ${reason}`;
       // review-job's carry: carried marker, prose, then the source head's body re-keyed to the carried-to head.
       const carriedClear = (advisory = clearBody(OLD_HEAD), created_at = '2026-11-07T12:00:00Z') => ({
-        author: { login: 'web-everything', type: 'Bot' }, created_at,
+        author: { login: 'web-everything', id: 332649731, type: 'Bot' }, created_at,
         body: [`<!-- review-verdict-carried from=${OLD_HEAD} to=${HEAD} patch-id=${'c'.repeat(40)} -->`,
           'Review verdict carried across an identical contribution.',
           advisory.replace(`rev=${OLD_HEAD}`, `rev=${HEAD}`)].join('\n') });
@@ -658,9 +659,9 @@ describe('red-team check run contract', () => {
         expect(check_runs.map(r => `${r.id}:${api.isLiveCheckRun(r)}`)).toEqual(['40:true', '41:false', '42:true']);
       });
       it.each([
-        ['its own trusted hold is cleared', { description: 'held: live red-team check not clear: x', login: 'web-everything' }, true, true],
+        ['its own trusted hold is cleared', { description: 'held: live red-team check not clear: x', login: 'web-everything', ...gqlAccount('web-everything') }, true, true],
         ['an untrusted look-alike hold is left', { description: 'held: live red-team check not clear: x', login: 'outsider' }, true, false],
-        ['a round writer\'s hold is left', { description: 'held: finished round not confirmed published', login: 'web-everything' }, true, false],
+        ['a round writer\'s hold is left', { description: 'held: finished round not confirmed published', login: 'web-everything', ...gqlAccount('web-everything') }, true, false],
         ['an unreadable history is not ok', null, false, false],
       ])('clearLivePublicationHold: %s', (_name, newest, ok, cleared) => {
         const gh = vi.fn(args => {
@@ -1466,7 +1467,7 @@ describe('GitHub-visible red-team publication hold (commit status)', () => {
     const { evaluateRedTeamPublicationHold: evaluateAny, redTeamPublicationContext } = await import('../red-team-check-run.mjs');
     const evaluate = input => evaluateAny({ pr: 7, ...input }), context = redTeamPublicationContext(7);
     const combined = { total_count: 1, statuses: [{ context, state: 'success' }] };
-    const statuses = [{ id: 1, context, state: 'failure', creator: { login: 'web-everything[bot]' } },
+    const statuses = [{ id: 1, context, state: 'failure', creator: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } },
       { id: 9, context, state: 'success', creator: { login: 'github-actions[bot]' } }];
     expect(evaluate({ combined, statuses })).toMatchObject({ ok: false, reason: expect.stringMatching(/GitHub-visible hold/) });
     // Only untrusted successes and no hold: nothing to honour.
@@ -1483,7 +1484,7 @@ describe('GitHub-visible red-team publication hold (commit status)', () => {
     expect(readRedTeamPublicationHoldFact({ repo: 'o/r', pr: 7, headSha: head, gh })).toMatchObject({ ok: true });
     expect(calls).toEqual([`repos/o/r/commits/${head}/status?per_page=100`]);
     const gh2 = args => (/\/status\?/.test(args[1]) ? JSON.stringify({ total_count: 1, statuses: [{ context, state: 'failure' }] })
-      : JSON.stringify([{ id: 1, context, state: 'failure', creator: { login: 'web-everything[bot]' } }]));
+      : JSON.stringify([{ id: 1, context, state: 'failure', creator: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } }]));
     expect(readRedTeamPublicationHoldFact({ repo: 'o/r', pr: 7, headSha: head, gh: gh2 })).toMatchObject({ ok: false });
     // The bare, PR-less context (never this PR's) is not read as this PR's hold.
     const gh3 = args => (/\/status\?/.test(args[1]) ? JSON.stringify({ total_count: 1, statuses: [{ context: 'red-team/publication', state: 'failure' }] })
@@ -1533,7 +1534,7 @@ describe('GitHub-visible red-team publication hold (commit status)', () => {
 
 describe('the publication hold is bound to its PR, not only its head (#6535 round 4)', () => {
   const head = 'e'.repeat(40);
-  const bot = { login: 'web-everything[bot]' };
+  const bot = { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') };
   it('a confirmed clear by another PR sharing the head never clears this PR\'s hold', async () => {
     const { postRedTeamPublicationHold, readRedTeamPublicationHoldFact } = await import('../red-team-check-run.mjs');
     const posted = [];
@@ -1678,7 +1679,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
   // #6606 referral (block): the carried-check writer once built its gh as `{ ...options, env }` and took
   // `appId: env.WE_APP_ID`, so the caller env replaced the writer env and a daemon env had no App id at all.
   describe('createLiveCheckPublisher (the carried-check writer, #6606)', () => {
-    const resultComment = () => ({ author: { login: 'web-everything', type: 'Bot' }, created_at: '2026-11-07T12:00:00Z',
+    const resultComment = () => ({ author: { login: 'web-everything', id: 332649731, type: 'Bot' }, created_at: '2026-11-07T12:00:00Z',
       body: renderRedTeamComment({ pr: 7, rev: head, provider: 'codex', model: 'fixture', findings: [], recheckStatus: 'not-needed', foldedVerdict: 'accept' }) });
     // GitHub as the shim sees it: a write authenticates as today's App only under the legacy role, else HTTP 403.
     const liveDaemonGh = () => {
@@ -2060,7 +2061,7 @@ describe('sealed result check recovery writer', () => {
   it.each(['confirmed break', 'publication pending', 'unreadable sealed evidence'])(
     'never publishes success for %s', hold => sealed({ sealedBreaks: [] }, env => {
       const gh = vi.fn(() => JSON.stringify({ total_count: 0, check_runs: [] }));
-      const comments = [{ body: `${redTeamMarker(7, HEAD)}\nRed team not required on this head: clear`, author: { login: 'web-everything' } }];
+      const comments = [{ body: `${redTeamMarker(7, HEAD)}\nRed team not required on this head: clear`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
       const readResultHold = vi.fn(() => hold);
       const result = api.publishRedTeamPolicyClearCheck({ repo: 'o/r', pr: 7, headSha: HEAD, appId: APP_ID,
         gh, resultComments: comments, readResultHold, env });
@@ -2071,7 +2072,7 @@ describe('sealed result check recovery writer', () => {
 
 
 describe('result recovery uses the drain sealed disposition and trusted check identity', () => {
-  const comments = () => [{ body: `${redTeamMarker(7, HEAD)}\nRed team not required on this head: clear`, author: { login: 'web-everything' } }];
+  const comments = () => [{ body: `${redTeamMarker(7, HEAD)}\nRed team not required on this head: clear`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
   // Merged with #6606's hold-first writer: the publication hold (commit statuses) has its own route, stored newest
   // first, so `posts` and `runs` stay check runs only.
   const isCheckRunCall = args => /\/check-runs/.test(String(args[1] ?? ''));
@@ -2107,7 +2108,7 @@ describe('result recovery uses the drain sealed disposition and trusted check id
   it('refuses a trusted break comment appearing after the result snapshot before POST', () => sealed({ sealedBreaks: [] }, env => {
     const f = fake();
     const snapshot = comments();
-    const fresh = [...snapshot, { author: { login: 'web-everything' },
+    const fresh = [...snapshot, { author: { login: 'web-everything', ...gqlAccount('web-everything') },
       body: `${redTeamMarker(7, HEAD)}\n1. [**confirmed**] (edge-case, broken) — Late break` }];
     const readComments = vi.fn(() => fresh);
     expect(api.publishRedTeamPolicyClearCheck({ repo: 'o/r', pr: 7, headSha: HEAD, appId: APP_ID,
@@ -2332,7 +2333,7 @@ describe('result recovery uses the drain sealed disposition and trusted check id
       resultComments: comments(), gh })).toMatchObject({ ok: false, reason: expect.stringContaining('operator must inspect full check history') });
     expect(gh).toHaveBeenCalledTimes(1);
   });
-  it.each([{ resultComments: [] }, { resultComments: [{ body: 'not a result', author: { login: 'web-everything' } }] },
+  it.each([{ resultComments: [] }, { resultComments: [{ body: 'not a result', author: { login: 'web-everything', ...gqlAccount('web-everything') } }] },
     { resultComments: [{ body: `${redTeamMarker(7, HEAD)}\nRed team clear`, author: { login: 'untrusted-user' } }] }])(
     'requires a trusted head-bound result: %j', ({ resultComments }) => {
     const f = fake();
@@ -2352,7 +2353,7 @@ it('result recovery refuses a run that appears between its absence read and the 
     return JSON.stringify({ total_count: runs.length, check_runs: runs });
   });
   expect(api.publishRedTeamPolicyClearCheck({ repo: 'o/r', pr: 7, headSha: HEAD, appId: APP_ID, gh,
-    resultComments: [{ body: `${redTeamMarker(7, HEAD)}\nRed team not required on this head: clear`, author: { login: 'web-everything' } }],
+    resultComments: [{ body: `${redTeamMarker(7, HEAD)}\nRed team not required on this head: clear`, author: { login: 'web-everything', ...gqlAccount('web-everything') } }],
     env, readResultHold: () => null }).ok).toBe(false);
   expect(gh).toHaveBeenCalledTimes(2);
 }));

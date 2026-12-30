@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { sameAsLinkAllowed, findCarriedReviewerRuling, reviewerCarryBacking, REFERRAL_CARRY_REASON } from '../jury-core.mjs';
 import { FINDING_ID_PATTERN, findingIdentityTable, bindFindingIds, mintFindingId, normalizeFindingIdentity } from '../jury-core.mjs';
 import { validateOperatorRuling } from '../jury-core.mjs';
@@ -1584,7 +1585,7 @@ describe('#4315 mandatory referral protocol', () => {
       attempted: true, referrals: [{ key: referralFindingKey(seat, finding), seat, original: finding, finding: normalizeFinding(finding) }], rulings: [] };
   };
   // A PR comment as `gh` returns it: only the automation's (or operator's) own comments are ever read.
-  const post = (body, login = 'web-everything') => ({ body, author: { login } });
+  const post = (body, login = 'web-everything') => ({ body, author: { login, ...gqlAccount(login) } });
   const rule = (r, result = 'not-real') => ({ id: 'r1', key: r.referrals[0].key, reviewerId: r.reviewer.id,
     lens: 'correctness', result, rationale: 'Verified against the pinned diff', evidence: ['diff:lease-reaper'],
     ...(result === 'card' ? { card: 'we:backlog/4315-example.md' } : {}) });
@@ -2123,7 +2124,7 @@ describe('#4315 mandatory referral protocol', () => {
     // The other two trusted principals read as well: the operator's login, and a self-authored read.
     const body = renderReferralRecord(held);
     expect(readReferralRecords([post(body, 'chalbert')]).records).toEqual([held]);
-    expect(readReferralRecords([{ body, viewerDidAuthor: true }]).records).toEqual([held]);
+    expect(readReferralRecords([{ body, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }]).records).toEqual([held]);
     // A garbage marker from an untrusted author is a flagged hold too (a person clears it), never silently ignored.
     expect(readReferralRecords([post('<!-- mandatory-referrals-v1: %truncated', 'drive-by-commenter')]).malformed).toBe(true);
     // A comment from anyone that does not mention the marker is still ignored.
@@ -2534,7 +2535,7 @@ describe('#76a finding identity', () => {
     r.authorBody = '<!-- authored-by-actor: author -->';
     r.rulings = r.referrals.map((f, i) => ({ id: `b${i}`, key: f.key, reviewerId: r.reviewer.id, lens: 'correctness',
       result: 'block', rationale: 'Verified', evidence: ['diff'] }));
-    const state = mandatoryReferralState([{ body: renderReferralRecord(r), author: { login: 'web-everything' } }], { head: r.head });
+    const state = mandatoryReferralState([{ body: renderReferralRecord(r), author: { login: 'web-everything', ...gqlAccount('web-everything') } }], { head: r.head });
     expect(state.blocked).toHaveLength(2);
     expect(state.blockedFindings.map(b => b.findingId)).toEqual(findingIdentityTable([r]).map(e => e.findingId));
     const reason = explainPanelOutcome({ outcome: 'changes', blockedReferrals: state.blockedFindings });
@@ -2608,7 +2609,7 @@ describe('#76b sameAs finding links', () => {
     const r1 = rec(H('1'), 'r1', [race[0]], [[0, 'block']]);
     const id = findingIdentityTable([r1])[0].findingId;
     const r2 = rec(H('1'), 'r2', [race[3]], [[0, 'not-real', id]]);
-    const state = mandatoryReferralState([r1, r2].map((r) => ({ body: renderReferralRecord(r), author: { login: 'web-everything' } })), { head: H('1') });
+    const state = mandatoryReferralState([r1, r2].map((r) => ({ body: renderReferralRecord(r), author: { login: 'web-everything', ...gqlAccount('web-everything') } })), { head: H('1') });
     expect(state.blocked).toEqual([r1.referrals[0].key, r2.referrals[0].key]);
     expect(state.pending).toEqual([]);
     expect(state.blockedFindings.map((b) => b.findingId)).toEqual([id, id]);
@@ -2651,7 +2652,7 @@ describe('#76c reviewer rulings stand across heads', () => {
   };
   const ctx = (records, head, extra = {}) => ({ records, operatorRulings: [], head, repo: REPO, pr: 4017, body: AUTHOR, cardReadable: () => true, ...extra });
   const carriedEntry = (m, key) => ({ key, reason: REFERRAL_CARRY_REASON, from: m.from, result: m.result, ...(m.card ? { card: m.card } : {}) });
-  const stateOf = (records, head) => mandatoryReferralState(records.map((r) => ({ body: renderReferralRecord(r), author: { login: 'web-everything' } })),
+  const stateOf = (records, head) => mandatoryReferralState(records.map((r) => ({ body: renderReferralRecord(r), author: { login: 'web-everything', ...gqlAccount('web-everything') } })),
     { head, repo: REPO, pr: 4017, body: AUTHOR, cardReadable: () => true });
 
   it('replay: three #4017 wordings across three heads are ONE identity, and the not-real ruling is carried, not re-asked', () => {
@@ -3149,7 +3150,7 @@ describe('#4815 seat capability and the confirmation turn (pure)', () => {
 describe('#4815 the `verified` list on a referral record', () => {
   const seat = 'judgeAntigravityReview';
   const finding = { summary: 'the guard is inverted', file: 'a.mjs', line: 3, verdict: 'CONFIRMED', impactIfUnfixed: 'broken' };
-  const post = (body, login = 'web-everything') => ({ body, author: { login } });
+  const post = (body, login = 'web-everything') => ({ body, author: { login, ...gqlAccount(login) } });
   const rec = (over = {}) => ({ version: 1, repo: 'o/r', pr: 7, head: 'a'.repeat(40), runId: 'run-verified',
     authorBody: '<!-- authored-by-actor: author -->', reviewer: mandatoryReferralReviewer('run-verified'), attempted: false,
     referrals: [{ key: referralFindingKey(seat, finding), seat, original: finding, finding: normalizeFinding(finding) }], rulings: [], ...over });

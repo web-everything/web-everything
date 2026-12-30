@@ -7,6 +7,7 @@
  * line 43; the referral cited :29 "no planned regression test"). Both are replayed here. Each test is RED on the code
  * before this card: there was no resume (a ruling always started a new panel), and no round scoping for referrals.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -189,7 +190,7 @@ describe('stale stageVerdict referral refusal', () => {
       const original = { ...raised, summary: 'another unruled defect' };
       rec.referrals.push({ key: referralFindingKey('judge', original), seat: 'judge', original, finding: normalizeFinding(original) });
     }
-    const record = { body: renderReferralRecord(rec), author: { login: 'web-everything' } };
+    const record = { body: renderReferralRecord(rec), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const rulingBody = (ruledKey = key) => buildOperatorRulingComment({ version: 1, repo: 'o/n', pr: 4361,
       head: kind === 'other-head' ? HEAD_2 : HEAD_1,
       rulings: [{ runId: kind === 'other-run' ? 'other' : rec.runId, key: ruledKey, result: 'card', card: 'we:backlog/123-test.md' }],
@@ -198,7 +199,7 @@ describe('stale stageVerdict referral refusal', () => {
     // the operator later edits it into a valid ruling (PR #6465 round 2 — every reason token, not only the stamp).
     const malformedFixed = kind === 'malformed-fixed';
     let comments = [record, ...(malformedFixed ? [{ body: rulingBody() + '\nforged extra text',
-      author: { login: 'chalbert' }, createdAt: '2026-11-06T13:20:00Z' }] : [])];
+      author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-11-06T13:20:00Z' }] : [])];
     const { declaration, registry } = setup(subject => {
       const raw = stubReader()(subject);
       return { ...raw, body, comments, detail: { ...raw.detail, labels: ['review:pending'], humanRequired: false, reviewClass: 'agent' } };
@@ -220,11 +221,11 @@ describe('stale stageVerdict referral refusal', () => {
     if (kind === 'dropped') {
       // The sink's valid append-only retirement snapshot for the SAME run/head; no ruling is needed for a dropped key.
       comments = [record, { body: renderReferralRecord({ ...rec, dropped: [{ key, reason: REFERRAL_DROP_REASON }] }),
-        author: { login: 'web-everything' } }];
+        author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
     } else if (!kind.endsWith('missing')) {
       const body = rulingBody(kind === 'other-key' ? 'other' : key);
       comments = [...(malformedFixed ? [record] : comments), { body: kind === 'malformed' ? body + '\nforged extra text' : body,
-        author: { login: 'chalbert' }, createdAt: '2026-11-06T13:25:00Z' }];
+        author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-11-06T13:25:00Z' }];
       if (kind.endsWith('missing-record')) comments.shift();
     }
     return { common, store, judge, refused, live, rec, runId };
@@ -771,9 +772,9 @@ describe('runReviewLoopOnce — a ruling on an unchanged head resumes the paused
       env: { WE_REVIEW_SAME_HEAD_MAX_REVIEWS: '1' } })[0].referralHold).toBeNull();
     const findResumableRun = () => findResumableParkedRun(pr, [reviewRunEvidence(store.read('r-1'))], { repo: 'o/n' })?.id;
     expect(findResumableRun()).toBe('r-1');
-    const rearm = { body: REARM_COMMENT_MARKER, createdAt: new Date(evidence.startedAt + 1).toISOString(), author: { login: 'web-everything' } };
+    const rearm = { body: REARM_COMMENT_MARKER, createdAt: new Date(evidence.startedAt + 1).toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     expect(findResumableParkedRun({ ...pr, comments: [rearm] }, [evidence], { repo: 'o/n' })?.id).toBe('r-1');
-    expect(findResumableParkedRun({ ...pr, comments: [{ ...rearm, author: { login: 'chalbert' } }] }, [evidence], { repo: 'o/n' })).toBeNull();
+    expect(findResumableParkedRun({ ...pr, comments: [{ ...rearm, author: { login: 'chalbert', ...gqlAccount('chalbert') } }] }, [evidence], { repo: 'o/n' })).toBeNull();
     expect(findResumableParkedRun({ ...pr, headRefOid: HEAD_2 }, [evidence], { repo: 'o/n' })).toBeNull();
     // Another advisory outage must preserve the successful persist and all partial advisory effects.
     const retried = await runReviewLoopOnce({ ...args, sinks: advisoryFails, findResumableRun });
@@ -919,7 +920,7 @@ describe('runReviewLoopOnce — a ruling on an unchanged head resumes the paused
 describe('review-pr reduce — a later panel on an unchanged head adds no mandatory referral (replay of #4361)', () => {
   const firstFinding = { file: NET_PATHS[0], line: 3, summary: 'the guard is inverted', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' };
   const newFinding = { file: NET_PATHS[0], line: 8, summary: 'a second, different defect', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' };
-  const thread = [{ body: renderReferralRecord(recordFor(HEAD_1, firstFinding, ['not-real'])), createdAt: '2026-10-08T12:00:00Z', author: { login: 'web-everything' } }];
+  const thread = [{ body: renderReferralRecord(recordFor(HEAD_1, firstFinding, ['not-real'])), createdAt: '2026-10-08T12:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
   const reduceWith = async (answerFindings, { comments = thread, rev = HEAD_1, latestFix, correctnessAdvisory = false } = {}) => {
     const base = stubReader();
     // These replays distinguish gate-only panels from panels with an explicit correctness advisory seat.
@@ -990,7 +991,7 @@ describe('review-pr reduce — a later panel on an unchanged head adds no mandat
         rulings: [{ runId: record.runId, key: record.referrals[0].key, result: 'block' }],
         actor: 'chalbert', channel: 'claude-code-chat', reason: 'Fix it', at: '2026-10-08T12:09:00Z', clearerId: 'session-1' });
       const comments = [{ ...thread[0], body: renderReferralRecord(record) },
-        { body: operatorBlock, createdAt: '2026-10-08T12:09:00Z', author: { login: 'chalbert' } }];
+        { body: operatorBlock, createdAt: '2026-10-08T12:09:00Z', author: { login: 'chalbert', ...gqlAccount('chalbert') } }];
       const reduce = await reduceWith(reRaised, { comments, rev: HEAD_2, latestFix: latestFix([3]), correctnessAdvisory: true });
       expect(reduce.referrals.map((r) => r.seat).sort()).toEqual(['judge', 'judgeSecurity']);
       expect(reduce.deferredAdvisory.filter((f) => f.deferred === REFERRAL_DEMOTED_REASONS.FIXER_ADDRESSED_RERAISE)).toHaveLength(1);
@@ -1174,7 +1175,7 @@ describe('classifyReferralsByRound — an alias that fits two changed files is n
 });
 
 describe('openReferralHeads — heads whose referral round never finished (a partial persistence, a crash before the attempt)', () => {
-  const at = (body) => ({ body, createdAt: '2026-10-08T12:00:00Z', author: { login: 'web-everything' } });
+  const at = (body) => ({ body, createdAt: '2026-10-08T12:00:00Z', author: { login: 'web-everything', ...gqlAccount('web-everything') } });
   it('names a head that carries a record nobody has attempted, and not one whose record was attempted', () => {
     expect(openReferralHeads([at(renderReferralRecord({ ...recordFor(HEAD_1, raised), attempted: false }))])).toEqual([HEAD_1]);
     expect(openReferralHeads([at(renderReferralRecord({ ...recordFor(HEAD_1, raised), attempted: true }))])).toEqual([]);
@@ -1206,7 +1207,7 @@ describe('defaultFindResumableRun — the wiring from the PR thread to the hold 
   const t0 = Date.parse('2026-10-08T12:00:00Z');
   const parked = { id: 'review-pr-parked', repo: 'o/n', pr: 4388, head: HEAD_1, startedAt: t0, completedAt: t0 + 1000,
     parked: true, attempted: true, persistenceFailed: false, pending: ['k'], rulings: [] };
-  const ruling = (at) => ({ body: renderReferralRecord(recordFor(HEAD_1, raised, ['not-real'])), createdAt: new Date(at).toISOString(), author: { login: 'web-everything' } });
+  const ruling = (at) => ({ body: renderReferralRecord(recordFor(HEAD_1, raised, ['not-real'])), createdAt: new Date(at).toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
   const find = (view, runs = [parked]) => defaultFindResumableRun(target, { readPr: () => view, readRuns: () => runs });
 
   it('answers the parked run id when the only thing since it began is a ruling on its head', () => {
@@ -1218,7 +1219,7 @@ describe('defaultFindResumableRun — the wiring from the PR thread to the hold 
   it('answers null when no ruling has arrived, the head moved, or a re-arm came after the ruling', () => {
     expect(find({ headRefOid: HEAD_1, comments: [] })).toBeNull();
     expect(find({ headRefOid: HEAD_2, comments: [ruling(t0 + 60_000)] })).toBeNull();
-    const rearm = { body: '🔁 review — changes requested', createdAt: new Date(t0 + 90_000).toISOString(), author: { login: 'web-everything' } };
+    const rearm = { body: '🔁 review — changes requested', createdAt: new Date(t0 + 90_000).toISOString(), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     expect(find({ headRefOid: HEAD_1, comments: [ruling(t0 + 60_000), rearm] })).toBeNull();
   });
 });
@@ -1289,7 +1290,7 @@ it('R746 resumes an effect-pending referral in place after the operator ruling, 
   const count = judge.mock.calls.length;
   const effectsBefore = structuredClone(saved.effects);
   const at = new Date(Date.parse(saved.stepTimings[0].startedAt) + 60000).toISOString();
-  const comment = { author: { login: 'chalbert' }, createdAt: at, body: buildOperatorRulingComment({
+  const comment = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: at, body: buildOperatorRulingComment({
     version: 1, repo: 'o/n', pr: 4361, head: HEAD_1, rulings: [{ runId: saved.id, key: 'k1', result: 'not-real' }],
     actor: 'chalbert', channel: 'claude-code-chat', reason: 'ruled', at, clearerId: 'session-1' }) };
   const view = { number: 4361, headRefOid: HEAD_1, comments: [] };

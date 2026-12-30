@@ -1,3 +1,4 @@
+import { gqlAccount, numberOurAccounts } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { vi, it, expect, describe } from 'vitest';
 
 
@@ -46,7 +47,7 @@ it('R123 wires the automatic answer before main-red enrichment and terminal refu
   const { runReconcilePass } = await import('../reconcile-pass.mjs');
   const { buildStandDownComment } = await import('../stand-down.mjs');
   const { buildOperatorAnswer } = await import('../stand-down-answer-core.mjs');
-  const head = 'a'.repeat(40), author = { login: 'web-everything' };
+  const head = 'a'.repeat(40), author = { login: 'web-everything', ...gqlAccount('web-everything') };
   const snapshot = { number: 5195, headRefOid: head, headRefName: 'lane/r123', baseRefName: 'trunk',
     labels: [], files: [], body: '', statusCheckRollup: [{ name: 'test', conclusion: 'SUCCESS', status: 'COMPLETED' }],
     comments: [{ id: 'SD1', author, body: buildStandDownComment({ reason: 'gate-red', head }) }] };
@@ -74,7 +75,7 @@ it('orphan exclusions retain an unanswered stand-down without reading or writing
   const { runReconcilePass } = await import('../reconcile-pass.mjs');
   const { enrichPrsWithStandDownAutoProceed } = await import('../stand-down-auto-proceed-io.mjs');
   const { buildStandDownComment } = await import('../stand-down.mjs');
-  const head = 'a'.repeat(40), author = { login: 'web-everything' };
+  const head = 'a'.repeat(40), author = { login: 'web-everything', ...gqlAccount('web-everything') };
   const snapshots = [5195, 5196].map(number => ({ number, headRefOid: head,
     headRefName: `lane/${number}`, baseRefName: 'main', labels: [], files: [], body: '',
     statusCheckRollup: [{ name: 'test', conclusion: 'CANCELLED', status: 'COMPLETED' }],
@@ -127,7 +128,7 @@ it.each([undefined, false, 'true', 1])('read-only reconcile and dry-run claim pl
 
 describe('mechanical round enrichment port (#5948)', () => {
   const head = 'b'.repeat(40), priorHead = 'a'.repeat(40);
-  const comment = (body, hour) => ({ author: { login: 'web-everything' }, body,
+  const comment = (body, hour) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body,
     createdAt: `2026-10-10T${String(hour).padStart(2, '0')}:00:00Z` });
   const snapshot = (ordinary = false) => ({ rowsComplete: true, rowsHead: head, number: 5948, headRefName: 'lane/mechanical', headRefOid: head,
     baseRefName: 'main', labels: [{ name: 'review:pending' }], files: [{ path: 'src/a.mjs' }],
@@ -771,7 +772,7 @@ describe('enrichPrsWithConflictDisposition', () => {
   it.each([0, 3])('threads evidence into the dispatch row and skips compute when the exemption cap is %s', async cap => {
     const { runReconcilePass, enrichPrsWithConflictDisposition } = await import('../reconcile-pass.mjs');
     const { readFileSync } = await import('node:fs');
-    const pr = { ...JSON.parse(readFileSync('scripts/conveyor/__tests__/fixtures/pr-3771-conflicting-no-ci.json', 'utf8')), baseRefName: 'main' };
+    const pr = { ...numberOurAccounts(JSON.parse(readFileSync('scripts/conveyor/__tests__/fixtures/pr-3771-conflicting-no-ci.json', 'utf8'))), baseRefName: 'main' };
     const compute = vi.fn(() => evidence('manifest-only', pr.headRefOid));
     const enrichConflictDisposition = vi.fn((prs, opts) => enrichPrsWithConflictDisposition(prs, { ...opts, compute }));
     const lines = [];
@@ -861,7 +862,7 @@ describe('enrichPrsWithSystemFixFacts (#4263)', () => {
     const { enrichPrsWithSystemFixFacts } = await import('../reconcile-pass.mjs');
     const { buildCiHealEscalationComment } = await import('../ci-heal-escalation-mark.mjs');
     const escalation = buildCiHealEscalationComment({ headSha: 'aaa1111', outcome: 'waiting-on-system-fix', systemFixRef: 2784 });
-    const pr = { number: 2783, headRefOid: 'aaa1111', comments: [{ body: escalation, author: { login: 'web-everything' } }] };
+    const pr = { number: 2783, headRefOid: 'aaa1111', comments: [{ body: escalation, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] };
     const readSystemFixState = vi.fn(() => 'merged');
     const out = enrichPrsWithSystemFixFacts([pr], { readSystemFixState });
     expect(out[0].systemFixLanded).toBe(true);
@@ -872,7 +873,7 @@ describe('enrichPrsWithSystemFixFacts (#4263)', () => {
     const { enrichPrsWithSystemFixFacts } = await import('../reconcile-pass.mjs');
     const { buildCiHealEscalationComment } = await import('../ci-heal-escalation-mark.mjs');
     const escalation = buildCiHealEscalationComment({ headSha: 'aaa1111', outcome: 'waiting-on-system-fix', systemFixRef: 2784 });
-    const pr = { number: 2783, headRefOid: 'aaa1111', comments: [{ body: escalation, author: { login: 'web-everything' } }] };
+    const pr = { number: 2783, headRefOid: 'aaa1111', comments: [{ body: escalation, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] };
     const out = enrichPrsWithSystemFixFacts([pr], { readSystemFixState: () => 'closed' });
     expect(out[0].systemFixLanded).toBe(true);
   });
@@ -881,7 +882,7 @@ describe('enrichPrsWithSystemFixFacts (#4263)', () => {
     const { enrichPrsWithSystemFixFacts } = await import('../reconcile-pass.mjs');
     const { buildCiHealEscalationComment } = await import('../ci-heal-escalation-mark.mjs');
     const escalation = buildCiHealEscalationComment({ headSha: 'aaa1111', outcome: 'waiting-on-system-fix', systemFixRef: 2784 });
-    const pr = { number: 2783, headRefOid: 'aaa1111', comments: [{ body: escalation, author: { login: 'web-everything' } }] };
+    const pr = { number: 2783, headRefOid: 'aaa1111', comments: [{ body: escalation, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] };
     const out = enrichPrsWithSystemFixFacts([pr], { readSystemFixState: () => 'pending' });
     expect(out[0].systemFixLanded).toBeUndefined();
   });
@@ -893,7 +894,7 @@ describe('enrichPrsWithSystemFixFacts (#4263)', () => {
     const readSystemFixState = vi.fn();
     const prs = [
       { number: 1, headRefOid: 'aaa1111', comments: [] },
-      { number: 2, headRefOid: 'aaa1111', comments: [{ body: needsHuman, author: { login: 'web-everything' } }] },
+      { number: 2, headRefOid: 'aaa1111', comments: [{ body: needsHuman, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] },
     ];
     const out = enrichPrsWithSystemFixFacts(prs, { readSystemFixState });
     expect(out.map((pr) => pr.systemFixLanded)).toEqual([undefined, undefined]);
@@ -905,8 +906,8 @@ describe('enrichPrsWithSystemFixFacts (#4263)', () => {
     const { buildCiHealEscalationComment } = await import('../ci-heal-escalation-mark.mjs');
     const escalation = buildCiHealEscalationComment({ headSha: 'aaa1111', outcome: 'waiting-on-system-fix', systemFixRef: 2784 });
     const prs = [
-      { number: 1, headRefOid: 'aaa1111', comments: [{ body: escalation, author: { login: 'web-everything' } }] },
-      { number: 2, headRefOid: 'aaa1111', comments: [{ body: escalation, author: { login: 'web-everything' } }] },
+      { number: 1, headRefOid: 'aaa1111', comments: [{ body: escalation, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] },
+      { number: 2, headRefOid: 'aaa1111', comments: [{ body: escalation, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] },
     ];
     const readSystemFixState = vi.fn(() => 'merged');
     const out = enrichPrsWithSystemFixFacts(prs, { readSystemFixState });
@@ -1437,7 +1438,7 @@ it.each([
 ])('xxh4zw8 %s withholds CI evidence but keeps the PR in non-CI planning', async (_, readChecks, isReadFailure) => {
   const { runReconcilePass } = await import('../reconcile-pass.mjs');
   const pr = { ...xxPr(), isDraft: false, labels: [{ name: 'review:changes' }],
-    comments: [{ body: '🔁 review — changes requested\nPlease fix', author: { login: 'web-everything' }, createdAt: '2026-10-01T09:00:00Z' }] };
+    comments: [{ body: '🔁 review — changes requested\nPlease fix', author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-01T09:00:00Z' }] };
   const plan = runReconcilePass({ ...xxOptions(), readChecks, readPrs: () => [pr] });
   expect(plan.dispatch.map(d => [d.prNumber, d.kind])).toEqual([[3336, 'fix']]);
   // Absent evidence = the checks never started: owed a trigger, NOT a failed read. A real read error still refuses.
@@ -1534,7 +1535,7 @@ describe.each(['complete', 'incomplete', 'base-moved', 'missing-base'])('xe8y12n
 describe('conflicting head: missing required checks are expected (#3771)', () => {
   const real = async () => (await import('node:fs')).readFileSync(
     (await import('node:path')).join(process.cwd(), 'scripts/conveyor/__tests__/fixtures/pr-3771-conflicting-no-ci.json'), 'utf8');
-  const livePr = async (patch = {}) => ({ ...JSON.parse(await real()), ...patch });
+  const livePr = async (patch = {}) => ({ ...numberOurAccounts(JSON.parse(await real())), ...patch });
   const opts = (pr, readChecks) => ({ ...xxOptions(), readPrs: () => [pr], readChecks,
     enrichFixClaims: p => p, enrichTimeouts: p => p, enrichReferralHolds: p => p });
   const dispatchOf = (plan) => plan.dispatch.map(d => [d.prNumber, d.kind, d.isConflict ?? null]);
@@ -1804,7 +1805,7 @@ it('threads the injected round-cap environment into the fixer decision', async (
       labels: [{ name: 'review:changes' }], mergeStateStatus: 'CLEAN',
       statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }],
       comments: [{ body: '🔁 human review — changes requested\n\nFix the bug.' },
-        ...Array.from({ length: 5 }, () => ({ body: REARM_COMMENT_MARKER, author: { login: 'web-everything' } }))],
+        ...Array.from({ length: 5 }, () => ({ body: REARM_COMMENT_MARKER, author: { login: 'web-everything', ...gqlAccount('web-everything') } }))],
     }],
     readAgents: () => [], enrich: (agents) => agents,
   };
@@ -1941,7 +1942,7 @@ describe('readTimeoutEvidence — authoritative cancelled check suites (#4651)',
 it('cards 273/278 threads resolved ownership settings and keeps pure defaults on unreadable IO', async () => {
   const { runReconcilePass } = await import('../reconcile-pass.mjs');
   const { readFileSync } = await import('node:fs');
-  const fx = JSON.parse(readFileSync('scripts/conveyor/__tests__/fixtures/pr-ownership/pr-5157-ci-heal-escalated.json', 'utf8'));
+  const fx = numberOurAccounts(JSON.parse(readFileSync('scripts/conveyor/__tests__/fixtures/pr-ownership/pr-5157-ci-heal-escalated.json', 'utf8')));
   const options = { ...xxOptions(), readPrs: () => [fx.pr], readRequiredChecks: () => ({ checks: ['test', 'smoke', 'daemon-soak', 'soak-replay-gate', 'merge-gate'] }),
     env: { WE_REVIEW_START_AFTER: 'ci-green' }, // Keep this ownership fixture independent of fast-check timing.
     now: Date.parse(fx.observedAt), excuseMergeGateHolds: prs => prs, enrichMechanicalRound: prs => prs,

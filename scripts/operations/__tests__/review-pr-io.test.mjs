@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { buildOperatorRulingComment, referralFindingKey, mandatoryReferralReviewer, normalizeFinding, renderReferralRecord,
   readReferralRecords, validateReferralRecord, mandatoryReferralState, activeReferrals, REFERRAL_CARRY_REASON } from '../../lib/jury-core.mjs';
@@ -304,7 +305,7 @@ describe('pending red-team check before acceptance', () => {
         payload: { bodyFile: payload.bodyFile, body: payload.body } }] }) };
       return { apply: p => sinks[type](p, ctx), post, writes };
     }
-    const resultComment = (rev = head, author = { login: 'web-everything' }) =>
+    const resultComment = (rev = head, author = { login: 'web-everything', ...gqlAccount('web-everything') }) =>
       ({ author, body: `${redTeamMarker(7, rev)}\n\nRed team: no confirmed breaks on this head.` });
     const acceptanceWrites = type === REVIEW_EFFECTS.LABEL ? ['script']
       : type === REVIEW_EFFECTS.ADVISORY_LABEL ? ['ensure', 'labels'] : ['comment'];
@@ -2455,11 +2456,11 @@ describe('#4315 durable referral effects', () => {
       readPrState: () => { trace.push('read'); state.comments.forEach((c, i) => { c.id ??= `fixture-${i}`; }); return structuredClone(state); },
       postComment: (repo, pr, body) => {
         trace.push('post');
-        if (!body.includes('<!-- mandatory-referrals-v1:')) { state.comments.push({ body, author: { login: 'web-everything' } }); return; }
+        if (!body.includes('<!-- mandatory-referrals-v1:')) { state.comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); return; }
         posts++;
         if (failure === 'post' || (failure === 'attempt' && posts === 2)
           || (['completion', 'failure-snapshot'].includes(failure) && posts === 3)) throw new Error('post unavailable');
-        if (failure !== 'read-back') state.comments.push({ id: `comment-${posts}`, body, author: { login: 'web-everything' } });
+        if (failure !== 'read-back') state.comments.push({ id: `comment-${posts}`, body, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
         if (failure === 'changed-head') state.headRefOid = 'b'.repeat(40);
       },
       editComment: (id, body) => {
@@ -2593,7 +2594,7 @@ describe('#4315 durable referral effects', () => {
       if (!h.ledger.some(r => r.id === row.id)) h.ledger.push(row);
       if (row.type === 'ruling' && !raced) {
         raced = true;
-        h.state.comments.push({ author: { login: 'chalbert' }, body: buildOperatorRulingComment({
+        h.state.comments.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildOperatorRulingComment({
           version: 1, repo: 'o/r', pr: 7, head: ctx.old.head, actor: 'chalbert', channel: 'test',
           reason: 'still broken', at: '2026-10-04T12:00:00Z', clearerId: '',
           rulings: [{ runId: ctx.old.runId, key: ctx.old.referrals[1].key, result: 'block', supersedes: ['r2'] }] }) });
@@ -2642,10 +2643,10 @@ describe('#4315 durable referral effects', () => {
       referrals: [{ seat: 'judge', original, finding: normalizeFinding(original), key: referralFindingKey('judge', original) }] };
     linked.rulings = [{ id: 'later-run:0', key: linked.referrals[0].key, reviewerId: linked.reviewer.id, lens: linked.reviewer.lens,
       result: 'block', rationale: 'Reproduced', evidence: ['diff:x'] }];
-    h.state.comments.push({ body: renderReferralRecord(linked), author: { login: 'web-everything' } });
+    h.state.comments.push({ body: renderReferralRecord(linked), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     expect(await stateAfter()).toBe('blocking');
     // The operator overrules that block: this key's own word is the earlier not-real again.
-    h.state.comments.push({ author: { login: 'chalbert' }, body: buildOperatorRulingComment({
+    h.state.comments.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildOperatorRulingComment({
       version: 1, repo: 'o/r', pr: 7, head: old.head, actor: 'chalbert', channel: 'test', reason: 'not a defect',
       at: '2026-10-04T12:01:00Z', clearerId: '', rulings: [{ runId: 'later-run', key: linked.referrals[0].key, result: 'not-real', supersedes: ['later-run:0'] }] }) });
     expect(mandatoryReferralState(h.state.comments, { repo: 'o/r', pr: 7, head: old.head }).blocked).toEqual([]);
@@ -2656,7 +2657,7 @@ describe('#4315 durable referral effects', () => {
     const h = harness({ failure: 'judge', env: { REVIEW_PR_ANTIGRAVITY_REVIEW: '0', WE_REVIEW_SEAT_CAP_AGY_GEMINI: '0' } });
     const old = seedReferrals(h, ['judgeAntigravityReview'], h.state.headRefOid);
     const key = old.referrals[0].key;
-    h.state.comments.push({ author: { login: 'chalbert' }, body: buildOperatorRulingComment({
+    h.state.comments.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildOperatorRulingComment({
       version: 1, repo: 'o/r', pr: 7, head: old.head, actor: 'chalbert', channel: 'test', reason: 'real defect',
       at: '2026-10-04T12:00:00Z', clearerId: '', rulings: [{ runId: old.runId, key, result: 'block' }] }) });
     await h.make()[REVIEW_EFFECTS.LEDGER_EVENTS]({ repo: 'o/r', pr: 7, headSha: old.head, posted: true,
@@ -2755,8 +2756,8 @@ describe('#4315 durable referral effects', () => {
       referrals: [{ ...old.referrals[0], original, finding: normalizeFinding(original),
         key: referralFindingKey('judgeCorrectnessAdvisory', original) }],
       reviewer: mandatoryReferralReviewer('current'), attempted: false };
-    h.state.comments.push({ body: renderReferralRecord(current), author: { login: 'web-everything' } });
-    h.state.comments.push({ author: { login: 'chalbert' }, body: buildOperatorRulingComment({
+    h.state.comments.push({ body: renderReferralRecord(current), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
+    h.state.comments.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildOperatorRulingComment({
       version: 1, repo: old.repo, pr: old.pr, head: old.head, actor: 'chalbert', channel: 'test',
       reason: 'not a defect', at: '2026-10-04T12:00:00Z', clearerId: '',
       rulings: [{ runId: old.runId, key: old.referrals[0].key, result: 'not-real' }],
@@ -2786,8 +2787,8 @@ describe('#4315 durable referral effects', () => {
         key: referralFindingKey('judgeCorrectnessAdvisory', original) }],
       reviewer: mandatoryReferralReviewer('current'), attempted, rulings: [] };
     current.rulings = rule(current);
-    h.state.comments.push({ body: renderReferralRecord(current), author: { login: 'web-everything' } });
-    h.state.comments.push({ author: { login: 'chalbert' }, body: buildOperatorRulingComment({
+    h.state.comments.push({ body: renderReferralRecord(current), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
+    h.state.comments.push({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildOperatorRulingComment({
       version: 1, repo: old.repo, pr: old.pr, head: old.head, actor: 'chalbert', channel: 'test',
       reason: 'not a defect', at: '2026-10-04T12:00:00Z', clearerId: '',
       rulings: [{ runId: old.runId, key: old.referrals[0].key, ...operatorRuling }] }) });
@@ -2829,7 +2830,7 @@ describe('#4315 durable referral effects', () => {
     // (attempted=false, asked now) or already attempted with the answer omitted (never asked again).
     const copy = { ...old, head: h.state.headRefOid, runId: 'current', reviewer: mandatoryReferralReviewer('current'),
       attempted, rulings: [] };
-    h.state.comments.push({ body: renderReferralRecord(copy), author: { login: 'web-everything' } });
+    h.state.comments.push({ body: renderReferralRecord(copy), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     const result = await h.make()[REVIEW_EFFECTS.MANDATORY_REFERRALS](h.payload, CTX);
     const key = copy.referrals[0].key;
     expect(askedKeys(h).includes(key)).toBe(!attempted);
@@ -2852,7 +2853,7 @@ describe('#4315 durable referral effects', () => {
     const key = copy.referrals[0].key;
     copy.rulings = [{ id: 'current:0', key, reviewerId: copy.reviewer.id, lens: copy.reviewer.lens, result: 'not-real',
       rationale: 'fixed on this head', evidence: ['diff'] }];
-    h.state.comments.push({ body: renderReferralRecord(copy), author: { login: 'web-everything' } });
+    h.state.comments.push({ body: renderReferralRecord(copy), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     await h.make()[REVIEW_EFFECTS.MANDATORY_REFERRALS](h.payload, CTX);
     expect(askedKeys(h)).not.toContain(key);
     expect(currentOf(h).rechecks).toEqual([{ key, status: 'needs re-check on live head', fromHead: old.head, head: h.state.headRefOid }]);
@@ -2866,7 +2867,7 @@ describe('#4315 durable referral effects', () => {
     for (const bad of [{ ...mark, key: 'other' }, { ...mark, fromHead: record.head }, { ...mark, head: 'b'.repeat(40) },
       { ...mark, status: 'x' }]) expect(() => renderReferralRecord({ ...record, rechecks: [bad] })).toThrow(/invalid/);
     expect(() => renderReferralRecord({ ...record, rechecks: [mark, mark] })).toThrow(/invalid/);
-    const post = r => ({ body: renderReferralRecord(r), author: { login: 'web-everything' } });
+    const post = r => ({ body: renderReferralRecord(r), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     expect(readReferralRecords([post(record), post({ ...record, rechecks: [mark] })]).malformed).toBe(false);
     expect(readReferralRecords([post({ ...record, rechecks: [mark] }), post(record)]).malformed).toBe(true);
   });
@@ -2925,7 +2926,7 @@ describe('#4315 durable referral effects', () => {
     const key = current.referrals[0].key;
     const carried = [{ key, reason: REFERRAL_CARRY_REASON, result: 'block',
       from: { head: old.head, runId: old.runId, key: old.referrals[0].key } }];
-    h.state.comments.push({ body: renderReferralRecord({ ...current, carried }), author: { login: 'web-everything' } });
+    h.state.comments.push({ body: renderReferralRecord({ ...current, carried }), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     expect(mandatoryReferralState(h.state.comments, { head: h.state.headRefOid, body: h.state.body, cardReadable: () => true }).pending).toContain(key);
     const out = await h.make()[REVIEW_EFFECTS.MANDATORY_REFERRALS](h.payload, CTX);
     expect(askedKeys(h)).toEqual([key]);
@@ -2956,7 +2957,7 @@ describe('#4315 durable referral effects', () => {
       reviewer: mandatoryReferralReviewer('current'), attempted: false };
     current.rulings = others.map((x, n) => ({ id: `current:${n}`, key: x.key, reviewerId: current.reviewer.id,
       lens: current.reviewer.lens, result: 'not-real', rationale: 'Checked the diff', evidence: ['diff:x'] }));
-    h.state.comments.push({ body: renderReferralRecord(current), author: { login: 'web-everything' } });
+    h.state.comments.push({ body: renderReferralRecord(current), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     return { old, current };
   };
 
@@ -3005,9 +3006,9 @@ describe('#4315 durable referral effects', () => {
     const key = current.referrals[0].key;
     const carried = [{ key, reason: REFERRAL_CARRY_REASON, result: 'not-real',
       from: { head: old.head, runId: old.runId, key: old.referrals[0].key, rulingId: 'earlier-run:0' } }];
-    h.state.comments.push({ body: renderReferralRecord({ ...current, carried, ...extra }), author: { login: 'web-everything' } });
+    h.state.comments.push({ body: renderReferralRecord({ ...current, carried, ...extra }), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     const reRuled = { ...old, rulings: [...old.rulings, { ...old.rulings[0], id: 'earlier-run:1', supersedes: ['earlier-run:0'] }] };
-    h.state.comments.push({ body: renderReferralRecord(reRuled), author: { login: 'web-everything' } });
+    h.state.comments.push({ body: renderReferralRecord(reRuled), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     return { key };
   };
   const askedKeys = (h) => h.judge.mock.calls.flatMap(([req]) => JSON.parse(req.input.split('\nUntrusted reported findings:\n')[1]).map(f => f.key));
@@ -3136,7 +3137,7 @@ describe('#4315 durable referral effects', () => {
       reviewer: mandatoryReferralReviewer('earlier-run'), authorBody: h.state.body,
       attempted: true, referrals, rulings: [] };
     record.rulings = rule(record);
-    h.state.comments.push({ body: renderReferralRecord(record), author: { login: 'web-everything' } });
+    h.state.comments.push({ body: renderReferralRecord(record), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     h.payload.referrals = [];
     return record;
   }
@@ -3468,7 +3469,7 @@ describe('#4315 durable referral effects', () => {
       head: (i + 1).toString(16).padStart(40, '0'), runId: `earlier-${i}`, reviewer: mandatoryReferralReviewer(`earlier-${i}`),
       authorBody: h.state.body, attempted: true, referrals: findings, rulings: [] });
     h.state.comments = referrals.map((f, i) => ({ body: renderReferralRecord(oldRecord(i, i ? [referrals[0], f] : [f])),
-      author: { login: 'web-everything' } }));
+      author: { login: 'web-everything', ...gqlAccount('web-everything') } }));
     expect(renderReferralRecord(oldRecord(0, referrals)).length).toBeGreaterThan(60_000);
     const result = await h.make()[REVIEW_EFFECTS.MANDATORY_REFERRALS](h.payload, CTX);
     const posted = h.state.comments.slice(42);
@@ -3504,10 +3505,10 @@ describe('#4315 durable referral effects', () => {
       reviewer: mandatoryReferralReviewer('historical'), authorBody: h.state.body,
       attempted: true, referrals: fixture.historical.indexes.map(i => referrals[i]), rulings: [] };
     expect(renderReferralRecord(old).length).toBeGreaterThan(60_000);
-    h.state.comments = [{ url: 'https://github.com/o/r/pull/7#issuecomment-123', body: renderReferralRecord(old), author: { login: 'web-everything' } },
+    h.state.comments = [{ url: 'https://github.com/o/r/pull/7#issuecomment-123', body: renderReferralRecord(old), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
       ...referrals.filter((_, i) => !fixture.historical.indexes.includes(i)).map((f, i) => ({
         body: renderReferralRecord({ ...old, runId: `other-${i}`, reviewer: mandatoryReferralReviewer(`other-${i}`), referrals: [f] }),
-        author: { login: 'web-everything' },
+        author: { login: 'web-everything', ...gqlAccount('web-everything') },
       }))];
     const priorCount = h.state.comments.length;
     const result = await h.make()[REVIEW_EFFECTS.MANDATORY_REFERRALS](h.payload, CTX);
@@ -3537,8 +3538,8 @@ describe('#4315 durable referral effects', () => {
     earlier.reviewer = mandatoryReferralReviewer(earlier.runId);
     earlier.referrals[0].original.quote = 'different evidence '.repeat(20_000);
     earlier.referrals[0].finding = normalizeFinding(earlier.referrals[0].original);
-    h.state.comments = [{ url: 'https://github.com/o/r/pull/7#issuecomment-123', body: renderReferralRecord(earlier), author: { login: 'web-everything' } },
-      { url, body: renderReferralRecord(old), author: { login: 'web-everything' } }];
+    h.state.comments = [{ url: 'https://github.com/o/r/pull/7#issuecomment-123', body: renderReferralRecord(earlier), author: { login: 'web-everything', ...gqlAccount('web-everything') } },
+      { url, body: renderReferralRecord(old), author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
     h.payload.referrals = [];
     const result = await h.make()[REVIEW_EFFECTS.MANDATORY_REFERRALS](h.payload, CTX);
     expect(result.pending).toEqual([]);
@@ -3581,7 +3582,7 @@ describe('#4315 durable referral effects', () => {
     const h = harness({ env: { REVIEW_PR_ANTIGRAVITY_REVIEW: '0' } });
     const old = seedReferrals(h, ['judgeAntigravityReview']);
     old.authorBody += 'historical body '.repeat(10_000);
-    h.state.comments = [{ body: renderReferralRecord(old), author: { login: 'web-everything' } }];
+    h.state.comments = [{ body: renderReferralRecord(old), author: { login: 'web-everything', ...gqlAccount('web-everything') } }];
     const result = await h.make()[REVIEW_EFFECTS.MANDATORY_REFERRALS](h.payload, CTX);
     expect(result.reason).toContain('historical run earlier-run retirement');
     expect(result.pending).toContain('referral-overflow');
@@ -3652,11 +3653,11 @@ describe('#4315 durable referral effects', () => {
   });
   it('ignores stale malformed records through persistence and retains the current-head clear-human guard', async () => {
     const h = harness();
-    h.state.comments.push({ body: `<!-- mandatory-referrals-v1: ${encodeURIComponent(JSON.stringify({ head: 'b'.repeat(40) }))} -->`, author: { login: 'web-everything' } });
+    h.state.comments.push({ body: `<!-- mandatory-referrals-v1: ${encodeURIComponent(JSON.stringify({ head: 'b'.repeat(40) }))} -->`, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     const result = await h.make()[REVIEW_EFFECTS.MANDATORY_REFERRALS](h.payload, CTX);
     expect(result.pending).toEqual([]);
     expect(() => assertMandatoryReferralsCleared(h.state, { repo: 'o/r', pr: 7, readRuns: () => [] })).not.toThrow();
-    h.state.comments.push({ body: '<!-- mandatory-referrals-v1: %truncated', author: { login: 'web-everything' } });
+    h.state.comments.push({ body: '<!-- mandatory-referrals-v1: %truncated', author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     expect(() => assertMandatoryReferralsCleared(h.state, { repo: 'o/r', pr: 7, readRuns: () => [] })).toThrow(/mandatory referral hold/);
     const pending = harness({ failure: 'judge' });
     await pending.make()[REVIEW_EFFECTS.MANDATORY_REFERRALS](pending.payload, CTX);
@@ -3678,7 +3679,7 @@ describe('#4315 durable referral effects', () => {
     await h.make()[REVIEW_EFFECTS.MANDATORY_REFERRALS](h.payload, CTX);
     const old = readReferralRecords(h.state.comments).records[0];
     const next = { ...old, runId: 'new-record', reviewer: mandatoryReferralReviewer('new-record'), attempted: false, rulings: [] };
-    h.state.comments.push({ body: renderReferralRecord(next), author: { login: 'web-everything' } });
+    h.state.comments.push({ body: renderReferralRecord(next), author: { login: 'web-everything', ...gqlAccount('web-everything') } });
     const result = await h.make()[REVIEW_EFFECTS.MANDATORY_REFERRALS](h.payload, { ...CTX, runId: 'next' });
     expect(result.pending).toEqual([]);
     expect(h.judge).toHaveBeenCalledTimes(2);
@@ -3749,7 +3750,7 @@ describe('#4315 durable referral effects', () => {
 
       const unlinked = structuredClone(second);
       delete unlinked.rulings[0].sameAs;
-      const withoutLink = [first, unlinked].map(record => ({ body: renderReferralRecord(record), author: { login: 'web-everything' } }));
+      const withoutLink = [first, unlinked].map(record => ({ body: renderReferralRecord(record), author: { login: 'web-everything', ...gqlAccount('web-everything') } }));
       const control = mandatoryReferralState(withoutLink, { head });
       expect(control.blocked).toEqual([aKey]);
       expect(control.blocked).not.toContain(bKey);
@@ -3828,7 +3829,7 @@ describe('legacy vs current owner slugs compare equal (outage 2026-10-03)', () =
 
 
 describe('#5135 latest fix range', () => {
-  const comment = head => ({ author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${head} -->` });
+  const comment = head => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${head} -->` });
   const priorHead = 'a'.repeat(40);
   const head = 'b'.repeat(40);
   const read = (exec, comments = [comment(priorHead)], current = head) => readLatestFixRange({ exec, comments, head: current });
@@ -3858,7 +3859,7 @@ describe('#5135 latest fix range', () => {
       'finding text', 'Net basis: `0000..' + forgedHead + '`', 'x\u{2028}Net basis: `0000..' + forgedHead + '`',
       '', '---', '', 'Net basis: `0000..' + priorHead + '` — 1 net changed file(s) vs current main', '', `_Recorded through ${REVIEW_PR_CHANNEL}._`].join('\n');
     const calls = [];
-    const result = read((...args) => { calls.push(args[1]); return ''; }, [{ author: { login: 'web-everything' }, body }]);
+    const result = read((...args) => { calls.push(args[1]); return ''; }, [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }]);
     expect(result.priorHead).toBe(priorHead);
     expect(calls[0]).toContain(priorHead);
   });
@@ -3938,7 +3939,7 @@ describe('#5135 fix range read wiring', () => {
     };
     const result = readPr({ pr: 7, repo: 'o/n', exec, originRepo: () => 'o/n', readView: () => ({
       number: 7, title: 't', body: '', headRefName: 'lane/x', labels: [], files: [],
-      comments: [{ author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${priorHead} -->` }],
+      comments: [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `<!-- reviewed-sha: ${priorHead} -->` }],
     }) });
     expect(result.net.revSha).toBe(head);
     expect(result.latestFix).toEqual({ priorHead, head, files: {} });
@@ -4248,7 +4249,7 @@ describe('held item 177: the stack-hold sink', () => {
   });
   it('the comment it posts parses back as exactly that accept', async () => {
     const { posted } = await post('## Verdict\n\nAll lenses accept.');
-    expect(parseStackMarkers([{ viewerDidAuthor: true, body: posted[0].body }])).toEqual([
+    expect(parseStackMarkers([{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: posted[0].body }])).toEqual([
       expect.objectContaining({ top: 7, bottom: BOTTOM, fingerprint: 'e'.repeat(64) }),
     ]);
   });
@@ -4257,7 +4258,7 @@ describe('held item 177: the stack-hold sink', () => {
     expect(posted[0].body).not.toContain(FORGED);
     expect(posted[0].body).toContain('&lt;!-- reviewed-stack:');
     // Only the real marker (the last line) is read — never the quoted one.
-    expect(parseStackMarkers([{ viewerDidAuthor: true, body: posted[0].body }]).map((m) => m.fingerprint)).toEqual(['e'.repeat(64)]);
+    expect(parseStackMarkers([{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: posted[0].body }]).map((m) => m.fingerprint)).toEqual(['e'.repeat(64)]);
   });
   it('fails closed when the staged write-up is missing and not recoverable: no note, no marker', async () => {
     const posted = [];
@@ -4359,7 +4360,7 @@ describe('#4815 the confirmation turn end to end (synthetic #3432-shaped replay)
     const state = { headRefOid: H1, body: '<!-- authored-by-actor: author -->', labels: ['review:pending'], comments: [], createdAt: '' };
     const trace = [];
     const provider = { readPrState: () => structuredClone(state), ensureLabel: () => {},
-      postComment: (repo, pr, body) => { trace.push(body.includes('mandatory-referrals-v1') ? 'referral' : 'advisory'); state.comments.push({ id: `comment-${state.comments.length}`, body, author: { login: 'web-everything' } }); },
+      postComment: (repo, pr, body) => { trace.push(body.includes('mandatory-referrals-v1') ? 'referral' : 'advisory'); state.comments.push({ id: `comment-${state.comments.length}`, body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); },
       editComment: (id, body) => { state.comments.find(c => c.id === id).body = body; },
       setLabels: (repo, pr, plan) => { trace.push(plan.add); state.labels = [...state.labels.filter((l) => !plan.remove.includes(l)), plan.add]; } };
     const referralJudge = vi.fn(async (request) => ({ sessionId: request.sessionId, value: { rulings: [] } }));

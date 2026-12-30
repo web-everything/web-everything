@@ -2,6 +2,7 @@
  * Card x1b8hlo — the red-team gate's impure half over a fake io: broken → send-back, degraded → card,
  * unconfirmed → advisory, a stale head → ignored, the round cap, dedup — and review-job runs it after the red team.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { pickSendBackError, applyRedTeamGate, createRedTeamGateIo, buildGateComment, buildRedTeamCardInput, buildSendBackArgv, buildSendBackBody, gateExitCode, renderGateSummary, RED_TEAM_GATE_ACTOR, RED_TEAM_GATE_CHANNEL } from '../red-team-gate-apply.mjs';
@@ -24,7 +25,7 @@ const HEAD = 'ea117e881164c3b6366b0bb78a3660c9a00503b1';
 const OTHER = '2'.repeat(40);
 const F = (o) => ({ summary: 's', category: 'edge-case', impactIfUnfixed: 'broken', file: 'scripts/x.mjs', line: 3, confirmedByRecheck: true, recheckReason: 'real', ...o });
 const comment = (findings, rev = HEAD) => ({
-  author: { login: 'web-everything' }, createdAt: '2026-10-10T02:04:41Z',
+  author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-10T02:04:41Z',
   body: renderRedTeamComment({ pr: 4722, rev, provider: 'codex', model: 'm', findings, recheckStatus: 'ok', foldedVerdict: 'changes' }),
 });
 
@@ -43,7 +44,7 @@ function fakeIo({ comments, labels = ['review:accepted'], head = HEAD, liveHead 
     sendBack: (a) => { calls.push(['sendBack', a]); return { ok: true }; },
     appendSendBackEvent: async (a) => { calls.push(['ledger', a]); },
     fileCard: (input) => { calls.push(['card', input]); return { ok: true, session: 'red-team-card-x' }; },
-    postComment: (a) => { calls.push(['comment', a]); comments.push({ author: { login: 'web-everything' }, body: a.body }); },
+    postComment: (a) => { calls.push(['comment', a]); comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: a.body }); },
     log: () => {},
     ...over,
   };
@@ -149,7 +150,7 @@ describe('applyRedTeamGate', () => {
   it('a send-back record that cannot be posted is a visible failure, and the retry restores it without a second label write', async () => {
     const comments = [comment([F()])];
     let down = true;
-    const { io, calls } = fakeIo({ comments, postComment: (a) => { calls.push(['comment', a]); if (down) throw new Error('gh down'); comments.push({ author: { login: 'web-everything' }, body: a.body }); } });
+    const { io, calls } = fakeIo({ comments, postComment: (a) => { calls.push(['comment', a]); if (down) throw new Error('gh down'); comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: a.body }); } });
     const first = await applyRedTeamGate({ repo: REPO, pr: 4722 }, io);
     expect(first).toMatchObject({ status: 'send-back-record-failed', error: expect.stringMatching(/gh down/) });
     expect(kinds(calls)).toEqual(['sendBack', 'ledger', 'comment']);
@@ -186,7 +187,7 @@ describe('applyRedTeamGate', () => {
   });
   it('a failed card marker after a good send-back marker fails the run and keeps the send-back record', async () => {
     const comments = [comment([F(), F({ impactIfUnfixed: 'degraded' })])];
-    const { io, calls } = fakeIo({ comments, postComment: (a) => { calls.push(['comment', a]); if (a.body.includes('card-queued')) throw new Error('gh down'); comments.push({ author: { login: 'web-everything' }, body: a.body }); } });
+    const { io, calls } = fakeIo({ comments, postComment: (a) => { calls.push(['comment', a]); if (a.body.includes('card-queued')) throw new Error('gh down'); comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: a.body }); } });
     const r = await applyRedTeamGate({ repo: REPO, pr: 4722 }, io);
     expect(r).toMatchObject({ status: 'card-record-failed', marker: 'posted' });
     expect(gateExitCode(r)).toBe(1);
@@ -285,10 +286,10 @@ describe('applyRedTeamGate', () => {
   // Live #5492 (2026-10-20): the operator granted "one more round" at review round 12, but the gate kept answering
   // `already-acted → round-cap` (cap fixed at 5, and a round-cap record was never re-decided).
   describe('operator round grant after the cap', () => {
-    const OPERATOR = { login: 'chalbert' };
+    const OPERATOR = { login: 'chalbert', ...gqlAccount('chalbert') };
     const grant = (by = 1, at = '2026-10-19T12:00:00Z') => ({ author: OPERATOR, createdAt: at,
       body: buildRoundExtensionComment({ repo: REPO, pr: 4722, by, actor: 'chalbert', channel: 'claude-code-chat', reason: 'Yes', at }) });
-    const capRecord = (round = 12, grantIds = null) => ({ author: { login: 'web-everything' }, createdAt: '2026-10-10T03:00:00Z',
+    const capRecord = (round = 12, grantIds = null) => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-10T03:00:00Z',
       body: buildGateComment({ pr: 4722, head: HEAD, outcome: GATE_OUTCOMES.ROUND_CAP, plan: { sendBack: [{ index: 1 }], card: [], advisory: [] },
         round, grantIds, result: redTeamResultId(parseRedTeamComment(comment([F()]).body)) }) });
 
@@ -300,7 +301,7 @@ describe('applyRedTeamGate', () => {
     };
 
     it.each(Object.keys(readerShapes))('a new send-back retains its enqueue hold through the %s reader after an earlier clearance', async shape => {
-      const clearance = { author: { login: 'chalbert' }, createdAt: '2026-10-18T12:00:00Z',
+      const clearance = { author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-18T12:00:00Z',
         body: ['✅ review — `review:human` cleared via the sanctioned path', '',
           'Cleared by operator via `review-set-label.mjs --to=clear-human` (gate-self).', '',
           buildReviewedShaMarker(HEAD), buildClearedHumanMarker('operator')].join('\n') };
@@ -349,7 +350,7 @@ describe('applyRedTeamGate', () => {
       const grants = [0, 1, 2].map(i => ({ ...grant(1, `2026-10-19T12:0${i}:00Z`), id: `IC_grant${i}` }));
       const live = gateRoundGrants(grants, 4722, REPO).map(g => g.id);
       const stale = Array.from({ length: n - live.length }, (_, i) => createHash('sha256').update(`edited-${i}`).digest('hex').slice(0, 16));
-      const sender = { author: { login: 'web-everything' }, body: buildGateComment({ pr: 4722, head: HEAD,
+      const sender = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildGateComment({ pr: 4722, head: HEAD,
         outcome: GATE_OUTCOMES.SENT_BACK, round: 12, grantIds: [...stale, ...live],
         result: redTeamResultId(parseRedTeamComment(comment([F()]).body)),
         plan: { sendBack: [{ index: 1 }], card: [], advisory: [] } }) };
@@ -369,11 +370,11 @@ describe('applyRedTeamGate', () => {
       const extension = { ...grant(), id: 'IC_grant' };
       const key = JSON.stringify([extension.id, extension.createdAt, extension.body]);
       const oldId = createHash('sha256').update(JSON.stringify([key, 1])).digest('hex').slice(0, 16);
-      const clearance = { author: { login: 'chalbert' },
+      const clearance = { author: { login: 'chalbert', ...gqlAccount('chalbert') },
         body: ['✅ review — `review:human` cleared via the sanctioned path', '',
           'Cleared by operator via `review-set-label.mjs --to=clear-human` (gate-self).', '',
           buildReviewedShaMarker(HEAD), buildClearedHumanMarker('operator')].join('\n') };
-      const sender = { author: { login: 'web-everything' }, body: buildGateComment({ pr: 4722, head: HEAD,
+      const sender = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildGateComment({ pr: 4722, head: HEAD,
         outcome: GATE_OUTCOMES.SENT_BACK, round: 12, grantIds: [oldId],
         result: redTeamResultId(parseRedTeamComment(comment([F()]).body)),
         plan: { sendBack: [{ index: 1 }], card: [], advisory: [] } }) };
@@ -410,7 +411,7 @@ describe('applyRedTeamGate', () => {
 
     // The anchor counts the gated head for a grant only when the thread shows the head reviewed BEFORE that grant: the
     // first trusted red-team result on it, or a trusted `reviewed-sha` marker naming it. Thread order, never clocks.
-    const reviewedSha = (author = 'web-everything') => ({ author: { login: author }, createdAt: '2026-10-09T00:00:00Z',
+    const reviewedSha = (author = 'web-everything') => ({ author: { login: author, ...gqlAccount(author) }, createdAt: '2026-10-09T00:00:00Z',
       body: `🔍 review — accepted\n\n${buildReviewedShaMarker(HEAD)}` });
     const skewed = { ...grant(), createdAt: '2026-01-01T00:00:00Z', body: grant(1, '2026-01-01T00:00:00Z').body };
     it.each([
@@ -452,13 +453,13 @@ describe('applyRedTeamGate', () => {
             comments.push(grant());
             if (sendFirst) { delayedCap = a; return; }
           }
-          comments.push({ author: { login: 'web-everything' }, body: a.body });
+          comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: a.body });
         },
       });
       expect(await applyRedTeamGate({ repo: REPO, pr: 4722 }, io)).toMatchObject({ status: 'applied', outcome: 'round-cap' });
       if (sendFirst) {
         expect(await applyRedTeamGate({ repo: REPO, pr: 4722 }, io)).toMatchObject({ status: 'applied', outcome: 'sent-back' });
-        comments.push({ author: { login: 'web-everything' }, body: delayedCap.body });
+        comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: delayedCap.body });
       }
       else {
         expect(await applyRedTeamGate({ repo: REPO, pr: 4722, dryRun: true }, io))
@@ -522,7 +523,7 @@ describe('applyRedTeamGate', () => {
     });
 
     it('the shared reader credits a grant only for this PR\'s repo; no repo means no credit (Codex audit)', async () => {
-      const raced = { author: { login: 'web-everything' }, createdAt: '2026-10-19T13:00:00Z',
+      const raced = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-19T13:00:00Z',
         body: buildGateComment({ pr: 4722, head: HEAD, outcome: GATE_OUTCOMES.SENT_BACK, plan: { sendBack: [{ index: 1 }], card: [], advisory: [] },
           round: 12, result: redTeamResultId(parseRedTeamComment(comment([F()]).body)) }) };
       const fui = { ...grant(1), body: buildRoundExtensionComment({ repo: 'frontier-ui/frontierui', pr: 4722, by: 1, actor: 'chalbert', channel: 'c', reason: 'Yes', at: '2026-10-19T12:00:00Z' }) };
@@ -535,7 +536,7 @@ describe('applyRedTeamGate', () => {
     });
 
     it('a grant not authored by the operator reopens nothing', async () => {
-      const forged = { ...grant(1), author: { login: 'web-everything' } };
+      const forged = { ...grant(1), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
       const { io, calls } = fakeIo({ comments: [comment([F()]), capRecord(), forged], round: 12, readRoundAsOf: () => 12 });
       expect(await applyRedTeamGate({ repo: REPO, pr: 4722 }, io)).toMatchObject({ status: 'already-acted', outcome: 'round-cap' });
       expect(calls).toEqual([]);
@@ -544,7 +545,7 @@ describe('applyRedTeamGate', () => {
     // PR #5758 review: the gate read grants with no standing-ruling scope, so an automatic grant never reopened its cap.
     describe('automatic standing-ruling grant', () => {
       const RULING_ID = `${REPO}#6000`;
-      const autoGrant = { id: 'IC_auto', author: { login: 'web-everything[bot]' }, createdAt: '2026-10-19T12:00:00Z',
+      const autoGrant = { id: 'IC_auto', author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') }, createdAt: '2026-10-19T12:00:00Z',
         body: buildRoundExtensionComment({ repo: REPO, pr: 4722, by: 1, actor: 'chalbert', channel: 'auto-round-grant', reason: 'r',
           at: '2026-10-19T12:00:00Z', standingRuling: RULING_ID, head: HEAD, episode: `${REPO}#4722@${HEAD}:review:12/12` }) };
       const scope = { ok: true, id: RULING_ID, author: 'chalbert', by: 1, maxPerPr: 3, repos: [REPO],
@@ -655,7 +656,7 @@ describe('applyRedTeamGate', () => {
   });
 
   it('acts once per head: the gate record dedups', async () => {
-    const done = { author: { login: 'web-everything' }, body: `${redTeamGateMarker(4722, HEAD, 'sent-back')}\nx` };
+    const done = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: `${redTeamGateMarker(4722, HEAD, 'sent-back')}\nx` };
     const { io, calls } = fakeIo({ comments: [comment([F()]), done] });
     expect((await applyRedTeamGate({ repo: REPO, pr: 4722 }, io)).status).toBe('already-acted');
     expect(calls).toEqual([]);
@@ -664,13 +665,13 @@ describe('applyRedTeamGate', () => {
   // PR #5482 operator ruling: a record for an earlier same-head result does not dedup a newer result's breaks.
   it('acts on a newer same-head result even after an earlier one was sent back, and names the result it decided', async () => {
     const earlier = comment([F({ summary: 'old break' })]);
-    const done = { author: { login: 'web-everything' }, createdAt: '2026-10-10T02:05:00Z', body: `${redTeamGateMarker(4722, HEAD, 'sent-back')}\nx` };
+    const done = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-10T02:05:00Z', body: `${redTeamGateMarker(4722, HEAD, 'sent-back')}\nx` };
     const newer = { ...comment([F({ summary: 'new break' })]), createdAt: '2026-10-10T03:00:00Z' };
     const { io, calls } = fakeIo({ comments: [earlier, done, newer] });
     expect((await applyRedTeamGate({ repo: REPO, pr: 4722 }, io)).status).toBe('applied');
     expect(kinds(calls)).toEqual(['sendBack', 'ledger', 'comment']);
     expect(calls[2][1].body.startsWith(redTeamGateMarker(4722, HEAD, 'sent-back', redTeamResultId(parseRedTeamComment(newer.body)), []))).toBe(true);
-    const again = fakeIo({ comments: [earlier, done, newer, { author: { login: 'web-everything' }, body: calls[2][1].body }] });
+    const again = fakeIo({ comments: [earlier, done, newer, { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: calls[2][1].body }] });
     expect((await applyRedTeamGate({ repo: REPO, pr: 4722 }, again.io)).status).toBe('already-acted');
   });
 
@@ -809,7 +810,7 @@ describe('red-team send-back queue removal (#5283)', () => {
     const findings = outcome === GATE_OUTCOMES.SENT_BACK || outcome === GATE_OUTCOMES.ROUND_CAP
       ? [F()] : [F({ impactIfUnfixed: 'degraded' })];
     const { io } = fakeIo({ labels: ['review:changes'], comments: [comment(findings), {
-      author: { login: 'web-everything' }, body: redTeamGateMarker(4722, HEAD, outcome),
+      author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: redTeamGateMarker(4722, HEAD, outcome),
     }], dequeueSentBack: () => { probes++; queued = false; } });
     await applyRedTeamGate({ repo: REPO, pr: 4722 }, io);
     expect(queued).toBe(outcome !== GATE_OUTCOMES.SENT_BACK);
