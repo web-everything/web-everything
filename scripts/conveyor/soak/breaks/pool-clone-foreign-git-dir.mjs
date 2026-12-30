@@ -40,6 +40,13 @@ export default {
         }
       }
     }
+    // A daemon's rebuild candidate beside the lanes is a linked worktree by design; only that exact name form is.
+    for (const [name, expected] of [['.candidate-abc123', false], ['.candidate-', true], ['candidate-abc123', true], ['lane-1.candidate-x', true]]) {
+      const guard = runInNewContext(`(${source})`, {
+        dirname, basename, join, POOL_ROOT: poolRoot, lstatSync: () => ({ isDirectory: () => false }),
+      });
+      if (guard(join(poolRoot, 'web-everything', name)) !== expected) violations.push(`${name}: linked worktree classified incorrectly`);
+    }
     return { violations };
   },
   judge(report) { return report.violations; },

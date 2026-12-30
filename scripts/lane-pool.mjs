@@ -2802,9 +2802,9 @@ const OTHER_ORIGIN = 'the pool\'s origin address and fetch lines cannot be writt
 const FOREIGN_GIT_DIR = 'its .git is not a folder of its own';
 
 /** Why no git command may run in `dir`: it is a lane or a sibling clone of a pool, and its `.git` leads to another
- *  repository. */
+ *  repository. A daemon's rebuild candidate (`.candidate-…`) is a linked worktree by design, and never a lane. */
 export function foreignGitDir(dir) {
-  if (!dir || dirname(dirname(dir)) !== POOL_ROOT) return false;
+  if (!dir || dirname(dirname(dir)) !== POOL_ROOT || /^\.candidate-[^/]+$/.test(basename(dir))) return false;
   const own = join(dir, '.git');
   const stat = (path) => { try { return lstatSync(path); } catch (e) { return e?.code === 'ENOENT' ? null : e; } };
   const git = stat(own);
