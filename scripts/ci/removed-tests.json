@@ -22,5 +22,101 @@
   "blocks/__tests__/unit/stepper/stepper-behavior.test.ts": {
     "reason": "blocks/stepper/StepperBehavior.ts left this repository (card 1245); Frontier UI has that code and runs this test under the same path",
     "replacedBy": null
+  },
+  "scripts/conveyor/__tests__/hung-session-mutation-check.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/never-public.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/shared-smoke-identity.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/verdict-write-gate.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/worker-deadline.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/probes/__tests__/worker-result-probe.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/readiness/__tests__/batch-schedule.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/readiness/__tests__/resource-request.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/__tests__/testing-notes-manifest.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/operations/__tests__/cache-hit-report.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/operations/__tests__/gate-ledger-window.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/operations/__tests__/unknown-prefix-scan.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/operations/__tests__/migrate-raised-by.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/readiness/__tests__/carry-forward.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/readiness/__tests__/forge-disk-budget.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/readiness/__tests__/queue-report.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/readiness/__tests__/remote-fallback-report.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/approval-merge-gate.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/delivery-milestone-projection.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/pipeline-trace.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/pr-state/__tests__/plan-label-reconcile.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/review-stringency-classes.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/micro-decision-surface.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/lib/__tests__/diff-hunks.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
   }
 }

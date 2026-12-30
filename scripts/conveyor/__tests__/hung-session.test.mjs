@@ -367,7 +367,6 @@ describe('readTranscriptTailActivity — the shared IO primitive, injected IO (m
   });
 });
 
-// Stable names are the explicit manifest consumed by hung-session-mutation-check.mjs (#4492).
 describe('Parsed timestamp fallback', () => {
   const mtimeMs = 12345;
   const undated = [{ kind: 'assistant' }, { kind: 'assistant', ts: null },
