@@ -170,6 +170,80 @@ describe('active base pin safety',()=>{
       kill:()=>{throw Object.assign(new Error('denied'),{code:'EPERM'});}})).rejects.toThrow('Base guard wait exceeded');
     expect(await fs.readdir(guard)).toHaveLength(1);
   });
+  // A power cut: the machine started a minute ago and the lock is an hour old.
+  // Every test brings its own clock, uptime and boot id.
+  const NOW=Date.now(),restarted={clock:()=>NOW,uptime:()=>60,bootId:()=>undefined};
+  const bounded=(extra={})=>{let now=NOW;return {...restarted,clock:()=>now,sleep:async ms=>{now+=ms;},waitMs:50,retryMs:25,...extra};};
+  const ownerFile=guard=>join(guard,'owner-'+'a'.repeat(32));
+  async function lockFrom(content,ageMs=3600000) {
+    const {target,guard}=await guardFixture();
+    await fs.writeFile(ownerFile(guard),content);
+    const at=new Date(NOW-ageMs);
+    await fs.utimes(ownerFile(guard),at,at);await fs.utimes(guard,at,at);
+    return {target,guard};
+  }
+  it.each(['','{"pid":'])('takes over an unreadable owner file (%j) from before the machine started',async content=>{
+    const {target}=await lockFrom(content);
+    expect(await baseGuard(target,()=>42,fs,bounded())).toBe(42);
+    expect(await fs.readdir(target)).toEqual([]);
+  });
+  it('takes over a lock from before the start whose process number a live program has',async()=>{
+    const {target}=await lockFrom(JSON.stringify({pid:process.pid,timestamp:0}));
+    expect(await baseGuard(target,()=>42,fs,bounded({kill:()=>true}))).toBe(42);
+    expect(await fs.readdir(target)).toEqual([]);
+  });
+  it('takes over an empty lock directory from before the start',async()=>{
+    const {target,guard}=await lockFrom('');
+    await fs.unlink(ownerFile(guard));await fs.utimes(guard,new Date(NOW-3600000),new Date(NOW-3600000));
+    expect(await baseGuard(target,()=>42,fs,bounded())).toBe(42);
+  });
+  it.each([[30000],[65000]])('keeps an empty owner file held when the machine kept running or within the margin (age %i ms)',async ageMs=>{
+    const {target,guard}=await lockFrom('',ageMs),action=vi.fn();
+    await expect(baseGuard(target,action,fs,bounded({maxAgeMs:1}))).rejects.toThrow('Base guard wait exceeded');
+    expect(action).not.toHaveBeenCalled();expect(await fs.readdir(guard)).toHaveLength(1);
+  });
+  it('does not judge an old directory time against a newer owner file',async()=>{
+    const {target,guard}=await lockFrom(''),action=vi.fn();
+    await fs.utimes(ownerFile(guard),new Date(NOW),new Date(NOW));
+    await expect(baseGuard(target,action,fs,bounded())).rejects.toThrow('Base guard wait exceeded');
+    expect(action).not.toHaveBeenCalled();
+  });
+  it('takes over an owner from another boot even when its time looks recent',async()=>{
+    const {target}=await lockFrom(JSON.stringify({pid:process.pid,timestamp:0,boot:'earlier'}),0);
+    expect(await baseGuard(target,()=>42,fs,bounded({bootId:()=>'present',kill:()=>true}))).toBe(42);
+  });
+  it('keeps a live owner of this boot held after the clock jumps forward',async()=>{
+    const {target}=await lockFrom(JSON.stringify({pid:process.pid,timestamp:0,boot:'present'})),action=vi.fn();
+    await expect(baseGuard(target,action,fs,bounded({bootId:()=>'present',kill:()=>true}))).rejects.toThrow('Base guard wait exceeded');
+    expect(action).not.toHaveBeenCalled();
+  });
+  it('takes over a dead owner of this boot',async()=>{
+    const {target}=await lockFrom(JSON.stringify({pid:123456,timestamp:0,boot:'present'}),0);
+    const kill=()=>{throw Object.assign(new Error('dead'),{code:'ESRCH'});};
+    expect(await baseGuard(target,()=>42,fs,bounded({bootId:()=>'present',kill}))).toBe(42);
+  });
+  it('writes the boot id into its own owner file',async()=>{
+    const target=join(root,'guard-test');await fs.mkdir(target);
+    const owner=await baseGuard(target,async()=>{
+      const guard=join(target,'.guard'),[name]=await fs.readdir(guard);
+      return JSON.parse(await fs.readFile(join(guard,name),'utf8'));
+    },fs,bounded({bootId:()=>'present'}));
+    expect(owner).toMatchObject({pid:process.pid,boot:'present'});
+  });
+  it('lets only one caller inside at a time when two find the same dead lock',async()=>{
+    const {target,guard}=await lockFrom('');
+    let arrived=0,open,holders=0,maxHolders=0,entered=0;
+    const both=new Promise(resolve=>open=resolve);
+    const io={...fs,open:async(path,...args)=>{
+      if(String(path)===ownerFile(guard)){if(++arrived===2)open();await both;}
+      return fs.open(path,...args);
+    }};
+    const action=async()=>{entered++;maxHolders=Math.max(maxHolders,++holders);await new Promise(resolve=>setTimeout(resolve,20));holders--;};
+    const options={...restarted,clock:Date.now,uptime:()=>(Date.now()-NOW)/1000+60,retryMs:1};
+    await Promise.all([baseGuard(target,action,io,options),baseGuard(target,action,io,options)]);
+    expect(arrived).toBe(2);expect(entered).toBe(2);expect(maxHolders).toBe(1);
+    expect(await fs.readdir(target)).toEqual([]);
+  });
   it.each(['garbage','unreadable'])('refuses pruning with a %s active pin and keeps every base',async fault=>{
     const {target,shas}=await pruningFixture(),active=join(target,'active');
     await fs.mkdir(active,{mode:0o700});

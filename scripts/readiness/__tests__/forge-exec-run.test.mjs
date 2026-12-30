@@ -946,6 +946,12 @@ with patch.object(os, 'open', side_effect=local_open), \
     expect(installed.status,installed.stderr).toBe(0);
     const names=await readdir(join(local,'libexec'));
     expect(names.sort()).toEqual(['forge-cache-prune.mjs','forge-exec-limits.mjs','forge-exec-run.mjs','forge-exec-sweep.mjs','forge-warm-base.mjs']);
+    // The warmer inlines the guard twice (directly and through the runner); both
+    // copies must be the one repository function.
+    const source=await readFile(new URL('../forge-exec-bases.mjs',import.meta.url),'utf8');
+    const guardText=source.slice(source.indexOf('async function baseGuard('),source.indexOf('async function readyBases('));
+    const shipped=guardText.slice(0,guardText.lastIndexOf('\nexport '));
+    expect((await readFile(join(local,'libexec','forge-warm-base.mjs'),'utf8')).split(shipped)).toHaveLength(3);
     const entry=join(local,'libexec','forge-exec-run.mjs');
     expect((await stat(entry)).mode & 0o777).toBe(0o755);
     // Disable newer Node's syntax detection to retain the Node 22.1 default.
