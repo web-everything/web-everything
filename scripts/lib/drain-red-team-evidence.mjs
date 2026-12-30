@@ -651,7 +651,10 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
               if (currentIdentity(id) !== identity) { unchanged = false; break; }
             }
           } catch { unchanged = false; }
-          for (const [id, row] of leftOut) { // every one, not only the first: the retry needs them all
+          // Left out earlier and not read now: the scan may end before them, so only this comparison sees a change.
+          const listed = new Set(before.ids);
+          const unread = [...firstLeftOut].filter(([id]) => listed.has(id) && !leftOut.has(id) && !indexReads.has(id));
+          for (const [id, row] of [...leftOut, ...unread]) { // every one, not only the first: the retry needs them all
             let same = false;
             try { same = currentIdentity(id) === JSON.stringify([row.mtimeMs, ...row.identity]); } catch { /* gone */ }
             if (!same) { moved.add(id); unchanged = false; }
