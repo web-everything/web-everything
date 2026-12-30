@@ -102,7 +102,7 @@ export class RouteViewElement extends HTMLElement {
       else if (visit.count <= limit) this.#visit(event, to, visit, where).finally(() => { if (this.#latest === event) this.#stay(); }).catch(reportError);
       else {
         report('refused, started again too often:', to.target.path);
-        if (this.#where.drawn && this.#nodes.length) this.#where = null; // the page drawn last stays, and is not drawn again
+        if (again && this.#where.drawn && this.#nodes.length) this.#where = null; // the page drawn last stays, and is not drawn again
         else this.#refuse(to, visit);
       }
     };
@@ -176,13 +176,14 @@ export class RouteViewElement extends HTMLElement {
       if (this.#coming === event) this.#coming = null;
       if (event.defaultPrevented) this.#recover(event); // else a newer step has ended it, or somebody has stopped the page
     });
+    // The browser ends only visits of its own. A first load, and a visit that was started again, end here, at every kind of step.
+    this.#latest.first?.abort();
+    if (this.#newest !== event) return; // a listener to route-load-end has navigated on
     // An earlier listener has cancelled it, or it leads to no page: a download, or an address for another program, as mailto:
     if (event.defaultPrevented || event.downloadRequest != null || /^(?!https?:|file:|blob:|about:)/.test(event.destination.url)) { this.#recover(event); return; }
     // A form sent with POST and a step to another site go their normal way.
     if (!event.canIntercept || event.formData) return;
-    const { first } = this.#latest;
     this.#latest = event;
-    first?.abort(); // it overtakes the first load
     if (event.signal.aborted || !this.isConnected) return; // a listener to route-load-end has navigated on, or taken the view out
     const to = this.#match(event);
     if (!to) return;
