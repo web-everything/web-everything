@@ -26,6 +26,8 @@ const z: Page = { id: 'z', name: 'Welcome', fields: [line('code')] };
 const three = [a, b, c];
 const four = [a, b, c, d];
 const e: Page = { id: 'e', name: 'Invoice', fields: [line('vat')] };
+/** A second step with the name of `b`. */
+const f: Page = { id: 'f', name: 'Address', fields: [line('flat')] };
 const words = ['Account', 'Address', 'Payment'];
 const fourWords = [...words, 'Review'];
 
@@ -45,6 +47,8 @@ const render = (more: Record<string, unknown> = {}): ConformanceStep => ({
 const marked = (more: Record<string, unknown> = {}): ConformanceStep => render({ marks: words, place: true, ...more });
 const freely = (more: Record<string, unknown> = {}): ConformanceStep =>
   marked({ attributes: { progression: 'free' }, ...more });
+const twins = (more: Record<string, unknown> = {}): ConformanceStep =>
+  freely({ steps: [a, b, f, c], marks: ['Account', 'Address', 'Address', 'Payment', 'Review'], ...more });
 const press = (on: string): ConformanceStep => ({ do: 'press', on });
 const next = press('next');
 const prev = press('prev');
@@ -248,10 +252,9 @@ export const stepperSuite: ConformanceVectorSuite = {
       ],
     }),
     group('finishing-shows-a-faulty-step', [
-      marked({ steps: [{ ...z, fields: [must('code', '7')] }, a, b] }), next, next, type('code', ''), next,
+      marked({ steps: [a, b] }), next, add(0, { ...z, fields: [must('code')] }), next,
     ], {
-      shown: ['z'], focused: 'code',
-      events: [...moved(1, 2), ...moved(2, 3), change(3, 1), blocked(1, 'none', 'fields')],
+      shown: ['z'], focused: 'code', events: [...moved(1, 2), change(3, 1), blocked(1, 'none', 'fields')],
     }),
     group('the-shown-step-of-an-inner-stepper-is-asked', [
       marked({ steps: [innerWith([must('xf')], [line('yf')]), b], marks: ['Account', 'Address'] }), next,
@@ -386,6 +389,24 @@ export const stepperSuite: ConformanceVectorSuite = {
     }),
     group('redrawn-without-the-last-step', [marked(), next, next, swap([a, b])], {
       shown: ['b'], step: 2, place: '2 of 2', focused: 'step:b', events: [...moved(1, 2), ...moved(2, 3)],
+    }),
+    group('redrawn-two-of-one-name-the-second-stays-current', [twins(), press('mark3'), swap([z, a, b, f, c])], {
+      shown: ['f'], step: 4, current: ['mark4'], done: [], place: '4 of 5',
+    }),
+    group('redrawn-two-of-one-name-the-second-stays-done', [
+      twins(), press('mark3'), next, press('mark2'), read('done'), swap([z, a, b, f, c]),
+    ], {
+      readings: [{ done: ['mark3'] }], shown: ['b'], step: 3, current: ['mark3'], done: ['mark4'], place: '3 of 5',
+    }),
+    group('redrawn-two-of-one-name-in-other-places', [
+      twins(), press('mark2'), next, read('shown', 'done'), swap([c, a, b, f]),
+    ], {
+      readings: [{ shown: ['f'], done: ['mark2'] }], shown: ['f'], step: 4, current: ['mark4'], done: ['mark3'],
+      place: '4 of 4',
+    }),
+    // The current step was the last of three, and none of them comes back.
+    group('redrawn-with-fewer-and-only-new-steps', [marked(), next, next, swap([e])], {
+      shown: ['e'], step: 1, place: '1 of 1', done: [], focused: 'step:e', events: [...moved(1, 2), ...moved(2, 3)],
     }),
 
     // ST-8 Shared

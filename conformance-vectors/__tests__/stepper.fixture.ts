@@ -44,6 +44,10 @@ export const samples = [
   'forgets done when the steps are redrawn', 'goes back to the first step when the steps are redrawn',
   'goes by the place when the steps are redrawn', 'takes a new step in an old place as done',
   'goes on to the next one when a new step stands in the place',
+  'makes the first step of a name current when the steps are redrawn',
+  'takes every step of a done name as done when the steps are redrawn',
+  'matches the steps of one name from the last',
+  'shows nothing when none of the old steps is left',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -314,6 +318,19 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     ? nested : outer);
   const isField = (id: string) => allFields.includes(id);
   const fieldOf = (id: string) => [...outer.pages, ...(nested?.pages ?? [])].flatMap((p) => p.fields ?? []).find((f) => f.id === id);
+  /**
+   * Whether a reader can reach it: a field, or a button of the inner stepper, only while its step is shown. A case that
+   * asks for something else is wrong, so the right part refuses it aloud; a faulty one does nothing then.
+   */
+  const inReach = (on: string) => {
+    const has = (p: Page | null) => (p?.fields ?? []).some((f) => f.id === on);
+    const outerSeen = is('shows every step') ? counted(outer) : [outer.current];
+    const inside = innerPage !== undefined && outerSeen.some((p) => p?.id === innerPage.id);
+    const ok = on.startsWith('inner-') ? inside
+      : !isField(on) || outerSeen.some(has) || (inside && has(nested!.current));
+    if (!ok && !fault) throw new Error(`${vector.id}: no reader can reach ${on}`);
+    return ok;
+  };
   const activate = (on: string) => {
     const part = partOf(on);
     const both = part !== outer && is('takes the buttons of an inner stepper');
@@ -440,6 +457,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   if (is('focuses the step at the first drawing') && outer.current) focused = `step:${outer.current.id}`;
 
   for (const step of steps.slice(1)) {
+    if (['press', 'focus', 'type'].includes(step.do) && !inReach((step.on ?? step.field)!)) continue;
     if (step.do === 'press') {
       focused = step.on!;
       if (!isField(step.on!)) activate(step.on!);
@@ -497,27 +515,39 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const i = old.indexOf(was!);
       const inside = focused !== null && was !== null
         && (focused === `step:${was.id}` || (was.fields ?? []).some((f) => f.id === focused));
-      const kept = new Set(old.filter((p) => p.name !== null && done.has(p.id)).map((p) => p.name));
       const oldDone = old.map((p) => done.has(p.id));
       outer.pages = step.steps!.map((p) => ({ ...p }));
       outer.pages.forEach(learn);
       if (is('keeps the old count after a change')) countFrozen = old.length;
       const now = counted(outer);
+      /* A step is matched by its name and by how many steps of that name stand before it. */
+      const nameAt = (list: Page[], p: Page) => JSON.stringify([p.name, list.slice(0, list.indexOf(p))
+        .filter((q) => q.name === p.name).length]);
+      const nowAt = (p: Page) => nameAt(is('matches the steps of one name from the last') ? [...now].reverse() : now, p);
+      const oldDoneOnes = old.filter((p) => p.name !== null && done.has(p.id));
+      const kept = new Set(oldDoneOnes.map((p) => nameAt(old, p)));
+      const keptNames = new Set(oldDoneOnes.map((p) => p.name));
+      const wasKept = (p: Page) => p.name !== null
+        && (is('takes every step of a done name as done when the steps are redrawn') ? keptNames.has(p.name) : kept.has(nowAt(p)));
+      const same = (q: Page) => (q.name === null ? undefined : now.find((p) => p.name !== null && nowAt(p) === nameAt(old, q)));
       const known = (p: Page) => p.name !== null && old.some((q) => q.name === p.name);
       const byPlace = is('goes by the place when the steps are redrawn');
       done.clear();
       now.forEach((p, n) => {
         if (is('forgets done when the steps are redrawn')) return;
-        if (byPlace ? oldDone[n] : kept.has(p.name) || (is('takes a new step in an old place as done') && !known(p) && oldDone[n])) {
+        if (byPlace ? oldDone[n] : wasKept(p) || (is('takes a new step in an old place as done') && !known(p) && oldDone[n])) {
           done.add(p.id);
         }
       });
-      const named: Page | undefined = was && was.name !== null ? now.find((p) => p.name === was.name) : undefined;
+      const named: Page | undefined = !was || was.name === null ? undefined
+        : is('makes the first step of a name current when the steps are redrawn') ? now.find((p) => p.name === was.name)
+          : same(was);
       const inPlace = now[i] && !known(now[i]) && !is('goes on to the next one when a new step stands in the place') ? now[i] : undefined;
-      const survivor = (list: Page[]) => list.map((q) => now.find((p) => p.name !== null && p.name === q.name)).find(Boolean);
+      const survivor = (list: Page[]) => list.map(same).find(Boolean);
       outer.current = (is('goes back to the first step when the steps are redrawn') ? now[0]
         : byPlace ? now[i] ?? now.at(-1)
-          : named ?? inPlace ?? survivor(old.slice(i + 1)) ?? survivor(old.slice(0, i).reverse())) ?? null;
+          : named ?? inPlace ?? survivor(old.slice(i + 1)) ?? survivor(old.slice(0, i).reverse())
+            ?? (is('shows nothing when none of the old steps is left') ? undefined : now.at(-1))) ?? null;
       if (inside || is('takes the focus when it was elsewhere')) {
         focused = outer.current && !is('leaves the focus nowhere when the current step goes') ? `step:${outer.current.id}` : null;
       }
