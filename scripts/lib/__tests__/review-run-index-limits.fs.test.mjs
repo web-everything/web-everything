@@ -91,8 +91,14 @@ describe.each(Object.keys(readers))('the %s reader over the scan budget', reader
     expect(answer).toMatchObject({ ok: true, verdict: 'accept' });
   });
 
-  it.each([['reads', BUDGET, { ok: true, verdict: 'reject' }], ['holds for want of budget on', 1, { ok: false }]])(
-    '%s a left-out record rewritten during the scan with its old time put back', (_name, budget, expected) => {
+  // Of two changed records either may be the one that rejects: the retry reads both, in whatever order they come.
+  it.each([
+    ['reads a left-out record', BUDGET, [0], 0, { ok: true, verdict: 'reject' }],
+    ['holds for want of budget on a left-out record', 1, [0], 0, { ok: false }],
+    ['reads both left-out records, the first a rejection,', BUDGET, [0, 1], 0, { ok: true, verdict: 'reject' }],
+    ['reads both left-out records, the second a rejection,', BUDGET, [0, 1], 1, { ok: true, verdict: 'reject' }],
+  ])(
+    '%s rewritten during the scan with the old time put back', (_name, budget, changed, rejecting, expected) => {
       const f = fixture(), old = new Date(100_000);
       const others = Array.from({ length: 20 }, (_, i) => place(f, record(f, { id: `review-pr-other-${i + 10}`, pr: 100 + i })));
       for (const other of others) utimesSync(pathOf(f, other.id), old, old);
@@ -103,8 +109,11 @@ describe.each(Object.keys(readers))('the %s reader over the scan budget', reader
         const run = read(f, id, dir);
         if (!rewritten) {
           rewritten = true;
-          place(f, record(f, { id: others[0].id, verdict: 'reject', startedAt: Date.now() + 60_000 }));
-          utimesSync(pathOf(f, others[0].id), old, old);
+          for (const i of changed) {
+            const now = i === rejecting ? { verdict: 'reject' } : { pr: 100 + i };
+            place(f, record(f, { id: others[i].id, startedAt: Date.now() + 60_000, ...now }));
+            utimesSync(pathOf(f, others[i].id), old, old);
+          }
         }
         return run;
       } });
