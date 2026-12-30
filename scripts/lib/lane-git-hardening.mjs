@@ -460,6 +460,9 @@ const GIT_OPTIONS_WITH_VALUE = new Set(['-c', '-C', '--git-dir', '--work-tree', 
 /** Switches of `status` and `diff` that are whole in one word: no value of theirs can follow as a word of its own. */
 const VALUELESS_SWITCH_RE = /^(--[\w-]+=.*|--(porcelain|cached|staged|name-only|name-status|quiet|exit-code|stat|numstat|shortstat|raw|binary|text|short|full-index|no-ext-diff|no-textconv|no-renames|no-color|verbose|stage)|-[zpqr])$/s;
 
+/** Options of `diff` that always take the next word as their value, whatever it looks like. */
+const DIFF_VALUE_NEXT_RE = /^(-[GSOIl]|--(output|find-object|line-prefix|src-prefix|dst-prefix|word-diff-regex|diff-filter|anchored|skip-to|rotate-to|inter-hunk-context|diff-algorithm|ws-error-highlight))$/;
+
 /**
  * The arguments of a git call in a lane, with the switch that keeps a `status` or `diff` from going into the files of a
  * repository nested in the lane, so that nothing that repository names is run. `dirty` still reports a nested entry that
@@ -471,9 +474,15 @@ export function laneReadArgs(args) {
   let at = 0;
   while (at < args.length && String(args[at]).startsWith('-')) at += GIT_OPTIONS_WITH_VALUE.has(args[at]) ? 2 : 1;
   if (!WORK_TREE_READS.has(args[at])) return [...args];
-  const end = args.indexOf('--', at + 1);
-  const tail = end < 0 ? [] : args.slice(end);
-  const rest = args.slice(at + 1, end < 0 ? args.length : end).filter((word) => !String(word).startsWith('--ignore-submodules'));
+  const rest = [];
+  let next = at + 1;
+  while (next < args.length && args[next] !== '--') {
+    const word = args[next++];
+    if (!String(word).startsWith('--ignore-submodules')) rest.push(word);
+    // The value of an option stays, also one that reads like the switch or like the end of the options.
+    if (args[at] !== 'status' && DIFF_VALUE_NEXT_RE.test(String(word)) && next < args.length) rest.push(args[next++]);
+  }
+  const tail = args.slice(next);
   // After the leading switches that take no separate value, so that the call reads as before. Any other word, an
   // option with its value, `--end-of-options`, a revision or a path, stays behind the switch.
   let first = rest.findIndex((word) => !VALUELESS_SWITCH_RE.test(String(word)));
@@ -566,6 +575,8 @@ function repositoryOf(url, base) {
     const github = host.toLowerCase() === 'github.com' && (!web || /^(https|ssh)$/i.test(web[1]));
     return github ? `github.com/${path.replace(/\.git$/i, '')}` : `only ${text}`;
   }
+  // With a host or a `%`, git reads a `file://` address its own way, so it matches only itself.
+  if (/^file:\/\/(?!\/[^%]*$)/i.test(text)) return text;
   const path = resolve(base, text.replace(/^file:\/\//i, ''));
   try { return realpathSync(path); } catch { return path; }
 }

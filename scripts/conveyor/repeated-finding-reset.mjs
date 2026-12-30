@@ -6,6 +6,7 @@ import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { FIX_END_INFRA_STALL_PREFIX } from '../lib/ruling-ledger.mjs';
 import { createHash } from 'node:crypto';
 import { parseOperatorAnswer, operatorAnswerForStandDown } from './stand-down-answer-core.mjs';
+import { nestedRepositoryState } from '../lib/lane-git-hardening.mjs';
 
 export function resolveFixSafety({ env = process.env, tool = readSettings().fix, platform } = {}) {
   const bool = v => v === undefined ? undefined : /^(true|1|on)$/i.test(v) ? true : /^(false|0|off)$/i.test(v) ? false : v;
@@ -142,6 +143,10 @@ export function applyScopeReset({ baseline, scope, git }) {
   if (!/^[0-9a-f]{40}$/.test(baseline ?? '') || !Array.isArray(scope) || !scope.length
       || scope.some(p => typeof p !== 'string' || !p || p.startsWith('/') || p.split('/').includes('..'))) throw Error('repeated finding: missing baseline or scope');
   if (git('status', '--porcelain').trim()) throw Error('repeated finding: dirty reset lane');
+  // The status does not go into a nested repository.
+  if (nestedRepositoryState(git('rev-parse', '--show-toplevel').trim(), process.env) !== null) {
+    throw Error('repeated finding: nested repository or unreadable index in reset lane');
+  }
   git('merge-base', '--is-ancestor', baseline, 'HEAD');
   const main = git('rev-parse', '--verify', 'origin/main^{commit}').trim();
   const base = git('merge-base', baseline, main).trim();

@@ -143,6 +143,20 @@ it('review regressions: refuses a dirty reset lane before changing the index or 
     });
   }
 });
+it('refuses a reset lane that holds a nested repository with an unsaved change', () => {
+  resetFixture('scope-reset-nested-', ({ dir, git, baseline }) => {
+    const inner = join(dir, 'inner');
+    git('init', '-q', inner);
+    writeFileSync(join(inner, 'file.txt'), 'committed\n');
+    git('-C', inner, 'add', 'file.txt'); git('-C', inner, 'commit', '-qm', 'fixture');
+    git('add', 'inner'); git('commit', '-qm', 'holds a repository');
+    // As under the shared lane settings: a status does not list what changed in there.
+    git('config', 'diff.ignoreSubmodules', 'dirty');
+    writeFileSync(join(inner, 'file.txt'), 'unsaved\n');
+    expect(git('status', '--porcelain')).toBe('');
+    return { baseline, paths: ['main-file', 'allowed', 'creep', 'inner/file.txt'], error: 'nested repository' };
+  });
+});
 it('review regressions: refuses a baseline that is not an ancestor of the lane head before any mutation', () => {
   resetFixture('scope-reset-foreign-', ({ git, commit }) => {
     git('checkout', '-qb', 'elsewhere', 'origin/main'); const foreign = commit('allowed', 'foreign baseline\n');

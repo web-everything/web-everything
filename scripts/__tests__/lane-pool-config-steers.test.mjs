@@ -724,6 +724,10 @@ describe('a lane that holds a nested repository', () => {
         .toEqual(['-c', 'core.fileMode=true', 'diff', flag, 'HEAD', '--', 'status']);
       expect(laneReadArgs(laneReadArgs(['diff-index', '--cached', 'HEAD']))).toEqual(['diff-index', '--cached', flag, 'HEAD']);
       expect(laneReadArgs(['log', '--', 'diff'])).toEqual(['log', '--', 'diff']);
+      // The value of an option is no switch; behind a value the switch is one again.
+      expect(laneReadArgs(['diff', '-G', '--ignore-submodules=none', 'HEAD'])).toEqual(['diff', flag, '-G', '--ignore-submodules=none', 'HEAD']);
+      expect(laneReadArgs(['diff', '-S', '-G', '--ignore-submodules=none', 'HEAD'])).toEqual(['diff', flag, '-S', '-G', 'HEAD']);
+      expect(laneReadArgs(['diff', '-G', '--', '--ignore-submodules=none', 'HEAD'])).toEqual(['diff', flag, '-G', '--', 'HEAD']);
     });
 
     const LANE_CODE = ['lane-pool', 'lane-whois', 'verify-lane', 'lib/lane-git-hardening', 'lib/lane-salvage', 'lib/lane-litter',
@@ -842,6 +846,15 @@ describe('the two judgements', () => {
     expect(drift('/made-up/pool ', '/made-up/pool').address).toBe(true);
     expect(drift('/made-up/pool', '/made-up/pool ').address).toBe(true);
     expect(drift('/made-up/pool ', '/made-up/pool ').address).toBe(false);
+  });
+
+  it('takes a file:// address for a folder only where git reads it as that folder', () => {
+    expect(drift('file:///made-up/pool', '/made-up/pool').address).toBe(false);
+    // With a host, or a `%`, git reads the address its own way.
+    expect(drift('file://host/pool', '/made-up/lane/host/pool').address).toBe(true);
+    expect(drift('file://../../made-up/pool', '/made-up/pool').address).toBe(true);
+    expect(drift('file:///made-up/l%78', '/made-up/l%78').address).toBe(true);
+    expect(drift('file://host/pool', 'file://host/pool').address).toBe(false);
   });
 
   it('asks for what must be there', () => {
