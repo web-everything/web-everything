@@ -19,6 +19,8 @@ type Page = {
 const note: Item = { id: 'note', kind: 'field', words: 'Note' };
 const more: Item = { id: 'more', kind: 'button', words: 'More' };
 const text: Item = { id: 'text', kind: 'text', words: 'This can take a while. '.repeat(80).trim() };
+/** Stands after an item, so that there is enough below it to scroll it to the top. */
+const below: Item = { id: 'below', kind: 'text', words: text.words };
 const last: Item = { id: 'last', kind: 'button', words: 'Done' };
 const help: Item = { id: 'help', kind: 'link', words: 'Help' };
 const share: Item = { id: 'share', kind: 'inner', words: 'Share', opens: 'menu' };
@@ -114,14 +116,14 @@ export const popoverSuite: ConformanceVectorSuite = {
       width(600),
     ], { readings: [{ form: 'sheet' }], form: 'beside' }),
     one('the-window-becomes-narrow-while-it-is-open', [
-      panel([text, note]), button, press('note'), type('note', 'Milk'), scroll('note'),
+      panel([text, note, below]), button, press('note'), type('note', 'Milk'), scroll('note'),
       read('form', 'pointerReaches'), width(320),
     ], {
       readings: [{ form: 'beside', pointerReaches: both }], form: 'sheet', shown: true, typed: 'Milk',
       scrollPlace: 'note', focused: 'note', pointerReaches: [], events: [opened],
     }),
     one('the-window-becomes-wide-while-it-is-open', [
-      sheet([text, note]), button, press('note'), type('note', 'Milk'), scroll('note'),
+      sheet([text, note, below]), button, press('note'), type('note', 'Milk'), scroll('note'),
       read('form', 'pointerReaches'), width(1024),
     ], {
       readings: [{ form: 'sheet', pointerReaches: [] }], form: 'beside', shown: true, typed: 'Milk',

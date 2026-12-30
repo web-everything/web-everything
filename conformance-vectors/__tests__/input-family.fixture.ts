@@ -22,7 +22,7 @@ export const samples = [
   'makes read-only text impossible to copy', 'sends a disabled field', 'lets a disabled field take the focus',
   'draws no focus mark', 'reads an empty field as 0', 'does not pass on badInput', 'calls an empty number field wrong',
   'does not call no number wrong', 'cuts a large number to max', 'raises a small number to min',
-  'rounds a number to the step', 'does not call a number between two steps wrong',
+  'rounds a number to the step', 'leaves out the next step from between two', 'does not call a number between two steps wrong',
   'does not say what is allowed above max', 'does not say what is allowed below min',
   'does not say what is allowed between steps', 'puts its own words over the error of the page',
   'names the buttons without the label', 'names both buttons alike', 'counts the steps from 0',
@@ -41,7 +41,7 @@ type Step = {
   text?: string;
   button?: 'less' | 'more';
   key?: 'ArrowUp' | 'ArrowDown';
-  value?: string;
+  value?: string | number;
   at?: number;
   of?: string[];
 };
@@ -191,7 +191,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     let next = at + by * step;
     const along = (next - start) / step;
     if (Math.abs(along - Math.round(along)) > 1e-7) {
-      next = start + (by > 0 ? Math.floor(along) : Math.ceil(along)) * step;
+      const down = by > 0 !== is('leaves out the next step from between two');
+      next = start + (down ? Math.floor(along) : Math.ceil(along)) * step;
     }
     if (!is('adds decimals without rounding')) next = rounded(next, Math.max(decimals(step), decimals(start)));
     if (!is('steps past the ends') && ((max !== undefined && next > max) || (min !== undefined && next < min))) return;
@@ -247,7 +248,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       for (const _ of step.text!) send('input');
     } else if (step.do === 'caret') caret = step.at!;
     else if (step.do === 'set') {
-      if (!is('does not show the value the page sets')) content = step.value!;
+      if (!is('does not show the value the page sets')) content = String(step.value);
       caret = content.length;
       if (is('sends events when the page sets the value')) {
         send('input');

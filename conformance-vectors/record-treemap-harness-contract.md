@@ -70,7 +70,7 @@ record numbers written as text.
 | `unitWritten` | whether every amount written in the rows has the text of the unit with it |
 | `shares` | by record, the share of the level written in its row, in whole per cent; a row without one is not in the answer |
 | `notes` | by record, the note written in its row; a row without one is not in the answer |
-| `linkTargets` | by record, the full address that a press on the link of its row would follow; a row without a link is not in the answer |
+| `linkTargets` | by record, the full address that a press on the link of its row would follow; a row without a link is not in the answer. On the web it is read from the link's `href` and then pressed, as the Record Table's contract says of the same key: `not as pressed` and `refused, but followed` count here too, so a row with a refused link that is followed is in the answer |
 | `rowOrigins` | by record, the origin (scheme, host and port) written beside the link of its row; a row with none written is not in the answer |
 | `rowWarnings` | the records whose row says that the text of its link names another address, smallest number first |
 | `rowRefused` | the records whose row says that its link is not allowed, smallest number first |
@@ -566,6 +566,27 @@ pass every case for which it has no line.
 | links a refused address | `links/a-refused-address-leaves-a-plain-box` | `boxStops` `boxLinks` `boxKeyLinks` `boxLinkNames` `linkTargets` `rowRefused` |
 | links a refused address | `links/a-password-or-another-scheme-is-refused` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` `rowRefused` |
 | links a refused address | `links/an-object-of-another-form-is-no-link` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` `rowRefused` |
+| follows a refused address by a script | `links/a-refused-address-leaves-a-plain-box` | `linkTargets` |
+| follows a refused address by a script | `links/a-password-or-another-scheme-is-refused` | `linkTargets` |
+| follows a refused address by a script | `links/an-object-of-another-form-is-no-link` | `linkTargets` |
+| sends the press on a link elsewhere | `rows/what-a-row-says` | `linkTargets` |
+| sends the press on a link elsewhere | `table/taken-away-brings-it-back` | `linkTargets` |
+| sends the press on a link elsewhere | `links/a-refused-address-leaves-a-plain-box` | `linkTargets` |
+| sends the press on a link elsewhere | `links/a-password-or-another-scheme-is-refused` | `linkTargets` |
+| sends the press on a link elsewhere | `links/nothing-to-link-leaves-a-plain-box` | `linkTargets` |
+| sends the press on a link elsewhere | `links/an-object-of-another-form-is-no-link` | `linkTargets` |
+| sends the press on a link elsewhere | `links/a-box-that-opens-stays-what-it-is` | `linkTargets` |
+| sends the press on a link elsewhere | `links/the-link-of-a-hidden-record-is-given-nowhere` | `linkTargets` |
+| sends the press on a link elsewhere | `links/an-amount-that-is-not-known-keeps-the-link` | `linkTargets` |
+| stops the press on a link | `rows/what-a-row-says` | `linkTargets` |
+| stops the press on a link | `table/taken-away-brings-it-back` | `linkTargets` |
+| stops the press on a link | `links/a-refused-address-leaves-a-plain-box` | `linkTargets` |
+| stops the press on a link | `links/a-password-or-another-scheme-is-refused` | `linkTargets` |
+| stops the press on a link | `links/nothing-to-link-leaves-a-plain-box` | `linkTargets` |
+| stops the press on a link | `links/an-object-of-another-form-is-no-link` | `linkTargets` |
+| stops the press on a link | `links/a-box-that-opens-stays-what-it-is` | `linkTargets` |
+| stops the press on a link | `links/the-link-of-a-hidden-record-is-given-nowhere` | `linkTargets` |
+| stops the press on a link | `links/an-amount-that-is-not-known-keeps-the-link` | `linkTargets` |
 | stops on a box without a link | `words/a-box-without-words-still-leads` | `boxStops` |
 | stops on a box without a link | `room/a-window-of-320-reaches-everything` | `boxStops` |
 | stops on a box without a link | `links/a-box-that-opens-nothing-is-its-link` | `boxStops` |

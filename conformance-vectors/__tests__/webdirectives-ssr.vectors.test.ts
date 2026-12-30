@@ -187,11 +187,31 @@ describe('Web Directives SSR wire-format golden vectors (#2063)', () => {
       '<template is="if"><b title="</template>">{{a}}</b>',
       '<template is="if"></template></template><template>',
       '<template is="if"><!-- </template>',
+      '<template is="if"><textarea></template></textarea>',
+      '<template is="if"><textarea\u00a0></template></textarea></template>',
+      '<template is="if"><noscript></template></noscript>',
+      '<template is="if"><svg><![CDATA[ > </template>]]></svg>',
+      '<template is="if"><script>"</template>"</script>',
+      '<template is="if"><textarea></template>',
+      '<template is="if"><textarea></textarea x="></template></textarea></template>',
+      '<template is="if"><script></SCRIPT x="></template></script></template>',
+      '<template is="if"><script><!--<script></script></template>',
+      '<template is="if"><script><!--<script></script></template></script>',
+      '<template is="if"><svg><title></template></title></svg>',
+      '<template is="if"><math><style></template></style></math></template>',
+      '<template is="if"><textarea></textarea data-x="</template>">',
+      '<template is="if"><textarea></textarea data-x="></template>',
     ]) expect(load(input), input).toThrow(SsrWireSchemaError);
     for (const input of [
       '<template is="if" data-type="x">{{a}}</template>',
       '<template is="if"><!-- <template> -->{{a}}</template>',
+      '<template is="if"><textarea title=">"><!--</textarea>{{a}}</template>',
+      '<template is="if"><TITLE><template></title >{{a}}</template>',
+      '<template is="if"><textarea></textarea data-x="<template>">{{a}}</template>',
+      '<template is="if"><style>/* <template> </styled> */</style>{{a}}</template>',
       '<template is="if"><b title="<template>">{{a}}</b></template>',
+      '<template is="if"><p>10\u00a0€, 1\u202f000</p></template>',
+      '<template is="if"><b title="a\u00a0b">{{a}}</b></template>',
     ]) expect(load(input), input).not.toThrow();
   });
 

@@ -11,7 +11,8 @@ names that the pages give. It never asks for class names or a markup shape.
   elements are connected, and wait until the table is drawn. The page's language is `en`. The page is served over
   `https` from `https://app.example/list`, and no request has to reach another site. `width` is the width of the box in
   CSS pixels. `readerZone` is the reader's time zone, `UTC` when a case names none. Add no styles of your own. Give each
-  build its own copy of the lists.
+  build its own copy of the lists. Some lists hold what the declared type of the part does not allow, such as a text in
+  a list of readings: that is what a page may send by mistake (RV-3). A driver in a typed language hands it over unchecked.
 - `focus`: put the keyboard focus on the link in the cell of the record at place `record` (counted from zero) and the
   column `column` (its `key`).
 - `scroll`: scroll what scrolls sideways in the table as far as it goes; where nothing does, do nothing.
@@ -63,7 +64,7 @@ by column.
 | `textRead` | the expected texts that assistive technology gets from the part |
 | `noElement` | the expected element names of which the part has no element made from a host text |
 | `covered` | per record, `[used, of]` of the partial count written in its cells, or `null` |
-| `linkTargets` | per cell that has a link, the full address that a press on it would follow. On the web it is read from the property `href` of the `link` piece (RS-3), and is an empty text where that gives no address. For the page's own element it is read from the link in that element. After all other keys are read, the driver also presses each of these links with a pointer and catches the address that the browser then tries to open, in this window or another, without letting the page leave. Where that is no address, or another one than `href` gives, the entry is `not as pressed`. It presses the text of each cell with a refused link too: where the browser then tries to open an address, `refused, but followed` is added |
+| `linkTargets` | per cell that has a link, the full address that a press on it would follow. On the web it is read from the property `href` of the `link` piece (RS-3), and is an empty text where that gives no address. For the page's own element it is read from the link in that element. After all other keys are read, the driver presses with a pointer, and catches each address that the browser then tries to open, in this window or another, without letting the page leave. Refused links and the others are pressed in two runs of the case, each on a page of its own, so that no address can count for the wrong press. In the first the driver presses the text of each cell with a refused link, and watches from the start of the case until one second after the last press: if the browser tries to open any address, `refused, but followed` is added. In the second it presses each of these links, one after the other, and waits until the browser tries to open an address, at most one second: where that is no address, or another one than `href` gives, the entry is `not as pressed`. A run with nothing to press is left out. What the browser opens later than that is not seen |
 | `refusedSaid` | per record, whether visible words say that a link of the record is not allowed |
 | `originsShown` | per record, the origin (scheme, host and port) written beside its link, or `null` |
 | `warnsAddress` | whether visible words say that a link's text names another address |
@@ -82,6 +83,7 @@ by column.
 | `cellTones` | per record, the `data-tone` of each cell, `null` where a cell has none |
 | `toneSaid` | per record, the tone of its first cell when assistive technology gets words that say it with that cell (the tone word, or the implementation's wording for it), else `null` |
 | `toneSeen` | whether each cell with a tone shows a sighted reader a word or a shape for it, and two different tones do not share one |
+| `stateWords` | per record, how many `state` pieces its cell of the column with `format: status` holds |
 | `markersOutside` | in the cells that hold a `state` piece, how many `marker` pieces stand outside of it; 0 also where the tone has no shape |
 | `times` | each date or time written, in order: a date alone as `YYYY-MM-DD`, a time as `YYYY-MM-DD HH:MM`; written text in any usual form counts |
 | `saysUnknownZone` | whether visible words say that the part does not know the zone name |
@@ -112,7 +114,7 @@ by column.
 | `typed` | the text in the field where the reader typed |
 | `warned` | whether the developer was given a warning about this table |
 
-**Web only:** `noElement`, `cellTones`, `markersOutside`, `drawnInTurn`, `places`, `recordsHold`, `piecesHeld`, `foreignPieces`, `columnsMarked`,
+**Web only:** `noElement`, `cellTones`, `stateWords`, `markersOutside`, `drawnInTurn`, `places`, `recordsHold`, `piecesHeld`, `foreignPieces`, `columnsMarked`,
 `missingOn`, `noHandle`, `originOnly`, `elementsKept`, `insideLooks`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
@@ -204,7 +206,8 @@ pass every case for which it has no line.
 | shows a tone by colour alone | `tones/a-tone-is-said-and-seen` | `toneSeen` |
 | gives a tone to the eye only | `tones/a-tone-is-said-and-seen` | `toneSaid` |
 | puts the shape of a tone before the state word | `tones/the-shape-stands-in-the-state-word` | `markersOutside` |
-| gives the state word no name | `tones/the-shape-stands-in-the-state-word` | `piecesHeld` |
+| gives the state word no name | `tones/the-shape-stands-in-the-state-word` | `piecesHeld` `stateWords` |
+| names the first state word only | `tones/the-shape-stands-in-the-state-word` | `stateWords` |
 | draws only in the next frame | `values/every-record-in-the-order-given` | `drawnInTurn` |
 | draws only in the next frame | `redraw/changes-in-one-turn-are-one-redraw` | `drawnInTurn` |
 | draws a change only in the next frame | `redraw/changes-in-one-turn-are-one-redraw` | `drawnInTurn` |

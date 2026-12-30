@@ -159,11 +159,11 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
     spoken('commit/lost-text-has-its-turn', [
       send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'), send(0, 'count', '2 files', 'files'),
       ...['A', 'B', 'C', 'D', 'E', 'F', 'G'].map((name) => commit(0, `${name} dropped`, name.toLowerCase())),
-    ], ['Loading', 'A dropped', 'B dropped', 'C dropped', '9 items', 'D dropped', 'E dropped', 'F dropped', '2 files', 'G dropped']),
+    ], ['Loading', 'A dropped', 'B dropped', 'C dropped', '9 items', 'D dropped', 'E dropped', 'F dropped', '2 files', 'G dropped'], { lostAfter: 3 }),
     spoken('move/counts-toward-the-turn-of-a-lost-text', [
       send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'), commit(0, 'A dropped', 'a'),
       send(0, 'move', 'Milk at 2', 'one'), send(0, 'move', 'Eggs at 4', 'two'), send(0, 'move', 'Tea at 1', 'three'),
-    ], ['Loading', 'A dropped', 'Milk at 2', 'Eggs at 4', '9 items', 'Tea at 1']),
+    ], ['Loading', 'A dropped', 'Milk at 2', 'Eggs at 4', '9 items', 'Tea at 1'], { lostAfter: 3 }),
     spoken('commit/lost-text-turn-as-set', [
       send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
       commit(0, 'A dropped', 'a'), commit(0, 'B dropped', 'b'),

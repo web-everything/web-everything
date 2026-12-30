@@ -45,6 +45,7 @@ export const samples = [
   'sends the whole address as referrer',
   'asks for an address before it is pressed',
   'links a refused address',
+  'follows a refused address by a script', 'sends the press on a link elsewhere', 'stops the press on a link',
   'stops on a box without a link',
   'links a box without a name',
   'makes a box that opens a link instead',
@@ -611,6 +612,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     || (item.opens && is('leaves out the row link of a box that opens')) ? undefined : linkOf(tree, item.r)?.href);
   const links = alone.flatMap((item) => { const link = boxLink(tree, item); return link ? [{ item, link }] : []; });
   const rowLink = (item: (typeof items)[number]) => (linked(item) === undefined ? null : linkOf(tree, item.r));
+  const isRefused = (item: (typeof items)[number]) => Boolean(p.labels?.[item.r])
+    && tree.own(item.r).why !== 'hidden' && !rowLink(item) && resolve(p.links?.[item.r])?.refused === true;
+  /** What a press on a link opens: its address, or that it is another one or none. */
+  const pressed = (href: string) => (is('stops the press on a link') || is('sends the press on a link elsewhere') ? 'not as pressed' : href);
   const byBox = <T>(pick: (one: (typeof links)[number]) => T) => Object.fromEntries(links.map((one) => [one.item.r, pick(one)]));
   const boxLinks = is('gives a linked box to the keyboard only') ? {} : byBox((one) => one.link.href);
   const boxKeyLinks = is('gives a linked box to the pointer only') ? {} : byBox((one) => one.link.href);
@@ -747,14 +752,17 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     shares: byRecord((item) => (item.n === null || !total || !fitsInRow(item, 'share')
       ? undefined : Math.round((item.n / shareBase) * 100))),
     notes: byRecord(noted),
-    linkTargets: byRecord(linked),
+    linkTargets: byRecord((item) => {
+      const href = linked(item);
+      if (href !== undefined) return pressed(href);
+      return isRefused(item) && is('follows a refused address by a script') ? 'refused, but followed' : undefined;
+    }),
     rowOrigins: is('does not say where the link of a row leads') ? {} : byRecord((item) => {
       const link = rowLink(item);
       return link?.saysOrigin ? link.origin : undefined;
     }),
     rowWarnings: is('says nothing in the row of a text that names another address') ? [] : records((item) => rowLink(item)?.otherText === true),
-    rowRefused: is('says nothing of a refused link in the row') ? [] : records((item) => Boolean(p.labels?.[item.r])
-      && tree.own(item.r).why !== 'hidden' && !rowLink(item) && resolve(p.links?.[item.r])?.refused === true),
+    rowRefused: is('says nothing of a refused link in the row') ? [] : records(isRefused),
     readsZero: is('rounds a small amount to zero') ? records((item) => item.n !== null && item.n < 0.001) : records((item) => item.n === 0),
     announced: is('announces new amounts') && steps.some((step) => step.do === 'set'),
     rowOpens: is('gives no way in from a row') ? [] : records((item) => item.opens),

@@ -19,7 +19,7 @@ required. **Told** means given to assistive technology. **Less** and **more** ar
 - `pressLabel`: press the words of the label with a pointer.
 - `type`: the reader types that text where the cursor is, one key at a time, in the input.
 - `caret`: the reader puts the cursor after that many characters.
-- `set`: the page sets `value` to that.
+- `set`: the page sets `value` to that, a text for a text field and a number for a number field.
 - `change`: the page changes those settings; `null` takes one away. Then wait until the field is drawn.
 - `press`: press `less` or `more` with a pointer.
 - `key`: press that key in the input.
@@ -130,6 +130,10 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | raises a small number to min | `number-too-small` | `typed` `value` `invalid` `text` `descriptionHas` |
 | rounds a number to the step | `number-between-two-steps` | `typed` `value` `invalid` `text` `descriptionHas` |
 | rounds a number to the step | `steps-start-at-0-without-min-and-value` | `readings` |
+| leaves out the next step from between two | `steps-start-at-the-value-attribute` | `readings` |
+| leaves out the next step from between two | `min-starts-the-steps-before-the-value` | `readings` |
+| leaves out the next step from between two | `less-goes-to-the-step-below` | `readings` `events` |
+| leaves out the next step from between two | `steps-start-at-0-without-min-and-value` | `readings` |
 | does not call a number between two steps wrong | `number-between-two-steps` | `invalid` |
 | does not call a number between two steps wrong | `steps-start-at-the-value-attribute` | `readings` |
 | does not call a number between two steps wrong | `min-starts-the-steps-before-the-value` | `readings` |
@@ -143,6 +147,7 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | counts the steps from 0 | `less-and-more` | `readings` `value` |
 | counts the steps from 0 | `steps-start-at-the-value-attribute` | `readings` |
 | sends no events from the buttons | `less-and-more` | `events` |
+| sends no events from the buttons | `less-goes-to-the-step-below` | `events` |
 | adds decimals without rounding | `decimals-of-the-step` | `value` `typed` |
 | steps past the ends | `stops-at-the-ends` | `readings` `events` |
 | does not say that a button is at its end | `stops-at-the-ends` | `readings` |
@@ -153,6 +158,7 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | does not tell the unit | `unit-beside-the-number` | `toldHas` |
 | sends the unit with the value | `unit-beside-the-number` | `sent` |
 | starts the steps at the value attribute before min | `min-starts-the-steps-before-the-value` | `readings` |
+| starts the steps at the value attribute before min | `less-goes-to-the-step-below` | `readings` `value` `events` |
 | counts the steps from the number in the field | `steps-start-at-the-value-attribute` | `readings` |
 | counts the steps from the number in the field | `steps-start-at-0-without-min-and-value` | `readings` |
 
@@ -177,7 +183,7 @@ need a real browser; elsewhere report those cases as not run.
 | IN-8 | `read-only-sent-and-copied` `disabled-not-sent` | |
 | IN-9 | `empty-and-no-number` | an empty required number field |
 | IN-10 | `number-too-large` `number-too-small` `number-between-two-steps` `page-error-wins` | the wording of what is allowed, beyond naming the limit or the step; when the words appear |
-| IN-11 | `less-and-more` `decimals-of-the-step` `stops-at-the-ends` `arrow-keys-step` `no-steps` `steps-start-at-the-value-attribute` `min-starts-the-steps-before-the-value` `steps-start-at-0-without-min-and-value` | a press on an empty field or between two steps; a `max` that is not on a step; the arrow keys with `no-steps`; how an end is told |
+| IN-11 | `less-and-more` `decimals-of-the-step` `stops-at-the-ends` `arrow-keys-step` `no-steps` `steps-start-at-the-value-attribute` `min-starts-the-steps-before-the-value` `less-goes-to-the-step-below` `steps-start-at-0-without-min-and-value` | a press on an empty field; a `max` that is not on a step; the arrow keys with `no-steps`; how an end is told |
 | IN-12 | `scrolling-changes-nothing` | |
 | IN-13 | `unit-beside-the-number` | where beside the number the unit stands |
 | The focus is seen | `focus-is-seen` | how strong the mark is: a person looks |

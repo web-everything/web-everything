@@ -232,7 +232,7 @@ export const recordTableSuite: ConformanceVectorSuite = {
     ], { toneSaid: ['error', 'success'], toneSeen: true }),
     table('tones/the-shape-stands-in-the-state-word', [
       column('result', 'Result', ['Failed', 'Passed'], { tones: ['error', 'success'] }, { format: 'status' }),
-    ], { rows: [['Failed'], ['Passed']], cellTones: [['error'], ['success']], piecesHeld: ['state'], markersOutside: 0 }),
+    ], { rows: [['Failed'], ['Passed']], cellTones: [['error'], ['success']], piecesHeld: ['state'], stateWords: [1, 1], markersOutside: 0 }),
     table('tones/an-unknown-word-or-a-missing-value-has-no-tone', [
       column('open', 'Open', [12, null], { tones: ['urgent', 'error'] }, { format: 'number' }),
     ], { cellTones: [[null], [null]], noText: ['urgent'] }),

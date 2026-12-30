@@ -55,7 +55,7 @@ driver reads them out of the words the part wrote, in whatever form the words ha
 | `nowhere` | the expected texts that stand nowhere in what the part drew: not in a word that is seen or told, not in a name or a tooltip, not in an attribute that the part wrote. What the page itself set is not looked at |
 | `gaps` | each stretch without an entry that is said, in the order shown: `before`, the entry that comes next after the words, and `seconds`, the length said (`unknown` when the words give none). Only words that say a stretch without an entry count, whatever they are |
 | `gapsToldFirst` | the entries whose first words told are those of a gap |
-| `gapsBetween` | the entries whose gap words are seen between them and the entry before them in the list |
+| `gapsBetween` | the entries whose gap words are seen between them and the entry before them in the story, also where that one stands in the list of another day |
 | `cuts` | each statement that entries are left out, from top to bottom: `place`, `above` all entries or `below` them; `end`, whether it speaks of `older` or `newer` entries; `count`, the number it says, or `unknown` |
 | `who` | by `id`, the name said as whose entry it is, or `hidden` when the part says that the name is hidden |
 | `whoBeforeTitle` | the entries where that stands before the title |
