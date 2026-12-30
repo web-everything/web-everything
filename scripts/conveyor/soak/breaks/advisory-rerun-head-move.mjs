@@ -20,7 +20,7 @@ export default {
     const { planReconcile } = await import(pathToFileURL(join(sourceRoot, PATHS[0])).href);
     const { ADVISORY_NOTE_MARKER } = await import(pathToFileURL(join(sourceRoot, 'scripts/conveyor/advisory-round-count.mjs')).href);
     const violations = [];
-    const author = { login: 'web-everything' };
+    const author = { login: 'web-everything', type: 'Bot', id: 332649731 };
     const advisory = head => ({ author, createdAt: '2026-11-20T10:00:00Z',
       body: `${ADVISORY_NOTE_MARKER}\n\n**Verdict:** accept\n\nok\n\n---\n\nNet basis: \`${'c'.repeat(40)}..${head}\` — 1 net changed file(s) vs current main` });
     const commit = (oid, messageHeadline) => ({ oid, messageHeadline, messageBody: '', authors: [{ login: 'someone' }] });
