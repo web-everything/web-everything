@@ -160,6 +160,7 @@ describe('review: ordinary findings become follow-ups', () => {
     ['rootCause', { rootCause: CONCERN }], ['prevention', { prevention: CONCERN, preventionCaptured: true }],
     ['detail', { detail: CONCERN }], ['recheckReason', { recheckReason: CONCERN }],
     ['an unknown field', { remarks: CONCERN }], ['a nested field', { extra: { why: [CONCERN] } }],
+    ['reviewerCategory', { reviewerCategory: CONCERN, category: 'style' }],
   ])('through the reducer, a security concern named only in %s stays a bounce', (_name, over) => {
     const run = f => reduce({ correctness: { summary: 's', findings: [f] } });
     expect(run(finding()).verdict).toBe('accept');
@@ -172,6 +173,14 @@ describe('review: ordinary findings become follow-ups', () => {
     const bare = { ...v, findings: [], deferredAdvisory: [], referrals: [] };
     expect(redTeamNoWayIn({ repo, read, loopPayload: { verdict: { ...bare, securityRaised: undefined } } })).toBe(true);
     expect(redTeamNoWayIn({ repo, read, loopPayload: { verdict: bare } })).toBe(false);
+    // The same finding from an advisory seat, with the other seats clean.
+    const declaration = reviewPrOperation({ readPr: reader(), codexAdvisory: true, minNonClaudeSeats: 0 });
+    const advisory = f => declaration.steps.find(s => s.name === 'reduce').step.fn({ input: { lens: 'correctness' },
+      findings: { read, judge: CLEAN, judgeSecurity: CLEAN, judgeAdvisory: { summary: 's', findings: [f] } } });
+    expect(advisory(finding()).securityRaised).toBeFalsy();
+    const a = advisory(finding(over));
+    expect(a.securityRaised).toBe(true);
+    expect(securityMark(a)).toBe(SECURITY_MARKS.SEEN);
   });
 
   it('a claim retired on one answer keeps follow-ups off', () => {

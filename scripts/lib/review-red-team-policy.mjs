@@ -168,7 +168,7 @@ export function couldBeSecurity(f) {
 /** The same question of a finding as its reviewer wrote it, every field still on it; the lens is part of its category,
  *  as in the panel's list. Ask before the finding is shortened. PURE. */
 export const rawCouldBeSecurity = (raw, lens) => !raw || typeof raw !== 'object' || Array.isArray(raw)
-  || couldBeSecurity({ ...raw, category: raw.category ? `${lens}/${raw.category}` : lens, reviewerCategory: raw.category });
+  || couldBeSecurity({ ...raw, category: raw.category ? `${lens}/${raw.category}` : lens, reviewerCategory: [raw.reviewerCategory, raw.category] });
 
 /** The sentence a review comment's `Net basis` line carries to say whether that round raised a security finding. It is
  *  read back by we:scripts/lib/review-security-history.mjs. */

@@ -1148,6 +1148,28 @@ describe('a child of the landing job writes nothing into the job log', () => {
     expect(log).not.toContain('madeupvalue');
   });
 
+  it('the default reader of PR cards leaves a failing gh child out of the job log', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pr-cards-'));
+    try {
+      const marker = join(dir, 'called');
+      mkdirSync(join(dir, 'backlog'));
+      writeFileSync(join(dir, 'gh'), `#!/bin/sh\necho called >> '${marker}'\necho madeupword >&2\nexit 1\n`, { mode: 0o755 });
+      const module = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'land-prevention-card.mjs')).href;
+      const parent = `import { runCardDedupe } from ${JSON.stringify(module)};
+        runCardDedupe({ title: 't', digest: 'd' }, { lane: ${JSON.stringify(dir)}, readCards: () => [],
+          loadPolicy: () => ({ dedupe: true, similarity: 0.3, source: { dedupe: 'test', similarity: 'test' } }) });
+        process.stderr.write('done');`;
+      // Its own HOME and no inherited variables, so the stand-in is the only gh and no shared state is touched.
+      const log = spawnSync(process.execPath, ['--input-type=module', '-e', parent],
+        { encoding: 'utf8', env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir } }).stderr;
+      expect(existsSync(marker)).toBe(true);
+      expect(log).toContain('done');
+      expect(log).not.toContain('madeupword');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('the retraction comment is posted with the child piped', () => {
     const seen = [];
     postLandingRetraction({ repo: 'o/r', pr: '7', headSha: 'a'.repeat(40), session: 's', result: { step: 'verify', reason: 'check' } },
