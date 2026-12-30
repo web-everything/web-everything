@@ -1,8 +1,9 @@
 /** Shared size evidence and non-blocking PR admission. */
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { REVIEW_LABELS } from './review-labels.mjs';
 
 import { OPEN_PR_MAX_NON_TEST_LINES, parseNumstat, measureEntries, isTestPath } from './pr-size-accounting.mjs';
@@ -361,12 +362,21 @@ export function planGrowthTransition({ before, after }) {
   return { flag: true, crossed: false, reemit: false };
 }
 
-function fileSplitItem(fields, cwd) {
-  // Scaffold resolves its root by script location, not cwd. Use the target lane's
-  // copy so a direct pr-land caller cannot file in the dispatcher's checkout.
-  const cli = resolve(cwd, 'scripts/operations/run.mjs');
-  const output = execFileSync(process.execPath, [cli, 'file-item', ...Object.entries(fields).map(([key, value]) => `--${key}=${value}`), '--json'], {
-    cwd, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+// The filing program is this checkout's own; the target lane is only the data it works on.
+const FILE_ITEM_CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'operations', 'run.mjs');
+
+// Card numbers are shared, so only a lane of the repository that owns them files one, into its own folder.
+async function filingRoot(cwd) {
+  const { checkedFilingRoot } = await import('../operations/file-item-io.mjs');
+  return checkedFilingRoot(realpathSync.native(cwd));
+}
+
+async function fileSplitItem(fields, cwd) {
+  const lane = await filingRoot(cwd);
+  const output = execFileSync(process.execPath, [FILE_ITEM_CLI, 'file-item', ...Object.entries(fields).map(([key, value]) => `--${key}=${value}`), '--json'], {
+    cwd: lane, encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
+    // The cards belong to the target lane, so a direct pr-land caller does not file beside itself.
+    env: { ...process.env, WE_FILE_ITEM_ROOT: lane },
   });
   const filed = JSON.parse(output);
   const card = filed?.verdict;

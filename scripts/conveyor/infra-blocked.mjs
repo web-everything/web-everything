@@ -607,10 +607,10 @@ export function withInfraLock(path, fn, { staleMs = 15_000, timeoutMs = 5_000, r
 
 /** The origin repo slug (`owner/name`) of a checkout, or null. Lets the resume guard against opening a PR in the
  *  WRONG repo when a record carries a `repo` that isn't the local one (#2659 review, finding 2). */
-export function originSlugOf(cwd = INFRA_ROOT) {
+export function originSlugOf(cwd = INFRA_ROOT, { env = process.env } = {}) {
   try {
     // #x5n4zn3 — was bare (no timeout); a local config read, short budget.
-    const url = execFileSync('git', ['remote', 'get-url', 'origin'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024 * 1024 }).trim();
+    const url = execFileSync('git', ['remote', 'get-url', 'origin'], { cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000, killSignal: 'SIGKILL', maxBuffer: 256 * 1024 * 1024 }).trim();
     const m = url.match(/[:/]([^/]+\/[^/]+?)(?:\.git)?$/);
     return m ? canonicalizeSlug(m[1]) : null;
   } catch {
