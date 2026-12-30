@@ -26,7 +26,7 @@ import { writeLineSync } from '../lib/write-all-sync.mjs';
 import { resolve } from 'node:path';
 import { decideSetLabel, runReviewLabelCli, presentRemoveLabels, neutralizeCommentMarkers } from '../review-set-label.mjs';
 import { CONFLICT_FIX_COMMENT_MARKER } from './conflict-fix-round-count.mjs';
-import { AUTOMATION_LOGINS, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
+import { isAutomationAuthored, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { reviewedHeadsOf } from './mechanical-round-cap.mjs';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
 import { isHumanOperatorComment } from '../lib/operator-identity.mjs';
@@ -232,7 +232,7 @@ export function rearmWindow(comments) {
     // answered stand-down was followed by two more claims on the unchanged head) clears the window — once.
     // The documented ceremony relays explicit operator instructions under automation credentials. Trust the actual
     // allowlisted poster, as parseOperatorAnswer does; --actor and viewerDidAuthor alone never authorize a waiver.
-    const operatorPoster = answer && (isHumanOperatorComment(c) || AUTOMATION_LOGINS.includes(String(c?.author?.login ?? '').toLowerCase()));
+    const operatorPoster = answer && (isHumanOperatorComment(c) || isAutomationAuthored({ ...c, viewerDidAuthor: false }));
     const capOverride = answer?.noCodeOwed === true && overrideAvailable();
     if (wouldHonour(answer) && operatorPoster) {
       honouredAnswerAt = index;

@@ -30,7 +30,8 @@ export function defaultFetchOpenPrs({ repo = null, exec = runGhSync, readComment
   for (const pr of parsed) Object.assign(pr, { rowsComplete: false, rowsHead: null });
   // The planner's external-check exemption binds to the posting app; `gh pr list` rows carry none (live #6926).
   resolveCheckAppsByCommit({ repo, rows: parsed, exec: (_cmd, args, o) => exec(args, o) });
-  return enrichPrsWithCompleteComments(parsed, { repo, ...(readComments ? { readComments } : {}) });
+  const accounts = args => JSON.parse(String(exec(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 })));
+  return enrichPrsWithCompleteComments(parsed, { repo, accounts, ...(readComments ? { readComments } : {}) });
 }
 
 /** A missing, malformed, or non-array snapshot is an empty safe list, never another network read. */

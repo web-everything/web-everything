@@ -769,6 +769,16 @@ describe('runFixCli', () => {
   it('keeps ci-heal no-change evidence separate from review authorization with a full commit head', async () => {
     await assertCiHealNoChange('a'.repeat(40));
   });
+  it('gives the CI repair the title and body of the checked read only', async () => {
+    const head = 'a'.repeat(40), m = mk([head, head]);
+    const readPrText = vi.fn(async () => ({ title: 'CHECKED_TITLE', body: 'CHECKED_BODY', comments: [] }));
+    const readCiHeal = () => ({ title: 'RAW_TITLE', body: 'RAW_BODY', checks: [{ name: 'unit' }], jobs: [] });
+    await runFixCli([...argv, '--repair-kind=ci-heal'], { ...m.io, readComments: async () => [], readPrText, readCiHeal, appendLoopRow: vi.fn(), write: vi.fn() });
+    const prompt = m.spawn.mock.calls[0][0].prompt;
+    expect(prompt).toContain('CHECKED_TITLE');
+    expect(prompt).toContain('CHECKED_BODY');
+    expect(prompt).not.toMatch(/RAW_(TITLE|BODY)/);
+  });
   it.each(['ci-heal', 'fix'])('records a pre-lane %s refusal against the PR head', async repairKind => {
     const m = mk([]), recordRouted = vi.fn(() => ({})), appendLoopRow = vi.fn(), writeErr = vi.fn();
     const head = 'a'.repeat(40);

@@ -69,7 +69,7 @@ describe('red-team check run contract', () => {
       || /\/commits\/[a-f0-9]+\/status(?:es)?\?/.test(String(args[1] ?? ''));
     function statusGh(args, options) {
       if (args.includes('POST')) {
-        statuses.unshift({ ...JSON.parse(options.input), id: statusId++, creator: { login: 'web-everything' } });
+        statuses.unshift({ ...JSON.parse(options.input), id: statusId++, creator: { login: 'web-everything', type: 'Bot', id: 332649731 } });
         return '{}';
       }
       if (/\/statuses\?/.test(args[1])) return JSON.stringify(statuses);
@@ -201,7 +201,7 @@ describe('red-team check run contract', () => {
             const readStatuses = () => { try { return JSON.parse(readFileSync(statusesPath, 'utf8')); } catch { return []; } };
             if (args.includes('POST') && args[1].startsWith('repos/o/r/statuses/')) {
               const statuses = readStatuses();
-              statuses.unshift({ ...JSON.parse(options.input), id: statuses.length + 1, creator: { login: 'web-everything' } });
+              statuses.unshift({ ...JSON.parse(options.input), id: statuses.length + 1, creator: { login: 'web-everything', type: 'Bot', id: 332649731 } });
               writeFileSync(statusesPath, JSON.stringify(statuses));
               return '{}';
             }
@@ -667,7 +667,7 @@ describe('red-team check run contract', () => {
           if (args.includes('POST')) return '{}';
           if (!newest) throw Error('HTTP 502');
           const history = [{ id: 5, state: 'failure', context: 'red-team/publication #7', description: newest.description,
-            creator: { login: newest.login } }, { id: 4, state: 'failure', context: 'red-team/publication #8' }];
+            creator: { login: newest.login, type: 'Bot', id: newest.login === 'outsider' ? 1 : 332649731 } }, { id: 4, state: 'failure', context: 'red-team/publication #8' }];
           if (/\/status\?/.test(args[1])) return JSON.stringify({ total_count: 2, statuses: history.map(({ context, state }) => ({ context, state })) });
           return JSON.stringify(history);
         });
@@ -696,8 +696,8 @@ describe('red-team check run contract', () => {
         const ctx = 'red-team/publication #7';
         const history = [
           ...Array.from({ length: newer }, (_, i) => ({ id: 10_000 - i, state: 'success', context: 'ci/build' })),
-          { id: 50, state: 'failure', context: ctx, description: 'held: live red-team check not clear: x', creator: { login: 'web-everything' } },
-          { id: 40, state: 'success', context: ctx, creator: { login: 'web-everything' } },
+          { id: 50, state: 'failure', context: ctx, description: 'held: live red-team check not clear: x', creator: { login: 'web-everything', type: 'Bot', id: 332649731 } },
+          { id: 40, state: 'success', context: ctx, creator: { login: 'web-everything', type: 'Bot', id: 332649731 } },
           ...Array.from({ length: 120 }, (_, i) => ({ id: 38 - i, state: 'success', context: 'old' })),
         ];
         const gh = vi.fn(args => {
@@ -969,7 +969,7 @@ describe('red-team check run contract', () => {
       const path = String(args[1] ?? '');
       if (/^repos\/o\/r\/statuses\/[a-f0-9]{40}$/.test(path)) {
         if (failHold) throw Error('HTTP 503');
-        statuses.unshift({ ...JSON.parse(options.input), id: statuses.length + 1, creator: { login: 'web-everything' } });
+        statuses.unshift({ ...JSON.parse(options.input), id: statuses.length + 1, creator: { login: 'web-everything', type: 'Bot', id: 332649731 } });
         onHold(statuses);
         return '{}';
       }
@@ -1062,7 +1062,7 @@ describe('red-team check run contract', () => {
     });
     it('a retry over an already clear head clears the hold an earlier attempt left (its clear failed)', () => {
       const fake = liveGh({ initial: [run({ id: 100, output: { title: 'Policy-clear: Red team clear' } })],
-        statuses: [{ id: 1, context: api.redTeamPublicationContext(7), state: 'failure', creator: { login: 'web-everything' },
+        statuses: [{ id: 1, context: api.redTeamPublicationContext(7), state: 'failure', creator: { login: 'web-everything', type: 'Bot', id: 332649731 },
           description: 'held: live red-team check not clear: policy-clear awaiting post-publication validation' }] });
       expect(gateHold(fake.gh)).toMatchObject({ ok: false });
       expect(publish(fake.gh)).toMatchObject({ ok: true });
@@ -1075,7 +1075,7 @@ describe('red-team check run contract', () => {
       ['an already clear head (no post)', [run({ id: 100, output: { title: 'Live-check: Red team clear' } })]],
       ['a head it posts on', [run({ id: 100, conclusion: 'failure', output: { title: 'Policy-clear: Red team failed' } })]],
     ])('never clears the live helper\'s hold over its unchecked success: %s', (_name, initial) => {
-      const liveHold = { id: 1, context: api.redTeamPublicationContext(7), state: 'failure', creator: { login: 'web-everything' },
+      const liveHold = { id: 1, context: api.redTeamPublicationContext(7), state: 'failure', creator: { login: 'web-everything', type: 'Bot', id: 332649731 },
         description: 'held: live red-team check not clear: awaiting post-publication validation' };
       const fake = liveGh({ initial, statuses: [liveHold] });
       expect(publish(fake.gh)).toMatchObject({ ok: true });
@@ -1447,7 +1447,11 @@ describe('GitHub-visible red-team publication hold (commit status)', () => {
     const { evaluateRedTeamPublicationHold: evaluateAny, redTeamPublicationContext } = await import('../red-team-check-run.mjs');
     const evaluate = input => evaluateAny({ pr: 7, ...input }), context = redTeamPublicationContext(7);
     const combined = { total_count: 1, statuses: [{ context, state: 'failure' }] };
-    const bot = { login: 'web-everything[bot]' }, stranger = { login: 'someone-else' };
+    const bot = { login: 'web-everything[bot]', type: 'Bot', id: 332649731 }, stranger = { login: 'someone-else' };
+    // A success that carries our login but no account number, or another account's, releases nothing.
+    for (const creator of [{ login: 'web-everything[bot]' }, { login: 'web-everything[bot]', type: 'Bot', id: 1 }])
+      expect(evaluate({ combined, statuses: [{ id: 2, context, state: 'success', creator }, { id: 1, context, state: 'failure', creator: bot }] }))
+        .toMatchObject({ ok: false });
     expect(evaluateAny({ combined, statuses: [] })).toMatchObject({ ok: false, reason: expect.stringMatching(/PR number/) });
     expect(evaluate({ combined: { total_count: 1, statuses: [{ context: 'ci', state: 'failure' }] } })).toMatchObject({ ok: true });
     expect(evaluate({ combined, statuses: [{ id: 2, context, state: 'success', creator: bot }, { id: 1, context, state: 'failure', creator: bot }] }))
@@ -1493,7 +1497,7 @@ describe('GitHub-visible red-team publication hold (commit status)', () => {
     const { readRedTeamPublicationHoldFact, redTeamPublicationContext } = await import('../red-team-check-run.mjs');
     const context = redTeamPublicationContext(7);
     const history = [...Array.from({ length: 130 }, (_, i) => ({ id: 1000 - i, context: 'ci/build', state: 'success' })),
-      { id: 5, context, state, creator: { login } }];
+      { id: 5, context, state, creator: { login, type: 'Bot', id: 332649731 } }];
     const gh = args => {
       if (/\/status\?/.test(args[1])) return JSON.stringify({ total_count: 2, statuses: [{ context: 'ci/build', state: 'success' }, { context, state }] });
       const page = Number(/[?&]page=(\d+)/.exec(args[1])?.[1] ?? 1);
@@ -1611,7 +1615,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
       if (args.includes('POST') && appOf(options.env) !== Number(WE_APP)) throw Error('HTTP 403: Resource not accessible by integration');
       // The publication hold (commit statuses): newest first; the combined summary keeps the newest per context.
       if (/^repos\/o\/r\/statuses\//.test(path)) {
-        statuses.unshift({ ...JSON.parse(options.input), id: statuses.length + 1, creator: { login: 'web-everything' } });
+        statuses.unshift({ ...JSON.parse(options.input), id: statuses.length + 1, creator: { login: 'web-everything', type: 'Bot', id: 332649731 } });
         return '{}';
       }
       if (/\/statuses\?/.test(path)) return JSON.stringify(statuses);
@@ -1684,7 +1688,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
         if (a.includes('POST')) {
           if (options.env?.WE_GITHUB_APP_ROLE !== 'legacy' || options.env?.GH_TOKEN) throw Error('HTTP 403: Resource not accessible by integration');
           if (String(a[1]).includes('/statuses/')) {
-            statuses.unshift({ ...JSON.parse(options.input), id: statuses.length + 1, creator: { login: 'web-everything' } });
+            statuses.unshift({ ...JSON.parse(options.input), id: statuses.length + 1, creator: { login: 'web-everything', type: 'Bot', id: 332649731 } });
             return '{}';
           }
           const id = 100 + runs.length;
@@ -1745,7 +1749,7 @@ describe('WE App id resolver and the red-team writer identity (#6535 operator se
     it('clearHold posts the clear under the writer env built from the caller env (not the process env)', () => {
       const calls = [];
       const history = [{ id: 5, state: 'failure', context: 'red-team/publication #7', description: 'held: live red-team check not clear: x',
-        creator: { login: 'web-everything' } }];
+        creator: { login: 'web-everything', type: 'Bot', id: 332649731 } }];
       const run = vi.fn((a, options = {}) => {
         calls.push({ args: a, env: options.env });
         if (a.includes('POST')) return '{}';
@@ -2077,7 +2081,7 @@ describe('result recovery uses the drain sealed disposition and trusted check id
     const gh = vi.fn((args, options) => {
       const path = String(args[1] ?? '');
       if (/^repos\/o\/r\/statuses\/[a-f0-9]{40}$/.test(path)) {
-        statuses.unshift({ ...JSON.parse(options.input), id: statuses.length + 1, creator: { login: 'web-everything' } });
+        statuses.unshift({ ...JSON.parse(options.input), id: statuses.length + 1, creator: { login: 'web-everything', type: 'Bot', id: 332649731 } });
         return '{}';
       }
       if (/\/commits\/[a-f0-9]+\/statuses\?/.test(path)) return JSON.stringify(statuses);

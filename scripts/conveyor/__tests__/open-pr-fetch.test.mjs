@@ -339,7 +339,7 @@ it('implicit-repo-legacy-head-date-preserved', async () => {
   vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-11-27T00:00:00Z'));
   try {
     const { defaultFetchOpenPrs: fetch } = await import('../open-pr-fetch.mjs');
-    const pr = { number: 225, headRefOid: head, statusCheckRollup: [], comments: [{ author: { login: 'web-everything' },
+    const pr = { number: 225, headRefOid: head, statusCheckRollup: [], comments: [{ author: { login: 'web-everything', type: 'Bot', id: 332649731 },
       createdAt: '2026-11-25T12:51:49Z', body: sd.buildStandDownComment({ reason: 'needs-judgment' }) }] };
     const out = fetch({ repo: null, exec: () => JSON.stringify([pr]), readComments: () => pr.comments });
     expect(out[0].headChangedAt).toBe(new Date(date).toISOString());

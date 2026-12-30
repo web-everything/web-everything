@@ -4247,7 +4247,7 @@ describe('#6606 carried check recovered after a transient verification failure',
     const gh = (args, options) => {
       if (statusReadError && !args.includes('POST') && /\/status(?:es)?\?/.test(args[1])) throw Error('HTTP 502');
       if (args.includes('POST') && args[1].includes('/statuses/')) {
-        statuses.unshift({ ...JSON.parse(options.input), id: statusId++, creator: { login: 'web-everything' } });
+        statuses.unshift({ ...JSON.parse(options.input), id: statusId++, creator: { login: 'web-everything', type: 'Bot', id: 332649731 } });
         return '{}';
       }
       // GitHub pages both reads at 100; the combined summary holds the newest status per context.
@@ -4302,7 +4302,7 @@ describe('#6606 carried check recovered after a transient verification failure',
     try {
       v.publish({ pr, headSha: head });
       v.statuses.unshift({ id: 99, state: 'failure', context: `red-team/publication #${pr}`, description: 'held: finished round publication in progress',
-        creator: { login: 'web-everything' } });
+        creator: { login: 'web-everything', type: 'Bot', id: 332649731 } });
       expect(v.tick().rows[0]).toMatchObject({ why: 'carried red-team check republished from live evidence' });
       expect(v.statuses[0]).toMatchObject({ id: 99, state: 'failure' });
       expect(v.holdFact()).toMatchObject({ ok: false });
@@ -4312,7 +4312,7 @@ describe('#6606 carried check recovered after a transient verification failure',
     const u = world({ failCheckPosts: new Set([2]) });
     try {
       u.statuses.push({ id: 0, state: 'failure', context: `red-team/publication #${pr}`, description: 'held: started round not confirmed published',
-        creator: { login: 'web-everything' } });
+        creator: { login: 'web-everything', type: 'Bot', id: 332649731 } });
       u.publish({ pr, headSha: head });
       expect(u.statuses.map(status => `${status.id}:${status.state}`)).toEqual(['1:failure', '0:failure']);
       expect(u.tick().rows[0]).toMatchObject({ why: 'carried red-team check republished from live evidence' });
@@ -4367,7 +4367,7 @@ describe('#6606 carried check recovered after a transient verification failure',
     const v = world({ failReadAt: 0, failCheckPosts: { has: () => true } });
     try {
       v.statuses.unshift({ id: 99, state: 'failure', context: `red-team/publication #${pr}`, description: 'held: finished round publication in progress',
-        creator: { login: 'web-everything' } });
+        creator: { login: 'web-everything', type: 'Bot', id: 332649731 } });
       v.publish({ pr, headSha: head });
       expect(v.statuses[0]).toMatchObject({ state: 'failure', description: expect.stringMatching(/^held: live red-team check not clear:/) });
     } finally { rmSync(v.dir, { recursive: true, force: true }); }

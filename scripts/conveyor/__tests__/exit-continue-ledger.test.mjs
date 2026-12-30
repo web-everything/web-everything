@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 
 vi.mock('../../lib/marker-authorship.mjs', () => ({
-  OPERATOR_LOGINS: Object.freeze(['fixture-operator']),
+  // A listed operator counts only with an account number on record, so the fixture list names the recorded person.
+  OPERATOR_LOGINS: Object.freeze(['chalbert']),
   isTrustedMarkerAuthor: () => false,
 }));
 import { OPERATOR_LOGINS } from '../../lib/marker-authorship.mjs';
@@ -27,7 +28,7 @@ Bounds: +1 review round per PR for its whole life, from one recorded CONTINUE ex
 
 <!-- standing-ruling: {"version":1,"kind":"exit-continue","scope":"exit-ruling","by":1,"maxPerPr":1,"repos":["web-everything/web-everything"],"ruledAt":"2026-11-21","confirmedAt":"2026-11-29","delegate":"orchestrator","confirmerExclusion":"role"} -->`;
 const issue = (over = {}) => ({ number: 6000, state: 'OPEN', body: BODY,
-  author: { login: OPERATOR_LOGINS[0].toUpperCase() }, lastEditedAt: null, editor: null, ...over });
+  author: { login: OPERATOR_LOGINS[0].toUpperCase(), __typename: 'User', databaseId: 760299 }, lastEditedAt: null, editor: null, ...over });
 const recordBody = (over = {}, missing) => {
   const record = JSON.parse(BODY.match(/<!-- standing-ruling: (.+) -->/)[1]);
   Object.assign(record, over);
@@ -58,7 +59,7 @@ describe('Lock 1 exit-continue ruling', () => {
     expect(verifyExitContinueRuling(issue({ body }), { repo: REPO }).ok).toBe(true);
   });
   it('accepts an operator-edited issue', () => {
-    expect(verifyExitContinueRuling(issue({ lastEditedAt: '2026-11-30T10:00:00Z', editor: { login: OPERATOR_LOGINS[0] } }), { repo: REPO }).ok).toBe(true);
+    expect(verifyExitContinueRuling(issue({ lastEditedAt: '2026-11-30T10:00:00Z', editor: { login: OPERATOR_LOGINS[0], __typename: 'User', databaseId: 760299 } }), { repo: REPO }).ok).toBe(true);
   });
   it.each([
     ['null issue', null], ['non-object issue', 'issue'],

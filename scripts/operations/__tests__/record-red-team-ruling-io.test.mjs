@@ -195,7 +195,7 @@ describe('published backing cards at the production reader and release boundary'
 });
 
 // Exercise production issue verification and scope construction; only GitHub reads are offline.
-const rulingIssue = { number: 6000, state: 'OPEN', author: OP, lastEditedAt: null,
+const rulingIssue = { number: 6000, state: 'OPEN', author: { ...OP, __typename: 'User', databaseId: 760299 },lastEditedAt: null,
   body: buildStandingRulingBody({ repos: [repo], ruledAt: '2026-10-19', confirmedAt: '2026-10-20', words: 'one more round' }) };
 const verifiedScope = ({ repo: slug, pr }) => standingRulingScope({ repo: slug, pr }, {
   readRuling: () => pickStandingRuling([rulingIssue], { repo: slug }),

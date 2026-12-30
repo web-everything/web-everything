@@ -35,7 +35,7 @@ export const ghApp = (args) => execFileSyncThrottled('gh', args, {
   encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 64 * 1024 * 1024, throttle: { personalRoute: false },
 });
 
-const ISSUES = `query($owner:String!,$name:String!,$by:String!,$after:String){repository(owner:$owner,name:$name){issues(first:100,after:$after,filterBy:{createdBy:$by,states:OPEN},orderBy:{field:CREATED_AT,direction:DESC}){nodes{number state body lastEditedAt author{login} editor{login} repository{nameWithOwner}}pageInfo{hasNextPage endCursor}}}}`;
+const ISSUES = `query($owner:String!,$name:String!,$by:String!,$after:String){repository(owner:$owner,name:$name){issues(first:100,after:$after,filterBy:{createdBy:$by,states:OPEN},orderBy:{field:CREATED_AT,direction:DESC}){nodes{number state body lastEditedAt author{__typename login ... on User{databaseId}} editor{__typename login ... on User{databaseId}} repository{nameWithOwner}}pageInfo{hasNextPage endCursor}}}}`;
 /** Pages read per operator login before the read fails (100 issues each): bounded, never silently truncated. */
 export const OPERATOR_ISSUE_MAX_PAGES = 50;
 

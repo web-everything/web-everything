@@ -17,7 +17,7 @@ const marker = '🧭 standing ruling — delegated ruling preview';
 const record = (over = {}) => ({ version: 1, kind: 'ruling-preview', scope: 'preview-only', delegate: 'orchestrator', actor,
   ops: ['record-red-team-ruling'], repos: [repo], ruledAt: at, confirmedAt: at, ...over });
 const body = (over = {}) => `${marker}\n\n<!-- standing-ruling: ${JSON.stringify(record(over))} -->`;
-const issue = (over = {}) => ({ number: 6000, state: 'OPEN', repository: { nameWithOwner: repo }, author: { login: 'chalbert' },
+const issue = (over = {}) => ({ number: 6000, state: 'OPEN', repository: { nameWithOwner: repo }, author: { login: 'chalbert', __typename: 'User', databaseId: 760299 },
   lastEditedAt: null, editor: null, body: body(), ...over });
 const verify = (value) => { expect(marks.verifyPreviewDelegation).toBeTypeOf('function'); return marks.verifyPreviewDelegation(value, { repo }); };
 const refuses = previewDelegation => expect(() => planRedTeamRuling({ previewDelegation }, { repo, actor, preview: true }))
@@ -30,7 +30,11 @@ describe('delegated preview record', () => {
   });
   it('delegated preview: D5 rejects an author outside the source operator list', () => {
     expect(Object.isFrozen(authors.SOURCE_OPERATOR_LOGINS)).toBe(true);
-    expect(verify(issue({ author: { login: 'forged' } })).ok).toBe(false);
+    expect(verify(issue({ author: { login: 'forged', __typename: 'User', databaseId: 1 } })).ok).toBe(false);
+  });
+  it('a source operator login without the account number, or with another account, delegates nothing', () => {
+    for (const author of [{ login: 'chalbert' }, { login: 'chalbert', __typename: 'User', databaseId: 1 }])
+      expect(verify(issue({ author })).ok).toBe(false);
   });
   it('delegated preview: D6 rejects any edit metadata', () => {
     for (const metadata of [{ lastEditedAt: at, editor: { login: 'chalbert' } }, { lastEditedAt: at, editor: { login: 'forged' } },
@@ -60,7 +64,7 @@ describe('delegated preview record', () => {
     }
     const gh = vi.fn(() => JSON.stringify({ data: { repository: { issues: { nodes: [issue()], pageInfo: { hasNextPage: false } } } } }));
     expect(read({ readIssues: slug => io.readOperatorIssues(slug, { gh }), log: vi.fn() })).toMatchObject({ ok: true, repos: [repo] });
-    for (const field of ['repository{nameWithOwner}', 'lastEditedAt', 'editor{login}']) expect(gh.mock.calls[0][0].join(' ')).toContain(field);
+    for (const field of ['repository{nameWithOwner}', 'lastEditedAt', 'editor{__typename login ... on User{databaseId}}']) expect(gh.mock.calls[0][0].join(' ')).toContain(field);
   });
   it('delegated preview: D15 fails closed on an env override', () => {
     for (const value of ['forged', '']) {

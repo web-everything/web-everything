@@ -468,6 +468,16 @@ function handleLabelCreate(store, rest) {
 function handleOpenPrPage(store, rest) {
   const fields = [...flagValues(rest, '-f'), ...flagValues(rest, '-F')];
   const query = fields.find(v => v?.startsWith('query='))?.slice(6);
+  // The accounts behind comment logins, by node id (the ids are the ones the `--json comments` view hands out).
+  if (query?.startsWith('query($ids:[ID!]!') && query.includes('nodes(ids:$ids)')) {
+    const byId = new Map(Object.values(store.repos).flatMap(repo => Object.values(repo.prs).flatMap(pr => pr.comments.map(c => [`IC_fake_${c.id}`, c.author]))));
+    const asked = ['owner=', 'name='].map(key => fields.find(v => v.startsWith(key))?.slice(key.length));
+    const repository = asked.every(Boolean) ? { repository: { nameWithOwner: asked.join('/') } } : {};
+    return jsonResult({ data: { ...repository, nodes: fields.filter(v => v.startsWith('ids[]=')).map((v) => {
+      const account = OUR_REST_ACCOUNTS[byId.get(v.slice(6))?.login];
+      return { id: v.slice(6), author: account ? { __typename: account.type, databaseId: account.id } : { __typename: 'User', databaseId: 1 } };
+    }) } });
+  }
   if (query === 'query($q:String!,$owner:String!,$name:String!){repository(owner:$owner,name:$name){id} search(query:$q,type:ISSUE){issueCount}}') {
     const search = fields.find(v => v.startsWith('q='))?.slice(2);
     const match = search?.match(/^repo:([^\s]+) is:pr is:merged merged:>=(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/);

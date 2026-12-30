@@ -413,7 +413,7 @@ describe('gatherPrFacts red-team publication hold', () => {
     context: RED_TEAM_PUBLICATION_CONTEXT, state: 'failure' }] })];
   const history = (...statuses) => [/commits\/a{40}\/statuses\?/, JSON.stringify(statuses.map((s, i) => ({ id: statuses.length - i,
     context: RED_TEAM_PUBLICATION_CONTEXT, ...s })))];
-  const GH_HOLD_HISTORY = history({ state: 'failure', creator: { login: 'web-everything[bot]' } });
+  const GH_HOLD_HISTORY = history({ state: 'failure', creator: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 } });
 
   it.each(['check-run', 'both'])('a GitHub-visible hold outranks an older published success on a host with no drain store (%s)', source => {
     const facts = gather([GH_PR, GH_SUCCESS, GH_REMOTE_HOLD, GH_HOLD_HISTORY], { env: holdEnv(source) });
@@ -431,14 +431,14 @@ describe('gatherPrFacts red-team publication hold', () => {
   const GH_LATEST_SUCCESS = [/commits\/a{40}\/status\?/, JSON.stringify({ total_count: 1,
     statuses: [{ id: 4, context: RED_TEAM_PUBLICATION_CONTEXT, state: 'success' }] })];
   it('a hold cleared by the trusted writer passes', () => {
-    const facts = gather([GH_PR, GH_SUCCESS, GH_LATEST_SUCCESS, history({ state: 'success', creator: { login: 'web-everything[bot]' } },
-      { state: 'failure', creator: { login: 'web-everything[bot]' } })], { env: holdEnv('check-run') });
+    const facts = gather([GH_PR, GH_SUCCESS, GH_LATEST_SUCCESS, history({ state: 'success', creator: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 } },
+      { state: 'failure', creator: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 } })], { env: holdEnv('check-run') });
     expect(facts.redTeamCheck).toMatchObject({ ok: true, reason: 'red-team check run succeeded on head' });
   });
 
   it('a success posted by an untrusted token (e.g. a workflow) cannot clear the hold', () => {
     const facts = gather([GH_PR, GH_SUCCESS, GH_LATEST_SUCCESS, history({ state: 'success', creator: { login: 'github-actions[bot]' } },
-      { state: 'failure', creator: { login: 'web-everything[bot]' } })], { env: holdEnv('check-run') });
+      { state: 'failure', creator: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 } })], { env: holdEnv('check-run') });
     expect(facts.redTeamCheck).toMatchObject({ ok: false, reason: expect.stringMatching(/GitHub-visible hold/) });
   });
 
@@ -461,7 +461,7 @@ describe('gatherPrFacts red-team publication hold', () => {
     const IN_PROGRESS = JSON.stringify({ total_count: 2, check_runs: [JSON.parse(GH_SUCCESS[1]).check_runs[0],
       { id: 2, name: 'red-team', head_sha: HEAD, external_id: 'o/r#7', app: { id: 5037855 }, status: 'in_progress', conclusion: null }] });
     const facts = gather([GH_PR, [GH_SUCCESS[0], () => (++checkReads === 1 ? GH_SUCCESS[1] : IN_PROGRESS)], GH_LATEST_SUCCESS,
-      history({ state: 'success', creator: { login: 'web-everything[bot]' } }, { state: 'failure', creator: { login: 'web-everything[bot]' } })],
+      history({ state: 'success', creator: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 } }, { state: 'failure', creator: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 } })],
     { env: holdEnv('check-run') });
     expect(checkReads).toBe(2);
     expect(facts.redTeamCheck).toMatchObject({ ok: false, reason: expect.stringMatching(/in progress/) });
@@ -533,7 +533,7 @@ describe('gatherPrFacts red-team publication hold', () => {
     const writerEnv = holdEnv('check-run');
     const status = { repo: 'o/r', pr: 7, loopPayload: { findings: { read: { netBasis: { rev: HEAD } } } }, status: 'running' };
     const outage = recordRedTeamStatus(status, { env: writerEnv, log: () => {}, appWriterProbe: () => {},
-      gh: (args, opts) => { writerGh(args); github.statuses.unshift({ id: github.statuses.length + 10, creator: { login: 'web-everything[bot]' }, ...JSON.parse(opts.input) }); return ''; },
+      gh: (args, opts) => { writerGh(args); github.statuses.unshift({ id: github.statuses.length + 10, creator: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 }, ...JSON.parse(opts.input) }); return ''; },
       postCheckRun: () => ({ ok: false, reason: 'checks API unavailable' }) });
     expect(outage).toMatchObject({ published: false, reason: expect.stringContaining('GitHub-visible publication hold set') });
     const ciRules = () => [GH_PR,
@@ -548,7 +548,7 @@ describe('gatherPrFacts red-team publication hold', () => {
     expect(ci().redTeamCheck).toMatchObject({ ok: false, reason: expect.stringMatching(/GitHub-visible hold/) });
     // Publication recovers: the running check posts, the hold clears, and the in-progress check still holds.
     const recovered = recordRedTeamStatus(status, { env: writerEnv, log: () => {}, appWriterProbe: () => {},
-      gh: (args, opts) => { writerGh(args); github.statuses.unshift({ id: github.statuses.length + 10, creator: { login: 'web-everything[bot]' }, ...JSON.parse(opts.input) }); return ''; },
+      gh: (args, opts) => { writerGh(args); github.statuses.unshift({ id: github.statuses.length + 10, creator: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 }, ...JSON.parse(opts.input) }); return ''; },
       postCheckRun: ({ payload: check }) => { github.checkRuns.push({ ...check, id: github.checkRuns.length + 1, app: { id: 5037855 } }); return { ok: true }; } });
     expect(recovered).toEqual({ published: true });
     expect(github.statuses[0]).toMatchObject({ context: RED_TEAM_PUBLICATION_CONTEXT, state: 'success' });
