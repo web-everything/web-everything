@@ -257,6 +257,27 @@ export function codexShimPath(env = process.env) {
   return [CODEX_SHIM_DIR, ...rest].join(':');
 }
 
+/**
+ * The direct task's own shims: `git push` is refused there. A folder of its own, so that `codex-shims` (which other
+ * launches use too) stays as it is.
+ */
+export const CODEX_DIRECT_SHIM_DIR = join(dirname(fileURLToPath(import.meta.url)), 'codex-direct-shims');
+/** A caller with no PATH, or an empty one, still has these: the shims need the real tools behind them. */
+const SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin';
+/** The PATH of a direct-task review: the direct shims, then the caller's. */
+function codexDirectShimPath(path) {
+  const rest = String(path || SYSTEM_PATH).split(':').filter((d) => d && d !== CODEX_DIRECT_SHIM_DIR);
+  return [CODEX_DIRECT_SHIM_DIR, ...rest].join(':');
+}
+/**
+ * The PATH of a direct-task build or resume: the direct shims, then the run's shims, then the caller's. The child gets
+ * it, and so does `shell_environment_policy.set.PATH`, which is the one the model's commands get (a review sets its
+ * own PATH there too).
+ */
+export function codexDirectTaskPath(env = process.env) {
+  return codexDirectShimPath(codexShimPath({ PATH: env.PATH || SYSTEM_PATH }));
+}
+
 /** Prefer the target checkout's queue; sibling repositories use the tool checkout's copy. */
 export function heavyAdmissionCli(dir, existsFn = existsSync) {
   const cli = 'scripts/readiness/heavy-admission.mjs';
@@ -294,7 +315,9 @@ export function buildCodexDirectTaskArgv({
   for (const [what, value] of [['outputSchemaFile', outputSchemaFile], ['outputLastMessageFile', outputLastMessageFile]]) {
     if (value) assertCodexOperand(value, what);
   }
-  for (const dir of addDirs) if (dir) assertCodexOperand(dir, 'addDirs');
+  // Read once: what is given may be an iterable that can be walked only once.
+  const dirs = [...addDirs];
+  for (const dir of dirs) if (dir) assertCodexOperand(dir, 'addDirs');
   route ??= resolveCodexTaskRoute({ kind: taskKind ?? (review ? 'review' : 'worker'), size, epic, decision, care, mandatoryLens,
     model, effort: effort !== undefined || tier !== undefined ? resolveCodexEffort({ tier, effort }) : undefined, env, log: false });
   ({ model, effort } = route);
@@ -316,7 +339,7 @@ export function buildCodexDirectTaskArgv({
     argv.push('-o', outputLastMessageFile);
   }
   if (ephemeral) argv.push('--ephemeral');
-  for (const dir of addDirs) {
+  for (const dir of dirs) {
     if (typeof dir !== 'string' || !dir.trim()) {
       throw new TypeError('codex-direct-task: every entry in `addDirs` must be a non-empty path');
     }
@@ -341,13 +364,16 @@ export function buildCodexDirectTaskArgv({
     argv.push('-c', 'sandbox_workspace_write.network_access=true');
     if (writableRoots.length) argv.push('-c', `sandbox_workspace_write.writable_roots=${JSON.stringify(writableRoots)}`);
     // R650: shim dir first on the shell PATH so bare vitest/playwright/npx-vitest refuse (heavy-admission bypass).
-    argv.push('-c', `shell_environment_policy.set.PATH=${JSON.stringify(codexShimPath(env))}`);
+    argv.push('-c', `shell_environment_policy.set.PATH=${JSON.stringify(codexDirectTaskPath(env))}`);
     argv.push('-c', `shell_environment_policy.set.WE_HEAVY_ADMISSION_CLI=${JSON.stringify(heavyAdmissionCli(cwd, existsFn))}`);
     if (tempRoot) {
       for (const name of ['TMPDIR', 'TMP', 'TEMP']) {
         argv.push('-c', `shell_environment_policy.set.${name}=${JSON.stringify(tempRoot)}`);
       }
     }
+  } else {
+    // A review's commands get the refusing `git` first as well. Its read-only sandbox stays as it is.
+    argv.push('-c', `shell_environment_policy.set.PATH=${JSON.stringify(codexDirectShimPath(env.PATH))}`);
   }
   // Exec-level options precede the subcommand: resume itself does not accept -s/-C/--add-dir.
   // Reuse all routed configuration and grants rather than inheriting the user's defaults.
@@ -1155,7 +1181,7 @@ export async function runCodexDirectExec({
   route ??= resolveCodexTaskRoute({ kind: taskKind ?? (review ? 'review' : 'worker'), size, epic, decision, care, mandatoryLens, model, effort, env, log });
   const argv = buildCodexDirectTaskArgv({ env, route, cwd: dir, outputLastMessageFile, outputSchemaFile, model, effort, ephemeral, review, writableRoots, tempRoot, resumeThreadId });
   // Before anything is written or started, so a refused name leaves nothing behind.
-  const startEnv = codexStartEnv(env);
+  const startEnv = codexStartEnv(env, [], { directTask: true });
   const prompt = preflight ? `Run exactly this command once in the target checkout: ${SANDBOX_PREFLIGHT_COMMAND}\nDo not run any other command. Do not modify files. Return the command result through command execution.` : buildCodexPrompt(task, { review, policy, dir });
   writeFileSync(logFile, '', { flag: resumeThreadId ? 'a' : 'w' });
   // A resumed turn that emits no final file must not reuse an earlier completion report.
@@ -1165,7 +1191,8 @@ export async function runCodexDirectExec({
     let child;
     try {
       // Codex starts without variables it doesn't need: build and review get the listed ones only.
-      const childEnv = review ? startEnv : { ...startEnv, PATH: codexShimPath(env), ...(tempRoot ? { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot } : {}) };
+      const childEnv = review ? { ...startEnv, PATH: codexDirectShimPath(env.PATH) }
+        : { ...startEnv, PATH: codexDirectTaskPath(env),...(tempRoot ? { TMPDIR: tempRoot, TMP: tempRoot, TEMP: tempRoot } : {}) };
       child = spawnFn(cli, argv, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], detached: true, env: childEnv });
     } catch (e) {
       reject(Object.assign(new Error(`codex-direct-task: could not start \`${cli}\`: ${e.message}`, { cause: e }), { code: e.code, errno: e.errno }));

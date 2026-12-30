@@ -67,10 +67,10 @@ describe('codex shims (R650)', () => {
     const r = spawnSync(join(CODEX_SHIM_DIR, 'npx'), ['--version'], { cwd, env, encoding: 'utf8', timeout: 20000 });
     expect(r.status).toBe(0);
   });
-  it('PATH resolves the shim first, and argv sets it for non-review runs only', () => {
+  it('PATH resolves the shim first, and argv puts it on the PATH of non-review runs only', () => {
     expect(codexShimPath({ PATH: '/usr/bin' }).split(':')[0]).toBe(CODEX_SHIM_DIR);
     const base = { route: { model: 'm', effort: 'low' }, cwd: '/x', outputLastMessageFile: '/x/o', env: { PATH: '/usr/bin' } };
     expect(buildCodexDirectTaskArgv(base).join(' ')).toContain(`shell_environment_policy.set.PATH=`);
-    expect(buildCodexDirectTaskArgv({ ...base, review: true }).join(' ')).not.toContain('set.PATH');
+    expect(buildCodexDirectTaskArgv({ ...base, review: true }).join(' ')).not.toContain(CODEX_SHIM_DIR);
   });
 });

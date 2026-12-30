@@ -99,6 +99,7 @@ export const SANDBOX_BEARING_FILES = [
   'scripts/operations/scheduled-sweep.mjs',
   'scripts/operator/converge.py',
   'scripts/operator/dispatch.mjs',
+  'scripts/probes/codex-start-list-real-check.mjs',
 ];
 
 /**
