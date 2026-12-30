@@ -750,7 +750,8 @@ async function finishOwedFilings({ outbox, store, op, findFiled, findHeld, fileI
       let { key } = record;
       if (outbox.live(record.claim)) {
         // A job that hangs keeps its claim: nothing is filed twice, and a person is told once.
-        if (!record.liveAlerted && Date.parse(now()) - Date.parse(record.claim.at) > QUEUED_RECEIPT_TTL_MS
+        // A claim written before claims had a time is as old as its record at most: that time stands in for it.
+        if (!record.liveAlerted && Date.parse(now()) - Date.parse(record.claim.at ?? record.at) > QUEUED_RECEIPT_TTL_MS
           && tell({ repo, pr, head: head ?? '', kind: 'follow-up-filing-stuck', title: '',
             reason: 'a follow-up card filing has been running for more than six hours' })) outbox.alerted(key, 'liveAlerted');
         continue;
@@ -775,14 +776,15 @@ async function finishOwedFilings({ outbox, store, op, findFiled, findHeld, fileI
         const rest = decision ? split({ done: new Set(others) }) : [];
         // A card goes under the name of what is in it, never under the whole set's: the debt moves there first.
         // `left`: what no run can rebuild, moved along under a name of its own. False: the record is another's now.
+        // Findings that need several cards become a debt each; the first is filed now, the others at their own turn.
         const movedTo = (built, left) => {
-          const ident = { repo, pr, head, part: built.fingerprint, keys: built.keys };
-          if (!outbox.move(key, left ? [ident, left] : [ident])) return false;
-          key = outboxKey(ident);
+          const idents = built.map((b) => ({ repo, pr, head, part: b.fingerprint, keys: b.keys }));
+          if (!outbox.move(key, left ? [...idents, left] : idents)) return false;
+          key = outboxKey(idents[0]);
           return true;
         };
         if (rest.length === 1 && owedKeys.every((k) => rest[0].keys.includes(k))) {
-          if (!movedTo(rest[0])) continue;
+          if (!movedTo(rest)) continue;
           part = rest[0];
         }
         else {
@@ -799,16 +801,16 @@ async function finishOwedFilings({ outbox, store, op, findFiled, findHeld, fileI
           if (have.length) {
             const base = decisionOf(run) ?? runs.map(decisionOf).find(Boolean);
             const built = split({ decision: { ...base, cards: have.map((k) => found.get(k)) }, keys: have });
-            if (built.length === 1) {
-              if (!movedTo(built[0], lacking.length ? leftover : undefined)) continue;
+            if (built.length) {
+              if (!movedTo(built, lacking.length ? leftover : undefined)) continue;
               part = built[0];
             }
           } else if (outbox.has(leftover)) { outbox.move(key, [leftover]); continue; } // with its runs, tries and marks
         }
       }
       if (part && findFiled(part.input, { head, fingerprint: roundCardsFindingsFingerprint(part.cards) })) { outbox.removeIdle(key); continue; }
-      // As it stands now: a debt that moved can have joined one with more tries.
-      const owed = key === record.key ? record : outbox.list().records.find((r) => r.key === key);
+      // As it stands now: this debt can have joined one with more tries, or an earlier one of this start can have joined it.
+      const owed = outbox.list().records.find((r) => r.key === key);
       if (!owed) continue;
       if (owed.tries >= OUTBOX_MAX_TRIES) {
         if (!owed.alerted && tell({ repo, pr, head: head ?? '', kind: 'follow-up-filing-stuck', title: '',

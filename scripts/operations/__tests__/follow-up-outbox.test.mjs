@@ -700,6 +700,43 @@ describe('a debt over several findings is never paid by some of them', () => {
     expect(records().map(r => r.tries)).toEqual([3, 3]);
   });
 
+  it('a debt with its tries used up that joins one still to come in the same start is not tried there', async () => {
+    const { store } = await split(['review-pr-a', 'review-pr-gone'], { tries: 3 });
+    const [{ key, ...before }] = open().list().records;
+    await restart({ store, fileItem: filed(), resume: 'review-pr-other', publishNeedsYou: vi.fn(() => { throw new Error('not taken'); }) });
+    // The two debts it became, with no try yet and younger, and the used up one again: its turn is first.
+    for (const { key: name, ...r } of open().list().records) {
+      writeFileSync(join(dir, `${name}.json`), JSON.stringify({ ...r, tries: 0, at: new Date(Date.parse(before.at) + 1000).toISOString() }));
+    }
+    writeFileSync(join(dir, `${key}.json`), JSON.stringify(before));
+    rmSync(join(dir, 'look.cursor'), { force: true });
+    const fileItem = filed();
+    const real = open(300);
+    const claim = vi.fn((ident, runId) => real.claim(ident, runId));
+    await restart({ store, fileItem, resume: 'review-pr-other', publishNeedsYou: vi.fn(), outbox: { ...real, claim } });
+    expect(claim).not.toHaveBeenCalled();
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(records().map(r => r.tries)).toEqual([3, 3]);
+  });
+
+  it('findings that need several cards by now all get one, a card at each start', async () => {
+    const { store } = await split(['review-pr-a']);
+    const [{ key, ...record }] = open().list().records;
+    const done = store.read('review-pr-a');
+    const long = Array.from({ length: 60 }, (_, i) => ({ ...done.verdict.followUps[0], line: 100 + i, summary: `${i} ${'long words '.repeat(28)}` }));
+    store.write({ ...done, verdict: { ...done.verdict, followUps: long.slice(0, 30) } });
+    store.write({ ...done, id: 'review-pr-b', verdict: { ...done.verdict, followUps: long.slice(30) } });
+    const keys = roundCardsFindingKeys(long);
+    writeFileSync(join(dir, `${key}.json`), JSON.stringify({ ...record, runs: ['review-pr-a', 'review-pr-b'], keys }));
+    const fileItem = filed();
+    await recover(store, fileItem);
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(records().length).toBeGreaterThan(0);
+    for (let i = 0; i < 20 && records().length; i += 1) await recover(store, fileItem);
+    expect(records()).toEqual([]);
+    expect(heldBy(fileItem).flat().sort()).toEqual([...keys].sort());
+  });
+
   it.each([
     ['moving the debt', 'review-pr-gone', (take) => ({ findHeld: () => { take(); return []; } })],
     ['removing it as paid', 'review-pr-b', (take, keys) => ({ findHeld: () => { take(); return [{ identities: keys, queued: false, path: 'backlog/1-a.md' }]; } })],
@@ -1029,6 +1066,22 @@ describe('a filing that has been running for more than six hours', () => {
     expect(fileItem).not.toHaveBeenCalled();
     expect(publishNeedsYou).toHaveBeenCalledTimes(1);
     expect(publishNeedsYou.mock.calls[0][0]).toMatchObject({ repo, pr: 1234, head, kind: 'follow-up-filing-stuck' });
+  });
+
+  it('a claim from before claims had a time counts from its record', async () => {
+    const store = createMemoryRunStore();
+    processes.set(2001, 'start-job');
+    await loop({ store, fileItem: queued(2001) });
+    const [record] = records();
+    const { at: _none, ...claim } = record.claim;
+    const file = join(dir, `${outboxKey({ repo, pr: 1234, head, part: record.part })}.json`);
+    writeFileSync(file, JSON.stringify({ ...record, claim, at: new Date(Date.now() - 7 * 3600_000).toISOString() }));
+    processes = new Map([[2001, 'start-job'], [300, 'start-c']]);
+    const fileItem = filed();
+    const publishNeedsYou = vi.fn();
+    for (const id of ['review-pr-o2', 'review-pr-o3']) await restart({ store, fileItem, id, first: CLEAN, publishNeedsYou });
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(publishNeedsYou).toHaveBeenCalledTimes(1);
   });
 });
 
