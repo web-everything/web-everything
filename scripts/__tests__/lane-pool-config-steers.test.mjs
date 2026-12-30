@@ -803,22 +803,39 @@ describe('the two judgements', () => {
   const drift = (url, origin) => originDrift(listing(['remote.origin.url', url], ...fetchLines.map((l) => ['remote.origin.fetch', l])),
     { dir: '/made-up/lane', origin, fetchLines });
 
-  it('takes two spellings of one repository as one', () => {
-    expect(drift('git@example.invalid:team/tool.git', 'https://example.invalid/team/tool')).toEqual({ address: false, mapping: false });
-    expect(drift('ssh://git@example.invalid/team/tool.git', 'git@example.invalid:team/tool').address).toBe(false);
-    expect(drift('http://example.invalid/team/tool', 'https://example.invalid/team/tool').address).toBe(true);
-    expect(drift('https://example.invalid/team/other', 'https://example.invalid/team/tool').address).toBe(true);
+  it('takes two spellings of one repository on github.com as one', () => {
+    expect(drift('git@github.com:team/tool.git', 'https://github.com/team/tool')).toEqual({ address: false, mapping: false });
+    expect(drift('ssh://git@github.com/team/tool.git', 'git@github.com:team/tool').address).toBe(false);
+    expect(drift('http://github.com/team/tool', 'https://github.com/team/tool').address).toBe(true);
+    expect(drift('https://github.com/team/other', 'https://github.com/team/tool').address).toBe(true);
   });
 
   it.each([
-    ' https://example.invalid/team/tool',
-    'https://other.invalid?@example.invalid/team/tool',
-    'https://other.invalid#@example.invalid/team/tool',
-    'https://other.invalid\\@example.invalid/team/tool',
-    'https://other.invalid @example.invalid/team/tool',
-    'ssh://other.invalid?@example.invalid/team/tool',
+    ['git@example.invalid:team/tool.git', 'ssh://git@example.invalid/team/tool.git'],
+    ['ssh://git@example.invalid/team/tool.git', 'https://example.invalid/team/tool.git'],
+    ['git@example.invalid:/team/tool.git', 'git@example.invalid:team/tool.git'],
+    ['other@example.invalid:team/tool.git', 'git@example.invalid:team/tool.git'],
+    ['https://example.invalid/team/tool.git', 'https://example.invalid/team/tool'],
+  ])('on another host %s is not %s', (url, origin) => {
+    expect(drift(url, origin).address).toBe(true);
+    expect(drift(origin, url).address).toBe(true);
+    expect(drift(url, url).address).toBe(false);
+  });
+
+  it('does not take the settings of a remote named ORIGIN for origin', () => {
+    const upper = [['remote.ORIGIN.url', '/made-up/pool'], ...fetchLines.map((l) => ['remote.ORIGIN.fetch', l])];
+    expect(originDrift(listing(...upper), { dir: '/made-up/lane', origin: '/made-up/pool', fetchLines })).toEqual({ address: true, mapping: true });
+  });
+
+  it.each([
+    ' https://github.com/team/tool',
+    'https://other.invalid?@github.com/team/tool',
+    'https://other.invalid#@github.com/team/tool',
+    'https://other.invalid\\@github.com/team/tool',
+    'https://other.invalid @github.com/team/tool',
+    'ssh://other.invalid?@github.com/team/tool',
   ])('does not take %j for the pool', (url) => {
-    expect(drift(url, 'https://example.invalid/team/tool').address).toBe(true);
+    expect(drift(url, 'https://github.com/team/tool').address).toBe(true);
   });
 
   it('takes a blank at either end of a folder name as part of the name', () => {

@@ -551,17 +551,21 @@ export function namesLanePrograms(listOutput) {
     || ownSettings(listOutput).some(isForeign);
 }
 
-/** An address in a form two spellings of one repository share: the https, ssh and `user@host:path` forms compare
- *  equal, and a local path is resolved against `base`. */
+/** An address in a form two spellings of one repository share. Only on github.com are the https, ssh and
+ *  `user@host:path` forms one repository; elsewhere they can differ (`host:path` starts in the account's own folder,
+ *  `ssh://host/path` at the root), so such an address matches only itself. A local path is resolved against `base`. */
 function repositoryOf(url, base) {
   // As git holds it: a blank at either end is part of a folder's name.
   const text = String(url).replace(/\/+$/, '');
   // A host holds no `?`, `#`, backslash or blank; an address with one of them there matches only itself.
   const web = /^(https?|ssh|git):\/\/(?:[^@/?#\\\s]*@)?([^/?#\\\s]+)\/+(.*)$/i.exec(text);
   const short = !web && /^(?:[^@/:]+@)?([^/:]{2,}):(?!\/\/)\/*(.*)$/.exec(text);
-  const hit = web ? [web[1].toLowerCase(), web[2], web[3]] : short ? ['ssh', short[1], short[2]] : null;
-  // http and git carry no proof of who answers, so they match only themselves.
-  if (hit) return `${hit[0] === 'https' ? 'ssh' : hit[0]}://${hit[1].toLowerCase()}/${hit[2].replace(/\.git$/i, '')}`;
+  if (web || short) {
+    const [host, path] = web ? [web[2], web[3]] : [short[1], short[2]];
+    // http and git carry no proof of who answers, so they match only themselves too.
+    const github = host.toLowerCase() === 'github.com' && (!web || /^(https|ssh)$/i.test(web[1]));
+    return github ? `github.com/${path.replace(/\.git$/i, '')}` : `only ${text}`;
+  }
   const path = resolve(base, text.replace(/^file:\/\//i, ''));
   try { return realpathSync(path); } catch { return path; }
 }
@@ -594,7 +598,8 @@ function otherRepository(url, { dir, origin }) {
  */
 export function originDrift(listOutput, { dir, origin, fetchLines }) {
   const settings = ownSettings(listOutput);
-  const values = (name) => settings.filter(({ key }) => key.toLowerCase() === name).map(({ value }) => value);
+  // Git lists the section and the last part in lower case; the name between them keeps its case, and `ORIGIN` is another remote.
+  const values = (name) => settings.filter(({ key }) => key === name).map(({ value }) => value);
   const urls = values('remote.origin.url');
   const lines = values('remote.origin.fetch');
   return {
