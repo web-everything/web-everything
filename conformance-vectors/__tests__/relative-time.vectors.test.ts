@@ -80,6 +80,27 @@ const lines = section('## Faulty samples')
   });
 
 describe('the relative time on the model', () => {
+  it.each([
+    ['ordinary tags', '<i>soon</i>', 'soon'],
+    ['nested delimiters', 'before <i<i>>soon</i<i>> after', 'before soon after'],
+    ['unfinished tags', 'before <marker', 'before marker'],
+    ['a lone closing delimiter', 'soon > later', 'soon  later'],
+    ['encoded delimiters', '&lt;i&gt;soon&lt;/i&gt;', '&lt;i&gt;soon&lt;/i&gt;'],
+  ])('keeps %s as text and removes markup delimiters in the faulty sample', (_, inside, stripped) => {
+    const source = cases.find((v) => short(v.id) === 'markup-inside-is-words')!;
+    const vector = {
+      ...source,
+      steps: [{
+        do: 'render', now: '2026-06-15T12:00:00Z', zone: 'UTC', lang: 'en',
+        times: [{ id: 'one', attributes: { datetime: 'soon' }, inside }],
+      }],
+    };
+    expect(runVector(vector).seen).toEqual([inside]);
+    const got = runVector(vector, 'reads the words inside as markup');
+    expect(got.seen).toEqual([stripped]);
+    expect((got.seen as string[])[0]).not.toMatch(/[<>]/);
+  });
+
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(relativeTimeSuite)).not.toThrow();
     expect(conformanceSuites).toContain(relativeTimeSuite);

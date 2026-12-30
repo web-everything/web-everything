@@ -197,7 +197,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (given !== undefined && !is('does not tell of a text that is no moment')) tell(t, `datetime ${given}`);
       if (given === undefined && inside === '' && is('tells of a missing datetime with nothing inside')) tell(t, 'missing');
       let words = is('drops the words inside at no moment') ? '' : inside;
-      if (is('reads the words inside as markup')) words = words.replace(/<[^>]*>/g, '');
+      if (is('reads the words inside as markup')) {
+        // The faulty sample drops tags; also remove delimiters left by nested or unfinished tags.
+        words = words.replace(/<[^>]*>/g, '').replace(/[<>]/g, '');
+      }
       if (words === '') {
         words = lang === 'de' && !is('says not known in English only') ? 'nicht bekannt' : 'not known';
         if (is('shows a dash for no moment')) words = '—';
