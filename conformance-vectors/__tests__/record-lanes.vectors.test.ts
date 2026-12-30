@@ -36,6 +36,34 @@ describe('record lanes on the model', () => {
     expect(broken(v, runVector(v))).toEqual([]);
   });
 
+  const withLink = (link: string) => {
+    const v = cases.find((one) => short(one.id) === 'links/a-refused-link-keeps-its-label-and-says-so')!;
+    const step = v.steps[0];
+    return { ...v, steps: [{ ...step, properties: { ...(step.properties as Record<string, unknown>), links: [link] } }] };
+  };
+
+  it.each([
+    'javascript:void(0)', 'JaVaScRiPt:void(0)', 'java\nscript:void(0)',
+    'data:text/html,<script></script>', 'vbscript:msgbox(1)', 'mailto:review@example.invalid',
+    'ftp://other.example/shifts/7', 'custom:record',
+    'https://someone@other.example/shifts/7', 'https://:secret@other.example/shifts/7',
+  ])('refuses %s and detects a script following it', (link) => {
+    const v = withLink(link);
+    expect(runVector(v)).toMatchObject({ linkTargets: [], originsShown: [null], rowLabels: ['Cover'] });
+    expect(runVector(v, 'follows a refused address by a script').linkTargets).toEqual(['refused, but followed']);
+  });
+
+  it.each([
+    ['/shifts/7', 'https://app.example/shifts/7'],
+    ['//other.example/shifts/7', 'https://other.example/shifts/7'],
+    ['http://other.example/shifts/7', 'http://other.example/shifts/7'],
+    ['HTTPS://other.example/shifts/7', 'https://other.example/shifts/7'],
+  ])('opens the allowed web address %s', (link, target) => {
+    const v = withLink(link);
+    expect(runVector(v).linkTargets).toEqual([target]);
+    expect(runVector(v, 'follows a refused address by a script').linkTargets).toEqual([target]);
+  });
+
   it('every faulty sample has a line, and every line a faulty sample', () => {
     expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
   });

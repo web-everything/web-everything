@@ -164,7 +164,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     let target: string | null = null;
     let origin: string | null = null;
     let refused = false;
-    let barred = false; // an address that is refused, and that a browser could open
+    let barred = false; // an address refused by the web-scheme and credentials checks
     const link = p.links?.[r.place];
     if ((label !== null || (hidden && is('links the address of a hidden label'))) && link !== null && link !== undefined && link !== '') {
       if (link === false) refused = !is('drops a refused link without a word');
@@ -172,7 +172,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         const url = new URL(link as string, PAGE);
         const web = url.protocol === 'https:' || url.protocol === 'http:';
         const user = url.username !== '' || url.password !== '';
-        barred = (web && user) || (!web && url.protocol !== 'javascript:');
+        barred = !web || user;
         if ((web || is('links a script address')) && (!user || is('links an address with a user name'))) {
           target = url.href;
           if (url.origin !== PAGE.origin && url.origin !== 'null' && !is('leads away without showing where')) origin = url.origin;

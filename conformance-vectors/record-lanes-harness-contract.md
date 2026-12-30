@@ -133,6 +133,7 @@ pass every case for which it has no line.
 | links a script address | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
 | links a script address | `links/a-refused-address-is-not-followed` | `linkTargets` |
 | links an address with a user name | `links/a-refused-address-is-not-followed` | `linkTargets` `originsShown` |
+| follows a refused address by a script | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
 | follows a refused address by a script | `links/a-refused-address-is-not-followed` | `linkTargets` |
 | follows a refused address by a script | `links/a-refused-link-keeps-its-label-and-says-so` | `linkTargets` |
 | sends the press on a link elsewhere | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
