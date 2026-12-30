@@ -109,7 +109,7 @@ describe('review-job red-team skip settlement', () => {
       findings: [{ summary: 'the button loses edits', category: 'logic', impactIfUnfixed: 'broken', confirmedByRecheck: true, recheckReason: 'confirmed' }],
     }) }];
     const f = fixture({ status: 'skipped', policy: 'no-way-in' });
-    Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [] });
+    Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [], securityRaised: false });
     Object.assign(f.loopPayload.findings.read, { repo, degraded: false, diffScored: true, hasReferralRecord: false, hadSecurityFinding: false,
       diffText: 'diff --git a/blocks/button/button.ts b/blocks/button/button.ts\n+x\n', netChangedFiles: ['blocks/button/button.ts'], netBasis: { rev: head, scored: true } });
     const readWitness = () => readRecoveryWitness({ ...key, readScorecards: () => [] });
@@ -171,7 +171,7 @@ describe('review-job red-team skip settlement', () => {
     const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), CONVEYOR_STATE_ROOT: root, WE_RED_TEAM_SKIP_NO_WAY_IN: '1' };
     const posted = [];
     const f = fixture({ status: 'skipped', policy: 'no-way-in', reason: 'red team skipped: no-way-in' });
-    Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [] });
+    Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [], securityRaised: false });
     Object.assign(f.loopPayload.findings.read, { repo, degraded: false, diffScored: true, hasReferralRecord: false, hadSecurityFinding: false,
       diffText: 'diff --git a/blocks/button/button.ts b/blocks/button/button.ts\n+x\n', netChangedFiles: ['blocks/button/button.ts'],
       netBasis: { rev: head, scored: true } });
@@ -195,7 +195,7 @@ describe('review-job red-team skip settlement', () => {
     const readEvidence = () => readDrainRedTeamEvidence({ ...key, list: () => [], readScorecards: () => [] });
     const production = createReviewJobIo({ env, readEvidence, readSeatRecords: () => [], readWitness: k => readRecoveryWitness({ ...k, env, readScorecards: () => [] }) });
     const f = fixture({ status: 'skipped', policy: 'no-way-in', reason: 'red team skipped: no-way-in' });
-    Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [] });
+    Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [], securityRaised: false });
     Object.assign(f.loopPayload.findings.read, { repo, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true,
       netChangedFiles: ['blocks/button/button.ts'], netBasis: { rev: head, scored: true } });
     f.io.redTeamStatus = production.redTeamStatus;

@@ -240,6 +240,7 @@ import { CITATION_SCOPES, DISPOSITIONS, VERDICTS, scopeFindingsToCitedFiles } fr
 import { normalizeFinding as normalizeOneFinding } from '../lib/jury-core.mjs';
 // Card 5469 — the scoped re-review rule's "did this finding hold the live verdict" test (pure).
 import { findingHeldVerdict } from '../lib/review-round-rules.mjs';
+import { roundCardsFindingKeys } from '../lib/review-loop-policy.mjs';
 import { renderPanelComment } from '../lib/review-render.mjs';
 // #xwp8ioh — the SAME predicate `we:scripts/review-set-label.mjs` enforces at the write side (#2953), imported
 // rather than restated, so the read side and the write side cannot drift into two answers (#2644).
@@ -3015,8 +3016,11 @@ export function reviewPrOperation({
         const skippedSeats = [];
         // Asked of each finding as written, before any step below shortens it; the verdict carries the answer.
         let securityRaised = false;
+        // A seat that gave no findings list did not say "no".
+        let everyListGiven = true;
         for (const seat of seats) {
           const answer = seat.answer && typeof seat.answer === 'object' ? seat.answer : {};
+          everyListGiven &&= Array.isArray(answer.findings);
           securityRaised ||= Array.isArray(answer.findings) && answer.findings.some((f) => rawCouldBeSecurity(f, seat.lens));
           if (answer.skipped && !ADVISORY_SEAT_STEPS.includes(seat.step)) {
             throw new Error(`blocked-on-infra: mandatory seat ${seat.step} skipped; retry when the provider recovers`);
@@ -3175,10 +3179,12 @@ export function reviewPrOperation({
         // Ruling review.fastUntilRelease20261226, patch 2 — on a change with no way in, cosmetic and degraded findings,
         // missing tests and owed prevention are accepted now and repaired afterwards. A referral about a missing test
         // alone, and not held, is dropped (only when the list is used: follow-ups or `changes`); any other referral goes as today.
+        // Left out when unsaid: every reader needs an explicit `false`.
+        const securityAnswer = securityRaised || everyListGiven ? { securityRaised } : {};
         const noWayIn = [VERDICTS.CHANGES, VERDICTS.ACCEPT, VERDICTS.PREVENTION_OUTSTANDING].includes(panelVerdict)
           && readRedTeamProbes({ env: process.env }).value.skipNoWayIn === true
           && followUpOnly({ repo: read.repo, read, referrals,
-            verdict: { verdict: panelVerdict, lenses, findings, deferredAdvisory, securityRaised } })
+            verdict: { verdict: panelVerdict, lenses, findings, deferredAdvisory, ...securityAnswer } })
           // Only a stored history that is proven clean lets the lighter rule apply; unreadable or missing holds.
           && !redTeamMayHaveBrokenPr({ pr: read.pr, repo: read.repo });
         const referred = noWayIn ? referrals.filter((r) => !(missingTestOnly(r.original) && !holdsNoWayIn(r.original))) : referrals;
@@ -3189,7 +3195,9 @@ export function reviewPrOperation({
           && !basis.some(holdsNoWayIn);
         const judged = followUp ? VERDICTS.ACCEPT : panelVerdict;
         // A dropped referral's finding may have left `findings` (a later round's card suggestion); it is still carded.
-        const cardKey = (f) => JSON.stringify([f.file, f.line, f.summary]);
+        // The filing's own key (place, lens, kind), plus the words and the guard still owed: each is its own line.
+        const cardKey = (f) => JSON.stringify([roundCardsFindingKeys([f])[0], f.summary,
+          f.preventionCaptured === true ? '' : f.prevention ?? '']);
         const carded = new Set(findings.map(cardKey));
         const followUps = [...findings];
         for (const { seat, original } of referrals.filter((r) => !referred.includes(r))) {
@@ -3211,8 +3219,8 @@ export function reviewPrOperation({
           // Every lone-answer retirement on this head, held or not; `acceptHeld` says it is the only reason for `needs-human`.
           ...(retiredOnOneAnswer.length ? { uncorroboratedRetirements: retiredOnOneAnswer } : {}),
           ...(acceptHeld ? { acceptHeld: true } : {}),
-          // Read by the comment's mark and the red-team exemption; only ever set, never `false`.
-          ...(securityRaised ? { securityRaised: true } : {}),
+          // Read by the comment's mark and the red-team exemption; both need an explicit `false`.
+          ...securityAnswer,
           // #4815 — the confirmation turn's recorded outcomes (`reproduced` / `not-reproduced`, never `failed`) for the referral
           // record, and the claims it turned into advisory notes. Both absent when no tool-less seat made a qualifying claim, so a
           // run without one is byte-identical to before.

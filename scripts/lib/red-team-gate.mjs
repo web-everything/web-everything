@@ -57,6 +57,17 @@ const FINDING_RE = /^(\d+)\. \[(\*\*confirmed\*\*|not confirmed|unverifiable)\] 
 // Include repeated/mixed Markdown emphasis; a closing underscore is a word character, so also allow it at the boundary.
 const FINDING_SHAPED_RE = /^\s*\d+\s*[.)]\s*\[\s*[*_]*\s*(?:confirmed|not confirmed|unverifiable)(?:\b|_)/i;
 const SUB_RE = /^ {3}- (Scenario|Re-check): (.*)$/;
+/**
+ * The sub-lines of `renderRedTeamComment` that the strict readers accept, and no other. `Security class:` is left out on
+ * purpose: a finding that is open today makes the comment count.
+ */
+export const RED_TEAM_SUB_LINES = Object.freeze([
+  /^ {3}- (?:Scenario|Re-check|Files read): [^\r\n]*$/,
+  /^ {3}- Class: [^\r\n]+? → (?:fix-now|defer-card)(?: \(basis: [^\r\n]*\))?$/,
+  /^ {3}- Also class: [a-z-]+(?:, [a-z-]+)*$/,
+  /^ {3}- Security: (?:possible|none)$/,
+]);
+export const isRedTeamSubLine = line => RED_TEAM_SUB_LINES.some(re => re.test(line));
 // The reason excludes every control and line/paragraph separator, so a line other readers split never counts as one.
 const POLICY_CLEAR_LINE_RE = /^Red team not required on this head: [^\p{Cc}\p{Zl}\p{Zp}]*[^\s\p{Cc}][^\p{Cc}\p{Zl}\p{Zp}]*$/u;
 // Any reviewed-sha marker the shared parser reads (full or abbreviated, any case), and a case variant of the marker
@@ -76,6 +87,7 @@ export function parseRedTeamComment(body) {
   if (!m) return null;
   const findings = [];
   const shapedLines = [];
+  let repeatedSecurity = false;
   for (const line of text.split('\n')) {
     if (FINDING_SHAPED_RE.test(line) && !FINDING_RE.test(line)) shapedLines.push(line.trim());
     const f = FINDING_RE.exec(line);
@@ -92,6 +104,14 @@ export function parseRedTeamComment(body) {
     }
     if (line === '   - Security class: security-reachable-today' && findings.length)
       findings.at(-1).securityReachableToday = true;
+    // The writer's answer from the full text; the text shown here may be cut.
+    const asked = /^ {3}- Security: (.*)$/.exec(line);
+    // A second line never takes a yes back: two of them, like any word but "none", count as possible.
+    if (asked && findings.length) {
+      const again = findings.at(-1).couldBeSecurity !== undefined;
+      repeatedSecurity ||= again;
+      findings.at(-1).couldBeSecurity = again || asked[1] !== 'none';
+    }
     const also = /^ {3}- Also class: ([a-z-]+(?:, [a-z-]+)*)$/.exec(line);
     if (also && findings.length) findings.at(-1).alsoClasses = also[1].split(', ').filter(c => FINDING_CLASSES.includes(c));
     const classification = /^ {3}- Class: (.*?) → (?:fix-now|defer-card)(?: \(basis: (.*)\))?$/.exec(line);
@@ -105,6 +125,8 @@ export function parseRedTeamComment(body) {
   const parsed = { pr: Number(m[1]), rev: m[2].toLowerCase(), findings };
   // Non-enumerable: it only keys the digest and must not change the parsed shape callers compare or serialise.
   Object.defineProperty(parsed, 'shapedLines', { value: shapedLines, enumerable: false });
+  // A finding with two Security lines is not the writer's shape: the strict readers refuse it.
+  Object.defineProperty(parsed, 'repeatedSecurity', { value: repeatedSecurity, enumerable: false });
   // A marker identifies a review; it does not prove that a review finished. Preserve completion
   // metadata without changing the serialized findings contract or the result digest.
   const verdict = /^Advisory only:.* · recorded verdict `(accept|changes|needs-human)`\.$/m.exec(text)?.[1];

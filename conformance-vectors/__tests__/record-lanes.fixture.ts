@@ -3,6 +3,7 @@
  * a driver observe, or what a part with one named fault would. It proves no driver.
  */
 import type { ConformanceVector } from '../schema.js';
+import { asTheContractSays, cellsFollowed, type Runs } from './refused-presses.js';
 
 /** The faulty samples, by the words of their line in the harness contract. */
 export const samples = [
@@ -23,8 +24,10 @@ export const samples = [
   'shows a name that was to be hidden', 'hides the rows from assistive technology with the drawing',
   'leaves the tone word out of the row',
   'drops the counts when there is no lane', 'shows a tone by colour alone on the mark', 'marks an unknown tone word',
-  'leads away without showing where', 'drops a refused link without a word', 'links a script address', 'links an address with a user name',
-  'follows a refused address by a script', 'sends the press on a link elsewhere', 'stops the press on a link',
+  'leads away without showing where', 'drops a refused link without a word', 'says nothing of an address it will not link',
+  'links a script address', 'links an address with a user name',
+  'follows a refused address by a script', 'follows a refused address on a later press only',
+  'sends the press on a link elsewhere', 'stops the press on a link',
   'reads a label as markup',
   'gives the marks no name', 'uses a name of its own without x-', 'marks the missing reason on the words only',
   'finds records by their place', 'folds the rows again after a redraw', 'gives the part that takes the focus no name',
@@ -49,7 +52,9 @@ const TIME = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2
 /** What the clock of a faulty part says. */
 const NOW = Date.parse('2026-12-01T00:00:00Z');
 
-export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+export function runVector(
+  vector: ConformanceVector, fault?: Sample, runs: Runs = asTheContractSays,
+): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
   const step = steps[0];
   const set = steps.find((s) => s.do === 'set');
@@ -176,7 +181,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         if ((web || is('links a script address')) && (!user || is('links an address with a user name'))) {
           target = url.href;
           if (url.origin !== PAGE.origin && url.origin !== 'null' && !is('leads away without showing where')) origin = url.origin;
-        }
+        } else refused = !is('drops a refused link without a word') && !is('says nothing of an address it will not link');
       }
     }
 
@@ -267,12 +272,17 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /** What a press on a link opens: its address, or that it is another one or none. */
   const pressed = (href: string) => (is('stops the press on a link') || is('sends the press on a link elsewhere') ? 'not as pressed' : href);
 
+  /** The refused links that a driver sees followed, by their place. */
+  const refusedAt = rows.flatMap((r, i) => (!r.target && (r.refused || r.barred) ? [i] : []));
+  const followed = cellsFollowed(refusedAt, runs, (before) => is('follows a refused address by a script')
+    || (before > 0 && is('follows a refused address on a later press only')));
+
   return {
     rowLabels: rows.map((r) => r.label),
     reasonsSaid: rows.flatMap((r) => (r.missing ? [is('takes every missing label for no value') ? 'none' : r.missing] : [])),
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
-    linkTargets: rows.flatMap((r) => (r.target ? [pressed(r.target)]
-      : (r.refused || r.barred) && is('follows a refused address by a script') ? ['refused, but followed'] : [])),
+    linkTargets: rows.flatMap((r, i) => (r.target ? [pressed(r.target)]
+      : followed.has(i) ? ['refused, but followed'] : [])),
     originsShown: rows.map((r) => r.origin),
     refusedSaid: rows.map((r) => r.refused),
     leftOut: counts,

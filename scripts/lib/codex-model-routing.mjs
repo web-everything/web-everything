@@ -17,6 +17,7 @@
  * Effort movement was mixed; on Astra, low == medium on that probe.
  */
 import { isAbsolute, resolve } from 'node:path';
+import { readBotLogins } from './github-app-identity.mjs';
 
 /**
  * IDENTITY, not a clamp: codex-judge-spawn's old clamp to `high` silently downgraded explicit levels.
@@ -41,6 +42,72 @@ export const CODEX_OUTSIDE_ACCESS_OFF = Object.freeze([
   '--ignore-user-config', '-c', 'mcp_servers={}',
 ]);
 
+/** A value that Codex reads as a value: text that does not start like an option. */
+const isOperand = (value) => typeof value === 'string' && value !== '' && !value.startsWith('-');
+
+/** PURE. Refuse a path or a name that would be read as an option. The message never repeats the value. */
+export function assertCodexOperand(value, what) {
+  if (!isOperand(value)) throw new TypeError(`codex start: \`${what}\` must not start with a dash; Codex was not started`);
+  return value;
+}
+
+/** What a caller may add to `codex exec`. Bare words first, then each option that takes a value, with the check on it. */
+const CALLER_FLAGS = new Set(['--json', '--skip-git-repo-check', '--ephemeral']);
+const LIST_FLAGS = new Set(['--strict-config', '--ignore-user-config']);
+const CALLER_OPTIONS = Object.freeze({
+  '-m': isOperand, '--model': isOperand, '-o': isOperand, '--output-last-message': isOperand, '--output-schema': isOperand,
+  '-s': (value) => value === 'read-only' || value === 'workspace-write',
+  '-c': (value) => Object.keys(CODEX_EFFORT_MAP).some((effort) => value === `model_reasoning_effort=${effort}`),
+});
+
+/**
+ * Codex's other subcommands of `exec`. Of those a start takes `resume` only, so these are refused as a bare word, save
+ * after `resume` and its id or after `--`.
+ */
+const REFUSED_SUBCOMMANDS = new Set(['review', 'fork', 'help']);
+
+/**
+ * PURE. The one check for arguments a caller hands to `codex exec`, after the shared list: they may not undo or widen
+ * it. Only what is written above passes, in the spelling written there, plus prompts, `resume` with its id, and
+ * anything after `--`. Returns the arguments without the flags the list already holds. A refusal gives the position
+ * only, never the text.
+ */
+export function checkedCodexExecArgs(args) {
+  const out = [];
+  const refuse = (i) => { throw new TypeError(`codex start: argument ${i + 1} after \`exec\` is not one a start takes; Codex was not started`); };
+  const bareWords = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (typeof arg !== 'string') refuse(i);
+    if (arg === '--') return [...out, ...args.slice(i)];
+    if (LIST_FLAGS.has(arg)) continue;
+    if (Object.hasOwn(CALLER_OPTIONS, arg)) {
+      if (!CALLER_OPTIONS[arg](args[i + 1])) refuse(i);
+      out.push(arg, args[++i]);
+    } else if (arg === '-' || !arg.startsWith('-')) {
+      if (REFUSED_SUBCOMMANDS.has(arg) && !(bareWords[0] === 'resume' && bareWords.length > 1)) refuse(i);
+      bareWords.push(arg);
+      out.push(arg);
+    } else if (CALLER_FLAGS.has(arg)) out.push(arg);
+    else refuse(i);
+  }
+  return out;
+}
+
+/** Settings every start gives git inside a run. A caller's own `GIT_CONFIG_*` variables are never taken over. */
+const GIT_PINS = [['core.fsmonitor', 'false'], ['commit.gpgSign', 'false'], ['core.attributesFile', '/dev/null']];
+const pinnedSettingsEnv = (pins) => Object.freeze(Object.fromEntries([
+  ['GIT_CONFIG_COUNT', String(pins.length)],
+  ...pins.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]]),
+  ['GIT_NO_REPLACE_OBJECTS', '1'],
+]));
+export const CODEX_GIT_PINS_ENV = pinnedSettingsEnv(GIT_PINS);
+/**
+ * The same with the repository's hooks off, for the direct task only (card 4674). Every other start keeps the hooks the
+ * work folder is set up with.
+ */
+export const CODEX_DIRECT_GIT_PINS_ENV = pinnedSettingsEnv([['core.hooksPath', '/dev/null'], ...GIT_PINS]);
+
 /**
  * Names that make a tool stricter, with the only values they are handed on with. The one table for every start;
  * read it through `envValueToHandOn`. A name with no value here is never handed on: the preferences file would count
@@ -53,6 +120,8 @@ export const STRICT_ENV_VALUES = Object.freeze({
   WE_LANE_HOLD: ['enforce'], WE_LANE_AHEAD_EQUIVALENCE: ['every'],
   WE_JUDGE_ACTOR: ['judge:r10'], WE_JUDGE_ACTOR_ENABLED: ['true'],
   WE_PLATFORM_PREFERENCES_FILE: [], WE_GUARD_ORIGIN: [],
+  // It can hold App settings. A parent's `none` reaches the child as a bot list: see `pinnedBotLoginsEnv`.
+  WE_DELIVERY_IDENTITY: [],
 });
 
 /**
@@ -67,13 +136,16 @@ export const STRICT_ENV_LIMITS = Object.freeze({
 
 /**
  * A list of logins, cut to our own accounts. All ours: the value as it is, so the child reads what its caller reads.
- * Else our entries as written, or `,`, which names nobody. A cut list is never '', which stands for the default list.
+ * Else our entries as written, or `nobody`: what the list's reader takes for a list with no account in it. By default
+ * `,`. A cut list is never '', which stands for the default list.
  */
-function ownLogins(value, isOurs) {
+function ownLogins(value, isOurs, nobody = ',') {
   const entries = String(value).split(',').map((s) => s.trim()).filter(Boolean);
   const ours = entries.filter((entry) => isOurs(entry.toLowerCase()));
-  return ours.length === entries.length ? value : ours.join(',') || ',';
+  return ours.length === entries.length ? value : ours.join(',') || nobody;
 }
+/** Our own bot accounts, with or without `[bot]`. */
+const isOurBot = (login) => STRICT_ENV_LIMITS.botLogins.includes(login.replace(/\[bot\]$/, ''));
 /** Names whose strict values are not a fixed list. Each gives the value to hand on, or `undefined`. */
 const STRICT_ENV_TESTS = Object.freeze({
   // A hold at least as long as the built-in one.
@@ -81,8 +153,11 @@ const STRICT_ENV_TESTS = Object.freeze({
   // No account beyond the built-in one. A list with no login in it trusts nobody, and the child must read the same.
   // Set at all, it also switches the delegation off.
   WE_OPERATOR_LOGINS: (value) => ownLogins(value, (login) => STRICT_ENV_LIMITS.operatorLogins.includes(login)),
-  // No bot beyond our own, with or without `[bot]`.
-  WE_AUTOMATION_LOGINS: (value) => ownLogins(value, (login) => STRICT_ENV_LIMITS.botLogins.includes(login.replace(/\[bot\]$/, ''))),
+  // No bot beyond our own.
+  WE_AUTOMATION_LOGINS: (value) => ownLogins(value, isOurBot),
+  // The same, for the list read when the one above is unset or empty. Its reader drops empty entries and takes a list
+  // of none for the built-in one, so here nobody is a login that no account can have: it starts with a dash.
+  WE_DELIVERY_BOT_LOGINS: (value) => ownLogins(value, isOurBot, '-nobody'),
 });
 
 /**
@@ -95,7 +170,7 @@ export const CHECK_ENV_NAMES = Object.freeze([
   'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
   'WE_AUTOMATION_LOGINS', 'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR','WE_JUDGE_ACTOR_ENABLED',
   'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
-  'WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS',
+  'WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', 'WE_DELIVERY_BOT_LOGINS',
 ]);
 /** Names that hold a folder. The child may work elsewhere, so a relative one is handed on as an absolute path. */
 const FOLDER_ENV_NAMES = Object.freeze([
@@ -120,6 +195,20 @@ export function envValueToHandOn(name, value, cwd = process.cwd()) {
   const plain = String(value).trim().toLowerCase();
   if (STRICT_ENV_VALUES[name].includes(plain)) return plain;
   return name === 'WE_DISPATCH_SUPERVISION_ENFORCE' && !['', '0', 'false', 'off'].includes(plain) ? value : undefined;
+}
+
+const pinnedToNoRoleApps = (env) => String(env?.WE_DELIVERY_IDENTITY ?? '').trim().toLowerCase() === 'none';
+
+/**
+ * A parent with `WE_DELIVERY_IDENTITY=none` reads no role bots, and the child would read them again. So a parent with no
+ * bot list of its own in the environment hands on the one it reads itself, a configured list included, cut to our bots
+ * as the table above cuts a list it does have. `process.env` counts too, as it does for the reader of the real settings.
+ */
+export function pinnedBotLoginsEnv(env, { read } = {}) {
+  if (!pinnedToNoRoleApps(env) && !pinnedToNoRoleApps(process.env)) return {};
+  if (String(env.WE_DELIVERY_BOT_LOGINS ?? '').split(',').some((s) => s.trim())) return {};
+  const own = readBotLogins({ env: { ...env, WE_DELIVERY_IDENTITY: 'none' }, ...(read ? { read } : {}) });
+  return { WE_DELIVERY_BOT_LOGINS: STRICT_ENV_TESTS.WE_DELIVERY_BOT_LOGINS(own.join(',')) };
 }
 
 /** The variables a Codex start gets from its caller. Anything else is left behind. */
@@ -148,18 +237,20 @@ const OWN_PASS_NAMES = Object.freeze(['WE_HEAVY_SESSION', 'WE_HEAVY_DISPATCH_KIN
  * in `WE_CODEX_PASS_ENV` (commas between them). A name that may never pass, or a list that is not one of names, refuses
  * the start. An entry that is not a name is not repeated in the message, since it could be a value put there by mistake.
  */
-export function codexStartEnv(env = process.env, also = []) {
+export function codexStartEnv(env = process.env, also = [], { directTask = false } = {}) {
   const extra = String(env.WE_CODEX_PASS_ENV ?? '').split(',').map((name) => name.trim()).filter(Boolean);
   const refuse = (why) => { throw new TypeError(`codex start: WE_CODEX_PASS_ENV ${why}; Codex was not started`); };
   if (extra.filter((name) => !OWN_PASS_NAMES.includes(name)).length > PASS_ENV_MAX) refuse(`holds more than ${PASS_ENV_MAX} names`);
   extra.forEach((name, i) => {
     if (!ENV_NAME.test(name)) refuse(`entry ${i + 1} is not a variable name`);
-    if (NEVER_PASSED.test(name)) refuse(`names ${name}, which is never passed on`);
+    if (NEVER_PASSED.test(name)) refuse(`entry ${i + 1} is a name that is never passed on`);
   });
   const names = [...CODEX_START_ENV_ALLOWLIST, ...also, ...extra.filter((name) => name !== 'WE_CODEX_PASS_ENV')];
   // The strict table holds also when WE_CODEX_PASS_ENV asks for the name.
   const handedOn = names.map((name) => [name, envValueToHandOn(name, env[name])]);
-  return Object.fromEntries(handedOn.filter(([, value]) => value !== undefined));
+  const kept = handedOn.filter(([name, value]) => value !== undefined && !name.startsWith('GIT_CONFIG'));
+  const pins = directTask ? CODEX_DIRECT_GIT_PINS_ENV : CODEX_GIT_PINS_ENV;
+  return { ...Object.fromEntries(kept), ...pinnedBotLoginsEnv(env), ...pins };
 }
 
 /** Backward-compatible caller effort rungs. Explicit effort takes precedence over tier. */

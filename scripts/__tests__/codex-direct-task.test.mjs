@@ -59,6 +59,8 @@ import {
 } from '../codex-direct-task.mjs';
 
 import * as gateBudgets from '../codex-direct-task.mjs';
+import { CODEX_DIRECT_GIT_PINS_ENV } from '../lib/codex-model-routing.mjs';
+import { CODEX_DIRECT_SHIM_DIR } from '../codex-direct-task.mjs';
 
 const GATE_CAPABILITIES = "flags.local === true; flags['run-ceiling-ms']; flags['wait-ms']; WE_HEAVY_TIMEOUT_CANCEL_WAIT_MS";
 
@@ -149,10 +151,13 @@ describe('buildCodexDirectTaskArgv — pure argv for agentic/workspace-write mod
   });
 
   it('#4665 leaves read-only argv unchanged even when edit roots are supplied', () => {
-    const argv = buildCodexDirectTaskArgv({ cwd: '/lane', review: true, writableRoots: ['/lane/.git'], tempRoot: '/tmp/job' });
-    expect(argv).toEqual(buildCodexDirectTaskArgv({ cwd: '/lane', review: true }));
+    const env = { PATH: '/usr/bin:/bin' };
+    const argv = buildCodexDirectTaskArgv({ cwd: '/lane', env, review: true, writableRoots: ['/lane/.git'], tempRoot: '/tmp/job' });
+    expect(argv).toEqual(buildCodexDirectTaskArgv({ cwd: '/lane', env, review: true }));
     expect(flagValue(argv, '-s')).toBe('read-only');
-    expect(argv.some((v) => /sandbox_workspace_write|shell_environment_policy/.test(v))).toBe(false);
+    // The one setting a review's commands get is their PATH, with the refusing `git` first.
+    expect(argv.filter((v) => /sandbox_workspace_write|shell_environment_policy/.test(v)))
+      .toEqual([`shell_environment_policy.set.PATH=${JSON.stringify(`${CODEX_DIRECT_SHIM_DIR}:${env.PATH}`)}`]);
   });
 
   it('always carries exec, --json, workspace-write sandbox, and -C, never a positional prompt', () => {
@@ -1588,6 +1593,7 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
     const dir = mkdtempSync(join(tmpdir(), 'we-codex-permissions-test-'));
     weCheckout(dir);
     const allocated = [];
+    vi.stubEnv('WE_DELIVERY_IDENTITY', ''); // the suite's pin would add a bot list to the start
     const env = { PATH: '/usr/bin:/bin', HOME: dir, LANE_POOL_ROOT: join(dir, 'pool override'), TMPDIR: '/old/tmp' };
     const execFn = (bin, args) => args.includes('--absolute-git-dir') ? join(dir, 'metadata') : args.includes('rev-parse') ? 'sha' : '';
     try {
@@ -1595,12 +1601,13 @@ describe('runCodexDirectExec / codexDirectTask — the orchestrator, over an inj
         const { fn: spawnFn, seen } = fakeSpawn('{}\n');
         await codexDirectTask({ dir, task: 't', review, env, execFn, spawnFn, stream: false });
         if (review) {
-          expect(seen.opts.env).toEqual(env);
+          expect(seen.opts.env).toEqual({ ...env, ...CODEX_DIRECT_GIT_PINS_ENV, PATH: `${CODEX_DIRECT_SHIM_DIR}:${env.PATH}` });
           expect(flagValue(seen.argv, '-s')).toBe('read-only');
-          expect(seen.argv.some((v) => /sandbox_workspace_write|shell_environment_policy/.test(v))).toBe(false);
+          expect(seen.argv.filter((v) => /sandbox_workspace_write|shell_environment_policy/.test(v)))
+            .toEqual([`shell_environment_policy.set.PATH=${JSON.stringify(seen.opts.env.PATH)}`]);
         } else {
           const root = seen.opts.env.TMPDIR;
-          expect(Object.keys(seen.opts.env).filter((name) => !CODEX_BUILD_ENV_ALLOWLIST.includes(name))).toEqual([]);
+          expect(Object.keys(seen.opts.env).filter((name) => !CODEX_BUILD_ENV_ALLOWLIST.includes(name) && !Object.hasOwn(CODEX_DIRECT_GIT_PINS_ENV, name))).toEqual([]);
           expect(allocated).not.toContain(root);
           allocated.push(root);
           expect(statSync(root).isDirectory()).toBe(true);

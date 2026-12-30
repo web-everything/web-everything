@@ -5,10 +5,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { codexDirectTask, runCodexDirectExec, cliExitCode, codexBuildEnv, CODEX_BUILD_ENV_ALLOWLIST } from '../codex-direct-task.mjs';
+import { codexDirectTask, runCodexDirectExec, cliExitCode, codexBuildEnv, CODEX_BUILD_ENV_ALLOWLIST, startDetachedJob, buildCodexDirectTaskArgv } from '../codex-direct-task.mjs';
 import { classifySession } from '../operations/session-role.mjs';
 import { isDaemonCaller } from '../lib/github-auth-policy.mjs';
 
@@ -20,6 +20,19 @@ const OUTSIDE_ACCESS_OFF = [
   '--ignore-user-config', '-c', 'mcp_servers={}',
 ];
 
+/** The git settings every start gets, written out so that a change to them shows up as a red test. */
+const SHARED_PINS = {
+  GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: 'false',
+  GIT_CONFIG_KEY_1: 'commit.gpgSign', GIT_CONFIG_VALUE_1: 'false',
+  GIT_CONFIG_KEY_2: 'core.attributesFile', GIT_CONFIG_VALUE_2: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1',
+};
+/** The direct task's: the same, with the repository's hooks off (card 4674). */
+const PINS = {
+  GIT_CONFIG_COUNT: '4', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null',
+  GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'commit.gpgSign', GIT_CONFIG_VALUE_2: 'false',
+  GIT_CONFIG_KEY_3: 'core.attributesFile', GIT_CONFIG_VALUE_3: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1',
+};
+
 const WAYS = [
   ['build', {}],
   ['review', { review: true }],
@@ -27,7 +40,8 @@ const WAYS = [
 ];
 
 let dir;
-beforeEach(() => { vi.stubEnv('WE_BUILD_SELF_REVIEW_ENABLED', 'false'); dir = mkdtempSync(join(tmpdir(), 'made-up-codex-')); });
+// The suite pins the identity to `none`, which adds a bot list to a start; these tests are about the other names.
+beforeEach(() => { vi.stubEnv('WE_DELIVERY_IDENTITY', ''); vi.stubEnv('WE_BUILD_SELF_REVIEW_ENABLED', 'false'); dir = mkdtempSync(join(tmpdir(), 'made-up-codex-')); });
 afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
 
 /**
@@ -134,6 +148,7 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     ['WE_AUTOMATION_LOGINS', 'web-everything', 'web-everything'], ['WE_AUTOMATION_LOGINS', '', ''],
     ['WE_AUTOMATION_LOGINS', 'web-everything,web-everything[bot]', 'web-everything,web-everything[bot]'],
     ['WE_OPERATOR_LOGINS', 'made-up-person', ','], ['WE_OPERATOR_LOGINS', 'chalbert,made-up-person', 'chalbert'],
+    ['WE_DELIVERY_BOT_LOGINS', 'made-up-bot', '-nobody'], ['WE_DELIVERY_BOT_LOGINS', 'web-everything,made-up-bot', 'web-everything'],
     ['WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', 'made-up-name', 'made-up-name'],
   ])('%s=%s goes on as %s, asked for by name or not', async (name, value, handed) => {
     for (const asks of [{}, { WE_CODEX_PASS_ENV: name }]) {
@@ -197,7 +212,7 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     const seenEnv = environment();
     // XPC_SERVICE_NAME is left out: macOS itself may give a started program one.
     for (const name of Object.keys(STRICTER).filter((n) => n !== 'XPC_SERVICE_NAME')) expect(seenEnv, name).not.toHaveProperty(name);
-    expect(codexBuildEnv({ PATH: '/usr/bin:/bin' })).toEqual({ PATH: '/usr/bin:/bin' });
+    expect(codexBuildEnv({ PATH: '/usr/bin:/bin' })).toEqual({ PATH: '/usr/bin:/bin', ...SHARED_PINS });
   });
 
   it.each(WAYS)('%s: WE_CODEX_PASS_ENV passes further names on, and is not passed on itself', async (_way, options) => {
@@ -212,10 +227,10 @@ describe('codex-direct-task runs without web search and connected apps', () => {
   it.each([
     'GH_TOKEN', 'Client_Secret', 'DB_PASSWORD', 'AWS_CREDENTIALS', 'MADE_UP_API_KEY', 'SSH_AUTH_SOCK', 'SSH_AGENT_PID',
     'PASSWD', 'DB_PASSWD', 'AUTH', 'MADE_UP_AUTH_FILE', 'GH_PAT', 'PAT_VALUE', 'DATABASE_URL', 'Proxy_Url',
-  ])('a build refuses to start when asked to pass %s, naming it', async (name) => {
+  ])('a build refuses to start when asked to pass %s, giving its position', async (name) => {
     const { cli } = madeUpCodex('nothing-is-refused');
     const env = { PATH: '/usr/bin:/bin', WE_CODEX_PASS_ENV: `FINE,${name}` };
-    await expect(run(cli, { env })).rejects.toThrow(new RegExp(`names ${name}, which is never passed on`));
+    await expect(run(cli, { env })).rejects.toThrow(/entry 2 is a name that is never passed on/);
     expect(() => readFileSync(join(dir, 'starts.jsonl'))).toThrow();
   });
 
@@ -248,7 +263,7 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     await expect(codexDirectTask({
       task: 'made-up task', ...(hasDir ? { dir } : { repoRoot: dir }), gate: 'none', stream: false, log: false, logFile,
       env: { PATH: '/usr/bin:/bin', HOME: dir, WE_CODEX_PASS_ENV: 'GH_TOKEN' }, mkTempDir, execFn, installDeps: false,
-    })).rejects.toThrow(/names GH_TOKEN, which is never passed on/);
+    })).rejects.toThrow(/entry 1 is a name that is never passed on/);
     expect(mkTempDir).not.toHaveBeenCalled();
     expect(execFn).not.toHaveBeenCalled();
     expect(readFileSync(logFile, 'utf8')).toBe('earlier log');
@@ -269,7 +284,7 @@ describe('codex-direct-task runs without web search and connected apps', () => {
       'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
       'WE_AUTOMATION_LOGINS', 'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR','WE_JUDGE_ACTOR_ENABLED',
       'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
-      'WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS',
+      'WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', 'WE_DELIVERY_BOT_LOGINS',
     ]);
   });
 
@@ -278,7 +293,7 @@ describe('codex-direct-task runs without web search and connected apps', () => {
       try { codexBuildEnv({ WE_CODEX_PASS_ENV: name }); return false; } catch { return true; }
     });
     expect(refused).toEqual(['WE_GH_AUTH_PERSONAL_FALLBACK', 'WE_GITHUB_AUTH']);
-    for (const name of refused) expect(codexBuildEnv({ [name]: 'made-up-secret' }), name).toEqual({});
+    for (const name of refused) expect(codexBuildEnv({ [name]: 'made-up-secret' }), name).toEqual(SHARED_PINS);
   });
 
   it.each(WAYS)('%s: a setting in the user\'s config file has no say', async (_way, options) => {
@@ -312,5 +327,70 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     expect(report.exitCode).toBe(1);
     expect(report.lastMessage).toBeNull();
     expect(cliExitCode(report)).toBe(1);
+  });
+
+  it.each(WAYS)('%s: the git settings are the start\'s own, never the caller\'s', async (_way, options) => {
+    const asked = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_VALUE_9'];
+    const { cli, environment } = madeUpCodex('nothing-is-refused', [...Object.keys(PINS), ...asked]);
+    const env = {
+      PATH: '/usr/bin:/bin', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'http.extraHeader', GIT_CONFIG_VALUE_0: `made-up-${randomUUID()}`,
+      GIT_CONFIG_PARAMETERS: "'core.pager=cat'", GIT_CONFIG_GLOBAL: '/made-up/gitconfig', GIT_CONFIG_VALUE_9: 'made-up',
+      GIT_NO_REPLACE_OBJECTS: '0', WE_CODEX_PASS_ENV: asked.join(','),
+    };
+    expect((await run(cli, { ...options, env })).code).toBe(0);
+    expect(environment()).toEqual(PINS);
+  });
+
+  it('a value pasted where a name belongs is never repeated', () => {
+    const made = `made_up_secret_${randomBytes(16).toString('hex')}`;
+    const error = (() => { try { codexBuildEnv({ WE_CODEX_PASS_ENV: `FINE,${made}` }); } catch (e) { return e; } return null; })();
+    expect(error.message).toMatch(/entry 2 is a name that is never passed on/);
+    expect(`${error.message}${error.stack}`).not.toContain(made);
+  });
+
+  it.each([['outputSchemaFile', { outputSchemaFile: '-cweb_search="live"' }], ['cwd', { dir: '--enable' }]])(
+    'a %s that reads as an option starts nothing', async (what, more) => {
+      const { cli, starts } = madeUpCodex('nothing-is-refused');
+      await expect(run(cli, more)).rejects.toThrow(new RegExp(`\`${what}\` must not start with a dash`));
+      expect(starts).toThrow();
+    });
+
+  it.each(['outputSchemaFile', 'outputLastMessageFile', 'addDirs'])('the arguments are not built with a %s that reads as an option', (what) => {
+    const value = what === 'addDirs' ? ['/made-up/dir', '--made-up'] : '--made-up';
+    expect(() => buildCodexDirectTaskArgv({ cwd: '/made-up/work', env: { PATH: '/usr/bin:/bin' }, [what]: value }))
+      .toThrow(new RegExp(`\`${what}\` must not start with a dash`));
+  });
+
+  it('directories given by a single-use iterable are all granted', () => {
+    function* dirs() { yield '/made-up/one'; yield '/made-up/two'; }
+    const argv = buildCodexDirectTaskArgv({ cwd: '/made-up/work', env: { PATH: '/usr/bin:/bin' }, addDirs: dirs() });
+    expect(argv.filter((_arg, i) => argv[i - 1] === '--add-dir')).toEqual(['/made-up/one', '/made-up/two']);
+  });
+
+  it('an output schema file that reads as an option stops a detached start before any folder, file or child', async () => {
+    const jobsDir = join(dir, 'jobs');
+    const spawnFn = vi.fn();
+    await expect(startDetachedJob({ args: ['--detach', '--task=made-up', '--output-schema-file=--made-up'], jobsDir, spawnFn,
+      env: { PATH: '/usr/bin:/bin' } })).rejects.toThrow(/`output-schema-file` must not start with a dash/);
+    expect(spawnFn).not.toHaveBeenCalled();
+    expect(existsSync(jobsDir)).toBe(false);
+  });
+
+  it('a refused name stops a detached start before any folder, file or child', async () => {
+    const jobsDir = join(dir, 'jobs');
+    const spawnFn = vi.fn();
+    await expect(startDetachedJob({ args: ['--detach', '--task=made-up'], jobsDir, spawnFn,
+      env: { PATH: '/usr/bin:/bin', WE_CODEX_PASS_ENV: 'MADE_UP_TOKEN' } })).rejects.toThrow(/entry 1 is a name that is never passed on/);
+    expect(spawnFn).not.toHaveBeenCalled();
+    expect(existsSync(jobsDir)).toBe(false);
+  });
+
+  it('a folder that reads as an option stops a detached start before any folder, file or child', async () => {
+    const jobsDir = join(dir, 'jobs');
+    const spawnFn = vi.fn();
+    await expect(startDetachedJob({ args: ['--detach', '--task=made-up', '--dir=--enable'], jobsDir, spawnFn,
+      env: { PATH: '/usr/bin:/bin' } })).rejects.toThrow(/`dir` must not start with a dash/);
+    expect(spawnFn).not.toHaveBeenCalled();
+    expect(existsSync(jobsDir)).toBe(false);
   });
 });

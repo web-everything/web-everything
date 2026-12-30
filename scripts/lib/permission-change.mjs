@@ -87,6 +87,7 @@ export const SANDBOX_BEARING_FILES = [
   'scripts/gemini-direct-task.mjs',
   'scripts/lib/agy-review-juror.mjs',
   'scripts/lib/antigravity-judge-spawn.mjs',
+  'scripts/lib/codex-model-routing.mjs',
   'scripts/lib/gh-app-shim.mjs',
   'scripts/lib/isolation-provider.mjs',
   'scripts/lib/permission-change.mjs',
@@ -98,6 +99,7 @@ export const SANDBOX_BEARING_FILES = [
   'scripts/operations/scheduled-sweep.mjs',
   'scripts/operator/converge.py',
   'scripts/operator/dispatch.mjs',
+  'scripts/probes/codex-start-list-real-check.mjs',
 ];
 
 /**

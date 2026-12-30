@@ -20,10 +20,11 @@
  *      `.git/config`, so pointing `core.hooksPath` at `/dev/null` (not a directory — git finds no hook file
  *      under it and silently treats every hook as absent) via this env disables hooks for EVERY git command
  *      that inherits it, even one a worker's own re-write of `.git/config` tries to re-enable. Apply it to
- *      every subprocess the run script ITSELF runs in the lane (commit, gate, resolve, push, …) — NOT to the
- *      worker or checker process (#4291 advisory review): a hook the worker plants and then runs itself gains
- *      it nothing, while the override would switch off the repo's own `.githooks/pre-push` main-push guard — a
- *      guard against a worker's MISTAKE (not a security boundary: a hostile worker can bypass any hook).
+ *      every subprocess the run script ITSELF runs in the lane (commit, gate, resolve, push, …). The run script
+ *      does not put it on the worker or checker launcher (#4291 advisory review). A Codex run through
+ *      `codex-direct-task.mjs` has hooks off anyway, set by that start itself (card 4674), with `git push`
+ *      refused in its shims. Other starts keep the repo's own `.githooks/pre-push` main-push guard — a guard
+ *      against a worker's MISTAKE (not a security boundary: any hook can be bypassed).
  *   2. DETECTION + CLEANUP — {@link resetHookSurface} (force a known-clean baseline before a worker ever runs,
  *      so a PREVIOUS dispatch's leftovers in a reused pooled lane are never silently inherited) and
  *      {@link snapshotHookSurface}/{@link hookSurfaceChanged} (did anything change while the worker ran? loudly

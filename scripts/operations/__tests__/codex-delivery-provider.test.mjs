@@ -89,7 +89,7 @@ describe('buildCodexDeliveryArgv — the fresh-spawn shape', () => {
       '-c', 'permissions={locked={extends=":workspace",filesystem={"/Users/x/workspace/webeverything/**"="deny"}}}',
       '-c', 'default_permissions=locked',
       '-c', 'project_doc_max_bytes=0',
-      'BUILD',
+      '--', 'BUILD',
     ]);
   });
 
@@ -136,6 +136,19 @@ describe('buildCodexDeliveryArgv — the fresh-spawn shape', () => {
     expect(() => buildCodexDeliveryArgv({ prompt: 'B', cwd: LANE, denyPaths: DENY, effort: 'turbo' })).toThrow(/`effort`/);
     expect(() => buildCodexDeliveryArgv({ prompt: 'B', cwd: LANE, denyPaths: [] })).toThrow(/denyPaths/);
   });
+
+  it.each(['cwd', 'resumeThreadId'])('refuses a %s that reads as an option', (what) => {
+    expect(() => buildCodexDeliveryArgv({ prompt: 'B', cwd: LANE, denyPaths: DENY, [what]: '--made-up' }))
+      .toThrow(new RegExp(`\`${what}\` must not start with a dash`));
+  });
+
+  it.each(['review', 'resume', 'help', 'fork', '- a bullet', '--made-up'])('the prompt `%s` is prompt text, fresh and resumed', (prompt) => {
+    for (const resume of [{}, { resumeThreadId: 'tid' }]) {
+      const argv = buildCodexDeliveryArgv({ prompt, cwd: LANE, denyPaths: DENY, ...resume });
+      expect(argv.slice(-2)).toEqual(['--', prompt]);
+      expect(argv.indexOf('--')).toBe(argv.length - 2);
+    }
+  });
 });
 
 describe('buildCodexDeliveryArgv — the resume shape', () => {
@@ -151,7 +164,7 @@ describe('buildCodexDeliveryArgv — the resume shape', () => {
       '-c', 'permissions={locked={extends=":workspace",filesystem={"/Users/x/workspace/webeverything/**"="deny"}}}',
       '-c', 'default_permissions=locked',
       '-c', 'project_doc_max_bytes=0',
-      'FIX THE GATE',
+      '--', 'FIX THE GATE',
     ]);
   });
 
@@ -252,7 +265,7 @@ describe('the delivery agent starts with the listed variables only', () => {
   });
 
   it('refuses to start when asked to pass a name that never passes', async () => {
-    await expect(environmentOf({ WE_CODEX_PASS_ENV: 'MADE_UP_TOKEN' })).rejects.toThrow(/names MADE_UP_TOKEN, which is never passed on/);
+    await expect(environmentOf({ WE_CODEX_PASS_ENV: 'MADE_UP_TOKEN' })).rejects.toThrow(/entry 1 is a name that is never passed on/);
   });
 });
 

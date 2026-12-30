@@ -16,7 +16,7 @@ import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODEX_START_ENV_ALLOWLIST, STRICT_ENV_LIMITS, codexStartEnv, envValueToHandOn } from '../lib/codex-model-routing.mjs';
 import { CODEX_SPAWN_ENV_ALLOWLIST } from '../lib/codex-judge-spawn.mjs';
 import { BUILT_IN_LANE_HOLD_SETTINGS } from '../lib/lane-lease.mjs';
@@ -37,6 +37,8 @@ const ALSO = [
   'scripts/operations/coordination-root.mjs', 'scripts/lib/marker-authorship.mjs', 'scripts/lib/policy-cascade.mjs',
   'scripts/conveyor/fix-procedure.mjs', 'scripts/lib/git-identity.mjs', 'scripts/lib/lane-lease.mjs',
 ];
+/** Further readers whose direct imports are read too: what they decide comes partly from there. */
+const WITH_IMPORTS = ['scripts/lib/marker-authorship.mjs'];
 
 /** Read by a guard or beside one, and not handed on. */
 const NOT_HANDED_ON = {
@@ -48,6 +50,8 @@ const NOT_HANDED_ON = {
   'only shortens a wait': ['WE_GUARD_LOCK_WAIT_MS'],
   'for another operating system': ['USERPROFILE'],
   'card numbering, not a check on what a run may do': ['WE_CARD_NUMBERING_MODE', 'WE_CARD_LEDGER_AUTH', 'WE_CARD_LEDGER_SHADOW'],
+  'sign-in setup of the GitHub App: a start gets none of it': ['WE_GITHUB_APP_ID', 'WE_GITHUB_APP_INSTALLATION_ID', 'WE_GITHUB_APP_PRIVATE_KEY_PATH', 'WE_GITHUB_APP_KEY_DIR'],
+  'can name further Apps and bot logins, and also chooses who signs in': ['WE_DELIVERY_IDENTITY'],
 };
 
 const IMPORT = /(?:^|\n)\s*(?:import|export)\b[^;'"]*?from\s*['"](\.[^'"]+)['"]|import\(\s*['"](\.[^'"]+)['"]\s*\)/g;
@@ -71,7 +75,7 @@ function namesIn(text) {
 const source = (file) => readFileSync(join(ROOT, file), 'utf8');
 function scanned() {
   const files = new Set([...GUARDS, ...ALSO]);
-  for (const file of GUARDS) {
+  for (const file of [...GUARDS, ...WITH_IMPORTS]) {
     for (const match of source(file).matchAll(IMPORT)) {
       const loaded = relative(ROOT, join(ROOT, dirname(file), match[1] || match[2]));
       if (existsSync(join(ROOT, loaded))) files.add(loaded);
@@ -86,6 +90,10 @@ function variablesRead() {
 }
 
 describe('every variable a guard reads reaches the child', () => {
+  // The suite pins the identity to `none`, which gives a start the pinned bot list; these rows are about a caller that
+  // is not pinned. The pinned caller is in `../lib/__tests__/codex-model-routing.test.mjs`.
+  beforeEach(() => vi.stubEnv('WE_DELIVERY_IDENTITY', ''));
+  afterEach(() => vi.unstubAllEnvs());
   const read = variablesRead();
   const left = Object.values(NOT_HANDED_ON).flat();
 
@@ -96,6 +104,8 @@ describe('every variable a guard reads reaches the child', () => {
     for (const name of ['WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_AUTOMATION_LOGINS']) {
       expect([...read.keys()], name).toContain(name);
     }
+    // Read only in a file that a listed reader imports.
+    expect([...read.keys()]).toContain('WE_DELIVERY_BOT_LOGINS');
   });
 
   it.each([
@@ -171,6 +181,41 @@ describe('every variable a guard reads reaches the child', () => {
       return { names, emails, emailDomains };
     };
     expect(list(child)).toEqual(list(parent));
+  });
+
+  it.each(['made-up-name', 'made-up@made-up.example', '@made-up.example'])('%j in one category leaves every configured placeholder of the child refused', (value) => {
+    const settings = { gitIdentityPlaceholders: { extraNames: ['configured name'], extraEmails: ['ci@configured.io'], extraEmailDomains: ['configured.lan'] } };
+    const child = codexStartEnv({ WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: value });
+    const { names, emails, emailDomains } = resolveGitIdentityPlaceholders({ env: child, readSettings: () => ({ settings }) });
+    expect(names).toContain('configured name');
+    expect(emails).toContain('ci@configured.io');
+    expect(emailDomains).toContain('configured.lan');
+  });
+
+  /** Our own bot logins, both spellings. */
+  const OUR_BOTS = OUR_ACCOUNTS.filter((a) => a.type === 'Bot').flatMap((a) => [a.login, `${a.login}[bot]`]);
+  const ours = (logins) => logins.filter((login) => OUR_BOTS.includes(login)).sort();
+  const BOT_VALUES = [undefined, '', ' , ', 'made-up-bot', 'plateau-reviewer[bot]', 'web-everything, made-up-bot'];
+
+  it.each(BOT_VALUES.flatMap((automation) => BOT_VALUES.map((delivery) => [automation, delivery])))(
+    'the child trusts the bots its caller trusts, never more: WE_AUTOMATION_LOGINS %j, WE_DELIVERY_BOT_LOGINS %j', (automation, delivery) => {
+      const parent = { PATH: process.env.PATH, HOME: process.env.HOME,
+        ...(automation === undefined ? {} : { WE_AUTOMATION_LOGINS: automation }),
+        ...(delivery === undefined ? {} : { WE_DELIVERY_BOT_LOGINS: delivery }) };
+      const before = botList(parent);
+      const after = botList(codexStartEnv(parent));
+      expect(ours(after)).toEqual(ours(before));
+      // Anything else the child lists is nobody: a login cannot start with a dash.
+      expect(after.filter((login) => !OUR_BOTS.includes(login) && !login.startsWith('-'))).toEqual([]);
+    });
+
+  it.each([
+    ['made-up-bot', '-nobody'], ['made-up-bot,other-made-up[bot]', '-nobody'], ['web-everything, made-up-bot', 'web-everything'],
+    ['', ''], [' , ', ' , '], ['Plateau-Reviewer[Bot]', 'Plateau-Reviewer[Bot]'], ['-nobody', '-nobody'],
+  ])('a delivery bot list %j reaches the child as %j, also from a child to its own child', (value, handed) => {
+    const child = codexStartEnv({ WE_DELIVERY_BOT_LOGINS: value });
+    expect(child.WE_DELIVERY_BOT_LOGINS).toBe(handed);
+    expect(codexStartEnv(child).WE_DELIVERY_BOT_LOGINS).toBe(handed);
   });
 
   const FOLDER_NAMES = ['OPERATION_COMPLETIONS_DIR', 'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR', 'WE_OPERATIONS_DIR'];

@@ -30,7 +30,7 @@ order shown. A list "per lane" has one entry per lane that the part lists, in or
 | `rowLabels` | per row, the label as written, or `null` where it is said to be missing or unreadable |
 | `reasonsSaid` | the reason that the visible words of each row without a label give, in order: `hidden`, `unknown`, `none` (no value) or `unreadable` |
 | `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws |
-| `linkTargets` | per row that has a link, the full address that a press on it would follow. On the web it is read from the link's `href` and then pressed, as the Record Table's contract says of the same key: `not as pressed` and `refused, but followed` count here too |
+| `linkTargets` | per row that has a link, the full address that a press on it would follow. On the web it is read from the link's `href` and then pressed, as the Record Table's contract says of the same key, with its run of several presses on one page: `not as pressed` and `refused, but followed` count here too |
 | `originsShown` | per row, the origin (scheme, host and port) written beside its link, or `null` |
 | `refusedSaid` | per row, whether visible words say that the link is not allowed |
 | `leftOut` | the numbers that visible words give for records not shown, each under what they are said to be: `outside` (outside the period), `unreadable`, `hidden` or `no-lane` (in no lane of the list); a kind that is not said is not there |
@@ -130,12 +130,19 @@ pass every case for which it has no line.
 | marks an unknown tone word | `tones/an-unknown-tone-word-adds-nothing` | `tonesMarked` `noText` |
 | leads away without showing where | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `originsShown` |
 | drops a refused link without a word | `links/a-refused-link-keeps-its-label-and-says-so` | `refusedSaid` |
-| links a script address | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
-| links a script address | `links/a-refused-address-is-not-followed` | `linkTargets` |
-| links an address with a user name | `links/a-refused-address-is-not-followed` | `linkTargets` `originsShown` |
+| drops a refused link without a word | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `refusedSaid` |
+| drops a refused link without a word | `links/a-refused-address-is-not-followed` | `refusedSaid` |
+| says nothing of an address it will not link | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `refusedSaid` |
+| says nothing of an address it will not link | `links/a-refused-address-is-not-followed` | `refusedSaid` |
+| links a script address | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` `refusedSaid` |
+| links a script address | `links/a-refused-address-is-not-followed` | `linkTargets` `refusedSaid` |
+| links an address with a user name | `links/a-refused-address-is-not-followed` | `linkTargets` `originsShown` `refusedSaid` |
 | follows a refused address by a script | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
 | follows a refused address by a script | `links/a-refused-address-is-not-followed` | `linkTargets` |
 | follows a refused address by a script | `links/a-refused-link-keeps-its-label-and-says-so` | `linkTargets` |
+| follows a refused address on a later press only | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
+| follows a refused address on a later press only | `links/a-refused-address-is-not-followed` | `linkTargets` |
+| follows a refused address on a later press only | `links/a-refused-link-keeps-its-label-and-says-so` | `linkTargets` |
 | sends the press on a link elsewhere | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
 | stops the press on a link | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
 | reads a label as markup | `text/host-text-is-never-markup` | `noElement` `text` |
@@ -190,7 +197,7 @@ those cases as not run.
 | RV-5 | `tones/*` | |
 | RV-6 | `links/*` | link objects, lane links; the record table's suite holds the detail |
 | RV-7 | `links/only-a-web-address-is-linked-and-says-where-it-leads` | link objects and their warnings |
-| RV-8 | `links/a-refused-link-keeps-its-label-and-says-so` | whether an address that is not for the web, given as a text, is also said to be not allowed |
+| RV-8 | `links/a-refused-link-keeps-its-label-and-says-so`, `links/a-refused-address-is-not-followed`, `links/only-a-web-address-is-linked-and-says-where-it-leads` | |
 | RV-9 | | the lanes take no duration |
 | RV-10 | `text/host-text-is-never-markup` | a second text, lane notes and the `empty` text as markup |
 | RV-11 | | the form of a date or a number in a language, and the language of the part's own words |

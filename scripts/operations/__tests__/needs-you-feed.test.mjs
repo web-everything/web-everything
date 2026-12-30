@@ -361,6 +361,39 @@ describe('one unreadable stored entry', () => {
     expect(log.mock.calls.flat().filter(l => String(l).includes('dropped an unreadable stored key'))).toHaveLength(2);
     rmSync(dir, { recursive: true, force: true });
   });
+
+  it('drops a stored key that is not text, with one line each, and goes on', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'feed-dropped-type-'));
+    const path = join(dir, 'needs-you-events.jsonl'), log = vi.fn();
+    writeFileSync(sidecarsOf(path).state, JSON.stringify({ openKeys: [5, null, { toString: 1 }] }));
+    const settings = { enabled: { value: true }, intervalMinutes: { value: 2 }, path: { value: path }, allowPrimary: { value: true } };
+    await runOnce({ exec: async () => JSON.stringify({ ready: [] }), settings, env: {}, log, liveGate: false,
+      checkoutRoot: join(dir, 'workspace/.lanes/we/lane-1') });
+    expect(log.mock.calls.flat().filter(l => String(l).includes('dropped an unreadable stored key'))).toHaveLength(3);
+    expect(JSON.parse(readFileSync(sidecarsOf(path).state, 'utf8')).openKeys).toEqual([]);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('logs only the position and type or length of a dropped key, never its content', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'feed-dropped-long-'));
+    const path = join(dir, 'needs-you-events.jsonl'), log = vi.fn();
+    // Made-up values only.
+    const texts = ['password = "made up value"', 'token_x=madeupvalue', 'o/r#NaN@line one\nmade up line two:needs-you', 'key=madeupva'];
+    const objects = [{ secret: 'made up value' }, ['token_x=madeupvalue'], 7, null];
+    const openKeys = ['o/r#12@abc:needs-you', ...texts, ...objects];
+    writeFileSync(sidecarsOf(path).state, JSON.stringify({ openKeys }));
+    const settings = { enabled: { value: true }, intervalMinutes: { value: 2 }, path: { value: path }, allowPrimary: { value: true } };
+    await runOnce({ exec: async () => JSON.stringify({ ready: [] }), settings, env: {}, log, liveGate: false,
+      checkoutRoot: join(dir, 'workspace/.lanes/we/lane-1') });
+    const lines = log.mock.calls.flat().map(String).filter(l => l.includes('dropped an unreadable stored key'));
+    const say = rest => `needs-you-feed: dropped an unreadable stored key: ${rest}`;
+    expect(lines.sort()).toEqual([
+      ...texts.map((t, i) => say(`position ${i + 1}, text of length ${t.length}`)),
+      ...['object', 'array', 'number', 'null'].map((type, i) => say(`position ${i + 5}, type ${type}`)),
+    ].sort());
+    expect(lines.join('\n')).not.toMatch(/made up|madeup/);
+    rmSync(dir, { recursive: true, force: true });
+  });
 });
 
 describe('gateReadyItems: "your review" is re-checked against the live PR (#5768)', () => {

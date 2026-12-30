@@ -4,6 +4,11 @@
   "status": "draft",
   "type": "Component",
   "summary": "A record list whose entries have a time: what happened to one thing, in the order the page gives, under day headings, with long stretches without an entry said in words. The entries are the rows of a Record List.",
+  "implementedBy": "@frontierui/blocks/record-story/index.ts",
+  "exports": [
+    "RecordStoryElement",
+    "registerRecordStory"
+  ],
   "tagName": "we-record-story",
   "relatedProject": "webblocks",
   "dependsOn": [],

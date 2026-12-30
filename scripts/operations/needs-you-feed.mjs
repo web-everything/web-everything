@@ -397,6 +397,12 @@ export async function runOnce({ exec = execFileSync, gh = execFileSyncThrottled,
   return withFileLock(`${statePath}.lock`, () => {
     if (!owns()) return { lines: [], superseded: true };
     const prev = JSON.parse(readOptional(statePath, '{"openKeys":[]}'));
+    // A stored key that is not text cannot be read either: it is dropped with one line.
+    // The line names where it stood and what it was, never what it held: a stored value may carry anything.
+    const stored = prev.openKeys;
+    const dropped = (at, what) => log(`needs-you-feed: dropped an unreadable stored key: position ${at}, ${what}`);
+    stored.forEach((key, at) => { if (typeof key !== 'string') dropped(at, `type ${key === null ? 'null' : Array.isArray(key) ? 'array' : typeof key}`); });
+    prev.openKeys = stored.filter(key => typeof key === 'string');
     // The PR stall sweep's open `stalled` item already asks about this PR head: a NEW queue item for it is not
     // published twice (one already open stays, so it is never cleared by this filter).
     const stalled = honorStalled ? prev.openKeys.filter(k => k.endsWith(':stalled')).map(k => k.slice(0, -':stalled'.length)) : [];
@@ -408,7 +414,7 @@ export async function runOnce({ exec = execFileSync, gh = execFileSyncThrottled,
     const retainKeys = prev.openKeys.filter(k => k.endsWith(':confirmed-break-owed-send-back') && !proven.has(k.slice(0, k.lastIndexOf('@'))));
     const result = diffFeed(prev.openKeys, fresh, now, { clearKinds: REPORT_KINDS, alsoClear: GATE_KINDS, incomplete: items.incomplete, retainKeys });
     // A key that cannot be read is dropped here; one line each, so the writer that made it can be found.
-    for (const key of prev.openKeys) if (!readKey(key) && !result.openKeys.includes(key)) log(`needs-you-feed: dropped an unreadable stored key: ${sanitizeForFeed(key, 200)}`);
+    stored.forEach((key, at) => { if (typeof key === 'string' && !readKey(key) && !result.openKeys.includes(key)) dropped(at, `text of length ${key.length}`); });
     appendLines(path, result.lines);
     writeJsonAtomic(statePath, { openKeys: result.openKeys, lastRunAt: new Date(now).toISOString() });
     return result;

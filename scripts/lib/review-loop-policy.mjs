@@ -358,14 +358,14 @@ export function qualifyLocusRefs(text, files = [], locus = IN_REPO_LOCUS) {
   // free prose — for exactly the files THIS card's own `scope` already names (never a blind scan of arbitrary
   // text for anything extension-shaped, which would risk over-matching unrelated words). A mention already
   // carrying a locus prefix, or already part of a longer `dir/basename` path, is left alone (the negative
-  // lookbehind on `we:`/`fui:`/`plateau:`/`/`).
+  // lookbehind on a repo prefix, short or long, and on `/`).
   const basenamesQualified = files.reduce((text, f) => {
     const base = f.includes('/') ? f.slice(f.lastIndexOf('/') + 1) : f;
     const escaped = base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     // `-`/`.` in the lookarounds too (PR #2766 self-review): `\b` alone treats `-` as a boundary, so citing
     // `lane.mjs` used to splice a prefix into the middle of `guard-lane.mjs`. A `.` only ends the name when no
     // word follows it (PR #2766 advisory): `lane.mjs.bak` is a longer name, `…fix lane.mjs.` ends a sentence.
-    return text.replace(new RegExp(`(?<!we:|fui:|plateau:)(?<![\\w/.-])${escaped}(?![\\w-]|\\.\\w)`, 'g'), `${locus}${f}`);
+    return text.replace(new RegExp(`(?<!(?:we|fui|plateau|webeverything|frontierui|plateau-app):)(?<![\\w/.-])${escaped}(?![\\w-]|\\.\\w)`, 'g'), `${locus}${f}`);
   }, String(text ?? ''));
   // PR #2766 advisory (codex-correctness, reproduced) — the basename pass above deliberately skips a name that
   // is already part of a longer `dir/basename` path, so a FULL bare path in juror prose (a test file, or a file
@@ -1186,7 +1186,26 @@ function roundCardParts(f, { uncapped = false, locus = IN_REPO_LOCUS } = {}) {
 /** One finding as one plain line: the cited place, the lens and severity, and the summary (data, never parsed). */
 function roundCardLine(f, i, locus = IN_REPO_LOCUS) {
   const { anchor, lens, sev, summary } = roundCardParts(f, { locus });
-  return `${i + 1}. ${anchor} — ${lens}, ${sev}: ${summary}`;
+  return `${i + 1}. ${anchor}${CARD_LINE_SEP}${lens}, ${sev}: ${summary}`;
+}
+
+/** The generated text of a card, shared by its builder and its readers: the opening sentence and the finding lines. */
+const CARD_OPENING = 'Filed mechanically by the unattended review loop: ';
+const CARD_LINE_SEP = ' — ';
+const CARD_ACCEPTED = ' was accepted because ';
+const cardIds = (keys) => `(finding ids \`${keys.join(',')}\`)`;
+const CARD_IDS_RE = new RegExp(`\\(finding ids \`([0-9a-f.,]+)\`\\)${CARD_ACCEPTED}`);
+const CARD_LINE_RE = new RegExp(`^(\\d+)\\. \`[^\`\\n]*\`${CARD_LINE_SEP}`, 'gm');
+
+/** The opening sentence at its fixed place, the first line under the card's heading; else ''. PURE. */
+export function roundCardsOpeningLine(cardText) {
+  const line = /^# .*\n\s*(.*)/m.exec(String(cardText ?? ''))?.[1] ?? '';
+  return line.startsWith(CARD_OPENING) ? line : '';
+}
+
+/** The numbers of the generated finding lines a card has. PURE. */
+export function roundCardsLineNumbers(cardText) {
+  return new Set([...String(cardText ?? '').matchAll(CARD_LINE_RE)].map((m) => Number(m[1])));
 }
 
 /** The text a round card carries to name the head it was filed for (the retry key, like {@link preventionHeadMarker}). */
@@ -1224,18 +1243,38 @@ function findingIdentity(f) {
  * @returns {string[]}
  */
 export function roundCardsFindingKeys(cards = []) {
+  const hash = (text, length) => createHash('sha256').update(text).digest('hex').slice(0, length);
+  const list = Array.isArray(cards) ? cards : [];
+  const ids = list.map((f) => hash(findingIdentity(f), 12));
+  const tally = (items) => items.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map());
+  const sharing = tally(ids);
   const count = new Map();
-  return (Array.isArray(cards) ? cards : []).map((f) => {
-    const id = createHash('sha256').update(findingIdentity(f)).digest('hex').slice(0, 12);
-    const n = count.get(id) ?? 0;
-    count.set(id, n + 1);
-    return `${id}.${n}`;
+  return list.map((f, i) => {
+    // Several findings of one identity are told apart by their words (the guard owed among them), whatever their order;
+    // a lone one may be reworded.
+    const words = () => [roundCardParts(f, { uncapped: true }).summary, guardText(f)].filter(Boolean).join('\u001f');
+    const base = sharing.get(ids[i]) > 1 ? `${ids[i]}.${hash(words(), 8)}` : ids[i];
+    const n = count.get(base) ?? 0;
+    count.set(base, n + 1);
+    return `${base}.${n}`;
   });
 }
 
-/** The keys a filed card says it holds, or none. PURE. Finding text cannot forge it: a card line carries no backtick. */
+/** What names a filing of these findings: their set, and the words of those that share an identity. PURE. */
+export function roundCardsFilingKey(cards = [], keys = roundCardsFindingKeys(cards)) {
+  const worded = keys.filter((k) => k.split('.').length > 2).sort();
+  const print = roundCardsFindingsFingerprint(cards);
+  return worded.length ? `${print}.${createHash('sha256').update(worded.join()).digest('hex').slice(0, 8)}` : print;
+}
+
+/**
+ * The keys a filed card holds, or none. PURE. An id counts only from the generated opening sentence, and only if the
+ * finding line of its position is in the card.
+ */
 export function roundCardsHeldKeys(cardText) {
-  return /\(finding ids `([0-9a-f.,]+)`\)/.exec(String(cardText ?? ''))?.[1].split(',') ?? [];
+  const ids = CARD_IDS_RE.exec(roundCardsOpeningLine(cardText))?.[1].split(',') ?? [];
+  const lines = roundCardsLineNumbers(cardText);
+  return ids.filter((_, i) => lines.has(i + 1));
 }
 
 /** The text a round card carries to name the finding set it was filed for (the lookup requires it). */
@@ -1268,8 +1307,8 @@ export function buildRoundCardsFilingInput({ repo, pr, head = null, decision, qu
     : decision?.rule === ROUND_CARD_RULES.ROUND_BUDGET
     ? `round ${decision.round} is past the round budget K=${decision.k} and no finding is broken (card 5471)`
     : `round ${decision?.round ?? '?'} raised these only on code unchanged since the last reviewed head (card 5470)`;
-  const digestRaw = `Filed mechanically by the unattended review loop: ${repo}#${pr}'s review${head ? ` (${roundCardsHeadMarker(head)})` : ''} `
-    + `(${roundCardsFindingsMarker(roundCardsFindingsFingerprint(cards))})${keys ? ` (finding ids \`${keys.join(',')}\`)` : ''} was accepted because ${why}. Each finding below was deferred to this card instead of another fix round:\n\n`
+  const digestRaw = `${CARD_OPENING}${repo}#${pr}'s review${head ? ` (${roundCardsHeadMarker(head)})` : ''} `
+    + `(${roundCardsFindingsMarker(roundCardsFindingsFingerprint(cards))})${keys ? ` ${cardIds(keys)}` : ''}${CARD_ACCEPTED}${why}. Each finding below was deferred to this card instead of another fix round:\n\n`
     // A guard the review named and nobody has captured is part of the follow-up.
     + cards.map((f, i) => roundCardLine(f, i, locus) + (decision?.rule === ROUND_CARD_RULES.NO_WAY_IN && f?.prevention && f.preventionCaptured !== true
       ? ` Guard owed: ${sanitizeCardField(f.prevention, 300)}` : '')).join('\n');
@@ -1295,7 +1334,7 @@ export function buildRoundCardsFilingInput({ repo, pr, head = null, decision, qu
  * better than a finding that gets no card.
  * @param {{repo: string, pr: number|string, head?: string|null, decision: object, queue?: string,
  *   fits: (input: object) => boolean, done?: Set<string>}} o
- * @returns {Array<{input: object, cards: object[], keys: string[], fingerprint: string}>}
+ * @returns {Array<{input: object, cards: object[], keys: string[], fingerprint: string, tooLarge?: true}>}
  */
 export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, queue, fits, done = new Set() }) {
   const every = Array.isArray(decision?.cards) ? decision.cards : [];
@@ -1310,7 +1349,7 @@ export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, qu
   // A card whose findings cite no file borrows one cited place of the whole set, one card or a part.
   const borrowed = build(every).scope.split(',')[0];
   const whole = build(all, { fallbackScope: borrowed });
-  if (fits(whole)) return [{ input: whole, cards: all, keys: keys(all), fingerprint: roundCardsFindingsFingerprint(all) }];
+  if (fits(whole)) return [{ input: whole, cards: all, keys: keys(all), fingerprint: roundCardsFilingKey(all, keys(all)) }];
   // Findings that cite a file go first, so the parts have a scope of their own as far as possible.
   const ordered = [...all.filter((f) => citedPlace(f)), ...all.filter((f) => !citedPlace(f))];
   const options = (i, n) => ({ part: { i, n }, fallbackScope: borrowed });
@@ -1328,10 +1367,12 @@ export function splitRoundCardsFilingInput({ repo, pr, head = null, decision, qu
     groups.set(id, [...(groups.get(id) ?? []), f]);
   }
   for (const group of groups.values()) add(group);
-  return chunks.map((cards, i) => ({
-    input: build(cards, options(i + 1, chunks.length)), cards, keys: keys(cards),
-    fingerprint: `${roundCardsFindingsFingerprint(cards)}.${i + 1}of${chunks.length}`,
-  }));
+  return chunks.map((cards, i) => {
+    const input = build(cards, options(i + 1, chunks.length));
+    // A finding too large even alone is marked: the filer would cut it, so it is left unfiled instead.
+    return { input, cards, keys: keys(cards), fingerprint: `${roundCardsFilingKey(cards, keys(cards))}.${i + 1}of${chunks.length}`,
+      ...(fits(input) ? {} : { tooLarge: true }) };
+  });
 }
 
 /**

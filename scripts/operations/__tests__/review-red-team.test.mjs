@@ -14,6 +14,8 @@ import { classAction } from '../../lib/finding-class-policy.mjs';
 import { normalizeFinding, foldRedTeamVerdict } from '../../lib/jury-core.mjs';
 import { parseRedTeamComment, planRedTeamActions, redTeamResultId } from '../../lib/red-team-gate.mjs';
 import { scrubPublish } from '../../lib/secret-scrub.mjs';
+import { hadSecurityFinding } from '../../lib/review-security-history.mjs';
+import { redTeamBrokePr } from '../../lib/review-red-team-policy.mjs';
 
 import {
   createRedTeamIo, speculateRedTeam, completeRedTeam, finishSpeculativeRedTeam, runRedTeam, redTeamEnabled, redTeamMarker, redTeamCommentPosted, redTeamAlreadyRan, resolveBuilder,
@@ -485,6 +487,74 @@ describe('x00g3tt — a clean seat row never strands an unfinished effect (PR #2
     expect(r.reason).toContain('still failing');
     expect(r.status).not.toBe('already-ran');
     expect(calls.some(c => c[0] === 'post')).toBe(false);
+  });
+
+  it.each([
+    ['a short text keeps a stored yes', 'f(0) returns Infinity', true, 'possible'],
+    ['a stored no', 'f(0) returns Infinity', false, 'none'],
+  ])('a resumed comment repeats the stored security answer: %s', async (_name, summary, stored, shown) => {
+    const prior = {
+      dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: RED_TEAM_SEAT.seat, status: 'ok',
+      provider: 'codex', model: 'm', callId: 'call-1', rev: REV, pr: 5, repo: REPO, recheckStatus: 'ok', foldedVerdict: 'accept',
+      findings: [{ ...BREAK, summary, couldBeSecurity: stored, confirmedByRecheck: false, filesRead: ['x.mjs'], recheckOutcome: 'not confirmed' }],
+    };
+    const { io } = fakeIo({ readRecords: () => [prior] });
+    const r = await run(io);
+    expect(r.status).toBe('resumed');
+    expect(r.comment.body).toContain(`   - Security: ${shown}\n`);
+  });
+
+  const olderRow = (over = {}, finding = {}) => ({
+    dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: RED_TEAM_SEAT.seat, status: 'ok',
+    provider: 'codex', model: 'm', callId: 'call-1', rev: REV, pr: 5, repo: REPO, recheckStatus: 'ok', foldedVerdict: 'accept',
+    confirmedMissCount: 0, findingsCount: 1,
+    findings: [{ ...BREAK, confirmedByRecheck: false, filesRead: ['x.mjs'], recheckOutcome: 'not confirmed', ...finding }], ...over,
+  });
+
+  it('a resumed older row without a stored security answer stays unsure', async () => {
+    const prior = olderRow();
+    const { io } = fakeIo({ readRecords: () => [prior] });
+    const r = await run(io);
+    expect(r.status).toBe('resumed');
+    expect(r.comment.body).not.toContain('- Security:');
+    expect(hadSecurityFinding([{ author: { login: 'web-everything' }, body: r.comment.body }])).toBe(true);
+    expect(redTeamBrokePr([prior], 5, REPO)).toBe(true);
+  });
+
+  it('a resumed row that left findings out marks the kept ones as possible', async () => {
+    const { io } = fakeIo({ readRecords: () => [olderRow({ droppedFindings: 1 }, { couldBeSecurity: false })] });
+    expect((await run(io)).comment.body).toContain('   - Security: possible\n');
+  });
+
+  // The category and every other field are harmless; only one reviewer's class basis names security.
+  const basis = (findingClass, classBasis) => ({ findingClass, classBasis });
+  const PRINTED = 'the token is printed';
+  it.each([
+    ['the red team, with a re-check that gives no basis', basis('live-reproduced', PRINTED), {}],
+    ['the re-check, whose stricter class wins', basis('theoretical-race', 'a rare order'), basis('live-reproduced', PRINTED)],
+    ['the re-check, whose class ties', basis('live-reproduced', 'a rare order'), basis('live-reproduced', PRINTED)],
+    ['the re-check, whose class is weaker', basis('live-reproduced', 'a rare order'), basis('theoretical-race', PRINTED)],
+    ['the re-check, when the red team gave no basis', {}, basis('live-reproduced', PRINTED)],
+    ['the red team, under a class nobody knows', basis('security-hole', 'a rare order'), {}],
+  ])('a security word in the class basis of %s marks the stored finding', async (_name, own, checked) => {
+    const { io, rows } = fakeIo({ runSeat: seatSays([{ ...BREAK, ...own }]),
+      runRecheck: async () => ({ checks: [{ index: 0, confirmed: false, reason: 'not reproduced', filesRead: ['x.mjs'], ...checked }] }) });
+    const r = await run(io);
+    expect(rows[0].findings[0].couldBeSecurity).toBe(true);
+    expect(r.comment.body).toContain('   - Security: possible\n');
+  });
+
+  it.each([[12, false], [13, true]])('%i findings: one past the bound still counts as security', async (count, counts) => {
+    const found = Array.from({ length: count }, (_, i) => (i === 12 ? { ...BREAK, summary: 'the token is printed' } : BREAK));
+    const { io, rows } = fakeIo({ runSeat: seatSays(found),
+      runRecheck: async () => ({ checks: found.slice(0, 12).map((_f, index) => ({ index, confirmed: false, reason: 'not reproduced', filesRead: ['x.mjs'] })) }) });
+    const r = await run(io);
+    expect(rows[0].findings).toHaveLength(12);
+    expect(rows[0].droppedFindings).toBe(counts ? 1 : undefined);
+    expect(rows[0].findings.every(f => f.couldBeSecurity === counts)).toBe(true);
+    expect(r.comment.body).toContain(`   - Security: ${counts ? 'possible' : 'none'}\n`);
+    expect(hadSecurityFinding([{ author: { login: 'web-everything' }, body: r.comment.body }])).toBe(counts);
+    expect(redTeamBrokePr(rows, 5, REPO)).toBe(counts);
   });
 
   it('a failed comment post is retried on the next run, without re-running the model or spending a call', async () => {

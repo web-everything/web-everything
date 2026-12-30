@@ -721,6 +721,9 @@ export function fixBeginRefusalMessage(result) {
   if (result.reason === 'earlier-repair-paid') {
     return `✗ fix-begin refused on PR #${result.pr}: ${result.reason} — the repair was already pushed and nothing new has come in; there is nothing to repair. To reserve the request anyway, run the same command again`;
   }
+  if (result.reason === 'advisory-limit') {
+    return `✗ fix-begin refused on PR #${result.pr}: ${result.reason} — the request has used its advisory repair rounds; the planner decides on the newer note. This session ends here`;
+  }
   const message = `✗ fix-begin refused on PR #${result.pr}: ${result.reason} — held by ${result.heldBy ?? 'unknown'}`;
   return result.reason === 'dispatched-fixer'
     ? `${message} (daemon ${result.dispatchKind} dispatch claim; it frees on that session's stand-down/exit or its 10-minute TTL)`
@@ -767,7 +770,7 @@ export async function fixBegin({
     catch (e) { steps.push(`pay-debt-failed: ${String(e?.message ?? e).split('\n')[0]}`); }
     if (debt?.paid === true && !debt.newJob) {
       releaseFixClaim({ repo: repoKey, pr, who, sessionId, token: heldToken, lockRoot });
-      return { ok: false, reason: 'earlier-repair-paid', pr: Number(pr), steps };
+      return { ok: false, reason: debt.atLimit ? 'advisory-limit' : 'earlier-repair-paid', pr: Number(pr), steps };
     }
     if (debt?.paid != null) steps.push(debt.paid ? 'debt-paid' : 'debt-unpaid');
   }

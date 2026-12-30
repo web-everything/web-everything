@@ -16,7 +16,7 @@ import { tryReadCompletion, writeCompletion } from '../completion-store.mjs';
 import { WORKER_MARKER_ENV, WORKER_MARKER_VALUE } from '../session-role.mjs';
 import { listDraftKeys } from '../worker-result-router.mjs';
 import {
-  MAX_AWAIT_RESUMES, RESULT_FILE_MAX_BYTES, resumeArgvFrom, resumeRequestPath, STRUCTURED_OUTPUT_SUFFIX, extractAgyResult, extractClaudeResult, launchDetached, runWorker, withStructuredOutput, workerWrapperEnabled,
+  codexExecArgv, MAX_AWAIT_RESUMES, RESULT_FILE_MAX_BYTES, resumeArgvFrom, resumeRequestPath, STRUCTURED_OUTPUT_SUFFIX, extractAgyResult, extractClaudeResult, launchDetached, runWorker, withStructuredOutput, workerWrapperEnabled,
 } from '../worker-wrapper.mjs';
 
 const dirs = [];
@@ -84,13 +84,13 @@ describe('a Codex worker runs without web search and connected apps', () => {
     expect(starts()).toEqual([['exec', ...OUTSIDE_ACCESS_OFF, '--json', '-s', 'read-only', 'task']]);
   });
 
-  it.each(['--strict-config', '--ignore-user-config'])('a prompt or a value that reads %s is left as it is', async (word) => {
+  it.each(['--strict-config', '--ignore-user-config', '--enable'])('a prompt after `--` that reads %s is left as it is', async (word) => {
     const dir = tmp();
     const { cli, resultFile, starts } = madeUpCodex(dir, 'nothing-is-refused');
     const env = { PATH: '/usr/bin:/bin' };
-    const argv = ['exec', word, '--json', '-m', word, '--', word];
+    const argv = ['exec', '--json', '-m', 'made-up-model', '-c', 'model_reasoning_effort=high', '--', word];
     await runWorker(spec({ launcher: 'codex-exec', command: cli, argv, env, resultFile, session: 'build-4107' }, dir));
-    expect(starts()).toEqual([['exec', ...OUTSIDE_ACCESS_OFF, '--json', '-m', word, '--', word]]);
+    expect(starts()).toEqual([['exec', ...OUTSIDE_ACCESS_OFF, ...argv.slice(1)]]);
   });
 
   it('an `exec resume` start carries the list too', async () => {
@@ -138,7 +138,21 @@ describe('a Codex worker runs without web search and connected apps', () => {
     ['the short form', ['e', '--json', 'task'], {}, NOT_EXEC],
     ['another subcommand', ['resume', 'thread-9'], {}, NOT_EXEC],
     ['no arguments', [], {}, NOT_EXEC],
-    ['a further name that never passes', ['exec'], { WE_CODEX_PASS_ENV: 'MADE_UP_TOKEN' }, /names MADE_UP_TOKEN, which is never passed on/],
+    ['a further name that never passes', ['exec'], { WE_CODEX_PASS_ENV: 'MADE_UP_TOKEN' }, /entry 1 is a name that is never passed on/],
+    ...[['review'], ['help'], ['fork'], ['--json', 'fork'], ['--json', 'review'], ['-m', 'made-up', 'help', 'resume'], ['task', 'help'],
+      ['task', '--json', 'review'], ['resume', 'help'], ['task', 'resume', 'thread-9', 'review']].map((extra) =>
+      [`the subcommand in ${extra.join(' ')}`, ['exec', ...extra], {}, /is not one a start takes/]),
+    ...[
+      ['-c', 'web_search="live"'], ['-cweb_search="live"'], ['-c=web_search="live"'], ['--config', 'web_search="live"'],
+      ['--config=web_search="live"'], ['-c', 'mcp_servers.x.command="y"'], ['-c', 'features.apps=true'],
+      ['-c', 'sandbox_workspace_write.network_access=true'], ['-c', 'model_reasoning_effort=low\nweb_search="live"'],
+      ['--enable', 'apps'], ['--enable=apps'], ['--disable', 'apps'], ['-p', 'other'], ['--profile=other'], ['-pother'],
+      ['--dangerously-bypass-approvals-and-sandbox'], ['--full-auto'], ['--yolo'], ['-s', 'danger-full-access'],
+      ['--sandbox=danger-full-access'], ['--add-dir', '/'], ['-C', '/'], ['-m', '--enable'], ['-o', '--json'], ['--made-up'],
+    ].flatMap((extra) => [
+      [`a fresh start with ${extra.join(' ')}`, ['exec', ...extra, 'task'], {}, /is not one a start takes/],
+      [`a resumed start with ${extra.join(' ')}`, ['exec', 'resume', 'thread-9', ...extra], {}, /is not one a start takes/],
+    ]),
   ])('%s: refused, nothing started and nothing written', async (_what, argv, more, why) => {
     const dir = tmp();
     const { cli, resultFile, starts } = madeUpCodex(dir, 'nothing-is-refused');
@@ -152,12 +166,19 @@ describe('a Codex worker runs without web search and connected apps', () => {
     expect(read(s)).toBeFalsy();
   });
 
+  it.each([
+    ['after `--`', ['exec', '--', 'review']],
+    ['after `resume` and its id', ['exec', 'resume', 'thread-9', 'review']],
+  ])('the same word %s is prompt text', (_where, argv) => {
+    expect(codexExecArgv(argv).slice(-(argv.length - 1))).toEqual(argv.slice(1));
+  });
+
   it('a worker asked to pass a name that never passes is refused before any start', async () => {
     const dir = tmp();
     const { cli, resultFile, starts } = madeUpCodex(dir, 'nothing-is-refused');
     const env = { PATH: '/usr/bin:/bin', WE_CODEX_PASS_ENV: 'MADE_UP_TOKEN' };
     await expect(runWorker(spec({ launcher: 'codex-exec', command: cli, argv: ['exec'], env, resultFile, session: 'build-4105' }, dir)))
-      .rejects.toThrow(/names MADE_UP_TOKEN, which is never passed on/);
+      .rejects.toThrow(/entry 1 is a name that is never passed on/);
     expect(starts).toThrow();
   });
 

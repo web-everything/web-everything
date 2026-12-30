@@ -91,15 +91,22 @@ export function formatSpeculativeRedTeamSourceLine(r) {
  * (atomically: tmp + rename). `driveRun` writes the run after every step, so this fires right after the `read`
  * step and before any juror is spawned. No `sinkPath` → the store unchanged. A failed sink write never fails the
  * review (the speculative pass then finds no read and the job falls back to the sequential order).
+ *
+ * Only a run of `request` (the PR and repository of this start) is sunk: the workers judge that PR, so another run's
+ * read must never reach them. Any other run is stored and leaves the one sink write unused; with no request named,
+ * nothing is sunk. `unsunk` is the plain store, for writes to runs of earlier starts.
  */
-export function withReadSink(store, sinkPath, { write = (p, text) => { const tmp = `${p}.${process.pid}.tmp`; writeFileSync(tmp, text); renameSync(tmp, p); } } = {}) {
+export function withReadSink(store, sinkPath, { request, write = (p, text) => { const tmp = `${p}.${process.pid}.tmp`; writeFileSync(tmp, text); renameSync(tmp, p); } } = {}) {
   if (!sinkPath || !store) return store;
   let done = false;
+  const meant = (input) => Boolean(request?.pr) && Boolean(request?.repo)
+    && String(input?.pr) === String(request.pr) && String(input?.repo) === String(request.repo);
   return {
     ...store,
+    unsunk: store,
     write: (run) => {
       const out = store.write(run);
-      if (!done && run?.findings?.read) {
+      if (!done && run?.findings?.read && meant(run.input)) {
         done = true;
         try { write(sinkPath, `${JSON.stringify({ pr: run.input?.pr ?? null, repo: run.input?.repo ?? null, runId: run.id ?? null, read: run.findings.read })}\n`); } catch { /* the review never depends on this */ }
       }

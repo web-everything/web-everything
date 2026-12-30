@@ -4,6 +4,7 @@
  * no driver.
  */
 import type { ConformanceVector } from '../schema.js';
+import { asTheContractSays, cellsFollowed, type Runs } from './refused-presses.js';
 
 /** The faulty samples, by the words of their lines in the harness contract. */
 export const samples = [
@@ -45,7 +46,8 @@ export const samples = [
   'sends the whole address as referrer',
   'asks for an address before it is pressed',
   'links a refused address',
-  'follows a refused address by a script', 'sends the press on a link elsewhere', 'stops the press on a link',
+  'follows a refused address by a script', 'follows a refused address on a later press only',
+  'sends the press on a link elsewhere', 'stops the press on a link',
   'stops on a box without a link',
   'links a box without a name',
   'makes a box that opens a link instead',
@@ -135,7 +137,9 @@ type Step = {
   attributes?: Record<string, string | null>; properties?: Lists;
 };
 
-export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+export function runVector(
+  vector: ConformanceVector, fault?: Sample, runs: Runs = asTheContractSays,
+): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
   const first = steps[0];
   const is = (sample: Sample) => fault === sample;
@@ -696,6 +700,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const narrow = width <= 320;
 
   const focusNow = focusOn;
+  /** The refused links that a driver sees followed, by their place. */
+  const refusedAt = shown.filter((item) => linked(item) === undefined && isRefused(item)).map((item) => item.r);
+  const followed = cellsFollowed(refusedAt, runs, (before) => is('follows a refused address by a script')
+    || (before > 0 && is('follows a refused address on a later press only')));
+
   return {
     boxes: [...boxes, ...zeroBoxes],
     boxesBefore,
@@ -755,7 +764,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     linkTargets: byRecord((item) => {
       const href = linked(item);
       if (href !== undefined) return pressed(href);
-      return isRefused(item) && is('follows a refused address by a script') ? 'refused, but followed' : undefined;
+      return followed.has(item.r) ? 'refused, but followed' : undefined;
     }),
     rowOrigins: is('does not say where the link of a row leads') ? {} : byRecord((item) => {
       const link = rowLink(item);

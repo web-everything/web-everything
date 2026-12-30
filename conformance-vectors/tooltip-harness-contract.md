@@ -6,7 +6,8 @@ a page can observe. It never asks for class names or a markup shape.
 ## Words
 
 A **control** is a button of the page, known by its id and its name. A **tooltip** is a few words that describe one
-control. A tooltip is **seen** when its words can be read on the screen. **Told** means given to assistive technology.
+control. A tooltip is **seen** when its words can be read on the screen, also when the
+reader has to scroll in it for the last of them. **Told** means given to assistive technology.
 The **pointer** is a mouse or what works like one; it **rests** when it stays still on one place.
 
 ## Steps
@@ -53,7 +54,7 @@ taken from `expect`. Prove the driver first: for each key, one sample that break
 | `names` | for each control that is on the page, its id and its accessible name |
 | `described` | for each control that is on the page, and for each control that a `remove` step took out (the driver keeps hold of it), its id and the list of the texts told as its description, sorted alphabetically; empty: none |
 | `seen` | the words of each tooltip that is seen, in the order of the tooltips |
-| `focused` | the id of the control that has the focus, or `after`; `tooltip`: the focus is on a tooltip or in it; `null`: nowhere |
+| `focused` | the id of the control that has the focus, or `after`; `tooltip`: the focus is on a tooltip or in it, also on a box in it that scrolls; `null`: nowhere |
 | `warned` | whether the developer was given a warning about a tooltip |
 | `aroundOpen` | whether the thing around the controls is still open |
 | `placed` | the side of its control on which the seen tooltip stands: `top`, `bottom`, `start` (where reading starts) or `end`; `null`: none is seen |
@@ -215,6 +216,10 @@ The case names are short for `tooltip/hint/<name>`.
 | opens again once the focus has left, although the pointer stays | `closed-while-the-pointer-stays` | `readings` |
 | leaves its description on a control that is removed | `the-description-leaves-with-the-control` | `described` |
 | takes the description of the page from a control that is removed | `the-description-leaves-with-the-control` | `described` |
+| does not open when the pointer rests | `words-longer-than-the-window` | `readings` |
+| closes although the pointer is there | `words-longer-than-the-window` | `seen` |
+| makes the tooltip a stop for Tab | `words-longer-than-the-window` | `focused` |
+| makes a tooltip that scrolls a stop for Tab | `words-longer-than-the-window` | `readings` `focused` |
 
 ## Running them against an implementation
 
@@ -231,7 +236,7 @@ browser; elsewhere report those cases as not run.
 | TT-2 | `the-pointer-rests` `the-keyboard-opens-at-once` `focus-from-a-press-does-not-open` `one-tooltip-at-a-time` | how long the short moment is, beyond that it is more than none |
 | TT-3 | `the-pointer-moves-over-to-the-tooltip` `stays-while-the-control-has-the-focus` `stays-while-the-pointer-is-there` | how much time the way to the tooltip is given; both times are values of the organisation or the theme |
 | TT-4 | `closes-when-both-have-left` `a-press-on-the-control-closes` `escape-closes-only-the-tooltip` `closed-until-the-reader-comes-back` `escape-with-the-focus-elsewhere` `closed-while-the-focus-stays` `closed-while-the-pointer-stays` | how soon it closes after both have left; a press beside both |
-| TT-5 | `the-tooltip-takes-no-focus` `something-to-press-warns` | other content that is not words, such as a picture |
+| TT-5 | `the-tooltip-takes-no-focus` `something-to-press-warns` `words-longer-than-the-window` | other content that is not words, such as a picture |
 | TT-6 | `the-side-asked-for` `start-in-a-right-to-left-page` `start-with-room-on-neither-side` `at-the-edge-it-turns` `a-box-that-cuts-off` `large-text-wraps` `the-keyboard-opens-at-once` | the side `end`; the distance to the control; other edges; a scroll while it is open |
 | TT-7 | `a-long-press-is-the-browsers` | that nothing the reader must know is only in a tooltip: it is the page's own duty, and no case can see it; whether a tooltip is seen at all on touch |
 | TT-8 | `changed-words-are-told-and-seen` `the-control-removed` `the-tooltip-removed` `the-description-leaves-with-the-control` | a control or tooltip that comes back |

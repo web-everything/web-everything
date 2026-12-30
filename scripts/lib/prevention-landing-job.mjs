@@ -104,6 +104,9 @@ export function spawnPreventionLandingJob(input, {
     ...(input.unfiled?.repo && input.unfiled?.pr
       ? [`--unfiled-repo=${input.unfiled.repo}`, `--unfiled-pr=${input.unfiled.pr}`, `--unfiled-head=${input.unfiled.head ?? ''}`]
       : []),
+    // The record of this filing and the token of its claim: the job removes the record when the card is there.
+    ...(input.outbox ? [`--outbox=${input.outbox}`] : []),
+    ...(input.outboxToken ? [`--outbox-token=${input.outboxToken}`] : []),
   ];
   try {
     // `cwd: root` — the checkout THIS process is running in (whatever reviewed the PR, or is running the review

@@ -292,7 +292,9 @@ export function reduceFilingInput(input, keep, matched = []) {
   const lines = digest.split('\n');
   const first = lines.findIndex((l) => ITEM_RE.test(l.trim()));
   const keySep = digest.lastIndexOf('\n\nIdempotency key (do not edit): ');
-  const header = first === -1 ? '' : lines.slice(0, first).join('\n');
+  // A round card's opening sentence names one id per finding line, in line order: cut and reorder them with the lines.
+  const header = (first === -1 ? '' : lines.slice(0, first).join('\n')).replace(/\(finding ids `([0-9a-f.,]+)`\)(?= was accepted because )/,
+    (_all, list) => { const ids = list.split(','); return `(finding ids \`${keep.map((it) => ids[it.n - 1]).filter(Boolean).join(',')}\`)`; });
   const tail = keySep === -1 ? '' : digest.slice(keySep);
   // Paragraphs AFTER the last finding (PR/head provenance, "Not worse than main (R903)" evidence) belong to the filing as
   // a whole, not to any one finding: keep them so a partial refile still names its source PR and carries its evidence.

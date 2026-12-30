@@ -413,7 +413,7 @@ describe('the skip switches are safety keys', () => {
 describe('may the red team be skipped', () => {
   const read = (change = {}) => ({ repo: WE, degraded: false, hasReferralRecord: false, hadSecurityFinding: false, diffScored: true, netBasis: { rev: 'a'.repeat(40), scored: true },
     netChangedFiles: ['blocks/button/button.ts'], netRenameSources: [], ...change });
-  const verdict = (change = {}) => ({ verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [], ...change });
+  const verdict = (change = {}) => ({ verdict: 'accept', lenses: ['correctness', 'security'], findings: [], deferredAdvisory: [], referrals: [], securityRaised: false, ...change });
   const skip = (r = read(), v = verdict(), flags = {}) => redTeamNoWayIn({ repo: WE, read: r, loopPayload: { verdict: v, ...flags } });
 
   it('yes for a plain change with a quiet security answer', () => {
@@ -489,19 +489,19 @@ describe('may the red team be skipped', () => {
 
   it.each(['dispatchKind', 'seat'].flatMap(field => [undefined, null, '', ' ', '\t\n', false, true, 0, 7, {}, [], ['red-team']]
     .map(value => [field, value])))('malformed history discriminator %s=%j retains the pass', (field, value) => {
-    const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok', confirmedMissCount: 1, [field]: value };
+    const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: 1, [field]: value };
     expect(redTeamBrokePr([row], 7, WE)).toBe(true);
   });
 
   it('a history row whose pull request number is no positive whole number may be an earlier break', () => {
-    const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, status: 'ok', confirmedMissCount: 1 };
+    const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: 1 };
     for (const pr of [true, false, [8], [], '8', ' 8 ', 8.5, Number.MAX_SAFE_INTEGER + 1, 0, -8, NaN, Infinity, {}, undefined])
       expect(redTeamBrokePr([{ ...row, pr }], 7, WE), JSON.stringify(pr)).toBe(true);
     expect(redTeamBrokePr([{ ...row, pr: 8 }], 7, WE)).toBe(false);
   });
 
   it('a history row that cannot be read may be an earlier break', () => {
-    const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok', confirmedMissCount: 1 };
+    const row = { dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok', findings: [], findingsCount: 0, confirmedMissCount: 1 };
     for (const bad of [null, undefined, 'row', 7, [], { ...row, pr: null }, { ...row, pr: 'x' }, { ...row, repo: 5 }, { ...row, repo: ' ' },
       { ...row, pr: true }, { ...row, pr: false }, { ...row, pr: [8] }, { ...row, pr: [] },
       { ...row, seat: undefined }, { ...row, seat: ' ' }, { ...row, seat: 7 }, { ...row, seat: ['red-team'] },
@@ -528,7 +528,7 @@ describe('may the red team be skipped', () => {
     ['non-string seat status', { seatStatus: true }],
   ].map(([name, completion]) => [name, {
     dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7, status: 'ok',
-    confirmedMissCount: 0, foldedVerdict: 'accept',
+    confirmedMissCount: 0, foldedVerdict: 'accept', findings: [], findingsCount: 0,
     ...completion,
   }]);
   const retainsPass = row => expect(redTeamBrokePr([row], 7, WE)).toBe(true);
@@ -549,7 +549,7 @@ describe('may the red team be skipped', () => {
 
   it.each([undefined, 'ok'])('a completed harmless history row with seatStatus=%s permits the skip', seatStatus => {
     expect(redTeamBrokePr([{ dispatchKind: 'review-seat', seat: 'red-team', repo: WE, pr: 7,
-      status: 'ok', seatStatus, confirmedMissCount: 0, foldedVerdict: 'accept' }], 7, WE)).toBe(false);
+      status: 'ok', seatStatus, confirmedMissCount: 0, foldedVerdict: 'accept', findings: [], findingsCount: 0 }], 7, WE)).toBe(false);
   });
 
   it('never without a finished review, nor where a proof added the pass', () => {

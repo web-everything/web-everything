@@ -3,6 +3,7 @@
  * a driver observe, or what a part with one named fault would. It proves no driver.
  */
 import type { ConformanceVector } from '../schema.js';
+import { asTheContractSays, cellsFollowed, type Runs } from './refused-presses.js';
 
 /** The faulty samples, by the words of their line in the harness contract. */
 export const samples = [
@@ -33,7 +34,8 @@ export const samples = [
   'says nothing of a zone name it does not know', 'does not say whose zone the times are in', 'draws a missing reading as zero', 'draws across a gap and names the right readings',
   'marks the last reading it can draw', 'gives the newest reading no mark',
   'marks an older reading where the newest cannot be read', 'writes no address on a link and follows it by a script',
-  'follows a refused address by a script', 'sends the press on a link elsewhere', 'stops the press on a link',
+  'follows a refused address by a script', 'follows a refused address on a later press only',
+  'sends the press on a link elsewhere', 'stops the press on a link',
   'opens another address after the right one',
   'says nothing of a reading it cannot draw', 'offers the trend line as an image', 'takes the hidden trend text from everybody',
   'shows trend text that was to be hidden', 'hides the words of a missing value with the trend text',
@@ -76,7 +78,7 @@ type PageElement = {
 const readable = (one: PageElement) => (one.kind === 'closed' ? '' : one.words) || one.name || '';
 
 /** What a right table, or one with a named fault, shows of the page's own elements. */
-function runElements(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+function runElements(vector: ConformanceVector, fault: Sample | undefined, runs: Runs): Record<string, unknown> {
   const steps = vector.steps as unknown as Array<{
     do: string; record?: number; column?: string; element?: string; text?: string; elements?: PageElement[];
     columns: unknown; properties: { keys?: unknown[] };
@@ -103,7 +105,7 @@ function runElements(vector: ConformanceVector, fault?: Sample): Record<string, 
   const plainOf = (list: ColumnInput[]) => runPlain({
     ...vector,
     steps: [{ ...first, columns: list }, ...(set ? [{ ...set, columns: {} }] : [])],
-  } as unknown as ConformanceVector, fault);
+  } as unknown as ConformanceVector, fault, runs);
 
   type Place = { element: PageElement; key: string; record: number; stands: boolean; nothing: boolean; marked: boolean; reasonGiven: boolean; link: unknown; refused: boolean };
   const places: Place[] = after.flatMap((element) => element.places.map((at, i) => {
@@ -257,12 +259,14 @@ type Step = {
 const PAGE = new URL('https://app.example/list');
 const TONES = ['neutral', 'info', 'success', 'warning', 'error'];
 
-export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
-  return 'elements' in (vector.steps[0] ?? {}) ? runElements(vector, fault) : runPlain(vector, fault).observed;
+export function runVector(
+  vector: ConformanceVector, fault?: Sample, runs: Runs = asTheContractSays,
+): Record<string, unknown> {
+  return 'elements' in (vector.steps[0] ?? {}) ? runElements(vector, fault, runs) : runPlain(vector, fault, runs).observed;
 }
 
 /** A table without elements of the page: its records, cell by cell, and what a driver would observe. */
-function runPlain(vector: ConformanceVector, fault?: Sample) {
+function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Runs) {
   const steps = vector.steps as unknown as Step[];
   const step = steps[0];
   const set = steps.find((one) => one.do === 'set');
@@ -567,6 +571,11 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
   const origins = records.map((r) => r.cells.find((c) => c.origin)?.origin ?? null);
   const dates = records.flatMap((r) => r.cells.flatMap((c, at) => (shownColumns[at].attributes.format === 'date-time' && c.words ? [c.words] : [])));
 
+  /** The refused links that a driver sees followed, by their place. */
+  const refusedAt = cells.flatMap((c, i) => (!c.target && c.refusedNote ? [i] : []));
+  const followed = cellsFollowed(refusedAt, runs, (before) => is('follows a refused address by a script')
+    || (before > 0 && is('follows a refused address on a later press only')));
+
   const observed: Record<string, unknown> = {
     rows: records.map((r) => r.cells.map((c) => (c.missing ? null : c.words))),
     whyNot: cells.flatMap((c) => (c.missing ? [c.missing] : [])),
@@ -577,8 +586,8 @@ function runPlain(vector: ConformanceVector, fault?: Sample) {
     textRead: list('textRead').filter((part) => [seenText, ...onlyRead].join(' ').includes(part)),
     noElement: list('noElement').filter((name) => !(markup && name === 'img')),
     covered: records.map((r) => r.cells.find((c) => c.coverage)?.coverage ?? null),
-    linkTargets: cells.flatMap((c) => (c.target ? [linkTarget(c.target)]
-      : c.refusedNote && is('follows a refused address by a script') ? ['refused, but followed'] : [])),
+    linkTargets: cells.flatMap((c, i) => (c.target ? [linkTarget(c.target)]
+      : followed.has(i) ? ['refused, but followed'] : [])),
     refusedSaid: records.map((r) => r.cells.some((c) => c.refusedNote)),
     originsShown: origins,
     warnsAddress: cells.some((c) => c.warns),

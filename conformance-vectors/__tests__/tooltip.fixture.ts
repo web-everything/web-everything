@@ -16,7 +16,8 @@ export const samples = [
   'closes although the pointer is there', 'stays open when pointer and focus have left', 'does not close on Escape',
   'lets Escape close what is around as well', 'takes Escape when nothing is seen', 'moves the focus on Escape',
   'opens again although the reader stayed', 'does not open again after Escape', 'shows two tooltips at once',
-  'makes the tooltip a stop for Tab', 'takes the focus on a press', 'does not warn about something to press',
+  'makes the tooltip a stop for Tab', 'makes a tooltip that scrolls a stop for Tab',
+  'takes the focus on a press', 'does not warn about something to press',
   'ignores placement', 'takes start as the left side', 'does not turn at the edge', 'covers the control',
   'is cut off by the box around the control', 'leaves the window with large text', 'keeps the old words in sight',
   'keeps telling the old words', 'stays open when the control is removed',
@@ -41,6 +42,7 @@ type Step = {
   edge?: string;
   room?: string;
   dir?: 'rtl';
+  width?: string;
   textSize?: string;
   on?: string;
   for?: string;
@@ -98,7 +100,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     open = open.filter((t) => reached(t) || is('stays open when pointer and focus have left'));
   };
 
+  /** Whether the words are too many for the window, so that the reader scrolls them. */
+  const scrolls = (t: Held) => page.width === 'narrow' && page.textSize === 'large' && t.words.length > 2000;
+  // The tooltips stand before the controls in the page, and a browser goes in that order.
   const stopsInOrder = () => [
+    ...(is('makes a tooltip that scrolls a stop for Tab') && open.some(scrolls) ? ['tooltip'] : []),
     ...controls.flatMap((c) => (is('makes the tooltip a stop for Tab') && tipOf(c.id) ? [c.id, 'tooltip'] : [c.id])),
     'after',
   ];

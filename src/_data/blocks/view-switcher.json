@@ -4,6 +4,11 @@
   "status": "draft",
   "type": "Component",
   "summary": "The page's own links to the views of one thing, in one row, or behind one button when the row does not fit. The links stay links: the current one is the page's to mark, and following one is the browser's.",
+  "implementedBy": "@frontierui/blocks/view-switcher/index.ts",
+  "exports": [
+    "ViewSwitcherElement",
+    "registerViewSwitcher"
+  ],
   "implementsIntent": "navigation",
   "tagName": "we-view-switcher",
   "relatedProject": "webblocks",
