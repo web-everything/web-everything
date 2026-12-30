@@ -3611,6 +3611,18 @@ describe('runReviewLabelCli — --only-if=accepted interleaving (#4333)', () => 
         { readComments, freshState: { comments, headRefOid: freshHead } })
       : run(['9', '--repo=o/n'], [REVIEW_LABELS.changes], { comments, readComments });
 
+    it('refuses rearm when the embedded page proves a clearance and the full read does not', () => {
+      const body = buildVerdictComment({ to: 'clear-human', actor: 'chalbert', headSha: 'a'.repeat(40), reviewedDiff: 'd'.repeat(64) });
+      const comments = [{ id: 'IC_clear', body, author: { login: 'chalbert' } },
+        ...Array.from({ length: PR_COMMENTS_PAGE_SIZE - 1 }, (_, i) => ({ id: `IC_${i}`, body: `discussion ${i}` }))];
+      const full = comments.map((c, i) => (i === 0 ? { ...c, author: { login: 'chalbert', type: 'User', id: 5 } } : c));
+      const result = attempt(comments, vi.fn(() => full), 'a'.repeat(40));
+      expect(result.exitCode).toBe(1);
+      expect(result.payload.reason).toBe('head carries a human clearance — a rearm never undoes it');
+      expect(result.calls).toEqual([]);
+      expect(result.ledgerWrites).toEqual([]);
+    });
+
     it('refuses rearm for a carried clearance when the page and the full read name the same writers differently', () => {
       // Tied to the projection: `projected` mirrors this exact text.
       expect(GH_ARGV.readComments('o/n', '9').at(-1)).toBe(
@@ -5010,7 +5022,10 @@ if (a[0] === 'pr' && a[1] === 'view') {
 } else if (a[0] === 'api' && a.includes('GET') && a.some(x => /\\/pulls\\/\\d+\\/reviews$/.test(x))) {
  for (const r of (s.reviews || [])) console.log(JSON.stringify(r));
 } else if (a[0] === 'pr' && a[1] === 'comment') {
- s.comments.push({author:{login:'web-everything'}, body: fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8')});
+ s.comments.push({id:'IC_posted_' + s.comments.length, author:{login:'web-everything', type:'Bot', id:332649731}, body: fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8')});
+} else if (a[0] === 'api' && a[1] === 'graphql' && a[3].includes('nodes(ids')) {
+ const account = id => s.comments.find(c => c.id === id)?.author?.login === 'chalbert' ? {__typename:'User', databaseId:760299} : {__typename:'Bot', databaseId:332649731};
+ console.log(JSON.stringify({data:{nodes:a.filter(x => x.startsWith('ids[]=')).map(x => ({id:x.slice(6), author:account(x.slice(6))}))}}));
 } else { console.error('unexpected forge mutation', a); process.exit(1); }
 fs.writeFileSync('state.json', JSON.stringify(s));
 `);
@@ -5048,12 +5063,14 @@ fs.writeFileSync('state.json', JSON.stringify(s));
     const calls = existsSync(join(dir, 'calls.jsonl')) ? readFileSync(join(dir, 'calls.jsonl'), 'utf8').trim().split('\n').map(JSON.parse) : [];
     return { r, original, final, ledger, calls, added: final.comments.slice(comments.length + (race === 'acceptance' && final.reads >= 2 ? 1 : 0)) };
   }
+  // The query that reads the account GitHub names with each comment's login.
+  const isAccountRead = a => a[1] === 'graphql' && a.some(x => String(x).includes('nodes(ids'));
   function refused(result) {
     expect(result.r.status, result.r.stdout + result.r.stderr).not.toBe(0);
     expect(result.added).toEqual([]);
     expect(result.ledger).toEqual([]);
     // Reads only: PR views, and (a carried operator clearance, PR #4631 round 11) the formal-reviews GET.
-    expect(result.calls.every(a => a[1] === 'view' || (a[0] === 'api' && a.includes('GET')))).toBe(true);
+    expect(result.calls.every(a => a[1] === 'view' || isAccountRead(a) || (a[0] === 'api' && a.includes('GET')))).toBe(true);
   }
 
   it.each(['plain', 'human'])('carries %s acceptance through base movement with exact proven-head markers', mode => {
@@ -5077,7 +5094,7 @@ fs.writeFileSync('state.json', JSON.stringify(s));
     expect(result.ledger).toHaveLength(1);
     expect(result.ledger[0].coverage.headSha).toBe(healedHead);
     // Every carry reads the formal reviews first (PR #4631 round 11), agent accept or operator clearance alike.
-    expect(result.calls.map(a => a[0] === 'api' ? 'reviews' : a[1])).toEqual(['view', 'reviews', 'view', 'comment', 'reviews', 'view']); // the extra read is the post-restamp merge-gate refresh's check-run read (fake gh: refresh fails closed, loud)
+    expect(result.calls.filter(a => !isAccountRead(a)).map(a => a[0] === 'api' ? 'reviews' : a[1])).toEqual(['view', 'reviews', 'view', 'comment', 'reviews', 'view']); // the extra read is the post-restamp merge-gate refresh's check-run read (fake gh: refresh fails closed, loud)
   });
 
   it('refuses a human clearance when base movement changes the net reviewed diff under the default', () => {
@@ -5164,7 +5181,7 @@ if (a[0] === 'pr' && a[1] === 'view') {
  if (s.race === 'head' && s.reads >= 2) s.headRefOid = s.racedHead;
  console.log(JSON.stringify(s));
 } else if (a[0] === 'pr' && a[1] === 'comment') {
- s.comments.push({author:{login:'web-everything'}, body: fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8')});
+ s.comments.push({id:'IC_posted_' + s.comments.length, author:{login:'web-everything', type:'Bot', id:332649731}, body: fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8')});
 } else if (a[0] === 'pr' && a[1] === 'edit') {
  const add = a.flatMap((x, i) => (x === '--add-label' ? [a[i + 1]] : []));
  const rm = a.flatMap((x, i) => (x === '--remove-label' ? [a[i + 1]] : []));

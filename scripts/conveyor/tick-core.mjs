@@ -149,6 +149,7 @@
 
 import { planningRead, PLANNING_SNAPSHOT_ENV } from '../lib/planning-snapshot.mjs';
 import { childFailure } from '../lib/child-failure.mjs';
+import { parsedGh, withCommentAccounts } from '../lib/comment-accounts.mjs';
 import { mintSessionSlug } from './session-slug.mjs';
 import { normNum } from './queue-store.mjs';
 import { capToConcurrency, resolveMaxConcurrentLanes } from '../lib/lane-concurrency.mjs';
@@ -2211,7 +2212,7 @@ async function main(argv) {
       // floor stays unset instead of the whole tick stalling on it.
       const raw = time('prCommentReadsMs', () => execFileSync('gh', prViewArgs,
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024, timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL' }));
-      const comments = JSON.parse(raw)?.comments;
+      const comments = withCommentAccounts(JSON.parse(raw)?.comments, { gh: parsedGh(execFileSync) });
       if (wantsRearm) prRearmCounts[p.prNumber] = countRearmComments(comments);
       if (wantsCiHeal) {
         const floor = ciHealFloorFromComments(comments);

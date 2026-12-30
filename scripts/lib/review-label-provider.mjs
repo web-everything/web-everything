@@ -41,6 +41,7 @@ import { unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runGhSync } from './gh-throttle.mjs';
+import { withCommentAccounts } from './comment-accounts.mjs';
 import { REVIEW_LABELS } from './review-labels.mjs';
 
 /**
@@ -219,7 +220,10 @@ export function createGhProvider({
     },
 
     readPrState(repo, pr) {
-      return JSON.parse(exec(GH_ARGV.readPrState(repo, pr), { maxBuffer: 64 * 1024 * 1024 }));
+      const state = JSON.parse(exec(GH_ARGV.readPrState(repo, pr), { maxBuffer: 64 * 1024 * 1024 }));
+      // The account each author is, read with the logins; unreadable throws, so the caller holds.
+      const comments = withCommentAccounts(state?.comments, { gh: (args) => JSON.parse(exec(args, { maxBuffer: 16 * 1024 * 1024 })) });
+      return comments === state?.comments ? state : { ...state, comments };
     },
 
     readLabels(repo, pr) {

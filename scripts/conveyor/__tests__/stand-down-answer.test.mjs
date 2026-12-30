@@ -22,7 +22,13 @@ import { dispatchFix, planFixesFromReconcile, tryResumeFix } from '../reconcile-
 
 const reason = 'Scope correction is fine but must be careful to going against goal and decision and escalate if needed';
 const record = { standDownId: 'IC_stopped', reason, actor: 'chalbert', channel: 'Codex chat' };
-const trusted = (body, id = 'IC_answer') => ({ id, body, author: { login: 'web-everything' }, viewerDidAuthor: false });
+/** A writer as GitHub names it: our two accounts carry their type and number, any other login stands alone. */
+const who = (login) => {
+  const bare = String(login).replace(/\[bot\]$/, '');
+  if (bare === 'web-everything') return { login, __typename: 'Bot', databaseId: 332649731 };
+  return bare === 'chalbert' ? { login, __typename: 'User', databaseId: 760299 } : { login };
+};
+const trusted = (body, id = 'IC_answer') => ({ id, body, author: who('web-everything'), viewerDidAuthor: false });
 const stop = trusted(buildStandDownComment({ reason: 'needs-judgment', detail: '#4650 conflicts with #4658' }), record.standDownId);
 const answer = trusted(buildOperatorAnswer(record));
 const argv = ['3181', '--repo=web-everything/web-everything', `--reason=${reason}`, '--actor=chalbert', '--channel=Codex chat'];
@@ -35,7 +41,7 @@ describe('release preview and leftover refusal (STANDDOWN-RERECORD-RELEASE.S1)',
   const date = '2026-11-25T18:54:00Z', at = '2026-11-25T18:55:00Z';
   const now = Date.parse('2026-11-30T15:00:00Z');
   usePolicyFixture(now);
-  const row = (id, body, login = 'web-everything') => ({ ...trusted(body, id), author: { login }, createdAt: at });
+  const row = (id, body, login = 'web-everything') => ({ ...trusted(body, id), author: who(login), createdAt: at });
   const begin = id => row(id, `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/fixture\` at \`${H.slice(0, 9)}\``);
   const terminal = (id, head = null) => row(id, buildStandDownComment({ reason: 'needs-judgment', head }));
   const ruling = (id = 'A', over = {}) => row(id, buildOperatorAnswer({ ...record, standDownId: 'N',
@@ -138,7 +144,7 @@ describe('release preview and leftover refusal (STANDDOWN-RERECORD-RELEASE.S1)',
     ['legacy has head', 'unbound', cs => cs[2] = terminal('L', H)],
     ['latest claim differs', 'raised-at-head', cs => cs[1].body = cs[1].body.replace(H.slice(0, 9), 'a'.repeat(9))],
     ['no claim', 'raised-at-head', cs => cs[1].body = 'unrelated'],
-    ['untrusted target even with viewerDidAuthor', 'answer', cs => { cs[4].author.login = 'outsider'; cs[4].viewerDidAuthor = true; }],
+    ['untrusted target even with viewerDidAuthor', 'answer', cs => { cs[4].author = { login: 'outsider' }; cs[4].viewerDidAuthor = true; }],
   ])('E1-E9: %s refuses at %s', (_name, why, mutate) => {
     const cs = thread(); mutate(cs);
     expect(candidates(cs)).toEqual([expect.objectContaining({ id: 'L', eligible: false, why })]);
@@ -165,7 +171,7 @@ describe('release preview and leftover refusal (STANDDOWN-RERECORD-RELEASE.S1)',
     expect(candidates(inert)[0].eligible).toBe(true);
   });
   it('E10: excludes untrusted legacy records and records after the target', () => {
-    const cs = thread(); cs[2].author.login = 'outsider'; cs.push(terminal('later'));
+    const cs = thread(); cs[2].author = { login: 'outsider' }; cs.push(terminal('later'));
     expect(candidates(cs)).toEqual([]);
     cs[2].viewerDidAuthor = true;
     expect(candidates(cs)[0]).toMatchObject({ eligible: false, why: 'unbound' });
@@ -360,7 +366,7 @@ else {
     expect(gh).toHaveBeenCalledTimes(1);
   });
   it('keeps #3507’s later-cycle stand-down unresolved and posts an answer to that exact comment', () => {
-    const { comments } = structuredClone(standDown3507);
+    const comments = structuredClone(standDown3507).comments.map((c) => ({ ...c, author: who(c.author.login) }));
     const target = comments.at(-1);
     expect(latestUnresolvedStandDown(comments)).toEqual(target);
     expect(countUnresolvedStandDowns(comments)).toBe(1);
@@ -511,7 +517,7 @@ describe('rearm-review re-answer supersedes an answered stand-down (#6748 deadlo
       if (args[0] === 'api') return JSON.stringify({ sha: snapshot.commits?.at(-1)?.oid, committer: { date: snapshot.commits?.at(-1)?.committedDate } });
       if (args[1] === 'view') return JSON.stringify(snapshot);
       // The documented relay inherits automation credentials; --actor names the operator, not the poster.
-      snapshot.comments.push({ ...trusted(args[args.indexOf('--body') + 1], 'IC_relay'), author: { login } });
+      snapshot.comments.push({ ...trusted(args[args.indexOf('--body') + 1], 'IC_relay'), author: who(login) });
       return 'posted';
     });
     expect(runStandDownAnswer([...argv, '--disposition=rearm-review'], { gh })).toBe('posted');
@@ -602,11 +608,11 @@ describe('#6748 real sequence at the CLI: 106 -> answer 108 -> fix-begin 110 -> 
     const { gh, call } = post(snap());
     call();
     const args = gh.mock.calls.find(([a]) => a[1] === 'comment')[0];
-    const posted = { ...trusted(args[args.indexOf('--body') + 1], 'IC_new'), author: { login: 'chalbert' } };
+    const posted = { ...trusted(args[args.indexOf('--body') + 1], 'IC_new'), author: who('chalbert') };
     expect(decideEmptyFixRound({ comments: [...snap().comments, posted], liveHead: HEAD }).empty).toBe(false);
   });
   it('refuses a second rearm-review in the same window', () => {
-    const posted = { ...trusted(buildOperatorAnswer({ ...record, standDownId: 'IC_106', disposition: 'rearm-review', supersedes: 'IC_108' }), 'IC_new'), author: { login: 'chalbert' }, createdAt: '2026-11-14T23:50:00Z' };
+    const posted = { ...trusted(buildOperatorAnswer({ ...record, standDownId: 'IC_106', disposition: 'rearm-review', supersedes: 'IC_108' }), 'IC_new'), author: who('chalbert'), createdAt: '2026-11-14T23:50:00Z' };
     const { gh, call } = post(snap([posted, begin('IC_120', '2026-11-14T23:55:00Z')]));
     expect(call).toThrow('no unresolved stand-down');
     expect(gh).toHaveBeenCalledTimes(1);
@@ -656,7 +662,7 @@ describe('rearm-review on an UNRESOLVED stand-down goes through the same guard w
     const { gh, call } = run([fixBegin, stop]);
     expect(call()).toBe('posted');
     const args = gh.mock.calls[1][0];
-    const posted = { ...trusted(args[args.indexOf('--body') + 1], 'IC_new'), author: { login: 'chalbert' } };
+    const posted = { ...trusted(args[args.indexOf('--body') + 1], 'IC_new'), author: who('chalbert') };
     expect(decideEmptyFixRound({ comments: [fixBegin, stop, posted], liveHead: 'b'.repeat(40) }).empty).toBe(false);
   });
 });
@@ -862,9 +868,12 @@ else if (a[0] === 'api' && a[1] === 'repos/web-everything/web-everything/issues/
   fs.writeFileSync(process.env.REARM_STATE, JSON.stringify(state));
 } else if (a[0] === 'pr' && a[1] === 'comment') {
   const f = a[a.indexOf('--body-file') + 1];
-  state.comments.push({ id: 'IC_cli_' + state.comments.length, author: { login: 'web-everything' }, body: fs.readFileSync(f === '-' ? 0 : f, 'utf8') });
+  state.comments.push({ id: 'IC_cli_' + state.comments.length, author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, body: fs.readFileSync(f === '-' ? 0 : f, 'utf8') });
   fs.writeFileSync(process.env.REARM_STATE, JSON.stringify(state));
-} else { console.error('unsupported fake gh call: ' + JSON.stringify(a)); process.exit(1); }
+} else if (a[0] === 'api' && a[1] === 'graphql' && a[3].includes('nodes(ids')) {
+  const author = { __typename: 'Bot', databaseId: 332649731 };
+  process.stdout.write(JSON.stringify({ data: { nodes: a.filter(v => v.startsWith('ids[]=')).map(v => ({ id: v.slice(6), author })) } }));
+} else { console.error('unsupported fake gh call:' + JSON.stringify(a)); process.exit(1); }
 `, { mode: 0o755 });
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(WE_|GH_|GITHUB_|LANE_POOL_ROOT$)/.test(k)));
     const rearm = (extra = []) => spawnSync(process.execPath,
@@ -1183,7 +1192,7 @@ describe('pending no-code CLI admission', () => {
   const head = '566c9206bd687a4b263031baf0c78b85727539c3';
   const labels = ['review:changes', 'review:human', 'review-round:1', 'review-status:stood-down',
     'status:answered-waiting-fixer', 'red-team:pending'];
-  const c = (id, body) => ({ id, body, author: { login: 'chalbert' } });
+  const c = (id, body) => ({ id, body, author: who('chalbert') });
   const thread = [c('v', `🔁 review — changes requested\n<!-- reviewed-sha: ${head} -->`),
     c('b', `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/fixture\` at \`${head}\``),
     c('s', buildStandDownComment({ reason: 'needs-judgment', detail: 'No code owed?', head }))];

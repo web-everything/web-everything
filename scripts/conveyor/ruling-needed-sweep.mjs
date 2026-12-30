@@ -19,6 +19,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { readSharedOpenPrs } from '../lib/pr-snapshot.mjs';
+import { parsedGh, withListedCommentAccounts } from '../lib/comment-accounts.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
 import { labelNames } from '../lib/advisory-labels.mjs';
 import { RULING_NEEDED_LABEL, rulingNeeded } from '../lib/ruling-ledger.mjs';
@@ -41,13 +42,14 @@ export function planRulingNeededLabel(pr, opts = {}) {
   return { action: 'none', need };
 }
 
+/** A listed thread names authors by login only, so their accounts are read with it; unreadable holds the pass. */
 export function defaultListPrs({ exec = execFileSyncThrottled, repo = null } = {}) {
-  if (exec === execFileSyncThrottled) { const shared = readSharedOpenPrs({ repo, fields: 'number,labels,headRefOid,comments' }); if (shared) return shared; }
+  if (exec === execFileSyncThrottled) { const shared = readSharedOpenPrs({ repo, fields: 'number,labels,headRefOid,comments' }); if (shared) return withListedCommentAccounts(shared, { gh: parsedGh(exec) }); }
   const argv = ['pr', 'list', '--state', 'open', '--limit', '200', '--json', 'number,labels,headRefOid,comments'];
   if (repo) argv.push('--repo', repo);
   const out = exec('gh', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL' });
   const parsed = JSON.parse(String(out || '[]'));
-  return Array.isArray(parsed) ? parsed : [];
+  return Array.isArray(parsed) ? withListedCommentAccounts(parsed, { gh: parsedGh(exec) }) : [];
 }
 
 /**

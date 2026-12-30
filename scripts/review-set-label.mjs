@@ -1707,6 +1707,8 @@ export function runReviewLabelCli({
     }
     if (to === 'rearm' && !Array.isArray(comments)) refuse('comments unreadable — cannot prove no human clearance');
     if (to === 'rearm') {
+      // Either read proving a clearance is enough: the embedded page is asked before any of its rows are replaced.
+      if (headEverHumanCleared(page, threadHead.trim())) refuse('head carries a human clearance — a rearm never undoes it');
       const ids = c => [c?.node_id, c?.id, c?.url, c?.html_url].filter(v => v !== undefined && v !== null && v !== '');
       const normalizeLogin = login => typeof login === 'string' ? login.toLowerCase().replace(/\[bot\]$/, '') : login;
       // Type, number or bot flag that both copies state differently: they are not one comment.
@@ -1725,8 +1727,6 @@ export function runReviewLabelCli({
       };
       const covered = comments.length >= page.length && page.every(c => comments.some(full => sameComment(c, full)));
       if (!covered) {
-        // Even an incomplete read cannot undo clearance already visible on the embedded page.
-        if (headEverHumanCleared(page, threadHead.trim())) refuse('head carries a human clearance — a rearm never undoes it');
         refuse('comments unreadable — cannot prove no human clearance');
       }
       // A page row the full read holds under the same id gives way to the full row, which names the writer by number.

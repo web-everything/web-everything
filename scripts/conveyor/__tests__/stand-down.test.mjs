@@ -978,7 +978,7 @@ it.each(['on', 'off'])('SH12/SH12b moved head with lapseOnNewHead=%s still refus
   vi.setSystemTime(new Date(FIXTURE_TIME));
   try {
     const live = 'b'.repeat(40);
-    const trusted = (body, id) => ({ body, id, author: { login: 'web-everything' }, createdAt: FIXTURE_TIME });
+    const trusted = (body, id) => ({ body, id, author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, createdAt: FIXTURE_TIME });
     const stop = trusted(buildStandDownComment({ reason: 'needs-judgment', head: FIXTURE_HEAD }), 'stop');
     expect(standDownLapse(stop, live, { lapseOnNewHead })).toEqual(lapseOnNewHead === 'on'
       ? { fromHead: FIXTURE_HEAD, toHead: live, reason: 'needs-judgment' } : null);

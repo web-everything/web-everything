@@ -87,7 +87,7 @@ describe('pure owner classification and planning', () => {
     expect(planActions([classified(p, evidence(e))], [], NOW)[0].action).toBe(action);
   });
   it('bot timing-only PR selects validator and missing validator selects NEEDS-YOU', () => {
-    const p = pr({ author: { login: 'app-bot' }, files: [{ path: 'scripts/ci/test-timings.json' }] });
+    const p = pr({ author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 }, files: [{ path: 'scripts/ci/test-timings.json' }] });
     expect(planActions([classified(p, evidence({ validatorAvailable: true }))], [], NOW)[0].action).toBe('validate-data-refresh');
     expect(planActions([classified(p)], [], NOW)[0]).toMatchObject({ action: 'needs-you', reason: 'validator missing' });
   });
@@ -115,7 +115,7 @@ describe('pass audit and admission', () => {
     ['fix-dispatch', { mergeable: 'CONFLICTING' }, {}],
     ['review-dispatch', { labels: ['review:pending'] }, {}],
     ['red-team-dispatch', {}, { redTeamOwed: true }],
-    ['validate-data-refresh', { author: 'app-bot', files: ['scripts/ci/test-timings.json'] }, { validatorAvailable: true }],
+    ['validate-data-refresh', { author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 }, files: ['scripts/ci/test-timings.json'] }, { validatorAvailable: true }],
   ])('default report-only in mode on never calls admission or execute for %s', async (action, facts, e) => {
     const h = harness([pr(facts)], { config: {}, readEvidence: () => evidence(e) });
     const result = await h.run('on');
@@ -175,7 +175,7 @@ describe('pass audit and admission', () => {
     expect(h.io.execute).not.toHaveBeenCalled(); expect(h.history).toEqual([]);
   });
   it('validator path uses the injected action adapter and missing validator only emits', async () => {
-    const p = pr({ author: 'app-bot', files: ['scripts/ci/test-timings.json'] });
+    const p = pr({ author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 }, files: ['scripts/ci/test-timings.json'] });
     const h = harness([p], { readEvidence: vi.fn(() => evidence({ validatorAvailable: true })) });
     await h.run(); expect(h.io.execute.mock.calls[0][0].action).toBe('validate-data-refresh');
     const missing = harness([p]); await missing.run();

@@ -21,8 +21,8 @@ const scripts = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const unknownCommitResponse = readFileSync(join(scripts, '__tests__/fixtures/gh-responses/unknown-commit-check-runs.txt'), 'utf8').trim();
 const checkRunsNegativeControls = JSON.parse(readFileSync(join(scripts, '__tests__/fixtures/gh-responses/check-runs-negative-controls.json'), 'utf8'));
 const sha = 'a'.repeat(40), hold = 'review-status:draft-withdrawn';
-const trusted = { body: '<!-- operator-park -->', author: { login: 'fixture-operator' } };
-const row = (number = 7, extra = {}) => ({ number, isDraft: true, state: 'OPEN', ...extra });
+const trusted = { body: '<!-- operator-park -->', author: { login: 'fixture-operator', type: 'User', id: 760299 } };
+const row =(number = 7, extra = {}) => ({ number, isDraft: true, state: 'OPEN', ...extra });
 const dirs = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
@@ -86,7 +86,7 @@ function fixture(config = {}, { sourceMutation } = {}) {
         }
         if(cfg.commentsFail) fail('comments unavailable');
         if(a[1] === 'graphql') return JSON.stringify({data:{repository:{pullRequest:{comments:{totalCount:s.comments.length}}}}});
-        return JSON.stringify(s.comments.map((c,i)=>({...c,node_id:'C_'+i})));
+        return JSON.stringify(s.comments.map((c,i)=>({...c,user:c.user??c.author,node_id:'C_'+i})));
       }
       if (a[0] === 'api') {
         if (cfg.unpublished && (!s.published || cfg.commitStillUnavailable)) {
@@ -129,7 +129,7 @@ function fixture(config = {}, { sourceMutation } = {}) {
       }
       if (a[1] === 'comment') {
         if (cfg.markerFails) fail('comment denied');
-        s.comments.push({body:'<!-- operator-park -->', author:{login:cfg.untrusted?'outsider':'fixture-operator'}});
+        s.comments.push({body:'<!-- operator-park -->', author:cfg.untrusted?{login:'outsider'}:{login:'fixture-operator', type:'User', id:760299}});
         changeState(cfg.afterMarker); save(); return '';
       }
       if (a[1] === 'edit') {
@@ -274,7 +274,7 @@ function fixture(config = {}, { sourceMutation } = {}) {
     ...(config.readMemo ? {WE_GH_READ_MEMO_DIR:memo,WE_GH_THROTTLE_LOCK_ROOT:join(dir,'locks'),
       WE_GH_THROTTLE_CAP:'4',WE_GH_THROTTLE_POINTS_ALGORITHM:'window',WE_GH_THROTTLE_COST_HEADERS:'0',
       WE_GH_THROTTLE_PERSONAL_ROUTE:'0',WE_GH_THROTTLE_RETRY_MAX_ATTEMPTS:'1'} : {}),
-    WE_OPERATOR_LOGINS:'fixture-operator',WE_AUTOMATION_LOGINS:'fixture-bot',WE_POLICY_CASCADE_LOG:'0',WE_REVIEW_LEDGER_MODE:'off',WE_MERGE_BREAK_GLASS:'1'};
+    WE_OPERATOR_LOGINS:'fixture-operator,chalbert',WE_AUTOMATION_LOGINS:'fixture-bot',WE_POLICY_CASCADE_LOG:'0',WE_REVIEW_LEDGER_MODE:'off',WE_MERGE_BREAK_GLASS:'1'};
   const run = (flags = ['--draft','--park=review:pending']) => {
     const args = [`--repo=${dir}`, '--ref=lane/held-fixture', `--sha=${config.sourceMoves ? 'HEAD' : sha}`, '--title=docs: fixture change', '--body=Describe the fixture change.', '--json', '--no-require-verified', ...flags];
     expect(args).toContain('--no-require-verified'); // OPDW29: explicit CI-gated posture
@@ -571,7 +571,7 @@ describe('OPDW5 promotion consumers at every GH boundary',()=>{
 });
 
 it('OPDW16 oversized comment evidence refuses with an operator fallback',()=>{
-  const comments=Array.from({length:100},(_,i)=>({body:'ordinary '+i,author:{login:'fixture-operator'}}));
+  const comments=Array.from({length:100},(_,i)=>({body:'ordinary '+i,author:{login:'fixture-operator', type:'User', id:760299}}));
   const r=fixture({rows:[row()],labels:[hold],comments}).run();refused(r,'draft-park-unconfirmed');
   expect(r.result.detail).toMatch(/page cap|full thread/);expect(r.result.detail).toMatch(/inspect/);
 });

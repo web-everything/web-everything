@@ -1206,23 +1206,31 @@ describe('the merge-queue ruleset body matches rulesetSuggestion (docs/agent/mer
 });
 
 describe('enqueue clearance reader (for merge-gate)', () => {
-  const comments = [{ author: { login: 'drain-bot' }, body: buildClearanceComment(HEAD) }];
+  const DRAIN = 'web-everything';
+  const comments = [{ author: { login: DRAIN, __typename: 'Bot', databaseId: 332649731 }, body: buildClearanceComment(HEAD) }];
   it('covers the head only for a trusted author', () => {
-    expect(readEnqueueClearance({ comments, headSha: HEAD, trustedAuthors: ['drain-bot'] }).coversHead).toBe(true);
+    expect(readEnqueueClearance({ comments, headSha: HEAD, trustedAuthors: [DRAIN] }).coversHead).toBe(true);
     expect(readEnqueueClearance({ comments, headSha: HEAD, trustedAuthors: ['someone-else'] }).coversHead).toBe(false);
   });
   it('fails closed with no trust list, a different head, or no head', () => {
     expect(readEnqueueClearance({ comments, headSha: HEAD }).coversHead).toBe(false);
-    expect(readEnqueueClearance({ comments, headSha: 'c'.repeat(40), trustedAuthors: ['drain-bot'] }).coversHead).toBe(false);
-    expect(readEnqueueClearance({ comments, trustedAuthors: ['drain-bot'] }).coversHead).toBe(false);
+    expect(readEnqueueClearance({ comments, headSha: 'c'.repeat(40), trustedAuthors: [DRAIN] }).coversHead).toBe(false);
+    expect(readEnqueueClearance({ comments, trustedAuthors: [DRAIN] }).coversHead).toBe(false);
   });
   it('dedupe check shares the reader\'s trust rule: only a trusted author\'s marker counts (review F3)', () => {
     const plain = [{ body: buildClearanceComment(HEAD) }];
-    expect(hasClearanceFor(comments, HEAD, ['drain-bot'])).toBe(true);
+    expect(hasClearanceFor(comments, HEAD, [DRAIN])).toBe(true);
     expect(hasClearanceFor(comments, HEAD, ['someone-else'])).toBe(false);
     expect(hasClearanceFor(comments, HEAD)).toBe(false); // no trust list → covers nothing
-    expect(hasClearanceFor(plain, HEAD, ['drain-bot'])).toBe(false); // no author → untrusted
-    expect(hasClearanceFor([], HEAD, ['drain-bot'])).toBe(false);
+    expect(hasClearanceFor(plain, HEAD, [DRAIN])).toBe(false); // no author → untrusted
+    expect(hasClearanceFor([], HEAD, [DRAIN])).toBe(false);
+  });
+  it('counts a listed name only for the account GitHub names with it', () => {
+    const as = (author) => readEnqueueClearance({ comments: [{ author, body: buildClearanceComment(HEAD) }], headSha: HEAD, trustedAuthors: [DRAIN] }).coversHead;
+    expect(as({ login: DRAIN })).toBe(false);
+    expect(as({ login: DRAIN, __typename: 'User', databaseId: 12345 })).toBe(false);
+    const rest = { user: { login: `${DRAIN}[bot]`, type: 'Bot', id: 332649731 }, body: buildClearanceComment(HEAD) };
+    expect(readEnqueueClearance({ comments: [rest], headSha: HEAD, trustedAuthors: [DRAIN] }).coversHead).toBe(true);
   });
 });
 

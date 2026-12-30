@@ -135,9 +135,11 @@ export function enrichPrsWithCompleteComments(prs, {
   });
   const out = [];
   // A listed thread carries only logins. `accounts` (a parsed `gh` call) adds the account GitHub names, in as few
-  // requests as the whole list needs; a PR whose accounts stay unreadable is held (left out of this tick).
+  // requests as the whole list needs; a PR whose accounts stay unreadable is held (left out of this tick). A thread
+  // long enough to be read in full below is not asked for: that read brings number and type itself.
+  const short = pr => !Array.isArray(pr?.comments) || pr.comments.length < LIST_COMMENTS_PAGE_SIZE;
   if (accounts) {
-    try { withCommentAccounts(prs.flatMap(pr => (Array.isArray(pr?.comments) ? pr.comments : [])), { gh: accounts, repo }); }
+    try { withCommentAccounts(prs.filter(short).flatMap(pr => (Array.isArray(pr?.comments) ? pr.comments : [])), { gh: accounts, repo }); }
     catch { /* each PR asks again below and is held on its own failure */ }
   }
   const numbered = pr => {
@@ -146,7 +148,7 @@ export function enrichPrsWithCompleteComments(prs, {
     return comments === pr?.comments ? pr : { ...pr, comments };
   };
   for (const pr of prs) {
-    if (!Array.isArray(pr?.comments) || pr.comments.length < LIST_COMMENTS_PAGE_SIZE) {
+    if (short(pr)) {
       let row;
       try { row = numbered(pr); } catch (e) { onError(pr, e); continue; }
       out.push(annotatePr(row));

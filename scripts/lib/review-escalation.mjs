@@ -27,7 +27,7 @@ import { POLICY_THRESHOLDS, POLICY_VERSION, POLICY_DIGEST } from './review-polic
 // #4140 — the shared trusted-author gate every coverage-deciding marker reader (`parseReviewedSha`,
 // `parseReviewedDiff`, `parseReviewedContribution`, `parseLatestHumanClearedSha`) now runs every comment through
 // before matching its marker, closing the residual `marker-authorship.mjs`'s own header named as a follow-up.
-import { isTrustedMarkerAuthor, OPERATOR_LOGINS } from './marker-authorship.mjs';
+import { isTrustedMarkerAuthor, isOperatorAuthored, OPERATOR_LOGINS } from './marker-authorship.mjs';
 
 // Restated from operator-identity.mjs#isHumanOperatorComment, deliberately not imported: operator-identity.mjs imports
 // red-team-gate.mjs, which imports this module, so importing it here is a cycle that leaves red-team-gate's
@@ -36,7 +36,8 @@ function isHumanOperatorComment(c) {
   const a = typeof c === 'string' ? null : (c?.author ?? c?.user);
   const login = String((typeof c === 'string' ? '' : (c?.author?.login ?? c?.user?.login)) ?? '').toLowerCase();
   return login.length > 0 && String(a?.type ?? '') !== 'Bot' && !login.includes('[bot]')
-    && a?.is_bot !== true && OPERATOR_LOGINS.includes(login);
+    // Where the read carries the account number, `isOperatorAuthored` decides by it and the login plays no part.
+    && a?.is_bot !== true && OPERATOR_LOGINS.includes(login) && isOperatorAuthored(c);
 }
 
 /** Shared operation identity; core consumers must not import operation declarations. */

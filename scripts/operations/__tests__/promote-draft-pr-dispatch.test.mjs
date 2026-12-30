@@ -899,6 +899,8 @@ Fix defect`);
       "else if (a[0] === 'api' && a[1].includes('/comments')) console.log(JSON.stringify([s.comments]));",
       "else if (a[0] === 'pr' && a[1] === 'edit') { s.labels = s.labels.filter(l => !a.some((v,i) => v === '--remove-label' && a[i+1] === l)); const i = a.indexOf('--add-label'); if (i >= 0) s.labels.push(a[i+1]); s.writes.push('labels'); save(); }",
       "else if (a[0] === 'pr' && a[1] === 'comment') { const file = a[a.indexOf('--body-file')+1]; const body = fs.readFileSync(file === '-' ? 0 : file, 'utf8'); s.comments.push({ id: 'writer-comment', body, author: { login: 'web-everything' } }); s.writes.push('comment'); save(); }",
+      // `pr view` names a writer by login only; GitHub answers this query with the account behind each comment.
+      "else if (a[0] === 'api' && a[1] === 'graphql' && a[3].includes('nodes(ids')) console.log(JSON.stringify({ data: { nodes: a.filter(v => v.startsWith('ids[]=')).map(v => { const id = v.slice(6); return { id, author: s.comments.find(c => c.id === id)?.author?.login === 'chalbert' ? { __typename: 'User', databaseId: 760299 } : { __typename: 'Bot', databaseId: 332649731 } }; }) } }));",
       "else { console.error('unexpected hermetic gh call', a); process.exit(1); }",
     ].join('\n'));
     chmodSync(ghPath, 0o755);

@@ -40,7 +40,8 @@ const probeNoCodeRearm = options => probeRearm({ ...options, root: fixture.root,
 
 const HEAD = 'a'.repeat(40);
 const binding = { repo: 'fixture/example', pr: 7, head: HEAD, runId: 'fixture-run', claimId: 'fixture-holder' };
-const comment = (id, body, login = 'web-everything') => ({ id, body, author: { login } });
+const comment = (id, body, login = 'web-everything') => ({ id, body, author: login === 'web-everything'
+  ? { login, __typename: 'Bot', databaseId: 332649731 } : login === 'chalbert' ? { login, __typename: 'User', databaseId: 760299 } : { login } });
 const claim = id => comment(id, `🔒 conveyor fix-begin — fix claim held\n\n**Branch:** \`lane/fixture\` at \`${HEAD}\``);
 const verdict = comment('verdict', `🔁 review — changes requested\nRepair the defect\n<!-- reviewed-sha: ${HEAD} -->`);
 const stop = id => comment(id, buildStandDownComment({ reason: 'needs-judgment', detail: 'Is repair owed?', head: HEAD }));
