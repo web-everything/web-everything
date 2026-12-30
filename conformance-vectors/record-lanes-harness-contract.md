@@ -131,6 +131,10 @@ pass every case for which it has no line.
 | leads away without showing where | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `originsShown` |
 | drops a refused link without a word | `links/a-refused-link-keeps-its-label-and-says-so` | `refusedSaid` |
 | links a script address | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
+| links a script address | `links/a-refused-address-is-not-followed` | `linkTargets` |
+| links an address with a user name | `links/a-refused-address-is-not-followed` | `linkTargets` `originsShown` |
+| follows a refused address by a script | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
+| follows a refused address by a script | `links/a-refused-address-is-not-followed` | `linkTargets` |
 | follows a refused address by a script | `links/a-refused-link-keeps-its-label-and-says-so` | `linkTargets` |
 | sends the press on a link elsewhere | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
 | stops the press on a link | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
@@ -184,7 +188,7 @@ those cases as not run.
 | RV-3 | `values/each-reason-a-label-is-missing-is-said`, `time/a-time-without-an-offset-is-unreadable` | a tone, text or lane name of the wrong kind |
 | RV-4 | | the lanes take no partial count |
 | RV-5 | `tones/*` | |
-| RV-6 | `links/*` | link objects, lane links, an address with a user name; the record table's suite holds the detail |
+| RV-6 | `links/*` | link objects, lane links; the record table's suite holds the detail |
 | RV-7 | `links/only-a-web-address-is-linked-and-says-where-it-leads` | link objects and their warnings |
 | RV-8 | `links/a-refused-link-keeps-its-label-and-says-so` | whether an address that is not for the web, given as a text, is also said to be not allowed |
 | RV-9 | | the lanes take no duration |

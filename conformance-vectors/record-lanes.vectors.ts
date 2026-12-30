@@ -200,6 +200,11 @@ export const recordLanesSuite: ConformanceVectorSuite = {
     lanes('links/a-refused-link-keeps-its-label-and-says-so', one, {
       linkTargets: [], rowLabels: ['Cover'], refusedSaid: [true],
     }, { properties: { links: [false] } }),
+    lanes('links/a-refused-address-is-not-followed', [
+      ['Ada', on(2), on(4), 'With a user'], ['Ada', on(5), on(7), 'Mail'],
+    ], {
+      linkTargets: [], rowLabels: ['With a user', 'Mail'], originsShown: [null, null],
+    }, { properties: { links: ['https://someone@other.example/shifts/7', 'mailto:review@example.invalid'] } }),
     lanes('text/host-text-is-never-markup', [['<b>Ada</b>', on(2), on(4), '<i>Cover</i>']], {
       noElement: ['u', 'b', 'i'], text: ['<u>Shifts</u>', '<b>Ada</b>', '<i>Cover</i>'],
     }, { attributes: { label: '<u>Shifts</u>' } }),

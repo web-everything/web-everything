@@ -61,6 +61,7 @@ export const samples = [
   'keeps counting after a lost text has had its turn',
   'gives the turn to the text that has waited least',
   'always lets three commits or moves go ahead of a lost text',
+  'has no number for a lost text when none is set', 'lets eleven go ahead of a lost text when no number is set',
   'says a written message over and over at its take-back',
 ] as const;
 export type Sample = (typeof samples)[number];
@@ -285,15 +286,18 @@ export function announce(
 
 /**
  * Runs a case on the model and reads what its `observeVia` asks for. A region written more than
- * `maxWrites` times fails the case: nothing is read from it.
+ * `maxWrites` times fails the case: nothing is read from it. `ownNumber` is what the announcer uses for `lostAfter`
+ * where the case leaves it out.
  */
-export function observe(v: ConformanceVector, fault?: Sample): Record<string, unknown> {
+export function observe(v: ConformanceVector, fault?: Sample, ownNumber = 3): Record<string, unknown> {
   const [mount, ...sends] = v.steps as unknown as [
     { pauseMs: number; lostAfter?: number; untilMs: number; maxWrites: number;
       notAfter?: Record<string, number>; notBefore?: Record<string, number> },
     ...Message[],
   ];
-  const said = announce(sends, mount.pauseMs, fault, mount.lostAfter, mount.untilMs);
+  const own = fault === 'has no number for a lost text when none is set' ? Infinity
+    : fault === 'lets eleven go ahead of a lost text when no number is set' ? 11 : ownNumber;
+  const said = announce(sends, mount.pauseMs, fault, mount.lostAfter ?? own, mount.untilMs);
   if (said.length > mount.maxWrites) return {};
   const at = (message: string) => said.find((one) => one.message === message)?.atMs;
   return {

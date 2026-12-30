@@ -29,11 +29,15 @@ const lines = contract
 describe('the announcer of a live region on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(liveRegionStatusSuite)).not.toThrow();
-    expect(cases).toHaveLength(47);
+    expect(cases).toHaveLength(48);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('the model passes %s', (_, v) => {
     expect(broken(v, observe(v))).toEqual([]);
+  });
+
+  it.each([1, 2, 5, 10])('an announcer whose own number is %i passes every case', (own) => {
+    expect(cases.filter((v) => broken(v, observe(v, undefined, own)).length > 0).map((v) => short(v.id))).toEqual([]);
   });
 
   it('an announcer that says nothing passes no case', () => {
