@@ -45,24 +45,27 @@ const defaultWarn = (line) => { try { process.stderr.write(`${line}\n`); } catch
  * Settings shape: `{ "gitIdentityPlaceholders": { "extraNames": [], "extraEmails": [], "extraEmailDomains": [] } }`
  * in any `scripts/settings/<feature>.json` (or the platform preference file). Env
  * `WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS` = comma list of extra names/emails (an entry with `@` is an email,
- * one starting `@` is a domain). Never throws — a broken setting falls back to the built-in floor.
+ * one starting `@` is a domain). Its entries are added to the configured lists and never replace them.
+ * Never throws — a broken setting falls back to the built-in floor.
  * @returns {{names:string[], emails:string[], emailDomains:string[], sources:Record<string,string>}}
  */
 export function resolveGitIdentityPlaceholders({ env = process.env, tool, readSettings = readDeclaredSettings, warn = defaultWarn } = {}) {
   const standard = { extraNames: [], extraEmails: [], extraEmailDomains: [] };
   let extras = standard;
   let sources = { extraNames: 'standard', extraEmails: 'standard', extraEmailDomains: 'standard' };
+  // Not handed to the cascade, where an env value replaces the configured one: these entries are only added, below.
+  const raw = String(env?.WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const fromEnv = {
+    extraNames: raw.filter((s) => !s.includes('@')),
+    extraEmails: raw.filter((s) => s.includes('@') && !s.startsWith('@')),
+    extraEmailDomains: raw.filter((s) => s.startsWith('@')).map((s) => s.slice(1)).filter(Boolean),
+  };
+  if (raw.includes('@')) warn('git-identity: ignored an "@" entry in WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: it names no domain');
   try {
     let block = tool;
     if (block === undefined) { try { block = readSettings().settings?.[GIT_IDENTITY_POLICY]; } catch { block = undefined; } }
-    const raw = String(env?.WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-    const envValues = raw.length ? {
-      extraNames: raw.filter((s) => !s.includes('@')),
-      extraEmails: raw.filter((s) => s.includes('@') && !s.startsWith('@')),
-      extraEmailDomains: raw.filter((s) => s.startsWith('@')).map((s) => s.slice(1)),
-    } : {};
     const r = cascadePolicy(GIT_IDENTITY_POLICY, block, {
-      env, standard, envValues,
+      env, standard,
       valid: { extraNames: isStrList, extraEmails: isStrList, extraEmailDomains: isStrList },
     });
     const value = r.value && typeof r.value === 'object' && !Array.isArray(r.value) ? r.value : {};
@@ -81,11 +84,12 @@ export function resolveGitIdentityPlaceholders({ env = process.env, tool, readSe
     extras = standard;
     warn(`git-identity: ${GIT_IDENTITY_POLICY} setting unreadable (${String(e?.message ?? e).split('\n')[0]}) — built-in list applies`);
   }
-  const union = (a, b) => [...new Set([...a, ...b].map(norm).filter(Boolean))];
+  for (const k of EXTRA_KEYS) if (fromEnv[k].length) sources[k] = sources[k] === 'standard' ? 'env' : `${sources[k]}+env`;
+  const union = (builtin, k) => [...new Set([...builtin, ...extras[k], ...fromEnv[k]].map(norm).filter(Boolean))];
   return {
-    names: union(BUILTIN_PLACEHOLDERS.names, extras.extraNames),
-    emails: union(BUILTIN_PLACEHOLDERS.emails, extras.extraEmails),
-    emailDomains: union(BUILTIN_PLACEHOLDERS.emailDomains, extras.extraEmailDomains),
+    names: union(BUILTIN_PLACEHOLDERS.names, 'extraNames'),
+    emails: union(BUILTIN_PLACEHOLDERS.emails, 'extraEmails'),
+    emailDomains: union(BUILTIN_PLACEHOLDERS.emailDomains, 'extraEmailDomains'),
     sources,
   };
 }

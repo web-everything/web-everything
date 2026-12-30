@@ -444,10 +444,11 @@ describe('a Codex agent gets the names that make a tool stricter', () => {
     vi.stubEnv('WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', 'made-up-name');
     for (const [name, value] of Object.entries(loose)) vi.stubEnv(name, value);
     vi.stubEnv('WE_AUTOMATION_LOGINS', 'made-up-bot');
+    vi.stubEnv('WE_DELIVERY_BOT_LOGINS', 'made-up-bot');
     vi.stubEnv('WE_OPERATOR_LOGINS', 'made-up-person');
     const { env } = buildAgentInvocation(codex({ env: { PATH: binDir } }), seam()).options;
     for (const name of Object.keys(loose)) expect(env, name).not.toHaveProperty(name);
-    expect(env).toMatchObject({ WE_AUTOMATION_LOGINS: ',', WE_OPERATOR_LOGINS: ',', WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'made-up-name' });
+    expect(env).toMatchObject({ WE_AUTOMATION_LOGINS: ',', WE_DELIVERY_BOT_LOGINS: '-nobody', WE_OPERATOR_LOGINS: ',', WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'made-up-name' });
   });
 
   it('extra placeholder names set by the caller are not read', () => {
@@ -466,6 +467,7 @@ describe('a Codex agent gets the names that make a tool stricter', () => {
     WE_AUTOMATION_LOGINS: 'web-everything', WE_OPERATOR_LOGINS: 'chalbert', WE_JUDGE_ACTOR: 'judge:r10',
     WE_JUDGE_ACTOR_ENABLED: 'true', WE_LANE_HOLD: 'enforce', WE_LANE_HOLD_MINUTES: '150',
     WE_LANE_AHEAD_EQUIVALENCE: 'every', WE_POC_BRANCH_SYNC: '0', WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'made-up-name',
+    WE_DELIVERY_BOT_LOGINS: 'web-everything',
   };
   /** A made-up codex that is really started; it writes down only the names asked about. */
   const writingCodex = () => {

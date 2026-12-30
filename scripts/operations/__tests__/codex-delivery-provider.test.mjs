@@ -252,7 +252,7 @@ describe('the delivery agent starts with the listed variables only', () => {
   });
 
   it('refuses to start when asked to pass a name that never passes', async () => {
-    await expect(environmentOf({ WE_CODEX_PASS_ENV: 'MADE_UP_TOKEN' })).rejects.toThrow(/names MADE_UP_TOKEN, which is never passed on/);
+    await expect(environmentOf({ WE_CODEX_PASS_ENV: 'MADE_UP_TOKEN' })).rejects.toThrow(/entry 1 is a name that is never passed on/);
   });
 });
 

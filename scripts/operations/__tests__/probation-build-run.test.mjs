@@ -897,7 +897,7 @@ console.log(JSON.stringify({ lastMessage: JSON.stringify(out) }));`);
 
   it.each([
     ['21 caller names', Object.keys(asked(21)).join(','), /holds more than 20 names/],
-    ['a name that never passes', 'MADE_UP_TOKEN', /names MADE_UP_TOKEN, which is never passed on/],
+    ['a name that never passes', 'MADE_UP_TOKEN', /is a name that is never passed on/],
   ])('%s: still refused', async (_what, list, why) => {
     expect((await startInWorker(list, {})).refused).toMatch(why);
   });
