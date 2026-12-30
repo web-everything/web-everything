@@ -73,6 +73,10 @@ describe('spec tier detect interlock', () => {
 
   it('binds the repository variable via env and pins the guard before any checkout script', () => {
     expect(jobs.changes.outputs.tier).toBe('${{ steps.detect.outputs.tier }}');
+    // The tests are picked for the tier this run decided on, not for a fixed one.
+    const pick = jobs['spec-tests'].steps.find((s) => s.run?.includes('scripts/ci/spec-tests.mjs'));
+    expect(pick.env).toEqual({ TIER: '${{ needs.changes.outputs.tier }}' });
+    expect(pick.run).toContain('node scripts/ci/spec-tests.mjs --part=${{ matrix.part }}/5 --tier="$TIER"');
     expect(detect.env.SPEC_TIER).toBe('${{ vars.WE_SPEC_LIGHT_TIER }}');
     expect(detect.run).not.toContain('${{');
     expect(detect.run.trimStart()).toMatch(/^SPEC_TIER_ARG=0\n/);

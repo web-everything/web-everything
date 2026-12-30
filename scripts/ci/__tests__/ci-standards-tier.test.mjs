@@ -127,7 +127,17 @@ describe('standards tier tests', () => {
       return done.stdout.trim().split('\n');
     };
     const standards = listed('standards');
-    expect(standards.filter((f) => f.startsWith('scripts/'))).toEqual([...STANDARDS_OWN_SCRIPT_TESTS].sort());
+    // Written out here: taking one off the program's list turns this red.
+    expect(standards.filter((f) => f.startsWith('scripts/'))).toEqual([
+      'scripts/__tests__/backlog-resolved-split.test.mjs',
+      'scripts/__tests__/browser-test-folders.test.mjs',
+      'scripts/__tests__/element-member-name-conformance.test.mjs',
+      'scripts/__tests__/expression-text-contract.test.mjs',
+      'scripts/__tests__/intents-plugs-fold-acceptance.test.mjs',
+      'scripts/__tests__/intents-plugs-fold-contracts.test.mjs',
+      'scripts/__tests__/plug-summary-markup.test.mjs',
+      'scripts/gen-wrapper/__tests__/genWrapper.test.mjs',
+    ]);
     expect(standards.filter((f) => /^(skills-src|bun-trial)\//.test(f))).toEqual([]);
     expect(standards).toContain('blocks/__tests__/unit/renderers/crossStrategy.test.ts');
     expect(listed('spec')).not.toContain('blocks/__tests__/unit/renderers/crossStrategy.test.ts');

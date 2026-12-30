@@ -29,6 +29,8 @@ export function pickSpecTests(files, { repoRoot = REPO_ROOT, read = path => read
  */
 const TOOL_TEST_FOLDERS = /^(?:scripts|skills-src|bun-trial)\//;
 export const STANDARDS_OWN_SCRIPT_TESTS = Object.freeze([
+  'scripts/__tests__/backlog-resolved-split.test.mjs', // reads page templates
+  'scripts/__tests__/browser-test-folders.test.mjs', // the folders of the browser tests
   'scripts/__tests__/element-member-name-conformance.test.mjs', // block data: element member names
   'scripts/__tests__/expression-text-contract.test.mjs', // the expression description template
   'scripts/__tests__/intents-plugs-fold-acceptance.test.mjs', // intent and plug data
