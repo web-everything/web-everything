@@ -12,7 +12,8 @@ function gitSha() {
       .toString()
       .trim();
   } catch {
-    return "nogit";
+    // Only the locked deploy build, which has no .git, names its commit itself.
+    return /^[0-9a-f]{7,40}$/.test(process.env.WE_BUILD_SHA || "") ? process.env.WE_BUILD_SHA : "nogit";
   }
 }
 

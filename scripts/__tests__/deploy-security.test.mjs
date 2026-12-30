@@ -912,8 +912,12 @@ describe('workflows and local actions: outside actions are pinned', () => {
   });
 
   it('has each image tag with the digest listed for it', () => {
+    // A workflow may also name an image for its own `docker run` in an env value ending in `_IMAGE`.
+    const inEnv = file => Object.values(parse(read(file), file).jobs ?? {}).flatMap(one => (one.steps ?? [])
+      .flatMap(step => Object.entries(step.env ?? {}).filter(([key]) => key.endsWith('_IMAGE')).map(([, value]) => value)));
+    expect(inEnv('.github/workflows/update-visual-baselines.yml')).toHaveLength(1);
     const images = FILES.filter(file => !isActionFile(file))
-      .flatMap(file => imagesOf(read(file), file).map(uses => ({ file, uses })));
+      .flatMap(file => [...imagesOf(read(file), file), ...inEnv(file)].map(uses => ({ file, uses })));
     expect(images.length).toBeGreaterThan(0);
     const other = images.filter(({ uses }) => unlisted([uses]).length);
     expect(told(other, 'a tag not listed with this digest')).toEqual([]);
@@ -1747,11 +1751,12 @@ describe('deploy: the commit is checked before it is used', () => {
     return stepsOf(job.steps, WORKFLOW, '`steps`', '`deploy`');
   };
   const CHECKOUTS = [
-    { path: 'web-everything', ref: '${{ env.DEPLOY_SHA }}' },
+    { path: 'web-everything', ref: '${{ env.DEPLOY_SHA }}', 'persist-credentials': false },
     {
       repository: 'frontier-ui/frontierui', token: '${{ secrets.FUI_READ_TOKEN }}', 'persist-credentials': false,
       path: 'frontierui',
     },
+    { path: 'clean', ref: '${{ env.DEPLOY_SHA }}', 'persist-credentials': false },
   ];
   // Each step with every key it has, in the order they run. `uses` without its id, which `ACTIONS` holds. The first
   // step's script is not here: it is run below.
@@ -1762,24 +1767,21 @@ describe('deploy: the commit is checked before it is used', () => {
     },
     { name: 'Checkout WE', uses: 'actions/checkout', with: CHECKOUTS[0] },
     { name: 'Checkout FUI (sibling)', uses: 'actions/checkout', with: CHECKOUTS[1] },
+    { name: 'Checkout WE (clean)', uses: 'actions/checkout', with: CHECKOUTS[2] },
+    { uses: 'actions/setup-node', with: { 'node-version-file': 'clean/.nvmrc' } },
+    { name: 'Build WE site', run: 'node clean/scripts/ci/locked-build.mjs site web-everything frontierui locked-out' },
+    { name: 'Copy the built site', run: 'node clean/scripts/ci/copy-build-output.mjs site locked-out clean/_site' },
+    { name: 'Guard asset sizes', 'working-directory': 'clean', run: 'node scripts/check-site-asset-size.mjs _site' },
     {
-      uses: 'actions/setup-node',
-      with: {
-        'node-version-file': 'web-everything/.nvmrc', cache: 'npm',
-        'cache-dependency-path': 'web-everything/package-lock.json\nfrontierui/package-lock.json\n',
-      },
+      name: 'Prepare the deploy folder',
+      run: 'mkdir publish\ncp clean/worker.js clean/wrangler.toml clean/package.json clean/package-lock.json publish/\nmv clean/_site publish/_site\n',
     },
-    { name: 'Build FUI tools', 'working-directory': 'frontierui', run: 'npm ci\nnpm run build:tools\n' },
-    { name: 'Build WE site', 'working-directory': 'web-everything', run: 'npm ci\nnpm run build:docs\n' },
-    {
-      name: 'Guard asset sizes', 'working-directory': 'web-everything',
-      run: 'node scripts/check-site-asset-size.mjs _site',
-    },
+    { name: 'Install Wrangler', 'working-directory': 'publish', run: 'npm ci --ignore-scripts' },
     {
       name: 'Deploy Worker + assets', uses: 'cloudflare/wrangler-action',
       with: {
         apiToken: '${{ secrets.CLOUDFLARE_API_TOKEN }}', accountId: '${{ secrets.CLOUDFLARE_ACCOUNT_ID }}',
-        workingDirectory: 'web-everything', wranglerVersion: '4.106.0', command: 'deploy',
+        workingDirectory: 'publish', packageManager: 'npm', wranglerVersion: '4.106.0', command: 'deploy',
       },
     },
     { name: 'Record what shipped', run: 'echo "deployed $DEPLOY_SHA" >> "$GITHUB_STEP_SUMMARY"' },
@@ -1896,14 +1898,16 @@ exit 64
   });
 
   it.each([
-    ['a deploy secret in the env of another step', 'Build FUI tools',
-      step => { step.env = { MADE_UP: '${{ secrets.CLOUDFLARE_API_TOKEN }}' }; }, 'step 5: a key not listed'],
-    ['an install that may move the lockfile', 'Build WE site',
-      step => { step.run = step.run.replace('npm ci', 'npm install --no-package-lock'); }, 'step 6: run'],
+    ['a deploy secret in the env of another step', 'Build WE site',
+      step => { step.env = { MADE_UP: '${{ secrets.CLOUDFLARE_API_TOKEN }}' }; }, 'step 6: a key not listed'],
+    ['a build driver taken from the tree the build sees', 'Build WE site',
+      step => { step.run = step.run.replace('clean/', 'web-everything/'); }, 'step 6: run'],
+    ['an install that may move the lockfile', 'Install Wrangler',
+      step => { step.run = 'npm install --no-save wrangler@4.106.0'; }, 'step 10: run'],
     ['a command run before the deploy', 'Deploy Worker + assets',
-      step => { step.with.preCommands = './made-up.sh'; }, 'step 8: with'],
+      step => { step.with.preCommands = './made-up.sh'; }, 'step 11: with'],
     ['a Node option on the deploy step', 'Deploy Worker + assets',
-      step => { step.env = { NODE_OPTIONS: '--require ./made-up.js' }; }, 'step 8: a key not listed'],
+      step => { step.env = { NODE_OPTIONS: '--require ./made-up.js' }; }, 'step 11: a key not listed'],
   ])('sees %s', (_label, name, change, said) => {
     const doc = parse(source, WORKFLOW);
     alter(() => change(stepNamed(doc, 'deploy', name)));

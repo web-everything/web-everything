@@ -177,6 +177,7 @@ jobs:
           path: web-everything
           # THE POINT OF THIS CHANGE: build the commit CI verified, not the branch tip.
           ref: ${{ env.DEPLOY_SHA }}
+          persist-credentials: false
       - name: Checkout FUI (sibling)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -185,38 +186,53 @@ jobs:
           persist-credentials: false
           path: frontierui
 
+      # A second checkout of the same commit that the build never sees. Everything after the build runs from it.
+      - name: Checkout WE (clean)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: clean
+          ref: ${{ env.DEPLOY_SHA }}
+          persist-credentials: false
+
+      # No npm cache: nothing is shared between the build and the deploy.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version-file: web-everything/.nvmrc
-          cache: npm
-          cache-dependency-path: |
-            web-everything/package-lock.json
-            frontierui/package-lock.json
+          node-version-file: clean/.nvmrc
 
-      # FUI tools first (ratified #1946/#2016 ordering) → produces dist/tools/component-render/cli.mjs
-      - name: Build FUI tools
-        working-directory: frontierui
-        run: |
-          npm ci
-          npm run build:tools
-
-      # WE site build (Eleventy calls the FUI CLI at ../frontierui/dist/tools/component-render/cli.mjs)
+      # FUI tools first (ratified #1946/#2016 ordering), then the WE site. Both are installed and built in a container:
+      # the page build runs without keys and without network, and its output is not shown in this log.
       - name: Build WE site
-        working-directory: web-everything
-        run: |
-          npm ci
-          npm run build:docs
+        run: node clean/scripts/ci/locked-build.mjs site web-everything frontierui locked-out
+
+      # Regular files and folders only, and no name that steers Cloudflare. The finished pages are never cached or
+      # uploaded as an artifact.
+      - name: Copy the built site
+        run: node clean/scripts/ci/copy-build-output.mjs site locked-out clean/_site
 
       - name: Guard asset sizes
-        working-directory: web-everything
+        working-directory: clean
         run: node scripts/check-site-asset-size.mjs _site
 
+      # A folder with the Worker, its config, the lock file and the pages only.
+      - name: Prepare the deploy folder
+        run: |
+          mkdir publish
+          cp clean/worker.js clean/wrangler.toml clean/package.json clean/package-lock.json publish/
+          mv clean/_site publish/_site
+
+      # From the lock file, with its checksums; no install script of a package runs.
+      - name: Install Wrangler
+        working-directory: publish
+        run: npm ci --ignore-scripts
+
+      # The only step that sees the Cloudflare key.
       - name: Deploy Worker + assets
         uses: cloudflare/wrangler-action@9acf94ace14e7dc412b076f2c5c20b8ce93c79cd # v3.15.0
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          workingDirectory: web-everything
+          workingDirectory: publish
+          packageManager: npm
           # Pin to the version verified to honor `run_worker_first = ["/*"]` (the boolean form leaked;
           # a version mismatch here previously served content un-gated). Bump only after re-verifying the gate.
           wranglerVersion: "4.106.0"

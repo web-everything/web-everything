@@ -392,6 +392,8 @@ export const LOCK_USERS = Object.freeze([
 export const GUARD_FLOOR = Object.freeze([...new Set(['scripts/**/*file-locks*', 'scripts/*file-locks*', 'scripts/**/*lease*', 'scripts/*lease*',
   // The checkout-only reuse reader no longer imports a lock holder; its CI skip verdict remains protected.
   'scripts/ci/mq-result-reuse.mjs',
+  // The deploy's page build without keys, and the copy of its output.
+  'scripts/ci/locked-build.mjs', 'scripts/ci/copy-build-output.mjs',
   'scripts/ci-card-only.mjs', 'scripts/conveyor/soak/soak-scope.mjs',
   'scripts/lib/poc-branches.mjs', 'scripts/lib/prototype-tracker-data.mjs',
   'scripts/lib/local-date.mjs', 'scripts/lib/constellation-repos.mjs',
