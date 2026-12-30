@@ -8,7 +8,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { codexDirectTask, runCodexDirectExec, cliExitCode, codexBuildEnv, CODEX_BUILD_ENV_ALLOWLIST, startDetachedJob } from '../codex-direct-task.mjs';
+import { codexDirectTask, runCodexDirectExec, cliExitCode, codexBuildEnv, CODEX_BUILD_ENV_ALLOWLIST, startDetachedJob, buildCodexDirectTaskArgv } from '../codex-direct-task.mjs';
 import { classifySession } from '../operations/session-role.mjs';
 import { isDaemonCaller } from '../lib/github-auth-policy.mjs';
 
@@ -21,6 +21,12 @@ const OUTSIDE_ACCESS_OFF = [
 ];
 
 /** The git settings every start gets, written out so that a change to them shows up as a red test. */
+const SHARED_PINS = {
+  GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: 'false',
+  GIT_CONFIG_KEY_1: 'commit.gpgSign', GIT_CONFIG_VALUE_1: 'false',
+  GIT_CONFIG_KEY_2: 'core.attributesFile', GIT_CONFIG_VALUE_2: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1',
+};
+/** The direct task's: the same, with the repository's hooks off (card 4674). */
 const PINS = {
   GIT_CONFIG_COUNT: '4', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null',
   GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'commit.gpgSign', GIT_CONFIG_VALUE_2: 'false',
@@ -34,7 +40,8 @@ const WAYS = [
 ];
 
 let dir;
-beforeEach(() => { vi.stubEnv('WE_BUILD_SELF_REVIEW_ENABLED', 'false'); dir = mkdtempSync(join(tmpdir(), 'made-up-codex-')); });
+// The suite pins the identity to `none`, which adds a bot list to a start; these tests are about the other names.
+beforeEach(() => { vi.stubEnv('WE_DELIVERY_IDENTITY', ''); vi.stubEnv('WE_BUILD_SELF_REVIEW_ENABLED', 'false'); dir = mkdtempSync(join(tmpdir(), 'made-up-codex-')); });
 afterEach(() => { vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); });
 
 /**
@@ -205,7 +212,7 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     const seenEnv = environment();
     // XPC_SERVICE_NAME is left out: macOS itself may give a started program one.
     for (const name of Object.keys(STRICTER).filter((n) => n !== 'XPC_SERVICE_NAME')) expect(seenEnv, name).not.toHaveProperty(name);
-    expect(codexBuildEnv({ PATH: '/usr/bin:/bin' })).toEqual({ PATH: '/usr/bin:/bin', ...PINS });
+    expect(codexBuildEnv({ PATH: '/usr/bin:/bin' })).toEqual({ PATH: '/usr/bin:/bin', ...SHARED_PINS });
   });
 
   it.each(WAYS)('%s: WE_CODEX_PASS_ENV passes further names on, and is not passed on itself', async (_way, options) => {
@@ -286,7 +293,7 @@ describe('codex-direct-task runs without web search and connected apps', () => {
       try { codexBuildEnv({ WE_CODEX_PASS_ENV: name }); return false; } catch { return true; }
     });
     expect(refused).toEqual(['WE_GH_AUTH_PERSONAL_FALLBACK', 'WE_GITHUB_AUTH']);
-    for (const name of refused) expect(codexBuildEnv({ [name]: 'made-up-secret' }), name).toEqual(PINS);
+    for (const name of refused) expect(codexBuildEnv({ [name]: 'made-up-secret' }), name).toEqual(SHARED_PINS);
   });
 
   it.each(WAYS)('%s: a setting in the user\'s config file has no say', async (_way, options) => {
@@ -347,6 +354,27 @@ describe('codex-direct-task runs without web search and connected apps', () => {
       await expect(run(cli, more)).rejects.toThrow(new RegExp(`\`${what}\` must not start with a dash`));
       expect(starts).toThrow();
     });
+
+  it.each(['outputSchemaFile', 'outputLastMessageFile', 'addDirs'])('the arguments are not built with a %s that reads as an option', (what) => {
+    const value = what === 'addDirs' ? ['/made-up/dir', '--made-up'] : '--made-up';
+    expect(() => buildCodexDirectTaskArgv({ cwd: '/made-up/work', env: { PATH: '/usr/bin:/bin' }, [what]: value }))
+      .toThrow(new RegExp(`\`${what}\` must not start with a dash`));
+  });
+
+  it('directories given by a single-use iterable are all granted', () => {
+    function* dirs() { yield '/made-up/one'; yield '/made-up/two'; }
+    const argv = buildCodexDirectTaskArgv({ cwd: '/made-up/work', env: { PATH: '/usr/bin:/bin' }, addDirs: dirs() });
+    expect(argv.filter((_arg, i) => argv[i - 1] === '--add-dir')).toEqual(['/made-up/one', '/made-up/two']);
+  });
+
+  it('an output schema file that reads as an option stops a detached start before any folder, file or child', async () => {
+    const jobsDir = join(dir, 'jobs');
+    const spawnFn = vi.fn();
+    await expect(startDetachedJob({ args: ['--detach', '--task=made-up', '--output-schema-file=--made-up'], jobsDir, spawnFn,
+      env: { PATH: '/usr/bin:/bin' } })).rejects.toThrow(/`output-schema-file` must not start with a dash/);
+    expect(spawnFn).not.toHaveBeenCalled();
+    expect(existsSync(jobsDir)).toBe(false);
+  });
 
   it('a refused name stops a detached start before any folder, file or child', async () => {
     const jobsDir = join(dir, 'jobs');

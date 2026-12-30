@@ -139,7 +139,7 @@ describe('a Codex worker runs without web search and connected apps', () => {
     ['another subcommand', ['resume', 'thread-9'], {}, NOT_EXEC],
     ['no arguments', [], {}, NOT_EXEC],
     ['a further name that never passes', ['exec'], { WE_CODEX_PASS_ENV: 'MADE_UP_TOKEN' }, /entry 1 is a name that is never passed on/],
-    ...[['review'], ['help'], ['--json', 'review'], ['-m', 'made-up', 'help', 'resume'], ['task', 'help'],
+    ...[['review'], ['help'], ['fork'], ['--json', 'fork'], ['--json', 'review'], ['-m', 'made-up', 'help', 'resume'], ['task', 'help'],
       ['task', '--json', 'review'], ['resume', 'help'], ['task', 'resume', 'thread-9', 'review']].map((extra) =>
       [`the subcommand in ${extra.join(' ')}`, ['exec', ...extra], {}, /is not one a start takes/]),
     ...[

@@ -16,17 +16,63 @@
  * follows the repo's own `export const CODEX_CLI = 'codex'` convention is picked up automatically and must
  * satisfy the same rule before this suite goes green.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, relative } from 'node:path';
 
 import {
-  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_TIER_EFFORT, assertCodexModel, resolveCodexEffort,
+  CODEX_EFFORT_MAP, CODEX_MODEL, CODEX_TIER_EFFORT, assertCodexModel, resolveCodexEffort, codexStartEnv,
   CODEX_MODEL_CATALOGUE, CODEX_TASK_KINDS, CODEX_MODEL_BY_TASK_DEFAULT, CODEX_USAGE_BUCKETS,
   classifyCodexTask, codexModelSupportsEffort, formatCodexRouteLine, logCodexRoute, parseRolloutUsageBucket,
 } from '../codex-model-routing.mjs';
 import { resolveCodexTaskRoute } from '../codex-task-route.mjs';
+import { defaultCodexSpawnEnv } from '../codex-judge-spawn.mjs';
+import { readBotLogins } from '../github-app-identity.mjs';
+
+describe('a child never trusts more bots than a parent pinned to no role Apps', () => {
+  // Off for this process, so that each made-up environment below says by itself whether it is pinned.
+  beforeEach(() => vi.stubEnv('WE_DELIVERY_IDENTITY', ''));
+  afterEach(() => vi.unstubAllEnvs());
+  /** The logins a process takes as automation (the one list when set, else the bot list), from this repository's settings. */
+  const trusted = (env) => {
+    const bots = readBotLogins({ env });
+    const list = env.WE_AUTOMATION_LOGINS ? env.WE_AUTOMATION_LOGINS.split(',') : bots;
+    // `-nobody` stands for an empty list: no account can have it.
+    const real = (logins) => logins.map((s) => s.trim().toLowerCase()).filter((s) => s && s !== '-nobody');
+    return { automation: real(list), bots: real(bots) };
+  };
+
+  it('an unpinned process reads role bots a pinned one does not', () => {
+    expect(trusted({}).bots).toContain('plateau-worker');
+    expect(trusted({ WE_DELIVERY_IDENTITY: 'none' }).bots).not.toContain('plateau-worker');
+  });
+  const DELIVERY = [undefined, '', ' , ', 'web-everything', 'made-up-bot', 'plateau-worker[bot],made-up-bot'];
+  const AUTOMATION = [undefined, '', 'made-up-bot', 'web-everything,made-up-bot'];
+  const rows = DELIVERY.flatMap((delivery) => AUTOMATION.map((automation) => [delivery, automation]));
+  const starts = [
+    ['a start', (env) => codexStartEnv(env)],
+    ['a judge start', (env) => defaultCodexSpawnEnv(env)],
+  ];
+
+  describe.each(starts)('%s', (_kind, start) => {
+    it.each(rows)('delivery list %j, automation list %j', (delivery, automation) => {
+      const parent = { PATH: '/usr/bin:/bin', WE_DELIVERY_IDENTITY: ' None ' };
+      if (delivery !== undefined) parent.WE_DELIVERY_BOT_LOGINS = delivery;
+      if (automation !== undefined) parent.WE_AUTOMATION_LOGINS = automation;
+      const child = start(parent);
+      expect(child).not.toHaveProperty('WE_DELIVERY_IDENTITY');
+      for (const list of ['automation', 'bots']) {
+        expect(trusted(parent)[list], list).toEqual(expect.arrayContaining(trusted(child)[list]));
+      }
+    });
+  });
+
+  it('the pin itself is not handed on when asked for by name', () => {
+    const child = codexStartEnv({ WE_DELIVERY_IDENTITY: 'none', WE_CODEX_PASS_ENV: 'WE_DELIVERY_IDENTITY' });
+    expect(child).not.toHaveProperty('WE_DELIVERY_IDENTITY');
+  });
+});
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPTS_ROOT = join(HERE, '..', '..');

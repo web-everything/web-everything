@@ -1,0 +1,24 @@
+#!/bin/sh
+# In a Codex direct-task run `git push` is refused: the repository's hooks are off there (card 4674), and the run leaves
+# its changes for the caller. Everything else goes on to the real git. An alias, or git called by its full path, does not
+# come through this check.
+skip=0
+for a in "$@"; do
+  if [ "$skip" = 1 ]; then skip=0; continue; fi
+  case "$a" in
+    -C|-c|--git-dir|--work-tree|--namespace|--super-prefix|--config-env|--attr-source) skip=1 ;;
+    -*) ;;
+    push) echo "REFUSED: \`git push\` is not allowed inside a Codex direct-task run; leave the changes for the caller." >&2; exit 97 ;;
+    *) break ;;
+  esac
+done
+old_ifs=$IFS; IFS=:
+for d in $PATH; do
+  IFS=$old_ifs
+  [ -n "$d" ] && [ -x "$d/git" ] || continue
+  # Skip this folder, and the same folder of another checkout, which would hand back to us.
+  case "$(cd "$d" && pwd -P)" in */codex-direct-shims) continue ;; esac
+  exec "$d/git" "$@"
+done
+echo "git: real binary not found" >&2
+exit 127

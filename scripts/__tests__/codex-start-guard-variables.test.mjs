@@ -16,7 +16,7 @@ import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODEX_START_ENV_ALLOWLIST, STRICT_ENV_LIMITS, codexStartEnv, envValueToHandOn } from '../lib/codex-model-routing.mjs';
 import { CODEX_SPAWN_ENV_ALLOWLIST } from '../lib/codex-judge-spawn.mjs';
 import { BUILT_IN_LANE_HOLD_SETTINGS } from '../lib/lane-lease.mjs';
@@ -90,6 +90,10 @@ function variablesRead() {
 }
 
 describe('every variable a guard reads reaches the child', () => {
+  // The suite pins the identity to `none`, which gives a start the pinned bot list; these rows are about a caller that
+  // is not pinned. The pinned caller is in `../lib/__tests__/codex-model-routing.test.mjs`.
+  beforeEach(() => vi.stubEnv('WE_DELIVERY_IDENTITY', ''));
+  afterEach(() => vi.unstubAllEnvs());
   const read = variablesRead();
   const left = Object.values(NOT_HANDED_ON).flat();
 

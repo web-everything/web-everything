@@ -882,7 +882,9 @@ export function captureWorkerMessage(output, readLog = () => '') {
 /** The real `io` for {@link runProbationBuild}. Every call is bounded and never throws past its own contract.
  *  x55dojc — `laneEnv` disables git hooks (see `../lib/git-hook-surface.mjs`) for every subprocess the
  *  LAUNCHER runs in the lane, so a planted hook can never fire with the launcher's own credentials. The worker
- *  gets `workerEnv` instead (#4291 advisory review): it keeps the repo's own `.githooks/pre-push` main-push guard. */
+ *  gets `workerEnv` instead (#4291 advisory review), which leaves hooks as the lane sets them. A Gemini worker so
+ *  keeps the repo's `.githooks/pre-push` main-push guard; a Codex run has hooks off from its own start (card 4674),
+ *  with `git push` refused in its shims. */
 /**
  * Card xmh9mtr — the heavy-admission identity every heavy hold of this run (the worker's own vitest /
  * check:standards, and the final verify-lane) is recorded under. Set in env because the lane lease alone is
@@ -1059,7 +1061,7 @@ export function realIo({ session, runId = null, taskType = 'doc-fix', env = proc
     },
     runWorker: async (argv, dir = process.cwd()) => {
       // Foreground and awaited: each launcher owns a fresh session; independent cards may run concurrently.
-      // `workerEnv`, never `laneEnv`: the worker's own git use keeps the repo's guard hooks (see `realIo`).
+      // `workerEnv`, never `laneEnv`: the launcher leaves the worker's hooks to its own start (see `realIo`).
       const launcher = argv.find((arg) => /(?:codex|gemini)-direct-task\.mjs$/.test(arg));
       const provider = launcher?.includes('gemini-direct-task') ? 'gemini' : 'codex';
       const logArg = argv.find((arg) => arg.startsWith('--log='));

@@ -465,8 +465,9 @@ const node = (script, args, opts) => trySh(process.execPath, [join(WE_ROOT, scri
 /** The real `io` for {@link runProbationHeal}. Every call is bounded and never throws past its own contract.
  *  x55dojc — `laneEnv` disables git hooks (see `../lib/git-hook-surface.mjs`) for every subprocess the
  *  LAUNCHER runs in the lane, so a planted hook can never fire with the launcher's own credentials. The worker
- *  and checker get `workerEnv` instead (#4291 advisory review): they keep the repo's own `.githooks/pre-push`
- *  main-push guard. */
+ *  and checker get `workerEnv` instead (#4291 advisory review), which leaves hooks as the lane sets them. A Gemini
+ *  worker so keeps the repo's `.githooks/pre-push` main-push guard; a Codex run (worker or checker) has hooks off
+ *  from its own start (card 4674), with `git push` refused in its shims. */
 export function realIo({ session, env = process.env, run = trySh } = {}) {
   const workerEnv = { ...env, LANE_SESSION: session };
   const laneEnv = withHooksDisabled(workerEnv);
@@ -532,7 +533,7 @@ export function realIo({ session, env = process.env, run = trySh } = {}) {
     },
     runWorker: (argv) => {
       // SYNCHRONOUS on purpose: both launchers block until the model's turn ends (see their headers).
-      // `workerEnv`, never `laneEnv`: the worker's own git use keeps the repo's guard hooks (see `realIo`).
+      // `workerEnv`, never `laneEnv`: the launcher leaves the worker's hooks to its own start (see `realIo`).
       const r = trySh(process.execPath, argv, { env: workerEnv, timeout: 70 * 60 * 1000 });
       return { modelEvidence: parseAgyReportEvidence(r.stdout ?? r.out), ok: r.ok, status: r.status ?? null, signal: r.signal ?? null, out: redactedTail(r.out, 4000) };
     },

@@ -7,7 +7,7 @@
  */
 
 import {
-  describe, it, expect, vi,
+  describe, it, expect, vi, beforeEach, afterEach,
 } from 'vitest';
 import {
   existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync,
@@ -381,10 +381,13 @@ describe('codexLoadedContextTokens — Codex\'s own usage key names, distinct fr
 describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2 review, security finding, PR #2115)', () => {
   /** The git settings every start gets, written out. `own` checks they are there and gives back the rest. */
   const PINS = {
-    GIT_CONFIG_COUNT: '4', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null',
-    GIT_CONFIG_KEY_1: 'core.fsmonitor', GIT_CONFIG_VALUE_1: 'false', GIT_CONFIG_KEY_2: 'commit.gpgSign', GIT_CONFIG_VALUE_2: 'false',
-    GIT_CONFIG_KEY_3: 'core.attributesFile', GIT_CONFIG_VALUE_3: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_CONFIG_COUNT: '3', GIT_CONFIG_KEY_0: 'core.fsmonitor', GIT_CONFIG_VALUE_0: 'false',
+    GIT_CONFIG_KEY_1: 'commit.gpgSign', GIT_CONFIG_VALUE_1: 'false',
+    GIT_CONFIG_KEY_2: 'core.attributesFile', GIT_CONFIG_VALUE_2: '/dev/null', GIT_NO_REPLACE_OBJECTS: '1',
   };
+  // The suite pins the identity to `none`, which adds a bot list to a start; these rows are about the other names.
+  beforeEach(() => vi.stubEnv('WE_DELIVERY_IDENTITY', ''));
+  afterEach(() => vi.unstubAllEnvs());
   const own = (...args) => {
     const out = defaultCodexSpawnEnv(...args);
     expect(out).toMatchObject(PINS);
