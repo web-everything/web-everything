@@ -254,7 +254,7 @@ export class RouteViewElement extends HTMLElement {
    */
   #ask(event, call) {
     const first = !this.#asking;
-    const asking = this.#asking ??= { event, moved: false, no: false };
+    const asking = this.#asking ??= { event, moved: false, no: false, here: new URL(location.href) };
     const [outer, ended] = [asking.event, this.#where];
     asking.event = event;
     try {
@@ -269,10 +269,11 @@ export class RouteViewElement extends HTMLElement {
       if (first) this.#asking = null;
       // As long as a step goes on, that one counts. A no to this very step ends it only after this.
       if (first && this.isConnected && (event.signal.aborted ? this.#latest.signal?.aborted : asking.no)) {
-        const shown = !asking.no && this.#shown?.target.url;
-        // Owed is a visit that no no has ended, a page that was moved before all of it was drawn, and that of an address
-        // that has changed while the view was out.
-        const owed = this.#where ? !this.#where.failed || this.#where.drawing : shown && !samePage(new URL(location.href), shown);
+        const [now, shown] = [new URL(location.href), !asking.no && this.#shown?.target.url];
+        // Owed is a visit that neither failed nor was ended by a no, a page that was moved before all of it was drawn, and
+        // that of an address that has changed while the view was out, unless it is the one shown.
+        const owed = (this.#where && (!this.#where.failed || this.#where.drawing))
+          || (shown && !samePage(now, asking.here) && !samePage(now, shown));
         if (!owed) this.#stay();
         else if (asking.moved) this.#load();
       }
@@ -439,6 +440,7 @@ export class RouteViewElement extends HTMLElement {
     const shown = this.#shown;
     if (!shown || samePage(shown.target.url, to.target.url)) { this.#clear(); return; }
     this.#shown = this.#restart = this.route = null;
+    if (this.#where) this.#where.failed = true; // final, also when the way back comes to nothing
     visit.back = shown;
     navigation.navigate(shown.target.url.href, { info: visit, state: shown.state });
   }
