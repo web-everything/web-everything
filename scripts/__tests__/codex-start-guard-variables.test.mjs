@@ -16,7 +16,7 @@ import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { CODEX_START_ENV_ALLOWLIST, STRICT_ENV_LIMITS, envValueToHandOn } from '../lib/codex-model-routing.mjs';
+import { CODEX_START_ENV_ALLOWLIST, STRICT_ENV_LIMITS, codexStartEnv, envValueToHandOn } from '../lib/codex-model-routing.mjs';
 import { CODEX_SPAWN_ENV_ALLOWLIST } from '../lib/codex-judge-spawn.mjs';
 import { BUILT_IN_LANE_HOLD_SETTINGS } from '../lib/lane-lease.mjs';
 import { SOURCE_OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
@@ -130,6 +130,30 @@ describe('every variable a guard reads reaches the child', () => {
     }
     expect(read(' , ')).toBe('[]');
     expect(envValueToHandOn('WE_OPERATOR_LOGINS', 'chalbert,somebody')).toBeUndefined();
+  });
+
+  it.each([
+    [undefined, ['chalbert'], true, false],
+    ['', ['chalbert'], true, true],
+    [' , ', [], false, true],
+    [',,,', [], false, true],
+    ['  ', [], false, true],
+    ['\t\r\n\u2028\u00a0, ', [], false, true],
+    ['Chalbert, ', ['chalbert'], true, true],
+  ])('a Codex start preserves marker trust for operator list %j', (value, logins, trusted, overridden) => {
+    const parent = { PATH: process.env.PATH, HOME: process.env.HOME,
+      ...(value === undefined ? {} : { WE_OPERATOR_LOGINS: value }) };
+    const child = codexStartEnv(parent);
+    const read = (env) => JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e',
+      `import { OPERATOR_LOGINS, OPERATOR_LOGINS_ENV_OVERRIDDEN, isTrustedMarkerAuthor } from ${JSON.stringify(pathToFileURL(join(ROOT, 'scripts/lib/marker-authorship.mjs')).href)};`
+      + 'process.stdout.write(JSON.stringify({ logins: OPERATOR_LOGINS, overridden: OPERATOR_LOGINS_ENV_OVERRIDDEN,'
+      + ' trusted: isTrustedMarkerAuthor({ author: { login: "chalbert" }, body: "cleared-human" }) }));'],
+    { encoding: 'utf8', env, timeout: 5000, maxBuffer: 16 * 1024 }));
+    const expected = { logins, trusted, overridden };
+    expect(read(parent)).toEqual(expected);
+    expect(read(child)).toEqual(expected);
+    expect(child.WE_OPERATOR_LOGINS).toBe(value);
+    expect(Object.hasOwn(child, 'WE_OPERATOR_LOGINS')).toBe(overridden);
   });
 
   it('a name written down as not handed on is on no list', () => {
