@@ -508,7 +508,7 @@ export function workersWithoutLease(whois) {
 export function reclaimFinishedLanes({ whois, reclaimLane, dryRun, reclaimPreserved = false, salvageEnabled = false, salvageMax = DEFAULT_SALVAGE_MAX_PER_TICK }) {
   if (!whois || !Array.isArray(whois.lanes)) return [];
   const candidates = whois.lanes.filter((row) => row && row.exists && !row.lease && !row.liveOwner
-    && !row.holderAlive && !row.kept && (row.verdict === 'finished-reclaimable'
+    && !row.holderAlive && !row.kept && !row.keepUnverified && (row.verdict === 'finished-reclaimable'
       || (reclaimPreserved && row.preserved === true && row.verdict !== 'in-use')));
   // #4344 — the pool's own branch name (short form). Deliberately fails CLOSED here (unlike
   // `isLaneAlreadyClean`'s own optional `expectedBranch`, whose omission is a caller's on-purpose opt-out): THIS
@@ -572,7 +572,7 @@ export const DEFAULT_LOW_WATER = 5;
  *  carrying content the plain reclaim path refuses. Oldest-numbered first (deterministic). */
 export function planSalvageCandidates(rows) {
   return (Array.isArray(rows) ? rows : [])
-    .filter((row) => row && row.exists && !row.lease && !row.liveOwner && !row.holderAlive && !row.kept
+    .filter((row) => row && row.exists && !row.lease && !row.liveOwner && !row.holderAlive && !row.kept && !row.keepUnverified
       && !(row.lastHolder && row.lastHolder.liveOwner)
       && (row.verdict === 'finished-needs-review' || row.verdict === 'unknown-work'))
     .sort((a, b) => a.lane - b.lane);

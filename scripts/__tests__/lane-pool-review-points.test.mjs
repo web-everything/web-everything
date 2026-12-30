@@ -2,13 +2,14 @@
  * @file lane-pool-review-points.test.mjs — a lane that cannot be read is kept and not called safe; where the switch
  * for nested repositories goes; which settings do not belong in a lane. Real git in made-up repositories.
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { laneReadArgs, laneGitHardeningEnv, namesLanePrograms, nestedRepositoryState } from '../lib/lane-git-hardening.mjs';
 import { whoisForLane } from '../lane-whois.mjs';
+import { planSalvageCandidates, reclaimFinishedLanes } from '../conveyor/lane-pool-health-watch.mjs';
 import { withGhStub } from './fixtures/shared-git-fixture.mjs';
 
 const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -133,6 +134,20 @@ describe('a lane that cannot be read', () => {
     expect(report.preserved).toBe(false);
     expect(report.verdict).toBe('finished-needs-review');
     expect(report.reason).toContain('cannot be read');
+  });
+
+  it('stays out of the automatic passes when it was kept and can no longer be read', () => {
+    expect(run(['keep', '--lane=2', '--reason=mine']).code).toBe(0);
+    expect(whois()).toMatchObject({ kept: true, keepUnverified: false });
+    foldIndex();
+    const row = whois();
+    expect(row).toMatchObject({ kept: false, keepUnverified: true, verdict: 'finished-needs-review' });
+    expect(planSalvageCandidates([row])).toEqual([]);
+    expect(planSalvageCandidates([{ ...row, keepUnverified: false }])).toHaveLength(1);
+    const reclaimLane = vi.fn(() => ({ reclaimed: false }));
+    const report = { lanes: [{ ...row, verdict: 'finished-reclaimable' }], branch: 'origin/main' };
+    expect(reclaimFinishedLanes({ whois: report, reclaimLane, dryRun: true, reclaimPreserved: true })).toEqual([]);
+    expect(reclaimLane).not.toHaveBeenCalled();
   });
 
   it('is left alone by verify-lane when its settings put its work tree elsewhere', () => {

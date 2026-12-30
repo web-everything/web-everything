@@ -577,11 +577,14 @@ export function whoisForLane({
     reason,
     // #4139 — `kept`: does an operator's `keep --lane=N` decision still apply to this lane's CURRENT content?
     // `keptInfo` carries the marker's own record (reason/keptAt/keptBy) when `kept` is true, purely for the
-    // human-facing report — `laneReclaimQueue` (`we:scripts/operations/operator-queue.mjs`) filters on `kept`
-    // alone.
+    // human-facing report. `laneReclaimQueue` (`we:scripts/operations/operator-queue.mjs`) filters on `kept`, and so
+    // do the reclaim and salvage passes of `we:scripts/conveyor/lane-pool-health-watch.mjs`.
     // A keep decision was about content that was read; it cannot speak for a lane that could not be.
     kept: kept && !unread.length,
     keptInfo: kept && !unread.length ?{ reason: keepMarker.reason ?? null, keptAt: keepMarker.keptAt ?? null, keptBy: keepMarker.keptBy ?? null } : null,
+    // A recorded keep that cannot be compared with the lane right now. The automatic passes of
+    // `lane-pool-health-watch` leave such a lane alone, as they do a kept one.
+    keepUnverified: !!keepMarker && unread.length > 0,
   };
 }
 

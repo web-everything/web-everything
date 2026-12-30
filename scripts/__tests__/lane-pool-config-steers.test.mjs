@@ -144,6 +144,17 @@ const otherAddress = () => {
 describe('the pool writes its own origin back before a fetch', () => {
   it.each([
     ['another address', () => { otherAddress(); }],
+    ['an address that starts with a blank, with a folder of that name in the lane', () => {
+      const inside = join(two, ` ${originDir}`);
+      mkdirSync(join(inside, '..'), { recursive: true });
+      git(['clone', '--quiet', '--bare', originDir, inside]);
+      writeFileSync(join(two, '.git', 'info', 'exclude'), ' /\n');
+      git(['config', 'remote.origin.url', ` ${originDir}`], two);
+    }],
+    ['an address whose folder name has one blank more', () => {
+      git(['clone', '--quiet', '--bare', originDir, `${originDir} `]);
+      git(['config', 'remote.origin.url', `${originDir} `], two);
+    }],
     ['another mapping', () => {
       git(['push', '--quiet', 'origin', 'HEAD:refs/heads/side'], referenceDir);
       git(['config', '--replace-all', 'remote.origin.fetch', '+refs/heads/side:refs/remotes/origin/main'], two);
@@ -795,6 +806,23 @@ describe('the two judgements', () => {
     expect(drift('ssh://git@example.invalid/team/tool.git', 'git@example.invalid:team/tool').address).toBe(false);
     expect(drift('http://example.invalid/team/tool', 'https://example.invalid/team/tool').address).toBe(true);
     expect(drift('https://example.invalid/team/other', 'https://example.invalid/team/tool').address).toBe(true);
+  });
+
+  it.each([
+    ' https://example.invalid/team/tool',
+    'https://other.invalid?@example.invalid/team/tool',
+    'https://other.invalid#@example.invalid/team/tool',
+    'https://other.invalid\\@example.invalid/team/tool',
+    'https://other.invalid @example.invalid/team/tool',
+    'ssh://other.invalid?@example.invalid/team/tool',
+  ])('does not take %j for the pool', (url) => {
+    expect(drift(url, 'https://example.invalid/team/tool').address).toBe(true);
+  });
+
+  it('takes a blank at either end of a folder name as part of the name', () => {
+    expect(drift('/made-up/pool ', '/made-up/pool').address).toBe(true);
+    expect(drift('/made-up/pool', '/made-up/pool ').address).toBe(true);
+    expect(drift('/made-up/pool ', '/made-up/pool ').address).toBe(false);
   });
 
   it('asks for what must be there', () => {

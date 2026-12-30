@@ -554,8 +554,10 @@ export function namesLanePrograms(listOutput) {
 /** An address in a form two spellings of one repository share: the https, ssh and `user@host:path` forms compare
  *  equal, and a local path is resolved against `base`. */
 function repositoryOf(url, base) {
-  const text = String(url).trim().replace(/\/+$/, '');
-  const web = /^(https?|ssh|git):\/\/(?:[^@/]*@)?([^/]+)\/+(.*)$/i.exec(text);
+  // As git holds it: a blank at either end is part of a folder's name.
+  const text = String(url).replace(/\/+$/, '');
+  // A host holds no `?`, `#`, backslash or blank; an address with one of them there matches only itself.
+  const web = /^(https?|ssh|git):\/\/(?:[^@/?#\\\s]*@)?([^/?#\\\s]+)\/+(.*)$/i.exec(text);
   const short = !web && /^(?:[^@/:]+@)?([^/:]{2,}):(?!\/\/)\/*(.*)$/.exec(text);
   const hit = web ? [web[1].toLowerCase(), web[2], web[3]] : short ? ['ssh', short[1], short[2]] : null;
   // http and git carry no proof of who answers, so they match only themselves.
@@ -570,7 +572,7 @@ function rewritten(url) {
     return execFileSync('git', ['ls-remote', '--get-url', '--', url], {
       // The environment of the fetch itself, so the same global settings are read.
       cwd: tmpdir(), env: laneGitHardeningEnv(scrubGitLocationEnv(process.env)), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10_000, maxBuffer: 1024 * 1024,
-    }).trim() || url;
+    }).replace(/\n$/, '') || url;
   } catch { return url; }
 }
 
@@ -592,7 +594,7 @@ function otherRepository(url, { dir, origin }) {
  */
 export function originDrift(listOutput, { dir, origin, fetchLines }) {
   const settings = ownSettings(listOutput);
-  const values = (name) => settings.filter(({ key }) => key.toLowerCase() === name).map(({ value }) => value.trim());
+  const values = (name) => settings.filter(({ key }) => key.toLowerCase() === name).map(({ value }) => value);
   const urls = values('remote.origin.url');
   const lines = values('remote.origin.fetch');
   return {
