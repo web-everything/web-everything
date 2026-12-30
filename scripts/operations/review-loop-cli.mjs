@@ -104,6 +104,7 @@ import { spawnPreventionLandingJob } from '../lib/prevention-landing-job.mjs';
 import { boundCardText, CARD_TEXT_CAPS, failureKind } from './land-prevention-card.mjs';
 import { createFileOutbox, outboxBeside, outboxKey, OUTBOX_MAX_TRIES } from '../lib/follow-up-outbox.mjs';
 import { automationStateRoot } from '../lib/automation-home.mjs';
+import { DEFAULT_REPO_KEY, ghRepoSlug } from '../lib/constellation-repos.mjs';
 import { detachedHandlePid } from './detached-dispatch.mjs';
 
 /** The operation this driver always runs. Not a flag: this file has exactly one job. */
@@ -580,7 +581,7 @@ async function finishOwedFilings({ outbox, store, op, findFiled, findHeld, fileI
   try { listed = outbox.list(); } catch (e) { report(e); return; }
   for (const key of listed.unreadable) {
     log(`follow-up outbox: record ${key.slice(0, 12)} cannot be read; set aside`);
-    tell({ repo: 'web-everything/web-everything', pr: 0, head: key, kind: 'follow-up-record-unreadable', title: '',
+    tell({ repo: ghRepoSlug(DEFAULT_REPO_KEY), pr: 0, head: key, kind: 'follow-up-record-unreadable', title: '',
       reason: 'a follow-up filing record cannot be read and was set aside' });
   }
   let started = 0;
