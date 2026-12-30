@@ -33,9 +33,14 @@
     { "name": "field", "description": "The field with the text, when the clipboard can't take it." }
   ],
   "name": "Copy Button",
+  "implementedBy": "@frontierui/blocks/copy-button/index.ts",
+  "exports": [
+    "CopyButtonElement",
+    "registerCopyButton"
+  ],
   "status": "draft",
   "type": "Component",
-  "summary": "A button that copies a text, says in words whether it worked, and, where the browser has no clipboard or refuses, shows the text in a field to copy from (not built yet). The page's rules CB-1 to CB-8 hold. It realizes the copy-out half of the Data Transfer intent.",
+  "summary": "A button that copies a text, says in words whether it worked, and, where the browser has no clipboard or refuses, shows the text in a field to copy from. The page's rules CB-1 to CB-8 hold. It realizes the copy-out half of the Data Transfer intent.",
   "implementsIntent": "data-transfer",
   "composesIntents": [
     "data-transfer",

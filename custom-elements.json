@@ -1943,7 +1943,7 @@
         {
           "kind": "class",
           "name": "CopyButtonElement",
-          "description": "A button that copies a text, says in words whether it worked, and, where the browser has no clipboard or refuses, shows the text in a field to copy from (not built yet). The page's rules CB-1 to CB-8 hold. It realizes the copy-out half of the Data Transfer intent.",
+          "description": "A button that copies a text, says in words whether it worked, and, where the browser has no clipboard or refuses, shows the text in a field to copy from. The page's rules CB-1 to CB-8 hold. It realizes the copy-out half of the Data Transfer intent.",
           "customElement": true,
           "tagName": "we-copy-button",
           "attributes": [
@@ -2121,9 +2121,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "CopyButton",
+          "name": "CopyButtonElement",
           "declaration": {
-            "name": "CopyButton",
+            "name": "CopyButtonElement",
+            "module": "@frontierui/blocks/copy-button/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerCopyButton",
+          "declaration": {
+            "name": "registerCopyButton",
             "module": "@frontierui/blocks/copy-button/index.ts"
           }
         }

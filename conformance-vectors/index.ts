@@ -32,6 +32,7 @@ export { webthemeSuite } from './webtheme.vectors.js';
 export { timeTrackSuite } from './time-track.vectors.js';
 export { badgeSuite } from './badge.vectors.js';
 export { buttonSuite } from './button.vectors.js';
+export { copyButtonSuite } from './copy-button.vectors.js';
 export { cardSuite } from './card.vectors.js';
 export { paginationSuite } from './pagination.vectors.js';
 export { progressSuite } from './progress.vectors.js';
@@ -101,6 +102,7 @@ import { webthemeSuite } from './webtheme.vectors.js';
 import { timeTrackSuite } from './time-track.vectors.js';
 import { badgeSuite } from './badge.vectors.js';
 import { buttonSuite } from './button.vectors.js';
+import { copyButtonSuite } from './copy-button.vectors.js';
 import { cardSuite } from './card.vectors.js';
 import { paginationSuite } from './pagination.vectors.js';
 import { progressSuite } from './progress.vectors.js';
@@ -154,6 +156,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   timeTrackSuite,
   badgeSuite,
   buttonSuite,
+  copyButtonSuite,
   cardSuite,
   paginationSuite,
   progressSuite,
