@@ -124,8 +124,8 @@ export function buildAdvisoryFixComment({ actor = 'conveyor fix agent' } = {}) {
  *  an accept carried forward takes it for a machine note. */
 export const OVERTAKEN_REPAIR_MARKER = '🔔 conveyor — repair of an earlier advisory note, counted';
 
-/** The pre-ID key remains readable for repair records already posted on a thread. */
-function legacyAdvisoryNoteKey(c) {
+/** The pre-ID key remains readable for repair records already posted or pending. */
+export function legacyAdvisoryNoteKey(c) {
   return createHash('sha256').update(`${c?.createdAt}\n${c?.body}`).digest('hex');
 }
 

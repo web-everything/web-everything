@@ -32,7 +32,7 @@ const marks = posted => posted.filter(body => body.startsWith(ADVISORY_FIX_COMME
 function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:human', 'advisory:changes'], pushFails = false,
   postFails = null, failOn = '', readFails = false, owed = null, thread = [verdict(OLD, 10)], repairKind = null, during = [], mergeOnto = null,
   state = 'OPEN', threadFails = false, launchThreadFails = false, lands = false, store = null,
-  mergeable = null, evidence = null, payOnly = false, checks = [] } = {}) {
+  mergeable = null, evidence = null, payOnly = false, checks = [], reviewDecision = null, payRepo = 'fixture/example' } = {}) {
   let reads = 0; // the first read of the thread is the one at the start
   const queue = [...heads];
   const initialHead = queue.shift();
@@ -55,8 +55,11 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
       if (fails) throw new Error(postFails);
       return '';
     }
-    if (cmd === 'gh' && args.includes('headRefOid,mergeable,statusCheckRollup')) {
-      return JSON.stringify({ headRefOid: initialHead, mergeable, statusCheckRollup: checks });
+    // Only the fields asked for come back, as with the real command.
+    const asked = args.find(arg => String(arg).startsWith('headRefOid,mergeable,statusCheckRollup'))?.split(',');
+    if (cmd === 'gh' && asked) {
+      const view = { headRefOid: initialHead, mergeable, statusCheckRollup: checks, reviewDecision };
+      return JSON.stringify(Object.fromEntries(asked.map(field => [field, view[field]])));
     }
     if (cmd === 'gh') return JSON.stringify({ title: 'T', body: 'B', headRefOid: initialHead, mergeable, baseRefName: 'main' });
     // What a cited line is checked against.
@@ -92,7 +95,7 @@ function borrowedRepair({ heads = [OLD, NEW], shown = [NEW], labels = ['review:h
     recordOutcome, recordRouted: () => ({}), appendLoopRow: () => {}, write: () => {},
     writeErr: line => stderr.push(line),
     ...(evidence ? { readFile: path => (path.endsWith('.fix-evidence.md') ? evidence : null) } : {}),
-    ...(payOnly ? { payOnly: { pr: '7', repo: 'fixture/example', who: 'fixture-fixer' } } : {}) };
+    ...(payOnly ? { payOnly: { pr: '7', repo: payRepo, who: 'fixture-fixer' } } : {}) };
   const pushes = () => calls.filter(c => c[0] === 'git' && c.includes('push')).length;
   const extra = [...(repairKind ? [`--repair-kind=${repairKind}`] : []), ...(mergeOnto ? [`--merge-onto=${mergeOnto}`] : [])];
   return { run: async () => {
@@ -512,6 +515,32 @@ describe('the debt of a borrowed repair', () => {
     expect(plan(NEW, thread).dispatch.filter(row => row.kind === 'fix')).toHaveLength(1);
   });
 
+  // A record written before comment ids entered the note key.
+  const oldKey = note => createHash('sha256').update(`${note.createdAt}\n${note.body}`).digest('hex');
+  const owedUnderOldKey = async (thread) => {
+    await push({ readFails: true, thread });
+    const { sha, at: pushedAt, kind, ...facts } = owedNow();
+    store.write('fixture/example', '7', sha, pushedAt, kind, { ...facts, review: oldKey(thread.at(-1)) });
+  };
+
+  it('pays a record holding the old note key with the ordinary mark and ending', async () => {
+    const thread = [{ ...verdict(OLD, 10), id: 'IC_note' }];
+    await owedUnderOldKey(thread);
+    const paid = await next({ posted: [] }, { thread });
+    expect(paid.spawn).not.toHaveBeenCalled();
+    expect(counts(paid)).toEqual([1, 1]);
+    expect(paid.posted).toHaveLength(2);
+    expect(owedNow()).toBeNull();
+  });
+
+  it('answers no note when an old key fits more than one', async () => {
+    const thread = [{ ...verdict(OLD, 10), id: 'IC_first' }, { ...verdict(OLD, 10), id: 'IC_second' }];
+    await owedUnderOldKey(thread);
+    const paid = await next({ posted: [] }, { thread });
+    // Only the record of the repair: no mark and no ending.
+    expect(paid.posted).toEqual([buildOvertakenRepairComment({ actor: 'fixture-fixer', noteKey: oldKey(thread[0]) })]);
+  });
+
   describe('paid for an ordinary fixer', () => {
     const pay = async (options = {}) => {
       const thread = options.thread ?? [verdict(OLD, 10)];
@@ -524,6 +553,28 @@ describe('the debt of a borrowed repair', () => {
       expect(fixture.recordOutcome).not.toHaveBeenCalled();
       return { out, fixture };
     };
+
+    const run = (conclusion, hour) => ({ name: 'unit', conclusion, completedAt: at(hour) });
+
+    it.each([
+      ['an older failed run has a newer green one', { checks: [run('FAILURE', 10), run('SUCCESS', 11)] }, false],
+      ['the newest run of a check failed', { checks: [run('SUCCESS', 10), run('FAILURE', 11)] }, true],
+      ['the check list is full', { checks: Array.from({ length: 100 }, (_, i) => ({ name: `c${i}`, conclusion: 'SUCCESS' })) }, true],
+      ['a formal review asks for changes', { reviewDecision: 'CHANGES_REQUESTED' }, true],
+    ])('judges new work when %s', async (_name, options, newJob) => {
+      await push({ readFails: true });
+      expect((await pay(options)).out).toMatchObject({ paid: true, newJob });
+    });
+
+    it('leaves the record of another repository alone', async () => {
+      await push({ readFails: true });
+      const { sha, at: pushedAt, kind, ...facts } = owedNow();
+      store.write('we', '7', sha, pushedAt, kind, facts);
+      const { out, fixture } = await pay({ payRepo: 'someone/other' });
+      expect(out.paid).toBeNull();
+      expect(fixture.posted).toEqual([]);
+      expect(store.read('we', '7')).toMatchObject({ sha: NEW });
+    });
 
     it('leaves evidence with an open send-back to a repair', async () => {
       await push({ readFails: true });

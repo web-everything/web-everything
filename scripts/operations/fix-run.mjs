@@ -8,7 +8,7 @@ import { boundedCiLogTail } from '../lib/ci-log-evidence.mjs';
 import { buildStandDownComment } from '../conveyor/stand-down.mjs';
 import { buildFixEndComment, buildNoCodeOwedStandDown, FIX_END_MARKER } from '../conveyor/fix-procedure.mjs';
 import { isTrustedMarkerAuthor, isOperatorAuthored } from '../lib/marker-authorship.mjs';
-import { buildAdvisoryFixComment, buildOvertakenRepairComment, advisoryNoteKey, countCompletedAdvisoryEpisodes, isLatestAdvisoryFindingAddressed, ADVISORY_FIX_COMMENT_MARKER } from '../conveyor/advisory-fix-mark.mjs';
+import { buildAdvisoryFixComment, buildOvertakenRepairComment, advisoryNoteKey, legacyAdvisoryNoteKey, countCompletedAdvisoryEpisodes,isLatestAdvisoryFindingAddressed, ADVISORY_FIX_COMMENT_MARKER } from '../conveyor/advisory-fix-mark.mjs';
 import { latestAdvisory, trustedAdvisoryComments, ADVISORY_OUTCOMES } from '../lib/advisory-labels.mjs';
 import { noCodeOwedAuthorization, rearmWindow } from '../conveyor/rearm-review.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
@@ -55,7 +55,7 @@ import { FIX_RUN_EXECUTORS } from './dispatch-providers/fix.mjs';
 import { PR_BASE_MERGE_TARGET, recordBorrowOutcome, recordRoutedOutcome, consecutiveUnproductiveOnHead, ROUTED_CODEX_MAX_UNPRODUCTIVE } from '../lib/fix-slot-borrow.mjs';
 import { appendFixLoopRow, isInfraFixRunOutcome, FIX_RUN_OUTCOME } from '../conveyor/fix-loop-ledger.mjs';
 import { learningCauseFor } from '../conveyor/fix-learning-cause.mjs';
-import { collapseRollupToLatestPerName, FAILED_CHECK_CONCLUSIONS } from '../lib/rollup-collapse.mjs';
+import { collapseRollupToLatestPerName, isFailedCheckRow } from '../lib/rollup-collapse.mjs';
 import { riskyLaneConfig, LANE_CONFIG_LIST_ARGS, laneGitConfigArgs, laneGitHardeningEnv } from '../lib/lane-git-hardening.mjs';
 import { LEASE_FILENAME, renewedLease } from '../lib/lane-lease.mjs';
 import { cascadePolicy } from '../lib/policy-cascade.mjs';
@@ -426,10 +426,14 @@ export function borrowedFixEndBody({ who, head }) {
 function newestAdvisory(comments) {
   const trusted = trustedAdvisoryComments(comments);
   const note = latestAdvisory(trusted);
-  if (!note) return { note: null, at: -1, key: null };
+  if (!note) return { note: null, at: -1, key: null, names: () => false };
   const comment = trusted[note.index];
   const key = advisoryNoteKey(comment);
-  return { note, at: comments.indexOf(comment), key };
+  // A pending record may hold the key from before comment ids. It names this note only when no other note fits it:
+  // otherwise this note is left unanswered and gets its own repair, rather than being marked on a guess.
+  const oldKey = legacyAdvisoryNoteKey(comment);
+  const alone = trusted.filter(c => legacyAdvisoryNoteKey(c) === oldKey).length === 1;
+  return { note, at: comments.indexOf(comment), key, names: review => review === key || (alone && review === oldKey) };
 }
 
 /** PURE. One key per trusted comment that asks for changes: an advisory note, a review, or an operator send-back. */
@@ -855,7 +859,7 @@ export async function runFixCli(argv = [], {
   if (payOnly) {
     // The launcher keys a record by the repository as it was told it: the slug, the short key, or nothing.
     const store = pendingRearm;
-    const key = [payOnly.repo, launch.repo, repoKeyForSlug(payOnly.repo)].find(k => store.read(k, pr) || store.expired?.(k, pr)) ?? launch.repo;
+    const key = [payOnly.repo, launch.repo, repoKeyForSlug(payOnly.repo)].filter(Boolean).find(k => store.read(k, pr) || store.expired?.(k, pr)) ?? launch.repo;
     pendingRearm = {
       read: () => store.read(key, pr), expired: () => store.expired?.(key, pr), clear: () => store.clear(key, pr),
       write: (_repo, _pr, ...rest) => store.write(key, pr, ...rest),
@@ -1040,13 +1044,15 @@ export async function runFixCli(argv = [], {
       // `earlier` = the unpaid charge of a push whose record this one replaced.
       const earlier = debt.earlier && Date.now() - debt.earlier.at < PENDING_REARM_MAX_AGE_MS ? debt.earlier : null;
       if (debt.repairKind === 'ci-heal' && !earlier) return 'done';
-      const { note, key } = newestAdvisory(comments);
+      const { note, key, names } = newestAdvisory(comments);
+      // With no note at all, a record naming none still matches.
+      const current = review => review === key || names(review);
       // A charge for a note that a newer one has overtaken cannot take the mark: that would answer the newer note.
       // It is recorded against its own note, which the counter reads.
       const overtaken = [
         !(debt.repairKind === 'ci-heal' || debt.merge || debt.sendBack || debt.marked) && debt.review,
         earlier?.review,
-      ].filter((review, i, all) => review && review !== key && all.indexOf(review) === i);
+      ].filter((review, i, all) => review && !current(review) && all.indexOf(review) === i);
       for (const review of overtaken) {
         const body = buildOvertakenRepairComment({ actor: launch.sessionSlug, noteKey: review });
         if (comments.some(c => isTrustedMarkerAuthor(c) && String(c?.body ?? '').trim() === body.trim())) continue;
@@ -1056,12 +1062,12 @@ export async function runFixCli(argv = [], {
           return 'failed';
         }
       }
-      if (debt.repairKind !== 'ci-heal' && key !== debt.review && note?.outcome === ADVISORY_OUTCOMES.CHANGES) {
+      if (debt.repairKind !== 'ci-heal' && !current(debt.review) &&note?.outcome === ADVISORY_OUTCOMES.CHANGES) {
         writeErr(`fix-run: PR #${pr} no fix-end: a newer review asks for changes than the one this repair was started for\n`);
         return 'newer';
       }
       // The fixer may have posted the mark itself; with no note to answer, only the count tells.
-      const owed = charge => key === charge.review
+      const owed = charge => current(charge.review)
         && (labels.includes('advisory:changes') || note?.outcome === ADVISORY_OUTCOMES.CHANGES)
         && !isLatestAdvisoryFindingAddressed(comments) && !(markCount(comments) > (charge.marks ?? Infinity));
       const own = !(debt.repairKind === 'ci-heal' || debt.merge || debt.sendBack || debt.marked) && owed(debt);
@@ -1180,7 +1186,7 @@ export async function runFixCli(argv = [], {
       sayDropped();
       const pending = pendingRearm.read(launch.repo, pr);
       if (!pending) return { code: 0, paid: null };
-      const view = JSON.parse(run('gh', ['pr', 'view', pr, '--json', 'headRefOid,mergeable,statusCheckRollup', `--repo=${launch.repo}`], { cwd: weRoot }));
+      const view = JSON.parse(run('gh', ['pr', 'view', pr, '--json', 'headRefOid,mergeable,statusCheckRollup,reviewDecision', `--repo=${launch.repo}`], { cwd: weRoot }));
       const head = view.headRefOid;
       if (pending.sha !== head) return { code: 0, paid: null };
       const comments = await readComments(pr, { repo: launch.repo });
@@ -1188,8 +1194,10 @@ export async function runFixCli(argv = [], {
       // Evidence that did not close its request goes through a repair again.
       if (pending.kind === 'evidence' && sentBack) return { code: 0, paid: null };
       // Anything that makes this start more than the repair already pushed.
-      const newJob = sentBack || view.mergeable === 'CONFLICTING'
-        || (view.statusCheckRollup ?? []).some(c => FAILED_CHECK_CONCLUSIONS.includes(String(c?.conclusion || c?.state || '').toUpperCase()))
+      // A check list at its cap of 100 rows may not be whole, so it counts as new work.
+      const checks = view.statusCheckRollup ?? [];
+      const newJob = sentBack || view.mergeable === 'CONFLICTING' || view.reviewDecision === 'CHANGES_REQUESTED'
+        || checks.length >= 100 || collapseRollupToLatestPerName(checks).some(isFailedCheckRow)
         || (Array.isArray(pending.asks) && askKeys(comments, pending.asksVersion === 2).some(key => !pending.asks.includes(key)))
         || comments.some(c => isOperatorAuthored(c) && Date.parse(c.createdAt) > Number(pending.at));
       // A carried push past its seven days is dropped, not paid: the asking fixer is told of no payment.
