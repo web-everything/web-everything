@@ -179,7 +179,21 @@ export const paginationSuite: ConformanceVectorSuite = {
     one('a-parameter-of-another-name', [pager({ page: '2', param: 'p' }, { address: '/orders?page=9' })], {
       goes: { previous: '/orders?p=1&page=9', next: '/orders?p=3&page=9' },
     }),
-    one('following-a-link-sends-no-event', [pager({ page: '3', param: 'page' }, { address }), press('next')], {
+    one('a-query-with-signs-in-a-value', [pager({ page: '3', param: 'page' }, { address: '/orders?tag=a?b&page=3&rule=x=y' })], {
+      goes: { previous: '/orders?page=2&rule=x=y&tag=a?b', next: '/orders?page=4&rule=x=y&tag=a?b' },
+    }),
+    one('a-query-with-an-ampersand-in-a-value', [pager({ page: '3', param: 'page' }, { address: '/orders?tag=a%26z%3Db&page=3' })], {
+      goes: { previous: '/orders?page=2&tag=a%26z=b', next: '/orders?page=4&tag=a%26z=b' },
+    }),
+    one('the-old-parameter-in-another-spelling', [pager({ page: '3', param: 'page' }, { address: '/orders?%70age=3&tag=a' })], {
+      goes: { previous: '/orders?page=2&tag=a', next: '/orders?page=4&tag=a' },
+    }),
+    one('a-query-with-a-number-sign-and-a-percent-sign', [
+      pager({ page: '3', param: 'page' }, { address: '/orders?a%3Db=1&page=3&rate=5%25&tag=x%23y' }),
+    ], {
+      goes: { previous: '/orders?a%3Db=1&page=2&rate=5%25&tag=x%23y', next: '/orders?a%3Db=1&page=4&rate=5%25&tag=x%23y' },
+    }),
+    one('following-a-link-sends-no-event',[pager({ page: '3', param: 'page' }, { address }), press('next')], {
       clicks: ['next'], followed: [at(4)], cancelledBefore: [], events: [], range: '41–60 of 500',
     }),
     one('the-page-cancels-the-click', [
@@ -245,6 +259,10 @@ export const paginationSuite: ConformanceVectorSuite = {
     }),
     one('a-hundred-pages-near-the-end', [pages(100, 97)], { places: [1, G, 96, 97, 98, 99, 100], current: [97] }),
     one('a-hundred-pages-at-the-end', [pages(100, 100)], { places: [1, G, 96, 97, 98, 99, 100], current: [100] }),
+    one('a-very-large-total', [numbered({ page: '2147483648', 'page-size': '1', total: '4294967296' })], {
+      form: 'controls', range: '2,147,483,648 of 4,294,967,296',
+      places: [1, G, 2147483647, 2147483648, 2147483649, G, 4294967296], warned: false,
+    }),
     one('as-many-places-on-every-page', [
       pages(100, 1), read('places'), set({ page: '4' }), read('places'), set({ page: '5' }), read('places'),
       set({ page: '97' }),

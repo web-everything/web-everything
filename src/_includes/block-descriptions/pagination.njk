@@ -18,7 +18,7 @@
   <li id="pg-4"><strong>PG-4 A press.</strong> Without <code>param</code> the controls are buttons: a press sends <code>page-change</code> with <code>{ page }</code>, and the part changes nothing by itself. The host fetches and sets <code>page</code>. So the range never names records that aren't there yet. A second press before that counts from the page shown. The event bubbles.</li>
   <li id="pg-5"><strong>PG-5 Links.</strong> With <code>param="page"</code> the controls are links to the present address with that query parameter set; the rest of the query stays, the part after <code>#</code> goes. Following is the browser's or the router's; no event. A control that isn't available is no link: it leads nowhere, is told as not available, is no stop for <kbd>Tab</kbd>, and keeps the focus it has. Previous and Next stay the same element while they stand there.</li>
   <li id="pg-6"><strong>PG-6 After a change.</strong> When <code>page</code>, <code>page-size</code> or <code>total</code> is set anew, the part draws at once and says the new place once, politely: <em>Page 3 of 25, 41–60 of 500</em>. It says nothing on its first drawing, and nothing when nothing changed. The focus stays on the control that was pressed, also when that isn't available any more; if a number that had the focus is gone, the current number gets it. The part never moves the focus into the list: the page does that if it wants to.</li>
-  <li id="pg-7"><strong>PG-7 Numbers.</strong> With <code>numbered</code> and a total: the first page, the last, the current one and one on each side, and a sign for what is left out, which isn't told and can't be pressed. Where just one page would be left out, that page stands there. Up to seven places, and as many on every page, so that the controls hardly move. Each number is named <em>Page 3</em>; the current one is marked with <code>aria-current="page"</code>, and a press on it does nothing and sends nothing. If the row doesn't fit on one line in the part's own place, the numbers go and Previous, Next and the range stay; a focus on a number then goes to Next, or to Previous on the last page. Without a total <code>numbered</code> has no effect, and the developer is warned.</li>
+  <li id="pg-7"><strong>PG-7 Numbers.</strong> With <code>numbered</code> and a total: the first page, the last, the current one and one on each side, and a sign for what is left out, which isn't told and can't be pressed. Where just one page would be left out, that page stands there. Up to seven places, and as many on every page, so that the controls hardly move. Each number is named <em>Page 3</em>; the current one is marked with <code>aria-current="page"</code>, and a press on it does nothing and sends nothing; where the numbers are links (<a href="#pg-5">PG-5</a>) it is one too, with its own address, and following it is the browser's. If the row doesn't fit on one line in the part's own place, the numbers go and Previous, Next and the range stay; a focus on a number then goes to Next, or to Previous on the last page. Without a total <code>numbered</code> has no effect, and the developer is warned.</li>
   <li id="pg-8"><strong>PG-8 Shared.</strong> <a href="/blocks/badge/#pp-3">PP-3</a> (never hidden), <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control, at least 24 by 24) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) hold. <a href="/blocks/record-table/#rv-10">RV-10</a> (text is text) holds for <code>label</code>. Names for styling (<code>data-piece</code>): <code>pagination</code>, <code>range</code>, <code>previous</code>, <code>next</code>, <code>page</code>, <code>gap</code>.</li>
 </ul>
 
@@ -28,8 +28,12 @@
 
 &lt;script&gt;
   const pager = document.querySelector('we-pagination');
+  let latest = 0;
   pager.addEventListener('page-change', async (event) =&gt; {
-    await showOrders(event.detail.page); // the page's own function
+    const press = ++latest;
+    const orders = await fetchOrders(event.detail.page); // the page's own function
+    if (press !== latest) return; // an answer to an older press
+    showOrders(orders); // the page's own function
     pager.page = event.detail.page;
   });
 &lt;/script&gt;</code></pre>

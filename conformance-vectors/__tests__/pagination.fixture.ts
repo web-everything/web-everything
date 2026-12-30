@@ -24,7 +24,8 @@ export const samples = [
   'counts a second press from the page asked for', 'sends no event for a press', 'sends each event twice',
   'keeps the event from bubbling', 'makes links without a param', 'does not take up the property page',
   'makes buttons although there is a param', 'drops the rest of the query', 'keeps the part after the number sign',
-  'adds the parameter beside the old one', 'calls the parameter page whatever param says',
+  'adds the parameter beside the old one', 'ends the query at a second question mark', 'writes a value back without its encoding',
+  'knows the old parameter only by its plain spelling', 'calls the parameter page whatever param says',
   'sends an event when a link is pressed', 'follows a link that the page cancelled', 'cancels the click itself', 'keeps the click from the page',
   'keeps an address on a control that is not available', 'takes the focus from a link that turns unavailable',
   'says the place at the first drawing', 'says nothing after a change', 'says a change twice',
@@ -44,6 +45,7 @@ export const samples = [
   'draws what is pressed smaller than a control', 'gives the part no name for styling',
   'gives the range no name for styling', 'gives previous no name for styling', 'gives next no name for styling',
   'gives the numbers no name for styling', 'gives the sign no name for styling',
+  'writes a number sign back without its encoding', 'draws nothing for a very large total','makes links that lead to another site', 'holds the focus when Tab is pressed',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -112,22 +114,26 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const write = (n: number) => new Intl.NumberFormat(is('writes numbers in English whatever the page language') ? 'en' : lang,
     { useGrouping: !is('writes numbers without grouping') }).format(n);
 
-  /** The row of numbers for page `p` of `n`. */
+  /** The pages from `a` to `b`. */
+  const span = (a: number, b: number) => Array.from({ length: Math.max(0, b - a + 1) }, (_, i) => a + i);
+  /** More pages than a faulty part can make a list of. */
+  const tooMany = 100000;
+
+  /** The row of numbers for page `p` of `n`, worked out without a list of all pages. */
   const row = (n: number, p: number): Sign[] => {
-    const all = Array.from({ length: n }, (_, i) => i + 1);
     const side = is('shows two pages on each side of the current one') ? 2 : 1;
     const places = 5 + 2 * side;
-    if (is('shows every page') || n <= places) return all;
+    if (is('shows every page') || n <= places) return span(1, n);
     let shown: number[];
     const edge = places - 2;
     if (is('does not fill up to seven places')) {
-      shown = all.filter((k) => k === 1 || k === n || Math.abs(k - p) <= side);
+      shown = [...new Set([1, ...span(Math.max(1, p - side), Math.min(n, p + side)), n])];
     } else if (p <= edge - side - (is('puts a sign for a single page') ? 1 : 0)) {
-      shown = [...all.slice(0, edge), n];
+      shown = [...span(1, edge), n];
     } else if (p >= n - edge + side + 1 + (is('puts a sign for a single page') ? 1 : 0)) {
-      shown = [1, ...all.slice(n - edge)];
+      shown = [1, ...span(n - edge + 1, n)];
     } else {
-      shown = [1, ...all.slice(p - side - 1, p + side), n];
+      shown = [1, ...span(p - side, p + side), n];
     }
     const out: Sign[] = [];
     shown.forEach((k, i) => {
@@ -166,6 +172,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const per = bad && Number.isNaN(size) ? 20 : size;
     if (total === 0 && !is('shows a range for a total of 0')) return nothing;
     const count = total === null ? null : Math.max(1, Math.ceil(total / per));
+    if (count !== null && count > tooMany && (is('draws nothing for a very large total')
+      || (is('shows every page') && values.numbered === true))) return nothing;
     if (count !== null && page > count) {
       warn('does not warn about a page past the end');
       if (!is('does not count a page past the end as the last one')) page = count;
@@ -226,15 +234,26 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /** The address that a link to `page` leads to, its query pairs sorted by name. */
   const url = (page: number) => {
     const [whole, hash] = address.split('#');
-    const [path, query = ''] = whole.split('?');
+    const start = is('ends the query at a second question mark') ? whole.split('?').slice(0, 2).join('?') : whole;
+    const at = start.indexOf('?');
+    const [path, query] = at < 0 ? [start, ''] : [start.slice(0, at), start.slice(at + 1)];
     const name = is('calls the parameter page whatever param says') ? 'page' : String(values.param ?? 'page');
-    let pairs = query ? query.split('&').map((pair) => pair.split('=')) : [];
+    const kept = is('knows the old parameter only by its plain spelling')
+      ? query.split('&').filter((pair) => !pair.startsWith(`${name}=`)).map((pair) => [...new URLSearchParams(pair)])
+      : query.split('&').map((pair) => [...new URLSearchParams(pair)].filter(([key]) => key !== name || is('adds the parameter beside the old one')));
+    let pairs: string[][] = kept.flat();
     if (is('drops the rest of the query')) pairs = [];
-    if (!is('adds the parameter beside the old one')) pairs = pairs.filter(([key]) => key !== name);
     pairs.push([name, String(page)]);
     pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
     const tail = hash !== undefined && is('keeps the part after the number sign') ? `#${hash}` : '';
-    return `${path}?${pairs.map((pair) => pair.join('=')).join('&')}${tail}`;
+    // An address on the page's own origin is written without it.
+    const origin = is('makes links that lead to another site') ? 'https://elsewhere.example' : '';
+    // One pair never reads as two: what would divide pairs stays encoded.
+    const safe = (text: string) => (is('writes a value back without its encoding') ? text
+      : text.replace(is('writes a number sign back without its encoding') ? /[%&]/g : /[%&#]/g,
+        (sign) => encodeURIComponent(sign)));
+    const query_ = pairs.map(([key, text]) => `${safe(key).replace(/=/g, '%3D')}=${safe(text)}`).join('&');
+    return `${origin}${path}?${query_}${tail}`;
   };
   const goesOf = (on: string): string | null => {
     if (!linked() || !stands(on)) return null;
@@ -365,7 +384,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       case 'unavailable': return is('does not tell that a control is not available') ? []
         : controls.filter((on) => stands(on)
           && (unavailable(on) || is('tells a control that is available as not available')));
-      case 'stops': return stops();
+      case 'stops': return is('holds the focus when Tab is pressed') && stops().length ? [...stops(), 'stuck'] : stops();
       case 'goes': return Object.fromEntries(controls.map((on) => [on, goesOf(on)]));
       case 'numberGoes': return linked() ? numbers.map((n) => url(n)) : numbers.map(() => null);
       case 'places': return view.places;
@@ -423,7 +442,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (['before', 'after', 'field'].includes(step.on!)) focused = step.on!;
       else activate(step.on!);
     } else if (step.do === 'key') {
-      if (focused) activate(focused);
+      // A key acts only on the part's own control that has the focus.
+      if (focused && /^(previous|next|gap|page-\d+)$/.test(focused)) activate(focused);
     } else if (step.do === 'tab-to') {
       const order = [...stops(), 'after'];
       focused = order.includes(step.on!) ? step.on! : 'after';

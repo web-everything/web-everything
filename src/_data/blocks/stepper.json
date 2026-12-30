@@ -4,10 +4,9 @@
   "status": "active",
   "type": "Component",
   "summary": "The steps of a flow, one at a time, in the page's order. The page's own buttons move, each step is checked before it goes on, and the marks say where the reader is and what is done.",
-  "implementedBy": "@frontierui/blocks/stepper/StepperElement.ts",
+  "implementedBy": "@frontierui/blocks/stepper/index.ts",
   "exports": [
     "StepperElement",
-    "StepperBehavior",
     "registerStepper"
   ],
   "implementsIntent": "navigation",
@@ -31,7 +30,7 @@
     { "name": "state", "description": "The part's own word on the mark of a step that is done." }
   ],
   "events": [
-    { "name": "step-request", "class": "CustomEvent", "description": "Before the part goes forward; `detail.from` and `detail.to`. The page can cancel it to say no." },
+    { "name": "step-request", "class": "CustomEvent", "description": "Asks the page before the part goes forward, once the fields are all right; `detail.from` and `detail.to`. The page can cancel it to say no. With `progression=\"locked\"` it comes before every move forward, once for a jump over several steps. With `free` it comes only for Next, or for `step` set to the following step; a mark and a jump send none. Going back, and Next on the last step, send none." },
     { "name": "step-change", "class": "CustomEvent", "description": "Once, after the new step stands; `detail.from` and `detail.to`." },
     { "name": "step-blocked", "class": "CustomEvent", "description": "The part goes no further; `detail.from`, `detail.to` and `detail.reason`, one of `fields`, `page` or `locked`." },
     { "name": "flow-complete", "class": "CustomEvent", "description": "Next on the last step, with the fields of every step all right; once for each press." }
