@@ -455,6 +455,13 @@ function fitsCard({ digest, scope }) {
 const NO_SCOPE = 'no follow-up finding cites a file, so the card has no scope';
 const TOO_LARGE = 'a follow-up finding is too large for a card';
 
+/** The kept receipt for a whole set of findings, or null. While any part still has a record, that record decides. */
+function keptWholeSet({ parts, outbox, run, store, op, repo, pr, head, fingerprint, nowMs }) {
+  if (parts.some((p) => outbox.has({ repo, pr, head, part: p.fingerprint }))) return null;
+  return retainedRoundCardsReceipt(run.input?.roundCardsFiling, { head, fingerprint, nowMs })
+    ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op, nowMs });
+}
+
 /**
  * File every part of a round's findings, each once. A part that a landed card or a kept receipt answers is reused; a
  * filed one is receipted on the run at once, so a retry after a later part failed does not file it again.
@@ -1470,11 +1477,8 @@ async function driveReviewRound({
       // A resume of a completed run comes here again: a landed card or a kept receipt answers it, as in the round-cards path.
       // `unfiledTo`: a queued filing that fails later, in the landing job, is reported from there.
       const whole = roundCardsFilingKey(decision.cards);
-      // A part still owed is decided by its record, not by a receipt.
-      const owes = parts.some((p) => outbox.has({ repo, pr, head, part: p.fingerprint }));
-      const kept = owes ? null
-        : (retainedRoundCardsReceipt(outcome.run.input?.roundCardsFiling, { head, fingerprint: whole, nowMs: Date.parse(now()) })
-          ?? findRetainedRoundCardsReceipt({ store: runsOnce, repo, pr, head, fingerprint: whole, op: declaration.name, nowMs: Date.parse(now()) }));
+      const kept = keptWholeSet({ parts, outbox, run: outcome.run, store: runsOnce, op: declaration.name, repo, pr, head,
+        fingerprint: whole, nowMs: Date.parse(now()) });
       const done = kept ? null : await fileRoundCardParts({ parts, prior, run: outcome.run, head, store: runsOnce, op: declaration.name, repo, pr,
         findFiled: findCard, fileItem, now, unfiledTo: { repo, pr, head }, outbox, budget });
       failed = done?.error ?? null;
@@ -1646,8 +1650,8 @@ async function driveReviewRound({
         findFiled: findCard, findHeld, now });
       heldByKey = byKey;
       const kept = parts.length + prior.length > 1
-        ? (retainedRoundCardsReceipt(outcome.run.input?.roundCardsFiling, { head, fingerprint, nowMs: Date.parse(now()) })
-          ?? findRetainedRoundCardsReceipt({ store: runsOnce, repo, pr, head, fingerprint, op: declaration.name, nowMs: Date.parse(now()) }))
+        ? keptWholeSet({ parts, outbox, run: outcome.run, store: runsOnce, op: declaration.name, repo, pr, head,
+          fingerprint, nowMs: Date.parse(now()) })
         : null;
       done = kept ? { run: outcome.run, receipts: [kept], reused: true, error: null }
         : await fileRoundCardParts({ parts, prior, run: outcome.run, head, store: runsOnce, op: declaration.name, repo, pr,

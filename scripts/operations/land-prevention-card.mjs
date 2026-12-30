@@ -999,7 +999,8 @@ export async function runLandPreventionCardCli(argv = [], {
     try { fn(record.outbox, record.key); } catch (e) { writeErr(`land-prevention-card: follow-up record not updated — ${failureKind(e)}\n`); }
   };
   const token = input.outboxToken;
-  let claimed = !record;
+  // A record path that was given and cannot be read as one is no claim either.
+  let claimed = input.dryRun || !input.outbox;
   settle((outbox, key) => { claimed = outbox.adopt(key, token); });
   if (!claimed) {
     writeErr('land-prevention-card: the follow-up record is not claimed for this job — nothing filed\n');

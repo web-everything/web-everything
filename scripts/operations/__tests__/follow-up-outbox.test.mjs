@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { createFileOutbox, outboxAt, outboxKey } from '../../lib/follow-up-outbox.mjs';
 import { createRegistry } from '../registry.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
@@ -397,6 +399,40 @@ describe('the record through the loop', () => {
     expect(open().list()).toEqual({ records: [], unreadable: [outboxKey(ident)] });
   });
 
+  it('a record whose runs are all gone gets one alert after three tries', async () => {
+    open().owe(ident, 'review-pr-gone');
+    const publishNeedsYou = vi.fn();
+    const told = [];
+    for (let i = 1; i <= 5; i += 1) {
+      await loop({ store: createMemoryRunStore(), fileItem: filed(), id: `review-pr-o${i}`, first: CLEAN, publishNeedsYou });
+      told.push(publishNeedsYou.mock.calls.length);
+    }
+    expect(told).toEqual([0, 0, 0, 1, 1]);
+    expect(publishNeedsYou.mock.calls[0][0]).toMatchObject({ kind: 'follow-up-filing-stuck' });
+  });
+
+  it('two processes that compete for one record get one claim and one try', async () => {
+    const source = new URL('../../lib/follow-up-outbox.mjs', import.meta.url).href;
+    const script = `import { createFileOutbox } from ${JSON.stringify(source)};
+      console.log('ready');
+      console.log(createFileOutbox(${JSON.stringify(dir)}).claim(${JSON.stringify(ident)}, 'r').ok);
+      // Stays alive, so that its claim is live while the other one asks.
+      process.stdin.resume();`;
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, '.lock'), `${process.pid}\n`);
+    const children = [1, 2].map(() => spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['pipe', 'pipe', 'inherit'] }));
+    try {
+      const lines = children.map(child => createInterface({ input: child.stdout })[Symbol.asyncIterator]());
+      for (const out of lines) expect((await out.next()).value).toBe('ready');
+      rmSync(join(dir, '.lock'));
+      const got = await Promise.all(lines.map(async out => (await out.next()).value));
+      expect(got.sort()).toEqual(['false', 'true']);
+      expect(records()).toMatchObject([{ tries: 1 }]);
+    } finally {
+      for (const child of children) child.kill();
+    }
+  });
+
   it('a failed filing leaves the kind of the failure on the record, never its text', async () => {
     await loop({ store: createMemoryRunStore(), fileItem: vi.fn(async () => ({ code: 1, lines: ['password = "made up value"\ntoken_x=madeupva'] })) });
     expect(records()).toHaveLength(1);
@@ -462,6 +498,27 @@ describe('the filing job', () => {
     await run(async () => ({ ok: false, step: 'open-pr', reason: 'x', pr: 9 }));
     expect(records()).toMatchObject([{ spent: true }]);
     expect(open().claim(ident, 'r2')).toMatchObject({ ok: false, spent: true });
+  });
+
+  it('files nothing for a given path that is no record path', async () => {
+    const land = vi.fn(async () => ({ ok: true, step: 'done' }));
+    await run(land, [...jobArgs(), `--outbox=${join(dir, 'other.json')}`]);
+    expect(land).not.toHaveBeenCalled();
+  });
+
+  it('that failed with only a pull request address is not repeated', async () => {
+    await run(async () => ({ ok: false, step: 'open-pr', reason: 'x', pr: null, url: 'https://example.invalid/9' }));
+    expect(records()).toMatchObject([{ spent: true }]);
+  });
+
+  it('without a token cannot take a claim that has one', async () => {
+    const argv = jobArgs().filter(a => !a.startsWith('--outbox-token='));
+    const before = records();
+    expect(open(42).adopt(outboxKey(ident))).toBe(false);
+    const land = vi.fn(async () => ({ ok: true, step: 'done' }));
+    await run(land, argv);
+    expect(land).not.toHaveBeenCalled();
+    expect(records()).toEqual(before);
   });
 
   it('takes only a record path', () => {

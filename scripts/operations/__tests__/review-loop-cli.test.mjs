@@ -1399,6 +1399,29 @@ describe('runReviewLoopOnce — cards 5471/5470: a round past the budget files i
     expect(fileItem).not.toHaveBeenCalled();
   });
 
+  it('several parts queued, accept stopped, jobs dead: a new run on the same head files them again', async () => {
+    const declaration = reviewPrOperation({ readPr: stubReader({ rev: HEAD_A, extra: { roundBudget: 3, reviewRound: 4 } }) });
+    const registry = createRegistry();
+    registry.register(declaration);
+    const store = createMemoryRunStore(), filed = [], dead = new Set();
+    const outbox = createMemoryOutbox({ alive: (pid) => !dead.has(pid) });
+    const fileItem = async (input) => {
+      filed.push(input.title);
+      return { code: 0, lines: [JSON.stringify({ queued: true, handle: `pid:${4242 + dead.size}` })] };
+    };
+    const stopped = { ...recordingSinks([]), [REVIEW_EFFECTS.LABEL]: async () => { throw new Error('gh label edit failed: network error'); } };
+    const drive = (id, sinks) => driveReviewLoopOnce({ declaration, registry, argv: BASE_ARGV, store, sinks,
+      makeJudge: cannedJudge(MANY_ANSWER), mintRunId: () => id, fileItem, outbox, findFiledRoundCards: () => null,
+      readAcceptancePr: () => ({ headRefOid: HEAD_A, comments: [] }) });
+    await drive('review-pr-dead-1', stopped);
+    const queued = [...filed];
+    expect(queued.length).toBeGreaterThan(1);
+    dead.add(4242);
+    await drive('review-pr-dead-2', recordingSinks([]));
+    expect(filed).toEqual([...queued, ...queued]);
+    for (const record of outbox.list().records) expect(record.runs).toContain('review-pr-dead-2');
+  });
+
   // One part filed, one refused; the retry is a fresh review that words the findings shorter and in another order.
   const refiled = async ({ words, landedWithoutReceipt = false }) => {
     const root = mkdtempSync(join(tmpdir(), 'held-cards-'));

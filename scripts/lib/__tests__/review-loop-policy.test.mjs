@@ -1985,4 +1985,13 @@ describe('findings that differ only in the guard still owed', () => {
     const filed = [first, ...rest.filter((p) => p.fingerprint !== first.fingerprint)].map((p) => p.input.digest).join('\n');
     for (const guard of guards) expect(filed).toContain(`Guard owed: ${guard}`);
   });
+
+  it('a first line with other words before the same ids holds no keys', () => {
+    const { buildRoundCardsFilingInput, roundCardsHeldKeys, roundCardsFindingKeys, ROUND_CARD_RULES } = reviewLoopPolicy;
+    const cards = [{ file: 'blocks/a.ts', line: 8, category: 'correctness/style', summary: 'the label wraps' }];
+    const keys = roundCardsFindingKeys(cards);
+    const { digest } = buildRoundCardsFilingInput({ repo: 'o/r', pr: 7, keys, decision: { rule: ROUND_CARD_RULES.NO_WAY_IN, cards } });
+    expect(roundCardsHeldKeys(`# t\n\n${digest}`)).toEqual(keys);
+    expect(roundCardsHeldKeys(`# t\n\nAs quoted: ${digest}`)).toEqual([]);
+  });
 });
