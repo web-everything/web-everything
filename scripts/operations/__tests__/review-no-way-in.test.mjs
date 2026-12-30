@@ -723,11 +723,19 @@ describe('a security finding and a possible break are remembered', () => {
 
   it('an older row or comment whose text may have been cut is uncertain', () => {
     const clean = { category: 'edge-case', confirmedByRecheck: false, filesRead: ['a.ts'] };
-    for (const [length, counts] of [[599, false], [600, true]]) {
+    for (const [length, counts] of [[499, false], [500, true], [600, true]]) {
       const finding = { ...clean, summary: 'a'.repeat(length) };
       expect(redTeamBrokePr([{ ...row, recheckStatus: 'ok', findings: [finding] }], pr, repo), String(length)).toBe(counts);
       expect(hadSecurityFinding([redTeam([finding])]), String(length)).toBe(counts);
     }
+  });
+
+  it('an older comment that was cut and then had its white space joined is uncertain', () => {
+    const summary = 'the loop is wrong.\n\n'.repeat(40).slice(0, 600).replace(/\s+/g, ' ').trim();
+    expect(summary.length).toBeLessThan(600);
+    const { body } = redTeam([{ category: 'edge-case', confirmedByRecheck: false, filesRead: ['a.ts'], summary }]);
+    // The older writer added no Security line.
+    expect(hadSecurityFinding([{ body: body.replace(/\n {3}- Security: \w+/, '') }])).toBe(true);
   });
 
   it('a stored finding is unconfirmed only when neither flag says confirmed', () => {

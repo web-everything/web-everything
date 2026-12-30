@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { isKnownMachineBody, latestAcceptRecord } from '../accept-carry-forward.mjs';
+import { informationalProvenance } from '../carried-provenance.mjs';
+import { RED_TEAM_SUB_LINES } from '../red-team-gate.mjs';
+import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 
 const OLD = '1c4c86cbf17231dfaba189161ff36e6c8e8dde7d';
 const trusted = { author: { login: 'web-everything[bot]' } };
@@ -42,6 +45,43 @@ describe('red-team advisory with Class / Also class lines is a machine note, not
     const rec = latestAcceptRecord([accept, { ...trusted, createdAt: '2026-11-08T22:05:00Z', body: advisory() }]);
     expect(rec?.sha).toBe(OLD);
     expect(rec.laterVerdict).toBe(false);
+  });
+});
+
+describe('every sub-line the writer renders is known to the strict readers', () => {
+  const render = (over = {}) => renderRedTeamComment({ pr: 6549, rev: OLD, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'accept',
+    findings: [{ summary: 'a summary', category: 'edge-case', impactIfUnfixed: 'broken', file: 'scripts/lib/x.mjs', line: 1,
+      findingClass: 'live-reproduced', classBasis: 'executed the module', alsoClasses: ['theoretical-race'],
+      couldBeSecurity: true, failure_scenario: 'a scenario', recheckReason: 'no evidence', recheckOutcome: 'not confirmed',
+      filesRead: ['scripts/lib/x.mjs'], confirmedByRecheck: false, ...over }] });
+  const accept = { ...trusted, body: `✅ review — accepted\n<!-- reviewed-sha: ${OLD} -->` };
+  const later = body => latestAcceptRecord([accept, { ...trusted, body }]).laterVerdict;
+  const readers = body => [isKnownMachineBody(body, trusted), !later(body), informationalProvenance(body, OLD, 6549)];
+
+  it('all readers take a rendered comment that carries every accepted sub-line', () => {
+    const body = render();
+    for (const shape of RED_TEAM_SUB_LINES) expect(body.split('\n').some(line => shape.test(line)), String(shape)).toBe(true);
+    for (const name of ['Scenario', 'Re-check', 'Files read']) expect(body).toContain(`   - ${name}: `);
+    expect(body).toContain('   - Security: possible');
+    expect(readers(body)).toEqual([true, true, true]);
+    expect(readers(body.replace('Security: possible', 'Security: none'))).toEqual([true, true, true]);
+  });
+
+  it.each(['   - Verdict: hold', '   - Security: maybe', '   - Security: possible, hold', '   - Security class: other'])('all readers refuse %s', line => {
+    expect(readers(render().replace('   - Security: possible', line))).toEqual([false, false, false]);
+  });
+
+  it('a finding that is open today makes the comment count for every reader', () => {
+    expect(readers(render({ securityReachableToday: true }))).toEqual([false, false, false]);
+  });
+
+  it('a confirmed break still counts as a later verdict', () => {
+    const body = render({ confirmedByRecheck: true, recheckOutcome: 'confirmed', findingClass: undefined, alsoClasses: undefined });
+    expect(readers(body)).toEqual([false, false, false]);
+  });
+
+  it('a confirmed smaller break does not pass the provenance reader by the newer sub-lines', () => {
+    expect(informationalProvenance(render({ confirmedByRecheck: true, impactIfUnfixed: 'degraded' }), OLD, 6549)).toBe(false);
   });
 });
 

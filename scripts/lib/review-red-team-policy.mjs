@@ -24,9 +24,12 @@ const mayBeBreak = f => !f || typeof f !== 'object' || Array.isArray(f) || f.con
 /** The most text of one finding's field that is stored or posted. */
 export const STORED_TEXT_LIMIT = 600;
 
-/** A field that reaches the limit may have lost its end. PURE. */
+/** Older comments were cut at the limit first and had their white space joined after, so a cut text reads shorter. */
+export const CUT_UNSURE_LENGTH = STORED_TEXT_LIMIT - 100;
+
+/** A field this long may have lost its end. PURE. */
 export const mayBeCut = f => [f.summary, f.failure_scenario, f.scenario, f.classBasis, f.category]
-  .some(v => typeof v === 'string' && v.length >= STORED_TEXT_LIMIT);
+  .some(v => typeof v === 'string' && v.length >= CUT_UNSURE_LENGTH);
 
 /** The security question of a finding read back from a row or comment. `couldBeSecurity` on it is the answer taken from
  *  the full text; without one, a text that may be cut is unsure. PURE. */

@@ -486,6 +486,33 @@ describe('x00g3tt — a clean seat row never strands an unfinished effect (PR #2
     expect(calls.some(c => c[0] === 'post')).toBe(false);
   });
 
+  it.each([
+    ['a short text keeps a stored yes', 'f(0) returns Infinity', true, 'possible'],
+    ['a long text keeps a stored no', `f(0) ${'returns Infinity '.repeat(40)}`, false, 'none'],
+  ])('a resumed comment repeats the stored security answer: %s', async (_name, summary, stored, shown) => {
+    const prior = {
+      dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: RED_TEAM_SEAT.seat, status: 'ok',
+      provider: 'codex', model: 'm', callId: 'call-1', rev: REV, pr: 5, repo: REPO, recheckStatus: 'ok', foldedVerdict: 'accept',
+      findings: [{ ...BREAK, summary, couldBeSecurity: stored, confirmedByRecheck: false, filesRead: ['x.mjs'], recheckOutcome: 'not confirmed' }],
+    };
+    const { io } = fakeIo({ readRecords: () => [prior] });
+    const r = await run(io);
+    expect(r.status).toBe('resumed');
+    expect(r.comment.body).toContain(`   - Security: ${shown}\n`);
+  });
+
+  // The category and every other field are harmless; only one reviewer's class basis names security.
+  it.each([
+    ['the red team, with a re-check that gives no basis', { findingClass: 'live-reproduced', classBasis: 'the token is printed' }, {}],
+    ['the re-check, whose stricter class wins', { findingClass: 'theoretical-race', classBasis: 'a rare order' },
+      { findingClass: 'live-reproduced', classBasis: 'the token is printed' }],
+  ])('a security word in the class basis of %s marks the stored finding', async (_name, own, checked) => {
+    const { io, rows } = fakeIo({ runSeat: seatSays([{ ...BREAK, ...own }]),
+      runRecheck: async () => ({ checks: [{ index: 0, confirmed: false, reason: 'not reproduced', filesRead: ['x.mjs'], ...checked }] }) });
+    await run(io);
+    expect(rows[0].findings[0].couldBeSecurity).toBe(true);
+  });
+
   it('a failed comment post is retried on the next run, without re-running the model or spending a call', async () => {
     const first = fakeIo({ postComment: () => { throw new Error('gh: network unreachable'); } });
     expect((await run(first.io)).comment.status).toBe('error');
