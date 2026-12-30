@@ -106,6 +106,7 @@ import { createFileOutbox, outboxBeside, outboxKey, OUTBOX_MAX_TRIES } from '../
 import { automationStateRoot } from '../lib/automation-home.mjs';
 import { DEFAULT_REPO_KEY, ghRepoSlug } from '../lib/constellation-repos.mjs';
 import { detachedHandlePid } from './detached-dispatch.mjs';
+import { latestAcceptRecord } from '../lib/accept-carry-forward.mjs';
 
 /** The operation this driver always runs. Not a flag: this file has exactly one job. */
 export const REVIEW_LOOP_OP = 'review-pr';
@@ -390,7 +391,7 @@ export function retainedRoundCardsReceipt(receipt, { head = null, fingerprint, n
   if ((receipt.head ?? null) !== (head ?? null) || !fingerprint || receipt.fingerprint !== fingerprint) return null;
   const text = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : null);
   const out = { num: text(receipt.num), path: text(receipt.path), queued: receipt.queued === true, handle: text(receipt.handle),
-    at: typeof receipt.at === 'string' ? receipt.at : null };
+    at: typeof receipt.at === 'string' ? receipt.at : null, ...(receipt.owed === true ? { owed: true } : {}) };
   if (out.queued && !out.path) {
     const age = nowMs - Date.parse(receipt.at);
     if (!Number.isFinite(age) || age < 0 || age > QUEUED_RECEIPT_TTL_MS) return null;
@@ -460,13 +461,29 @@ function keptWholeSet({ parts, cards, outbox, run, store, op, repo, pr, head, fi
   if (parts.some((p) => outbox.has({ repo, pr, head, part: p.fingerprint }))) return null;
   const kept = retainedRoundCardsReceipt(run.input?.roundCardsFiling, { head, fingerprint, nowMs })
     ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op, nowMs });
-  // A queued receipt is no proof while a record still owes one of the set's findings.
-  return kept && queuedOnly(kept) && recordsHolding(outbox, { repo, pr, head }, new Set(roundCardsFindingKeys(cards))).length
-    ? null : kept;
+  // A queued receipt is proof only if its debt was written (`owed`) and no record still owes one of the findings.
+  return kept && queuedOnly(kept)
+    && (!kept.owed || recordsHolding(outbox, { repo, pr, head }, new Set(roundCardsFindingKeys(cards))).length) ? null : kept;
 }
 
 /** A receipt that shows a job, not a card. PURE. */
 const queuedOnly = (receipt) => receipt.queued === true && !receipt.path;
+
+/**
+ * A queued receipt kept before the outbox (no `owed` mark) is still owed: written down, held by its job while that runs.
+ * A marked one had its record, which goes only when the card is there.
+ */
+function oweQueuedReceipts({ outbox, runId, repo, pr, head, receipts }) {
+  for (const receipt of receipts.filter((r) => queuedOnly(r) && !r.owed)) {
+    const ident = { repo, pr, head, part: receipt.fingerprint, keys: receipt.identities };
+    if (outbox.has(ident)) continue;
+    const key = outbox.owe(ident, runId);
+    const job = detachedHandlePid(receipt.handle);
+    if (!job || !outbox.live({ pid: job })) continue;
+    const claim = outbox.claim(ident, runId);
+    if (claim.ok) outbox.handOver(key, job, claim.token);
+  }
+}
 
 /** The records of this request and commit that still owe one of these findings. */
 function recordsHolding(outbox, { repo, pr, head }, keys) {
@@ -519,13 +536,14 @@ async function fileRoundCardParts({ parts, prior = [], run, head, store, op, rep
         continue;
       }
       // Somebody alive is filing it: that claim is used, and nothing is started twice.
-      const taken = claim.ok ? (claim.first ? receiptFor() : null)
+      const made = claim.ok && claim.first ? receiptFor() : null;
+      const taken = claim.ok ? (made && !queuedOnly(made) ? made : null)
         : (receiptFor() ?? (unfiledTo ? { num: null, path: null, queued: true, handle: null } : null));
       // Before an accept a claim alone is no card to accept on: the run holds.
       if (!claim.ok && !taken) { error = 'another start is filing this card'; unfiled.push(...part.cards); continue; }
       if (taken) {
         if (claim.ok) outbox.remove(claim.key);
-        receipts.push({ head, fingerprint, ...taken, at: taken.at ?? now() });
+        receipts.push({ head, fingerprint, ...taken, at: taken.at ?? now(), ...(claim.ok ? {} : { owed: true }) });
         continue;
       }
       reused = false;
@@ -554,7 +572,7 @@ async function fileRoundCardParts({ parts, prior = [], run, head, store, op, rep
       // Filed after an accept with no readable path: kept as queued, so a resume does not file it again while it lives.
       receipts.push({ head, fingerprint, num: payload.verdict?.num ?? null, path,
         queued: payload.queued === true || (Boolean(unfiledTo) && !path), handle: payload.handle ?? null, at: now(),
-        identities: part.keys });
+        identities: part.keys, owed: true });
       // The record goes only when the card is there: a queued job removes it itself; an answer that shows neither a card
       // nor a job is no proof, and is not repeated either.
       const job = detachedHandlePid(payload.handle);
@@ -604,6 +622,21 @@ function recordOwedFilings({ run, outbox, store, op, findFiled, findHeld, now })
 const acceptPublished = (run) => run?.findings?.confirm === 'accept' && (Boolean(run.findings.record)
   || (run.effects ?? []).some((e) => e.type === REVIEW_EFFECTS.LABEL && e.status === 'applied'));
 
+/**
+ * A run of a record whose accept is confirmed but not noted locally, and stands on GitHub: a comment of a trusted
+ * account names the head as reviewed. A thread that cannot be read leaves the record owed.
+ */
+function publishedOnThread({ runs, head, readThread, log }) {
+  const run = head && runs.find((r) => r?.findings?.confirm === 'accept');
+  if (!run) return null;
+  try {
+    return latestAcceptRecord(readThread(run.input).comments, undefined, { sha: head.toLowerCase() }) ? run : null;
+  } catch (e) {
+    log(`follow-up outbox: the accept cannot be read, the filing stays owed (${describeErrorClass('accept-read', e)})`);
+    return null;
+  }
+}
+
 /** The command's own outbox: the filings owed outlive the process, beside the other state of the automation. */
 export const createCliOutbox = () => createFileOutbox(join(automationStateRoot(), 'follow-up-outbox'));
 
@@ -612,11 +645,12 @@ export const OUTBOX_FINISH_PER_START = 3;
 
 /**
  * The start of the loop finishes what earlier ones left owed: a record with no live claim, on a run whose accept was
- * published (see {@link acceptPublished}), is filed. A run not accepted, or accepted only on its own record, published
- * nothing, so its record waits. After {@link OUTBOX_MAX_TRIES} tries a person is told once and the record stays. One
+ * published (see {@link acceptPublished} and {@link publishedOnThread}), is filed. A run not accepted, or accepted only
+ * on its own record, published nothing, so its record waits. After {@link OUTBOX_MAX_TRIES} tries a person is told once and the record stays. One
  * record's failure never stops the others.
  */
-async function finishOwedFilings({ outbox, store, op, findFiled, findHeld, fileItem, now, publishNeedsYou, log, budget }) {
+async function finishOwedFilings({ outbox, store, op, findFiled, findHeld, fileItem, now, publishNeedsYou, log, budget,
+  readThread }) {
   const report = (error) => log(`follow-up outbox: ${describeErrorClass('outbox', error)}`);
   const tell = (item) => { try { publishNeedsYou(item); return true; } catch (e) { report(e); return false; } };
   let listed;
@@ -634,7 +668,7 @@ async function finishOwedFilings({ outbox, store, op, findFiled, findHeld, fileI
       if (outbox.live(record.claim)) continue;
       const { repo, pr, head, key } = record;
       const runs = record.runs.map((id) => { try { return store.read(id); } catch { return null; } });
-      const run = runs.find(acceptPublished);
+      const run = runs.find(acceptPublished) ?? publishedOnThread({ runs, head, readThread, log });
       if (!run && runs.some(Boolean)) continue;
       // Every finding of this part may be on a card another split made: then nothing is owed.
       const there = run && record.keys ? new Set([...findHeld({ repo, pr, head }),
@@ -694,7 +728,7 @@ export function heldReceipts({ store, run, repo, pr, head, op, nowMs }) {
   return runs.flatMap((r) => [r?.input?.roundCardsFiling, ...(r?.input?.roundCardsParts ?? [])]).flatMap((receipt) => {
     if (!Array.isArray(receipt?.identities)) return [];
     const hit = retainedRoundCardsReceipt(receipt, { head, fingerprint: receipt.fingerprint, nowMs });
-    return hit ? [{ ...hit, identities: receipt.identities }] : [];
+    return hit ? [{ ...hit, identities: receipt.identities, fingerprint: receipt.fingerprint }] : [];
   });
 }
 
@@ -715,11 +749,13 @@ function planRoundCardParts({ repo, pr, head, decision, run, store, op, findFile
     const landed = findFiled(input, { head, fingerprint: roundCardsFindingsFingerprint(part.cards) });
     const hit = landed ? { num: landed.num, path: landed.path, queued: false, handle: null }
       : (runReceipt(run, { head, fingerprint, nowMs }) ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op, nowMs }));
-    return hit ? [{ ...hit, identities: keys }] : [];
+    return hit ? [{ ...hit, identities: keys, fingerprint }] : [];
   });
   const found = answered(parts);
   const held = [...findHeld({ repo, pr, head }), ...heldReceipts({ store, run, repo, pr, head, op, nowMs })];
   const mine = new Set(parts.flatMap((p) => p.keys));
+  oweQueuedReceipts({ outbox, runId: run.id, repo, pr, head,
+    receipts: [...found, ...held].filter((r) => r.identities.some((k) => mine.has(k))) });
   const records = recordsHolding(outbox, { repo, pr, head }, mine);
   const landed = new Set([...found, ...held].filter((r) => !queuedOnly(r)).flatMap((r) => r.identities));
   const again = [];
@@ -1264,7 +1300,7 @@ async function driveReviewRound({
   const budget = { left: OUTBOX_FINISH_PER_START };
   await finishOwedFilings({ outbox, store: runsOnce, op: declaration.name, findFiled: findCard, findHeld,
     fileItem, now, publishNeedsYou,
-    log: advisoryLog, budget });
+    log: advisoryLog, budget, readThread: readAcceptancePr });
 
   // Both entry points must preserve the saved CI hold, even when timing settings or clearance change.
   const resumeCiHeldRecord = (parked, ciHeldRecordRetryMax) => {
@@ -1729,7 +1765,8 @@ async function driveReviewRound({
     const handle = queued ? (first.handle ?? null) : null;
     const where = done.receipts.map((r) => r.path ?? (r.queued ? `queued for landing (${r.handle ?? 'untracked job'})` : '(no path)')).join(', ');
     // The receipt is stored on the run BEFORE the accept is driven: if the accept fails part-way, the retry finds it.
-    const receipt = { head, fingerprint, num, path, queued: first.queued === true, handle: first.handle ?? null, at: first.at };
+    const receipt = { head, fingerprint, num, path, queued: first.queued === true, handle: first.handle ?? null, at: first.at,
+      ...(first.owed ? { owed: true } : {}) };
     const accepting = {
       ...done.run,
       input: { ...done.run.input, reason: roundCardsAcceptReason({ decision, filed: where, repo, byKey: heldByKey }), roundCardsFiling: receipt },

@@ -5,14 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import { roundCardsHeadMarker } from '../../lib/review-loop-policy.mjs';
 import { createFileOutbox, outboxAt, outboxKey } from '../../lib/follow-up-outbox.mjs';
 import { createRegistry } from '../registry.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
 import { judgeOutcome } from '../cli-adapter.mjs';
 import { REVIEW_EFFECTS, reviewPrOperation } from '../review-pr.mjs';
-import { runReviewLoopOnce } from '../review-loop-cli.mjs';
+import { findFiledRoundCardsCard, runReviewLoopOnce } from '../review-loop-cli.mjs';
 import { runLandPreventionCardCli } from '../land-prevention-card.mjs';
 import { spawnPreventionLandingJob } from '../../lib/prevention-landing-job.mjs';
 
@@ -178,7 +180,8 @@ describe('what the outbox promises', () => {
 });
 
 /** One start of the loop over a shared run store and record folder, as process `pid`. */
-async function loop({ store, fileItem, pid = 100, id = 'review-pr-o1', resume = null, outbox = open(pid), label, publishNeedsYou = vi.fn(), findHeld = () => [], answer = null, failing = null, first = BLOCKING }) {
+async function loop({ store, fileItem, pid = 100, id = 'review-pr-o1', resume = null, outbox = open(pid), label, publishNeedsYou = vi.fn(), findHeld = () => [], answer = null, failing = null, first = BLOCKING,
+  findFiled = () => null, thread = () => ({ headRefOid: head, comments: [] }), log = () => {} }) {
   const declaration = reviewPrOperation({ readPr: reader(), minNonClaudeSeats: 0 });
   const registry = createRegistry();
   registry.register(declaration);
@@ -193,9 +196,9 @@ async function loop({ store, fileItem, pid = 100, id = 'review-pr-o1', resume = 
       return { ok: true };
     }])),
     makeJudge: () => async () => judgeOutcome(calls++ === 0 ? first : CLEAN, {}),
-    findFiledRoundCards: () => null, findHeldRoundFindings: findHeld, findFiledPrevention: () => null, readAcceptancePr: () => ({ headRefOid: head, comments: [] }),
+    findFiledRoundCards: findFiled, findHeldRoundFindings: findHeld, findFiledPrevention: () => null, readAcceptancePr: thread,
     advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null,
-    advisoryLog: () => {} });
+    advisoryLog: log });
   return { out, seen, publishNeedsYou };
 }
 const queued = pid => vi.fn(async () => ({ code: 0, lines: [JSON.stringify({ queued: true, handle: `pid:${pid}` })] }));
@@ -450,8 +453,11 @@ describe('the record through the loop', () => {
     try {
       const lines = children.map(child => createInterface({ input: child.stdout })[Symbol.asyncIterator]());
       for (const out of lines) expect((await out.next()).value).toBe('ready');
+      const answers = lines.map(async out => (await out.next()).value);
+      // While the lock is held neither child gets an answer.
+      expect(await Promise.race([...answers, new Promise(resolve => setTimeout(resolve, 500, 'blocked'))])).toBe('blocked');
       rmSync(join(dir, '.lock'));
-      const got = await Promise.all(lines.map(async out => (await out.next()).value));
+      const got = await Promise.all(answers);
       expect(got.sort()).toEqual(['false', 'true']);
       expect(records()).toMatchObject([{ tries: 1 }]);
     } finally {
@@ -464,6 +470,124 @@ describe('the record through the loop', () => {
     expect(records()).toHaveLength(1);
     expect(JSON.stringify(records())).not.toMatch(/made up|madeupva|inverted/);
   });
+});
+
+describe('a queued receipt kept before the outbox', () => {
+  /** A first start as the old code left it: a queued receipt without the `owed` mark, and no record. */
+  const legacy = async () => {
+    const store = createMemoryRunStore();
+    await loop({ store, fileItem: queued(2001), outbox: createFileOutbox(join(root, 'before'), probes(100)) });
+    const run = store.read('review-pr-o1');
+    const strip = ({ owed, ...receipt }) => receipt;
+    store.write({ ...run, input: { ...run.input, roundCardsFiling: strip(run.input.roundCardsFiling), roundCardsParts: run.input.roundCardsParts.map(strip) } });
+    return store;
+  };
+
+  it.each([['alive', true, 0], ['dead', false, 1]])('records debt for a legacy queued receipt without an outbox record, job %s', async (_name, alive, filings) => {
+    const store = await legacy();
+    processes = new Map([[300, 'start-c'], ...(alive ? [[2001, 'start-job']] : [])]);
+    const fileItem = filed();
+    const atPublication = [];
+    await restart({ store, fileItem, id: 'review-pr-o2', label: () => atPublication.push(records().length) });
+    expect(atPublication).toEqual([1]);
+    expect(fileItem).toHaveBeenCalledTimes(filings);
+    expect(records()).toHaveLength(1 - filings);
+    if (alive) expect(records()[0]).toMatchObject({ runs: ['review-pr-o2'], claim: { pid: 2001 } });
+  });
+});
+
+describe('an accept that reached GitHub and was not noted', () => {
+  const stamp = (login, sha = head) => () => ({ headRefOid: head, comments: [{ author: { login }, body: `<!-- reviewed-sha: ${sha} -->` }] });
+  const unreadable = () => { throw new Error('password = "made up value"\ntoken_x=madeupva'); };
+
+  it.each([
+    ['recovers a published accept whose LABEL acknowledgement was not persisted', stamp('web-everything'), 1],
+    ['keeps the filing owed when the thread cannot be read', unreadable, 0],
+    ['files nothing for an accept the thread does not show', () => ({ headRefOid: head, comments: [] }), 0],
+    ['does not take the marker of another account', stamp('mallory'), 0],
+    ['does not take the marker of another commit', stamp('web-everything', 'b'.repeat(40)), 0],
+  ])('%s', async (_name, thread, filings) => {
+    const store = createMemoryRunStore();
+    await loop({ store, fileItem: filed(), failing: REVIEW_EFFECTS.LABEL });
+    processes = new Map([[300, 'start-c']]);
+    const fileItem = filed();
+    const said = [];
+    await restart({ store, fileItem, id: 'review-pr-o2', first: CLEAN, thread, log: line => said.push(line) });
+    expect(fileItem).toHaveBeenCalledTimes(filings);
+    expect(records()).toHaveLength(1 - filings);
+    expect(said.join('\n').includes('stays owed')).toBe(thread === unreadable);
+    expect(said.join('\n')).not.toMatch(/made up|madeupva/);
+  });
+});
+
+describe('each check on its own', () => {
+  const card = text => ({ cards: () => [{ name: '1-card.md', text }] });
+  const opening = 'Filed mechanically by the unattended review loop: ';
+
+  it('a run whose accept was not published is named on the record a later accept leans on', async () => {
+    const store = createMemoryRunStore();
+    const two = { summary: 'two findings', findings: [BLOCKING.findings[0], { ...BLOCKING.findings[0], line: 40 }] };
+    await loop({ store, fileItem: filed(), first: two, failing: REVIEW_EFFECTS.LABEL });
+    const box = open(100);
+    const [record] = box.list().records;
+    expect(record.keys).toHaveLength(2);
+    processes.set(2001, 'start-job');
+    box.handOver(record.key, 2001, box.claim(record, null).token);
+    await loop({ store, fileItem: filed(), id: 'review-pr-o2' });
+    expect(records()).toMatchObject([{ part: record.part, runs: ['review-pr-o1', 'review-pr-o2'] }]);
+  });
+
+  it('the head marker counts only in the opening sentence', () => {
+    const text = sha => `# T\n\n${opening}${roundCardsHeadMarker(sha)}.\n\nAlso ${roundCardsHeadMarker(head)}.\n`;
+    expect(findFiledRoundCardsCard({ title: 'T' }, { head, ...card(text(head)) })).not.toBeNull();
+    expect(findFiledRoundCardsCard({ title: 'T' }, { head, ...card(text('b'.repeat(40))) })).toBeNull();
+  });
+
+  it('every finding id must be on the found card', () => {
+    const digest = ids => `${opening}x (finding ids \`${ids}\`) was accepted because y.\n1. \`a\` — one\n2. \`b\` — two\n`;
+    const find = ids => findFiledRoundCardsCard({ title: 'T', digest: digest('aaaa.0,bbbb.0') }, card(`# T\n\n${digest(ids)}`));
+    expect(find('aaaa.0,bbbb.0')).not.toBeNull();
+    expect(find('aaaa.0,cccc.0')).toBeNull();
+  });
+
+  it('a card that lands while the filing is planned clears the record', async () => {
+    let asked = 0;
+    // Asked before the accept, then when the parts are planned; the card is there at the filing.
+    const findFiled = () => ((asked += 1) > 2 ? { num: '1', path: 'backlog/1-card.md' } : null);
+    const fileItem = filed();
+    await loop({ store: createMemoryRunStore(), fileItem, findFiled });
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(records()).toEqual([]);
+  });
+
+  it('a landed card clears a record whose tries are used up, without an alert', async () => {
+    const store = createMemoryRunStore();
+    await loop({ store, fileItem: filed(), outbox: { ...open(100), claim: () => { throw new Error('killed'); } } });
+    writeFileSync(join(dir, `${open().list().records[0].key}.json`), JSON.stringify({ ...records()[0], tries: 3 }));
+    processes = new Map([[300, 'start-c']]);
+    const done = store.read('review-pr-o1');
+    store.write({ ...done, id: 'review-pr-other', verdict: { ...done.verdict, followUps: [] } });
+    const publishNeedsYou = vi.fn();
+    await restart({ store, fileItem: filed(), resume: 'review-pr-other', publishNeedsYou, findFiled: () => ({ num: '1', path: 'backlog/1-card.md' }) });
+    expect(publishNeedsYou).not.toHaveBeenCalled();
+    expect(records()).toEqual([]);
+  });
+});
+
+describe('the command', () => {
+  it('uses the outbox that outlives the process: a debt left there is found again by the next start', () => {
+    const state = join(root, 'daemon-state');
+    const box = createFileOutbox(join(state, 'conveyor-state', 'follow-up-outbox'), probes(100));
+    box.owe(ident, 'review-pr-gone');
+    const command = fileURLToPath(new URL('../review-loop-cli.mjs', import.meta.url));
+    // A resume of a run that does not exist: the start finishes what is owed and then stops, with no network.
+    const start = () => spawnSync(process.execPath, [command, '--resume=review-pr-missing'],
+      { env: { PATH: process.env.PATH, HOME: root, WE_DAEMON_STATE_DIR: state }, encoding: 'utf8', timeout: 60_000 });
+    for (const tries of [1, 2]) {
+      const out = start();
+      expect(box.list().records, out.stderr).toMatchObject([{ tries, runs: ['review-pr-gone'] }]);
+    }
+  }, 150_000);
 });
 
 describe('the filing job', () => {

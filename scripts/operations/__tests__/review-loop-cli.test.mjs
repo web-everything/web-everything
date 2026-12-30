@@ -1891,6 +1891,8 @@ describe('runReviewLoopOnce — a retry after a queued round-card filing never f
     await runReviewLoopOnce({
       declaration, registry, argv: BASE_ARGV, store, sinks: recordingSinks([]), makeJudge: cannedJudge(DEGRADED),
       mintRunId: () => 'review-pr-e2', fileItem: queuedFileItem(calls), findFiledRoundCards: () => null, now: later,
+      // The unpublished first run's thread is read before its filing is left owed.
+      readAcceptancePr: () => ({ headRefOid: HEAD_A, comments: [] }),
     });
     expect(calls).toHaveLength(2);
   });
