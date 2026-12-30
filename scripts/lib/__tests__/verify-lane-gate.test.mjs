@@ -137,6 +137,7 @@ function fakeGit(changedFiles, { deleted = [], untracked = [], grepHits = {}, or
       if (!hits.length) throw new Error('git grep: exit 1 (no match)');
       return hits.join('\n');
     }
+    if (args[1] === '--show-toplevel') return ''; // a stand-in has no checkout
     throw new Error(`unexpected git invocation in test: ${args.join(' ')}`);
   };
 }
@@ -434,6 +435,7 @@ it('classifies a Git-quoted Unicode backlog card by its real path', () => {
     if (args[0] === 'merge-base') return 'deadbeef';
     if (args[0] === 'diff') return '"backlog/100-caf\\303\\251.md"\n';
     if (args[0] === 'ls-files') return '';
+    if (args[1] === '--show-toplevel') return ''; // a stand-in has no checkout
     throw new Error(`unexpected git invocation in test: ${args.join(' ')}`);
   };
   expect(localDiffIsCardOnly({ runGit })).toBe(true);
@@ -968,6 +970,7 @@ function fakeTreeGit({ mergeBase = 'deadbeef', trackedDiff = '', untracked = [],
       const file = args[args.length - 1];
       return untrackedHashes[file] ?? `hash-of-${file}`;
     }
+    if (args[1] === '--show-toplevel') return ''; // a stand-in has no checkout
     throw new Error(`unexpected git invocation in test: ${args.join(' ')}`);
   };
 }
@@ -1697,6 +1700,7 @@ describe('skipLocalForCardOnly — card-only diffs skip the local gate (CI keeps
     if (args[0] === 'diff' && args.includes('--diff-filter=D')) return '';
     if (args[0] === 'diff') return files.join('\n');
     if (args[0] === 'ls-files') return untracked.join('\n');
+    if (args[1] === '--show-toplevel') return ''; // a stand-in has no checkout
     throw new Error(`unexpected git invocation: ${args.join(' ')}`);
   };
   it('a card-only diff resolves to the skip gate when the knob is on', () => {
@@ -1798,6 +1802,7 @@ import { resolveDefaultGate } from ${JSON.stringify(pathToFileURL(copy).href)};
 const files = ${JSON.stringify(files)};
 const runGit = args => {
   if (args[0] === 'merge-base') return 'deadbeef';
+  if (args[1] === '--show-toplevel') return '';
   if (args[0] === 'diff') return args.includes('--diff-filter=D') ? '' : 'scripts/hub.mjs';
   if (args[0] === 'ls-files') return args.includes('--cached') ? Object.keys(files).join('\\n') : '';
   throw Error('no grep matches');
@@ -2032,6 +2037,24 @@ describe('related gate routing in a sibling checkout without the WE admission wr
 });
 
 describe('a checkout that holds a nested repository', () => {
+  it('checkout discovery failure disables verification reuse', () => {
+    const root = mkdtempSync(join(tmpdir(), 'gate-unnamed-'));
+    try {
+      const run = (args) => execFileSync('git', ['-c', 'user.email=t@t.com', '-c', 'user.name=t', ...args], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      run(['init', '--quiet']);
+      run(['commit', '--quiet', '--allow-empty', '-m', 'one']);
+      run(['branch', 'origin/main']);
+      const fileMode = () => 0o100644;
+      expect(computeWorkingTreeHash({ runGit: run, fileMode })).toEqual(expect.any(String));
+      const runGit = (args) => {
+        if (args.includes('--show-toplevel')) throw new Error('made-up failure');
+        return run(args);
+      };
+      expect(computeWorkingTreeHash({ runGit, fileMode })).toBeNull();
+      expect(localChangedSet({ runGit })).toBeNull();
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('has no tree hash and no changed list, so nothing is answered from an earlier run', () => {
     const root = mkdtempSync(join(tmpdir(), 'gate-nested-'));
     try {

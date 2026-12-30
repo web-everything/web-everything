@@ -864,8 +864,8 @@ export function capExplicitRelatedGate({ gate, uncapped = false, runGit, readRep
  */
 function holdsUnlistedFiles(runGit) {
   let top;
-  // Where git cannot name a checkout, the calls that follow have none to list either.
-  try { top = String(runGit(['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, ''); } catch { return false; }
+  // Git failed to name the checkout: the calls that follow may work again, so what they list cannot be trusted.
+  try { top = String(runGit(['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, ''); } catch { return true; }
   // Git answers with a full path; anything else is a stand-in with no checkout behind it.
   return isAbsolute(top) && nestedRepositoryState(top, process.env) !== null;
 }

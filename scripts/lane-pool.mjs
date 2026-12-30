@@ -96,7 +96,7 @@ import { createLaneDepsRuntime, ensureLaneDeps, depsReady as laneDepsReady, reso
 import { fileURLToPath } from 'node:url';
 import { createHash, randomBytes } from 'node:crypto';
 import { homedir, hostname, tmpdir } from 'node:os';
-import { join, basename, resolve, dirname, sep, isAbsolute } from 'node:path';
+import { join, basename, resolve, dirname, sep, isAbsolute, relative } from 'node:path';
 import { resolveReal } from './guard-lane.mjs';
 import { readGit, execRead } from './lib/proc-read.mjs';
 import { createBuildOutputCleaner } from './lib/lane-build-output.mjs';
@@ -197,7 +197,7 @@ import { guessCardIds } from './lib/lane-whois-core.mjs';
 import { realSalvageIo, redactUrlCredentials, releasePushTarget, salvagePushLane, salvageRefName } from './lib/lane-pool-salvage-push.mjs';
 import {
   salvageLane, removeLitterWorktrees, listLitterWorktrees, laneLivenessGate, contentNotOnDisk, operationStopped,
-  notInStore, resolveSalvageRoot, refsTrouble, commitsPresent, parseWorktreeList, goneWorktreesHolding,
+  notInStore, findRepositories, resolveSalvageRoot, refsTrouble, commitsPresent, parseWorktreeList, goneWorktreesHolding,
 } from './lib/lane-salvage.mjs';
 // #x5n4zn3 — the SAME shared budget policy `we:scripts/lib/bounded-child.mjs`'s async `runBounded` rollout
 // uses elsewhere (dispatch-plan.mjs's collectors), reused here for its CONSTANTS only (`resolveChildTimeoutMs`
@@ -2801,12 +2801,14 @@ const PROGRAM_SETTING = 'a filter or hook setting could not be removed, or one t
 const OTHER_ORIGIN = 'the pool\'s origin address and fetch lines cannot be written into the lane';
 const FOREIGN_GIT_DIR = 'its .git is not a folder of its own';
 
-/** Why no git command may run in `dir`: it is a lane or a sibling clone of a pool, and its `.git`, or a link inside it,
+/** Why no git command may run in `dir`: it is a lane or a sibling clone of a pool, and it, its `.git`, or a link inside that,
  *  leads to another repository. A daemon's rebuild candidate (`.candidate-…`) is a linked worktree by design, and never a lane. */
 export function foreignGitDir(dir) {
   if (!dir || dirname(dirname(dir)) !== POOL_ROOT || /^\.candidate-[^/]+$/.test(basename(dir))) return false;
   const own = join(dir, '.git');
   const stat = (path) => { try { return lstatSync(path); } catch (e) { return e?.code === 'ENOENT' ? null : e; } };
+  // The folder itself may be a link: everything written there lands in the clone it leads to.
+  if (stat(dir)?.isSymbolicLink?.()) return true;
   const git = stat(own);
   if (git === null) return false;
   if (!git.isDirectory?.() || stat(join(own, 'commondir')) !== null) return true;
@@ -5514,6 +5516,14 @@ function cmdRemove(repo) {
     const state = nestedRepositoryState(laneDir(repo, n), LANE_GIT_ENV);
     const gone = existsSync(join(laneDir(repo, n), '.git', 'HEAD')) && !existsSync(join(laneDir(repo, n), '.git', 'index'));
     let nested = nestedRepositoryReason(state) ?? (state === 'broken' || gone ? 'its index is damaged or missing' : null);
+    // Nor one with a repository that its index does not hold. A linked worktree (`.git` is a file) has its commits in
+    // the lane's own git folder, and a reserved lane is only here when its whole contents were given up by name.
+    if (!nested && !isReservedLease(leases.get(n))) {
+      try {
+        const own = findRepositories(laneDir(repo, n)).find((folder) => !lstatSync(join(folder, '.git'), { throwIfNoEntry: false })?.isFile());
+        if (own) nested = `it holds another repository (${relative(laneDir(repo, n), own)})`;
+      } catch (error) { nested = `it cannot be searched for repositories (${error.message})`; }
+    }
     // Nor one whose own settings put its work tree elsewhere, or cannot be read.
     if (!nested && existsSync(join(laneDir(repo, n), '.git'))) {
       try { laneEnvWithoutOwnFilters(laneDir(repo, n), LANE_GIT_ENV); } catch { nested = 'its work tree is another folder, or its settings cannot be read'; }

@@ -855,6 +855,43 @@ describe('a lane that holds a nested repository', () => {
       expect(existsSync(join(sub, 'only-here.txt')), r.text).toBe(true);
     }
   });
+
+  it.each([['with a work tree', []], ['bare', ['--bare']]])('remove keeps a lane that holds a repository unknown to its index, %s, with any switch', (_name, kind) => {
+    const loose = join(two, 'deep', 'loose');
+    mkdirSync(loose, { recursive: true });
+    git(['init', '--quiet', ...kind], loose);
+    writeFileSync(join(loose, 'only-here.txt'), 'work\n');
+    for (const args of [['remove', '--lane=2'], ['remove', '--lane=2', '--force'], ['remove', '--all']]) {
+      const r = run(args);
+      expect(r.text).toMatch(/lane-2: kept — it holds another repository \(deep\/loose\)/);
+      expect(existsSync(join(loose, 'only-here.txt')), r.text).toBe(true);
+    }
+  });
+
+  it('remove still deletes a lane that holds only a linked worktree of its own', () => {
+    git(['worktree', 'add', '--quiet', '--detach', join(two, '.claude', 'worktrees', 'made-up')], two);
+    const r = run(['remove', '--lane=2']);
+    expect(r.code, r.text).toBe(0);
+    expect(existsSync(two), r.text).toBe(false);
+  });
+
+  it.each([
+    ['refresh --force', ['refresh', '--lane=2', '--force']],
+    ['provision --force', ['provision', '--count=2', '--force']],
+    ['acquire --force', ['acquire', '--lane=2', '--force', '--session=second']],
+    ['reclaim --override', ['reclaim', '--lane=2', '--override', '--reason=test']],
+    ['remove', ['remove', '--lane=2']],
+  ])('%s changes nothing in the clone that a linked lane folder leads to', (_name, args) => {
+    const other = join(base, 'other');
+    renameSync(two, other);
+    symlinkSync(other, two);
+    const head = commit(other, 'unpushed.txt');
+    writeFileSync(join(other, 'only-here.txt'), 'work\n');
+    moveOrigin();
+    const r = run(args);
+    expect(at(other), r.text).toBe(head);
+    expect(readFileSync(join(other, 'only-here.txt'), 'utf8'), r.text).toBe('work\n');
+  });
 });
 
 describe('the two judgements', () => {

@@ -20,12 +20,13 @@ export default {
     const poolRoot = resolve('/fixture/pools');
     const violations = [];
     for (const name of ['lane-1', 'frontierui', 'plateau-app', 'future-sibling']) {
-      for (const shape of ['own', 'absent', 'commondir', 'symlink', 'gitfile', 'unreadable']) {
+      for (const shape of ['own', 'absent', 'commondir', 'symlink', 'gitfile', 'unreadable', 'linked folder']) {
         const dir = join(poolRoot, 'web-everything', name);
         const guard = runInNewContext(`(${source})`, {
           dirname, basename, join, POOL_ROOT: poolRoot,
           SIBLING_REPO_NAMES: ['frontierui', 'plateau-app'],
           lstatSync(path) {
+            if (path === dir && shape === 'linked folder') return { isDirectory: () => false, isSymbolicLink: () => true };
             if (path.endsWith('/.git') && shape === 'unreadable') throw Object.assign(Error('denied'), { code: 'EACCES' });
             if (path.endsWith('/.git') && shape !== 'absent') return { isDirectory: () => !['symlink', 'gitfile'].includes(shape) };
             if (path.endsWith('/.git/commondir') && shape === 'commondir') return { isDirectory: () => false };

@@ -110,7 +110,7 @@ import { formatCascadeSourcesLine } from './lib/policy-cascade.mjs';
 import { resolveTranscriptCheckPolicy, transcriptCheckError } from './lib/codex-transcript-policy.mjs';
 import { resolveBuildPolicy, appendBuildRequirements, renderCodexTaskRules } from './lib/build-policy.mjs';
 import { runBuildSelfReview, renderSelfReviewNotes, boundedSelfReviewDiff, assertNoLaneFilterDrivers } from './lib/build-self-review.mjs';
-import { pinDeveloperDir, laneGitConfigArgs, hardenLaneGitArgs, laneGitHardeningEnv, scrubGitRepoEnv } from './lib/lane-git-hardening.mjs';
+import { pinDeveloperDir, laneGitConfigArgs, hardenLaneGitArgs, isRepositoryMode, laneGitHardeningEnv, scrubGitRepoEnv } from './lib/lane-git-hardening.mjs';
 import { spawn as nodeSpawn, execFileSync } from 'node:child_process';
 import { readProcStart } from './lib/daemon-jobs-runtime.mjs';
 import {
@@ -694,7 +694,7 @@ export function cleanupScratchClone({ dir, startSha, execFn = defaultExecFn, rmF
     // A submodule is its own repository (its own stashes, branches, reflog, objects under `.git/modules`) that none
     // of the parent reads above can see, so any submodule keeps the clone: a gitlink in the index, or a surviving
     // `.git/modules` directory (a submodule removed from the index leaves its repository behind).
-    if (git('ls-files', '--stage').split('\n').some((l) => l.startsWith('160000 '))) return keep('submodule present');
+    if (git('ls-files', '--stage').split('\n').some((l) => isRepositoryMode(parseInt(l, 8)))) return keep('submodule present');
     if (existsSync(resolve(dir, git('rev-parse', '--git-path', 'modules').trim()))) return keep('submodule present');
     // `git status` cannot see edits to files marked assume-unchanged (lowercase tag) or skip-worktree (`S`).
     if (git('ls-files', '-v').split('\n').some((l) => /^[a-zS] /.test(l))) return keep('files hidden from status (assume-unchanged / skip-worktree)');

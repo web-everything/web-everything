@@ -4290,6 +4290,26 @@ describe('R731 slice 1 — a scratch clone is deleted only when it is clean', ()
         expect(git(libDir, 'stash', 'list')).toContain('stash@{0}');
       });
 
+      it('an entry with an unusual repository mode keeps the clone and its unsaved nested work', () => {
+        const { root, dir } = makeClone();
+        const base = addSubmodule(root, dir);
+        const indexFile = join(dir, '.git', 'index');
+        const index = readFileSync(indexFile);
+        const plain = Buffer.alloc(4);
+        plain.writeUInt32BE(0o160000);
+        const held = index.indexOf(plain);
+        expect(held).toBeGreaterThan(0);
+        index.writeUInt32BE(0o160644, held);
+        const body = index.subarray(0, -20);
+        writeFileSync(indexFile, Buffer.concat([body, createHash('sha1').update(body).digest()]));
+        expect(git(dir, 'ls-files', '--stage')).toMatch(/^160644 /m);
+        rmSync(join(dir, '.git', 'modules'), { recursive: true, force: true });
+        writeFileSync(join(dir, 'lib', 'l.txt'), 'unsaved\n');
+        const r = cleanupScratchClone({ dir, startSha: base });
+        expect(r.removed).toBe(false);
+        expect(readFileSync(join(dir, 'lib', 'l.txt'), 'utf8')).toBe('unsaved\n');
+      });
+
       it('a submodule removed from the index but still holding .git/modules keeps the clone', () => {
         const { root, dir } = makeClone();
         addSubmodule(root, dir);
