@@ -1,8 +1,10 @@
 // @vitest-environment node
 // The standards tier: which changes qualify, which tests then run, and that main and every reader still see a partial run.
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-  STANDARDS_TIER_ENABLED, isStandardsOnlyRawDiff, isStandardsPath, resolveQueueGroupBase,
+  isStandardsOnlyRawDiff, isStandardsPath, resolveQueueGroupBase,
 } from '../../ci-card-only.mjs';
 import { STANDARDS_OWN_SCRIPT_TESTS, pickStandardsTests } from '../spec-tests.mjs';
 import { judgeRun, EXPECTED_MATRIX_JOBS, REQUIRED_JOBS, FULL_TEST_RECEIPT } from '../mq-result-reuse.mjs';
@@ -37,7 +39,6 @@ const REFUSED = [
 ];
 
 describe('standards tier path list', () => {
-  it('is on by merging; the way back is this one constant', () => expect(STANDARDS_TIER_ENABLED).toBe(true));
   it.each(ALLOWED)('allows %s', (path) => expect(isStandardsPath(path)).toBe(true));
   it.each(REFUSED)('refuses %j', (path) => expect(isStandardsPath(path)).toBe(false));
 });
@@ -118,6 +119,19 @@ describe('standards tier tests', () => {
       'src/_data/__tests__/c.test.ts', 'tools/x/__tests__/d.test.ts',
     ].sort());
   });
+  it('the command lists them for --tier=standards, and the smaller set for --tier=spec', () => {
+    const command = fileURLToPath(new URL('../spec-tests.mjs', import.meta.url));
+    const listed = (tier) => {
+      const done = spawnSync(process.execPath, [command, '--list', `--tier=${tier}`], { encoding: 'utf8', timeout: 120_000 });
+      expect(done.status, done.stderr).toBe(0);
+      return done.stdout.trim().split('\n');
+    };
+    const standards = listed('standards');
+    expect(standards.filter((f) => f.startsWith('scripts/'))).toEqual([...STANDARDS_OWN_SCRIPT_TESTS].sort());
+    expect(standards.filter((f) => /^(skills-src|bun-trial)\//.test(f))).toEqual([]);
+    expect(standards).toContain('blocks/__tests__/unit/renderers/crossStrategy.test.ts');
+    expect(listed('spec')).not.toContain('blocks/__tests__/unit/renderers/crossStrategy.test.ts');
+  }, 250_000);
   it('an empty or odd list is an error', () => {
     expect(() => pickStandardsTests([])).toThrow('run the full suite');
     expect(() => pickStandardsTests(undefined)).toThrow('run the full suite');
