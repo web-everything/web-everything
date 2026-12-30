@@ -131,6 +131,9 @@ pass every case for which it has no line.
 | leads away without showing where | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `originsShown` |
 | drops a refused link without a word | `links/a-refused-link-keeps-its-label-and-says-so` | `refusedSaid` |
 | links a script address | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
+| follows a refused address by a script | `links/a-refused-link-keeps-its-label-and-says-so` | `linkTargets` |
+| sends the press on a link elsewhere | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
+| stops the press on a link | `links/only-a-web-address-is-linked-and-says-where-it-leads` | `linkTargets` |
 | reads a label as markup | `text/host-text-is-never-markup` | `noElement` `text` |
 | gives the marks no name | `names/what-is-drawn-carries-its-name` | `piecesHeld` |
 | uses a name of its own without x- | `names/what-is-drawn-carries-its-name` | `foreignPieces` |

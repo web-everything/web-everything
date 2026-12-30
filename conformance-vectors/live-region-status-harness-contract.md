@@ -13,7 +13,8 @@ The rules are on the [Live Region Status](/intents/live-region-status/) page. Th
 Steps with the same `atMs` are sent in their order, in one task. After the last
 step the harness lets the clock run to `untilMs` (on `mount`) and no further, and
 reads what was written by then. A region that is written more than `maxWrites`
-times (on `mount`) fails the case. A harness that cannot set `lostAfter`, or cannot
+times (on `mount`) fails the case. The cases that need `lostAfter` set it. Which number an announcer uses
+when nothing is set is not graded, but it MUST have one: a lost text does not wait for ever. A harness that cannot set `lostAfter`, or cannot
 hold to `untilMs` or `maxWrites`, reports the case as incomplete and names that key.
 
 ## Keys

@@ -566,6 +566,27 @@ pass every case for which it has no line.
 | links a refused address | `links/a-refused-address-leaves-a-plain-box` | `boxStops` `boxLinks` `boxKeyLinks` `boxLinkNames` `linkTargets` `rowRefused` |
 | links a refused address | `links/a-password-or-another-scheme-is-refused` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` `rowRefused` |
 | links a refused address | `links/an-object-of-another-form-is-no-link` | `boxStops` `boxLinks` `boxKeyLinks` `linkTargets` `rowRefused` |
+| follows a refused address by a script | `links/a-refused-address-leaves-a-plain-box` | `linkTargets` |
+| follows a refused address by a script | `links/a-password-or-another-scheme-is-refused` | `linkTargets` |
+| follows a refused address by a script | `links/an-object-of-another-form-is-no-link` | `linkTargets` |
+| sends the press on a link elsewhere | `rows/what-a-row-says` | `linkTargets` |
+| sends the press on a link elsewhere | `table/taken-away-brings-it-back` | `linkTargets` |
+| sends the press on a link elsewhere | `links/a-refused-address-leaves-a-plain-box` | `linkTargets` |
+| sends the press on a link elsewhere | `links/a-password-or-another-scheme-is-refused` | `linkTargets` |
+| sends the press on a link elsewhere | `links/nothing-to-link-leaves-a-plain-box` | `linkTargets` |
+| sends the press on a link elsewhere | `links/an-object-of-another-form-is-no-link` | `linkTargets` |
+| sends the press on a link elsewhere | `links/a-box-that-opens-stays-what-it-is` | `linkTargets` |
+| sends the press on a link elsewhere | `links/the-link-of-a-hidden-record-is-given-nowhere` | `linkTargets` |
+| sends the press on a link elsewhere | `links/an-amount-that-is-not-known-keeps-the-link` | `linkTargets` |
+| stops the press on a link | `rows/what-a-row-says` | `linkTargets` |
+| stops the press on a link | `table/taken-away-brings-it-back` | `linkTargets` |
+| stops the press on a link | `links/a-refused-address-leaves-a-plain-box` | `linkTargets` |
+| stops the press on a link | `links/a-password-or-another-scheme-is-refused` | `linkTargets` |
+| stops the press on a link | `links/nothing-to-link-leaves-a-plain-box` | `linkTargets` |
+| stops the press on a link | `links/an-object-of-another-form-is-no-link` | `linkTargets` |
+| stops the press on a link | `links/a-box-that-opens-stays-what-it-is` | `linkTargets` |
+| stops the press on a link | `links/the-link-of-a-hidden-record-is-given-nowhere` | `linkTargets` |
+| stops the press on a link | `links/an-amount-that-is-not-known-keeps-the-link` | `linkTargets` |
 | stops on a box without a link | `words/a-box-without-words-still-leads` | `boxStops` |
 | stops on a box without a link | `room/a-window-of-320-reaches-everything` | `boxStops` |
 | stops on a box without a link | `links/a-box-that-opens-nothing-is-its-link` | `boxStops` |

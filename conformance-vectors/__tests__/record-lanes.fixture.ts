@@ -23,7 +23,9 @@ export const samples = [
   'shows a name that was to be hidden', 'hides the rows from assistive technology with the drawing',
   'leaves the tone word out of the row',
   'drops the counts when there is no lane', 'shows a tone by colour alone on the mark', 'marks an unknown tone word',
-  'leads away without showing where', 'drops a refused link without a word', 'links a script address', 'reads a label as markup',
+  'leads away without showing where', 'drops a refused link without a word', 'links a script address',
+  'follows a refused address by a script', 'sends the press on a link elsewhere', 'stops the press on a link',
+  'reads a label as markup',
   'gives the marks no name', 'uses a name of its own without x-', 'marks the missing reason on the words only',
   'finds records by their place', 'folds the rows again after a redraw', 'gives the part that takes the focus no name',
   'gives the focus to the record now at that place when its key is gone', 'draws after each change', 'writes the key on the mark',
@@ -258,11 +260,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     else if (is('gives the focus to the record now at that place when its key is gone')) focusOn = was;
   }
 
+  /** What a press on a link opens: its address, or that it is another one or none. */
+  const pressed = (href: string) => (is('stops the press on a link') || is('sends the press on a link elsewhere') ? 'not as pressed' : href);
+
   return {
     rowLabels: rows.map((r) => r.label),
     reasonsSaid: rows.flatMap((r) => (r.missing ? [is('takes every missing label for no value') ? 'none' : r.missing] : [])),
     nowhere: list('nowhere').filter((part) => !everything.includes(part)),
-    linkTargets: rows.flatMap((r) => (r.target ? [r.target] : [])),
+    linkTargets: rows.flatMap((r) => (r.target ? [pressed(r.target)]
+      : r.refused && is('follows a refused address by a script') ? ['refused, but followed'] : [])),
     originsShown: rows.map((r) => r.origin),
     refusedSaid: rows.map((r) => r.refused),
     leftOut: counts,

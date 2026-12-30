@@ -1421,16 +1421,25 @@ const textOnly = /^(?:textarea|title|script|style|xmp|iframe|noembed|noframes)$/
  * Whether every `<template>` of a source is opened and closed, in pairs. Comments and quoted attribute values are
  * skipped, so a tag written inside one counts for nothing, and so is what stands in an element that holds text only, such
  * as `<textarea>` or `<script>`. An unclosed comment, tag or element of that kind hides all that follows it.
+ * It reads the forms the cases use. What it can't read for sure, it refuses; a case that needs such a form is written
+ * another way.
  */
 function templatesPaired(input: string): boolean {
   // In order: a comment (`<!-->` closes itself), an unclosed one, an element that holds text only, up to its end tag, a
   // tag with its quoted values, other `<!`/`<?`/`</` text up to `>`, and any other character.
   const token =
-    /<!--(?:-?>|[\s\S]*?--!?>)|(<!--)|<(textarea|title|script|style|xmp|iframe|noembed|noframes)(?=[\s/>])(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*>[\s\S]*?<\/\2(?=[\s/>])(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*>|<(\/?)([A-Za-z][^\s/>]*)(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*(>)?|<[!?/][^>]*>|[\s\S]/gi;
+    /<!--(?:-?>|[\s\S]*?--!?>)|(<!--)|<(textarea|title|script|style|xmp|iframe|noembed|noframes)(?=[\s/>])(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*>([\s\S]*?)<\/\2(?=[\s/>])(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*>|<(\/?)([A-Za-z][^\s/>]*)(?:=\s*"[^"]*"|=\s*'[^']*'|=(?!\s*["'])|[^>=])*(>)?|<[!?/][^>]*>|[\s\S]/gi;
+  // `\s` also takes spaces that are none in HTML, such as a no-break space.
+  if (/[^\S\t\n\f\r ]/.test(input)) return false;
+  const drawn = /<(?:svg|math)(?=[\s/>])/i.test(input);
   let open = 0;
-  for (const [, unclosed, , slash, name, end] of input.matchAll(token)) {
+  for (const [, unclosed, holder, text, slash, name, end] of input.matchAll(token)) {
     if (unclosed || (name && !end)) return false;
     if (!slash && name && textOnly.test(name)) return false; // it has no end tag
+    // A comment in a script can hide its end tag, a first end tag can be broken, and in a drawing or a formula these
+    // elements hold tags after all.
+    if (holder && ((drawn && text.includes('<')) || (/^script$/i.test(holder) && text.includes('<!--'))
+      || new RegExp(`</${holder}(?=[\\s/>])`, 'i').test(text))) return false;
     if (name?.toLowerCase() !== 'template') continue;
     open += slash ? -1 : 1;
     if (open < 0) return false;
