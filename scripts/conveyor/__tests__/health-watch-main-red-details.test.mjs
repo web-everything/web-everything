@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSyncThrottled } from '../../lib/gh-throttle.mjs';
 import { runMainRedAlert } from '../health-watch-main-red.mjs';
-import { readRunJobs, readFailingTests } from '../main-ci-red-io.mjs';
+import { readRunJobs, readFailingTests, readOpenPrsForOwner } from '../main-ci-red-io.mjs';
 
 vi.mock('../../lib/gh-throttle.mjs', async (importOriginal) => ({
   ...await importOriginal(), execFileSyncThrottled: vi.fn(),
@@ -10,12 +10,13 @@ vi.mock('../main-ci-red-io.mjs', () => ({
   DEFAULT_REPO_SLUG: 'web-everything/web-everything',
   readRunJobs: vi.fn(),
   readFailingTests: vi.fn(),
-  readOpenPrsForOwner: () => [],
+  readOpenPrsForOwner: vi.fn(),
 }));
 
 beforeEach(() => {
   readRunJobs.mockReset().mockReturnValue({ complete: true, failed: [] });
   readFailingTests.mockReset().mockReturnValue([]);
+  readOpenPrsForOwner.mockReset().mockReturnValue([]);
 });
 
 describe('runMainRedAlert — current failure details within a red episode', () => {
@@ -33,6 +34,25 @@ describe('runMainRedAlert — current failure details within a red episode', () 
     readFailingTests.mockReturnValue(['unit > fails']);
     return runMainRedAlert(options());
   };
+
+  it('keeps fixPrs unknown when a possible owner account is unreadable', async () => {
+    const owner = { number: 42, headRefName: 'lane/main-fix-unreadable',
+      author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 } };
+    readOpenPrsForOwner.mockReturnValue([owner]);
+    const before = await seed();
+    expect(before.items[0].fixPrs).toEqual([42]);
+    readOpenPrsForOwner.mockReturnValue([{ ...owner,
+      author: { login: 'app/web-everything' }, accountsUnreadable: true }]);
+    const result = await runMainRedAlert({ ...options(), readState: () => before.next });
+    // Unknown details preserve the last observation; an observed [] would clear it and emit another alert.
+    expect(result.next.fingerprintParts.fixPrs).toEqual([42]);
+    expect(result.items).toEqual([]);
+  });
+
+  it('reports an observed empty fixPrs list when all owner accounts are readable', async () => {
+    const result = await seed();
+    expect(result.items[0].fixPrs).toEqual([]);
+  });
 
   it('reads a later failing run for integration details while retaining the first red timestamp and SHA', async () => {
     const red = await seed();

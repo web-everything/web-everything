@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { planTick } from '../../conveyor/tick-core.mjs';
+import { buildStandDownComment } from '../../conveyor/stand-down.mjs';
 
 const STATE_CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'conveyor-state.mjs');
 
@@ -21,16 +22,20 @@ const request = (n) => ({
   mergeStateStatus: 'CLEAN', comments: [{ id: `IC_${n}`, author: { login: 'web-everything' }, body: 'note' }],
 });
 
-function runState({ listFails = false } = {}) {
+function runState({ listFails = false, accountNumber = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'conveyor-state-account-'));
   try {
     mkdirSync(join(root, 'backlog'));
+    const requests = [1, 2, 3].map(request);
+    if (accountNumber !== null) requests.forEach(row => {
+      row.comments[0].body = buildStandDownComment({ reason: 'needs-judgment', detail: 'fixture decision' });
+    });
     const shim = `#!/usr/bin/env node
 const argv = process.argv.slice(2);
 const ids = argv.filter((a) => a.startsWith('ids[]=')).map((a) => a.slice(6));
-if (argv[0] === 'pr' && !${listFails}) process.stdout.write(${JSON.stringify(JSON.stringify([1, 2, 3].map(request)))});
-else if (argv[0] === 'api' && !ids.includes('IC_2')) process.stdout.write(JSON.stringify({ data: { nodes:
-  ids.map((id) => ({ id, author: { __typename: 'Bot', databaseId: 332649731 } })) } }));
+if (argv[0] === 'pr' && !${listFails}) process.stdout.write(${JSON.stringify(JSON.stringify(requests))});
+else if (argv[0] === 'api' && (${accountNumber !== null} || !ids.includes('IC_2'))) process.stdout.write(JSON.stringify({ data: { nodes:
+  ids.map((id) => ({ id, author: { __typename: 'Bot', databaseId: ${accountNumber ?? 332649731} } })) } }));
 else { process.stderr.write(${JSON.stringify(STDERR)}); process.exitCode = 1; }
 `;
     writeFileSync(join(root, 'gh'), shim);
@@ -44,6 +49,11 @@ else { process.stderr.write(${JSON.stringify(STDERR)}); process.exitCode = 1; }
 }
 
 describe('conveyor-state with one unreadable comment account', () => {
+  it.each([332649731, 1])('counts a stand-down only by the looked-up account (%s)', accountNumber => {
+    const state = runState({ accountNumber });
+    expect(state.prs).toHaveLength(3);
+    expect(state.prs.map(row => row.stoodDown)).toEqual(Array(3).fill(accountNumber === 332649731));
+  });
   it('keeps every request, plans no repair for that one and none beside the running one', () => {
     const state = runState();
     expect(state.prs.map((p) => p.prNumber)).toEqual([101, 102, 103]);

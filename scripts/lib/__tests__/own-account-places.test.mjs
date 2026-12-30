@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * @file own-account-places.test.mjs
  * @description Each place that starts or releases something accepts our real accounts, decided by the account GitHub
@@ -14,12 +15,35 @@ import { defaultListPrs as listForRuling } from '../../conveyor/ruling-needed-sw
 import { defaultListPrs as listForAdvisory } from '../../conveyor/advisory-label-sweep.mjs';
 import { defaultListOpenPrs } from '../../conveyor/stuck-pr-watch.mjs';
 import { readPrThread } from '../../operations/record-referral-ruling-io.mjs';
+import { defaultListPrs as listForClear } from '../../conveyor/delegated-clear-human.mjs';
+import { defaultReadPrView } from '../../conveyor/draft-promotion-loop.mjs';
+import { enrichPrsWithCompleteComments } from '../../conveyor/pr-comments-complete.mjs';
+import { createPrReader } from '../../operations/pr-status-io.mjs';
+import { isTrustedMarkerAuthor } from '../marker-authorship.mjs';
+import { makePrepReviewDeps } from '../../conveyor/prep-review-io.mjs';
+import { gatherPrFacts } from '../../merge-gate-check.mjs';
+import { readRepairFloors } from '../../conveyor/tick-core.mjs';
+import { isFixRoundRearmComment, REARM_COMMENT_MARKER } from '../../conveyor/rearm-round-count.mjs';
 
 const BOT = { __typename: 'Bot', databaseId: 332649731 };
 const OPERATOR = { __typename: 'User', databaseId: 760299 };
 const accounts = (rows) => ({ data: { nodes: rows } });
 
 describe('a PR author', () => {
+  it.each([
+    ['main-ci-red-probe', exec => readOpenPrsForOwner({ exec, repoSlug: 'o/r' })[0]],
+    ['prep-review-io', exec => makePrepReviewDeps({ root: '.', env: {}, exec, provider: {} }).readPrAuthor({ number: 7191 }, 'o/r')],
+    ['merge-gate-check', exec => gatherPrFacts({ repo: 'o/r', num: 1, cwd: '.', defaultBranch: 'main', exec }).pr],
+  ])('%s retains the looked-up foreign account instead of trusting its listed login', (name, read) => {
+    const id = `PR_foreign_${name}`;
+    const row = { id, number: 1, author: { login: 'app/web-everything' }, labels: [], isCrossRepository: false };
+    const exec = (_file, args) => JSON.stringify(args[0] === 'api'
+      ? { data: { repository: { nameWithOwner: 'o/r' }, nodes: [{ id, author: { __typename: 'Bot', databaseId: 1 } }] } }
+      : args[1] === 'list' ? [row] : row);
+    const result = read(exec);
+    expect(result.author.databaseId).toBe(1);
+    expect(isTrustedPrAuthor(result)).toBe(false);
+  });
   const ours = [['app/web-everything', BOT], ['chalbert', OPERATOR]];
   it('is ours by the account, in the red-main and supersede places', () => {
     for (const [login, account] of ours) {
@@ -96,12 +120,50 @@ describe('human clearance', () => {
 });
 
 describe('a comment list read', () => {
+  it('tick-core does not count a rearm marker from a foreign account under our listed login', () => {
+    const id = 'IC_floor_foreign';
+    const exec = (_file, args) => JSON.stringify(args[0] === 'api'
+      ? accounts([{ id, author: { __typename: 'Bot', databaseId: 1 } }])
+      : { comments: [{ id, author: { login: 'web-everything' }, body: REARM_COMMENT_MARKER }] });
+    const result = readRepairFloors({ prs: [{ prNumber: 1, labels: ['review:changes'] }], repo: 'o/r', exec,
+      countRearmComments: comments => comments.filter(isFixRoundRearmComment).length });
+    expect(result.prRearmCounts).toEqual({ 1: 0 });
+    expect(result.repairHeldPrs).toEqual([]);
+  });
   const comment = (id) => ({ id, body: 'note', author: { login: 'web-everything' } });
   const readers = [
     ['ruling-needed-sweep', (exec) => listForRuling({ exec, repo: 'o/r' })],
     ['advisory-label-sweep', (exec) => listForAdvisory({ exec, repo: 'o/r' })],
     ['stuck-pr-watch', (exec) => defaultListOpenPrs({ exec, repo: 'o/r' })],
+    ['delegated-clear-human', (exec) => listForClear({ exec, repo: 'o/r' })],
   ];
+  it.each(readers)('%s does not count a marker from a foreign account under our listed login', (name, read) => {
+    const id = `IC_${name}_foreign`;
+    const exec = (_file, args) => JSON.stringify(args[0] === 'api'
+      ? accounts([{ id, author: { __typename: 'Bot', databaseId: 1 } }])
+      : [{ number: 1, comments: [comment(id)] }]);
+    const rows = read(exec);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].comments.filter(isTrustedMarkerAuthor)).toEqual([]);
+  });
+
+  it.each([
+    ['draft-promotion-loop', (exec) => defaultReadPrView({ repoSlug: 'o/r', prNumber: 1,
+      runGh: args => exec('gh', args) }).comments],
+    ['review-label-provider', (exec) => createGhProvider({ exec: args => exec('gh', args) }).readPrState('o/r', 1).comments],
+    ['record-referral-ruling', (exec) => readPrThread('o/r', 1, { readJson: args => JSON.parse(exec('gh', args)) }).comments],
+    ['pr-comments-complete', (exec) => enrichPrsWithCompleteComments([JSON.parse(exec('gh', ['pr', 'view']))],
+      { accounts: args => JSON.parse(exec('gh', args)), annotate: pr => pr })[0].comments],
+    ['pr-status', (exec) => createPrReader({ run: exec, reconcile: true })({ repo: 'o/r', pr: 1 }).prs[0].comments],
+  ])('%s returns numbered comments that reject a foreign account under our listed login', (name, read) => {
+    const id = `IC_return_${name}`;
+    const exec = (_file, args) => JSON.stringify(args[0] === 'api'
+      ? { data: { repository: { nameWithOwner: 'o/r' }, nodes: [{ id, author: { __typename: 'Bot', databaseId: 1 } }] } }
+      : { number: 1, headRefOid: 'a'.repeat(40), labels: [], isCrossRepository: false, comments: [comment(id)] });
+    const comments = read(exec);
+    expect(comments).toHaveLength(1);
+    expect(comments.filter(isTrustedMarkerAuthor)).toEqual([]);
+  });
   it('carries the account, and leaves a row out when it cannot be read', () => {
     vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
     for (const [name, read] of readers) {

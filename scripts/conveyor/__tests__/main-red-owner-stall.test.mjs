@@ -39,13 +39,28 @@ async function replay(time, extra = {}) {
       dryRun: extra.dryRun ?? true, readRuns: () => ({ runs: structuredClone(extra.runs ?? facts.mainRuns), failing: { jobs: ['integration'] } }),
       readPrs: () => extra.unreadablePrs ? null : at(time) < Date.parse(facts.pr.createdAt) ? [] : [extra.pr ?? facts.pr],
       readPrCi: () => extra.ci ?? ci, listAgents: async () => [], gates: async () => ({ killed: true }),
-      publishState: vi.fn(), publishPriority: vi.fn(), rerun,
+      publishState: vi.fn(), publishPriority: extra.publishPriority ?? vi.fn(), rerun,
     });
     return { result, rerun, ledger: JSON.parse(readFileSync(join(dir, 'main-red-owners.json'))) };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
 describe('card 302 stalled red-main owner replay', () => {
+  it('preserves published priority when the only possible owner is unreadable', async () => {
+    const publishPriority = vi.fn();
+    await replay('07:28:00', { dryRun: false, publishPriority,
+      pr: { ...facts.pr, author: null, accountsUnreadable: true } });
+    expect(publishPriority).not.toHaveBeenCalled();
+  });
+
+  it('publishes priority when the owner account is readable', async () => {
+    const publishPriority = vi.fn();
+    const { result } = await replay('07:28:00', { dryRun: false, publishPriority });
+    expect(result.priority).toBeTruthy();
+    expect(publishPriority).toHaveBeenCalledTimes(1);
+    expect(publishPriority).toHaveBeenCalledWith(result.priority);
+  });
+
   it('waits for dispatch and CI progress, then escalates by period', async () => {
     for (const time of ['06:30:00', '07:20:00']) {
       const { result } = await replay(time);

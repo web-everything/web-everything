@@ -81,12 +81,15 @@ function fixture(config = {}, { sourceMutation } = {}) {
         return a[1] === 'list' ? JSON.stringify([{name:hold}]) : '';
       }
       if (a[0] === 'api' && (a[1] === 'graphql' || a[1].includes('/comments?'))) {
+        if (a.some(arg => arg.includes('nodes(ids:'))) return JSON.stringify({data:{nodes:
+          a.filter(arg=>arg.startsWith('ids[]=')).map(arg=>({id:arg.slice(6),author:{__typename:'User',databaseId:cfg.accountId}}))}});
         if (cfg.closeBeforeMarker && s.rows[0]?.state === 'OPEN') {
           s.rows[0].state='CLOSED'; record(['closed',7]); save();
         }
         if(cfg.commentsFail) fail('comments unavailable');
         if(a[1] === 'graphql') return JSON.stringify({data:{repository:{pullRequest:{comments:{totalCount:s.comments.length}}}}});
-        return JSON.stringify(s.comments.map((c,i)=>({...c,user:c.user??c.author,node_id:'C_'+i})));
+        return JSON.stringify(s.comments.map((c,i)=>({...c,user:{...(c.user??c.author),
+          ...(cfg.accountId && c.id ? {type:'User',id:cfg.accountId} : {})},node_id:'C_'+i})));
       }
       if (a[0] === 'api') {
         if (cfg.unpublished && (!s.published || cfg.commitStillUnavailable)) {
@@ -256,6 +259,7 @@ function fixture(config = {}, { sourceMutation } = {}) {
     const exec=cp.execFileSync;
     cp.execFileSync=(cmd,a,o)=>{if(cmd==='git')return ports.git(a);
       if(${!!config.readMemo} && cmd==='gh')return exec(cmd,a,o);
+      if(cmd==='gh' && a.includes('graphql'))return ports.gh(a);
       if(${!!config.readMemo} && cmd==='/bin/ps')return 'fixture-start';
       ports.record([cmd,a]); if(cmd==='node')return ''; throw Error('unexpected process '+cmd);};
     cp.spawnSync=(cmd,a)=>{throw Error('unexpected spawn '+cmd);};
@@ -509,6 +513,13 @@ describe('OPDW real held-draft producer CLI', () => {
     expect(r.status,r.stderr).toBe(3);
     expect(r.result.observed).toMatchObject({stale:true});
     expect(ghCalls(r).filter(a=>['ready','merge','comment'].includes(a[1]))).toEqual([]);
+  });
+  it.each([760299,1])('counts the operator park by the looked-up account (%s)',accountId=>{
+    const marker={id:'IC_park_resolved',body:'<!-- operator-park -->',author:{login:'fixture-operator'}};
+    const r=fixture({rows:[row()],labels:[hold],comments:[marker],accountId,untrusted:true}).run();
+    expect(ghCalls(r).some(a=>a.some(arg=>arg.includes('nodes(ids:')))).toBe(true);
+    expect(r.result.observed.marker).toBe(accountId===760299);
+    expect(r.status,JSON.stringify(r.result)).toBe(accountId===760299?0:3);
   });
   it('OPDW16 no successful read reports unknown',()=>{const r=fixture({viewFails:true}).run();refused(r,'draft-hold-not-confirmed');expect(r.result.observed).toBe('unknown');});
   it('OPDW18 park label failure still reports a confirmed held draft',()=>{const r=fixture({parkFails:true}).run();expect(r.status).toBe(0);expect(classifySubmit(r)).toMatchObject({outcome:'opened',labelStep:'missing',draft:true,draftHold:true});});

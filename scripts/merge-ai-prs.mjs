@@ -724,11 +724,14 @@ export function readDrainCarryEvidence({ comments = [], readComments, readReview
 
 /**
  * The clearance read of the gate below: accounts are added once, and the clearance and the carry step both see those
- * rows. Throws when an account cannot be read.
+ * rows. An unreadable thread or account is explicitly unknown, never evidence of an absent clearance.
  */
 export function readTamperClearance({ comments, gh }) {
-  const rows = withCommentAccounts(comments || [], { gh });
-  return { comments: rows, humanClearedSha: parseLatestHumanClearedSha(rows) };
+  try {
+    if (!Array.isArray(comments)) return { read: false, comments: null, humanClearedSha: null };
+    const rows = withCommentAccounts(comments, { gh });
+    return { read: true, comments: rows, humanClearedSha: parseLatestHumanClearedSha(rows) };
+  } catch { return { read: false, comments: null, humanClearedSha: null }; }
 }
 
 /**
@@ -6995,11 +6998,12 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       // the #2409 gate's own lazy-fetch philosophy a few lines below). `parseLatestHumanClearedSha` (NOT a bare
       // `reviewed-sha == head` check) binds the SHA and the `clear-human` marker to the SAME comment, so a plain
       // agent `review:accepted` — which #2440 exists specifically to NOT trust for tampering — can never silently
-      // inherit an older, unrelated human clearance. Any fetch miss leaves `humanClearedSha`/`tamperHeadSha`
-      // `null` → `shouldReparkForTestTampering` falls through to the existing park (fails CLOSED, the stricter
+      // inherit an older, unrelated human clearance. Any fetch miss leaves `tamperClearanceRead` false and
+      // `humanClearedSha` null → `shouldReparkForTestTampering` falls through to the existing park (fails CLOSED, the stricter
       // direction — a transient read failure must never suppress the anti-gaming gate).
       let tamperHeadSha = null;
       let humanClearedSha = null;
+      let tamperClearanceRead = false;
       // PR #4631 (ruling a): did the carry below fail on a READ miss (→ the drain's own `review:held-mechanical` park,
       // which the carry sweep retries) rather than a decision (→ `review:human`)? A throw mid-carry counts as a miss.
       let carryRetryable = false;
@@ -7009,6 +7013,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           tamperHeadSha = typeof cd.headRefOid === 'string' ? cd.headRefOid : null;
           const clearance = readTamperClearance({ comments: cd.comments,
             gh: (args) => JSON.parse(readGh(args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })) });
+          tamperClearanceRead = clearance.read && tamperHeadSha !== null;
           humanClearedSha = clearance.humanClearedSha;
           // card xu7kxtt (#5472) — the clearance names an OLDER head (the merge queue / rebase-drop moved it), but the
           // net diff is byte-identical to the one the human cleared: the clearance carries. Live #4535 (fcc29ce1 →
@@ -7036,7 +7041,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             carryRetryable = carried.retryable === true;
             if (carried.carried && !AS_JSON) process.stderr.write(`  ↪ ${repoTag(v.repo)}${v.num} human clearance carried: ${carried.reason}\n`);
           }
-        } catch { /* fetch miss → both stay null → shouldReparkForTestTampering fails closed (still true) */ }
+        } catch { /* read miss: the gate still holds; preserve unreadable clearance or retry an interrupted carry */ }
       }
       // R1105: incomplete/head-mismatched evidence is an additional hold, never
       // clearance evidence. Leave the existing human-clearance decision unchanged.
@@ -7064,12 +7069,12 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           : tamperReasons.join('; ');
         if (!candidateDryRun) {
           // #2766/#2767 — MUTUAL EXCLUSIVITY. `keepHumanClearance` is `true` ONLY when the humanClearedSha
-          // fetch above never ran/succeeded (`tamperHeadSha === null`, incl. a `gh` fetch miss) — the fail-
+          // read above never ran/succeeded (including an account lookup miss) — the fail-
           // closed-toward-PRESERVATION direction (see `decideParkToHuman`'s own docstring). It successfully
-          // ran and found no match whenever we are inside this branch WITH a real `tamperHeadSha`, since a
+          // ran and found no match whenever we are inside this branch WITH `tamperClearanceRead`, since a
           // match would have made `shouldReparkForTestTampering` return `false` above — so `false` here is a
           // proven fact, not a guess.
-          const keepHumanClearance = hasReviewLabel(v.prLabels, REVIEW_LABELS.accepted) && tamperHeadSha === null;
+          const keepHumanClearance = hasReviewLabel(v.prLabels, REVIEW_LABELS.accepted) && !tamperClearanceRead;
           // PR #4631 (operator ruling 2026-10-10 ~14:20 ET, option a): a re-park of an operator-cleared PR whose head
           // moved holds with the drain's OWN `review:held-mechanical`, never `review:human` — see decideTestGamingPark.
           const parkDecision = decideTestGamingPark({

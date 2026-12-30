@@ -21,6 +21,21 @@ const pr = (number) => ({ number, title: `pr ${number}`, headRefOid: 'a'.repeat(
   statusCheckRollup: [], labels: [], comments: [{ id: `IC_queue_${number}`, createdAt: '2026-10-15T01:00:00Z', author: { login },
     body: `${NOTE_COMMENT_MARKER}\n\nneeds your decision: round-cap-exhausted\n\nPR #${number}: note\n\n<!-- conveyor-note-key: round-cap-exhausted:${number} -->` }] });
 
+it('does not count a note from a foreign account under our listed login', () => {
+  execFileSync.mockImplementation((_file, args) => {
+    if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify([pr(31)]);
+    if (args.includes('ids[]=IC_queue_31')) return JSON.stringify({ data: { nodes: [
+      { id: 'IC_queue_31', author: { __typename: 'Bot', databaseId: 1 } },
+    ] } });
+    throw new Error('unexpected read');
+  });
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  main(['--repo=o/n', '--json'], { sleep: () => {} });
+  const report = JSON.parse(log.mock.calls[0][0]);
+  expect(report.errors).toEqual([]);
+  expect(report.needsPerson).toEqual([]);
+});
+
 it('handles the readable PR and leaves the unreadable one out, with an error line', () => {
   execFileSync.mockImplementation((_file, args) => {
     if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify([pr(1), pr(2)]);

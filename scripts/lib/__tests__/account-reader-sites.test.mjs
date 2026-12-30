@@ -7,6 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import ts from 'typescript';
 
 const SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CALL = /\b(withCommentAccounts|withListedCommentAccounts|withListedCommentAccountsPerPr|withAuthorAccounts|withListedAuthorAccountsPerPr)\(/g;
@@ -54,8 +55,59 @@ function scan() {
   return found;
 }
 
+// Calls must feed a return, assignment, or consumer. Also check local bindings: calling the reader and then
+// returning the original view used to pass the call-count table. TypeScript resolves scopes for this check.
+function unusedAccountResults(files) {
+  const options = { allowJs: true, checkJs: true, noResolve: true, noLib: true, noUnusedLocals: true,
+    target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext };
+  const host = ts.createCompilerHost(options);
+  host.fileExists = name => Object.hasOwn(files, name);
+  host.readFile = name => files[name];
+  host.directoryExists = () => false;
+  host.getDirectories = () => [];
+  host.getSourceFile = name => files[name] === undefined ? undefined
+    : ts.createSourceFile(name, files[name], ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS);
+  const program = ts.createProgram(Object.keys(files), options, host);
+  const found = [];
+  for (const file of program.getSourceFiles()) {
+    const containsLookup = node => {
+      if (!node) return false;
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)
+        && Object.keys(SITES).some(site => Object.hasOwn(SITES[site], node.expression.text))) return true;
+      return ts.forEachChild(node, containsLookup) === true;
+    };
+    const unused = program.getSemanticDiagnostics(file).filter(d => d.code === 6133 || d.code === 6199);
+    const walk = node => {
+      if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
+        && ts.isIdentifier(node.expression.expression) && containsLookup(node.expression)) {
+        found.push(`${file.fileName}: prefetch`);
+      }
+      if (ts.isVariableDeclaration(node) && containsLookup(node.initializer)
+        && unused.some(d => d.start >= node.getStart(file) && d.start < node.end)) {
+        found.push(`${file.fileName}: unused ${node.name.getText(file)}`);
+      }
+      ts.forEachChild(node, walk);
+    };
+    walk(file);
+  }
+  return found;
+}
+
 describe('account readers', () => {
   it('each keeps its lookup, and a new one is listed', () => {
     expect(scan()).toEqual(SITES);
+  });
+
+  it('every reader consumes the numbered result; only the complete-thread batch warmup discards one', () => {
+    const files = Object.fromEntries(Object.keys(SITES).map(file => [file, readFileSync(join(SCRIPTS, file), 'utf8')]));
+    expect(unusedAccountResults(files)).toEqual(['conveyor/pr-comments-complete.mjs: prefetch']);
+  });
+
+  it('rejects a discarded lookup and a numbered local that never reaches the returned view', () => {
+    expect(unusedAccountResults({
+      'discard.mjs': 'export function read(view) { withCommentAccounts(view.comments, {}); return view; }',
+      'unused.mjs': 'export function read(view) { const comments = withCommentAccounts(view.comments, {}); return view; }',
+      'used.mjs': 'export function read(view) { const comments = withCommentAccounts(view.comments, {}); return { ...view, comments }; }',
+    })).toEqual(['discard.mjs: prefetch', 'unused.mjs: unused comments']);
   });
 });

@@ -1260,6 +1260,21 @@ describe('carryHumanClearanceOnIdenticalDiff — the drain\'s anti-test-gaming c
   });
 
   // `gh pr view` rows carry only logins: the accounts are added once, and the carry sees the same rows as the clearance.
+  it.each(['failed', 'incomplete', 'missing thread'])('readTamperClearance reports an unreadable %s read explicitly', (mode) => {
+    const comments = mode === 'missing thread' ? undefined
+      : [{ ...clear(), id: `IC_tamper_unreadable_${mode}`, author: { login: 'chalbert' } }];
+    const clearance = readTamperClearance({ comments, gh: () => {
+      if (mode === 'failed') throw new Error('account lookup unavailable');
+      return { data: { nodes: [] } };
+    } });
+    expect(clearance).toEqual({ read: false, comments: null, humanClearedSha: null });
+  });
+
+  it('readTamperClearance distinguishes an observed empty thread from a failed read', () => {
+    expect(readTamperClearance({ comments: [], gh: () => { throw new Error('unexpected lookup'); } }))
+      .toEqual({ read: true, comments: [], humanClearedSha: null });
+  });
+
   it.each([
     ['ours', { __typename: 'User', databaseId: 760299 }, true],
     ['not ours', { __typename: 'User', databaseId: 1 }, false],
@@ -1267,6 +1282,7 @@ describe('carryHumanClearanceOnIdenticalDiff — the drain\'s anti-test-gaming c
     const id = `IC_tamper_${account.databaseId}`;
     const listed = [{ ...clear(), id, author: { login: 'chalbert' } }];
     const clearance = readTamperClearance({ comments: listed, gh: () => ({ data: { nodes: [{ id, author: account }] } }) });
+    expect(clearance.read).toBe(true);
     expect(clearance.humanClearedSha).toBe(carried ? OLD : null);
     const ev = readDrainCarryEvidence({ comments: clearance.comments, readComments: () => [], readReviews: () => [] });
     expect(carryHumanClearanceOnIdenticalDiff({ ...base(), comments: ev.comments, reviews: ev.reviews }).carried).toBe(carried);
