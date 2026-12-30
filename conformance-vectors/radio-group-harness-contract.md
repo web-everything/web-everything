@@ -24,13 +24,16 @@ what a part does at the end of a turn is done.
 
 - `render`: build one group and wait until it is drawn. `part` is `radio-group`. `attributes` are its settings; a
   setting with no value of its own is `true`. Set them before the group is connected. The page is in `en`, or in the
-  language that `lang` names, and reads left to right. The group stands in a form. The page has something that can take
+  language that `lang` names, and reads left to right. The group stands in a form with a
+  send button. The page has something that can take
   the focus before the first group and something after the last one.
   - `own` is the page's own options, in order, written inside the group before it is connected. Choices that carry the
     same `group` and stand together are written as one option group with those words; `disabled` is an option that is
     off, `selected` one that the page marks as selected, `help` is written as the option's `data-help`.
   - `options` is the property `options`, set before the group is connected. Without either the group starts with no
-    choices.
+    choices. With `optionsFirst: true` the page sets `options` first and then the settings of `attributes`, one after
+    the other, all before the group is connected.
+  - An own option with `hidden` is written as an option that the platform does not offer (`<option hidden>`).
   - `room: "narrow"`: the group stands in a place, in a window of the same width, that is much narrower than the longest
     word of the case needs (320 CSS pixels, or the platform's small screen; a driver makes sure that the long word does
     not fit in one line of it).
@@ -39,13 +42,15 @@ what a part does at the end of a turn is done.
   - `second`: a second group, with those `attributes` and `own` options, follows the first. Both stand in the same
     form. With `forms: "none"` neither stands in a form; with `forms: "two"` each stands in a form of its own. Words of
     a choice are never the same in both groups.
+  - `setsBack` is a value. The page listens for `input` on the first group and, each time, inside that listener, sets
+    `value` of the group to it.
 - `run`: that code runs. Then wait until the group is drawn.
 - `focus`: the page calls the method that moves the focus to the first group (`focus()` on the web).
 - `leave`: the reader moves the focus from the group to what stands after it, not by a key of the group.
 - `tab`: the reader moves in with `Tab` from what stands before the first group. `shiftTab`: with `Shift` and `Tab` from
   what stands after the last one.
-- `key`: press that key once where the focus is: `Tab`, `ShiftTab` (`Shift` and `Tab`), `Space`, or one of the four
-  arrow keys. A key that reaches nothing that can take it does nothing.
+- `key`: press that key once where the focus is: `Tab`, `ShiftTab` (`Shift` and `Tab`), `Space`, `Enter`, or one of the
+  four arrow keys. A key that reaches nothing that can take it does nothing.
 - `pressLabel`: press the words of the group's label with a pointer.
 - `choose`: the reader presses with a pointer on the choice with those `words`: on its words; with `at: "beside"` on its
   row, at the far end from where the words start, where no words stand; with `at: "help"` on the words of its help. A
@@ -57,8 +62,19 @@ what a part does at the end of a turn is done.
 - `setOptions`: the page sets the property `options` of the first group.
 - `addOwn`: the page adds `choice` as an own option of the first group after the last one. `removeOwn`: it takes away
   the own option with those `words`. `rewordOwn`: it changes the words of that option to `to`.
-- `together`: the `steps` in it are done in one turn of the page, in order, without waiting between them.
+- `rewriteOwn`: the page writes all of the first group's content anew, at once, with `choices` as its own options, as in
+  `render` (web: `innerHTML` or `replaceChildren` on the group).
+- `browserPutsBack`: the reader has chosen the choice of `value` in the first group on an earlier visit of this page,
+  went to another page and now comes back (Back): the page is drawn anew as by `render`, and the browser itself puts
+  that choice back. A driver whose browser does not do this, or that keeps the whole page alive instead, reports the
+  case as incomplete, naming `browserPutsBack`.
+- `setThroughForm`: the page sets the value of the first group to `value` through the form's entry of the group's name,
+  not through the group (web: `form.elements.fruit.value = 'b'`). **Web only.**
+- `together`: the `steps` in it are done in one turn of the page, in order, without waiting between them. A `read`
+  among them notes at that very moment.
 - `send`: the reader tries to send the form, as by its send button. The page does not leave.
+- `checkForm`: the page asks the form's own check without telling the reader, as a page does at each `input` of another
+  field (web: `form.checkValidity()`).
 - `reset`: the form is reset, as by its reset button.
 - `mark`: the driver keeps hold of the elements that draw the choices of the first group now.
 - `read`: note now, for `readings`, the keys named in `of`.
@@ -85,7 +101,8 @@ order, the entries for which the key holds. A key is read from the first group u
 | `value` | what the page reads as `value`; `null`: nothing |
 | `valid` | what the validity that the group passes on says of the whole value: valid or not |
 | `checkPasses` | what the group's method that checks without telling the reader returns |
-| `submits` | whether the form was sent at the last `send` |
+| `submits` | whether the form was sent at the last try of the reader, by `send` or by `Enter` on a choice |
+| `formChecks` | for each `checkForm` step in order, whether the form's check passed |
 | `values` | what the page reads as `value` of each group, in their order |
 | `on` | the words of the choices that assistive technology is told are on, of all groups, in the order drawn |
 | `seenOn` | the words of the choices that have the mark, of all groups, in the order drawn |
@@ -722,6 +739,153 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | cuts a long word off | `a-long-word-in-a-choice` | `cutOff` |
 | cuts a long word off | `a-long-word-in-a-help` | `cutOff` |
 | cuts a long word off | `a-long-word-in-the-label` | `cutOff` |
+| sends the value under another name | `own-content-written-anew` | `sent` |
+| sends the value under another name | `own-content-written-anew-without-the-choice` | `sent` |
+| sends the value under another name | `hidden-option-is-the-start` | `readings` |
+| sends the value under another name | `start-with-the-options-set-first` | `sent` |
+| sends the value under another name | `start-with-settings-in-one-turn` | `sent` |
+| sends the value under another name | `reset-and-read-in-one-turn` | `readings` |
+| sends the value under another name | `browser-puts-back` | `readings` |
+| sends the value under another name | `value-set-through-the-form` | `sent` |
+| sends nothing for a choice | `own-content-written-anew` | `sent` |
+| sends nothing for a choice | `own-content-written-anew-without-the-choice` | `sent` |
+| sends nothing for a choice | `hidden-option-is-the-start` | `readings` |
+| sends nothing for a choice | `start-with-the-options-set-first` | `sent` |
+| sends nothing for a choice | `start-with-settings-in-one-turn` | `sent` |
+| sends nothing for a choice | `reset-and-read-in-one-turn` | `readings` |
+| sends nothing for a choice | `browser-puts-back` | `readings` |
+| sends nothing for a choice | `value-set-through-the-form` | `sent` |
+| loses the choice when words change | `browser-puts-back` | `readings` |
+| loses the choice when words change | `value-set-through-the-form` | `value` `on` `seenOn` `sent` |
+| does not take the options property | `start-with-the-options-set-first` | `value` `on` `seenOn` `sent` |
+| does not take the options property | `start-with-settings-in-one-turn` | `value` `on` `seenOn` `sent` `list` |
+| does not take the options property | `browser-puts-back` | `readings` `value` `on` `seenOn` |
+| does not take the options of the page | `own-content-written-anew` | `readings` `value` `on` `seenOn` `sent` `events` |
+| does not take the options of the page | `own-content-written-anew-without-the-choice` | `readings` `value` `on` `seenOn` `sent` `events` |
+| does not take the options of the page | `hidden-option-is-the-start` | `readings` `value` `on` `seenOn` `list` `events` |
+| does not take the options of the page | `reset-and-read-in-one-turn` | `readings` `value` `on` `seenOn` `events` |
+| does not take the options of the page | `value-set-through-the-form` | `readings` `value` `on` `seenOn` `sent` |
+| leaves the own options in sight | `own-content-written-anew` | `readings` |
+| leaves the own options in sight | `own-content-written-anew-without-the-choice` | `readings` |
+| does not follow added options | `own-content-written-anew` | `readings` `value` `on` `seenOn` `sent` `events` |
+| does not follow added options | `own-content-written-anew-without-the-choice` | `readings` `value` `on` `seenOn` `sent` `events` |
+| does not follow removed options | `own-content-written-anew` | `readings` |
+| does not follow removed options | `own-content-written-anew-without-the-choice` | `readings` |
+| does not take the value attribute | `own-content-written-anew-without-the-choice` | `readings` |
+| does not take the value attribute | `start-with-the-options-set-first` | `value` `on` `seenOn` `sent` |
+| does not take the value attribute | `start-with-settings-in-one-turn` | `value` `on` `seenOn` `sent` |
+| does not take the value attribute | `reset-and-read-in-one-turn` | `readings` `value` `on` `seenOn` |
+| does not take the value attribute | `browser-puts-back` | `value` `on` `seenOn` |
+| does not take the selected option | `hidden-option-is-the-start` | `readings` |
+| does not go back at a reset | `reset-and-read-in-one-turn` | `readings` `value` `on` `seenOn` |
+| resets to nothing always | `reset-and-read-in-one-turn` | `readings` `value` `on` `seenOn` |
+| sends events at a reset | `reset-and-read-in-one-turn` | `events` |
+| does not take a value that the page sets | `value-set-through-the-form` | `readings` `value` `on` `seenOn` `sent` |
+| sends events when the page sets a value | `value-set-through-the-form` | `events` |
+| loses the choice when choices are set anew | `own-content-written-anew` | `readings` |
+| loses the choice when choices are set anew | `own-content-written-anew-without-the-choice` | `readings` |
+| loses the choice when choices are set anew | `reset-and-read-in-one-turn` | `readings` `value` `on` `seenOn` |
+| loses the choice when choices are set anew | `browser-puts-back` | `readings` |
+| keeps a choice that is gone | `own-content-written-anew-without-the-choice` | `readings` |
+| keeps a choice that is gone | `browser-puts-back` | `value` `on` `seenOn` |
+| takes the first choice when the chosen one goes | `own-content-written-anew-without-the-choice` | `readings` |
+| sends events when choices are set anew | `own-content-written-anew-without-the-choice` | `events` |
+| sends no input event | `own-content-written-anew` | `events` |
+| sends no input event | `own-content-written-anew-without-the-choice` | `events` |
+| sends no input event | `hidden-option-is-the-start` | `events` |
+| sends no input event | `reset-and-read-in-one-turn` | `events` |
+| sends no change event | `own-content-written-anew` | `events` |
+| sends no change event | `own-content-written-anew-without-the-choice` | `events` |
+| sends no change event | `hidden-option-is-the-start` | `events` |
+| sends no change event | `reset-and-read-in-one-turn` | `events` |
+| sends change twice | `own-content-written-anew` | `events` |
+| sends change twice | `own-content-written-anew-without-the-choice` | `events` |
+| sends change twice | `hidden-option-is-the-start` | `events` |
+| sends change twice | `reset-and-read-in-one-turn` | `events` |
+| draws no mark on the chosen one | `own-content-written-anew` | `seenOn` |
+| draws no mark on the chosen one | `own-content-written-anew-without-the-choice` | `seenOn` |
+| draws no mark on the chosen one | `hidden-option-is-the-start` | `seenOn` |
+| draws no mark on the chosen one | `start-with-the-options-set-first` | `seenOn` |
+| draws no mark on the chosen one | `start-with-settings-in-one-turn` | `seenOn` |
+| draws no mark on the chosen one | `reset-and-read-in-one-turn` | `seenOn` |
+| draws no mark on the chosen one | `browser-puts-back` | `seenOn` |
+| draws no mark on the chosen one | `value-set-through-the-form` | `seenOn` |
+| does not follow content written anew | `own-content-written-anew` | `readings` `value` `on` `seenOn` `sent` `events` |
+| does not follow content written anew | `own-content-written-anew-without-the-choice` | `readings` `value` `on` `seenOn` `sent` `events` |
+| loses its choices when the content is written anew | `own-content-written-anew` | `readings` `value` `on` `seenOn` `sent` `events` |
+| loses its choices when the content is written anew | `own-content-written-anew-without-the-choice` | `readings` `value` `on` `seenOn` `sent` `events` |
+| leaves the content written anew in sight | `own-content-written-anew` | `readings` |
+| leaves the content written anew in sight | `own-content-written-anew-without-the-choice` | `readings` |
+| keeps the start it took before all settings were given | `start-with-the-options-set-first` | `value` `on` `seenOn` `sent` |
+| keeps the start it took before all settings were given | `start-with-settings-in-one-turn` | `value` `on` `seenOn` `sent` |
+| shows the first choice until the turn after a reset | `reset-and-read-in-one-turn` | `readings` |
+| forgets at the next change what the browser put back | `browser-puts-back` | `readings` |
+| takes what the browser puts back as set by the page | `browser-puts-back` | `value` `on` `seenOn` `warned` |
+| loses at the next change what the page set through the form | `value-set-through-the-form` | `value` `on` `seenOn` `sent` |
+| draws a hidden option | `hidden-option-is-the-start` | `readings` `list` |
+| does not start at a hidden option | `hidden-option-is-the-start` | `readings` |
+| calls a required group wrong at the start | `check-by-the-page-shows-nothing` | `invalid` `noText` `notSaid` |
+| does not call an empty required group wrong | `enter-does-not-send-a-required-group-with-nothing-on` | `invalid` `text` |
+| does not call an empty required group wrong | `required-with-read-only-is-not-sent` | `invalid` |
+| does not notice that the reader tried to send | `enter-does-not-send-a-required-group-with-nothing-on` | `invalid` `text` |
+| does not notice that the reader tried to send | `required-with-read-only-is-not-sent` | `invalid` |
+| says nothing of a missing choice | `enter-does-not-send-a-required-group-with-nothing-on` | `text` |
+| does not warn about readonly | `required-with-read-only-is-not-sent` | `warned` |
+| sends the value under another name | `enter-sends-with-a-required-choice-on` | `sent` |
+| sends the value under another name | `value-set-back-by-a-listener-of-the-page` | `sent` |
+| sends nothing for a choice | `enter-sends-with-a-required-choice-on` | `sent` |
+| sends nothing for a choice | `value-set-back-by-a-listener-of-the-page` | `sent` |
+| sends an empty text when nothing is on | `enter-sends-with-nothing-on-and-nothing-required` | `sent` |
+| loses the choice when words change | `value-set-back-by-a-listener-of-the-page` | `value` `on` `seenOn` `sent` |
+| focuses the first choice though it is off | `tab-stops-when-a-hidden-option-is-the-start` | `focused` |
+| says an invalid group is valid | `required-with-read-only-is-not-sent` | `valid` |
+| says that the check passes | `required-with-read-only-is-not-sent` | `checkPasses` |
+| says that the check passes | `check-by-the-page-shows-nothing` | `formChecks` |
+| sends the form though a required group is empty | `enter-does-not-send-a-required-group-with-nothing-on` | `submits` |
+| sends the form though a required group is empty | `required-with-read-only-is-not-sent` | `submits` |
+| never sends a form with a required group | `enter-sends-with-a-required-choice-on` | `submits` |
+| fails the check of a group that is not required | `enter-sends-with-nothing-on-and-nothing-required` | `submits` |
+| does not take the options of the page | `enter-sends-with-a-required-choice-on` | `submits` `sent` `value` `on` `seenOn` `focused` |
+| does not take the options of the page | `enter-sends-with-nothing-on-and-nothing-required` | `submits` `focused` |
+| does not take the options of the page | `enter-does-not-send-a-required-group-with-nothing-on` | `submits` `invalid` `text` `focused` |
+| does not take the options of the page | `tab-stops-when-a-hidden-option-is-the-start` | `focused` `value` |
+| does not take the options of the page | `value-set-back-by-a-listener-of-the-page` | `readings` `value` `on` `seenOn` `sent` `events` |
+| offers a choice that is off | `tab-stops-when-a-hidden-option-is-the-start` | `focused` |
+| takes the first choice at the start | `enter-sends-with-nothing-on-and-nothing-required` | `sent` `value` `on` `seenOn` |
+| takes the first choice at the start | `enter-does-not-send-a-required-group-with-nothing-on` | `submits` `invalid` `text` `value` `on` `seenOn` |
+| takes the first choice at the start | `required-with-read-only-is-not-sent` | `submits` `value` `valid` `checkPasses` `invalid` |
+| takes the first choice at the start | `check-by-the-page-shows-nothing` | `formChecks` |
+| does not take the value attribute | `enter-sends-with-a-required-choice-on` | `submits` `sent` `value` `on` `seenOn` `focused` |
+| does not take the selected option | `tab-stops-when-a-hidden-option-is-the-start` | `value` |
+| does not take a value that the page sets | `value-set-back-by-a-listener-of-the-page` | `readings` `value` `on` `seenOn` `sent` |
+| sends events when the page sets a value | `value-set-back-by-a-listener-of-the-page` | `events` |
+| makes each choice a stop for Tab | `enter-sends-with-a-required-choice-on` | `focused` |
+| enters at the first choice with Tab | `enter-sends-with-a-required-choice-on` | `focused` |
+| skips the group with Tab | `enter-sends-with-a-required-choice-on` | `submits` `focused` |
+| skips the group with Tab | `enter-sends-with-nothing-on-and-nothing-required` | `submits` `focused` |
+| skips the group with Tab | `enter-does-not-send-a-required-group-with-nothing-on` | `submits` `invalid` `text` `focused` |
+| skips the group with Tab | `tab-stops-when-a-hidden-option-is-the-start` | `focused` |
+| chooses when Tab enters | `enter-sends-with-nothing-on-and-nothing-required` | `sent` `value` `on` `seenOn` `events` |
+| chooses when Tab enters | `enter-does-not-send-a-required-group-with-nothing-on` | `submits` `invalid` `text` `value` `on` `seenOn` `events` |
+| chooses when Tab enters | `tab-stops-when-a-hidden-option-is-the-start` | `value` `on` `events` |
+| sends no input event | `value-set-back-by-a-listener-of-the-page` | `readings` `value` `on` `seenOn` `sent` `events` |
+| sends no change event | `value-set-back-by-a-listener-of-the-page` | `events` |
+| sends change twice | `value-set-back-by-a-listener-of-the-page` | `events` |
+| draws no mark on the chosen one | `enter-sends-with-a-required-choice-on` | `seenOn` |
+| draws no mark on the chosen one | `value-set-back-by-a-listener-of-the-page` | `seenOn` |
+| draws a hidden option | `tab-stops-when-a-hidden-option-is-the-start` | `focused` `on` |
+| does not start at a hidden option | `tab-stops-when-a-hidden-option-is-the-start` | `value` |
+| does nothing at Enter | `enter-sends-with-a-required-choice-on` | `submits` |
+| does nothing at Enter | `enter-sends-with-nothing-on-and-nothing-required` | `submits` |
+| does nothing at Enter | `enter-does-not-send-a-required-group-with-nothing-on` | `invalid` `text` |
+| chooses the focused choice at Enter | `enter-sends-with-nothing-on-and-nothing-required` | `sent` `value` `on` `seenOn` `events` |
+| chooses the focused choice at Enter | `enter-does-not-send-a-required-group-with-nothing-on` | `submits` `invalid` `text` `value` `on` `seenOn` `events` |
+| sends at Enter though a required group is empty | `enter-does-not-send-a-required-group-with-nothing-on` | `submits` `invalid` `text` |
+| lets readonly drop the requirement | `required-with-read-only-is-not-sent` | `submits` `valid` `checkPasses` `invalid` |
+| has no Tab stop when a hidden option is the start | `tab-stops-when-a-hidden-option-is-the-start` | `focused` |
+| takes a check by the page for a try to send | `check-by-the-page-shows-nothing` | `invalid` `noText` `notSaid` |
+| keeps the choice of the reader over what the page set at input | `value-set-back-by-a-listener-of-the-page` | `readings` `value` `on` `seenOn` `sent` |
+| puts the choice of the reader back at the next change of a setting | `value-set-back-by-a-listener-of-the-page` | `value` `on` `seenOn` `sent` |
 
 ## Running them against an implementation
 
@@ -734,11 +898,11 @@ elsewhere report those cases as not run.
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| RG-1 | `label-names-the-group` `label-pressed` `label-hidden` `label-missing` `help-and-error-told` `error-comes-while-in-group` `error-taken-away` `required-not-wrong-at-start` `required-wrong-after-leaving` `required-wrong-after-sending` `required-filled-in` `required-words-in-german` `disabled-later` `read-only-warns` `chosen-and-sent` `words-change-while-in-group` `required-with-nothing-on-fails-the-check` `required-with-a-choice-passes-the-check` `reset-takes-the-choice-and-fails-the-check-again` `required-form-is-not-sent-until-chosen` `not-required-with-nothing-on-passes-the-check` `focus-goes-to-the-one-that-is-on` `focus-goes-to-the-first-that-is-not-off` | what a warning says; the words for a missing choice in a language other than English, beyond not being the English ones; autofill; the method that reports a check to the reader |
-| RG-2 | `own-options-with-a-group` `options-from-the-property` `property-wins-over-own-options` `own-options-stay-unseen-and-untold` `own-options-before-the-script` `help-of-an-own-option` `help-of-a-choice-of-the-property` `markup-in-a-label-stays-words` `markup-in-a-help-stays-words` `two-choices-with-one-value` `group-in-two-pieces` `own-option-added` `own-option-removed` `own-option-reworded` | whether the second of two choices with one value is shown; an own option whose help, or being off, changes later, or that is moved |
-| RG-3 | `nothing-on-at-the-start` `nothing-on-when-choices-come` `starts-at-the-value-attribute` `starts-at-the-selected-option` `starts-at-the-last-selected` `value-attribute-before-selected` `empty-value-with-its-choice` `empty-value-without-its-choice` `reset-goes-back-to-the-value` `reset-goes-back-to-the-selected-option` `reset-goes-back-to-nothing` | `required` with a choice whose value is an empty text: the platform's own check |
-| RG-4 | `value-set-by-the-page` `value-that-no-choice-has` `value-before-choices-in-one-turn` `choices-before-value-in-one-turn` `start-waits-for-its-choice` `choices-come-and-none-fits` `wanted-value-comes-later` `reader-chose-meanwhile` `page-set-another-meanwhile` `same-value-with-new-words` `reader-choice-gone-to-the-start` `reader-choice-gone-to-nothing` `page-value-gone` `page-value-comes-back` `same-choices-touch-nothing` `one-of-three-changed` `choice-added-in-front` | setting `value` to nothing by script |
-| RG-5 | `tab-goes-to-the-one-that-is-on` `tab-goes-to-the-first-when-none-is-on` `tab-passes-a-first-choice-that-is-off` `shift-tab-goes-to-the-one-that-is-on` `tab-leaves` `tab-leaves-when-none-is-on` `shift-tab-leaves` `arrow-down-goes-on` `arrow-right-goes-on` `arrow-up-goes-back` `arrow-left-goes-back` `arrow-goes-over-the-last` `arrow-goes-over-the-first` `arrow-passes-a-choice-that-is-off` `arrow-back-passes-a-choice-that-is-off` `arrow-over-the-end-passes-a-choice-that-is-off` `arrow-from-none-chooses-the-next` `space-chooses` `space-on-the-one-that-is-on` | `Shift` and `Tab` into a group with nothing on: the platform may enter at the last choice; the left and right arrows on a page written from right to left: the platform's own |
+| RG-1 | `label-names-the-group` `label-pressed` `label-hidden` `label-missing` `help-and-error-told` `error-comes-while-in-group` `error-taken-away` `required-not-wrong-at-start` `required-wrong-after-leaving` `required-wrong-after-sending` `required-filled-in` `required-words-in-german` `disabled-later` `read-only-warns` `chosen-and-sent` `words-change-while-in-group` `required-with-nothing-on-fails-the-check` `required-with-a-choice-passes-the-check` `reset-takes-the-choice-and-fails-the-check-again` `required-form-is-not-sent-until-chosen` `not-required-with-nothing-on-passes-the-check` `focus-goes-to-the-one-that-is-on` `focus-goes-to-the-first-that-is-not-off` `required-with-read-only-is-not-sent` `check-by-the-page-shows-nothing` `value-set-back-by-a-listener-of-the-page` | what a warning says; the words for a missing choice in a language other than English, beyond not being the English ones; autofill; the method that reports a check to the reader |
+| RG-2 | `own-content-written-anew` `own-content-written-anew-without-the-choice` `hidden-option-is-the-start` `own-options-with-a-group` `options-from-the-property` `property-wins-over-own-options` `own-options-stay-unseen-and-untold` `own-options-before-the-script` `help-of-an-own-option` `help-of-a-choice-of-the-property` `markup-in-a-label-stays-words` `markup-in-a-help-stays-words` `two-choices-with-one-value` `group-in-two-pieces` `own-option-added` `own-option-removed` `own-option-reworded` | whether the second of two choices with one value is shown; an own option whose help, or being off, changes later, or that is moved; `hidden` on a choice of `options` |
+| RG-3 | `start-with-the-options-set-first` `start-with-settings-in-one-turn` `reset-and-read-in-one-turn` `nothing-on-at-the-start` `nothing-on-when-choices-come` `starts-at-the-value-attribute` `starts-at-the-selected-option` `starts-at-the-last-selected` `value-attribute-before-selected` `empty-value-with-its-choice` `empty-value-without-its-choice` `reset-goes-back-to-the-value` `reset-goes-back-to-the-selected-option` `reset-goes-back-to-nothing` | `required` with a choice whose value is an empty text: the platform's own check |
+| RG-4 | `browser-puts-back` `value-set-through-the-form` `value-set-by-the-page` `value-that-no-choice-has` `value-before-choices-in-one-turn` `choices-before-value-in-one-turn` `start-waits-for-its-choice` `choices-come-and-none-fits` `wanted-value-comes-later` `reader-chose-meanwhile` `page-set-another-meanwhile` `same-value-with-new-words` `reader-choice-gone-to-the-start` `reader-choice-gone-to-nothing` `page-value-gone` `page-value-comes-back` `same-choices-touch-nothing` `one-of-three-changed` `choice-added-in-front` | setting `value` to nothing by script; the events of the browser when it puts a choice back |
+| RG-5 | `tab-goes-to-the-one-that-is-on` `tab-goes-to-the-first-when-none-is-on` `tab-passes-a-first-choice-that-is-off` `shift-tab-goes-to-the-one-that-is-on` `tab-leaves` `tab-leaves-when-none-is-on` `shift-tab-leaves` `arrow-down-goes-on` `arrow-right-goes-on` `arrow-up-goes-back` `arrow-left-goes-back` `arrow-goes-over-the-last` `arrow-goes-over-the-first` `arrow-passes-a-choice-that-is-off` `arrow-back-passes-a-choice-that-is-off` `arrow-over-the-end-passes-a-choice-that-is-off` `arrow-from-none-chooses-the-next` `space-chooses` `space-on-the-one-that-is-on` `enter-sends-with-a-required-choice-on` `enter-sends-with-nothing-on-and-nothing-required` `enter-does-not-send-a-required-group-with-nothing-on` `tab-stops-when-a-hidden-option-is-the-start` | `Shift` and `Tab` into a group with nothing on: the platform may enter at the last choice; the left and right arrows on a page written from right to left: the platform's own |
 | RG-6 | `each-press-sends-input-and-change` `each-arrow-key-sends-input-and-change` `a-press-on-the-one-that-is-on-sends-none` `script-sends-no-events` | events of a choice that the browser fills in |
 | RG-7 | `one-under-the-other` `pressed-beside-the-words` `pressed-on-the-help` `a-row-that-is-off-takes-no-press` `large-enough-to-press` `chosen-is-not-told-by-colour-alone` `two-groups-with-one-name-outside-a-form` `two-groups-keep-their-start-outside-a-form` `two-groups-with-one-name-in-two-forms` `two-groups-with-two-names-in-one-form` `two-groups-with-one-name-in-one-form` `arrows-stay-in-their-group` `each-group-has-its-own-stop` | what is chosen and sent for one name twice in one form: nothing is promised |
 | Long words wrap | `a-long-word-in-a-choice` `a-long-word-in-a-help` `a-long-word-in-the-label` | a long word in the error or in the group's help |

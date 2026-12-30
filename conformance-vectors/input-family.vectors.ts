@@ -9,8 +9,8 @@ const contract = '@webeverything/input-family';
 
 type Attributes = Record<string, string | boolean | null>;
 
-const text = (attributes: Attributes = {}): ConformanceStep => ({
-  do: 'render', part: 'text-field', attributes: { label: 'Email', name: 'email', ...attributes },
+const text = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => ({
+  do: 'render', part: 'text-field', attributes: { label: 'Email', name: 'email', ...attributes }, ...page,
 });
 const number = (attributes: Attributes = {}): ConformanceStep => ({
   do: 'render', part: 'number-field', attributes: { label: 'Seats', name: 'seats', ...attributes },
@@ -19,6 +19,7 @@ const bare = (attributes: Attributes): ConformanceStep => ({ do: 'render', part:
 const focus: ConformanceStep = { do: 'focus' };
 const leave: ConformanceStep = { do: 'leave' };
 const scroll: ConformanceStep = { do: 'scroll' };
+const checkForm: ConformanceStep = { do: 'checkForm' };
 const type = (words: string): ConformanceStep => ({ do: 'type', text: words });
 const press = (button: 'less' | 'more'): ConformanceStep => ({ do: 'press', button });
 const key = (name: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight'): ConformanceStep => ({ do: 'key', key: name });
@@ -65,7 +66,7 @@ const field = (id: string, steps: ConformanceStep[], expect: Record<string, unkn
 const help = 'We only write about your order';
 const error = 'This address has no at sign';
 
-type Choice = { value: string; label: string; group?: string; disabled?: boolean; selected?: boolean };
+type Choice = { value: string; label: string; group?: string; disabled?: boolean; selected?: boolean; hidden?: boolean };
 const apple: Choice = { value: 'a', label: 'Apple' };
 const banana: Choice = { value: 'b', label: 'Banana' };
 const cherry: Choice = { value: 'c', label: 'Cherry' };
@@ -85,12 +86,19 @@ const addOwn = (choice: Choice): ConformanceStep => ({ do: 'addOwn', choice });
 const removeOwn = (words: string): ConformanceStep => ({ do: 'removeOwn', words });
 const rewordOwn = (words: string, to: string): ConformanceStep => ({ do: 'rewordOwn', words, to });
 const reset: ConformanceStep = { do: 'reset' };
+const rewriteOwn = (...choices: Choice[]): ConformanceStep => ({ do: 'rewriteOwn', choices });
+const browserPutsBack = (value: string): ConformanceStep => ({ do: 'browserPutsBack', value });
+const setThroughForm = (value: string): ConformanceStep => ({ do: 'setThroughForm', value });
+const secondFinger: ConformanceStep = { do: 'secondFinger' };
+const date: Choice = { value: 'd', label: 'Date' };
+const unlisted: Choice = { value: 'n', label: 'None yet', hidden: true, selected: true };
 const mark: ConformanceStep = { do: 'mark' };
 const pick = 'Pick one';
 const long = 'A very long name of a fruit that does not fit into a narrow place, however hard it tries';
 
 /** The words a page gives for the value of a slider: a plain text, or a function as the contract describes it. */
-type ValueWords = { text: string } | { made: { before: string; add: number; after: string; noted?: boolean } };
+type ValueWords = { text: string } | { made: { before: string; add: number; after: string; noted?: boolean } }
+  | { broken: 'throws' | 'nothing' | 'number' };
 const slider = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => ({
   do: 'render', part: 'slider', attributes: { label: 'Volume', name: 'volume', ...attributes }, ...page,
 });
@@ -109,6 +117,22 @@ const letGo: ConformanceStep = { do: 'letGo' };
 const once = ['input', 'change'];
 const heard = (value: number) => ({ value, told: `${value} percent`, shown: `${value} percent` });
 const longWords = 'A very long wording of how loud that is, far longer than a narrow place can hold in one line';
+/** Words that work, then a function the slider cannot use, then two keys: the number, and one warning. */
+const badWords = (broken: 'throws' | 'nothing' | 'number'): [ConformanceStep[], Record<string, unknown>] => [
+  [
+    worded(), read('told', 'shownValue', 'warnings'), giveWords({ broken }), read('told', 'shownValue', 'warnings'),
+    focus, key('ArrowRight'), key('ArrowRight'),
+  ],
+  {
+    readings: [
+      { told: '30 percent', shownValue: '30 percent', warnings: 0 }, { told: '30', shownValue: '30', warnings: 1 },
+    ],
+    value: 32, told: '32', shownValue: '32', warnings: 1, events: [...once, ...once],
+  },
+];
+/** A value and a limit that the page changes as settings, on a slider that is in the page. */
+const past = (...steps: ConformanceStep[]): ConformanceStep[] => [bounded({ value: '50' }), read('value'), ...steps];
+const pastExpected = { readings: [{ value: 50 }], value: 150, limits: [{ min: '0', max: '200' }], events: [] };
 
 const area = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => ({
   do: 'render', part: 'text-area', attributes: { label: 'Note', name: 'note', ...attributes }, ...page,
@@ -580,7 +604,44 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       stillThere: ['Banana', 'Cherry'], events: [], stray: [],
     }),
 
+    field('select-content-written-anew', [
+      select(), focus, choose('Banana'), read('value'), rewriteOwn(date, banana, apple),
+      read('value', 'shown', 'list', 'stray'), choose('Date'),
+    ], {
+      readings: [{ value: 'b' }, { value: 'b', shown: 'Banana', list: listed(date, banana, apple), stray: [] }],
+      value: 'd', shown: 'Date', sent: { fruit: 'd' }, events: [...once, ...once],
+    }),
+    field('select-content-written-anew-without-the-choice', [
+      select({ value: 'c' }), focus, choose('Banana'), read('value'), rewriteOwn(apple, cherry, date),
+      read('value', 'shown', 'list', 'stray'), choose('Date'),
+    ], {
+      readings: [{ value: 'b' }, { value: 'c', shown: 'Cherry', list: listed(apple, cherry, date), stray: [] }],
+      value: 'd', shown: 'Date', sent: { fruit: 'd' }, events: [...once, ...once],
+    }),
+    field('select-hidden-option-is-the-start', [
+      select({}, { own: [apple, unlisted, banana] }), read('value', 'shown', 'sent', 'list'), focus, choose('Banana'),
+      choose('None yet'),
+    ], {
+      readings: [{ value: 'n', shown: 'None yet', sent: { fruit: 'n' }, list: listed(apple, banana) }],
+      value: 'b', shown: 'Banana', list: listed(apple, banana), events: once,
+    }),
+
     // SE-3: the value and the start
+    field('select-start-with-the-options-set-first', [
+      select({ placeholder: pick, required: true }, { options: fruit, optionsFirst: true }),
+    ], { value: null, shown: pick, sent: {}, checkPasses: false }),
+    field('select-start-with-settings-in-one-turn', [
+      select({}, {}), read('value'), together(offer(...fruit), change({ placeholder: pick, required: true })),
+    ], {
+      readings: [{ value: null }], value: null, shown: pick, sent: {}, checkPasses: false,
+      list: listed(apple, banana, cherry),
+    }),
+    field('select-reset-and-read-in-one-turn', [
+      select({ value: 'b' }), focus, choose('Cherry'), read('value', 'sent'), together(reset, read('value', 'sent')),
+    ], {
+      readings: [{ value: 'c', sent: { fruit: 'c' } }, { value: 'b', sent: { fruit: 'b' } }], value: 'b',
+      shown: 'Banana', events: once,
+    }),
     field('select-starts-at-the-value-attribute', [select({ value: 'b' })], {
       value: 'b', shown: 'Banana', sent: { fruit: 'b' },
     }),
@@ -654,6 +715,19 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       select({}, { options: [apple, banana] }), { do: 'set', value: 'c' }, { do: 'set', value: 'b' },
       offer(apple, banana, cherry),
     ], { value: 'b', shown: 'Banana' }),
+
+    field('select-browser-puts-back', [
+      select({ value: 'a' }, { options: fruit }), browserPutsBack('c'), change({ help: 'Pick well' }),
+      read('value', 'shown', 'sent'), offer(...fruit, date), read('value', 'shown'), offer(apple, banana),
+    ], {
+      readings: [{ value: 'c', shown: 'Cherry', sent: { fruit: 'c' } }, { value: 'c', shown: 'Cherry' }],
+      value: 'a', shown: 'Apple', warned: false,
+    }),
+    field('select-value-set-through-the-form', [
+      select({ value: 'a' }), setThroughForm('b'), read('value', 'shown'), change({ help: 'Pick well' }),
+    ], {
+      readings: [{ value: 'b', shown: 'Banana' }], value: 'b', shown: 'Banana', sent: { fruit: 'b' }, events: [],
+    }),
 
     // SE-5: choices set anew
     field('select-same-value-with-new-words', [
@@ -798,7 +872,20 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       together(change({ step: '1' }), setNumber(27)),
     ], { readings: [{ value: 20 }, { value: 25 }], value: 27, events: [] }),
 
+    field('slider-max-then-value-setting-in-one-turn', past(
+      together(change({ max: '200' }), change({ value: '150' })),
+    ), pastExpected),
+    field('slider-value-setting-before-max-in-one-turn', past(
+      together(change({ value: '150' }), change({ max: '200' })),
+    ), pastExpected),
+    field('slider-value-setting-in-a-later-turn', past(
+      change({ max: '200' }), change({ value: '150' }),
+    ), pastExpected),
+
     // SL-3: what the value means
+    field('slider-words-function-that-throws', ...badWords('throws')),
+    field('slider-words-function-that-gives-nothing', ...badWords('nothing')),
+    field('slider-words-function-that-gives-no-text', ...badWords('number')),
     field('slider-words-from-a-function', [worded()], {
       value: 30, told: '30 percent', shownValue: '30 percent',
     }),
@@ -900,6 +987,14 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       bounded({ value: '20' }), focus, take, move(80), change({ max: '50' }), move('start'), letGo,
     ], {
       value: 0, events: ['input', 'input', 'change'], limits: [{ min: '0', max: '50' }], focused: 'field',
+    }),
+
+    field('slider-second-finger-during-a-pull', [
+      bounded({ value: '20' }), focus, take, move(40), change({ max: '200' }), secondFinger, read('limits', 'value'),
+      move(60), letGo,
+    ], {
+      readings: [{ limits: [{ min: '0', max: '100' }], value: 40 }], value: 60, events: ['input', 'input', 'change'],
+      limits: [{ min: '0', max: '200' }], focused: 'field',
     }),
 
     // SL-6: right to left
@@ -1043,6 +1138,13 @@ export const inputFamilySuite: ConformanceVectorSuite = {
       set(rowsOfText(9)), read('lines'), set('a'),
     ], { readings: [{ lines: 6 }, { lines: 6 }], lines: 6, value: 'a' }),
 
+    field('area-width-in-a-table-cell', [area({}, { place: 'cell' }), focus, type(longLine)], {
+      typed: longLine, widthChanged: false, asWideAsText: true,
+    }),
+    field('area-width-in-a-shared-row', [area({}, { place: 'row' }), focus, type(longLine)], {
+      typed: longLine, widthChanged: false, asWideAsText: true,
+    }),
+
     // TA-3: keys
     field('area-enter-makes-a-line', [area(), focus, type('a'), enterKey, type('b')], {
       typed: 'a\nb', value: 'a\nb', submits: 0, focused: 'field',
@@ -1098,5 +1200,28 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('area-long-word-wraps', [
       area({ rows: '2', 'max-rows': '10', value: longWord }, { room: 'narrow' }),
     ], { sideways: false, fieldSideways: false, inPlace: true, value: longWord }),
+
+    // IN-5: a check by the page that isn't meant to be reported
+    field('check-by-the-page-shows-nothing', [text({ required: true }), checkForm], {
+      formChecks: [false], invalid: false, announced: [],
+    }),
+    field('select-check-by-the-page-shows-nothing', [select({ required: true, placeholder: pick }), checkForm], {
+      formChecks: [false], invalid: false, noText: ['Choose one'], notSaid: ['Choose one'], announced: [], shown: pick,
+    }),
+
+    // IN-6, SE-4: the page's own listener sets the value back
+    field('value-set-back-by-a-listener-of-the-page', [
+      text({ value: 'ada' }, { setsBack: 'ada' }), focus, type('m'), read('value', 'typed'), change({ help }),
+    ], {
+      readings: [{ value: 'ada', typed: 'ada' }], value: 'ada', typed: 'ada', sent: { email: 'ada' }, events: ['input'],
+      text: [help],
+    }),
+    field('select-value-set-back-by-a-listener-of-the-page', [
+      select({ value: 'a' }, { own: fruit, setsBack: 'a' }), focus, choose('Banana'), read('value', 'shown'),
+      change({ help }),
+    ], {
+      readings: [{ value: 'a', shown: 'Apple' }], value: 'a', shown: 'Apple', sent: { fruit: 'a' }, events: once,
+      text: [help],
+    }),
   ],
 };

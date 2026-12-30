@@ -1,62 +1,41 @@
 {
   "id": "autocomplete",
+  "tagName": [
+    { "tag": "we-autocomplete", "class": "AutocompleteElement" }
+  ],
   "attributes": [
-    {
-      "name": "name",
-      "type": "string",
-      "fieldName": "name",
-      "description": "Form-control name; flows through to the enclosing <form>."
-    },
-    {
-      "name": "src",
-      "type": "string",
-      "fieldName": "src",
-      "description": "Query endpoint URL prefix the filter trait appends the typed text to (async mode); omit for a client-mode inline option set."
-    },
-    {
-      "name": "value",
-      "type": "string",
-      "fieldName": "value",
-      "description": "Initial committed value; mirrored to the DOM property."
-    },
-    {
-      "name": "placeholder",
-      "type": "string",
-      "fieldName": "placeholder",
-      "description": "Input placeholder shown when empty."
-    },
-    {
-      "name": "clearable",
-      "type": "boolean",
-      "fieldName": "clearable",
-      "description": "Show the clear (X) affordance once the value is non-empty."
-    }
+    { "name": "label", "type": "string", "description": "The name of the field, seen." },
+    { "name": "label-hidden", "type": "boolean", "description": "The label is only told to assistive technology." },
+    { "name": "help", "type": "string", "description": "Words seen under the field and told as its description." },
+    { "name": "error", "type": "string", "description": "What is wrong, in the page's words." },
+    { "name": "name", "type": "string", "description": "The name a form sends the value under." },
+    { "name": "value", "type": "string", "description": "The text the field starts with." },
+    { "name": "required", "type": "boolean", "description": "The field must not be empty." },
+    { "name": "disabled", "type": "boolean", "description": "The platform's disabled: not sent, takes no focus." },
+    { "name": "readonly", "type": "boolean", "description": "The platform's read-only: sent, not changed, and there is no list." },
+    { "name": "type", "type": "string", "description": "As on the text field, such as search; an unknown word is text." },
+    { "name": "placeholder", "type": "string", "description": "Words seen in the empty field. They never stand for the label." },
+    { "name": "mark-first", "type": "boolean", "description": "The first suggestion that isn't off is marked as soon as there is a list." },
+    { "name": "status", "type": "string", "description": "The page's own words about the suggestions, seen under the list and said instead of the count." }
   ],
   "properties": [
-    {
-      "name": "value",
-      "type": "string",
-      "reflects": true,
-      "attribute": "value",
-      "description": "Gets or sets the form-submittable committed value string (matches <input>.value)."
-    },
-    {
-      "name": "selectedOption",
-      "type": "{ value: string; label: string } | null",
-      "readonly": true,
-      "description": "Gets the rich, programmatic representation of the committed option; not form-submittable. Read-only."
-    }
+    { "name": "value", "type": "string", "description": "The text in the field. Setting it sends no event." },
+    { "name": "suggestions", "type": "{ id: string; label: string; note?: string; group?: string; disabled?: boolean }[]", "description": "The suggestions, in the page's order. The page sets them in answer to each input, also when they stay the same." },
+    { "name": "validity", "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
+    { "name": "checkValidity", "kind": "method", "description": "The input's own check." },
+    { "name": "reportValidity", "kind": "method", "description": "The input's own check, reported to the reader." },
+    { "name": "focus", "type": "(options?: FocusOptions | undefined) => void", "kind": "method", "description": "Moves the focus to the field." }
+  ],
+  "events": [
+    { "name": "input", "class": "Event", "description": "The platform's event: the reader changed the text. Picking sends none." },
+    { "name": "change", "class": "Event", "description": "Once, when the reader leaves and the text differs from the one at the last change or at the start." },
+    { "name": "suggestion-pick", "class": "CustomEvent", "description": "The reader picked a suggestion; `detail.id` and `detail.label` are its own, and the text is already in the field. It bubbles and can't be cancelled." }
   ],
   "element": true,
-  "fuiDemo": {
-    "file": "autocomplete-unplugged.html",
-    "title": "Autocomplete — editable, filterable droplist",
-    "height": 520
-  },
   "name": "Autocomplete",
   "status": "draft",
   "type": "Component",
-  "summary": "The editable, filterable concrete member of the droplist family — an <input role=\"combobox\"> bound to a separate role=\"listbox\" surface (<auto-complete>). The richest member: typing narrows the collection (filter) instead of seeking within it (type-ahead), and DOM focus stays on the input while virtual focus moves through the listbox. A form-associated custom element so <form>/FormData/reset/validity work like a native control, mirroring the WAI-ARIA APG Combobox (list-autocomplete) pattern.",
+  "summary": "A text field with suggestions, the editable member of the droplist family: the reader types what they like or picks a suggestion that the page gives (not built yet). The page's rules AC-1 to AC-9 hold. The focus stays in the field while one suggestion is marked in the list, mirroring the WAI-ARIA APG Combobox pattern. The field doesn't filter, sort or fetch.",
   "implementsIntent": "selection",
   "composesIntents": [
     "anchor",
@@ -64,22 +43,18 @@
     "selection",
     "input",
     "live-region-status",
-    "loader",
-    "windowed-collection",
     "collection-operations",
     "typography"
   ],
   "designDecisions": [
-    "advance defaults to auto on autocomplete — the one member that overrides the Collection Operations family default of manual. The dimension (collection-operations.advance: manual | auto) is owned by Collection Operations and already wired onto grids/data tables, where it defaults to manual because auto-advance turns a full page into infinite scroll with its documented harms (unreachable footer, no stopping point). An autocomplete listbox is a bounded popover, not a page — there is no footer to strand — and every surveyed combobox auto-loads the next slice at the scroll boundary, so auto is the most-flexible default here and manual-only is the author opt-in (ratified #018 Fork 2). Mechanically: append + auto renders an IntersectionObserver scroll sentinel at the listbox boundary that triggers the next-page fetch, coordinating with the already-composed loader intent (loadingMore state, ~250ms debounce, stale-cancel) and windowed-collection (virtualized rows); the manual fallback renders a clicked \"Load more\" row that is reachable by keyboard and announced by live-region-status — the accessible escape hatch for the same fetch. No new contract: this is family wiring over the already-owned dimension.",
-    "Focus host ≠ collection: this is the one member where the focus host and the option collection are different elements. DOM focus must stay on the <input> so typing is never interrupted, so the input is the focus host (role=combobox, carries aria-activedescendant and aria-expanded) while a separate <ul role=listbox> is the collection. focus-delegation=\"strategy=virtual;controller=<input-id>\" tells the trait its host is elsewhere: keydown attaches to the input, aria-activedescendant is written onto the input, and no tabindex is added (the input is already focusable). The dropdown conflated container and host on one element; autocomplete is the case that pulls them apart — the controller param (now real in Frontier UI's blocks/droplist/FocusDelegation.ts) is exactly that generalization.",
-    "Filter swaps in for type-ahead, and the two are mutually exclusive: both consume printable keystrokes, so a member composes one or the other. In the dropdown, typing seeks (type-ahead jumps the active item to a match); in the autocomplete, typing filters (filter narrows the list). \"Autocomplete = dropdown made editable\" precisely means: swap type-ahead for filter and move the focus host from the listbox to the input. selection, anchor, and focus movement are otherwise unchanged — selectionFollowsFocus=false, so arrowing only previews, Enter commits.",
-    "filter is a thin composition over loader + live-region-status, not a monolith: filter consumes the loader intent (customContexts:loaderIntent) for the async lifecycle — debounce (~250ms), enter a loading state, cancel stale in-flight responses, inject the results — and pushes a count to the live-status announcer on each settle (\"7 results available\" / \"No results found\"). filter=\"client\" skips the async path and just hides non-matching options. live-region-status owns the single announcer region; filter announces counts on settle and focus-delegation announces the active option (\"Paris, 2 of 7\") on each move — two callers, one region.",
-    "Concrete member is its own element, not a flag on <drop-list>: the two-element input+listbox substrate is a genuinely different shape than the dropdown's single button-triggered listbox, so autocomplete ships as a distinct <auto-complete name src> custom element rather than <drop-list editable>. This keeps each concrete droplist member one block (dropdown, multi-select-dropdown, autocomplete), consistent with the family rule that members are distinct trait selections over the substrate, not configurations of one widget.",
-    "Form-associated, single string surface like the dropdown: static formAssociated = true + ElementInternals.setFormValue, so FormData, reset, validity, bfcache restore, <label for>, and autocomplete attribute all work with no hidden input. On commit the only autocomplete-specific glue runs — write the selected label into the input value, dismiss the surface, keep focus on the input, and reveal the clear (X) affordance (input.clearable) when the value is non-empty. clearable, filter, live-status, and windowed are all now built and tested in Frontier UI's reference implementation (blocks/droplist/Clearable.ts, Filter.ts, LiveStatus.ts, Windowed.ts), alongside focus-delegation, selection, and anchor — all six trait surfaces ship; the block defines them as contracts, exactly as the family already does for anchor's positioning strategy."
+    "Focus host and collection are two elements: DOM focus stays on the text input so typing is never interrupted, while a separate list holds the suggestions and one of them is marked (virtual focus). No tab stop is added.",
+    "Suggestions are the page's: the field neither filters, sorts nor fetches. So one part serves a fixed list and a search, and the page answers each input, which lets the field never pick a result of an older text.",
+    "The typed text is always a right answer: the value is the text in the field, not a choice. A value that must be one of a list is the select field's or the dropdown's.",
+    "advance defaults to auto on autocomplete, the one member that overrides the Collection Operations family default of manual (ratified #018 Fork 2): a suggestion list is a bounded popover with no footer to strand. The page rules do not cover loading more yet."
   ],
   "webStandards": {
     "ariaCombobox": {
-      "usage": "An `<input role=\"combobox\">` with `aria-autocomplete=\"list\"`, `aria-expanded`, and `aria-controls` bound to a separate `role=\"listbox\"`; the active option is tracked with `aria-activedescendant` as the input filters. Reconciled with the 2025 APG combobox guidance (#1266): the popup is wired via `aria-controls` (the 2025 APG recommendation over the older `aria-owns`), which this block already does. APG recognizes four popup types — `listbox` (this block's default), `grid`, `tree`, and `dialog` (set via `aria-haspopup`); the editable-combobox-with-grid-popup variant the 2025 update added is not yet a WE member (a future carve), but the vocabulary here stays the listbox profile.",
+      "usage": "A text input told as a combobox with a list, whether it is open and which suggestion is current, while the focus stays on the input. APG recognizes other popup types (grid, tree, dialog); this block has the listbox only.",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/combobox/"
     }
   }

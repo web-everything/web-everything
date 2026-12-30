@@ -63,6 +63,16 @@ export const samples = [
   'keeps the words after a clear on the one button', 'drops the error of the page after a closed dialog',
   'does not show the error of the page on the one button', 'cuts the words of the button off',
   'lets a long button widen the page', 'does not warn about an unknown as', 'draws every as word as a button',
+  // names, kinds, presses beside the field and a page that sends on input
+  'does not take */* as any kind', 'takes */* only as the whole of accept',
+  'refuses an unknown kind though accept names */*', 'stays wrong after a refused name with a line break',
+  'shows a line break in a name as a break', 'shows turning characters as they are',
+  'replaces only the characters U+202A to U+202E', 'leaves turning characters out without a sign',
+  'shows turning characters in the words about a refused file',
+  'takes turning characters out of the name that files gives', 'writes a right-to-left name from left to right',
+  'lets a right-to-left name turn the words around it', 'lets its unseen input reach beside the field',
+  'lets the unseen input of the one button reach beside it', 'lies above what the page draws over it',
+  'tells that the field is wrong only after the page has heard input',
   // PP
   'draws faint words', 'draws faint words on a dark page',
 ] as const;
@@ -79,9 +89,14 @@ type Step = {
   of?: string[];
   room?: 'narrow';
   scheme?: 'dark';
+  menu?: 'beside' | 'over';
+  sendsOnInput?: boolean;
 };
 
 const longest = 60;
+const turning = ['\u202A', '\u202B', '\u202C', '\u202D', '\u202E', '\u2066', '\u2067', '\u2068', '\u2069', '\u200E', '\u200F', '\u061C'];
+const hasBreak = (name: string) => name.includes('\r') || name.includes('\n');
+const rightToLeft = (name: string) => /[\u0590-\u08FF]/.test(name);
 
 /** Runs the steps of a case on the model and returns one value for each key of `observeVia`. */
 export function runVector(vector: ConformanceVector, sample?: Sample): Record<string, unknown> {
@@ -106,6 +121,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
   const announced: { words: string; politeness: string }[] = [];
   const readings: Record<string, unknown>[] = [];
   const submits: (Record<string, string[]> | null)[] = [];
+  const menuPressed: string[] = [];
 
   const on = (name: string) => name in attributes;
   const text = (name: string) => (on(name) ? String(attributes[name]) : '');
@@ -136,10 +152,13 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
     const matches = entries.some((entry) => {
       if (entry.startsWith('.')) return cased(file.name).endsWith(cased(entry));
       if (has('does not take a file by its type')) return false;
+      if (entry === '*/*' && !has('does not take */* as any kind')
+        && !(has('takes */* only as the whole of accept') && text('accept') !== '*/*')) return true;
       if (entry.endsWith('/*') && !has('does not take image/* as any image')) return file.type.startsWith(entry.slice(0, -1));
       return file.type === entry;
     });
     if (file.type === '' && has('refuses every unknown kind')) return false;
+    if (file.type === '' && entries.includes('*/*') && has('refuses an unknown kind though accept names */*')) return false;
     if (matches) return true;
     if (file.type !== '') return false;
     if (has('lets every unknown kind through')) return true;
@@ -163,12 +182,23 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
     const round = has('rounds the size up') ? Math.ceil : Math.floor;
     return `${round((bytes / per) * 10) / 10} ${unit}`;
   };
+  /** A name as the field shows it, in the list of names or in the words about what is wrong. */
+  const shownName = (name: string, where: 'list' | 'words'): string => {
+    let out = name;
+    if (!has('shows turning characters as they are')
+      && !(where === 'words' && has('shows turning characters in the words about a refused file'))) {
+      const known = has('replaces only the characters U+202A to U+202E') ? turning.slice(0, 5) : turning;
+      for (const sign of known) out = out.split(sign).join(has('leaves turning characters out without a sign') ? '' : '\uFFFD');
+    }
+    if (!has('shows a line break in a name as a break')) out = out.split('\r').join(' ').split('\n').join(' ');
+    return out;
+  };
   const ownWords = (): string => {
     const bad = badFiles();
     if (!bad.length) return '';
     const named = has('names only the first bad file') ? bad.slice(0, 1) : bad;
     const who = has('does not name the bad file')
-      || (isButton() && has('does not name the bad file on the one button')) ? 'A file' : named.map((file) => file.name).join(', ');
+      || (isButton() && has('does not name the bad file on the one button')) ? 'A file' : named.map((file) => shownName(file.name, 'words')).join(', ');
     const allowed = [
       text('accept') && !has('does not say which kinds are allowed') ? text('accept') : '',
       limit() !== null && !has('does not say what size is allowed') ? `at most ${sizeWords(limit()!)}` : '',
@@ -201,11 +231,13 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
     if (has('sends the value under another name')) name = `${name}-file`;
     return { [name]: list };
   };
+  const givenName = (name: string) => (has('takes turning characters out of the name that files gives')
+    ? turning.reduce((out, sign) => out.split(sign).join(''), name) : name);
   const value = (): string => {
     if (typedValue) return typedValue;
     if (!files.length) return '';
     const file = has('gives the last name as the value') ? files[files.length - 1] : files[0];
-    return has('gives the value with a path') ? `C:\\fakepath\\${file.name}` : file.name;
+    return has('gives the value with a path') ? `C:\\fakepath\\${file.name}` : givenName(file.name);
   };
   const buttons = (): string[] => {
     if (has('never shows a button to take away')) return [];
@@ -223,7 +255,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
   const nameLines = (): string[] => {
     if (has('does not show the names')) return [];
     if (isButton() && !has('shows the names beside the one button')) return [];
-    let list = has('keeps the old names after a new choice') && oldNames.length ? oldNames : files.map((file) => file.name);
+    let list = (has('keeps the old names after a new choice') && oldNames.length ? oldNames : files.map((file) => file.name))
+      .map((name) => shownName(name, 'list'));
+    if (has('shows a line break in a name as a break')) list = list.flatMap((name) => name.split('\r').join('\n').split('\n'));
     if (has('reads a name as markup')) list = list.map((name) => name.split('<').map((part) => part.slice(part.indexOf('>') + 1)).join(''));
     if (has('cuts a long name off')) list = list.map((name) => (name.length > longest ? `${name.slice(0, longest)}…` : name));
     return has('puts all names on one line') && list.length ? [list.join(', ')] : list;
@@ -292,7 +326,13 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
       case 'focusSeen': return focused === 'field' && !has('draws no focus mark');
       case 'sent': return sent();
       case 'submits': return [...submits];
-      case 'files': return (has('gives only the first file') ? files.slice(0, 1) : files).map((file) => ({ ...file }));
+      case 'files': return (has('gives only the first file') ? files.slice(0, 1) : files)
+        .map((file) => ({ ...file, name: givenName(file.name) }));
+      case 'menuPressed': return [...menuPressed];
+      case 'namesReadable': return entries.filter((entry) => seen().includes(entry)
+        && !(rightToLeft(entry) && has('writes a right-to-left name from left to right')));
+      case 'wordsInOrder': return entries.filter((entry) => wrongSeen().includes(entry)
+        && !(rightToLeft(entry) && has('lets a right-to-left name turn the words around it')));
       case 'value': return value();
       case 'nameLines': return nameLines();
       case 'events': return [...events];
@@ -329,6 +369,13 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
     if (has('says an error that comes twice')) announced.push({ words, politeness });
   };
 
+  /** The form is asked to be sent; `early`: before the field has been told to be wrong. */
+  const send = (early: boolean) => {
+    if (!has('does not call it wrong after trying to send')) tried = true;
+    submits.push(early || valid() || has('sends the form with a bad file')
+      || (has('sends a bad file when the page gives the words') && text('error') !== '') ? sent() : null);
+  };
+
   /** The reader opens the dialog and gives it these files, or closes it (`null`). */
   const dialog = (given: File[] | null) => {
     if (disabled() && !has('lets a disabled field take files')) return;
@@ -360,7 +407,13 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
     if (has('keeps the words after a good choice')) {
       if (ownWords()) stuckFault = ownWords();
     }
-    if (!has('sends no input event for a choice')) events.push('input');
+    if (has('stays wrong after a refused name with a line break') && badFiles().some((file) => hasBreak(file.name))) {
+      stuckFault = ownWords();
+    }
+    if (!has('sends no input event for a choice')) {
+      events.push('input');
+      if (page.sendsOnInput) send(has('tells that the field is wrong only after the page has heard input'));
+    }
     if (!has('sends no change event for a choice')) events.push('change');
     if (has('sends change twice for a choice')) events.push('change');
   };
@@ -428,10 +481,15 @@ export function runVector(vector: ConformanceVector, sample?: Sample): Record<st
         if (has('sends events on a reset')) events.push('input', 'change');
         break;
       case 'submit':
-        if (!has('does not call it wrong after trying to send')) tried = true;
-        submits.push(valid() || has('sends the form with a bad file')
-          || (has('sends a bad file when the page gives the words') && text('error') !== '') ? sent() : null);
+        send(false);
         break;
+      case 'pressMenu': {
+        const taken = page.menu === 'over' ? has('lies above what the page draws over it')
+          : isButton() ? has('lets the unseen input of the one button reach beside it')
+            : has('lets its unseen input reach beside the field');
+        if (!taken) menuPressed.push(...(page.menu === 'over' ? ['over'] : ['above', 'right', 'below', 'left']));
+        break;
+      }
       case 'press': {
         if (!buttons().includes('take-away') || (step.by === 'keys' && has('does not take away by keys'))) break;
         if (has('still sends the files that were taken away')) ghost = files;

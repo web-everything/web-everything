@@ -20,6 +20,19 @@ const exact = file('exact.pdf', 'application/pdf', 5000000);
 const unknown = file('data.bin', '', 100);
 const marked = file('<b>bold</b>.txt', 'text/plain', 10);
 const longFile = file(`${'annual-report-of-all-departments-'.repeat(5)}final.pdf`, 'application/pdf', 100);
+/** A name with two line breaks in it, and the same name as it is to be seen. */
+const broken = file('first\rsecond\nthird.txt', 'text/plain', 10);
+const brokenSeen = 'first second third.txt';
+/** A name with a character that turns the direction of writing, and the same name as it is to be seen. */
+const turned = file('invoice\u202Efdp.exe', 'application/octet-stream', 10);
+const turnedSeen = 'invoice\uFFFDfdp.exe';
+/** Every character that turns the direction of writing, each between two letters. */
+const turning = ['\u202A', '\u202B', '\u202C', '\u202D', '\u202E', '\u2066', '\u2067', '\u2068', '\u2069', '\u200E', '\u200F', '\u061C'];
+const between = (signs: string[]) => `${signs.map((sign, i) => 'abcdefghijkl'[i] + sign).join('')}m.exe`;
+const allTurned = file(between(turning), 'application/octet-stream', 10);
+const allSeen = between(turning.map(() => '\uFFFD'));
+/** A name in Hebrew letters: "report 2". */
+const hebrew = file('\u05D3\u05D5\u05D7 2.pdf', 'application/pdf', 10);
 
 const render = (attributes: Attributes = {}, page: Record<string, unknown> = {}): ConformanceStep => ({
   do: 'render', attributes: { label: 'Attachment', name: 'attachment', ...attributes }, ...page,
@@ -38,6 +51,7 @@ const reset: ConformanceStep = { do: 'reset' };
 const submit: ConformanceStep = { do: 'submit' };
 const takeAway: ConformanceStep = { do: 'press', button: 'take-away' };
 const takeAwayByKeys: ConformanceStep = { do: 'press', button: 'take-away', by: 'keys' };
+const pressMenu: ConformanceStep = { do: 'pressMenu' };
 const change = (attributes: Attributes): ConformanceStep => ({ do: 'change', attributes });
 const read = (...of: string[]): ConformanceStep => ({ do: 'read', of });
 
@@ -274,6 +288,49 @@ export const fileFieldSuite: ConformanceVectorSuite = {
     field('fault-said-once-while-in-field', [render({ 'max-size': fileLimit }), focus, choose(big)], {
       politely: ['5 MB'],
     }),
+
+    field('every-kind-next-to-other-entries', [
+      render({ accept: '.pdf, */* ', multiple: true }), choose(notes, photo),
+    ], { files: [notes, photo], invalid: false, valid: true, wrongShown: false }),
+    field('every-kind-alone-with-an-unknown-kind', [
+      render({ accept: '*/*', multiple: true }), choose(unknown, notes),
+    ], { files: [unknown, notes], invalid: false, valid: true, wrongShown: false }),
+    field('right-again-after-a-refused-name-with-a-line-break', [
+      render({ accept: '.pdf' }), choose(broken), read('invalid', 'nameLines', 'wrongWords'), choose(pdf), submit,
+    ], {
+      readings: [{ invalid: true, nameLines: [brokenSeen], wrongWords: [brokenSeen] }], invalid: false, wrongShown: false,
+      nameLines: ['report.pdf'], submits: [{ attachment: ['report.pdf'] }], wrongWords: [],
+    }),
+    field('turning-characters-in-the-list-of-names', [render(), choose(allTurned)], {
+      files: [allTurned], value: allTurned.name, nameLines: [allSeen], noText: turning, namesReadable: [allSeen],
+    }),
+    field('turning-characters-in-the-words-about-a-refused-file', [render({ accept: '.pdf' }), choose(turned)], {
+      files: [turned], value: turned.name, invalid: true, wrongWords: [turnedSeen], noText: ['\u202E'],
+      namesReadable: [turnedSeen], wordsInOrder: [turnedSeen],
+    }),
+    field('name-in-hebrew-letters', [render({ accept: '.txt' }), choose(hebrew)], {
+      files: [hebrew], nameLines: [hebrew.name], wrongWords: [hebrew.name], namesReadable: [hebrew.name],
+      wordsInOrder: [hebrew.name],
+    }),
+
+    // FF-1: what isn't seen takes no press
+    field('menu-beside-the-field', [render({}, { menu: 'beside' }), pressMenu, choose(pdf)], {
+      menuPressed: ['above', 'right', 'below', 'left'], files: [pdf], events: pair,
+    }),
+    field('menu-over-the-field', [render({}, { menu: 'over' }), pressMenu], {
+      menuPressed: ['over'], files: [], events: [],
+    }),
+    field('menu-beside-the-one-button', [importer({}, { menu: 'beside' }), pressMenu, choose(pdf)], {
+      menuPressed: ['above', 'right', 'below', 'left'], files: [pdf], events: pair,
+    }),
+
+    // FF-4: told before the page hears input
+    field('refused-file-not-sent-by-a-page-that-sends-on-input', [
+      render({ accept: '.pdf' }, { sendsOnInput: true }), choose(notes),
+    ], { files: [notes], submits: [null], invalid: true, events: pair }),
+    field('right-file-sent-by-a-page-that-sends-on-input', [
+      render({ accept: '.pdf' }, { sendsOnInput: true }), choose(pdf),
+    ], { files: [pdf], submits: [{ attachment: ['report.pdf'] }], invalid: false, events: pair }),
 
     // FF-5: take away
     field('button-to-take-away', [render(), read('buttons'), choose(pdf)], {

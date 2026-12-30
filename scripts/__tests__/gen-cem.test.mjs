@@ -111,7 +111,7 @@ describe('gen:cem', () => {
         if (p.readonly) marked.push(`${block.id}.${p.name}`);
       }
     }
-    expect(marked).toEqual(expect.arrayContaining(['dropdown.options', 'router.currentRoute', 'autocomplete.selectedOption']));
+    expect(marked).toEqual(expect.arrayContaining(['dropdown.options', 'router.currentRoute', 'autocomplete.validity']));
   });
 
   it('declares the first export of every block, and each tag once', () => {

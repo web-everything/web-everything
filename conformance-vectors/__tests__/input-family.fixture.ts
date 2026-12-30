@@ -115,6 +115,21 @@ export const samples = [
   'does not pass focus() to the control', 'does not pass select() to the control', 'tells the page no selection',
   'does not pass on the cursor place that the page sets', 'lets a long word widen the page',
   'lets a long word scroll the field sideways',
+  'does not follow content written anew', 'loses its control when the content is written anew',
+  'leaves the content written anew seen and told', 'keeps the start it took before all settings were given',
+  'shows the first choice until the turn after a reset', 'forgets at the next change what the browser put back',
+  'takes what the browser puts back as set by the page', 'loses at the next change what the page set through the form',
+  'offers a hidden option', 'does not start at a hidden option', 'does not follow the value setting once it is in the page',
+  'lets a held back limit in when a second finger lifts', 'ends the pull at a second finger',
+  'keeps holding a limit after the reader lets go', 'keeps the words of before when the function fails',
+  'tells nothing when the function fails', 'shows what the function gives though it is no text',
+  // a check by the page, the page's own listener and the width of a text area
+  'takes a check by the page for a try to send', 'keeps the choice of the reader over what the page set at input',
+  'puts the choice of the reader back at the next change of a setting',
+  'lets the text set the width in a table cell', 'lets the text set the width in a shared row',
+  'makes a text area narrower than a text field in a table cell',
+  'makes a text area narrower than a text field in a shared row',
+  'does not warn about words it cannot use', 'warns at every value about words it cannot use',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -122,8 +137,11 @@ type Attributes = Record<string, string | boolean | null>;
 type Part = 'text-field' | 'text-area' | 'number-field' | 'date-field' | 'time-field' | 'datetime-field'
   | 'select-field' | 'slider';
 /** The words a page gives for the value of a slider. */
-type ValueWords = { text?: string; made?: { before: string; add: number; after: string; noted?: boolean } };
-type Choice = { value: string; label: string; group?: string; disabled?: boolean; selected?: boolean };
+type ValueWords = {
+  text?: string; made?: { before: string; add: number; after: string; noted?: boolean };
+  broken?: 'throws' | 'nothing' | 'number';
+};
+type Choice = { value: string; label: string; group?: string; disabled?: boolean; selected?: boolean; hidden?: boolean };
 type Drawn = Choice & { off?: boolean; element: number };
 /** What the choice that is on comes from: the start, the page or the reader. */
 type Intent = { from: 'start' | 'reader' | 'nothing' } | { from: 'page'; value: string };
@@ -133,6 +151,10 @@ type Spec = {
   valueText?: ValueWords | null; direction?: 'rtl'; scheme?: 'dark';
   /** A text area: the text written between its tags, and how many lines its long line folds onto. */
   between?: string; folds?: number;
+  /** What the field stands in, and the value the page's own `input` listener sets. */
+  place?: 'cell' | 'row'; setsBack?: string;
+  /** A select field: the property `options` is set first, the settings after it. */
+  optionsFirst?: boolean;
 };
 type Step = {
   do: string;
@@ -161,6 +183,7 @@ type Step = {
   to?: string | number;
   by?: 'keys';
   choice?: Choice;
+  choices?: Choice[];
   options?: Choice[];
   steps?: Step[];
 };
@@ -291,6 +314,21 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   const send = (name: string) => {
     events.push(name);
     if (isSlider && name === 'input') heard.push({ value: value(), told: told(), shown: shownValue() });
+    if (name === 'input') listener();
+  };
+  const formChecks: boolean[] = [];
+  let askedByPage = false;
+  /** The last thing the reader entered that the page's listener set back. */
+  let readerPick: string | null = null;
+  /** The page's own `input` listener, where it has one: it sets the value back. */
+  const listener = () => {
+    const back = spec.setsBack;
+    if (back === undefined || value() === back) return;
+    if (is('keeps the choice of the reader over what the page set at input')) return;
+    readerPick = isSelect ? on : content;
+    const step: Step = { do: 'set', value: back };
+    if (isSelect) applySelect(step);
+    else apply(step);
   };
 
   /* The select field: the page's own options, the property, what is drawn and which choice is on. */
@@ -306,9 +344,17 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   let waiting: string | undefined;
   let left = false;
   let marked = new Map<string, number>();
+  /* What the page or the browser did that a faulty part gets wrong later. */
+  let gone = false;
+  let unhidden = false;
+  let restored = false;
+  let throughForm = false;
+  let pendingReset = false;
+  let startTouched = false;
+  let hadChoices = false;
 
   const choices = (): Choice[] => {
-    if (!scripted) return [];
+    if (!scripted || gone) return [];
     const own = is('does not take the options of the page') ? [] : ownFollowed;
     const given = is('does not take the options property') ? undefined : property;
     if (!given) return own;
@@ -317,7 +363,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   };
   const draw = () => {
     const before = drawn;
-    drawn = choices().map((choice, place) => {
+    drawn = choices().filter((c) => !(c.hidden && is('does not start at a hidden option'))).map((choice, place) => {
       const same = before.find((d) => d.value === choice.value && d.label === choice.label);
       const sameValue = before.find((d) => d.value === choice.value);
       const old = is('builds every choice anew') ? undefined
@@ -390,7 +436,12 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   let given: ValueWords | null = spec.valueText ?? null;
   let note = '';
   let said: string | null = null;
-  let pull: { from: number } | null = null;
+  /* `held`: the limits the input keeps while the pull goes on. */
+  type Limits = { min: string | null; max: string | null };
+  let pull: { from: number; held?: Limits } | null = null;
+  let stuck: Limits | undefined;
+  let wordWarnings = 0;
+  const limitsNow = (): Limits => ({ min: attr('min') ?? null, max: attr('max') ?? null });
   /* What a faulty part goes on keeping after a limit has moved. */
   let keepOver = false;
   let keepSteps = false;
@@ -419,6 +470,16 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     if (!given) return null;
     const made = given.made;
     let out: string;
+    if (given.broken) {
+      if (is('warns at every value about words it cannot use')) wordWarnings++;
+      else if (!is('does not warn about words it cannot use')) wordWarnings = 1;
+      if (is('keeps the words of before when the function fails')) return said;
+      if (is('tells nothing when the function fails')) return '';
+      if (given.broken !== 'throws' && is('shows what the function gives though it is no text')) {
+        return given.broken === 'nothing' ? 'undefined' : '7';
+      }
+      return null;
+    }
     if (made) {
       const got: number | string = is('gives the function the value as text') ? String(n) : n;
       out = `${made.before}${(got as number) + made.add}${made.after}${made.noted ? note : ''}`;
@@ -508,7 +569,10 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       readerMoves(next, 'key');
       changeSent();
     } else if (step.do === 'take') {
-      if (!stopped) pull = { from: current };
+      if (!stopped) pull = { from: current, held: limitsNow() };
+    } else if (step.do === 'secondFinger') {
+      if (pull && is('lets a held back limit in when a second finger lifts')) pull.held = undefined;
+      if (is('ends the pull at a second finger')) pull = null;
     } else if (step.do === 'move') {
       if (!pull) return;
       const to = step.to === 'start' ? lowest() : step.to === 'end' ? highest() : allowed(Number(step.to));
@@ -520,6 +584,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
         if (is('sends input only when a pull ends')) send('input');
         if (!is('sends change for each value of a pull')) changeSent();
       }
+      if (pull && is('keeps holding a limit after the reader lets go')) stuck = pull.held;
       pull = null;
     } else if (step.do === 'set') {
       if (!is('does not show the value the page sets')) wanted = Number(step.value);
@@ -531,7 +596,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
         return;
       }
       if (step.valueText === null && is('keeps the words that were taken away')) return;
-      if (given && step.valueText && is('does not take a plain text set anew')) return;
+      if (given && step.valueText?.text !== undefined && is('does not take a plain text set anew')) return;
       given = step.valueText!;
       refresh('words');
     } else if (step.do === 'setNote') note = step.text!;
@@ -545,6 +610,10 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       apply(step);
       if (step.do !== 'change') return;
       if (is('builds the input anew when words change')) wanted = null;
+      /* The `value` setting counts like the property. */
+      const newValue = 'value' in step.attributes! && !is('does not follow the value setting once it is in the page');
+      if (newValue) wanted = attr('value') === undefined ? null : Number(attr('value'));
+      if (newValue && is('cuts a value to the limit of before')) settleNumber();
       const moved = lowest() !== min || highest() !== max;
       if (!moved && !('step' in step.attributes!)) return;
       if (highest() > max && is('moves the value to the end when max grows')) wanted = highest();
@@ -589,6 +658,11 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   };
   const choicesAnew = () => {
     draw();
+    if (restored) {
+      restored = false;
+      on = null;
+      intent = { from: 'start' };
+    }
     settle(true);
     if (is('sends events when the page sets the choices')) {
       send('input');
@@ -598,7 +672,12 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   };
   if (isSelect) {
     draw();
-    settle(false);
+    if (spec.optionsFirst && is('keeps the start it took before all settings were given')) {
+      const all = attributes;
+      attributes = { ...all, value: null, placeholder: null };
+      settle(false);
+      attributes = all;
+    } else settle(false);
   }
 
   /** A text as a faulty part hands it on: cut at one of its ends. */
@@ -794,7 +873,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   const empty = () => (isSelect ? on === null : content === '');
   /** A required choice that is left out, once the reader has left the field. */
   const missingChoice = () => isSelect && has('required') && on === null
-    && (left || is('calls an empty required field wrong at once'))
+    && (left || askedByPage || is('calls an empty required field wrong at once'))
     && !is('does not call a required choice wrong after it was left');
   const ownWords = () => {
     if (temporal && typing) return undefined;
@@ -870,7 +949,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     if (isArea && left && has('required') && empty()) {
       return !is('does not call an empty required field wrong after it was left');
     }
-    if (has('required') && empty()) return is('calls an empty required field wrong at once');
+    if (has('required') && empty()) return askedByPage || is('calls an empty required field wrong at once');
     return isNumber && content === '' && is('calls an empty number field wrong');
   };
   const invalid = () => {
@@ -1115,6 +1194,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       all.push({ label: attr('placeholder')!, value: '' });
     }
     for (const d of drawn) {
+      if (d.hidden && !is('offers a hidden option')) continue;
       const entry = { label: inList(d.label), value: d.value, ...(d.off ? { off: true } : {}) };
       if (!d.group || is('drops the groups')) {
         all.push(entry);
@@ -1142,13 +1222,18 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
   };
   /** The words of the page's own options that are seen or told beside the control and its list. */
   const stray = () => {
-    const bare = is('leaves the options of the page seen and told')
+    const bare = is('leaves the options of the page seen and told') || gone || unhidden
       || (!scripted && is('shows the options of the page until its script has run'));
     return bare ? ownPage.map((c) => c.label) : [];
   };
   const longChoice = () => spec.room === 'narrow' && drawn.some((d) => d.label.length > 30);
   const longLabel = () => spec.room === 'narrow' && (attr('label')?.length ?? 0) > 30;
   const longWords = () => isSlider && spec.room === 'narrow' && shownValue().length > 30;
+
+  const otherWarning = () => labelWarning() || valueWarning
+    || (isSelect && has('readonly') && !is('does not warn about readonly on a select'))
+    || (isSlider && has('required') && !is('does not warn about required on a slider'))
+    || (isSlider && has('readonly') && !is('does not warn about readonly on a slider'));
 
   /** What a driver would read from this field now. */
   const observe = (): Record<string, unknown> => ({
@@ -1159,10 +1244,8 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     name: name(),
     labelSeen: labelSeen(),
     focused,
-    warned: labelWarning() || valueWarning
-      || (isSelect && has('readonly') && !is('does not warn about readonly on a select'))
-      || (isSlider && has('required') && !is('does not warn about required on a slider'))
-      || (isSlider && has('readonly') && !is('does not warn about readonly on a slider')),
+    warned: otherWarning() || wordWarnings > 0,
+    warnings: (otherWarning() ? 1 : 0) + wordWarnings,
     native: !is('draws its own list in place of the platform select'),
     shown: shownWords(),
     list: list(),
@@ -1176,7 +1259,12 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     selected: content.slice(caret, until ?? caret),
     pageSelection: is('tells the page no selection') ? [0, 0] : [caret, until ?? caret],
     fieldSideways: longWord() && is('lets a long word scroll the field sideways'),
-    widthChanged: widened,
+    widthChanged: widened
+      || (readerTyped && spec.place === 'cell' && is('lets the text set the width in a table cell'))
+      || (readerTyped && spec.place === 'row' && is('lets the text set the width in a shared row')),
+    asWideAsText: !(spec.place === 'cell' && is('makes a text area narrower than a text field in a table cell'))
+      && !(spec.place === 'row' && is('makes a text area narrower than a text field in a shared row')),
+    formChecks: [...formChecks],
     sideways: (longWord() && is('lets a long word widen the page'))
       || (longChoice() && is('lets a long choice widen the page'))
       || (longLabel() && is('lets a long label widen the page'))
@@ -1225,7 +1313,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     if (step.do === 'choose') {
       if (!scripted || !usable() || (has('readonly') && is('lets readonly stop the choice'))) return true;
       focused = 'field';
-      const choice = drawn.find((d) => inList(d.label) === step.words);
+      const choice = drawn.find((d) => inList(d.label) === step.words && (!d.hidden || is('offers a hidden option')));
       if (!choice && step.words === attr('placeholder') && is('lets the placeholder be picked again')) {
         intent = { from: 'reader' };
         take(null);
@@ -1238,7 +1326,18 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       take(choice.value);
       readerTyped = true;
       readerSends(step.by);
-    } else if (step.do === 'set') {
+    } else if (step.do === 'browserPutsBack') {
+      const back = String(step.value);
+      take(back);
+      waiting = undefined;
+      readerTyped = true;
+      intent = is('takes what the browser puts back as set by the page') ? { from: 'page', value: back } : { from: 'reader' };
+      if (is('forgets at the next change what the browser put back')) {
+        intent = { from: 'start' };
+        restored = true;
+      }
+    } else if (step.do === 'set' || step.do === 'setThroughForm') {
+      if (step.do === 'setThroughForm') throughForm = true;
       if (!is('does not show the value the page sets')) {
         const wanted = String(step.value);
         intent = { from: 'page', value: wanted };
@@ -1267,12 +1366,30 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       ownPage = ownPage.map(reworded);
       ownFollowed = ownFollowed.map(reworded);
       choicesAnew();
+    } else if (step.do === 'rewriteOwn') {
+      const before = ownFollowed;
+      ownPage = [...step.choices!];
+      let next = [...ownPage];
+      if (is('does not follow an option that the page adds')) {
+        next = next.filter((c) => before.some((b) => b.value === c.value));
+      }
+      if (is('does not follow an option that the page removes')) {
+        next = [...next, ...before.filter((b) => !ownPage.some((c) => c.value === b.value))];
+      }
+      ownFollowed = is('does not follow content written anew') ? before : next;
+      gone = is('loses its control when the content is written anew');
+      unhidden = is('leaves the content written anew seen and told');
+      choicesAnew();
     } else if (step.do === 'reset') {
       if (is('keeps the choice when the form is reset')) return true;
       intent = { from: 'start' };
       waiting = undefined;
       on = null;
       settle(false);
+      if (is('shows the first choice until the turn after a reset')) {
+        take(drawn.find((d) => !d.off)?.value ?? null);
+        pendingReset = true;
+      }
       if (is('sends events when the form is reset')) {
         send('input');
         send('change');
@@ -1284,6 +1401,18 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
       settle(false);
     } else {
       if (step.do === 'leave' && focused === 'field') left = true;
+      if (step.do === 'change') {
+        if ('value' in step.attributes! || 'placeholder' in step.attributes!) startTouched = true;
+        if (restored || (throughForm && is('loses at the next change what the page set through the form'))) {
+          apply(step);
+          restored = false;
+          throughForm = false;
+          intent = { from: 'start' };
+          on = null;
+          settle(false);
+          return true;
+        }
+      }
       if (step.do === 'change' && is('builds the input anew when words change')) {
         intent = { from: 'start' };
         on = null;
@@ -1305,12 +1434,32 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
 
   return {
     apply: (step: Step) => {
-      if (isSlider) applySlider(step);
+      if (step.do === 'checkForm') {
+        formChecks.push(validInput() || is('says that the check passes'));
+        if (is('takes a check by the page for a try to send')) askedByPage = true;
+      } else if (isSlider) applySlider(step);
       else if (!(isSelect && applySelect(step))) apply(step);
+      if (step.do === 'change' && readerPick !== null && is('puts the choice of the reader back at the next change of a setting')) {
+        if (isSelect) take(readerPick);
+        else content = readerPick;
+      }
       fit(reasons[step.do] ?? 'typed');
       if (is('warns at once about a value that is not there')) warn();
     },
     endOfTurn: () => {
+      /* The settings of the start that came in one turn with the first choices count as if they came before them. */
+      if (isSelect && startTouched && !hadChoices && intent.from === 'start'
+        && !is('keeps the start it took before all settings were given')) {
+        on = null;
+        settle(false);
+      }
+      if (pendingReset) {
+        pendingReset = false;
+        on = null;
+        settle(false);
+      }
+      startTouched = false;
+      hadChoices = drawn.length > 0;
       settleNumber();
       warn();
     },
@@ -1318,7 +1467,7 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     name,
     value,
     invalid,
-    limits: () => ({ min: attr('min') ?? null, max: attr('max') ?? null }),
+    limits: () => stuck ?? pull?.held ?? limitsNow(),
     setLimit: (which: 'min' | 'max', text: string) => {
       attributes = { ...attributes, [which]: text };
     },
@@ -1357,13 +1506,17 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     };
   };
 
+  const note = (step: Step) => {
+    const now = observe();
+    readings.push(Object.fromEntries(step.of!.map((k) => [k, now[k]])));
+  };
   for (const step of steps.slice(1)) {
-    if (step.do === 'read') {
-      const now = observe();
-      readings.push(Object.fromEntries(step.of!.map((k) => [k, now[k]])));
-    } else {
+    if (step.do === 'read') note(step);
+    else {
       for (const one of step.do === 'together' ? step.steps! : [step]) {
-        fields[(one.field ?? 1) - 1].apply(one);
+        /* A `read` in one turn with other steps notes at that very moment. */
+        if (one.do === 'read') note(one);
+        else fields[(one.field ?? 1) - 1].apply(one);
         couple();
       }
       endOfTurn();

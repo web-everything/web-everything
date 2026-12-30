@@ -7,7 +7,9 @@ import type { ConformanceStep, ConformanceVectorSuite } from './schema.js';
 const contract = '@webeverything/radio-group';
 
 type Attributes = Record<string, string | boolean | null>;
-type Choice = { value: string; label: string; help?: string; group?: string; disabled?: boolean; selected?: boolean };
+type Choice = {
+  value: string; label: string; help?: string; group?: string; disabled?: boolean; selected?: boolean; hidden?: boolean;
+};
 
 const apple: Choice = { value: 'a', label: 'Apple' };
 const banana: Choice = { value: 'b', label: 'Banana' };
@@ -41,9 +43,12 @@ const tab: ConformanceStep = { do: 'tab' };
 const shiftTab: ConformanceStep = { do: 'shiftTab' };
 const pressLabel: ConformanceStep = { do: 'pressLabel' };
 const send: ConformanceStep = { do: 'send' };
+const checkForm: ConformanceStep = { do: 'checkForm' };
 const reset: ConformanceStep = { do: 'reset' };
 const mark: ConformanceStep = { do: 'mark' };
-const key = (name: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'Space' | 'Tab' | 'ShiftTab'): ConformanceStep => (
+const key = (
+  name: 'ArrowUp' | 'ArrowDown' | 'ArrowLeft' | 'ArrowRight' | 'Space' | 'Enter' | 'Tab' | 'ShiftTab',
+): ConformanceStep => (
   { do: 'key', key: name });
 const choose = (words: string, at?: 'help' | 'beside'): ConformanceStep => ({ do: 'choose', words, ...(at ? { at } : {}) });
 const change = (attributes: Attributes): ConformanceStep => ({ do: 'change', attributes });
@@ -54,6 +59,11 @@ const together = (...steps: ConformanceStep[]): ConformanceStep => ({ do: 'toget
 const addOwn = (choice: Choice): ConformanceStep => ({ do: 'addOwn', choice });
 const removeOwn = (words: string): ConformanceStep => ({ do: 'removeOwn', words });
 const rewordOwn = (words: string, to: string): ConformanceStep => ({ do: 'rewordOwn', words, to });
+const rewriteOwn = (...choices: Choice[]): ConformanceStep => ({ do: 'rewriteOwn', choices });
+const browserPutsBack = (value: string): ConformanceStep => ({ do: 'browserPutsBack', value });
+const setThroughForm = (value: string): ConformanceStep => ({ do: 'setThroughForm', value });
+const date: Choice = { value: 'd', label: 'Date' };
+const unlisted: Choice = { value: 'n', label: 'None yet', hidden: true, selected: true };
 
 const field = (id: string, steps: ConformanceStep[], expect: Record<string, unknown>) => {
   const deep = Object.keys(expect).filter((k) => typeof expect[k] === 'object' && expect[k] !== null);
@@ -191,7 +201,43 @@ export const radioGroupSuite: ConformanceVectorSuite = {
       stillThere: ['Banana', 'Cherry'], events: [], stray: [],
     }),
 
+    field('own-content-written-anew', [
+      group(), choose('Banana'), read('value'), rewriteOwn(date, banana, apple), read('value', 'on', 'list', 'stray'),
+      choose('Date'),
+    ], {
+      readings: [{ value: 'b' }, { value: 'b', on: ['Banana'], list: listed(date, banana, apple), stray: [] }],
+      ...chosen('d', 'Date'), sent: { fruit: 'd' }, events: [...once, ...once],
+    }),
+    field('own-content-written-anew-without-the-choice', [
+      group({ value: 'c' }), choose('Banana'), read('value'), rewriteOwn(apple, cherry, date),
+      read('value', 'on', 'list', 'stray'), choose('Date'),
+    ], {
+      readings: [{ value: 'b' }, { value: 'c', on: ['Cherry'], list: listed(apple, cherry, date), stray: [] }],
+      ...chosen('d', 'Date'), sent: { fruit: 'd' }, events: [...once, ...once],
+    }),
+    field('hidden-option-is-the-start', [
+      group({}, { own: [apple, unlisted, banana] }), read('value', 'on', 'seenOn', 'sent', 'list'), choose('None yet'),
+      choose('Banana'),
+    ], {
+      readings: [{ value: 'n', on: [], seenOn: [], sent: { fruit: 'n' }, list: listed(apple, banana) }],
+      ...chosen('b', 'Banana'), list: listed(apple, banana), events: once,
+    }),
+
     // RG-3: the start
+    field('start-with-the-options-set-first', [group({ value: 'b' }, { options: fruit, optionsFirst: true })], {
+      ...chosen('b', 'Banana'), sent: { fruit: 'b' },
+    }),
+    field('start-with-settings-in-one-turn', [
+      group({}, {}), read('value'), together(offer(...fruit), change({ value: 'b' })),
+    ], {
+      readings: [{ value: null }], ...chosen('b', 'Banana'), sent: { fruit: 'b' }, list: listed(apple, banana, cherry),
+    }),
+    field('reset-and-read-in-one-turn', [
+      group({ value: 'b' }), choose('Cherry'), read('value', 'sent'), together(reset, read('value', 'sent')),
+    ], {
+      readings: [{ value: 'c', sent: { fruit: 'c' } }, { value: 'b', sent: { fruit: 'b' } }],
+      ...chosen('b', 'Banana'), events: once,
+    }),
     field('nothing-on-at-the-start', [group()], { ...chosen(null), sent: {}, warned: false }),
     field('nothing-on-when-choices-come', [group({}, {}), read('value', 'sent'), offer(apple, banana)], {
       readings: [{ value: null, sent: {} }], ...chosen(null), sent: {},
@@ -273,6 +319,19 @@ export const radioGroupSuite: ConformanceVectorSuite = {
       group({}, { options: fruit }), focus, key('ArrowDown'), mark, offer({ value: 'd', label: 'Date' }, ...fruit),
     ], { stillThere: ['Apple', 'Banana', 'Cherry'], value: 'b', focused: 'Banana' }),
 
+    field('browser-puts-back', [
+      group({ value: 'a' }, { options: fruit }), browserPutsBack('c'), change({ help }), read('value', 'on', 'sent'),
+      offer(...fruit, date), read('value', 'on'), offer(apple, banana),
+    ], {
+      readings: [{ value: 'c', on: ['Cherry'], sent: { fruit: 'c' } }, { value: 'c', on: ['Cherry'] }],
+      ...chosen('a', 'Apple'), warned: false,
+    }),
+    field('value-set-through-the-form', [
+      group({ value: 'a' }), setThroughForm('b'), read('value', 'on'), change({ help }),
+    ], {
+      readings: [{ value: 'b', on: ['Banana'] }], ...chosen('b', 'Banana'), sent: { fruit: 'b' }, events: [],
+    }),
+
     // RG-5: keys
     field('tab-goes-to-the-one-that-is-on', [group({ value: 'b' }), tab], { focused: 'Banana', events: [] }),
     field('tab-goes-to-the-first-when-none-is-on', [group(), tab], { focused: 'Apple', ...chosen(null), events: [] }),
@@ -323,6 +382,34 @@ export const radioGroupSuite: ConformanceVectorSuite = {
     field('script-sends-no-events', [
       group({ value: 'a' }, { options: fruit }), set('b'), read('value'), offer(apple, cherry), set('c'), reset,
     ], { readings: [{ value: 'b' }], value: 'a', events: [] }),
+
+    // RG-5: Enter
+    field('enter-sends-with-a-required-choice-on', [group({ required: true, value: 'b' }), tab, key('Enter')], {
+      submits: true, sent: { fruit: 'b' }, ...chosen('b', 'Banana'), events: [], focused: 'Banana',
+    }),
+    field('enter-sends-with-nothing-on-and-nothing-required', [group(), tab, key('Enter')], {
+      submits: true, sent: {}, ...chosen(null), events: [], focused: 'Apple',
+    }),
+    field('enter-does-not-send-a-required-group-with-nothing-on', [group({ required: true }), tab, key('Enter')], {
+      submits: false, invalid: true, text: [missing], ...chosen(null), events: [], focused: 'Apple',
+    }),
+    field('tab-stops-when-a-hidden-option-is-the-start', [group({}, { own: [unlisted, off(apple), banana] }), tab], {
+      focused: 'Banana', value: 'n', on: [], events: [],
+    }),
+
+    // RG-1: read-only takes nothing from required; a check by the page; the page's own listener
+    field('required-with-read-only-is-not-sent', [group({ required: true, readonly: true }), send], {
+      submits: false, warned: true, value: null, valid: false, checkPasses: false, invalid: true,
+    }),
+    field('check-by-the-page-shows-nothing', [group({ required: true }), checkForm], {
+      formChecks: [false], invalid: false, noText: [missing], notSaid: [missing], announced: [],
+    }),
+    field('value-set-back-by-a-listener-of-the-page', [
+      group({ value: 'a' }, { own: fruit, setsBack: 'a' }), choose('Banana'), read('value', 'on'), change({ help }),
+    ], {
+      readings: [{ value: 'a', on: ['Apple'] }], ...chosen('a', 'Apple'), sent: { fruit: 'a' }, events: once,
+      text: [help],
+    }),
 
     // RG-7: look, and two groups
     field('one-under-the-other', [group()], { stacked: true }),

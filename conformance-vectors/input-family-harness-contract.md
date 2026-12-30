@@ -35,6 +35,10 @@ platform's own control for several lines is meant. A **line** of its height is o
   that `part` and those `attributes` follows the first, in the same form, and the page puts both in one group that it
   names with the words of `group`. A later step with `field: 2` is for the second field, any other for the first.
 - `focus`: move the keyboard focus to the input. `leave`: move the focus from the field to something else.
+- In `render`, for a text field and a select field: `setsBack` is a text. The page listens for `input` on the field and,
+  each time, inside that listener, sets `value` to it.
+- `checkForm`: the page asks the form's own check without telling the reader, as a page does at each `input` of another
+  field (web: `form.checkValidity()`).
 - `pressLabel`: press the words of the label with a pointer.
 - `type`: the reader types that text where the cursor is, one key at a time, in the input.
 - `caret`: the reader puts the cursor after that many characters.
@@ -62,7 +66,9 @@ ended, so that what a field does at the end of a turn is done.
 - In `render`: `own` is the page's own options, in order, written inside the field before it is connected; choices
   that carry the same `group` and stand together are written as one option group with those words; `disabled` is an option
   that is off, `selected` one that the page marks as selected. `options` is the property `options`, set before the
-  field is connected. Without either the field starts with no choices. `room: "narrow"`: the field stands in a place,
+  field is connected. With `optionsFirst: true` the page sets `options` first and then the settings of `attributes`,
+  one after the other, all before the field is connected. An own option with `hidden` is written as an option that the
+  platform does not offer (`<option hidden>`). Without either the field starts with no choices. `room: "narrow"`: the field stands in a place,
   in a window of the same width, that is much narrower than the longest words of the case need (320 CSS pixels, or the
   platform's small screen; a driver makes sure that the long words do not fit in it). `script: "not run"`: the page is
   drawn with the field and its own options, and the code that makes the field work has not run yet.
@@ -76,7 +82,16 @@ ended, so that what a field does at the end of a turn is done.
 - `setOptions`: the page sets the property `options`.
 - `addOwn`: the page adds `choice` as an own option after the last one. `removeOwn`: it takes away the own option
   with those `words`. `rewordOwn`: it changes the words of that option to `to`.
-- `together`: the `steps` in it are done in one turn of the page, in order, without waiting between them.
+- `rewriteOwn`: the page writes all of the field's content anew, at once, with `choices` as its own options, as in
+  `render` (web: `innerHTML` or `replaceChildren` on the field).
+- `browserPutsBack`: the reader has chosen the choice of `value` on an earlier visit of this page, went to another page
+  and now comes back (Back): the page is drawn anew as by `render`, and the browser itself puts that choice back. A
+  driver whose browser does not do this, or that keeps the whole page alive instead, reports the case as incomplete,
+  naming `browserPutsBack`.
+- `setThroughForm`: the page sets the value to `value` through the form's entry of the field's name, not through the
+  field (web: `form.elements.fruit.value = 'b'`). **Web only.**
+- `together`: the `steps` in it are done in one turn of the page, in order, without waiting between them. A `read`
+  among them notes at that very moment.
 - `reset`: the form is reset, as by its reset button.
 - `mark`: the driver keeps hold of the elements that draw the choices now.
 
@@ -87,7 +102,9 @@ ended.
   property `valueText`, set before it is connected: `{ text }` is that text; `{ made: { before, add, after, noted } }`
   is a function that the page writes, which takes the value it is given, adds `add` to it with the language's own plus,
   and returns `before`, the sum and `after` joined; with `noted` it also appends the page's note, which is empty at
-  first. It does no conversion of its own, so that a value given as a text shows. `direction: "rtl"`: the page is
+  first. It does no conversion of its own, so that a value given as a text shows. `{ broken }` is a function that the
+  page writes and that the slider cannot use: with `throws` it throws an error, with `nothing` it returns nothing, with
+  `number` it returns the number 7. `direction: "rtl"`: the page is
   written from right to left. `scheme: "dark"`: the page is dark. `room: "narrow"` is as for a select field.
 - `setValueText`: the page sets the property `valueText` to that, in the forms of `render`; `null` takes the words
   away (the property is set to nothing). With `same: true` it sets the very same value once more, the same function
@@ -98,6 +115,10 @@ ended.
   the lowest value the slider allows now, `end` the other. `letGo`: the pointer lets go. A driver finds the place from
   what is drawn: the two ends of the thumb's way, and the share of it that the value has. It takes the values of the
   cases, which are allowed ones, and reports a case as incomplete, naming `move`, when it cannot put the thumb there.
+- `secondFinger`: while the pointer of `take` still holds (here a finger on a touch screen), a second finger is put down
+  elsewhere on the page, away from the slider, and lifted. A driver first tries the platform's own range input: where a
+  limit that changes during a pull does not cut that pull off, a part need hold nothing back, and the driver reports the
+  case as incomplete, naming `secondFinger`, as does a driver that cannot do the step.
 - `together` and `reset` are as for a select field.
 
 Text areas. After every step, and after `render`, the driver waits until the field is drawn and its height is settled.
@@ -106,7 +127,10 @@ A driver that cannot set up or do one of these as said reports the case as incom
 - In `render`: `between` is text that the page writes between the field's opening and its end. `folds` is a number:
   the place of the field is as wide as makes the long line of the case (its value or its placeholder) take exactly that
   many lines on the screen, with the typeface the page starts with. A shorter line of a case takes one line.
-  `room: "narrow"` is as for a select field.
+  `room: "narrow"` is as for a select field. `place: "cell"`: the field stands in the first of the two cells of a table
+  of one row that has the width of the page, with one short word in the second and no width set on either. `place: "row"`:
+  the field stands beside one short word in a row that shares its width between the two, neither with a width of its own
+  (web: a flex row).
 - `type` in a text area: a line break in `text` is the Enter key.
 - `key` in a text area: `Enter`, `Tab` or `PageDown`, pressed in the input that has the focus.
 - `set` in a text area: the text is given as it is, with its `\r` and `\n`.
@@ -138,6 +162,7 @@ in the expected order, the entries for which the key holds.
 | `labelSeen` | whether the words of a label are seen |
 | `focused` | what has the focus: `field` for the input, `less`, `more`, or `null` for nothing in the field |
 | `warned` | whether the developer has been given a warning about this field since it was built |
+| `warnings` | how many warnings the developer has been given about this field since it was built, each one counted, also when the words are the same |
 | `text` | the entries that the words around the input contain, as seen |
 | `noText` | the entries that the words around the input do not contain |
 | `seenBelow` | the entries that are seen under the input |
@@ -187,6 +212,8 @@ in the expected order, the entries for which the key holds.
 | `pageSelection` | the two numbers that the page reads from the field itself as the start and the end of the selection, counted in characters of `value`; with nothing selected both are the place of the cursor. Web: `selectionStart` and `selectionEnd` |
 | `fieldSideways` | whether what is inside the input can be scrolled sideways, measured on what is drawn |
 | `widthChanged` | whether the input is now wider or narrower than when the field was first drawn, measured on what is drawn |
+| `asWideAsText` | whether the input, both as first drawn and now, is at least as wide as the input of a text field with the same label and name that stands in the same place on a page just like this one (the driver builds that page too); widths measured on what is drawn and rounded to whole units of the screen |
+| `formChecks` | for each `checkForm` step in order, whether the form's check passed |
 
 Inside `readings`: a key of the table as said there; `badInput` is what the validity that the field passes on says of
 an entry that is no number, or no whole day or time; `atEnd` is which of `less` and `more` say that they can do
@@ -202,7 +229,7 @@ written as a word (`March`; `März` on a `de` page, `มีนาคม` on a `t
 with a key that a driver cannot read is reported as incomplete, with the name of each such key, and never as passed. A
 platform may itself tell that an empty required field is wrong; a driver reports what it reads.
 
-`lines`, `scrollsInside`, `scrolled`, `selected`, `fieldSideways`, `widthChanged`, `stretch`, `folds` and
+`lines`, `scrollsInside`, `scrolled`, `selected`, `fieldSideways`, `widthChanged`, `asWideAsText`, `stretch`, `folds` and
 `typefaceArrives` need a real browser or a screen. **Web only:** `pageSelection` and the `inputType` of a text area, which
 is `textarea`.
 
@@ -1314,6 +1341,181 @@ MUST pass every case for which it has no line. The case names are short for `inp
 | does not pass on the cursor place that the page sets | `area-page-sets-the-cursor` | `readings` `typed` |
 | lets a long word widen the page | `area-long-word-wraps` | `sideways` `inPlace` |
 | lets a long word scroll the field sideways | `area-long-word-wraps` | `fieldSideways` |
+| sends the value under another name | `select-content-written-anew` | `sent` |
+| sends the value under another name | `select-content-written-anew-without-the-choice` | `sent` |
+| sends the value under another name | `select-reset-and-read-in-one-turn` | `readings` |
+| sends the value under another name | `select-browser-puts-back` | `readings` |
+| says that the check passes | `select-start-with-the-options-set-first` | `checkPasses` |
+| says that the check passes | `select-start-with-settings-in-one-turn` | `checkPasses` |
+| sends events when the page sets the value | `select-value-set-through-the-form` | `events` |
+| does not show the value the page sets | `select-value-set-through-the-form` | `readings` `value` `shown` `sent` |
+| sends no change event | `select-content-written-anew` | `events` |
+| sends no change event | `select-content-written-anew-without-the-choice` | `events` |
+| sends no change event | `select-hidden-option-is-the-start` | `events` |
+| sends no change event | `select-reset-and-read-in-one-turn` | `events` |
+| sends no change event | `slider-words-function-that-throws` | `events` |
+| sends no change event | `slider-words-function-that-gives-nothing` | `events` |
+| sends no change event | `slider-words-function-that-gives-no-text` | `events` |
+| sends no change event | `slider-second-finger-during-a-pull` | `events` |
+| sends change twice | `select-content-written-anew` | `events` |
+| sends change twice | `select-content-written-anew-without-the-choice` | `events` |
+| sends change twice | `select-hidden-option-is-the-start` | `events` |
+| sends change twice | `select-reset-and-read-in-one-turn` | `events` |
+| sends change twice | `slider-words-function-that-throws` | `events` |
+| sends change twice | `slider-words-function-that-gives-nothing` | `events` |
+| sends change twice | `slider-words-function-that-gives-no-text` | `events` |
+| sends change twice | `slider-second-finger-during-a-pull` | `events` |
+| builds the input anew when words change | `select-browser-puts-back` | `readings` |
+| builds the input anew when words change | `select-value-set-through-the-form` | `value` `shown` `sent` |
+| builds the input anew when words change | `slider-value-setting-before-max-in-one-turn` | `value` |
+| builds the input anew when words change | `slider-second-finger-during-a-pull` | `readings` |
+| reads an empty field as 0 | `select-start-with-the-options-set-first` | `value` |
+| reads an empty field as 0 | `select-start-with-settings-in-one-turn` | `readings` `value` |
+| does not take the arrow keys | `slider-words-function-that-throws` | `value` `told` `shownValue` `events` |
+| does not take the arrow keys | `slider-words-function-that-gives-nothing` | `value` `told` `shownValue` `events` |
+| does not take the arrow keys | `slider-words-function-that-gives-no-text` | `value` `told` `shownValue` `events` |
+| does not take a limit that the page changes | `slider-max-then-value-setting-in-one-turn` | `value` `limits` |
+| does not take a limit that the page changes | `slider-value-setting-before-max-in-one-turn` | `value` `limits` |
+| does not take a limit that the page changes | `slider-value-setting-in-a-later-turn` | `value` `limits` |
+| does not take a limit that the page changes | `slider-second-finger-during-a-pull` | `limits` |
+| does not take the options property | `select-start-with-settings-in-one-turn` | `list` |
+| does not take the options property | `select-browser-puts-back` | `readings` `value` `shown` |
+| does not take the options of the page | `select-content-written-anew` | `readings` `value` `shown` `sent` `events` |
+| does not take the options of the page | `select-content-written-anew-without-the-choice` | `readings` `value` `shown` `sent` `events` |
+| does not take the options of the page | `select-hidden-option-is-the-start` | `readings` `value` `shown` `list` `events` |
+| does not take the options of the page | `select-reset-and-read-in-one-turn` | `readings` `value` `shown` `events` |
+| does not take the options of the page | `select-value-set-through-the-form` | `readings` `value` `shown` `sent` |
+| leaves the options of the page seen and told | `select-content-written-anew` | `readings` |
+| leaves the options of the page seen and told | `select-content-written-anew-without-the-choice` | `readings` |
+| does not follow an option that the page adds | `select-content-written-anew` | `readings` `value` `shown` `sent` `events` |
+| does not follow an option that the page adds | `select-content-written-anew-without-the-choice` | `readings` `value` `shown` `sent` `events` |
+| does not follow an option that the page removes | `select-content-written-anew` | `readings` |
+| does not follow an option that the page removes | `select-content-written-anew-without-the-choice` | `readings` |
+| takes the first choice though there is a placeholder | `select-start-with-the-options-set-first` | `value` `shown` `sent` `checkPasses` |
+| takes the first choice though there is a placeholder | `select-start-with-settings-in-one-turn` | `value` `shown` `sent` `checkPasses` |
+| reads no choice as an empty text | `select-start-with-the-options-set-first` | `value` |
+| reads no choice as an empty text | `select-start-with-settings-in-one-turn` | `readings` `value` |
+| sends an empty text when no choice is on | `select-start-with-the-options-set-first` | `sent` |
+| sends an empty text when no choice is on | `select-start-with-settings-in-one-turn` | `sent` |
+| lets the placeholder be picked again | `select-start-with-settings-in-one-turn` | `list` |
+| does not show the placeholder in the control | `select-start-with-the-options-set-first` | `shown` |
+| does not show the placeholder in the control | `select-start-with-settings-in-one-turn` | `shown` |
+| keeps the choice when the form is reset | `select-reset-and-read-in-one-turn` | `readings` `value` `shown` |
+| sends events when the form is reset | `select-reset-and-read-in-one-turn` | `events` |
+| takes the first choice after the choices are set anew | `select-content-written-anew` | `readings` `events` |
+| takes the first choice after the choices are set anew | `select-content-written-anew-without-the-choice` | `readings` |
+| takes the first choice after the choices are set anew | `select-browser-puts-back` | `readings` |
+| keeps a choice that is gone | `select-content-written-anew-without-the-choice` | `readings` |
+| keeps a choice that is gone | `select-browser-puts-back` | `value` `shown` |
+| leaves no choice on when the choice of the reader is gone | `select-content-written-anew-without-the-choice` | `readings` |
+| leaves no choice on when the choice of the reader is gone | `select-browser-puts-back` | `value` `shown` |
+| sends events when the page sets the choices | `select-content-written-anew` | `events` |
+| sends events when the page sets the choices | `select-content-written-anew-without-the-choice` | `events` |
+| sends no input event for a choice | `select-content-written-anew` | `events` |
+| sends no input event for a choice | `select-content-written-anew-without-the-choice` | `events` |
+| sends no input event for a choice | `select-hidden-option-is-the-start` | `events` |
+| sends no input event for a choice | `select-reset-and-read-in-one-turn` | `events` |
+| reads the value of a slider as text | `slider-max-then-value-setting-in-one-turn` | `readings` `value` |
+| reads the value of a slider as text | `slider-value-setting-before-max-in-one-turn` | `readings` `value` |
+| reads the value of a slider as text | `slider-value-setting-in-a-later-turn` | `readings` `value` |
+| reads the value of a slider as text | `slider-words-function-that-throws` | `value` |
+| reads the value of a slider as text | `slider-words-function-that-gives-nothing` | `value` |
+| reads the value of a slider as text | `slider-words-function-that-gives-no-text` | `value` |
+| reads the value of a slider as text | `slider-second-finger-during-a-pull` | `readings` `value` |
+| cuts a value to the limit of before | `slider-value-setting-before-max-in-one-turn` | `value` |
+| does not show the words | `slider-words-function-that-throws` | `readings` |
+| does not show the words | `slider-words-function-that-gives-nothing` | `readings` |
+| does not show the words | `slider-words-function-that-gives-no-text` | `readings` |
+| tells the number though the page gives words | `slider-words-function-that-throws` | `readings` |
+| tells the number though the page gives words | `slider-words-function-that-gives-nothing` | `readings` |
+| tells the number though the page gives words | `slider-words-function-that-gives-no-text` | `readings` |
+| shows the number though the page gives words | `slider-words-function-that-throws` | `readings` |
+| shows the number though the page gives words | `slider-words-function-that-gives-nothing` | `readings` |
+| shows the number though the page gives words | `slider-words-function-that-gives-no-text` | `readings` |
+| tells nothing without words | `slider-words-function-that-throws` | `readings` `told` |
+| tells nothing without words | `slider-words-function-that-gives-nothing` | `readings` `told` |
+| tells nothing without words | `slider-words-function-that-gives-no-text` | `readings` `told` |
+| shows nothing without words | `slider-words-function-that-throws` | `readings` `shownValue` |
+| shows nothing without words | `slider-words-function-that-gives-nothing` | `readings` `shownValue` |
+| shows nothing without words | `slider-words-function-that-gives-no-text` | `readings` `shownValue` |
+| gives the function the value as text | `slider-words-function-that-throws` | `readings` |
+| gives the function the value as text | `slider-words-function-that-gives-nothing` | `readings` |
+| gives the function the value as text | `slider-words-function-that-gives-no-text` | `readings` |
+| sends change for each value of a pull | `slider-second-finger-during-a-pull` | `events` |
+| sends input only when a pull ends | `slider-second-finger-during-a-pull` | `events` |
+| sends events when the page changes a limit | `slider-max-then-value-setting-in-one-turn` | `events` |
+| sends events when the page changes a limit | `slider-value-setting-before-max-in-one-turn` | `events` |
+| sends events when the page changes a limit | `slider-value-setting-in-a-later-turn` | `events` |
+| sends events when the page changes a limit | `slider-second-finger-during-a-pull` | `events` |
+| moves the value to the end when max grows | `slider-value-setting-before-max-in-one-turn` | `value` |
+| moves the value to the end when max grows | `slider-second-finger-during-a-pull` | `readings` |
+| starts in the middle again when a limit changes | `slider-value-setting-before-max-in-one-turn` | `value` |
+| starts in the middle again when a limit changes | `slider-second-finger-during-a-pull` | `readings` |
+| drops the focus when a limit changes | `slider-second-finger-during-a-pull` | `focused` |
+| cuts a pull off when a limit changes | `slider-second-finger-during-a-pull` | `readings` `value` `events` |
+| does not follow content written anew | `select-content-written-anew` | `readings` `value` `shown` `sent` `events` |
+| does not follow content written anew | `select-content-written-anew-without-the-choice` | `readings` `value` `shown` `sent` `events` |
+| loses its control when the content is written anew | `select-content-written-anew` | `readings` `value` `shown` `sent` `events` |
+| loses its control when the content is written anew | `select-content-written-anew-without-the-choice` | `readings` `value` `shown` `sent` `events` |
+| leaves the content written anew seen and told | `select-content-written-anew` | `readings` |
+| leaves the content written anew seen and told | `select-content-written-anew-without-the-choice` | `readings` |
+| keeps the start it took before all settings were given | `select-start-with-the-options-set-first` | `value` `shown` `sent` `checkPasses` |
+| keeps the start it took before all settings were given | `select-start-with-settings-in-one-turn` | `value` `shown` `sent` `checkPasses` |
+| shows the first choice until the turn after a reset | `select-reset-and-read-in-one-turn` | `readings` |
+| forgets at the next change what the browser put back | `select-browser-puts-back` | `readings` |
+| takes what the browser puts back as set by the page | `select-browser-puts-back` | `value` `shown` `warned` |
+| loses at the next change what the page set through the form | `select-value-set-through-the-form` | `value` `shown` `sent` |
+| offers a hidden option | `select-hidden-option-is-the-start` | `readings` `value` `shown` `list` `events` |
+| does not start at a hidden option | `select-hidden-option-is-the-start` | `readings` |
+| does not follow the value setting once it is in the page | `slider-max-then-value-setting-in-one-turn` | `value` |
+| does not follow the value setting once it is in the page | `slider-value-setting-before-max-in-one-turn` | `value` |
+| does not follow the value setting once it is in the page | `slider-value-setting-in-a-later-turn` | `value` |
+| lets a held back limit in when a second finger lifts | `slider-second-finger-during-a-pull` | `readings` |
+| ends the pull at a second finger | `slider-second-finger-during-a-pull` | `readings` `value` `events` |
+| keeps holding a limit after the reader lets go | `slider-max-grows-during-a-pull` | `limits` |
+| keeps holding a limit after the reader lets go | `slider-max-falls-during-a-pull` | `limits` |
+| keeps holding a limit after the reader lets go | `slider-second-finger-during-a-pull` | `limits` |
+| keeps the words of before when the function fails | `slider-words-function-that-throws` | `readings` `told` `shownValue` |
+| keeps the words of before when the function fails | `slider-words-function-that-gives-nothing` | `readings` `told` `shownValue` |
+| keeps the words of before when the function fails | `slider-words-function-that-gives-no-text` | `readings` `told` `shownValue` |
+| tells nothing when the function fails | `slider-words-function-that-throws` | `readings` `told` `shownValue` |
+| tells nothing when the function fails | `slider-words-function-that-gives-nothing` | `readings` `told` `shownValue` |
+| tells nothing when the function fails | `slider-words-function-that-gives-no-text` | `readings` `told` `shownValue` |
+| shows what the function gives though it is no text | `slider-words-function-that-gives-nothing` | `readings` `told` `shownValue` |
+| shows what the function gives though it is no text | `slider-words-function-that-gives-no-text` | `readings` `told` `shownValue` |
+| does not warn about words it cannot use | `slider-words-function-that-throws` | `readings` `warnings` |
+| does not warn about words it cannot use | `slider-words-function-that-gives-nothing` | `readings` `warnings` |
+| does not warn about words it cannot use | `slider-words-function-that-gives-no-text` | `readings` `warnings` |
+| warns at every value about words it cannot use | `slider-words-function-that-throws` | `warnings` |
+| warns at every value about words it cannot use | `slider-words-function-that-gives-nothing` | `warnings` |
+| warns at every value about words it cannot use | `slider-words-function-that-gives-no-text` | `warnings` |
+| sends the value under another name | `value-set-back-by-a-listener-of-the-page` | `sent` |
+| sends the value under another name | `select-value-set-back-by-a-listener-of-the-page` | `sent` |
+| says that the check passes | `check-by-the-page-shows-nothing` | `formChecks` |
+| says that the check passes | `select-check-by-the-page-shows-nothing` | `formChecks` |
+| calls an empty required field wrong at once | `check-by-the-page-shows-nothing` | `invalid` |
+| calls an empty required field wrong at once | `select-check-by-the-page-shows-nothing` | `invalid` `noText` `notSaid` |
+| sends events when the page sets the value | `value-set-back-by-a-listener-of-the-page` | `events` |
+| sends events when the page sets the value | `select-value-set-back-by-a-listener-of-the-page` | `events` |
+| does not show the value the page sets | `value-set-back-by-a-listener-of-the-page` | `readings` `value` `typed` `sent` |
+| does not show the value the page sets | `select-value-set-back-by-a-listener-of-the-page` | `readings` `value` `shown` `sent` |
+| sends no change event | `select-value-set-back-by-a-listener-of-the-page` | `events` |
+| sends change twice | `select-value-set-back-by-a-listener-of-the-page` | `events` |
+| builds the input anew when words change | `value-set-back-by-a-listener-of-the-page` | `value` `typed` `sent` |
+| does not take the options of the page | `select-value-set-back-by-a-listener-of-the-page` | `readings` `value` `shown` `sent` `events` |
+| takes the first choice though there is a placeholder | `select-check-by-the-page-shows-nothing` | `formChecks` `shown` |
+| does not show the placeholder in the control | `select-check-by-the-page-shows-nothing` | `shown` |
+| sends no input event for a choice | `select-value-set-back-by-a-listener-of-the-page` | `readings` `value` `shown` `sent` `events` |
+| takes a check by the page for a try to send | `check-by-the-page-shows-nothing` | `invalid` |
+| takes a check by the page for a try to send | `select-check-by-the-page-shows-nothing` | `invalid` `noText` `notSaid` |
+| keeps the choice of the reader over what the page set at input | `value-set-back-by-a-listener-of-the-page` | `readings` `value` `typed` `sent` |
+| keeps the choice of the reader over what the page set at input | `select-value-set-back-by-a-listener-of-the-page` | `readings` `value` `shown` `sent` |
+| puts the choice of the reader back at the next change of a setting | `value-set-back-by-a-listener-of-the-page` | `value` `typed` `sent` |
+| puts the choice of the reader back at the next change of a setting | `select-value-set-back-by-a-listener-of-the-page` | `value` `shown` `sent` |
+| lets the text set the width in a table cell | `area-width-in-a-table-cell` | `widthChanged` |
+| lets the text set the width in a shared row | `area-width-in-a-shared-row` | `widthChanged` |
+| makes a text area narrower than a text field in a table cell | `area-width-in-a-table-cell` | `asWideAsText` |
+| makes a text area narrower than a text field in a shared row | `area-width-in-a-shared-row` | `asWideAsText` |
 
 ## Running them against an implementation
 
@@ -1330,8 +1532,8 @@ need a real browser; elsewhere report those cases as not run.
 | IN-2 | `label-seen-and-pressed` `label-hidden` `label-missing` `placeholder-is-no-label` `placeholder-beside-a-label` | what the warning says |
 | IN-3 | `help-and-error-told` | |
 | IN-4 | `help-and-error-told` `error-comes-while-in-field` `error-taken-away` | that the words are not told apart by colour alone: a person looks; an error that comes while the reader is elsewhere |
-| IN-5 | `required-not-wrong-at-start` | what holds after the reader has left the field or tried to send |
-| IN-6 | `value-set-by-the-page` `typing-sends-events` | `input` events for text that is pasted or filled in by the browser |
+| IN-5 | `required-not-wrong-at-start` `check-by-the-page-shows-nothing` `select-check-by-the-page-shows-nothing` | what holds after the reader has left the field or tried to send |
+| IN-6 | `value-set-by-the-page` `typing-sends-events` `value-set-back-by-a-listener-of-the-page` | `input` events for text that is pasted or filled in by the browser |
 | IN-7 | `words-change-while-typing` `other-attributes-reach-the-input` | a change of `type`, `required`, `disabled` or the number settings while typing |
 | IN-8 | `read-only-sent-and-copied` `disabled-not-sent` | |
 | IN-9 | `empty-and-no-number` | an empty required number field |
@@ -1347,22 +1549,22 @@ need a real browser; elsewhere report those cases as not run.
 | DT-5 | `span-two-named-fields` `span-no-limit-of-its-own` `span-from-later-than-to` `span-one-limit-set` `span-limit-comes-while-from-is-half-entered` |  |
 | DT-6 | `date-markup-stays-words` | the platform's calendar button, which a driver cannot read the same way in every browser; the size of the letters and PP-3 to PP-5: a person looks |
 | SE-1 | `select-label-seen-and-pressed` `select-chosen-and-sent` `select-help-and-error-told` `select-error-comes-and-goes` `select-required-not-wrong-at-start` `select-required-wrong-after-leaving` `select-required-filled-in` `select-required-words-in-german` `select-disabled-later` `select-label-missing` `select-other-attributes-reach-the-control` `select-read-only-warns` `select-words-change-while-in-field` | the words for a missing choice in a language other than English, beyond not being the English ones; autofill and undo |
-| SE-2 | `select-own-options-with-a-group` `select-options-from-the-property` `select-property-wins-over-own-options` `select-markup-stays-words` `select-two-choices-with-one-value` `select-group-in-two-pieces` `select-own-options-stay-unseen-and-untold` `select-own-options-before-the-script` `select-own-option-added` `select-own-option-removed` `select-own-option-reworded` | whether the second of two choices with one value is offered; an own option that is turned off or on, or moved, later |
-| SE-3 | `select-starts-at-the-value-attribute` `select-value-attribute-before-selected` `select-starts-at-the-last-selected` `select-selected-before-placeholder` `select-placeholder-starts-with-none` `select-placeholder-not-picked-again` `select-first-choice-that-is-not-off` `select-empty-value-with-its-choice` `select-empty-value-without-its-choice` `select-reset-goes-back-to-the-start` `select-reset-goes-back-to-the-placeholder` | `required` with a choice whose value is an empty text: the platform's own check |
-| SE-4 | `select-value-set-by-the-page` `select-value-that-no-choice-has` `select-value-before-choices-in-one-turn` `select-choices-before-value-in-one-turn` `select-start-waits-for-its-choice` `select-first-is-on-when-choices-come` `select-choices-come-and-none-fits` `select-wanted-value-comes-later` `select-reader-chose-meanwhile` `select-page-set-another-meanwhile` | what the warning says |
+| SE-2 | `select-content-written-anew` `select-content-written-anew-without-the-choice` `select-hidden-option-is-the-start` `select-own-options-with-a-group` `select-options-from-the-property` `select-property-wins-over-own-options` `select-markup-stays-words` `select-two-choices-with-one-value` `select-group-in-two-pieces` `select-own-options-stay-unseen-and-untold` `select-own-options-before-the-script` `select-own-option-added` `select-own-option-removed` `select-own-option-reworded` | whether the second of two choices with one value is offered; an own option that is turned off or on, or moved, later; `hidden` on a choice of `options`, or set or taken away later |
+| SE-3 | `select-start-with-the-options-set-first` `select-start-with-settings-in-one-turn` `select-reset-and-read-in-one-turn` `select-starts-at-the-value-attribute` `select-value-attribute-before-selected` `select-starts-at-the-last-selected` `select-selected-before-placeholder` `select-placeholder-starts-with-none` `select-placeholder-not-picked-again` `select-first-choice-that-is-not-off` `select-empty-value-with-its-choice` `select-empty-value-without-its-choice` `select-reset-goes-back-to-the-start` `select-reset-goes-back-to-the-placeholder` | `required` with a choice whose value is an empty text: the platform's own check |
+| SE-4 | `select-browser-puts-back` `select-value-set-through-the-form` `select-value-set-by-the-page` `select-value-that-no-choice-has` `select-value-before-choices-in-one-turn` `select-choices-before-value-in-one-turn` `select-start-waits-for-its-choice` `select-first-is-on-when-choices-come` `select-choices-come-and-none-fits` `select-wanted-value-comes-later` `select-reader-chose-meanwhile` `select-page-set-another-meanwhile` `select-value-set-back-by-a-listener-of-the-page` | what the warning says; the events of the browser when it puts a choice back |
 | SE-5 | `select-same-value-with-new-words` `select-reader-choice-gone` `select-reader-choice-gone-to-the-placeholder` `select-page-value-gone` `select-page-value-comes-back` `select-same-choices-touch-nothing` `select-one-of-three-changed` `select-choice-added-in-front` | a list that is open while the choices are set: a page is not told in every browser that it is open |
 | SE-6 | `select-choice-sends-events` `select-choice-that-is-on-sends-none` `select-choice-by-keys` `select-script-sends-no-events` | |
 | SE-7 | `select-long-choice-in-a-narrow-place` `select-long-label-in-a-narrow-place` | how the cut off words look, and that the platform's open list shows them whole on the screen: a person looks; PP-3 to PP-5: a person looks |
 
 | SL-1 | `slider-label-seen-and-pressed` `slider-label-hidden` `slider-label-missing` `slider-moved-and-sent` `slider-help-and-error-told` `slider-error-comes-and-goes` `slider-disabled-later` `slider-words-change-while-in-field` `slider-required-warns` `slider-read-only-warns` `slider-reset-goes-back-to-the-start` `slider-reset-goes-back-to-the-middle` | what the warning says; autofill; the field's validity and its methods for checking |
-| SL-2 | `slider-starts-in-the-middle` `slider-starts-in-the-middle-of-its-limits` `slider-starts-at-the-value` `slider-start-above-max` `slider-start-below-min` `slider-start-between-two-steps` `slider-page-sets-outside-and-between` `slider-start-far-above-100` `slider-value-before-limits-in-one-turn` `slider-limits-before-value-in-one-turn` `slider-lower-limits-and-value-in-one-turn` `slider-step-and-value-in-one-turn` | a `max` below `min`, and a step that is no number above 0: the platform's own |
-| SL-3 | `slider-words-from-a-function` `slider-words-as-a-plain-text` `slider-words-hidden-from-sight` `slider-number-without-words` `slider-words-taken-away` `slider-words-after-a-key` `slider-words-after-a-pull` `slider-words-after-a-set` `slider-words-heard-with-a-key` `slider-words-heard-during-a-pull` `slider-same-function-asked-anew` `slider-another-plain-text` `slider-function-gets-a-number` `slider-words-with-markup-stay-words` `slider-seen-words-are-not-announced` | that the function uses nothing but the number: the page's duty |
+| SL-2 | `slider-max-then-value-setting-in-one-turn` `slider-value-setting-before-max-in-one-turn` `slider-value-setting-in-a-later-turn` `slider-starts-in-the-middle` `slider-starts-in-the-middle-of-its-limits` `slider-starts-at-the-value` `slider-start-above-max` `slider-start-below-min` `slider-start-between-two-steps` `slider-page-sets-outside-and-between` `slider-start-far-above-100` `slider-value-before-limits-in-one-turn` `slider-limits-before-value-in-one-turn` `slider-lower-limits-and-value-in-one-turn` `slider-step-and-value-in-one-turn` | a `max` below `min`, and a step that is no number above 0: the platform's own; what a reset goes back to after the page has changed the `value` setting |
+| SL-3 | `slider-words-function-that-throws` `slider-words-function-that-gives-nothing` `slider-words-function-that-gives-no-text` `slider-words-from-a-function` `slider-words-as-a-plain-text` `slider-words-hidden-from-sight` `slider-number-without-words` `slider-words-taken-away` `slider-words-after-a-key` `slider-words-after-a-pull` `slider-words-after-a-set` `slider-words-heard-with-a-key` `slider-words-heard-during-a-pull` `slider-same-function-asked-anew` `slider-another-plain-text` `slider-function-gets-a-number` `slider-words-with-markup-stay-words` `slider-seen-words-are-not-announced` | that the function uses nothing but the number: the page's duty |
 | SL-4 | `slider-arrow-keys` `slider-pull` `slider-key-at-the-upper-end` `slider-key-at-the-lower-end` `slider-script-sends-no-events` | the keys Home, End, Page Up and Page Down, and a press on the line: the platform's own; a pull by touch |
-| SL-5 | `slider-max-grows` `slider-max-falls-below-the-value` `slider-min-rises-above-the-value` `slider-min-moves-by-half-a-step` `slider-max-grows-during-a-pull` `slider-max-falls-during-a-pull` | where the thumb and the value stand while a pull goes on after a limit has changed: a part may hold the new limit until the reader lets go |
+| SL-5 | `slider-second-finger-during-a-pull` `slider-max-grows` `slider-max-falls-below-the-value` `slider-min-rises-above-the-value` `slider-min-moves-by-half-a-step` `slider-max-grows-during-a-pull` `slider-max-falls-during-a-pull` | where the thumb and the value stand while a pull goes on after a limit has changed: a part may hold the new limit until the reader lets go |
 | SL-6 | `slider-right-to-left-starts-on-the-right` `slider-right-to-left-up-and-down` | which of ArrowLeft and ArrowRight makes more on a right-to-left page: browsers differ |
 | SL-7 | `slider-thumb-large-enough` `slider-line-and-thumb-stand-out` `slider-line-and-thumb-stand-out-on-a-dark-page` `slider-long-label-in-a-narrow-place` `slider-long-words-in-a-narrow-place` `slider-long-label-and-words-in-a-narrow-place` | that the slider's words are never hidden by the page (PP-3): the page's duty |
 | TA-1 | `area-label-seen-and-pressed` `area-label-hidden` `area-label-missing` `area-placeholder-is-no-label` `area-help-and-error-told` `area-error-comes-while-in-field` `area-error-taken-away` `area-required-not-wrong-at-start` `area-required-wrong-after-leaving` `area-required-filled-is-not-wrong` `area-checks-are-the-controls` `area-sent-under-its-name` `area-disabled-later` `area-value-set-by-the-page` `area-typing-sends-events` `area-other-attributes-reach-the-control` `area-type-changes-nothing` `area-attributes-change-while-typing` `area-text-between-the-tags` `area-value-attribute-before-the-text-between-the-tags` `area-focus-is-seen` | autofill and undo; the method that reports a check to the reader; what a warning says; a change of `disabled` or `required` while the reader types |
-| TA-2 | `area-rows-without-text` `area-three-lines-without-rows` `area-grows-to-max-rows` `area-does-not-grow-without-max-rows` `area-grows-and-shrinks-with-the-page` `area-max-rows-below-rows` `area-rows-not-a-number` `area-rows-below-one` `area-max-rows-not-a-number` `area-max-rows-below-one` `area-long-line-wraps` `area-width-changes` `area-typeface-arrives` `area-long-placeholder-counts` `area-pulled-height-stays` | a number that is not whole; a number below 0; `rows` or `max-rows` changed to a bad number later |
+| TA-2 | `area-rows-without-text` `area-three-lines-without-rows` `area-grows-to-max-rows` `area-does-not-grow-without-max-rows` `area-grows-and-shrinks-with-the-page` `area-max-rows-below-rows` `area-rows-not-a-number` `area-rows-below-one` `area-max-rows-not-a-number` `area-max-rows-below-one` `area-long-line-wraps` `area-width-changes` `area-typeface-arrives` `area-long-placeholder-counts` `area-pulled-height-stays` `area-width-in-a-table-cell` `area-width-in-a-shared-row` | a number that is not whole; a number below 0; `rows` or `max-rows` changed to a bad number later |
 | TA-3 | `area-enter-makes-a-line` `area-enter-in-read-only-sends-nothing` `area-tab-leaves` | Enter or Tab with another key held; an input method that uses Enter to take a word |
 | TA-4 | `area-breaks-from-the-page` `area-breaks-from-the-attribute` `area-breaks-from-a-paste` `area-blanks-and-empty-lines-stay` `area-typed-blanks-stay` `area-markup-stays-text` | how the platform spells a line break in what a form really sends |
 | TA-5 | `area-read-only-sent-and-copied` `area-read-only-later` `area-read-only-scrolls-with-keys` `area-page-focuses-and-selects` `area-page-sets-the-cursor` `area-page-reads-the-cursor` | scrolling with other keys than PageDown; selecting part of the text with the pointer or the keys: the platform's own |

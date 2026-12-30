@@ -24,7 +24,14 @@ driver that can't give the kind asked for reports the case as incomplete, naming
   own is `true`. Set them before the field is connected. The field stands in a form, in a page in `en`, in a browser
   set to English. `scheme: "dark"`: the page is dark. `room: "narrow"`: the field stands in a place, in a window of the
   same width, that is much narrower than the longest words of the case need (320 CSS pixels, or the platform's small
-  screen; the driver makes sure that the long words do not fit on one line in it).
+  screen; the driver makes sure that the long words do not fit on one line in it). `menu: "beside"`: the page has a menu
+  of four buttons, one directly against each side of the smallest upright box that holds all that is seen of the field
+  (the focus mark apart), in the page's order above, right, below, left, and in no way raised above the field.
+  `menu: "over"`: the page has one button that covers the control, drawn over it as a page draws an open menu over what
+  lies under it (web: `position: absolute`, `z-index: 1`). `sendsOnInput: true`: the page listens for `input` on the
+  whole document, on the way down to the field, so before anything that listens on the field or between hears it (web: a
+  capture listener on the document), and there at once asks for the form to be sent, with its checks (web:
+  `form.requestSubmit()`). The page does not leave.
 - `choose`: the reader presses the control with a pointer, and the driver gives the `files` to the dialog that opens.
   With `by: "keys"` the reader presses it with the keys, from the focus. Where no dialog opens, the step does nothing. A
   dialog that takes one file only is given the first of them.
@@ -36,6 +43,9 @@ driver that can't give the kind asked for reports the case as incomplete, naming
 - `reset`: the form is reset, as by its reset button. `submit`: the reader presses the form's send button.
 - `press`: press the button to take away, with a pointer, or with `by: "keys"` by moving the focus to it with Tab and
   pressing Enter. Where there is no such button, the step does nothing.
+- `pressMenu`: the reader presses each button of the page's menu once with a pointer, in the menu's order: one of
+  `beside` just inside the side that touches the field, in the middle of that side; the one of `over` over the middle of
+  the control.
 - `change`: the page changes those settings; `null` takes one away. Then wait until the field is drawn.
 - `read`: note now, for `readings`, the keys named in `of`.
 
@@ -48,7 +58,7 @@ Each name in `observeVia` is a key of `expect`. The driver returns one value for
 taken from `expect`. What the field says of itself (a property, an attribute) is compared with what is drawn and what is
 told. Prove the driver first: for each key, one sample that breaks that key MUST fail. For the keys that hold entries to
 look for (`text`, `noText`, `seenBelow`, `descriptionHas`, `notSaid`, `toldHas`, `wrongWords`, `saidAllowed`,
-`politely`), the driver returns, in the expected order, the entries for which the key holds. A case with a key that a
+`politely`, `namesReadable`, `wordsInOrder`), the driver returns, in the expected order, the entries for which the key holds. A case with a key that a
 driver cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 | Key | The driver returns |
@@ -70,7 +80,7 @@ driver cannot read is reported as incomplete, with the name of each such key, an
 | `seenBelow` | the entries that are seen under the control |
 | `descriptionHas` | the entries that the accessible description of the control contains |
 | `toldHas` | the entries that the accessible name or the accessible description of the control contains |
-| `notSaid` | the entries that assistive technology gets nowhere from the field: not as text, name or description |
+| `notSaid` | the entries that assistive technology gets nowhere from the field: not as text, name or description. The value of the platform's own input isn't counted; text, name and description are |
 | `wrongWords` | the entries that the words about what is wrong contain |
 | `saidAllowed` | the entries, lower case, that the words about what is wrong contain when they too are read in lower case |
 | `wrongShown` | whether there are words about what is wrong at all |
@@ -83,9 +93,12 @@ driver cannot read is reported as incomplete, with the name of each such key, an
 | `requiredSeen` | whether a word or a sign that says required is seen; a driver returns `true` for a sign that is not the word |
 | `files` | what the page reads as `files`: for each, its `name`, `type` and `size`, in order |
 | `value` | what the page reads as `value` |
-| `nameLines` | the names of the chosen files as seen: one entry for each line on which names stand, with the words of that line; a name that wraps is one entry, without the breaks |
+| `nameLines` | the names of the chosen files as seen: one entry for each line on which names stand, with the words of that line; a name that wraps is one entry, without the breaks. A sign of its own that the field shows in the place of a character that turns the direction of writing is returned as U+FFFD, whatever the sign looks like (so also in `wrongWords`, `namesReadable` and `wordsInOrder`); such a character that is still in the field's words is returned as it is |
+| `namesReadable` | the entries (names of files) that are drawn, at every place where the field shows them, with the last dot and what follows it to the right of the rest of the name or on a later line, and with the letters of a script written from right to left running from right to left among themselves. Measured on what is drawn |
+| `wordsInOrder` | the entries (names of files) that stand in the words about what is wrong with every word written before the name drawn to its left or on an earlier line, and every word written after it to its right or on a later line. Measured on what is drawn |
+| `menuPressed` | the buttons of the page's menu that received a press, one for each press, in order: `above`, `right`, `below`, `left` or `over` |
 | `sent` | the names under which the form would send files now, each with the names of its files in order. An entry without a name and without bytes, which a platform sends for an empty file input, is left out |
-| `submits` | for each `submit` step in order: `null` when the form was not sent, else what it sent, as `sent` says |
+| `submits` | for each time the form was asked to be sent, by a `submit` step or by a page that sends on `input`, in order: `null` when the form was not sent, else what it sent, as `sent` says |
 | `events` | the `input` and `change` events that reached the page, in order, from the start of the case, each one listed |
 | `dialogAsks` | what the input asks the dialog for, as the platform reports it: `accept` and `capture` as texts (empty: none), `multiple` as yes or no |
 | `onInput` | the settings the field does not know, as they stand on the input |
@@ -94,7 +107,7 @@ driver cannot read is reported as incomplete, with the name of each such key, an
 | `readable` | whether every word seen in the field has at least 4.5 to 1 contrast against what is behind it, measured on what is drawn |
 | `readings` | for each `read` step in order, the values of the keys named in it, as they were then |
 
-`focusSeen`, `seenBelow`, `labelSeen`, `nameLines`, `largeEnough`, `sideways`, `inPlace` and `readable` need a real
+`focusSeen`, `seenBelow`, `labelSeen`, `nameLines`, `largeEnough`, `sideways`, `inPlace`, `readable`, `namesReadable`, `wordsInOrder` and `menuPressed` need a real
 browser or a screen. **Web only:** `dialogAsks`, `onInput`, `valid`, `checkPasses`. On another platform a driver maps
 them to what that platform has.
 
@@ -524,6 +537,75 @@ MUST pass every case for which it has no line. The case names are short for `fil
 | draws every as word as a button | `unknown-as-is-a-field` | `drawnAs` `nameLines` |
 | draws faint words | `words-readable-on-a-light-page` | `readable` |
 | draws faint words on a dark page | `words-readable-on-a-dark-page` | `readable` |
+| does not tell that the field is wrong | `right-again-after-a-refused-name-with-a-line-break` | `readings` |
+| does not tell that the field is wrong | `turning-characters-in-the-words-about-a-refused-file` | `invalid` |
+| does not tell that the field is wrong | `refused-file-not-sent-by-a-page-that-sends-on-input` | `invalid` |
+| does not tell the dialog to take several | `every-kind-next-to-other-entries` | `files` |
+| does not tell the dialog to take several | `every-kind-alone-with-an-unknown-kind` | `files` |
+| leaves the words of the platform in sight | `turning-characters-in-the-list-of-names` | `noText` |
+| leaves the words of the platform in sight | `turning-characters-in-the-words-about-a-refused-file` | `noText` |
+| gives only the first file | `every-kind-next-to-other-entries` | `files` |
+| gives only the first file | `every-kind-alone-with-an-unknown-kind` | `files` |
+| sends the value under another name | `right-again-after-a-refused-name-with-a-line-break` | `submits` |
+| sends the value under another name | `right-file-sent-by-a-page-that-sends-on-input` | `submits` |
+| does not show the names | `right-again-after-a-refused-name-with-a-line-break` | `readings` `nameLines` |
+| does not show the names | `turning-characters-in-the-list-of-names` | `nameLines` `namesReadable` |
+| does not show the names | `name-in-hebrew-letters` | `nameLines` |
+| adds a new choice to the old one | `right-again-after-a-refused-name-with-a-line-break` | `invalid` `wrongShown` `nameLines` `submits` |
+| keeps the old names after a new choice | `right-again-after-a-refused-name-with-a-line-break` | `nameLines` |
+| gives the value with a path | `turning-characters-in-the-list-of-names` | `value` |
+| gives the value with a path | `turning-characters-in-the-words-about-a-refused-file` | `value` |
+| shows the path the platform gives | `turning-characters-in-the-list-of-names` | `noText` |
+| shows the path the platform gives | `turning-characters-in-the-words-about-a-refused-file` | `noText` |
+| sends no input event for a choice | `menu-beside-the-field` | `events` |
+| sends no input event for a choice | `menu-beside-the-one-button` | `events` |
+| sends no input event for a choice | `refused-file-not-sent-by-a-page-that-sends-on-input` | `submits` `events` |
+| sends no input event for a choice | `right-file-sent-by-a-page-that-sends-on-input` | `submits` `events` |
+| sends no change event for a choice | `menu-beside-the-field` | `events` |
+| sends no change event for a choice | `menu-beside-the-one-button` | `events` |
+| sends no change event for a choice | `refused-file-not-sent-by-a-page-that-sends-on-input` | `events` |
+| sends no change event for a choice | `right-file-sent-by-a-page-that-sends-on-input` | `events` |
+| sends change twice for a choice | `menu-beside-the-field` | `events` |
+| sends change twice for a choice | `menu-beside-the-one-button` | `events` |
+| sends change twice for a choice | `refused-file-not-sent-by-a-page-that-sends-on-input` | `events` |
+| sends change twice for a choice | `right-file-sent-by-a-page-that-sends-on-input` | `events` |
+| does not check accept | `right-again-after-a-refused-name-with-a-line-break` | `readings` |
+| does not check accept | `turning-characters-in-the-words-about-a-refused-file` | `invalid` `wrongWords` `wordsInOrder` |
+| does not check accept | `name-in-hebrew-letters` | `wrongWords` `wordsInOrder` |
+| does not check accept | `refused-file-not-sent-by-a-page-that-sends-on-input` | `submits` `invalid` |
+| reads only the first entry of accept | `every-kind-next-to-other-entries` | `invalid` `valid` `wrongShown` |
+| does not take a file by its type | `every-kind-next-to-other-entries` | `invalid` `valid` `wrongShown` |
+| does not take a file by its type | `every-kind-alone-with-an-unknown-kind` | `invalid` `valid` `wrongShown` |
+| refuses every unknown kind | `every-kind-alone-with-an-unknown-kind` | `invalid` `valid` `wrongShown` |
+| does not name the bad file | `right-again-after-a-refused-name-with-a-line-break` | `readings` |
+| does not name the bad file | `turning-characters-in-the-words-about-a-refused-file` | `wrongWords` `wordsInOrder` |
+| does not name the bad file | `name-in-hebrew-letters` | `wrongWords` `wordsInOrder` |
+| drops the bad file | `right-again-after-a-refused-name-with-a-line-break` | `readings` |
+| drops the bad file | `turning-characters-in-the-words-about-a-refused-file` | `files` `value` `invalid` `wrongWords` `namesReadable` `wordsInOrder` |
+| drops the bad file | `name-in-hebrew-letters` | `files` `nameLines` `wrongWords` `namesReadable` `wordsInOrder` |
+| drops the bad file | `refused-file-not-sent-by-a-page-that-sends-on-input` | `files` `submits` `invalid` |
+| sends the form with a bad file | `refused-file-not-sent-by-a-page-that-sends-on-input` | `submits` |
+| keeps the words after a good choice | `right-again-after-a-refused-name-with-a-line-break` | `invalid` `wrongShown` |
+| does not take */* as any kind | `every-kind-next-to-other-entries` | `invalid` `valid` `wrongShown` |
+| does not take */* as any kind | `every-kind-alone-with-an-unknown-kind` | `invalid` `valid` `wrongShown` |
+| takes */* only as the whole of accept | `every-kind-next-to-other-entries` | `invalid` `valid` `wrongShown` |
+| refuses an unknown kind though accept names */* | `every-kind-alone-with-an-unknown-kind` | `invalid` `valid` `wrongShown` |
+| stays wrong after a refused name with a line break | `right-again-after-a-refused-name-with-a-line-break` | `invalid` `wrongShown` |
+| shows a line break in a name as a break | `right-again-after-a-refused-name-with-a-line-break` | `readings` |
+| shows turning characters as they are | `turning-characters-in-the-list-of-names` | `nameLines` `noText` `namesReadable` |
+| shows turning characters as they are | `turning-characters-in-the-words-about-a-refused-file` | `wrongWords` `noText` `namesReadable` `wordsInOrder` |
+| replaces only the characters U+202A to U+202E | `turning-characters-in-the-list-of-names` | `nameLines` `noText` `namesReadable` |
+| leaves turning characters out without a sign | `turning-characters-in-the-list-of-names` | `nameLines` `namesReadable` |
+| leaves turning characters out without a sign | `turning-characters-in-the-words-about-a-refused-file` | `wrongWords` `namesReadable` `wordsInOrder` |
+| shows turning characters in the words about a refused file | `turning-characters-in-the-words-about-a-refused-file` | `wrongWords` `noText` `wordsInOrder` |
+| takes turning characters out of the name that files gives | `turning-characters-in-the-list-of-names` | `files` `value` |
+| takes turning characters out of the name that files gives | `turning-characters-in-the-words-about-a-refused-file` | `files` `value` |
+| writes a right-to-left name from left to right | `name-in-hebrew-letters` | `namesReadable` |
+| lets a right-to-left name turn the words around it | `name-in-hebrew-letters` | `wordsInOrder` |
+| lets its unseen input reach beside the field | `menu-beside-the-field` | `menuPressed` |
+| lets the unseen input of the one button reach beside it | `menu-beside-the-one-button` | `menuPressed` |
+| lies above what the page draws over it | `menu-over-the-field` | `menuPressed` |
+| tells that the field is wrong only after the page has heard input | `refused-file-not-sent-by-a-page-that-sends-on-input` | `submits` |
 
 ## Running them against an implementation
 
@@ -536,10 +618,10 @@ browser; elsewhere report those cases as not run.
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| FF-1 | `label-seen` `label-pressed` `label-hidden` `label-missing` `help-seen-and-told` `help-and-error-told` `error-comes-while-in-field` `error-taken-away` `required-not-wrong-at-start` `required-wrong-after-leaving` `required-wrong-after-trying-to-send` `required-right-with-a-file` `required-taken-away` `sent-under-its-name` `disabled-takes-no-file` `disabled-later` `enabled-again` `read-only-warns` `one-stop-for-tab` `dialog-asks-as-the-page-says` `dialog-asks-anew-after-a-change` `other-attributes-reach-the-input` `words-change-after-a-choice` `focus-is-seen` `no-words-of-the-platform` | autofill, undo and the method that reports a check to the reader: the platform's own; that `capture` opens a camera: the platform's; the language of the part's own words: there is no list of words to compare with; the words of a warning |
-| FF-2 | `one-file` `several-files` `name-with-markup` `very-long-name-in-a-narrow-place` `long-label-in-a-narrow-place` `new-choice-replaces-the-names` `chosen-by-keys` | files dropped onto the input: the platform's own; the same file dropped twice may send nothing the second time; folders |
+| FF-1 | `label-seen` `label-pressed` `label-hidden` `label-missing` `help-seen-and-told` `help-and-error-told` `error-comes-while-in-field` `error-taken-away` `required-not-wrong-at-start` `required-wrong-after-leaving` `required-wrong-after-trying-to-send` `required-right-with-a-file` `required-taken-away` `sent-under-its-name` `disabled-takes-no-file` `disabled-later` `enabled-again` `read-only-warns` `one-stop-for-tab` `dialog-asks-as-the-page-says` `dialog-asks-anew-after-a-change` `other-attributes-reach-the-input` `words-change-after-a-choice` `focus-is-seen` `no-words-of-the-platform` `menu-beside-the-field` `menu-over-the-field` `menu-beside-the-one-button` | autofill, undo and the method that reports a check to the reader: the platform's own; that `capture` opens a camera: the platform's; what a screen reader gets as the value of the platform's input; the language of the part's own words: there is no list of words to compare with; the words of a warning |
+| FF-2 | `one-file` `several-files` `name-with-markup` `very-long-name-in-a-narrow-place` `long-label-in-a-narrow-place` `new-choice-replaces-the-names` `chosen-by-keys` `right-again-after-a-refused-name-with-a-line-break` `turning-characters-in-the-list-of-names` `turning-characters-in-the-words-about-a-refused-file` `name-in-hebrew-letters` | files dropped onto the input: the platform's own; what a screen reader is told of a name with a line break or a turning character; the same file dropped twice may send nothing the second time; folders |
 | FF-3 | `clear-takes-the-files-away` `empty-value-takes-the-files-away` `another-text-changes-nothing` `the-same-name-changes-nothing-and-warns` `a-text-into-an-empty-field` `reset-empties-it` `clear-on-an-empty-field` `clear-ends-the-fault` `reset-ends-the-fault` | |
-| FF-4 | `ending-does-not-fit` `ending-fits-in-any-case` `type-does-not-fit` `type-fits-without-an-ending` `any-image-fits` `not-an-image` `each-file-fits-one-of-the-list` `one-of-two-does-not-fit` `two-bad-files-both-named` `exactly-the-largest-size` `one-byte-too-large` `one-of-two-too-large` `size-is-rounded-down` `size-in-thousands` `max-size-that-is-no-number` `max-size-of-zero` `max-size-below-one` `max-size-of-one` `unknown-kind-with-endings-only` `unknown-kind-with-a-type` `unknown-kind-with-a-type-among-endings` `unknown-kind-with-a-fitting-ending` `page-error-wins` `not-sent-with-a-bad-file` `right-again-after-a-good-choice` `accept-narrowed-after-the-choice` `accept-widened-after-the-choice` `max-size-lowered-after-the-choice` `max-size-raised-after-the-choice` `fault-said-once-while-in-field` | the wording beyond the file names, the kinds and the size; how many decimals a size is written with; how a size is written in another language; whether a page's `error` alone, with fitting files, stops the form |
+| FF-4 | `ending-does-not-fit` `ending-fits-in-any-case` `type-does-not-fit` `type-fits-without-an-ending` `any-image-fits` `not-an-image` `each-file-fits-one-of-the-list` `one-of-two-does-not-fit` `two-bad-files-both-named` `exactly-the-largest-size` `one-byte-too-large` `one-of-two-too-large` `size-is-rounded-down` `size-in-thousands` `max-size-that-is-no-number` `max-size-of-zero` `max-size-below-one` `max-size-of-one` `unknown-kind-with-endings-only` `unknown-kind-with-a-type` `unknown-kind-with-a-type-among-endings` `unknown-kind-with-a-fitting-ending` `page-error-wins` `not-sent-with-a-bad-file` `right-again-after-a-good-choice` `accept-narrowed-after-the-choice` `accept-widened-after-the-choice` `max-size-lowered-after-the-choice` `max-size-raised-after-the-choice` `fault-said-once-while-in-field` `every-kind-next-to-other-entries` `every-kind-alone-with-an-unknown-kind` `refused-file-not-sent-by-a-page-that-sends-on-input` `right-file-sent-by-a-page-that-sends-on-input` | the wording beyond the file names, the kinds and the size; how many decimals a size is written with; how a size is written in another language; whether a page's `error` alone, with fitting files, stops the form |
 | FF-5 | `button-to-take-away` `take-away` `take-away-by-keys` `nothing-sent-after-taking-away` `take-away-ends-the-fault` `disabled-has-no-button` `button-back-when-enabled` | the order of the two Tab stops while files are chosen; the words of the button beyond the label |
 | FF-6 | `dialog-closed-with-nothing-chosen` `dialog-closed-keeps-the-files` | |
 | FF-7 | `one-button` `button-shows-no-name` `button-with-several-files` `button-takes-the-same-file-twice` `button-is-empty-after-a-closed-dialog` `button-error-seen-and-told` `button-error-goes-with-a-closed-dialog` `button-error-goes-when-the-page-empties-it` `button-page-error-stays-after-a-closed-dialog` `button-page-error` `button-by-keys` `button-with-a-long-label` `unknown-as-is-a-field` | `label-hidden` on the one button |

@@ -73,9 +73,7 @@
   "type": "Module",
   "summary": "Previous and next with the range of the records shown, and page numbers with shortening when the total is known. The part changes nothing by itself: a press asks the host for a page with `page-change`, or, with `param`, the controls are links. The paged form of the Collection Operations `page` stage.",
   "exports": [
-    "PaginationModule",
-    "PaginationBehavior",
-    "registerPagination"
+    "PaginationBehavior"
   ],
   "implementsIntent": "collection-operations",
   "dependsOn": [

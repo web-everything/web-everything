@@ -35,7 +35,7 @@ describe('the radio group on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(radioGroupSuite)).not.toThrow();
     expect(conformanceSuites).toContain(radioGroupSuite);
-    expect(cases).toHaveLength(104);
+    expect(cases).toHaveLength(119);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

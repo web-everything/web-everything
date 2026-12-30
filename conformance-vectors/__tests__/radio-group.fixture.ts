@@ -66,22 +66,41 @@ export const samples = [
   'does not warn about one name twice in a form', 'warns about one name twice outside a form',
   'lets the arrows cross into the next group', 'makes one stop of two groups', 'lets a long word push the page sideways',
   'lets a long word leave its place', 'cuts a long word off',
+  // changes and starts of other kinds
+  'does not follow content written anew', 'loses its choices when the content is written anew',
+  'leaves the content written anew in sight', 'keeps the start it took before all settings were given',
+  'shows the first choice until the turn after a reset', 'forgets at the next change what the browser put back',
+  'takes what the browser puts back as set by the page', 'loses at the next change what the page set through the form',
+  'draws a hidden option', 'does not start at a hidden option',
+  // Enter, read-only, a check by the page and the page's own listener
+  'does nothing at Enter', 'chooses the focused choice at Enter', 'sends at Enter though a required group is empty',
+  'lets readonly drop the requirement', 'has no Tab stop when a hidden option is the start',
+  'takes a check by the page for a try to send', 'keeps the choice of the reader over what the page set at input',
+  'puts the choice of the reader back at the next change of a setting',
 ] as const;
 export type Sample = (typeof samples)[number];
 
 type Attributes = Record<string, string | boolean | null>;
-type Choice = { value: string; label: string; help?: string; group?: string; disabled?: boolean; selected?: boolean };
+type Choice = {
+  value: string; label: string; help?: string; group?: string; disabled?: boolean; selected?: boolean; hidden?: boolean;
+};
 type Drawn = Choice & { off?: boolean; element: number };
 type Page = { attributes: Attributes; own?: Choice[]; options?: Choice[] };
-type Spec = Page & { lang?: string; room?: 'narrow'; script?: 'not run'; forms?: 'none' | 'two'; second?: Page };
+type Spec = Page & {
+  lang?: string; room?: 'narrow'; script?: 'not run'; forms?: 'none' | 'two'; second?: Page; optionsFirst?: boolean;
+  setsBack?: string;
+};
 type Step = {
   do: string; attributes?: Attributes; of?: string[]; words?: string; at?: 'help' | 'beside'; value?: string;
-  options?: Choice[]; steps?: Step[]; choice?: Choice; to?: string; key?: string;
+  options?: Choice[]; steps?: Step[]; choice?: Choice; choices?: Choice[]; to?: string; key?: string;
 };
 type Intent = { from: 'start' | 'reader' } | { from: 'page'; value: string };
 type Group = {
   attributes: Attributes; own: Choice[]; followed: Choice[]; property?: Choice[]; scripted: boolean; drawn: Drawn[];
   on: string | null; intent: Intent; waiting?: string; left: boolean; tried: boolean; missingShown: boolean;
+  /* What the page or the browser did that a faulty part gets wrong later. */
+  gone?: boolean; unhidden?: boolean; restored?: boolean; throughForm?: boolean; pendingReset?: boolean;
+  startTouched?: boolean; hadChoices?: boolean;
 };
 /** Where the focus is: before the groups, after them, nowhere, or on the choice of a group. */
 type Focus = 'before' | 'after' | null | { group: number; value: string };
@@ -97,6 +116,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let focused: Focus = 'before';
   let warned = false;
   let submits: boolean | null = null;
+  const formChecks: boolean[] = [];
+  /** The last choice of the reader that the page's listener set back. */
+  let readerPick: string | null = null;
   let everChosen = false;
   const events: string[] = [];
   const announced: { words: string; politeness: string }[] = [];
@@ -122,11 +144,20 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (name === 'change' && is('sends no change event')) return;
     events.push(name);
     if (name === 'change' && is('sends change twice')) events.push(name);
+    if (name === 'input') listener();
+  };
+  /** The page's own `input` listener, where it has one: it sets the value back. */
+  const listener = () => {
+    const back = spec.setsBack;
+    if (back === undefined || groups[0].on === back) return;
+    if (is('keeps the choice of the reader over what the page set at input')) return;
+    readerPick = groups[0].on;
+    perform({ do: 'set', value: back });
   };
   const sendBoth = () => { send('input'); send('change'); };
 
   const choices = (g: Group): Choice[] => {
-    if (!g.scripted) return [];
+    if (!g.scripted || g.gone) return [];
     const own = is('does not take the options of the page') ? [] : g.followed;
     const given = is('does not take the options property') ? undefined : g.property;
     if (!given) return own;
@@ -135,7 +166,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
   const draw = (g: Group) => {
     const before = g.drawn;
-    g.drawn = choices(g).map((choice, place) => {
+    g.drawn = choices(g).filter((c) => !(c.hidden && is('does not start at a hidden option'))).map((choice, place) => {
       const same = before.find((d) => d.value === choice.value && d.label === choice.label);
       const sameValue = before.find((d) => d.value === choice.value);
       const old = is('builds every choice anew') ? undefined
@@ -154,6 +185,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const all = g.drawn.filter((d) => d.value === value);
     return is('takes the last of two choices with one value') ? all[all.length - 1] : all[0];
   };
+  /** The choices that are drawn: a hidden one is none of them. */
+  const visible = (g: Group) => g.drawn.filter((d) => !d.hidden || is('draws a hidden option'));
   const startValue = (g: Group): string | null => {
     const picked = is('does not take the selected option') ? [] : g.drawn.filter((d) => d.selected);
     const selected = is('takes the first option marked selected') ? picked[0] : picked[picked.length - 1];
@@ -209,6 +242,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /** What a part does at the end of a turn: it warns about a wanted value that no choice has. */
   const endTurn = () => {
     groups.forEach((g) => {
+      /* The settings of the start that came in one turn with the first choices count as if they came before them. */
+      if (g.startTouched && !g.hadChoices && g.intent.from === 'start'
+        && !is('keeps the start it took before all settings were given')) settle(g, false);
+      if (g.pendingReset) { g.pendingReset = false; settle(g, false); }
+      g.startTouched = false;
+      g.hadChoices = g.drawn.length > 0;
       const twice = new Set(g.drawn.map((d) => d.value)).size < g.drawn.length;
       if (twice && !is('does not warn about two choices with one value')) warned = true;
       const wanted = g.intent.from === 'page' ? g.intent.value : g.intent.from === 'start' ? attr(g, 'value') : undefined;
@@ -228,15 +267,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   /** The choice that Tab reaches: the one that is on, else the first that isn't off. */
   const stop = (g: Group): string | null => {
     if (disabled(g) && !is('leaves disabled choices usable')) return null;
-    if (g.on !== null && !is('enters at the first choice with Tab') && find(g, g.on)) return g.on;
-    const usable = g.drawn.filter((d) => !d.off || is('focuses the first choice though it is off'));
+    if (g.on !== null && find(g, g.on)?.hidden && is('has no Tab stop when a hidden option is the start')) return null;
+    if (g.on !== null && !is('enters at the first choice with Tab') && visible(g).some((d) => d.value === g.on)) return g.on;
+    const usable = visible(g).filter((d) => !d.off || is('focuses the first choice though it is off'));
     return usable[0]?.value ?? null;
   };
   const at = (group: number, value: string): Focus => ({ group, value });
   const focusStop = (group: number) => {
     const g = groups[group];
-    const value = is('focuses the first choice always') ? g.drawn[0]?.value ?? null
-      : is('focuses the first choice though it is off') && g.on === null ? g.drawn[0]?.value ?? null : stop(g);
+    const value = is('focuses the first choice always') ? visible(g)[0]?.value ?? null
+      : is('focuses the first choice though it is off') && g.on === null ? visible(g)[0]?.value ?? null : stop(g);
     if (value !== null) focused = at(group, value);
   };
 
@@ -252,7 +292,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const list: Focus[] = [];
     groups.forEach((g, i) => {
       if (is('makes each choice a stop for Tab')) {
-        if (!disabled(g)) g.drawn.filter((d) => !d.off).forEach((d) => list.push(at(i, d.value)));
+        if (!disabled(g)) visible(g).filter((d) => !d.off).forEach((d) => list.push(at(i, d.value)));
         return;
       }
       if (i > 0 && is('makes one stop of two groups')) return;
@@ -269,7 +309,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (back && is('enters at the last choice with Shift and Tab')) {
       list = list.map((stopped) => {
         const g = groups[(stopped as { group: number }).group];
-        const usable = g.drawn.filter((d) => !d.off);
+        const usable = visible(g).filter((d) => !d.off);
         return at((stopped as { group: number }).group, usable[usable.length - 1].value);
       });
     }
@@ -328,7 +368,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const list: { group: number; value: string; off?: boolean }[] = [];
     groups.forEach((one, i) => {
       if (i === group || is('lets the arrows cross into the next group')) {
-        one.drawn.forEach((d) => list.push({ group: i, value: d.value, off: d.off }));
+        visible(one).forEach((d) => list.push({ group: i, value: d.value, off: d.off }));
       }
     });
     let index = list.findIndex((one) => one.group === group && one.value === value);
@@ -349,13 +389,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (!is('moves with the arrows without choosing')) readerChoose(to.group, to.value);
   };
 
-  const missing = (g: Group) => has(g, 'required') && g.on === null && !(disabled(g))
+  const required = (g: Group) => has(g, 'required') && !(has(g, 'readonly') && is('lets readonly drop the requirement'));
+  const missing = (g: Group) => required(g) && g.on === null && !(disabled(g))
     && !is('does not call an empty required group wrong')
     && (g.left || g.tried || is('calls a required group wrong at the start'));
   /** Whether the platform's own check of the group passes. */
   const passes = (g: Group) => {
     if (has(g, 'required') && is('keeps passing the check after a reset') && everChosen) return true;
-    if (!has(g, 'required')) return !is('fails the check of a group that is not required');
+    if (!required(g)) return !is('fails the check of a group that is not required');
     return g.on !== null || disabled(g);
   };
   const missingWords = (g: Group) => {
@@ -389,11 +430,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return Boolean(attr(g, 'error')) || missing(g) || (is('stays wrong after a choice') && g.missingShown);
   };
 
-  const onDrawn = (g: Group) => (g.on === null ? undefined : find(g, g.on));
+  const onDrawn = (g: Group) => {
+    const found = g.on === null ? undefined : find(g, g.on);
+    return found && visible(g).includes(found) ? found : undefined;
+  };
   const told = () => present(groups.map((g) => onDrawn(g)?.label));
   const seen = () => (is('draws no mark on the chosen one') ? [] : told());
   const helps = (g: Group, when: boolean) => Object.fromEntries(
-    g.drawn.filter((d) => when && d.help !== undefined).map((d) => [d.label, d.help]),
+    visible(g).filter((d) => when && d.help !== undefined).map((d) => [d.label, d.help]),
   );
   const sent = () => {
     const out: Record<string, string> = {};
@@ -410,7 +454,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const list = (g: Group) => {
     const out: ({ label: string; value: string; off?: true } | { group: string; choices: unknown[] })[] = [];
     let last: { group: string; choices: unknown[] } | undefined;
-    g.drawn.forEach((d) => {
+    visible(g).forEach((d) => {
       const entry = { label: d.label, value: d.value, ...(d.off ? { off: true as const } : {}) };
       if (!d.group || is('drops the groups')) { out.push(entry); last = undefined; return; }
       const found = is('makes two groups of a group in two pieces') ? (last?.group === d.group ? last : undefined)
@@ -422,7 +466,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return out;
   };
 
-  const labels = () => groups.flatMap((g) => g.drawn.map((d) => d.label));
+  const labels = () => groups.flatMap((g) => visible(g).map((d) => d.label));
   const longOf = (words: string) => spec.room === 'narrow' && words.split(' ').some((word) => word.length > 40);
   const longWords = () => groups.flatMap((g) => [
     ...present([seenLabel(g)]), ...g.drawn.flatMap((d) => present([d.label, d.help])),
@@ -437,7 +481,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       case 'name': return groupName(g);
       case 'labelSeen': return Boolean(seenLabel(g));
       case 'groupTold': return !is('does not tell the choices as a group');
-      case 'choiceNames': return g.drawn.map((d) => [
+      case 'choiceNames': return visible(g).map((d) => [
         is('names each choice after the group') ? attr(g, 'label') : undefined, d.label,
         is('puts the help into the name') ? d.help : undefined,
       ].filter(Boolean).join(' '));
@@ -466,12 +510,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         if (!passes(g)) return is('says that the check passes');
         return !(g.on !== null && is('says that the check fails with a choice'));
       case 'submits': return submits;
+      case 'formChecks': return [...formChecks];
       case 'values': return groups.map((one) => one.on);
       case 'events': return [...events];
       case 'on': return told();
       case 'seenOn': return seen();
       case 'list': return list(g);
-      case 'stray': return !is('leaves the own options in sight') && !(is('shows the own options until the script runs') && !g.scripted)
+      case 'stray': return !is('leaves the own options in sight') && !g.gone && !g.unhidden
+        && !(is('shows the own options until the script runs') && !g.scripted)
         ? [] : g.own.map((c) => c.label);
       case 'ownKept': return is('moves the own options away') ? [] : g.own.map((c) => c.label);
       case 'stillThere': return entries((entry) => g.drawn.some((d) => d.label === entry && marked.get(d.value) === d.element));
@@ -489,9 +535,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
 
   const choose = (words: string, where?: 'help' | 'beside') => {
-    const group = groups.findIndex((g) => g.drawn.some((d) => d.label === words));
+    const group = groups.findIndex((g) => visible(g).some((d) => d.label === words));
     if (group < 0) return;
-    const choice = groups[group].drawn.find((d) => d.label === words)!;
+    const choice = visible(groups[group]).find((d) => d.label === words)!;
     if (where === 'beside' && is('takes no press beside the words')) return;
     if (where === 'help' && is('takes no press on the help')) return;
     if (choice.off && !(where === 'beside' && is('takes a press on a row that is off'))) return;
@@ -500,9 +546,25 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     readerChoose(group, choice.value);
   };
 
+  /** The reader tries to send the form. */
+  const trySend = () => {
+    groups.forEach((one) => { if (!is('does not notice that the reader tried to send')) one.tried = true; });
+    submits = groups.every(passes) || is('sends the form though a required group is empty');
+    if (is('never sends a form with a required group') && groups.some((one) => has(one, 'required'))) submits = false;
+  };
+
+  const pressEnter = () => {
+    if (!focused || typeof focused !== 'object') return;
+    if (is('does nothing at Enter')) { submits = false; return; }
+    if (is('chooses the focused choice at Enter')) readerChoose(focused.group, focused.value);
+    if (is('sends at Enter though a required group is empty')) { submits = true; return; }
+    trySend();
+  };
+
   const redraw = (g: Group) => {
     const before = g.on;
     draw(g);
+    if (g.restored) { g.restored = false; g.on = null; g.intent = { from: 'start' }; }
     settle(g, true);
     if (before !== g.on && is('sends events when choices are set anew')) sendBoth();
     if (focused && typeof focused === 'object' && groups[focused.group] === g) {
@@ -516,7 +578,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const g = groups[0];
     switch (step.do) {
       case 'render':
-        groups.forEach((one) => { draw(one); settle(one, false); });
+        groups.forEach((one) => {
+          draw(one);
+          const all = one.attributes;
+          if (spec.optionsFirst && is('keeps the start it took before all settings were given')) {
+            one.attributes = { ...all, value: null };
+          }
+          settle(one, false);
+          one.attributes = all;
+        });
         groups.forEach((one, i) => unshare(i));
         if (spec.forms !== 'none') {
           const names = groups.map((one) => attr(one, 'name'));
@@ -527,6 +597,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         groups.forEach((one) => {
           if (!has(one, 'label') && !is('does not warn about a missing label')) warned = true;
           if (has(one, 'label-hidden') && is('warns about a hidden label')) warned = true;
+          if (has(one, 'readonly') && !is('does not warn about readonly')) warned = true;
         });
         break;
       case 'focus': focusStop(0); break;
@@ -539,7 +610,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         if (is('chooses when the label is pressed') && g.drawn[0]) readerChoose(0, g.drawn[0].value);
         break;
       case 'key':
-        if (step.key === 'Tab') tabFrom(false);
+        if (step.key === 'Enter') pressEnter();
+        else if (step.key === 'Tab') tabFrom(false);
         else if (step.key === 'ShiftTab') tabFrom(true);
         else if (step.key === 'Space') {
           if (!focused || typeof focused !== 'object' || is('ignores Space')) break;
@@ -549,10 +621,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         } else arrow(step.key!);
         break;
       case 'choose': choose(step.words!, step.at); break;
-      case 'send':
-        groups.forEach((one) => { if (!is('does not notice that the reader tried to send')) one.tried = true; });
-        submits = groups.every(passes) || is('sends the form though a required group is empty');
-        if (is('never sends a form with a required group') && groups.some((one) => has(one, 'required'))) submits = false;
+      case 'send': trySend(); break;
+      case 'checkForm':
+        formChecks.push(groups.every(passes) || is('says that the check passes'));
+        if (is('takes a check by the page for a try to send')) groups.forEach((one) => { one.tried = true; });
         break;
       case 'reset':
         groups.forEach((one) => {
@@ -565,9 +637,24 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
           else if (is('resets past the selected option')) one.on = attr(one, 'value') ?? null;
           else settle(one, true);
           if (before !== one.on && is('sends events at a reset')) sendBoth();
+          if (is('shows the first choice until the turn after a reset')) {
+            one.on = visible(one).find((d) => !d.off)?.value ?? null;
+            one.pendingReset = true;
+          }
         });
         break;
+      case 'browserPutsBack': {
+        g.on = step.value!;
+        everChosen = true;
+        g.intent = is('takes what the browser puts back as set by the page')
+          ? { from: 'page', value: step.value! } : { from: 'reader' };
+        if (is('forgets at the next change what the browser put back')) { g.intent = { from: 'start' }; g.restored = true; }
+        unshare(0);
+        break;
+      }
+      case 'setThroughForm':
       case 'set': {
+        if (step.do === 'setThroughForm') g.throughForm = true;
         if (is('does not take a value that the page sets')) break;
         const before = g.on;
         g.intent = { from: 'page', value: step.value! };
@@ -600,6 +687,20 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         redraw(g);
         break;
       }
+      case 'rewriteOwn': {
+        const before = g.followed;
+        g.own = [...step.choices!];
+        let next = [...g.own];
+        if (is('does not follow added options')) next = next.filter((c) => before.some((b) => b.value === c.value));
+        if (is('does not follow removed options')) {
+          next = [...next, ...before.filter((b) => !g.own.some((c) => c.value === b.value))];
+        }
+        g.followed = is('does not follow content written anew') ? before : next;
+        g.gone = is('loses its choices when the content is written anew');
+        g.unhidden = is('leaves the content written anew in sight');
+        redraw(g);
+        break;
+      }
       case 'run': g.scripted = true; draw(g); settle(g, false); break;
       case 'mark': marked = new Map(g.drawn.map((d) => [d.value, d.element])); break;
       case 'together': step.steps!.forEach(perform); break;
@@ -625,6 +726,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         if ('label' in step.attributes! && is('keeps the old label of the group')) g.attributes.label = before.label;
         if (inside && !disabled(g) && is('moves the focus when words change')) focused = null;
         if (!disabled(g) && is('loses the choice when words change')) { g.on = null; g.intent = { from: 'start' }; }
+        if ('value' in step.attributes!) g.startTouched = true;
+        if (readerPick !== null && is('puts the choice of the reader back at the next change of a setting')) g.on = readerPick;
+        if (g.restored || (g.throughForm && is('loses at the next change what the page set through the form'))) {
+          g.restored = false;
+          g.throughForm = false;
+          g.intent = { from: 'start' };
+          g.on = null;
+          settle(g, false);
+        }
         break;
       }
       case 'read': readings.push(Object.fromEntries(step.of!.map((key) => [key, observe(key)]))); break;
