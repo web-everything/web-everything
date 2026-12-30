@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -89,6 +89,32 @@ describe.each(Object.keys(readers))('the %s reader over the scan budget', reader
     } });
     expect(gone).toBe(true);
     expect(answer).toMatchObject({ ok: true, verdict: 'accept' });
+  });
+
+  it('a record that changes right after its check is read in the retry', () => {
+    const f = fixture(), old = new Date(100_000);
+    const others = Array.from({ length: 20 }, (_, i) => place(f, record(f, { id: `review-pr-other-${i + 10}`, pr: 100 + i })));
+    // The second record is the newer file, so a scan reaches it before the first.
+    const times = others.map((_, i) => i === 1 ? new Date(200_000) : old);
+    others.forEach((other, i) => utimesSync(pathOf(f, other.id), times[i], times[i]));
+    place(f, record(f, { id: 'review-pr-own', startedAt: Date.now() }));
+    expect(index.backfillAllReviewRuns({ runsDir: f.runsDir }).complete).toBe(true);
+    const replace = (i, fields) => {
+      place(f, record(f, { id: others[i].id, startedAt: Date.now() + 60_000, ...fields }));
+      utimesSync(pathOf(f, others[i].id), times[i], times[i]);
+    };
+    let looks = 0;
+    const answer = readers[reader](f, { stat: path => {
+      const metadata = statSync(path);
+      // The first look leaves it out; the second is the check after the scan. It and a later one then change.
+      if (path === pathOf(f, others[0].id) && ++looks === 2) {
+        replace(0, { verdict: 'reject' });
+        replace(1, { pr: 101 });
+      }
+      return metadata;
+    } });
+    expect(looks).toBeGreaterThanOrEqual(2);
+    expect(answer).toMatchObject({ ok: true, verdict: 'reject' });
   });
 
   // Of two changed records either may be the one that rejects: the retry reads both, in whatever order they come.

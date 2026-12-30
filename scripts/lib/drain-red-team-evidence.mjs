@@ -613,6 +613,13 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
       // Injected listing fixtures retain the index/fallback seam; production uses names.
       if (list === listRunIds) {
         const moved = new Set(); // left out once, then changed or gone: a retry reads each one still there
+        let firstLeftOut = new Map(); // what a retry compares with, also for a change after the check
+        const changedSince = id => {
+          if (moved.has(id)) return true;
+          const row = firstLeftOut.get(id);
+          if (!row) return false;
+          try { return currentIdentity(id) !== JSON.stringify([row.mtimeMs, ...row.identity]); } catch { return true; }
+        };
         for (let attempt = 0; attempt < 2; attempt++) {
           const before = readNamedCandidates(runsDir, repo, pr, { list });
           if (before === null) {
@@ -628,9 +635,11 @@ function reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak =
             // unchanged, as another PR's. The after-scan change check below covers them too.
             if (ids.length > maxParses) {
               leftOut = readVerifiedOtherPrRecords(runsDir, repo, pr, ids, { stat: id => stat(join(runsDir, `${id}.json`)) });
-              ids = ids.filter(id => moved.has(id) || !leftOut.has(id));
             }
-            const mustRead = ids.filter(id => moved.has(id));
+            // Compared after the leave-out above: a later change is caught by the check after the scan.
+            const mustRead = before.ids.filter(changedSince), required = new Set(mustRead);
+            ids = ids.filter(id => required.has(id) || !leftOut.has(id));
+            if (attempt === 0) firstLeftOut = leftOut;
             runScan(ids, true, mustRead);
             // Not reached within the budget: no answer may rest on the others.
             if (!mustRead.every(id => indexReads.has(id))) { hardHold = true; scan = null; break; }
