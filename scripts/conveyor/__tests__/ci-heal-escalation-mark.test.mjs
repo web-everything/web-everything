@@ -6,6 +6,7 @@
  *   web-everything/web-everything#2783 (three ci-heal sessions in one evening, each escalating identically on the
  *   same head with nothing durable recorded).
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { readFileSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
@@ -25,7 +26,7 @@ import { collectCiAuthDiagnosis } from '../ci-auth-diagnosis.mjs';
 import { owedWriteAlreadyLive } from '../ci-heal-owed.mjs';
 import { budgetBlockedMessage } from '../../lib/gh-throttle.mjs';
 
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 const HEAD = '70326866f0f299ddd005f9da54f0b87a3c169ac4'; // PR #2783's real head, 2026-09-27
 
 describe('CI_HEAL_ESCALATION_OUTCOMES', () => {

@@ -1,6 +1,7 @@
 // @vitest-environment node
 // Operator ruling review.fastUntilRelease20261226, patch 2: on a change with no way in, cosmetic and degraded findings, missing tests
 // and owed prevention are follow-ups. Security, broken, unrecoverable, unrated and red-team breaks hold as always.
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -687,13 +688,13 @@ describe('review loop: the follow-up card never stands before the merge', () => 
 describe('red-team gate: a confirmed break on a change with no way in', () => {
   it('is sent back as always', async () => {
     const findings = [{ summary: 's', category: 'edge-case', impactIfUnfixed: 'broken', file: PLAIN, line: 3, confirmedByRecheck: true, recheckReason: 'real' }];
-    const comments = [{ author: { login: 'web-everything' }, createdAt: '2026-12-26T02:04:41Z',
+    const comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-12-26T02:04:41Z',
       body: renderRedTeamComment({ pr: 4722, rev: head, provider: 'codex', model: 'm', findings, recheckStatus: 'ok', foldedVerdict: 'changes' }) }];
     const calls = [];
     const io = { publishNeedsYou: () => {}, readPr: () => ({ headRefOid: head, labels: [{ name: 'review:accepted' }], comments }),
       readHead: () => head, readSetting: () => ({ value: CONFIRMED_BREAKS_DEFAULTS }), readRound: () => 1, dequeueSentBack: () => ({}),
       sendBack: () => { calls.push('sendBack'); return { ok: true }; }, appendSendBackEvent: async () => {},
-      fileCard: () => ({ ok: true, session: 'x' }), postComment: ({ body }) => comments.push({ author: { login: 'web-everything' }, body }), log: () => {} };
+      fileCard: () => ({ ok: true, session: 'x' }), postComment: ({ body }) => comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body }), log: () => {} };
     await applyRedTeamGate({ repo, pr: 4722 }, io);
     expect(calls).toContain('sendBack');
   });

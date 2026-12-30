@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../../conveyor/soak/policy-fixture.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdirSync } from 'node:fs';
@@ -13,7 +14,7 @@ import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 
 // Pin import-time identity resolution as well as runtime policy and every IO port.
 vi.mock('../github-app-identity.mjs', async original => ({
-  ...await original(), readBotLogins: () => ['fixture-bot'],
+  ...await original(), readBotLogins: () => ['web-everything'],
 }));
 vi.mock('node:os', async original => {
   const os = await original();
@@ -29,7 +30,7 @@ const now = Date.parse('2026-12-21T12:00:00Z');
 const createdAt = '2026-12-14T06:25:09Z';
 const why = 'unprovable head move needs a full review; acceptance superseded only by stuck-queue removal(s)';
 const superseded = 'later verdict or hold supersedes acceptance';
-const trusted = (body, at = createdAt) => ({ body, createdAt: at, author: { login: 'fixture-bot' } });
+const trusted = (body, at = createdAt) => ({ body, createdAt: at, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 const accept = () => trusted(`✅ review — accepted\n<!-- reviewed-sha: ${acceptedHead} -->`, '2026-12-14T05:55:00Z');
 const legacy = (number = pr) => `Removed from the merge queue: #${number} in queue 25 min, state UNMERGEABLE, CI FAILURE.`;
 const marked = ({ number = pr, sha = acceptedHead, cause = 'stuck', reason = 'mechanical queue failure' } = {}) =>
@@ -144,7 +145,7 @@ describe('stuck queue removals owe a guarded fresh review', () => {
   });
 
   const negatives = [
-    ['forged-author', f => { f.raw.comments[1].author.login = 'outsider'; }],
+    ['forged-author', f => { f.raw.comments[1].author = { login: 'outsider' }; }],
     ['wrong-pr', f => { f.raw.comments[1].body = marked({ number: pr + 1 }); }],
     ['head-not-accept', f => { f.raw.comments[1].body = marked({ sha: 'c'.repeat(40) }); }],
     ['send-back', f => { f.raw.comments[1].body = marked({ cause: 'send-back' }); }],

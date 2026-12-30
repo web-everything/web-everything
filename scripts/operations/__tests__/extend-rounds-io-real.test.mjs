@@ -1,4 +1,5 @@
 /** Exercise the real subprocess/JSON boundary; only GitHub is replaced by a local executable. */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { it, expect } from 'vitest';
 import { writeFileSync, readFileSync, chmodSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -23,7 +24,7 @@ const path = ${JSON.stringify(thread)};
 const data = JSON.parse(fs.readFileSync(path, 'utf8'));
 if (args[1] === 'view') process.stdout.write(JSON.stringify(data));
 else if (args[1] === 'comment') {
-  data.comments.push({ body: args[args.indexOf('--body') + 1], author: { login: ${JSON.stringify(OPERATOR_LOGINS[0])} } });
+  data.comments.push({ body: args[args.indexOf('--body') + 1], author: ${JSON.stringify({ login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) })} });
   fs.writeFileSync(path, JSON.stringify(data));
 } else process.exit(3);
 `);

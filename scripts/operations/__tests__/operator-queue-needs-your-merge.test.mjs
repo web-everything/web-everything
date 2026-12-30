@@ -3,6 +3,7 @@
  *   passes every gate but the person-only enqueue, so NEEDS YOU shows it with the one `land-human-only` command
  *   (live: #5298, #5187, #5260 sat approved and silent).
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('node:child_process', async (original) => ({ ...await original(), execFileSync: vi.fn() }));
 vi.mock('../../lib/gh-throttle.mjs', async (original) => ({
@@ -22,7 +23,7 @@ const REPO = 'web-everything/web-everything';
 const HEAD = 'c'.repeat(40);
 const green = (name) => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS' });
 // Same renderer + trusted automation author as red-team-gate.test.mjs.
-const bot = (body, createdAt = '2026-10-26T22:55:00Z') => ({ author: { login: 'web-everything' }, body, createdAt });
+const bot = (body, createdAt = '2026-10-26T22:55:00Z') => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body, createdAt });
 const result = (number, head = HEAD, findings = []) => bot(renderRedTeamComment({
   pr: number, rev: head, provider: 'codex', model: 'gpt-6.1-sol', recheckStatus: 'ok',
   foldedVerdict: findings.length ? 'changes' : 'accept', findings,

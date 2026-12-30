@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { it, expect } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -230,7 +231,7 @@ import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { CONFIRMED_BREAKS_DEFAULTS } from '../red-team-gate.mjs';
 it('the red-team gate signals the fix daemon when the PR is already review:changes (no label write to carry it)', async () => {
   const head = 'ea117e881164c3b6366b0bb78a3660c9a00503b1', comments = [{
-    author: { login: 'web-everything' }, createdAt: '2026-10-10T02:04:41Z',
+    author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-10T02:04:41Z',
     body: renderRedTeamComment({ pr: 4722, rev: head, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
       findings: [{ summary: 'two writers', category: 'edge-case', impactIfUnfixed: 'broken', file: 'scripts/x.mjs', line: 3, confirmedByRecheck: true, recheckReason: 'real' }] }),
   }];
@@ -239,7 +240,7 @@ it('the red-team gate signals the fix daemon when the PR is already review:chang
     readPr: () => ({ headRefOid: head, labels: [{ name: 'review:changes' }], comments }), readHead: () => head,
     readSetting: () => ({ value: CONFIRMED_BREAKS_DEFAULTS }), readRound: () => 1, dequeueSentBack: () => ({ dequeued: false }),
     sendBack: a => { sends.push(a); return { ok: true }; }, appendSendBackEvent: async () => {}, fileCard: () => ({ ok: true }),
-    postComment: a => comments.push({ author: { login: 'web-everything' }, body: a.body }), log: () => {},
+    postComment: a => comments.push({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: a.body }), log: () => {},
     signalFix: s => signals.push(s),
   };
   expect(await applyRedTeamGate({ repo: 'web-everything/web-everything', pr: 4722 }, io)).toMatchObject({ status: 'applied', outcome: 'sent-back' });

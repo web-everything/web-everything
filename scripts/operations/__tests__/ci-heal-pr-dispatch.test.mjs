@@ -12,6 +12,7 @@
  * `held` test uses a sink that behaves as that guard does and asserts the module passes it through unchanged.
  */
 
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, mkdirSync, readSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
@@ -63,7 +64,7 @@ vi.mock('../../lib/card-number-allocator.mjs', () => ({
 it.each([0, 3])('xng7q1p: eligible PR with %i heals retries without a lane or heal', async (count) => {
   const head = 'a'.repeat(40);
   const comments = Array.from({ length: count }, () => ({
-    body: buildCiHealComment({ headSha: head }), author: { login: 'web-everything' },
+    body: buildCiHealComment({ headSha: head }), author: { login: 'web-everything', ...gqlAccount('web-everything') },
   }));
   const evidence = { eligible: true, repo: 'web-everything/web-everything', pr: 3415, head,
     signature: 'timeout-fixture', jobs: [{ run: 10, job: 20, attempt: 1 }] };
@@ -590,7 +591,7 @@ describe('runReconcileCiHealDispatch — repo capability gate (#3967 multi-repo 
 // to that record's own thread, so "posted exactly once" is read off the same comment list a real PR would show.
 describe('#4352 — runReconcileCiHealDispatch flushes owed CI-heal writes first, idempotently', () => {
   const HEAD = '1234567890abcdef1234567890abcdef12345678';
-  const AUTOMATION = { login: 'web-everything' };
+  const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
   const fakeGh = (prs, { failPosts = false } = {}) => {
     const calls = [];
     const exec = (cmd, args) => {

@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { planOperatorControl, buildOperatorActionComment, parseOperatorActions } from '../operator-controls.mjs';
 import { createOperatorControlsReader, createOperatorControlsSinks } from '../operator-controls-io.mjs';
@@ -13,7 +14,7 @@ import { buildVerdictComment } from '../../review-set-label.mjs';
 
 const input = { repo: 'web-everything/web-everything', pr: 7, actor: 'chalbert', channel: 'test', reason: 'retry' };
 const before = { state: 'OPEN', head: 'head', labels: ['review:changes'], comments: [] };
-const trusted = body => ({ body, author: { login: 'chalbert' } });
+const trusted = body => ({ body, author: { login: 'chalbert', ...gqlAccount('chalbert') } });
 describe('operator control review regressions', () => {
   const sha = 'a'.repeat(40);
   const markers = `<!-- reviewed-sha: ${sha} --> <!-- cleared-human: x -->`;

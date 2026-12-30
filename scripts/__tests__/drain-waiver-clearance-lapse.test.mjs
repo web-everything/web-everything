@@ -1,3 +1,4 @@
+import { gqlAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { decideWaiverClearanceLapse } from '../merge-ai-prs.mjs';
 import { classifySkipReason } from '../lib/drain-skip-reasons.mjs';
@@ -5,7 +6,7 @@ import { classifySkipReason } from '../lib/drain-skip-reasons.mjs';
 const HEAD = 'a'.repeat(40);
 const CLEARED = 'c'.repeat(40);
 const clearance = (head, author = 'chalbert', extra = '') => ({
-  id: 'IC_clearance', author: { login: author }, createdAt: '2026-11-28T12:00:00Z',
+  id: 'IC_clearance', author: { login: author, ...gqlAccount(author) }, createdAt: '2026-11-28T12:00:00Z',
   body: `<!-- reviewed-sha: ${head} -->\n<!-- cleared-human: chalbert -->${extra}`,
 });
 

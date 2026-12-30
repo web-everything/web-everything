@@ -1,8 +1,9 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { it, expect } from 'vitest';
 import { repeatedFindingPlan, applyScopeReset, resolveFixSafety } from '../repeated-finding-reset.mjs';
 import { buildFixEndComment } from '../fix-procedure.mjs';
 import { buildStandDownComment } from '../stand-down.mjs';
-const c = (body, login = 'chalbert') => ({ author: { login }, body });
+const c = (body, login = 'chalbert') => ({ author: { login, ...gqlAccount(login) }, body });
 const finding = text => c(`🔁 review — changes requested\nRecorded by agent\n### Findings (1)\n**correctness/bug** (1)\n- \`a.mjs:10\` — ${text}`, 'web-everything');
 const comments = [finding('Same   BUG'), c('🔓 conveyor fix-end'), finding('same bug')];
 it('review regressions: infrastructure-stalled fixes remain eligible for repair', () => {

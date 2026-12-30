@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
@@ -24,7 +25,7 @@ function fixture() {
   write('backlog/xabc123-example.md', '---\nkind: story\n---\ncard\n');
   const approved = commit('approved'); git(['update-ref', 'refs/remotes/origin/main', approved]);
   let head = approved, labels = ['review:accepted'];
-  const comments = [{ author: { login: 'chalbert' }, body: `<!-- reviewed-sha: ${approved} -->\n<!-- cleared-human: operator -->` }];
+  const comments = [{ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `<!-- reviewed-sha: ${approved} -->\n<!-- cleared-human: operator -->` }];
   const exec = cmd => { expect(cmd).toBe('gh'); return JSON.stringify({ headRefOid: head, labels }); };
   const prove = ({ run, ...options } = {}) => {
     const inputs = { repo: 'o/r', pr: 7, headSha: head, exec, cwd, readComments: () => comments, ...options };
@@ -468,7 +469,7 @@ describe('human-only enqueue license', () => {
     const r = fixture();
     if (failure === 'missing label') r.setLabels([]);
     if (failure === 'no clearance') r.comments.length = 0;
-    if (failure === 'untrusted clearance') r.comments[0].author.login = 'stranger';
+    if (failure === 'untrusted clearance') r.comments[0].author = { login: 'stranger' };
     const options = failure === 'unreadable comments' ? { readComments: () => { throw Error('unreadable'); } }
       : failure === 'unreadable live approval' ? { exec: () => { throw Error('unreadable'); } }
       : failure === 'moved live head' ? { headSha: 'f'.repeat(40) } : {};

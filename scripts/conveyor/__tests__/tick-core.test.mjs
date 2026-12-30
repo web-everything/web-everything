@@ -13,6 +13,7 @@
  *   • WATCHER ARMING (one per conveyor-launched open PR), IDLE-STOP, the exit-code router, and the whole
  *     {@link planTick} composition — including the free-lane exclusion shared across builds and prepares.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import {
   retireBuildGuards,
@@ -2304,7 +2305,7 @@ it('refunds the durable and in-session heal floor without refunding again on the
 
 // #5968 — tick feeds the SAME shared reset + window evidence into the gross-tally arithmetic.
 describe('CI-heal reset refund through the tick evidence path (#5968)', () => {
-  const BOT = { login: 'web-everything' };
+  const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
   const heal = (createdAt) => ({ author: BOT, createdAt, body: buildCiHealComment({ reason: 'red-ci' }) });
   const fixPush = [
     { author: BOT, createdAt: '2026-10-11T00:35:09Z', body: buildFixBeginComment({ who: 'fix-99', why: 'x', branch: 'lane/x', headSha: 'e2dc4ed68', ttlMinutes: 60 }) },

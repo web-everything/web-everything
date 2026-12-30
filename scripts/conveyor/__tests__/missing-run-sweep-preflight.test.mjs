@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { buildMissingRunCandidates, buildMissingRunComment, countMissingRunComments } from '../main-red-recovery.mjs';
 import { recoveryPreflight } from '../recovery-preflight.mjs';
@@ -82,7 +83,7 @@ describe('missing-run sweep owns preflight admission', () => {
       readRequiredContexts: () => ['test', 'smoke'],
       readAttributedRequiredChecks: () => ['test', 'smoke', 'merge-gate'],
       readComments: () => ['old-head-1', 'old-head-2'].map(headSha => ({
-        viewerDidAuthor: true, body: buildMissingRunComment({ headSha }),
+        viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment({ headSha }),
       })),
     });
     expect(result.refusals).toEqual([]);
@@ -188,7 +189,7 @@ describe('missing-run sweep owns preflight admission', () => {
   });
 
   it('refuses an exhausted SHA budget while the PR budget remains without trigger, comment, or label mutation', () => {
-    const comments = [{ viewerDidAuthor: true, body: buildMissingRunComment({
+    const comments = [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildMissingRunComment({
       headSha: head, headRefName: pr.headRefName, ok: true, action: 'pull-request-push',
     }) }];
     // Pin both independent counts so the fixture cannot pass through a spent PR

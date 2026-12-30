@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readdirSync, readFileSync, existsSync, rmSync, writeFileSync, renameSync } from 'node:fs';
@@ -59,7 +60,7 @@ function fixture() {
   vi.stubEnv('WE_SHARED_RUNS_DIR', env.WE_SHARED_RUNS_DIR);
   const comments = [];
   const io = { env, log: vi.fn(),
-    postComment: vi.fn(({ body }) => { comments.push({ body, author: { login: 'web-everything' } }); }),
+    postComment: vi.fn(({ body }) => { comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }); }),
     publishNeedsYou: vi.fn(),
   };
   const markerDir = join(redTeamStatusDir(env), 'skip-published');
@@ -121,7 +122,7 @@ describe('settleRedTeamSkip', () => {
 
   it.each(['forged author', 'stale head', 'different PR'])('does not let a %s result suppress policy settlement', async kind => {
     const f = fixture();
-    f.comments.push({ author: { login: kind === 'forged author' ? 'attacker' : 'web-everything' },
+    f.comments.push({ author: { login: kind === 'forged author' ? 'attacker' : 'web-everything', ...gqlAccount(kind === 'forged author' ? 'attacker' : 'web-everything') },
       body: redTeamMarker(kind === 'different PR' ? pr + 1 : pr, kind === 'stale head' ? 'b'.repeat(40) : head) });
     expect(await f.settle()).toMatchObject({ outcome: 'policy-clear' });
     expect(f.io.postComment).toHaveBeenCalledTimes(1);

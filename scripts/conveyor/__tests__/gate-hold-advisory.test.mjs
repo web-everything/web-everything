@@ -1,4 +1,5 @@
 // Live #4764: repair exhaustion must leave a current advisory or a visible operator note.
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { planReconcile as planReconcileWithTiming } from '../reconcile-core.mjs';
 // This historical fixture exercises the serial policy; new defaults have their own timing suite.
@@ -7,7 +8,7 @@ import { REARM_COMMENT_MARKER } from '../rearm-review.mjs';
 import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
 import { isStatusOnlyNote } from '../../lib/pr-comment-policy.mjs';
 
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
 const OLD = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
 const at = (hour) => `2026-10-10T${String(hour).padStart(2, '0')}:00:00Z`;
@@ -23,7 +24,7 @@ function pr(comments = [advisory(OLD)], overrides = {}) {
     statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS', headSha: HEAD }],
     comments: [
       ...Array.from({ length: 4 }, (_, i) => ({ author: BOT, createdAt: at(i + 1), body: REARM_COMMENT_MARKER })),
-      { id: 'operator-ruling', author: { login: 'chalbert' }, createdAt: at(5),
+      { id: 'operator-ruling', author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: at(5),
         body: '🔁 review — changes requested\n\nRecorded by chalbert via claude-code-chat.' },
       ...[6, 7, 8].map(hour => ({ author: BOT, createdAt: at(hour), body: REARM_COMMENT_MARKER })),
       ...comments,

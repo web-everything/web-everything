@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -581,7 +582,7 @@ describe('route-slot exclusion and retained claims', () => {
     const publishing = f.route(guard); await atWrite;
     f.evidence = unknown(); await f.route(guard); expect(f.puts()).toHaveLength(0);
     resume(); expect(await publishing).toMatchObject({ routed: true });
-    const parsed = parseMqFailureRoute({ comment: { body: f.publications[0].body, author: { login: 'chalbert' } }, expected: identity });
+    const parsed = parseMqFailureRoute({ comment: { body: f.publications[0].body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }, expected: identity });
     expect(admitMqFailureRoute({ ...identity, route: parsed, changedFiles: { ...identity, complete: true, files: [] } }))
       .toMatchObject({ kind: 'fix', head: H });
     expect(f.head).toBe(H); expect(f.publications).toHaveLength(2);
@@ -591,7 +592,7 @@ describe('route-slot exclusion and retained claims', () => {
     f.io.postComment = async ({ body }) => { f.publications.push({ body }); f.head = H2; };
     expect(await f.route(guard)).toMatchObject({ reason: expect.stringContaining('Route publication incomplete') });
     expect(f.publications).toHaveLength(1);
-    const parsed = parseMqFailureRoute({ comment: { body: f.publications[0].body, author: { login: 'chalbert' } }, expected: { ...identity, head: H2 } });
+    const parsed = parseMqFailureRoute({ comment: { body: f.publications[0].body, author: { login: 'chalbert', ...gqlAccount('chalbert') } }, expected: { ...identity, head: H2 } });
     expect(admitMqFailureRoute({ ...identity, head: H2, route: parsed })).toBeNull();
   });
   it('a route started after the exit moves the head fails its live check', async () => {

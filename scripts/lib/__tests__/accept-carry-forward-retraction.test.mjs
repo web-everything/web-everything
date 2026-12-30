@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it } from 'vitest';
 import { isKnownMachineBody } from '../accept-carry-forward.mjs';
 import { buildClearanceComment } from '../drain-merge-strategy.mjs';
@@ -7,7 +8,7 @@ const body = buildLandingRetractionComment({
   headSha: 'a'.repeat(40), session: 'prevention-card-test',
   result: { step: 'landing', reason: 'job failed' },
 });
-const trusted = { author: { login: 'web-everything[bot]' } };
+const trusted = { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } };
 
 describe('approval prevention retraction carry exemption', () => {
   it('uses the notice authorship rule, including body-only callers', () => {

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import {
@@ -24,7 +25,7 @@ const viewOf = (d, over = {}) => ({
   statusCheckRollup: [{ name: 'test', status: 'completed', conclusion: 'success' }], ...over,
 });
 
-const T = { author: { login: 'web-everything' } };
+const T = { author: { login: 'web-everything', ...gqlAccount('web-everything') } };
 describe('isDraftOwedPromotion', () => {
   it.each([WITHDRAWN_LABEL, { name: WITHDRAWN_LABEL }])('refuses a parked label even after a comment release: %j', label => {
     const pr = draft({ labels: [label], comments: [{ ...T, body: OPERATOR_PARK_RELEASE_MARKER }] });
@@ -293,11 +294,11 @@ describe('replay: #4567/#4563/#4535 green drafts left unpromoted (2026-10-09)', 
 // that the tick runs BEFORE its `promote-draft` branch is in this matrix; each case first proves the TICK refuses it
 // (so a matrix row that stopped reproducing the refusal reddens here), then proves the fast step refuses it too.
 describe('parity: the fast step refuses everything the tick refuses before promote-draft', () => {
-  const TRUSTED = { login: 'web-everything' };
+  const TRUSTED = { login: 'web-everything', ...gqlAccount('web-everything') };
   const standDown = { id: 'IC_abc', body: buildStandDownComment({ reason: 'needs-judgment', detail: 'a question' }), author: TRUSTED, createdAt: '2026-10-09T05:00:00Z' };
   const closeSuperseded = {
     body: buildOperatorAnswer({ standDownId: 'IC_abc', reason: 'close as superseded', actor: 'chalbert', channel: 'test', disposition: 'close-superseded' }),
-    author: { login: 'chalbert' },
+    author: { login: 'chalbert', ...gqlAccount('chalbert') },
   };
   const pause = { body: buildConcurrentAuthorPauseComment({ head: SHA, alt: 'lane/x-alt', altSha: 'd'.repeat(40), detail: 'someone else pushed' }), author: TRUSTED, createdAt: '2026-10-09T07:50:00Z' };
   const liveAgent = { sessionId: 's', cwd: '/lanes/lane-1', pid: 4242, pidAlive: true, state: 'working', laneHeadOid: SHA };

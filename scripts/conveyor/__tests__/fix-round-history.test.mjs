@@ -1,11 +1,12 @@
 // Card xx0055i — the previous-rounds section of a round N>1 fix brief.
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import {
   buildRoundHistory, renderRoundHistory, withRoundHistory, fixerTurns, currentRulings, readRoundHistoryInputs,
 } from '../fix-round-history.mjs';
 import { briefWithRoundContext } from '../reconcile-fix-dispatch.mjs';
 
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
 const SHA = (c) => c.repeat(40);
 const review = (at, head, items) => ({
   author: BOT, createdAt: at,

@@ -1,5 +1,6 @@
 // @vitest-environment node
 // Operator ruling review.fastUntilRelease20261226: producer, settlement and merge service agree on which head owes a red team.
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createRegistry } from '../registry.mjs';
@@ -63,7 +64,7 @@ function merge(redTeam, loopPayload, env = ON, { history = EMPTY, evidence = loo
     const settled = settleRedTeamSkip({ redTeam, repo, pr, head, readHead: head, comments: [], loopPayload: evidence,
       io: { env: { ...env, WE_SHARED_RUNS_DIR: join(dir, 'runs'), CONVEYOR_STATE_ROOT: dir }, log: () => {}, publishNeedsYou: () => {},
         readStoredReview: () => ({ newest: loopPayload }),
-        postComment: ({ body }) => comments.push({ body, author: { login: 'web-everything' } }) } });
+        postComment: ({ body }) => comments.push({ body, author: { login: 'web-everything', ...gqlAccount('web-everything') } }) } });
     return { settled, comments, hold: redTeamEnqueueHold({ loopPayload, comments, pr, head, repo, env }) };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
@@ -331,7 +332,7 @@ describe('a security finding and a possible break are remembered', () => {
   const shaped = comments => shapeReadFinding(raw(comments), { pr, repo });
   const CLEAN = { verdict: 'accept', lenses: ['correctness', 'security'], lensVerdicts: {}, findings: [], deferredAdvisory: [], referrals: [] };
   const SEEN = { ...CLEAN, findings: [{ category: 'security', summary: 'an access point', impactIfUnfixed: 'cosmetic' }] };
-  const ours = body => ({ body, author: { login: AUTOMATION_LOGINS[0] } });
+  const ours = body => ({ body, author: { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) } });
   const note = verdict => ours(renderAdvisoryNote({ read: shaped([]), verdict }));
   // A recorded verdict as it reaches GitHub: the write-up inside the label tool's comment.
   const writeUp = (verdict, to = 'changes', reason = '') => ours(buildVerdictComment({ to, actor: 'agent', headSha: head,

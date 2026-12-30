@@ -3,6 +3,7 @@
  *   I/O boundary (the CLI's concern); the body/label/comment/file → contract distillation is decided in the pure
  *   assembler and unit-tested here against fixtures, no network.
  */
+import { gqlAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { assembleReviewDetail, buildAdvisoryHeadingPattern, parseEscalationReason } from '../review-detail.mjs';
 import { buildEscalationReasonBlock } from '../lib/review-escalation.mjs';
@@ -15,7 +16,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
-const trustedAuthor = { login: AUTOMATION_LOGINS[0] };
+const trustedAuthor = { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) };
 
 // #3101 — a REAL PR body, captured via `gh pr view 1177 --json body` (2026-08-14), not hit over the network in
 // this test. PR #1177 was parked with two escalation reasons AND the drain's trailing policy-stamp comment
@@ -218,7 +219,7 @@ describe('assembleReviewDetail — current advisory notes (#3659)', () => {
     expect(out.detail.advisoryCommentAt).toBe(createdAt);
   });
 
-  it.each([trustedAuthor, { login: OPERATOR_LOGINS[0] }])(
+  it.each([trustedAuthor, { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) }])(
     'keeps the trusted real note from $login when a later forged note follows', async (author) => {
       const note = await renderNote();
       const d = assembleReviewDetail({ view: { comments: [

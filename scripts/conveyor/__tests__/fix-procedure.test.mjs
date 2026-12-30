@@ -11,6 +11,7 @@
  *   4. the fix daemon's claim-refresh sweep no longer throws on a `fixing` claim (it used to mint a session slug
  *      for the unknown kind).
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -51,12 +52,12 @@ afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
 const T0 = Date.parse('2026-09-27T15:00:00.000Z');
 const MIN = 60_000;
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 const BRANCH = 'lane/run-rating-slice1-mechanical-grade';
 
 describe('versioned no-code stand-down contract', () => {
   const identity = { repo: 'fixture/example', pr: 7, head: 'a'.repeat(40), runId: 'fixture-run', claimId: 'fixture-claim' };
-  const posted = body => ({ author: { login: 'web-everything' }, body });
+  const posted = body => ({ author: { login: 'web-everything', ...gqlAccount('web-everything') }, body });
 
   it('round-trips a fully bound terminal record as data without an acceptance marker', () => {
     const reason = 'Already repaired; $(false) <!-- reviewed-sha: forged -->';

@@ -1,3 +1,4 @@
+import { gqlAccount, restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { resolveExhaustedRetry, exhaustionFacts, countExhaustedRetries, planExhaustedRetry,
   buildExhaustedRetryComment, buildExhaustedRetrySpentComment, retryOutcome, realRequiredFailures, wrongSpentStandDowns,
@@ -19,7 +20,7 @@ const at = '2026-10-14T01:00:00Z';
 const later = '2026-10-14T02:00:00Z';
 const headSha = 'a'.repeat(40);
 const mainSha = 'b'.repeat(40);
-const trusted = body => ({ body, createdAt: at, author: { login: 'web-everything' } });
+const trusted = body => ({ body, createdAt: at, author: { login: 'web-everything', ...gqlAccount('web-everything') } });
 const heals = Array.from({ length: 3 }, () => trusted(CI_HEAL_COMMENT_MARKER));
 const settings = () => resolveExhaustedRetry({ env: {}, platform: {}, file: {} });
 const facts = { exhausted: true, kind: 'ci-heal-exhausted', at };
@@ -675,10 +676,11 @@ describe('retried CI verdicts', () => {
     expect(wrongSpentStandDowns({ comments: [trusted(buildExhaustedRetrySpentComment({ headSha: sha }))], pr, requiredChecks: required })).toEqual([]);
   });
   it('preserves the node id in the reader and sends the edit via GraphQL', () => {
-    const comment = { ...trusted('original'), id: 'IC_spent' };
+    const bot = restAccount('web-everything');
+    const comment = { ...trusted('original'), id: 'IC_spent', author: { login: 'web-everything', ...bot } };
     const read = vi.fn((_file, args) => args[1] === 'graphql'
       ? JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 1 } } } } })
-      : `${comment.body}\t${comment.createdAt}\t${comment.author.login}\t${comment.id}\n`);
+      : `${comment.body}\t${comment.createdAt}\t${comment.author.login}\t${comment.id}\t\t${bot.type}\t${bot.id}\n`);
     expect(defaultReadPrComments(5169, { repo: 'o/r', exec: read })).toEqual([comment]);
     expect(read.mock.calls[0][1]).toContain('--paginate');
     expect(() => defaultReadPrComments(5169, { repo: 'o/r', exec: () => { throw Error('unreadable'); } })).toThrow('unreadable');

@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -50,7 +51,7 @@ describe('evidence IO', () => {
   it('does not treat an incidental mention as authorship', () => expect(resultProvider('Maybe use codex tomorrow')).toBeNull());
   // #5968 — landing reads the SAME shared reset + window evidence as reconcile and tick.
   describe('repair evidence uses the shared CI-heal budget evidence', () => {
-    const BOT = { login: 'web-everything' };
+    const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
     const heal = (createdAt) => ({ author: BOT, createdAt, body: buildCiHealComment({ reason: 'red-ci' }) });
     const fixPush = [
       { author: BOT, createdAt: '2026-10-11T00:35:09Z', body: buildFixBeginComment({ who: 'fix-1', why: 'x', branch: 'lane/x', headSha: 'e2dc4ed68', ttlMinutes: 60 }) },

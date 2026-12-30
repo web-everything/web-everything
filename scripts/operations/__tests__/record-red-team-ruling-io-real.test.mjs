@@ -1,4 +1,5 @@
 /** #2949 fidelity: resolve an operator's existing card against a real backlog tree. */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -20,11 +21,11 @@ it('reads published cards from a real origin and refuses checkout-only cards in 
     const repo = 'o/r';
     const pr = 9;
     const comments = [
-      { author: { login: 'web-everything' }, createdAt: '2026-10-20T23:00:00Z',
+      { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-20T23:00:00Z',
         body: renderRedTeamComment({ pr, rev, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'changes',
           findings: [{ summary: 'Recovery omits the rejected parent edge', category: 'edge-case',
             impactIfUnfixed: 'broken', file: 'scripts/example.mjs', line: 24, confirmedByRecheck: true }] }) },
-      { author: { login: 'web-everything' }, createdAt: '2026-10-20T23:41:12Z', body: redTeamGateMarker(pr, rev, 'round-cap') },
+      { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-10-20T23:41:12Z', body: redTeamGateMarker(pr, rev, 'round-cap') },
     ];
     // Only GitHub is stubbed: enumeration, content and refresh use real Git against a local origin.
     const options = { runGit: args => git(args), readStandingRulingScope: () => null,
@@ -53,7 +54,7 @@ it('reads published cards from a real origin and refuses checkout-only cards in 
     const sinks = createRecordRedTeamRulingSinks({ ...options,
       post: (_repo, _pr, body) => {
         posted.push(body);
-        comments.push({ author: { login: 'chalbert', type: 'User' }, createdAt: '2026-10-21T00:00:00Z', body });
+        comments.push({ author: { login: 'chalbert', id: 760299, type: 'User' }, createdAt: '2026-10-21T00:00:00Z', body });
       },
       syncLabels: () => { throw new Error('unpublished card must remain held'); },
     });

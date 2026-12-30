@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -38,12 +39,12 @@ function repo(submodule = null) {
   return { cwd, git, put, commit, from, number, merge, proof };
 }
 const rearm = {
-  author: { login: 'web-everything[bot]' },
+  author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') },
   body: '🔧 conveyor fix — re-armed for re-review\n\nThe previously accepted PR was re-pushed and its acceptance is being re-armed for review by conveyor fix agent; the PR is re-armed `review:pending` (an independent re-review is owed).\n\nThe fix agent did NOT clear the review — a human `/review` (or the drain AI-review convergence pass) re-verdicts.',
 };
 function stateFor(r, to) {
   return { headRefOid: to, labels: ['review:pending'], comments: [
-    { id: 'accept', author: { login: 'chalbert' }, body: `✅ review — accepted\n<!-- reviewed-sha: ${r.from} -->` }, rearm,
+    { id: 'accept', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: `✅ review — accepted\n<!-- reviewed-sha: ${r.from} -->` }, rearm,
   ] };
 }
 it('proves numbering then clean merge with ordered, SHA-bound hops', () => {
@@ -158,7 +159,7 @@ it('allows only the complete trusted mechanical re-arm while preserving human an
   const r = repo(), to = r.number(), state = stateFor(r, to);
   const plan = comments => planNumberingRestamp({ ...state, headSha: to, comments, reviews: [] });
   expect(plan(state.comments).candidate).toBe(true);
-  for (const c of [{ ...rearm, author: { login: 'reviewer' } }, { ...rearm, author: { login: 'chalbert' }, viewerDidAuthor: true },
+  for (const c of [{ ...rearm, author: { login: 'reviewer' } }, { ...rearm, author: { login: 'chalbert', ...gqlAccount('chalbert') }, viewerDidAuthor: true },
     { ...rearm, author: undefined }, { ...rearm, body: rearm.body + '\nChanges requested.' },
     { author: { login: 'reviewer' }, body: 'Please fix this.' }]) {
     expect(plan([state.comments[0], c]).candidate).toBe(false);

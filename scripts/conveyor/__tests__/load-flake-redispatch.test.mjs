@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -19,7 +20,7 @@ The PR was left EXACTLY as the reviewer left it — no label was changed, the re
 
 **A human is the intended next step.** The automatic fix loop will NOT try this PR again while this comment stands — re-running it would only re-ask the same question. Take it over with \`/finish\`, or delete this comment once the blocker is resolved to hand the PR back to the loop.
 <!-- stand-down reason=gate-red -->`;
-const comment = (body, createdAt = '2026-10-09T19:00:00Z') => ({ body, createdAt, author: { login: 'web-everything' }, url: 'https://github.com/plateauapp/plateau-app/pull/220#issuecomment-1' });
+const comment = (body, createdAt = '2026-10-09T19:00:00Z') => ({ body, createdAt, author: { login: 'web-everything', ...gqlAccount('web-everything') }, url: 'https://github.com/plateauapp/plateau-app/pull/220#issuecomment-1' });
 const c220 = comment(BODY, '2026-10-09T18:57:01Z');
 const resolved = (result, at) => comment(sd.buildLoadFlakeRedispatchResolvedComment({ result }), at);
 function fixture(comments = [c220]) {

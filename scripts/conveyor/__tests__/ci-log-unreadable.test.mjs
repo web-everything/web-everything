@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -105,7 +106,7 @@ describe('unreadable CI logs keep bounded repair available', () => {
   });
   it('review:changes own-failure keeps the existing joined fixer carrying log-unreadable into its brief', () => {
     // A trusted current-head verdict already joins CI and review repair, independently of log readability.
-    const finding = { author: { login: 'web-everything' }, body:
+    const finding = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body:
       `🔁 review — changes requested\n\nRecorded by juror via ${REVIEW_PR_CHANNEL}.\n\nFix the failing test.\n\n---\n\nNet basis: \`0000..${head}\` — 1 net changed file(s) vs current main\n\n_Recorded through ${REVIEW_PR_CHANNEL}._` };
     const input = { ...pr(true), comments: [finding], timeoutRetry: { eligible: false, reason: 'log-unreadable' } };
     expect(plan([{ ...input, timeoutRetry: { eligible: false, reason: 'no-timeout-signature' } }]).dispatch)

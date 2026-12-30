@@ -1,9 +1,10 @@
 // Drain park-reason spam (PR #4017): the held-park comment is upserted — one comment, edited only on change.
+import { gqlAccount } from '../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { planHeldParkUpsert, buildDrainReasonComment, buildHeldReviewHoldReason, PR_COMMENTS_MAX_BUFFER } from '../merge-ai-prs.mjs';
 
 const reason = (l) => buildHeldReviewHoldReason({ labels: [l], body: '' });
-const mk = (id, text) => ({ author: { login: 'chalbert' }, url: `https://github.com/o/r/pull/1#issuecomment-${id}`,
+const mk = (id, text) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, url: `https://github.com/o/r/pull/1#issuecomment-${id}`,
   body: buildDrainReasonComment('park', text) });
 
 describe('planHeldParkUpsert', () => {
@@ -25,7 +26,7 @@ describe('planHeldParkUpsert', () => {
     expect(planHeldParkUpsert([mk(7, reason('review:pending'))], reason('review:human'))).toEqual({ action: 'edit', commentId: '7' });
   });
   it('finds its marker past 100 comments', () => {
-    const filler = Array.from({ length: 250 }, () => ({ author: { login: 'chalbert' }, body: 'noise', url: '' }));
+    const filler = Array.from({ length: 250 }, () => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: 'noise', url: '' }));
     const r = reason('review:human');
     expect(planHeldParkUpsert([...filler.slice(0, 120), mk(9, r), ...filler.slice(120)], r)).toEqual({ action: 'none' });
   });

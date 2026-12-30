@@ -1,4 +1,5 @@
 // Card 272 part 2 (live #5045, 2026-10-13): refresh once before paying for a fixer.
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -56,9 +57,9 @@ describe('stale base pure rules', () => {
   it('trusts the exact base or onto line only from marker authors', () => {
     const body = buildStaleBaseComment({ head: 'b'.repeat(40), mergeBase: 'd'.repeat(40), onto: sha,
       via: 'main-green', failingTestFiles: [file], outcome: 'error' });
-    expect(staleBaseBudgetSpent({ comments: [{ body, viewerDidAuthor: true }], mergeBase: sha })).toBe(true);
+    expect(staleBaseBudgetSpent({ comments: [{ body, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }], mergeBase: sha })).toBe(true);
     expect(staleBaseBudgetSpent({ comments: [{ body, author: { login: 'stranger' } }], mergeBase: sha })).toBe(false);
-    expect(staleBaseBudgetSpent({ comments: [{ body: body.replace(`onto: ${sha}`, `onto: ${sha}123`), viewerDidAuthor: true }], mergeBase: sha })).toBe(false);
+    expect(staleBaseBudgetSpent({ comments: [{ body: body.replace(`onto: ${sha}`, `onto: ${sha}123`), viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }], mergeBase: sha })).toBe(false);
   });
   it('resolves standard, tool and env sources', () => {
     const cleanEnv = { WE_PLATFORM_PREFERENCES_FILE: '/does-not-exist' };
@@ -237,7 +238,7 @@ describe('stale base fact reader', () => {
   });
   it('stops before main reads when a trusted onto marker spends the budget', () => {
     const body = buildStaleBaseComment({ head: sha, mergeBase: 'd'.repeat(40), onto: sha, via: 'main-green', outcome: 'error' });
-    const d = fixture({ comments: [{ body, viewerDidAuthor: true }] });
+    const d = fixture({ comments: [{ body, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] });
     expect(readStaleBaseFacts(d.input).decision.why).toMatch(/already refreshed once/);
     expect(d.exec).toHaveBeenCalledTimes(4); expect(d.readMainRuns).not.toHaveBeenCalled();
   });

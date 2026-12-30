@@ -7,6 +7,7 @@
  * 44-file diff: the build-daemon files its change touched, plus the pre-pr-review files and cards other lanes landed).
  * Every case that asserts a hold is RED on the code before this card (no detector, no `scope-bloat` refusal, no routing).
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import {
   assessScopeBloat, scopeBloatLimits, cardIdFromTitle, readCardScope, parseCardScope, inScope, enrichPrsWithScopeBloat,
@@ -537,7 +538,7 @@ describe('enrichPrsWithScopeBloat — the io shell holds unknown stack diffs and
     expect(fresh.scopeBloat.refresh).toBeUndefined();
     recordScopeBloatRefresh(10, head, { ok: true, action: 'current' });
     expect(enrichPrsWithScopeBloat([pr({ number: 10, headRefOid: head })], readers)[0].scopeBloat.refresh).toMatchObject({ attempted: true, action: 'current' });
-    const marker = { body: buildRebaseOntoMainComment({ headRefName: 'lane/x', headSha: 'c'.repeat(40), ok: true, action: 'current' }), author: { login: 'web-everything' } };
+    const marker = { body: buildRebaseOntoMainComment({ headRefName: 'lane/x', headSha: 'c'.repeat(40), ok: true, action: 'current' }), author: { login: 'web-everything', ...gqlAccount('web-everything') } };
     const [fromThread] = enrichPrsWithScopeBloat([pr({ number: 11, headRefOid: 'c'.repeat(40), comments: [marker] })], readers);
     expect(fromThread.scopeBloat.refresh).toMatchObject({ attempted: true, action: 'marker' });
   });

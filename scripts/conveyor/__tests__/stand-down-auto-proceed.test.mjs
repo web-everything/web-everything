@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,7 +23,7 @@ const enrichPrsWithStandDownAutoProceed = (prs, options) => enrichWithCursor(prs
   selectCandidates: candidates => candidates.slice(0, 3), ...options,
 });
 
-const head = 'a'.repeat(40), author = { login: AUTOMATION_LOGINS[0] };
+const head = 'a'.repeat(40), author = { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) };
 const at = '2026-10-13T22:55:00Z';
 const stand = (reason = 'gate-red', id = 'SD1') => ({ id, author, createdAt: at,
   body: buildStandDownComment({ reason, head, detail: 'reviewer-question' }) });

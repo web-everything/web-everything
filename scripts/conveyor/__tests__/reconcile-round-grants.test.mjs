@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 // The pass-level case below runs runReconcilePass: no test here reaches GitHub, the host or its policy cache.
 vi.mock('node:child_process', async (importOriginal) => ({ ...await importOriginal(), execFileSync: vi.fn() }));
@@ -14,12 +15,12 @@ import { ADVISORY_NOTE_MARKER } from '../advisory-round-count.mjs';
 import { buildAdvisoryFixComment } from '../advisory-fix-mark.mjs';
 import { CONFLICT_FIX_COMMENT_MARKER } from '../conflict-fix-round-count.mjs';
 import { REARM_COMMENT_MARKER } from '../rearm-review.mjs';
-const bot = { login: 'web-everything' };
+const bot = { login: 'web-everything', ...gqlAccount('web-everything') };
 const round = () => ({ author: bot, body: REARM_COMMENT_MARKER });
-const grant = (by = 1) => ({ author: { login: 'chalbert' }, body: grants.buildRoundExtensionComment({
+const grant = (by = 1) => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: grants.buildRoundExtensionComment({
   repo: 'we', pr: 5169, by, actor: 'chalbert', channel: 'chat', reason: 'finish repair', at: '2026-10-15T10:00Z',
 }) });
-const sendBack = { id: 'operator', author: { login: 'chalbert' }, createdAt: '2026-10-15T10:00Z',
+const sendBack = { id: 'operator', author: { login: 'chalbert', ...gqlAccount('chalbert') }, createdAt: '2026-10-15T10:00Z',
   body: '🔁 review — changes requested\n\nRecorded by chalbert via chat.\n\nRepair at head aaaaaaa.' };
 const end = { author: bot, body: '🔓 conveyor fix-end' };
 const plan = (comments, options = {}, over = {}) => core.planReconcile({ reviewTiming: { startAfter: 'ci-green' }, repo: 'we', requiredChecks: ['gate'],

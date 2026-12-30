@@ -1,9 +1,10 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, it, expect, vi } from 'vitest';
 
 const path = '../fix-review-floor.mjs';
 const mod = await import(path).catch(() => ({}));
 const mark = '<!-- dispatch requires-review: true -->';
-const trusted = body => ({ author: { login: 'chalbert' }, body });
+const trusted = body => ({ author: { login: 'chalbert', ...gqlAccount('chalbert') }, body });
 const count = totalCount => JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount } } } } });
 const input = { repo: 'web-everything/web-everything', pr: 42 };
 

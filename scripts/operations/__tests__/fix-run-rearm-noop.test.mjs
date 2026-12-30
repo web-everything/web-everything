@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,7 +34,7 @@ const authorizedComments = () => [
   trusted(`🔁 review — changes requested\nAlready repaired\n<!-- reviewed-sha: ${HEAD} -->`),
   claim('initial'),
   { ...trusted(buildStandDownComment({ reason: 'needs-judgment', detail: 'Is repair owed?', head: HEAD })), id: 'stop' },
-  { id: 'answer', author: { login: 'chalbert' }, body: buildOperatorAnswer({ standDownId: 'stop', actor: 'chalbert',
+  { id: 'answer', author: { login: 'chalbert', ...gqlAccount('chalbert') }, body: buildOperatorAnswer({ standDownId: 'stop', actor: 'chalbert',
     channel: 'fixture', reason, disposition: 'rearm-review', noCodeOwed: true, head: HEAD }) },
   claim('resume'),
 ];

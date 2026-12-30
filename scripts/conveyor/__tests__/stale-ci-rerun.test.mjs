@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -121,7 +122,7 @@ describe('ineligible timeout-retry reasons fall back to ci-heal', () => {
 
   it('never heals when the existing heal budget is spent (3 of 3)', () => {
     const comments = Array.from({ length: 3 }, () => ({
-      body: buildCiHealComment({ reason: 'red-ci' }), author: { login: 'web-everything' },
+      body: buildCiHealComment({ reason: 'red-ci' }), author: { login: 'web-everything', ...gqlAccount('web-everything') },
     }));
     const out = fallbackPlan({ timeoutRetry: { eligible: false, reason: mixedReason }, comments }, { ciHealCap: 3 });
     expect(out.dispatch).toEqual([]);

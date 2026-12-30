@@ -8,12 +8,12 @@ import { buildEligibilityFacts, redTeamFact, ELIGIBILITY_FACT_PR_FIELDS } from '
 import { enrichPrsWithAlreadyLandedFacts } from '../reconcile-pass.mjs';
 
 const head = 'a'.repeat(40), oldHead = 'b'.repeat(40), pr = 6001;
-const bot = body => ({ author: { login: 'web-everything', type: 'Bot' }, body });
+const bot = body => ({ author: { login: 'web-everything', id: 332649731, type: 'Bot' }, body });
 const result = (rev, confirmed = true) => bot(renderRedTeamComment({ pr, rev, provider: 'codex', model: 'm',
   recheckStatus: 'ok', foldedVerdict: confirmed ? 'changes' : 'accept', findings: confirmed ? [1].map(i => ({
     summary: `Break ${i}`, category: 'edge-case', impactIfUnfixed: 'broken',
     file: 'scripts/example.mjs', line: i, confirmedByRecheck: true })) : [] }));
-const human = body => ({ author: { login: 'chalbert', type: 'User' }, body });
+const human = body => ({ author: { login: 'chalbert', id: 760299, type: 'User' }, body });
 const prState = { number: pr, state: 'OPEN', isDraft: false, labels: [], headRefOid: head };
 const goodLocals = () => ({
   referral: { state: 'none' }, scope: 'present', claim: { claimed: false }, pause: { paused: false },

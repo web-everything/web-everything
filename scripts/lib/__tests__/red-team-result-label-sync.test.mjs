@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { OPERATOR_LOGINS } from '../marker-authorship.mjs';
 import { redTeamForHead } from '../red-team-gate.mjs';
@@ -12,7 +13,7 @@ const olderHead = 'b'.repeat(40);
 function resultComment(rev = head) {
   return {
     body: renderRedTeamComment({ pr, rev, provider: 'codex', model: 'fixture', findings: [], foldedVerdict: 'accept' }),
-    author: { login: OPERATOR_LOGINS[0] },
+    author: { login: OPERATOR_LOGINS[0], ...gqlAccount(OPERATOR_LOGINS[0]) },
     createdAt: '2026-11-08T12:00:00Z',
   };
 }
@@ -63,7 +64,7 @@ describe('syncResultOnHeadLabels', () => {
 
   it('ignores a same-head marker from an untrusted author', () => {
     const input = fixture();
-    input.rawPrs[0].comments[0].author.login = 'untrusted-contributor';
+    input.rawPrs[0].comments[0].author = { login: 'untrusted-contributor' };
     expect(syncResultOnHeadLabels(input)).toEqual({ rawPrs: input.rawPrs, applied: [], errors: [] });
     expect(input.readSeal).not.toHaveBeenCalled();
     expect(input.sealStored).not.toHaveBeenCalled();

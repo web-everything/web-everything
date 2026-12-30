@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 import { readFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -968,7 +969,7 @@ describe('chain dispatch and critical scope', () => {
   });
   it.each(['reset', 'stand-down'])('keeps mechanical repeated-finding %s direct under wrapped mode', async action => {
     const { repeatedFindingPlan } = await import('../repeated-finding-reset.mjs');
-    const c = body => ({author:{login:'chalbert'},body});
+    const c = body => ({author:{login:'chalbert', ...gqlAccount('chalbert')},body});
     const finding = c('🔁 review — changes requested\nRecorded by agent\n### Findings (1)\n**correctness/bug** (1)\n- `a.mjs:10` — same bug');
     const comments = [...(action === 'reset' ? [c(`scope-baseline: ${'a'.repeat(40)}`)] : []), finding, c('🔓 conveyor fix-end'), finding];
     expect(repeatedFindingPlan(comments).action).toBe(action);

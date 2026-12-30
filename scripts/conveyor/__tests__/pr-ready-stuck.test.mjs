@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import { runReadyStuck, isUnretryable, readReadyLabelTime, readMainCheckEvidence, checkDate, readChecksOnly } from '../pass-daemons/pr-ready-stuck.mjs';
 import { redTeamGateMarker } from '../../lib/red-team-gate.mjs';
@@ -224,7 +225,7 @@ describe('ready-stuck production refresh authorization', () => {
     ['required review with unknown decision', (_e, f) => { delete f.pr.reviewDecision; }],
     ['unanswered red-team send-back comment', (_e, f) => {
       f.pr.number = 17;
-      f.pr.comments = [{ author: { login: 'web-everything' }, createdAt: '2026-11-10T10:00:00Z',
+      f.pr.comments = [{ author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-10T10:00:00Z',
         body: redTeamGateMarker(17, f.pr.headRefOid, 'sent-back') }];
     }],
   ])('refuses refresh through production authorization for %s', async (_name, change) => {

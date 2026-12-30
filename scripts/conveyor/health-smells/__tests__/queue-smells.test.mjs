@@ -4,6 +4,7 @@
  *   stood-down PRs), each driven through the slice-1 core (`runHealthTick`) on fixture PR records shaped like
  *   `health-watch.mjs#probePrs`'s output.
  */
+import { gqlAccount } from '../../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import { runHealthTick, emptyHealthState, MINUTE, HOUR } from '../../health-watch-core.mjs';
 import { STAND_DOWN_MARKER, CONCURRENT_AUTHOR_PAUSE_MARKER } from '../../stand-down.mjs';
@@ -95,14 +96,14 @@ describe('review-label-conflict', () => {
 describe('stood-down-prs', () => {
   const sd = (hoursAgo, why = 'the rebase needs a human') => ({
     body: `${STAND_DOWN_MARKER}\n\nconveyor fix agent stopped rather than guessing: ${why}.`,
-    createdAt: new Date(NOW - hoursAgo * HOUR).toISOString(), author: { login: 'chalbert' },
+    createdAt: new Date(NOW - hoursAgo * HOUR).toISOString(), author: { login: 'chalbert', ...gqlAccount('chalbert') },
   });
 
   it('standDownOf reads the same markers the operator queue counts — trusted author, never a concurrent-author pause', () => {
     expect(standDownOf(pr(WE, 1, [], [sd(3)]))).toMatchObject({ reason: 'the rebase needs a human' });
     expect(standDownOf(pr(WE, 1, ['review-status:stood-down']))).toMatchObject({ standDownAt: null });
     expect(standDownOf(pr(WE, 1, [], [{ ...sd(3), author: { login: 'random-user' } }]))).toBeNull();
-    expect(standDownOf(pr(WE, 1, [], [{ body: `${CONCURRENT_AUTHOR_PAUSE_MARKER}\n…`, author: { login: 'chalbert' } }]))).toBeNull();
+    expect(standDownOf(pr(WE, 1, [], [{ body: `${CONCURRENT_AUTHOR_PAUSE_MARKER}\n…`, author: { login: 'chalbert', ...gqlAccount('chalbert') } }]))).toBeNull();
     expect(standDownOf(pr(WE, 1, ['review:pending']))).toBeNull();
   });
 

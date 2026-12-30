@@ -1,5 +1,6 @@
 // @vitest-environment node
 /** operator-queue main: only the withdrawn-draft row of a still-collecting card batch is suppressed from NEEDS YOU. */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
@@ -21,7 +22,7 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'queue-batch-')); vi.stubEnv
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.clearAllMocks(); rmSync(dir, { recursive: true, force: true }); });
 
 const note = (kind, number) => ({
-  createdAt: '2026-10-15T01:00:00Z', author: { login: AUTOMATION_LOGINS[0] },
+  createdAt: '2026-10-15T01:00:00Z', author: { login: AUTOMATION_LOGINS[0], ...gqlAccount(AUTOMATION_LOGINS[0]) },
   body: `${NOTE_COMMENT_MARKER}\n\nneeds your decision: ${kind}\n\nPR #${number}: ${kind}\n\n<!-- conveyor-note-key: ${kind}:${number} -->`,
 });
 const pr = (number, { kind = 'draft-withdrawn', isDraft = true } = {}) => ({ number, title: `batch ${number}`, headRefOid: 'a'.repeat(40),

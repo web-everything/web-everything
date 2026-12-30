@@ -1,5 +1,6 @@
 // @vitest-environment node
 // Tier 1: hermetic policy boundaries, no forge calls or counted-path mutations.
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -99,7 +100,7 @@ it('each retired shadow flag resolves off', () => {
 // `counted` is the live decision that consumer feeds and MUST be byte-identical. A flag whose only consumer is an
 // observer has `counted: null`: retiring it is proven by its observer going silent, not by an equivalence claim.
 const at = h => `2026-10-10T${String(h).padStart(2, '0')}:00:00Z`;
-const BOT = { login: 'web-everything' };
+const BOT = { login: 'web-everything', ...gqlAccount('web-everything') };
 const accept = (head, h) => ({ author: BOT, createdAt: at(h), body: `✅ review — accepted\n\n<!-- reviewed-sha: ${head} -->` });
 const REQUIRED = ['standards', 'test-shard (1)', 'test'];
 const ok = name => ({ name, status: 'COMPLETED', conclusion: 'SUCCESS', headSha: HEAD });

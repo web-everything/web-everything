@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { usePolicyFixture } from '../soak/policy-fixture.mjs';
 import { decideSetLabel } from '../../review-set-label.mjs';
 import * as holdApi from '../review-referral-hold.mjs';
@@ -38,7 +39,7 @@ const iso = n => new Date(n).toISOString();
 const dirs = [];
 const temp = () => { const dir = mkdtempSync(join(tmpdir(), 'referral-hold-')); dirs.push(dir); return dir; };
 afterEach(() => { vi.unstubAllEnvs(); for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-const comment = (body, time = at + 1, login = 'web-everything') => ({ body, createdAt: iso(time), author: { login } });
+const comment = (body, time = at + 1, login = 'web-everything') => ({ body, createdAt: iso(time), author: { login, ...gqlAccount(login) } });
 const original = { summary: 'broken case', verdict: 'CONFIRMED', impactIfUnfixed: 'broken' };
 const key = referralFindingKey('judge', original);
 function record() {

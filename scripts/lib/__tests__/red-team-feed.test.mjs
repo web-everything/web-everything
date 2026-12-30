@@ -1,13 +1,14 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { describe, expect, it, vi } from 'vitest';
 import { createRedTeamFeed, planRedTeamFeed } from '../red-team-feed.mjs';
 import { buildReviewedShaMarker } from '../review-escalation.mjs';
 import { scenario } from '../../conveyor/soak/breaks/redteam-feed-pending-never-queued.mjs';
 
 const head = 'a'.repeat(40), repo = 'web-everything/web-everything';
-const finished = { author: { login: 'web-everything' }, body: buildReviewedShaMarker(head), createdAt: '2026-11-24T10:00:00Z' };
+const finished = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, body: buildReviewedShaMarker(head), createdAt: '2026-11-24T10:00:00Z' };
 const pr = (over = {}) => ({ number: 7, headRefOid: head, state: 'OPEN', isDraft: false,
   labels: ['red-team:pending'], comments: [finished], updatedAt: '2026-11-24T10:00:00Z', ...over });
-const gate = { author: { login: 'web-everything' }, createdAt: '2026-11-24T10:05:00Z',
+const gate = { author: { login: 'web-everything', ...gqlAccount('web-everything') }, createdAt: '2026-11-24T10:05:00Z',
   body: `<!-- we:red-team-advisory pr=7 rev=${head} -->\nno findings` };
 const NOW = Date.parse('2026-11-24T12:00:00Z');
 

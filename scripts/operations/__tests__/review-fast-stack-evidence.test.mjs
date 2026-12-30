@@ -1,3 +1,4 @@
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { it, expect, vi } from 'vitest';
 import { dispatchReviewByMode, checkStackBeforeReview } from '../review-job.mjs';
 import { readStackBase, readStackBases, fingerprintOf, renderStackMarker, stackHoldHeading } from '../../conveyor/review-stack-base.mjs';
@@ -72,7 +73,7 @@ it.each(['stack fingerprint', 'main fingerprint', 'bottom evidence', 'accept car
   const marker = { v: 1, verdict: 'accept', top: 1, bottom: 2, topHead: head, bottomHead: other,
     contained: other, bottomRef: 'lane/two', fingerprint: fingerprintOf('diff') };
   const base = failure === 'stack fingerprint' ? { pr: 2, ref: 'lane/two', contained: other } : null;
-  const thread = { headRefName: 'lane/one', headRefOid: head, comments: [{ viewerDidAuthor: true,
+  const thread = { headRefName: 'lane/one', headRefOid: head, comments: [{ viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') },
     body: `${stackHoldHeading(2)} Reviewed.\n\n${renderStackMarker(marker)}` }] };
   expect(() => checkStackBeforeReview({ pr: 1, repo: 'web-everything/web-everything', strict: true,
     env: { WE_STACK_AWARE_REVIEW: '1' }, readStack: () => base, readThread: () => thread,

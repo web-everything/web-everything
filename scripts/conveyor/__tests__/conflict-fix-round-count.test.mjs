@@ -6,12 +6,13 @@
  *   negotiation cap). #3383 — also pins that ONLY a trusted author (automation or the repo operator) counts at
  *   all; no test file existed for this counter before this item.
  */
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect } from 'vitest';
 import {
   countConflictFixComments, countStaleConflictFixRounds, parseConflictFixTarget, CONFLICT_FIX_COMMENT_MARKER,
 } from '../conflict-fix-round-count.mjs';
 
-const AUTOMATION = { login: 'web-everything' };
+const AUTOMATION = { login: 'web-everything', ...gqlAccount('web-everything') };
 
 describe('countConflictFixComments — the durable mechanical conflict-resolution round count (#xkmu3gv)', () => {
   it('counts one per comment whose LEADING line is the marker', () => {
@@ -43,7 +44,7 @@ describe('countConflictFixComments — the durable mechanical conflict-resolutio
   });
 
   it('a conflict-fix marker posted by the repo operator still counts', () => {
-    expect(countConflictFixComments([{ body: `${CONFLICT_FIX_COMMENT_MARKER}\nresolved`, author: { login: 'chalbert' } }])).toBe(1);
+    expect(countConflictFixComments([{ body: `${CONFLICT_FIX_COMMENT_MARKER}\nresolved`, author: { login: 'chalbert', ...gqlAccount('chalbert') } }])).toBe(1);
   });
 });
 
@@ -70,7 +71,7 @@ describe('parseConflictFixTarget — what did one completed round resolve agains
 });
 
 describe('countStaleConflictFixRounds — PR #2787 live incident (2026-09-27): count only rounds against the CURRENT target', () => {
-  const AUTOMATION_A = { login: 'chalbert' };
+  const AUTOMATION_A = { login: 'chalbert', ...gqlAccount('chalbert') };
 
   it('#2787 reproduction: 3 rounds against a stacked base that kept moving, now conflicting against `main` for the FIRST time — none of the 3 count, the 4th round is dispatchable', () => {
     const comments = [
