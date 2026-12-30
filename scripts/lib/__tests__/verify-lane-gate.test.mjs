@@ -123,6 +123,7 @@ const resolveDefaultGate = options => resolveGate({ saturation: () => ({ saturat
  *  a throw — when none do, exactly as real `git grep`). No real git process. */
 function fakeGit(changedFiles, { deleted = [], untracked = [], grepHits = {}, origin = 'https://github.com/web-everything/web-everything.git' } = {}) {
   return (args) => {
+    if (args.join(' ') === 'rev-parse --show-toplevel') return 'synthetic-checkout';
     if (args[0] === 'remote') { if (origin === null) throw new Error('no origin'); return origin; }
     if (args[0] === 'merge-base') return 'deadbeef';
     if (args[0] === 'diff' && args.includes('--diff-filter=D')) return deleted.join('\n');
@@ -431,6 +432,7 @@ it('reads real Git output for Unicode changed files as paths that exist on disk'
 
 it('classifies a Git-quoted Unicode backlog card by its real path', () => {
   const runGit = (args) => {
+    if (args.join(' ') === 'rev-parse --show-toplevel') return 'synthetic-checkout';
     if (args[0] === 'merge-base') return 'deadbeef';
     if (args[0] === 'diff') return '"backlog/100-caf\\303\\251.md"\n';
     if (args[0] === 'ls-files') return '';
@@ -961,6 +963,7 @@ describe('laneRelevantChangeSince (#4296) — keys marker validity to what chang
  *  `ls-files` answers NUL-separated, as the real `-z` form does. */
 function fakeTreeGit({ mergeBase = 'deadbeef', trackedDiff = '', untracked = [], untrackedHashes = {} } = {}) {
   return (args) => {
+    if (args.join(' ') === 'rev-parse --show-toplevel') return 'synthetic-checkout';
     if (args[0] === 'merge-base') return mergeBase;
     if (args[0] === 'diff') return trackedDiff;
     if (args[0] === 'ls-files') return untracked.join('\0');
@@ -1693,6 +1696,7 @@ describe('skipLocalForCardOnly — card-only diffs skip the local gate (CI keeps
   const on = { skipLocalForCardOnly: true };
   /** git fake that, unlike fakeGit, also accepts CI's `--no-renames` listing. */
   const gitFor = (files, { untracked = [] } = {}) => (args) => {
+    if (args.join(' ') === 'rev-parse --show-toplevel') return 'synthetic-checkout';
     if (args[0] === 'merge-base') return 'deadbeef';
     if (args[0] === 'diff' && args.includes('--diff-filter=D')) return '';
     if (args[0] === 'diff') return files.join('\n');
@@ -1797,6 +1801,7 @@ describe('explicit-list sharding', () => {
 import { resolveDefaultGate } from ${JSON.stringify(pathToFileURL(copy).href)};
 const files = ${JSON.stringify(files)};
 const runGit = args => {
+  if (args.join(' ') === 'rev-parse --show-toplevel') return 'synthetic-checkout';
   if (args[0] === 'merge-base') return 'deadbeef';
   if (args[0] === 'diff') return args.includes('--diff-filter=D') ? '' : 'scripts/hub.mjs';
   if (args[0] === 'ls-files') return args.includes('--cached') ? Object.keys(files).join('\\n') : '';
@@ -2032,6 +2037,22 @@ describe('related gate routing in a sibling checkout without the WE admission wr
 });
 
 describe('a checkout that holds a nested repository', () => {
+  it('checkout discovery failure disables cached and narrowed verification', () => {
+    const runGit = vi.fn((args) => {
+      if (args.join(' ') === 'rev-parse --show-toplevel') throw new Error('transient checkout discovery failure');
+      if (args[0] === 'merge-base') return 'a'.repeat(40);
+      if (args[0] === 'diff') return args.includes('--name-only') ? 'backlog/1-card.md\n' : 'card patch';
+      if (args[0] === 'ls-files') return '';
+      throw new Error(`unexpected Git read: ${args.join(' ')}`);
+    });
+    // These later reads would succeed and look card-only if discovery failed open.
+    expect(runGit(['diff', '--name-only', 'HEAD'])).toBe('backlog/1-card.md\n');
+    expect(computeWorkingTreeHash({ runGit })).toBeNull();
+    expect(localChangedSet({ runGit })).toBeNull();
+    expect(localDiffIsCardOnly({ runGit })).toBe(false);
+    expect(runGit.mock.calls.filter(([args]) => args.join(' ') === 'rev-parse --show-toplevel')).toHaveLength(3);
+  });
+
   it('has no tree hash and no changed list, so nothing is answered from an earlier run', () => {
     const root = mkdtempSync(join(tmpdir(), 'gate-nested-'));
     try {

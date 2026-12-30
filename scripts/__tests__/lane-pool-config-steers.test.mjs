@@ -7,7 +7,7 @@ import { spawnSync, execFileSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync, symlinkSync, utimesSync, readdirSync, renameSync, appendFileSync, lstatSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { originDrift, namesLanePrograms, nestedRepositoryState, surelyHoldsNoRepository, laneReadArgs, laneGitHardeningEnv, hardenLaneGitArgs } from '../lib/lane-git-hardening.mjs';
+import { originDrift, namesLanePrograms, riskyLaneConfig, scrubRiskyLaneConfig, nestedRepositoryState, surelyHoldsNoRepository, laneReadArgs, laneGitHardeningEnv, hardenLaneGitArgs } from '../lib/lane-git-hardening.mjs';
 import { cleanLaneLitter } from '../lib/lane-litter.mjs';
 import { computeWorkingTreeHash } from '../lib/verify-lane-gate.mjs';
 import { createHash } from 'node:crypto';
@@ -109,12 +109,26 @@ describe('a lane whose settings steer its fetch', () => {
     ['url.https://example.invalid/.insteadOf', 'nothing:'],
     ['url.https://example.invalid/.pushInsteadOf', 'nothing:'],
     ['fetch.recurseSubmodules', 'true'],
+    ['extensions.refstorage', () => `files://${join(two, '.git')}`],
   ])('does not fetch while %s cannot be removed', (key, value) => {
-    git(['config', key, value], two);
+    if (key === 'extensions.refstorage') git(['config', 'core.repositoryformatversion', '1'], two);
+    git(['config', key, typeof value === 'function' ? value() : value], two);
     writeFileSync(join(two, '.git', 'config.lock'), '');
-    const r = refreshed();
-    expect(r.followed).toBe(false);
+    // Read the files backend without asking Git to initialize the configured ref backend.
+    const readRef = () => {
+      const loose = join(two, '.git', 'refs', 'remotes', 'origin', 'main');
+      if (existsSync(loose)) return readFileSync(loose, 'utf8').trim();
+      return readFileSync(join(two, '.git', 'packed-refs'), 'utf8').match(/^([a-f0-9]+) refs\/remotes\/origin\/main$/m)?.[1];
+    };
+    const tracked = readRef();
+    expect(tracked).toMatch(/^[a-f0-9]{40}$/);
+    moveOrigin();
+    env.GIT_TRACE = join(base, 'trace.log');
+    const r = run(['refresh', '--lane=2']);
+    expect(readRef()).toBe(tracked);
     expect(r.text).toMatch(/SKIPPED/);
+    expect(r.text).toContain('a filter or hook setting could not be removed, or one that steers the fetch');
+    expect(readFileSync(env.GIT_TRACE, 'utf8')).not.toMatch(/built-in: git fetch /);
   });
 
 });
@@ -301,15 +315,21 @@ exec "${real}" "$@"
     expect(at(two), r.text).not.toBe(made);
   });
 
-  it('reports a failed run when the address cannot be written back', () => {
-    otherAddress();
+  it.each([
+    ['address', () => { otherAddress(); }, 'FAILED'],
+    ['mapping', () => { git(['config', '--replace-all', 'remote.origin.fetch', '+refs/heads/side:refs/remotes/origin/main'], two); }, 'SKIPPED'],
+  ])('refuses a fetch when the %s cannot be written back', (_name, change, disposition) => {
+    change();
     writeFileSync(join(two, '.git', 'config.lock'), '');
     const tracked = at(two, 'refs/remotes/origin/main');
     moveOrigin();
+    env.GIT_TRACE = join(base, 'trace.log');
     const r = run(['refresh', '--lane=2']);
-    expect(r.code).not.toBe(0);
-    expect(r.text).toContain('lane-2: FAILED (');
+    if (disposition === 'FAILED') expect(r.code, r.text).not.toBe(0);
+    expect(r.text).toContain(`lane-2: ${disposition} (`);
     expect(at(two, 'refs/remotes/origin/main')).toBe(tracked);
+    expect(r.text).toContain("the pool's origin address and fetch lines cannot be written into the lane");
+    expect(readFileSync(env.GIT_TRACE, 'utf8')).not.toMatch(/built-in: git fetch /);
   });
 
   it('removes one setting of origin that the pool does not write, and keeps origin', () => {
@@ -927,5 +947,21 @@ describe('the two judgements', () => {
     const ordinary = ['core.bare', 'false'];
     for (const format of ['files', 'reftable']) expect(namesLanePrograms(listing(ordinary, ['extensions.refstorage', format]))).toBe(false);
     for (const format of ['files:///other/.git', 'reftable://../x', 'other', '']) expect(namesLanePrograms(listing(ordinary, ['extensions.refstorage', format]))).toBe(true);
+  });
+
+  it.each(['local', 'worktree'])('refuses value-judged ref-storage settings left after failed scrubbing in %s scope', scope => {
+    for (const [key, value] of [
+      ['extensions.refstorage', 'files:///other/.git'],
+      ['extensions.refStorage', 'reftable://../other'],
+    ]) {
+      const output = `${scope}\0${key}\n${value}\0`;
+      expect(riskyLaneConfig(output)).toEqual([key]);
+      const run = (args) => {
+        if (args.includes('--list')) return output;
+        throw new Error('config locked');
+      };
+      expect(scrubRiskyLaneConfig('unused', { run }).kept).toHaveLength(1);
+      expect(namesLanePrograms(output)).toBe(true);
+    }
   });
 });

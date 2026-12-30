@@ -20,7 +20,8 @@ export default {
     const poolRoot = resolve('/fixture/pools');
     const violations = [];
     for (const name of ['lane-1', 'frontierui', 'plateau-app', 'future-sibling']) {
-      for (const shape of ['own', 'absent', 'commondir', 'symlink', 'gitfile', 'unreadable']) {
+      for (const shape of ['own', 'absent', 'commondir', 'symlink', 'gitfile', 'unreadable',
+        'link:refs', 'link:packed-refs', 'link:HEAD', 'link:config', 'link:logs', 'link:objects']) {
         const dir = join(poolRoot, 'web-everything', name);
         const guard = runInNewContext(`(${source})`, {
           dirname, basename, join, POOL_ROOT: poolRoot,
@@ -31,7 +32,8 @@ export default {
             if (path.endsWith('/.git/commondir') && shape === 'commondir') return { isDirectory: () => false };
             throw Object.assign(Error('absent'), { code: 'ENOENT' });
           },
-          readdirSync: () => [],
+          readdirSync: (path) => path === join(dir, '.git') && shape.startsWith('link:')
+            ? [{ name: shape.slice(5), isSymbolicLink: () => true, isDirectory: () => false }] : [],
         });
         const expected = !['own', 'absent'].includes(shape);
         if (guard(dir) !== expected) violations.push(`${name}: ${shape} classified incorrectly`);
