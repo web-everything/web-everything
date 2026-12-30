@@ -62,7 +62,7 @@ if (args.includes('rev-list') && args.includes('HEAD..refs/remotes/origin/main')
 }
 // A healthy but slow git call, as on a loaded CI runner.
 if (process.env.FIXTURE_SLOW_CHECKOUT_MS && args.includes('checkout')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(process.env.FIXTURE_SLOW_CHECKOUT_MS));
-if (process.env.FIXTURE_RESET_FAIL === '1'&& args.includes('checkout') && args.includes('--no-overwrite-ignore')) process.exit(1);
+if (process.env.FIXTURE_RESET_FAIL === '1' && args.includes('checkout') && args.includes('--no-overwrite-ignore')) process.exit(1);
 if (args.includes('push')) { process.stderr.write('fixture refuses pushes'); process.exit(1); }
 // Remote reads resolve only fixture-local origins; file-only transport is also pinned in the env.
 if (args.some(a => ['fetch', 'ls-remote', 'clone'].includes(a))) {
@@ -241,8 +241,8 @@ describe('lane-pool stale checkout guard', () => {
       // The limit caps EVERY git call, so it leaves room for the healthy ones on a loaded runner.
       { extraEnv: { FIXTURE_COUNT: 'timeout', FIXTURE_SLOW_CHECKOUT_MS: '600', WE_CHILD_TIMEOUT_MS: '5000' } });
     expect(traced().some(p => p.cwd === code && p.args.includes('HEAD..refs/remotes/origin/main'))).toBe(true);
-    // The probe hangs for 60s; an unbounded one would hit run()'s 20s timeout.
-    expect(performance.now() - start).toBeLessThan(18_000);
+    // The probe hangs for 60s. Unbounded, it hits run()'s 20s timeout; ignoring the env limit, it takes its 15s cap.
+    expect(performance.now() - start).toBeLessThan(15_000);
     expect(r.code, r.err).toBe(0); expect(r.err).not.toContain('STALE CHECKOUT'); expect(existsSync(leasePath())).toBe(true);
   });
   it('L9 measures the script checkout only, regardless of cwd and --repo', () => {
