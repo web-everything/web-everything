@@ -12,8 +12,9 @@
  */
 // @repo-scanning-test scope=full: reads the guards and what they load (see scripts/lib/repo-scan-tests.mjs)
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync, existsSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { readFileSync, readdirSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { CODEX_START_ENV_ALLOWLIST, STRICT_ENV_LIMITS, codexStartEnv, envValueToHandOn } from '../lib/codex-model-routing.mjs';
@@ -21,6 +22,8 @@ import { CODEX_SPAWN_ENV_ALLOWLIST } from '../lib/codex-judge-spawn.mjs';
 import { BUILT_IN_LANE_HOLD_SETTINGS } from '../lib/lane-lease.mjs';
 import { SOURCE_OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
 import { OUR_ACCOUNTS } from '../lib/github-app-identity.mjs';
+import { resolveGitIdentityPlaceholders } from '../lib/git-identity.mjs';
+import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
@@ -41,7 +44,6 @@ const NOT_HANDED_ON = {
   'belongs to the session that holds it; a check is no looser without it': ['WE_FIX_WHO', 'WE_FIX_TOKEN', 'WE_DAEMON_LEGACY_OWNER_VALUES'],
   'set again by the hook launcher on each call': ['WE_HOOK_ROOT', 'WE_GUARD_ORIGIN'],
   'would count as the operator\'s own settings': ['WE_PLATFORM_PREFERENCES_FILE'],
-  'takes the place of the names in the settings, so a value can loosen': ['WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS'],
   'says where or how something is written down, and decides nothing': ['WE_FULL_SUITE_ESCAPE_LOG', 'WE_POLICY_CASCADE_LOG', 'BACKLOG_TZ'],
   'only shortens a wait': ['WE_GUARD_LOCK_WAIT_MS'],
   'for another operating system': ['USERPROFILE'],
@@ -154,6 +156,51 @@ describe('every variable a guard reads reaches the child', () => {
     expect(child.WE_AUTOMATION_LOGINS).toBe(handed);
     const ours = OUR_ACCOUNTS.filter((a) => a.type === 'Bot').flatMap((a) => [a.login, `${a.login}[bot]`]);
     expect(botList(child)).toEqual(botList(parent).filter((login) => ours.includes(login)));
+  });
+
+  it.each([['149', undefined], ['150', '150'], ['151', '151'], ['300', '300']])('a lane hold of %s minutes reaches the child as %s', (value, handed) => {
+    expect(codexStartEnv({ WE_LANE_HOLD_MINUTES: value }).WE_LANE_HOLD_MINUTES).toBe(handed);
+  });
+
+  it.each(['made-up-name', 'made-up@made-up.example', '@made-up.example', ''])('the child resolves the same placeholder list as its caller for %j', (value) => {
+    const parent = { WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: value };
+    const child = codexStartEnv(parent);
+    expect(child.WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS).toBe(value);
+    const list = (env) => {
+      const { names, emails, emailDomains } = resolveGitIdentityPlaceholders({ env, readSettings: () => ({ settings: {} }) });
+      return { names, emails, emailDomains };
+    };
+    expect(list(child)).toEqual(list(parent));
+  });
+
+  const FOLDER_NAMES = ['OPERATION_COMPLETIONS_DIR', 'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR', 'WE_OPERATIONS_DIR'];
+
+  it.each([
+    ['made-up/folder', resolve('made-up/folder')], ['  made-up  ', resolve('made-up')], ['~/x', resolve('~/x')],
+    ['', ''], ['   ', '   '], ['/made-up/folder', '/made-up/folder'], [' /made-up/folder ', ' /made-up/folder '],
+  ])('a folder written %j reaches the child as %j', (value, handed) => {
+    for (const name of FOLDER_NAMES) {
+      expect(codexStartEnv({ [name]: value }, ['WE_OPERATIONS_DIR'])[name], name).toBe(handed);
+      expect(codexStartEnv({ [name]: value, WE_CODEX_PASS_ENV: name })[name], `${name}, asked for`).toBe(handed);
+    }
+  });
+
+  it('a relative folder is taken from the work folder of the process that starts Codex', () => {
+    for (const name of FOLDER_NAMES) expect(envValueToHandOn(name, 'made-up', '/made-up/work'), name).toBe('/made-up/work/made-up');
+  });
+
+  it('a child in another work folder reads the folder its caller reads', () => {
+    const parent = { PATH: process.env.PATH, HOME: process.env.HOME, WE_COORDINATION_ROOT: ' made-up/coordination ' };
+    const other = mkdtempSync(join(tmpdir(), 'made-up-work-'));
+    try {
+      const seen = execFileSync(process.execPath, ['--input-type=module', '-e',
+        `import { resolveCoordinationRoot } from ${JSON.stringify(pathToFileURL(join(ROOT, 'scripts/operations/coordination-root.mjs')).href)};`
+        + 'process.stdout.write(resolveCoordinationRoot());'],
+      { cwd: other, encoding: 'utf8', env: codexStartEnv(parent), timeout: 5000 });
+      expect(seen).toBe(resolveCoordinationRoot({ env: parent }));
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
   });
 
   it('the bot names written out beside the lists are our bot accounts, taken with and without [bot]', () => {

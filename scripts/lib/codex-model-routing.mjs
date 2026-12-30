@@ -16,6 +16,8 @@
  * chosen on 89 logged runs across 8 models — SUPERSEDED by the per-task route.
  * Effort movement was mixed; on Astra, low == medium on that probe.
  */
+import { isAbsolute, resolve } from 'node:path';
+
 /**
  * IDENTITY, not a clamp: codex-judge-spawn's old clamp to `high` silently downgraded explicit levels.
  * Supported levels are per MODEL — see CODEX_MODEL_CATALOGUE, validated separately.
@@ -42,8 +44,7 @@ export const CODEX_OUTSIDE_ACCESS_OFF = Object.freeze([
 /**
  * Names that make a tool stricter, with the only values they are handed on with. The one table for every start;
  * read it through `envValueToHandOn`. A name with no value here is never handed on: the preferences file would count
- * as the operator's own, the hook call sets the origin itself (and an address can hold a sign-in), and the extra
- * placeholder names take the place of the ones in the settings.
+ * as the operator's own, and the hook call sets the origin itself (and an address can hold a sign-in).
  */
 export const STRICT_ENV_VALUES = Object.freeze({
   WE_OVERLAY_NO_PR: ['refuse'], WE_GITHUB_AUTH: ['app'], WE_GH_AUTH_PERSONAL_FALLBACK: ['refuse'],
@@ -51,11 +52,11 @@ export const STRICT_ENV_VALUES = Object.freeze({
   WE_ORCHESTRATOR_SESSION: ['1', 'true'], WE_POC_BRANCH_SYNC: ['0'],
   WE_LANE_HOLD: ['enforce'], WE_LANE_AHEAD_EQUIVALENCE: ['every'],
   WE_JUDGE_ACTOR: ['judge:r10'], WE_JUDGE_ACTOR_ENABLED: ['true'],
-  WE_PLATFORM_PREFERENCES_FILE: [], WE_GUARD_ORIGIN: [], WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: [],
+  WE_PLATFORM_PREFERENCES_FILE: [], WE_GUARD_ORIGIN: [],
 });
 
 /**
- * The built-in values the names below are compared with. Written out here so that this file loads nothing; a test
+ * The built-in values the names below are compared with. Written out here so that this file loads no file of ours; a test
  * fails when they no longer match the ones their readers use. The bot names are our bot accounts, without `[bot]`.
  */
 export const STRICT_ENV_LIMITS = Object.freeze({
@@ -94,15 +95,26 @@ export const CHECK_ENV_NAMES = Object.freeze([
   'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
   'WE_AUTOMATION_LOGINS', 'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR','WE_JUDGE_ACTOR_ENABLED',
   'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
+  'WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS',
+]);
+/** Names that hold a folder. The child may work elsewhere, so a relative one is handed on as an absolute path. */
+const FOLDER_ENV_NAMES = Object.freeze([
+  'OPERATION_COMPLETIONS_DIR', 'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
+  'WE_OPERATIONS_DIR',
 ]);
 /**
- * PURE. The value to hand on for a name, or `undefined` to leave it behind. A name from the table is compared after
+ * The value to hand on for a name, or `undefined` to leave it behind. A name from the table is compared after
  * trimming and lower-casing and goes as the plain strict value; any other value is left behind, so the reader falls
  * back to its own setting. The supervision switch's reader stops on a value it does not know, so such a value goes
- * on as it is.
+ * on as it is. A relative folder is taken from `cwd`, the work folder of the process that starts the child, after
+ * trimming as its readers do; an empty or blank one stands for the default and goes on as it is.
  */
-export function envValueToHandOn(name, value) {
+export function envValueToHandOn(name, value, cwd = process.cwd()) {
   if (value === undefined) return value;
+  if (FOLDER_ENV_NAMES.includes(name)) {
+    const folder = String(value).trim();
+    return !folder || isAbsolute(folder) ? value : resolve(cwd, folder);
+  }
   if (Object.hasOwn(STRICT_ENV_TESTS, name)) return STRICT_ENV_TESTS[name](value);
   if (!Object.hasOwn(STRICT_ENV_VALUES, name)) return value;
   const plain = String(value).trim().toLowerCase();

@@ -428,10 +428,16 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
     ['WE_DISPATCH_SUPERVISION_ENFORCE', ' '], ['WE_LANE_HOLD', 'off'], ['WE_LANE_AHEAD_EQUIVALENCE', 'any'],
     ['WE_LANE_HOLD_MINUTES', '149'], ['WE_JUDGE_ACTOR_ENABLED', 'false'],
     ['WE_PLATFORM_PREFERENCES_FILE','/made-up/preferences.json'],
-    ['WE_GUARD_ORIGIN', 'made-up-origin'], ['WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', 'made-up-name'],
+    ['WE_GUARD_ORIGIN', 'made-up-origin'],
   ])('%s=%s is not handed on', (name, value) => {
     expect(defaultCodexSpawnEnv({ PATH: '/usr/bin', [name]: value })).toEqual({ PATH: '/usr/bin' });
     expect(defaultCodexSpawnEnv({ [name]: value }, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s' });
+  });
+
+  it('the extra placeholder names are handed on unchanged', () => {
+    const source = { WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS: 'made-up-name' };
+    expect(defaultCodexSpawnEnv(source)).toEqual(source);
+    expect(defaultCodexSpawnEnv(source, { scratchHome: '/tmp/s' })).toEqual({ HOME: '/tmp/s', ...source });
   });
 
   it.each([
@@ -452,6 +458,7 @@ describe('defaultCodexSpawnEnv — ALLOWLISTED env, not raw process.env (round-2
       'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
       'WE_AUTOMATION_LOGINS', 'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR','WE_JUDGE_ACTOR_ENABLED',
       'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
+      'WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS',
     ]);
   });
 

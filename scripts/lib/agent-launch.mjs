@@ -120,8 +120,9 @@ function stricterEnv(caller) {
     const value = found.find(entry => values.includes(entry)) ?? found[0];
     return value === undefined ? [] : [[key, value]];
   });
-  // What the guards read comes from the launcher's own variables. The caller can add only the dispatch kind, which
-  // is meant for workers: it adds refusals to them.
+  // The further names the guards read come from the launcher's own variables; of these the caller can add only the
+  // dispatch kind, which is meant for workers: it adds refusals to them. A name in the strict table above can also
+  // come from the caller, with the value the table hands on.
   const checks = CHECK_ENV_NAMES.filter(key => !Object.hasOwn(STRICT_ENV_VALUES, key)).flatMap(key => {
     const value = envValueToHandOn(key, process.env[key] || (key === 'WE_DISPATCH_KIND' ? caller[key] : process.env[key]));
     return value === undefined ? [] : [[key, value]];

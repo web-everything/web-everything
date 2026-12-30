@@ -119,7 +119,7 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     ['WE_LANE_HOLD_MINUTES', '90'], ['WE_LANE_HOLD_MINUTES', 'made-up'], ['WE_JUDGE_ACTOR', 'made-up-actor'],
     ['WE_JUDGE_ACTOR_ENABLED', 'false'], ['WE_ORCHESTRATOR_SESSION', '0'], ['WE_POC_BRANCH_SYNC', '1'],
     ['WE_PLATFORM_PREFERENCES_FILE', '/made-up/preferences.json'], ['WE_PLATFORM_PREFERENCES_FILE', ''],
-    ['WE_GUARD_ORIGIN', 'https://made-up.example/repo.git'], ['WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', 'made-up-name'],
+    ['WE_GUARD_ORIGIN', 'https://made-up.example/repo.git'],
   ])('%s=%s stays behind, asked for by name or not', async (name, value) => {
     for (const asks of [{}, { WE_CODEX_PASS_ENV: name }]) {
       const { cli, environment } = madeUpCodex('nothing-is-refused', [name]);
@@ -134,6 +134,7 @@ describe('codex-direct-task runs without web search and connected apps', () => {
     ['WE_AUTOMATION_LOGINS', 'web-everything', 'web-everything'], ['WE_AUTOMATION_LOGINS', '', ''],
     ['WE_AUTOMATION_LOGINS', 'web-everything,web-everything[bot]', 'web-everything,web-everything[bot]'],
     ['WE_OPERATOR_LOGINS', 'made-up-person', ','], ['WE_OPERATOR_LOGINS', 'chalbert,made-up-person', 'chalbert'],
+    ['WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS', 'made-up-name', 'made-up-name'],
   ])('%s=%s goes on as %s, asked for by name or not', async (name, value, handed) => {
     for (const asks of [{}, { WE_CODEX_PASS_ENV: name }]) {
       const { cli, environment } = madeUpCodex('nothing-is-refused', [name]);
@@ -268,6 +269,7 @@ describe('codex-direct-task runs without web search and connected apps', () => {
       'OPERATION_DELIVERY_REPORTS_DIR', 'WE_COORDINATION_ROOT', 'WE_DAEMON_OVERLAY_DIR',
       'WE_AUTOMATION_LOGINS', 'WE_OPERATOR_LOGINS','WE_JUDGE_ACTOR','WE_JUDGE_ACTOR_ENABLED',
       'WE_LANE_HOLD', 'WE_LANE_HOLD_MINUTES', 'WE_LANE_AHEAD_EQUIVALENCE', 'WE_POC_BRANCH_SYNC',
+      'WE_GIT_IDENTITY_EXTRA_PLACEHOLDERS',
     ]);
   });
 
