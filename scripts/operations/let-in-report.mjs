@@ -13,6 +13,7 @@ import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-
 import { couldLetSomebodyIn } from '../lib/could-let-somebody-in.mjs';
 import { completedRedTeamSeat, isSecurityFinding } from '../lib/red-team-run-result.mjs';
 import { FINDING_CLASSES } from '../lib/finding-class-policy.mjs';
+import { recordedBreak } from '../lib/review-red-team-policy.mjs';
 
 export const REPORT_LIMITS = Object.freeze({ records: 5000, recordBytes: 8 * 1024 * 1024, storeBytes: 256 * 1024 * 1024 });
 
@@ -91,7 +92,7 @@ function redTeamOf(rows) {
   const finished = rows.filter(completedRedTeamSeat);
   if (!finished.length) return null;
   const listed = (row) => (Array.isArray(row.findings) ? row.findings.filter(isRecord) : []);
-  const confirmedOf = (row) => listed(row).filter((f) => f.confirmedByRecheck === true)
+  const confirmedOf = (row) => listed(row).filter(recordedBreak)
     .map((f) => ({ security: isSecurityFinding(f), class: FINDING_CLASSES.includes(f.findingClass) ? f.findingClass : 'unclassified' }));
   const last = finished.at(-1);
   const confirmed = confirmedOf(last);
