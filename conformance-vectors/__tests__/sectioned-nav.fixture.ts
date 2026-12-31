@@ -11,7 +11,7 @@ export const samples = [
   'makes a landmark of each section', 'does not warn about a missing label', 'warns about a label that is there',
   // SN-2: content
   'draws the sections in reverse order', 'puts the sections without a head first', 'draws a head for a section without a label',
-  'draws no head at all', 'does not tell a head as a button', 'does not tell whether a section is open',
+  'draws no head at all', 'does not tell a head as a button', 'does not tell whether a section is open', 'says nothing about a section being closed',
   'draws a section without links', 'keeps the links of a section that lost them', 'starts a section without open as open',
   'does not take open', 'draws both sections of one id', 'takes the last of two sections with one id',
   'does not warn about one id twice', 'cuts an id at a blank', 'drops the notes', 'does not tell the notes',
@@ -477,6 +477,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       case 'linked': return Object.fromEntries(seenItems(part).filter((i) => i.address !== null).map((i) => [i.name, i.address]));
       case 'buttonsTold': return is('does not tell a head as a button') ? [] : headedBlocks(part).map((b) => b.id);
       case 'expanded': return stateOfPart(part).expanded;
+      case 'toldClosed':
+        if (is('does not tell whether a section is open') || is('says nothing about a section being closed')) return [];
+        return headedBlocks(part).filter((b) => !isOpen(b)).map((b) => b.id);
       case 'headWords': return headedBlocks(part).map((b) => b.headWords);
       case 'headSays': {
         const present = drawn.blocks.find((b) => b.key === drawn.present);
