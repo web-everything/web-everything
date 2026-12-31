@@ -42,6 +42,19 @@ describe('verdict carry', () => {
     const combined = comment(`${buildVerdictCarriedMarker({ fromSha: b, toSha: a, patchId: p })}\n${advisoryBody}`);
     expect(findCarriableVerdict({ comments: [accept, combined], headSha: b })?.advisoryBody).toBe(advisoryBody);
   });
+  it('never leaves a recorded break behind on the old head', () => {
+    const accept = comment(`<!-- reviewed-sha: ${a} -->`);
+    const found = summary => ({ summary, category: 'edge-case', impactIfUnfixed: 'broken', file: 'scripts/x.mjs', line: 3, confirmedByRecheck: true });
+    const broke = comment(written(a, [found('one')])), other = comment(written(a, [found('two')])), clean = comment(written(a));
+    const find = (before, after = []) => findCarriableVerdict({ comments: [...before, accept, ...after], headSha: b, pr: 1 });
+    // After the acceptance a break already counts as a hold; before it (the head was accepted again) it did not.
+    expect(find([], [broke, clean])).toBeNull();
+    expect(find([broke], [clean])).toBeNull();
+    expect(find([broke, clean])).toBeNull();
+    expect(find([broke, other])).toBeNull();
+    expect(find([], [clean])?.advisoryBody).toBe(clean.body);
+    expect(find([comment(written(b, [found('one')]))], [clean])?.advisoryBody).toBe(clean.body);
+  });
   it('requires a trusted completed red-team record for the accepted PR and head', () => {
     const accept = comment(`<!-- reviewed-sha: ${a} -->`);
     for (const record of [null,

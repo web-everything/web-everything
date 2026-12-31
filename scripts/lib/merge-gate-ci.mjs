@@ -33,7 +33,7 @@ import {
 import { emptyBaselineState, recordBaseline, getBaseline, diffBaseline } from './review-baseline-state.mjs';
 import { extractManifestFromBody } from '../readiness/lane-manifest.mjs';
 import { classifyPr, buildDrainVerdicts, drainGateInputs, isCodeQLFailed } from '../merge-ai-prs.mjs';
-import { formatPrResult, RED_TEAM_UNREAD } from './merge-gate-verdict.mjs';
+import { formatPrResult, RED_TEAM_UNREAD, RED_TEAM_RULE_VERSION } from './merge-gate-verdict.mjs';
 export { formatPrResult } from './merge-gate-verdict.mjs';
 import { DRAIN_GATES } from './merge-gate-inventory.mjs';
 import { placementOf, PLATFORM_PREFERENCES_PATH } from './merge-delivery-policy.mjs';
@@ -135,7 +135,7 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
     const known = typeof fact?.ok === 'boolean';
     const why = known ? String(fact.reason) : `${RED_TEAM_UNREAD}: red-team thread fact missing`;
     // Printed outside the verdict table, which job-log readers require to hold rows only.
-    write(`red-team (${mode}): would ${known && fact.ok ? 'pass' : 'hold'}: ${why.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ')} (#${num} at ${String(facts.pinnedHead?.sha ?? 'unpinned').slice(0, 9)})\n`);
+    write(`red-team (${mode}, v${RED_TEAM_RULE_VERSION}): would ${known && fact.ok ? 'pass' : 'hold'}: ${why.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ')} (#${num} at ${String(facts.pinnedHead?.sha ?? 'unpinned').slice(0, 9)})\n`);
     if (redTeamInQueue?.liftsHold) write(`::warning title=Red-team hold lifted::The settings say hold, but ${RED_TEAM_IN_QUEUE_ENV}=count: the red-team thread row holds nothing (#${num})\n`);
     const ownRunOnly = mergeEvent === 'pull_request' && policy?.strategy !== 'drain-direct';
     if (mode === 'hold' && !ownRunOnly && !(known && fact.ok)) {

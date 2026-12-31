@@ -11,7 +11,7 @@ import { latestAcceptRecord, isLaterVerdictBody, laterReviewHold } from './accep
 import { isTrustedMarkerAuthor, isAutomationAuthored, isOperatorAuthored, AUTOMATION_LOGINS } from './marker-authorship.mjs';
 import { parseExitRulingMark, buildExitRulingMark } from '../conveyor/exit-ruling-mark.mjs';
 import { parseMqFailureRoute, buildMqFailureRoute } from './mq-failure-route.mjs';
-import { gateOutcomesForHead, parseRedTeamGateMarker, parseRedTeamComment, RED_TEAM_COMMENT_MARKER, redTeamResultCommentForHead, isPublishableRedTeamResult } from './red-team-gate.mjs';
+import { gateOutcomesForHead, parseRedTeamGateMarker, parseRedTeamComment, RED_TEAM_COMMENT_MARKER, redTeamResultCommentForHead, isPublishableRedTeamResult, planRedTeamActions, readConfirmedBreaks } from './red-team-gate.mjs';
 import { parseVerdictCarriedMarker } from './review-verdict-carried-marker.mjs';
 import { informationalProvenance } from './carried-provenance.mjs';
 const HEX = /^[0-9a-f]{40}$/;
@@ -117,6 +117,12 @@ export function contributionPatchId({ exec, sha, base = 'origin/main' } = {}) {
   } catch { return null; }
 }
 
+/** A policy that cannot be read counts as a break. */
+function recordsBreak(parsed) {
+  try { return planRedTeamActions(parsed, readConfirmedBreaks({ strict: true }).value).sendBack.length > 0; }
+  catch { return true; }
+}
+
 /** PURE: a trusted accept survives only without a superseding verdict or unknown hold. */
 export function findCarriableVerdict({ comments, headSha, pr, repo, move } = {}) {
   if (!HEX.test(headSha ?? '')) return null;
@@ -134,6 +140,11 @@ export function findCarriableVerdict({ comments, headSha, pr, repo, move } = {})
   // A post-accept red team may still be running on the old head. Until it has
   // posted a record, moving the accept would strand any later old-head break.
   if (!gates.length && !advisory) return null;
+  // A break recorded on the old head (a finding the live policy sends back) is never left behind: the carried result
+  // must be the one that holds it, else the carry is refused and the new head gets its own red team. Ruled or not is
+  // not judged here.
+  if (advisories.some(x => x.parsed?.pr === Number(number) && x.parsed.rev === sha && x.body !== advisory?.body
+    && recordsBreak(x.parsed))) return null;
   // Only this carry path treats trusted, same-sha provenance as informational.
   // Keep every other comment for the shared approval guard, including untrusted holds.
   const verdictComments = (Array.isArray(comments) ? comments : []).filter(c => {

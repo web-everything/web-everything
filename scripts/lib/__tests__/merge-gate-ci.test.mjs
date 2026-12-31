@@ -196,6 +196,19 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
     expect(threadFact([result()], { readUnedited: () => { throw new Error('x'); } })).toMatchObject({ ok: false, reason: expect.stringMatching(/^red-team evidence unread: /) });
   });
 
+  const carded = posted(`${redTeamGateMarker(7, HEAD, 'operator-card', breakId)}\n- 1 finding(s) carded by the operator to \`we:backlog/1-x.md\` (#1).`, account.operator, '2026-10-10T04:00:00Z');
+  it.each([
+    ['ruling', [breakResult, cap, ruling]],
+    ['ruling, with a clean result after it', [breakResult, cap, ruling, result([], HEAD, later)]],
+    ['operator card', [breakResult, carded, result([], HEAD, later)]],
+    ['cap record', [breakResult, cap, ruling, result([], HEAD, later)], 1],
+  ])('an edited %s releases nothing', (_name, comments, edited = comments.findIndex((c) => c === ruling || c === carded)) => {
+    expect(threadFact(comments)).toMatchObject({ ok: true });
+    const ids = numbered(comments).map((c) => c.id);
+    expect(threadFact(comments, { readUnedited: () => ids.filter((_id, i) => i !== edited) }))
+      .toEqual({ ok: false, reason: 'red-team evidence unread: a comment that releases a break on this head was edited, so it releases nothing' });
+  });
+
   it('holds an unreadable or incomplete thread after three tries, and passes after two failed reads and a good one', () => {
     let reads = 0;
     const dead = threadFact([], { readComments: () => { reads += 1; throw new Error('HTTP 502'); } });
@@ -274,8 +287,8 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
     const counted = evaluate(fact, { value: 'count' });
     expect(counted.row).toEqual(today.results.find((g) => g.id === 'red-team'));
     expect(counted.ok).toBe(true);
-    expect(counted.printed).toMatch(/^red-team \(count\): would hold: waiting for the red team: .* \(#7 at aaaaaaaaa\)\n$/);
-    expect(evaluate(threadFact([result()]), { value: 'count' }).printed).toMatch(/^red-team \(count\): would pass: /);
+    expect(counted.printed).toMatch(/^red-team \(count, v2\): would hold: waiting for the red team: .* \(#7 at aaaaaaaaa\)\n$/);
+    expect(evaluate(threadFact([result()]), { value: 'count' }).printed).toMatch(/^red-team \(count, v2\): would pass: /);
   });
 
   it.each([
@@ -450,8 +463,12 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
   });
 
   it('counting: every queue attempt, merged or not, and every would-hold', () => {
-    const log = '2026-12-30T10:00:00.1Z red-team (count): would hold: waiting for the red team: x (#3 at abcdef012)\nnoise\n'
-      + '2026-12-30T10:00:00.2Z red-team (count): would pass: settled for this head (#4 at abcdef012)';
+    const log = '2026-12-30T10:00:00.1Z red-team (count, v2): would hold: waiting for the red team: x (#3 at abcdef012)\nnoise\n'
+      + '2026-12-30T10:00:00.2Z red-team (count, v2): would pass: settled for this head (#4 at abcdef012)';
+    // A line an older rule printed says nothing about this one.
+    for (const old of ['(count)', '(hold)', '(count, v1)']) {
+      expect(attemptsOf(`2026-12-30T10:00:00.1Z red-team ${old}: would pass: settled for this head (#4 at abcdef012)`, 4)).toEqual([{ num: 4, pass: null }]);
+    }
     expect(redTeamLines(log)).toEqual([{ num: 3, pass: false, reason: 'waiting for the red team: x' }, { num: 4, pass: true, reason: 'settled for this head' }]);
     const at = (hour) => `2026-12-30T${hour}:00:00Z`;
     const seen = [{ num: 2, pass: true, at: at(10) }, { num: 9, pass: false, reason: 'r', at: at(11) },
@@ -459,7 +476,7 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
     expect(tally([{ number: 4 }, { number: 5 }], seen)).toEqual({ attempts: 4, inARow: 2, endedAt: { num: 9, why: 'would hold' },
       holds: [{ num: 9, at: at(11), reason: 'r', merged: false }] });
     const table = (n) => `2026-12-31T00:00:00Z #${n}: PASS\n`;
-    expect(attemptsOf(`${table(3)}${table(4)}2026-12-31T00:00:01Z red-team (count): would pass: settled for this head (#3 at abc123)\n`, 5))
+    expect(attemptsOf(`${table(3)}${table(4)}2026-12-31T00:00:01Z red-team (count, v2): would pass: settled for this head (#3 at abc123)\n`, 5))
       .toEqual([{ num: 3, pass: true, reason: 'settled for this head' }, { num: 5, pass: null }, { num: 4, pass: null }]);
     expect(tally([], [{ num: 2, pass: null, at: at(10) }])).toMatchObject({ inARow: 0, endedAt: { num: 2, why: 'no count line' }, holds: [] });
   });
@@ -470,7 +487,7 @@ describe('red-team queue attempt collector', () => {
   const run = (id, num) => ({ id, name: 'Merge gate', head_branch: `gh-readonly-queue/main/pr-${num}-abcdef`,
     created_at: at(10), updated_at: at(15) });
   const job = (id, hour, conclusion = 'success') => ({ id, name: 'merge-gate', status: 'completed', conclusion, completed_at: at(hour) });
-  const line = (num, pass) => `red-team (count): would ${pass ? 'pass' : 'hold'}: reason (#${num} at abc123)\n`;
+  const line = (num, pass) => `red-team (count, v2): would ${pass ? 'pass' : 'hold'}: reason (#${num} at abc123)\n`;
   const merged = [{ number: 7, mergedAt: at(16) }];
   const now = Date.parse(at(20));
   // 33 days before the merge, through today.
@@ -488,6 +505,19 @@ describe('red-team queue attempt collector', () => {
       write: (s) => printed.push(s) });
     return { code, text: printed.join('') };
   };
+  it('says "merged" for a held PR that the list of merged PRs does not reach', () => {
+    const states = { 3: 'MERGED', 4: 'OPEN' };
+    const printed = [];
+    queueCountMain(['--repo=o/r'], { now, write: (s) => printed.push(s), gh: (args) => {
+      if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(merged);
+      if (args[0] === 'pr') { if (args[2] === '5') throw new Error('HTTP 502'); return JSON.stringify({ state: states[args[2]] }); }
+      const list = listCall(args);
+      if (list) return dayPage([run(1, 3)], list);
+      return args.some((a) => a.includes('/logs')) ? line(3, false) + line(4, false) + line(5, false) : JSON.stringify({ jobs: [job(1, 14)], total_count: 1 });
+    } });
+    expect(printed.join('')).toMatch(/#3 \(merged,[^]*#4 \(not merged,[^]*#5 \(merge state unread,/);
+  });
+
   function collect(runs, jobs, logs) {
     const gh = vi.fn((args) => {
       const path = args.find((a) => a.startsWith('repos/'));
@@ -2004,7 +2034,7 @@ process.stderr.write('fake gh: unexpected ' + a + '\\n'); process.exit(1);
     const redTeam = out.prs[0].results.find((row) => row.id === 'red-team');
     const waiting = 'red-team evidence unread: comment thread unreadable or incomplete after 3 tries';
     expect(r.stderr).toContain(`mergeGate.redTeamInQueue=${mode}`);
-    expect(r.stderr).toContain(`red-team (${mode}): would hold: ${waiting} (#7 at ${g.prHead.slice(0, 9)})`);
+    expect(r.stderr).toContain(`red-team (${mode}, v2): would hold: ${waiting} (#7 at ${g.prHead.slice(0, 9)})`);
     if (mode === 'hold') {
       expect(redTeam).toMatchObject({ status: 'hold', reason: waiting });
       expect(out.prs[0].blocking).toContainEqual(redTeam);

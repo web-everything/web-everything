@@ -13,10 +13,11 @@ import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ciJobLogApiArgs } from '../lib/gh-ci-log.mjs';
+import { RED_TEAM_RULE_VERSION } from '../lib/merge-gate-verdict.mjs';
 
-const LINE = /(?:^|Z )red-team \((?:count|hold)\): would (pass|hold): (.*) \(#([1-9][0-9]*) at [0-9a-z]+\)\s*$/;
+const LINE = new RegExp(`(?:^|Z )red-team \\((?:count|hold), v${RED_TEAM_RULE_VERSION}\\): would (pass|hold): (.*) \\(#([1-9][0-9]*) at [0-9a-z]+\\)\\s*$`);
 
-/** The printed red-team lines of one job log. Pure. */
+/** The printed red-team lines of one job log, of this version of the rule only. Pure. */
 export function redTeamLines(log) {
   return String(log).split(/\r?\n/).flatMap((line) => {
     const m = LINE.exec(line);
@@ -151,7 +152,17 @@ export function main(argv, {
   const result = tally(merged, seen);
   write(`queue attempts counted: ${result.attempts}\n`);
   write(`would pass, in a row: ${result.inARow}${result.endedAt ? ` (ends at #${result.endedAt.num}: ${result.endedAt.why})` : ''}\n`);
-  for (const h of result.holds) write(`would hold on #${h.num} (${h.merged ? 'merged' : 'not merged'}, ${h.at}): ${h.reason}\n`);
+  // The list of merged PRs is cut at the limit and ordered by creation, so a PR it lacks is asked for by itself.
+  const states = new Map();
+  const state = (h) => {
+    if (h.merged) return 'merged';
+    if (!states.has(h.num)) {
+      try { states.set(h.num, JSON.parse(gh(['pr', 'view', String(h.num), '--repo', repo, '--json', 'state'])).state === 'MERGED' ? 'merged' : 'not merged'); }
+      catch { states.set(h.num, 'merge state unread'); }
+    }
+    return states.get(h.num);
+  };
+  for (const h of result.holds) write(`would hold on #${h.num} (${state(h)}, ${h.at}): ${h.reason}\n`);
   if (!result.holds.length) write('would hold: none\n');
   return 0;
 }

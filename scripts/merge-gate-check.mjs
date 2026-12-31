@@ -198,7 +198,8 @@ export function redTeamResultAccount(identity = readDeliveryIdentity()) {
  * What the merge queue asks beyond the service's rule, only of a thread that rule passes. A break once recorded on this
  * head by any trusted account stays one until the rule itself releases it (a ruling, or a new head): each recorded break
  * is judged again without the results posted after it. Only the red team's own app can say "clean", and an edited result
- * comment counts as no result. `judge` is the service's rule over a given thread. Returns the hold, or null.
+ * comment counts as no result. An edited comment of any other kind (a ruling, a card, a cap record) releases nothing:
+ * the thread is judged again without it. `judge` is the service's rule over a given thread. Returns the hold, or null.
  * A deleted comment is not seen here, and neither is an edit that leaves no result for this head in the comment.
  */
 function queueThreadHold({ comments, num, head, judge, redTeamAccount, readUnedited }) {
@@ -208,15 +209,22 @@ function queueThreadHold({ comments, num, head, judge, redTeamAccount, readUnedi
   });
   if (!rows.some((r) => r.result)) return null;
   // The id stays, so a ruling that names the comment it had seen still finds it.
-  const without = (drop) => judge(rows.map((r, i) => (r.result && drop(r, i) ? { ...r.c, body: '' } : r.c)));
-  for (const [at, row] of rows.entries()) {
-    const held = row.broke ? without((_r, i) => i > at) : null;
-    if (held) return { reason: held, broke: held === RED_TEAM_BREAK_HOLD };
-  }
+  const blanked = (list, drop) => list.map((r, i) => (drop(r, i) ? { ...r.c, body: '' } : r.c));
+  const recordedBreak = (list) => {
+    for (const [at, row] of list.entries()) {
+      const held = row.broke ? judge(blanked(list, (r, i) => r.result && i > at)) : null;
+      if (held) return held;
+    }
+    return null;
+  };
+  const standing = recordedBreak(rows);
+  if (standing) return { reason: standing, broke: standing === RED_TEAM_BREAK_HOLD };
   const unedited = new Set(readUnedited());
   if (rows.some((r) => r.result && !unedited.has(r.c.id))) return { reason: 'a result comment for this head was edited, so it cannot be counted' };
+  const kept = blanked(rows, (r) => !unedited.has(r.c.id)).map((c, i) => ({ ...rows[i], c }));
+  if (judge(kept.map((r) => r.c)) || recordedBreak(kept)) return { reason: 'a comment that releases a break on this head was edited, so it releases nothing' };
   const own = (r) => ourAccount(accountFacts(r.c))?.id === redTeamAccount;
-  if (without((r) => !r.broke && !own(r))) return { reason: 'no result from the red team app counts this head as clean' };
+  if (judge(blanked(rows, (r) => r.result && !r.broke && !own(r)))) return { reason: 'no result from the red team app counts this head as clean' };
   return null;
 }
 
