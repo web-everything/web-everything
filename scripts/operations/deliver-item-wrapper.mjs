@@ -97,14 +97,15 @@ import { resolveBuildPolicy, appendBuildRequirements } from '../lib/build-policy
 import {
   runBuildSelfReview, renderSelfReviewNotes, reviewBuildDiff, boundedSelfReviewDiff, selfReviewDiffArgs, SELF_REVIEW_MAX_DIFF_BYTES,
 } from '../lib/build-self-review.mjs';
-import { laneGitHardeningEnv, laneGitConfigArgs, hardenLaneGitArgs } from '../lib/lane-git-hardening.mjs';
+import { laneHistoryProofEnv, laneGitConfigArgs, hardenLaneGitArgs } from '../lib/lane-git-hardening.mjs';
 import { resolveCodexTaskRoute } from '../lib/codex-task-route.mjs';
 import { machinePrTitle, readMainCard } from './machine-pr-title.mjs';
 import { sanitizeHoldReason } from './build-dispatch-hold-route-land.mjs';
 import { randomUUID } from 'node:crypto';
 import { admissionLockRoot } from '../readiness/heavy-admission.mjs';
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, basename, join, resolve as resolvePath } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 // REAL — every one of these is an existing exported function this session read directly.
 // #3383 — delivery telemetry. `createTelemetryRecorder` mints this dispatch's trace; `setActiveRecorder`
@@ -170,13 +171,59 @@ import { withHooksDisabled } from '../lib/git-hook-surface.mjs';
 import { readGitIdentity, resolveGitIdentityPlaceholders } from '../lib/git-identity.mjs';
 import { guardDecision, isLaneRoot } from '../guard-git-identity.mjs';
 import { launcherPushRefusal } from '../lib/launcher-push-guard.mjs';
+import { launcherGitEnv, launcherPushEnv } from '../lib/lane-git-hardening.mjs';
+import { launcherLaneRefusal } from '../lib/launcher-lane-check.mjs';
+
+/** The environment of the launcher's own git. No git setting is taken over from the caller; the lane's hooks are off. */
+const ownGitEnv = (env = process.env) => withHooksDisabled(launcherGitEnv(env));
+
+
+/** The launcher may not use git in this lane. The lane is then kept as it is, with its work. */
+class LaneRefused extends Error {}
+
+/** The shared lane check, and no lane whose own folder is a link. */
+function ownLaneRefusal(dir, options = {}) {
+  if (dir && laneRootOf(resolvePath(dir))) {
+    let link = false;
+    try { link = lstatSync(resolvePath(dir)).isSymbolicLink(); } catch { /* nothing there: the check decides */ }
+    if (link) return 'the lane folder is a link; refusing to run git in it';
+  }
+  return launcherLaneRefusal(dir, { env: ownGitEnv(), ...options });
+}
+
+function assertLaneSettings(dir) {
+  const refusal = ownLaneRefusal(dir);
+  if (refusal) throw new LaneRefused(`deliver-item-wrapper: ${refusal} (lane kept: ${dir})`);
+}
+
+/** A commit check of the launcher's own said no. */
+class CommitCheckRefused extends Error {}
 
 /**
- * This file's own `run`: every git call the launcher makes here runs without the lane's hooks, because a run can
- * write `.githooks`. Other commands are passed through unchanged.
+ * This file's own `run`: before each git call in a lane the lane is checked, and the call runs under the
+ * launcher's own settings. The converge read and step run git in the
+ * lane too. Other commands are passed through unchanged.
  */
-const run = (cmd, args, opts = {}) => runCommand(cmd, args,
-  cmd === 'git' ? { ...opts, env: withHooksDisabled(opts.env ?? process.env) } : opts);
+const run = (cmd, args, opts = {}) => {
+  const converge = cmd === 'bash' || (cmd === 'node' && args[0] === 'scripts/converge-cli.mjs');
+  if (converge) {
+    assertLaneSettings(opts.lane ?? opts.cwd ?? args.find((a) => a.startsWith('--lane='))?.slice('--lane='.length));
+    return runCommand(cmd, args, { ...opts, env: ownGitEnv(opts.env ?? process.env) });
+  }
+  if (cmd !== 'git') return runCommand(cmd, args, opts);
+  assertLaneSettings(args[0] === '-C' ? args[1] : opts.cwd);
+  if (!opts.env) return runCommand(cmd, args, { ...opts, env: ownGitEnv() });
+  const { GIT_CONFIG_PARAMETERS: _parameters, ...env } = opts.env;
+  return runCommand(cmd, args, { ...opts, env: withHooksDisabled(env) });
+};
+
+/** The lane root these commit checks apply to, or `null` for a folder that is not a lane. */
+function laneRootOf(lane) {
+  let real = lane;
+  try { real = realpathSync(lane); } catch { /* keep the given path */ }
+  const root = isLaneRoot(real) ? real : lane;
+  return isLaneRoot(root) ? root : null;
+}
 
 /**
  * With hooks off the lane's pre-commit author guard does not run, so the launcher asks the same question itself
@@ -184,17 +231,39 @@ const run = (cmd, args, opts = {}) => runCommand(cmd, args,
  * the commit gets. Throws on refusal.
  */
 function assertCommitIdentity(lane, runFn) {
-  let real = lane;
-  try { real = realpathSync(lane); } catch { /* keep the given path */ }
-  const root = isLaneRoot(real) ? real : lane;
-  if (!isLaneRoot(root)) return;
-  const env = withHooksDisabled(process.env);
+  const root = laneRootOf(lane);
+  if (!root) return;
+  const env = ownGitEnv();
   const decision = guardDecision({
     root,
     identity: readGitIdentity(lane, { env, run: runFn }),
     lists: resolveGitIdentityPlaceholders({ env }),
   });
-  if (!decision.allow) throw new Error(decision.message);
+  if (!decision.allow) throw new CommitCheckRefused(decision.message);
+}
+
+/**
+ * The lane's pre-commit checks, asked by the launcher right before each of its commits: the author, the locus lint
+ * of the staged files, and the inventory made anew from the index. The programs are the launcher's own copies, never
+ * the lane's. Only web-everything lanes have the last two, and only a lane root is checked. Throws on refusal.
+ * @returns {string[]} the paths to commit, with `AGENTS.md` added when the inventory changed it
+ */
+function checkBeforeCommit(lane, paths, runFn, { takesInventory = true } = {}) {
+  assertCommitIdentity(lane, runFn);
+  if (!laneRootOf(lane) || (repoProfileForLanePath(lane)?.canonicalPrefix ?? 'we') !== 'we') return paths;
+  const env = ownGitEnv();
+  for (const script of ['lint-locus-prefix.mjs', 'gen-inventory.mjs']) {
+    try {
+      runFn('node', [join(dirname(fileURLToPath(import.meta.url)), '..', script), '--staged', `--root=${lane}`], { cwd: lane, env });
+    } catch (error) { throw new CommitCheckRefused(`${script} refused the commit: ${String(error?.message ?? error)}`); }
+  }
+  const staged = String(runFn('git', ['diff', '--cached', '--name-only', '--', 'AGENTS.md'], { cwd: lane }) ?? '');
+  if (!takesInventory || !staged.split('\n').includes('AGENTS.md') || paths.includes('AGENTS.md')) return paths;
+  // The commit takes the file as it stands in the folder, so that has to be what the check staged.
+  if (String(runFn('git', ['diff', '--name-only', '--no-ext-diff', '--', 'AGENTS.md'], { cwd: lane }) ?? '').trim()) {
+    throw new CommitCheckRefused('AGENTS.md was changed after the inventory was made; not committing it');
+  }
+  return [...paths, 'AGENTS.md'];
 }
 // #3580 — the REAL Codex implementation of the `DeliveryAgentProvider` port below. Its own file header carries
 // the full live-verification trail (which flags, which invocation blocks, and what replaces the Claude-only
@@ -493,6 +562,9 @@ export async function deliverItem(launch, provider = CLAUDE_RESTRICTED_PROVIDER,
       attributes: { item: String(item), lane: String(lane), attemptTag: attemptTag || null, scope: scope || null },
     });
 
+    // What stops the push at the end stops the delivery now, before anything is acquired or paid for.
+    launcherPushEnv(process.env);
+
     // ---- 1. Acquire + claim (REAL CLI surface, verbatim from the live brief's own step 1/2) -----------------
     // `claudeSessionId` threaded through — see `acquireLane`'s own docblock (#3627 secondary finding, live
     // #3371 attempt 4) for why `--adopt` needs the delivery agent's own future session id, not whatever this
@@ -531,6 +603,18 @@ export async function deliverItem(launch, provider = CLAUDE_RESTRICTED_PROVIDER,
     // claim must run with the LANE as cwd (see `claimItem`'s own docblock) or `run.mjs claim` resolves the
     // item onto the shared primary checkout and is refused outright.
     const claimLanePath = resolveLanePath(lane, { run });
+    // The commit main stood at when the attempt began. A resumed attempt takes it from its run record.
+    // With no base read there is none: the park decision then asks a person.
+    let runBase = resume ? recordedRunBase(recoveryEntry.payload) : null;
+    if (!resume) {
+      try {
+        const sha = String(run('git', ['rev-parse', '--verify', 'refs/remotes/origin/main'], { cwd: implLanePath || claimLanePath }) ?? '').trim();
+        if (recordedRunBase({ runBase: sha })) {
+          runBase = sha;
+          keepRunBase({ runId, effectKey, item, runBase });
+        }
+      } catch (error) { if (error instanceof LaneRefused) throw error; }
+    }
     if (!resume) {
       spanAround('item.claim', { attributes: { item: String(item) } }, () => claimItem({ item, sessionSlug, lanePath: claimLanePath }));
     }
@@ -647,8 +731,8 @@ export async function deliverItem(launch, provider = CLAUDE_RESTRICTED_PROVIDER,
       policy: buildPolicy, dir: gate.lanePath,
       // Hardened and bounded: the builder controls this lane's git config, and an overflow is the size note.
       // Commit against commit, so no worktree clean filter runs.
-      readDiff: () => boundedSelfReviewDiff(() => run('git', selfReviewDiffArgs('origin/main...HEAD'),
-        { cwd: gate.lanePath, env: laneGitHardeningEnv(), maxBuffer: SELF_REVIEW_MAX_DIFF_BYTES + 1 })),
+      readDiff: () => boundedSelfReviewDiff(() => run('git', selfReviewDiffArgs(`${runBase ?? 'origin/main'}...HEAD`),
+        { cwd: gate.lanePath, env: laneHistoryProofEnv(), maxBuffer: SELF_REVIEW_MAX_DIFF_BYTES + 1 })),
       review: reviewBuild,
       fix: async prompt => {
         const resumed = await provider.spawn({ sessionId: claudeSessionId, resumeSessionId: claudeSessionId,
@@ -673,7 +757,7 @@ export async function deliverItem(launch, provider = CLAUDE_RESTRICTED_PROVIDER,
     const convergeVerdict = buildPolicy.selfReview.enabled
       ? { verdict: 'land', selfReview }
       : spanAround('converge.round', { attributes: { item: String(item), buildProvider: provider.name } },
-        () => runConverge({ lane: gate.lanePath, item }, { provider }));
+        () => runConverge({ lane: gate.lanePath, item, baseRef: recordedRunBase({ runBase }) }, { provider }));
 
     // ---- 5. Map outcome + convergeVerdict + statute-touch to a park mode, via the EXISTING deterministic
     // rubric (`review-escalation.mjs`) — REAL import, SKETCH call (the real `scoreEscalation` signature takes
@@ -692,7 +776,7 @@ export async function deliverItem(launch, provider = CLAUDE_RESTRICTED_PROVIDER,
     }
     const parkDecision = decideParkMode({
       report, convergeVerdict, filesTouched: report.filesTouched, lanePath: gate.lanePath,
-      executedVendor: provider.vendor ?? 'claude',
+      executedVendor: provider.vendor ?? 'claude', baseRef: runBase,
     });
 
     // ---- 6. Open the PR through the SAME canonical producer the live brief already uses — REAL CLI surface,
@@ -783,7 +867,8 @@ export async function deliverItem(launch, provider = CLAUDE_RESTRICTED_PROVIDER,
   } catch (e) {
     // Only this attempt's successful acquisition authorizes lane cleanup. Preflight and acquisition
     // refusals still settle the dispatch and release its build claim, without touching another lease.
-    if (laneAcquired) releaseClaimAndLane({ item, lane, sessionSlug, best_effort: true, implLanePath });
+    // A lane the launcher may not use is not handed back: its work stays where it is for a person to look at.
+    if (laneAcquired && !(e instanceof LaneRefused)) releaseClaimAndLane({ item, lane, sessionSlug, best_effort: true, implLanePath });
     settleTerminal(terminalOutcome, { error: String(e?.message ?? e), releaseClaim: true, hold: terminalOutcome });
     root?.fail(e, { outcome: terminalOutcome });
     throw e;
@@ -811,6 +896,27 @@ export async function deliverItem(launch, provider = CLAUDE_RESTRICTED_PROVIDER,
 // for a `--purpose=review-loop` acquire rather than `conveyor-delivery`. `acquireLane`'s `purpose` parameter
 // defaults to `'conveyor-delivery'`, so every call site in THIS file (and every existing test) is unchanged.
 // See that module's own docblocks for the full #3627 live-run reasoning behind both functions.
+
+/** The base recorded for an attempt, or null when there is none. PURE. */
+export function recordedRunBase(payload) {
+  const sha = payload?.runBase;
+  return typeof sha === 'string' && /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
+}
+
+/** Keep the attempt's base on its own dispatch record, for a resumed attempt. */
+export function keepRunBase({ runId, effectKey, item, runBase }, { openStore = createFileRunStore } = {}) {
+  if (!runId || !effectKey) return false;
+  try {
+    const store = openStore();
+    const record = store.read(runId);
+    const entry = record?.effects?.find((effect) => effect.key === effectKey);
+    if (!entry?.payload || String(entry.payload.num) !== String(item)
+      || entry.payload.launchKind !== 'build' || entry.status !== 'in-flight') return false;
+    entry.payload = { ...entry.payload, runBase };
+    store.write(record);
+    return true;
+  } catch { return false; }
+}
 
 /** Claim members in the same lane as the lead; a refused member stays out of the agent brief. */
 export function sanitizeGroupDropReason(reason) {
@@ -848,7 +954,8 @@ export function processGroupDrops({ lanePath, groupMembers = [] }, { run: runFn 
   for (const num of groupDropped) {
     const card = `backlog/${resolveItemSpecPathBasename(num, loadItems)}`;
     runFn('git', ['checkout', 'origin/main', '--', card], { cwd: lanePath });
-    assertCommitIdentity(lanePath, runFn);
+    checkBeforeCommit(lanePath, [card], runFn, { takesInventory: false });
+    // Only the card: nothing else in the lane belongs to this commit.
     runFn('git', ['commit', '--allow-empty', '-m', `drop #${num} from group: ${groupDropReasons[num]}`, '--', card], { cwd: lanePath });
   }
   recordDrops({ groupDropped, groupDropReasons });
@@ -2261,7 +2368,8 @@ function runConvergeInvite(invite, { lane, round, careLevel, seatedLenses, juror
  * and it stops leaking wrapper bookkeeping into the delivery's real diff.
  */
 export function convergeRoundTouchedFiles(lane, { run: runFn = run } = {}) {
-  const porcelain = runFn('git', ['status', '--porcelain'], { cwd: lane });
+  // Inner repositories are not entered.
+  const porcelain = runFn('git', ['status', '--porcelain', '--ignore-submodules=dirty'], { cwd: lane });
   const paths = [];
   for (const line of String(porcelain).split('\n')) {
     if (!line.trim()) continue;
@@ -2300,7 +2408,7 @@ export function convergeRoundTouchedFiles(lane, { run: runFn = run } = {}) {
  */
 export function commitConvergeRound(
   { lane, item, round },
-  { run: runFn = run, writeFile = writeFileSync, touchedFiles = convergeRoundTouchedFiles } = {},
+  { run: runFn = run, writeFile = writeFileSync, readFile = readFileSync, touchedFiles = convergeRoundTouchedFiles } = {},
 ) {
   const paths = touchedFiles(lane, { run: runFn }).filter((path) => path !== '.delivery-group-drop');
   if (!paths.length) return { committed: false, paths: [] };
@@ -2309,11 +2417,27 @@ export function commitConvergeRound(
     card: readMainCard(item, (args) => runFn('git', args, { cwd: lane })), subject: `revise ${paths.join(', ')}` })}\n\n`
     + `Commits the accepted editor findings from round ${round} of the #3627 delivery-pipeline converge loop `
     + '(runConvergeEdit reported advanced:true) before the loop continues and before the PR opens.\n';
+  sanitizeOwnLocusMentions(lane, paths, { readFile, writeFile });
   writeFile(msgFile, message);
   runFn('git', ['add', '--', ...paths], { cwd: lane });
-  assertCommitIdentity(lane, runFn);
-  runFn('git', ['commit', '-F', msgFile, '--', ...paths], { cwd: lane });
-  return { committed: true, paths };
+  let committed;
+  try { committed = checkBeforeCommit(lane, paths, runFn); }
+  catch (error) {
+    if (!(error instanceof CommitCheckRefused)) throw error;
+    // The build that passed its gate is committed already, so only this round's edit is set aside: kept as a patch
+    // by item, in a folder that no later run clears, and the lane put back to its last commit.
+    const keptDir = join(dirname(convergeScratchDir(lane)), 'refused-edits');
+    mkdirSync(keptDir, { recursive: true });
+    const kept = join(keptDir, `${String(item).replace(/[^A-Za-z0-9_-]/g, '-')}-r${round}-${Date.now()}.patch`);
+    // The inventory the check made goes with the round, so that no later commit takes it up.
+    const inventory = String(runFn('git', ['diff', '--name-only', '--no-ext-diff', 'HEAD', '--', 'AGENTS.md'], { cwd: lane }) ?? '').trim();
+    const aside = inventory && !paths.includes('AGENTS.md') ? [...paths, 'AGENTS.md'] : paths;
+    runFn('git', ['diff', 'HEAD', '--binary', '--no-ext-diff', '--no-textconv', `--output=${kept}`, '--', ...aside], { cwd: lane });
+    runFn('git', ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...aside], { cwd: lane });
+    return { committed: false, paths: [], refused: error.message, kept };
+  }
+  runFn('git', ['commit', '-F', msgFile, '--', ...committed], { cwd: lane });
+  return { committed: true, paths: committed };
 }
 
 /**
@@ -2425,6 +2549,11 @@ export function sanitizeOwnLocusMentions(lane, paths, { readFile = readFileSync,
     if (!LOCUS_MD_CORPUS_RE.test(p)) continue;
     try {
       const abs = `${lane}/${p}`;
+      // Only a plain file of its own, in the lane folder its path names, is rewritten.
+      let stat = null;
+      try { stat = lstatSync(abs); } catch { /* nothing there: the read decides */ }
+      if (stat && (!stat.isFile() || stat.nlink > 1)) continue;
+      if (stat && realpathSync(dirname(abs)) !== join(realpathSync(lane), dirname(p))) continue;
       const before = readFile(abs, 'utf8');
       const refs = findUnmarkedLocusRefs(before);
       if (!refs.length) continue;
@@ -2455,7 +2584,7 @@ export function commitBuildTurn(
   const paths = touchedFiles(lane, { run: runFn }).filter((path) => path !== '.delivery-group-drop');
   if (!paths.length) return { committed: false, paths: [] };
   sanitizeOwnLocusMentions(lane, paths, { readFile, writeFile });
-  const msgFile = `${lane}/.delivery-commit-msg-${phase}.txt`;
+  const msgFile = `${convergeScratchDir(lane)}/.delivery-commit-msg-${phase}.txt`;
   // build-path-codex-isolation-locus — `WE #<item>` was hardcoded; a non-`we` implementation lane's own
   // commits should carry ITS repo's own canonical prefix (`PLATEAU #<item>`, `FUI #<item>`), matching the
   // convention `repo-profile.mjs#briefTokensForRepo`'s `ATTRIBUTION` field already establishes for fix/ci-heal.
@@ -2474,9 +2603,9 @@ export function commitBuildTurn(
   const message = `${subject}\n\n${body}\n${coAuthorTrailerFor(provider?.name)}\n`;
   writeFile(msgFile, message);
   runFn('git', ['add', '--', ...paths], { cwd: lane });
-  assertCommitIdentity(lane, runFn);
-  runFn('git', ['commit', '-F', msgFile, '--', ...paths], { cwd: lane });
-  return { committed: true, paths };
+  const committed = checkBeforeCommit(lane, paths, runFn);
+  runFn('git', ['commit', '-F', msgFile, '--', ...committed], { cwd: lane });
+  return { committed: true, paths: committed };
 }
 
 /**
@@ -2494,7 +2623,7 @@ export function commitBuildTurn(
  * agent handed it.
  */
 export function runConverge(
-  { lane, item, goal },
+  { lane, item, goal, baseRef = null },
   {
     run: runFn = run, ensureSettingsFile = ensureDeliveryHooksSettingsFile, dispatchKind = 'delivery',
     provider = CLAUDE_RESTRICTED_PROVIDER,
@@ -2510,6 +2639,7 @@ export function runConverge(
   const initOut = JSON.parse(runFn('node', [
     'scripts/converge-cli.mjs', 'init', `--lane=${lane}`, `--state=${state}`, '--care=elevated',
     `--goal=${goal || `deliver item ${item} to spec`}`,
+    ...(baseRef ? [`--base-ref=${baseRef}`] : []),
   ]));
 
   let step = initOut;
@@ -2550,6 +2680,12 @@ export function runConverge(
       // dismissed-only round (`advanced: false`) commits nothing — see {@link commitConvergeRound}.
       if (obs.editResult.advanced) obs.commitResult = commitConvergeRound({ lane, item, round: step.round }, { run: runFn });
       if (obs.commitResult?.committed) convergeEditedLane = true;
+      // The refused edit is not in the diff; a person sees the park.
+      if (obs.commitResult?.refused) {
+        return { ...step, action: 'escalate', verdict: 'escalate', convergeEditedLane,
+          reason: `the commit checks refused the edit of converge round ${step.round}; it was set aside, kept as `
+            + `.converge-scratch/refused-edits/${basename(obs.commitResult.kept)} beside the lane pools` };
+      }
     } else if (step.action === 'invite') {
       obs.invite = step.invite;
       obs.inviteEcho = runConvergeInvite(step.invite, {
@@ -2574,7 +2710,7 @@ export function runConverge(
         + 'a bug in whatever removed it, not a normal converge outcome.',
       );
     }
-    const stepOut = JSON.parse(runFn('node', ['scripts/converge-cli.mjs', 'step', `--state=${state}`, `--obs=${obsPath}`]));
+    const stepOut = JSON.parse(runFn('node', ['scripts/converge-cli.mjs', 'step', `--state=${state}`, `--obs=${obsPath}`], { lane }));
     if (Array.isArray(stepOut.lenses)) seatedLenses = stepOut.lenses;
     if (Number.isFinite(stepOut.jurorsPerLens)) jurorsPerLens = stepOut.jurorsPerLens;
     step = stepOut;
@@ -2605,7 +2741,7 @@ export function computeLaneDiffStats(lanePath, { run: runFn = run, baseRef = 'or
     // Hardened (the builder controls this lane's git config), commit against commit (no worktree filter runs),
     // `--no-renames` so a moved file lists both its old and new path, never a `{a => b}` form, and `-z` so a
     // path with non-ASCII, quote or control bytes comes back raw, never C-quoted past the statute matcher.
-    const opts = { env: laneGitHardeningEnv() };
+    const opts = { env: laneHistoryProofEnv() };
     const mergeBase = runFn('git', ['-C', lanePath, ...laneGitConfigArgs(), '--no-replace-objects', 'merge-base', 'HEAD', baseRef], opts).trim();
     const numstat = runFn('git', ['-C', lanePath, ...laneGitConfigArgs(), '--no-replace-objects',
       ...hardenLaneGitArgs(['diff', '--numstat', '-z', '--no-renames', mergeBase, 'HEAD', '--'])], opts);
@@ -2649,12 +2785,13 @@ export function computeLaneDiffStats(lanePath, { run: runFn = run, baseRef = 'or
  * criteria pick still spawns `provider.vendor === 'codex'` here, so it is still bound. Defaults to `'claude'`
  * so every existing caller (every test that does not pass it) is byte-identical — this is additive-only.
  */
-export function decideParkMode({ report, convergeVerdict, filesTouched, lanePath, crossRepo = false, executedVendor = 'claude' }, { run: runFn = run } = {}) {
+export function decideParkMode({ report, convergeVerdict, filesTouched, lanePath, crossRepo = false, executedVendor = 'claude', baseRef = 'origin/main' }, { run: runFn = run } = {}) {
   // The statute check reads the lane's net diff too: an agent's self-reported file list can omit a path. An
   // unreadable diff cannot clear that check, so it fails closed to human review.
   let diffStats = { changedFiles: filesTouched || [], diffLines: 0 };
+  if (lanePath && !baseRef) return { mode: 'park', label: 'review:human', reason: 'no recorded base for this attempt; a person reads the whole change' };
   if (lanePath) {
-    try { diffStats = computeLaneDiffStats(lanePath, { run: runFn, strict: true }); }
+    try { diffStats = computeLaneDiffStats(lanePath, { run: runFn, strict: true, baseRef }); }
     catch { return { mode: 'park', label: 'review:human', reason: 'lane net diff unreadable; the statute/policy-core check cannot clear' }; }
   }
   const touchesStatute = [...(filesTouched || []), ...diffStats.changedFiles].some((f) => isStatutePath(f) || isPolicyCorePath(f));
@@ -2753,7 +2890,7 @@ export function delegationForBuild(provider, scope) {
 /** REAL — writes {@link buildPrBody}'s content to the exact path `openPr`'s `--bodyFile` reads, so the file
  *  genuinely exists (with real content) by the time `openPr` runs. `writeFile` is injectable for tests. */
 export function writePrBody({ item, lane, report, delegation = null, groupMembers, groupDropped, groupDropReasons }, { writeFile = writeFileSync } = {}) {
-  const bodyFile = `${lane}/.pr-body.md`;
+  const bodyFile = `${convergeScratchDir(lane)}/.pr-body.md`;
   writeFile(bodyFile, buildPrBody({ item, report, delegation, groupMembers, groupDropped, groupDropReasons }));
   return bodyFile;
 }
@@ -2764,12 +2901,14 @@ export function describeOpenPrRefusal({ reason, detail, pr }) {
 }
 
 /** REAL (was PLACEHOLDER — `<slug>` was dead, never-substituted text that would have produced an invalid ref
- *  like `lane/3371-<slug>`). PURE function of its params — deliberately does NOT call `findItem` or import the
+ *  like `lane/3371-<slug>`). The ref and arguments come from its params — deliberately does NOT call `findItem` or import the
  *  backlog loader itself; the caller (`deliverItem`) resolves the item's REAL slug ONCE, the SAME way
  *  `resolveItemSpecPathBasename` resolves it for the brief, and passes it straight through as `slug` (already
  *  the canonical `<num>-<slug>.md` basename's slug half — never re-derived from the title via
  *  `scaffold.mjs#slugFor`). `run` is injectable (mirrors `computeLaneDiffStats`/`decideParkMode`'s own
- *  pattern), so this is testable with no hidden dependency and no real `open-pr` process. Flags otherwise
+ *  pattern), so no real `open-pr` process is needed in a test. It is not free of other effects: before `run`, it
+ *  asks `launcherPushRefusal`, which reads the lane's lease and the POC registry and can refuse; the environment
+ *  it hands on is set up by probing git, which can throw. Both happen with an injected `run` too. Flags otherwise
  *  lifted verbatim from the live brief's step 8, both branches. */
 export function openPr({ item, attemptTag, lane, park, report, slug, delegation = null, runId, effectKey, groupMembers, groupDropped, groupDropReasons }, { run: runFn = run } = {}) {
   if (!slug) {
@@ -2796,12 +2935,13 @@ export function openPr({ item, attemptTag, lane, park, report, slug, delegation 
   args.push(park.mode === 'park' ? `--mode=park` : '--mode=label-on-green');
   if (park.mode === 'park') args.push(`--parkLabel=${park.label}`);
   // open-pr pushes from the lane: it starts with hooks off, after the launcher has asked what pre-push would ask.
-  const refusal = launcherPushRefusal({ laneDir: lane, branch: ref });
+  const refusal = ownLaneRefusal(lane, { remote: 'origin' }) ?? launcherPushRefusal({ laneDir: lane, branch: ref });
   // The shape of a refused submit, never a throw: the caller then keeps the lane and its finished work.
   if (refusal) return { outcome: 'refused', reason: 'push-refused', detail: refusal, pr: null };
-  const out = runFn('node', args, { cwd: lane, env: withHooksDisabled(runId && effectKey ? { ...process.env,
+  // This child pushes: the account's own credential helper signs in.
+  const out = runFn('node', args, { cwd: lane, env: withHooksDisabled(launcherPushEnv(runId && effectKey ? { ...process.env,
     WE_BUILD_PR_CONTEXT: JSON.stringify({ runId, key: effectKey, dir: resolveRunsDir() }),
-  } : process.env) });
+  } : process.env)) });
   // #3627 bug 13 (real fix) — `run.mjs open-pr --json` prints the FULL run-outcome envelope, never a flat
   // `{pr, url}` object; the actual submit result (the only place `.pr`/`.url` live) is buried at
   // `findings.submit.effects[0].result`. See `extractSubmitResult`'s own docblock for the full story.

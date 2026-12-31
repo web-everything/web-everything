@@ -1,7 +1,7 @@
-import { existsSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { accessSync, constants, existsSync, realpathSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { userInfo } from 'node:os';
-import { basename } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 /** Strip URL credentials from text bound for logs, the lane journal or `--json`: a failed git transport call's
  *  message carries its argv (origin URL included), and a lane config key can embed a URL
@@ -220,6 +220,605 @@ export function laneGitHardeningEnv(env = process.env, { remoteProbe = false, cr
   });
   out.GIT_CONFIG_COUNT = String(start + pins.length);
   return out;
+}
+
+/**
+ * The environment of a launcher's own git calls in a lane: no git setting and no repository location taken over from
+ * the caller, then the pins. A lane clone may be a partial clone, so what it lacks is still fetched; a launcher asks
+ * {@link laneSettingsRefusal} before it runs git there. Pure.
+ */
+export function launcherGitEnv(env = process.env) {
+  const out = laneGitHardeningEnv(scrubInheritedGitEnv(env));
+  // A caller that forbade the fetch keeps it forbidden.
+  if (env.GIT_NO_LAZY_FETCH === undefined) delete out.GIT_NO_LAZY_FETCH;
+  return keepCallerRestrictions(out, env);
+}
+
+/** Stands for a setting that is written back with the caller's own value: data that only ever narrows what git takes. */
+const AS_GIVEN = null;
+/** Where such a value narrows only in some words. */
+const AS_GIVEN_WORDS = Object.freeze({ 'gpg.minTrustLevel': ['fully', 'ultimate'], 'http.sslVersion': ['tlsv1.2', 'tlsv1.3'] });
+/** A caller's settings that only ever make git stricter, each with the one value it is written back with. Every
+ *  `protocol.<name>.allow` joins them with `never`, and every per-message `fsck` severity with `error`. */
+const STRICT_SETTINGS = Object.freeze({
+  'credential.helper': '',
+  'core.askPass': '',
+  'core.fsmonitor': 'false',
+  'protocol.allow': 'never',
+  'fetch.fsckObjects': 'true',
+  'transfer.fsckObjects': 'true',
+  'receive.fsckObjects': 'true',
+  'core.protectHFS': 'true',
+  'core.protectNTFS': 'true',
+  'user.useConfigOnly': 'true',
+  'merge.verifySignatures': 'true',
+  'http.sslVerify': 'true',
+  'http.followRedirects': 'false',
+  'submodule.recurse': 'false',
+  'fetch.recurseSubmodules': 'false',
+  'transfer.bundleURI': 'false',
+  'transfer.credentialsInUrl': 'die',
+  'safe.bareRepository': 'explicit',
+  'safe.directory': '',
+  'core.safecrlf': 'true',
+  'clone.rejectShallow': 'true',
+  'fetch.credentialsInUrl': 'die',
+  'merge.ff': 'only',
+  'pull.ff': 'only',
+  'push.default': 'nothing',
+  'push.followTags': 'false',
+  'push.recurseSubmodules': 'check',
+  'push.useForceIfIncludes': 'true',
+  'credential.protectProtocol': 'true',
+  'credential.sanitizePrompt': 'true',
+  'http.extraHeader': '',
+  'http.pinnedPubkey': AS_GIVEN,
+  'http.sslCRLFile': AS_GIVEN,
+  'http.sslVersion': AS_GIVEN,
+  'gpg.minTrustLevel': AS_GIVEN,
+  'gpg.ssh.revocationFile': AS_GIVEN,
+  'core.commitGraph': 'false',
+  'gc.auto': '0',
+  'user.name': AS_GIVEN,
+  'user.email': AS_GIVEN,
+});
+/** Which of them may also be named for one address, as `<section>.<address>.<name>`. */
+const PER_ADDRESS = Object.freeze({
+  credential: ['helper', 'protectProtocol', 'sanitizePrompt'],
+  http: ['sslVerify', 'followRedirects', 'extraHeader', 'pinnedPubkey', 'sslCRLFile', 'sslVersion'],
+});
+const FSCK_KEY_RE = /^((?:fetch\.|receive\.)?fsck)\.([a-z0-9]+)$/i;
+/** The pins that switch signing off give way to a demand for it from outside the lane. */
+const SIGNING_KEYS = Object.freeze(['commit.gpgsign', 'push.gpgSign', 'tag.gpgSign']);
+/** The names a caller's `GIT_ALLOW_PROTOCOL` may keep. */
+const HARMLESS_PROTOCOLS = Object.freeze(['https', 'ssh']);
+/**
+ * A yes/no value as git reads it: true, false, or null where git stops. No value at all is yes and an empty one is no;
+ * a number counts as C reads it (decimal, `0x`, leading-zero octal), with one `k`, `m` or `g`, within an int. PURE.
+ */
+function booleanOf(value) {
+  if (value === undefined) return true;
+  const word = value.toLowerCase();
+  if (['true', 'yes', 'on'].includes(word)) return true;
+  if (['false', 'no', 'off', ''].includes(word)) return false;
+  const number = /^[ \t\n\v\f\r]*([+-]?)(0x[0-9a-f]+|0[0-7]*|[1-9]\d*)([kmg]?)$/.exec(word);
+  if (!number) return null;
+  const [, , digits, unit] = number;
+  const base = digits.startsWith('0x') ? 16 : digits.startsWith('0') ? 8 : 10;
+  const size = parseInt(digits, base) * { '': 1, k: 1024, m: 1024 ** 2, g: 1024 ** 3 }[unit];
+  return size > 2147483647 ? null : size !== 0;
+}
+const isFalse = (value) => booleanOf(value) === false;
+// One entry of `GIT_CONFIG_PARAMETERS` as git writes it: a shell-quoted word, then maybe `=` and another.
+const PARAMETER_RE = /('(?:[^']|'\\['!]')*')(=('(?:[^']|'\\['!]')*')?)?(?:[ \t\r\n]+|$)/y;
+const unquoted = (word) => word.slice(1, -1).replace(/'\\(['!])'/g, '$1');
+const unreadable = () => new Error('the git settings in the environment cannot be read');
+/** A key without its middle part, which can hold an address with a token in it. */
+const shownKey = (key) => (key.split('.').length > 2 ? `${key.split('.')[0]}.<...>.${key.split('.').at(-1)}` : key);
+const logLine = (line) => process.stderr.write(`lane-git-hardening: ${line}\n`);
+/** The start stops on a setting of the caller's that can be neither kept nor left out. Names it, never its value. */
+function refused(name) {
+  const line = `a git setting of the caller cannot be carried on: ${name}`;
+  logLine(line);
+  return new Error(line);
+}
+const COLOUR_RE = /^(normal|default|-1|25[0-5]|2[0-4]\d|1?\d?\d|#[0-9a-f]{6}|(bright)?(black|red|green|yellow|blue|magenta|cyan|white))$/;
+const ATTRIBUTE_RE = /^(reset|(no-?)?(bold|dim|ul|blink|reverse|italic|strike))$/;
+/** A colour as git reads one: attributes and at most two colours. PURE. */
+function isColour(value) {
+  const words = value.toLowerCase().split(/[ \t]+/).filter(Boolean);
+  return words.every((word) => COLOUR_RE.test(word) || ATTRIBUTE_RE.test(word))
+    && words.filter((word) => COLOUR_RE.test(word)).length <= 2;
+}
+/** The only keys of a caller's that are left out without a word, each only with a value git takes: neither naming one
+ *  nor leaving it out can make git stricter or looser. */
+const HARMLESS_KEYS = Object.freeze([
+  // when output is coloured, and in which colours
+  [/^color\.pager$/i, (value) => booleanOf(value) !== null],
+  [/^color\.[^.]+$/i, (value) => ['never', 'always', 'auto'].includes(value?.toLowerCase()) || booleanOf(value) !== null],
+  [/^color\..+\.[^.]+$/i, (value) => value !== undefined && isColour(value)],
+  // hint texts
+  [/^advice\..+$/i, (value) => booleanOf(value) !== null],
+  // the first branch of a new repository
+  [/^init\.defaultbranch$/i, (value) => /^(?![-./])(?!.*(\.\.|@\{|\/\/))[^\x00-\x20~^:?*[\\\x7f]+(?<![./])$/.test(value ?? '')],
+]);
+const isHarmless = (key, value) => HARMLESS_KEYS.find(([pattern]) => pattern.test(key))?.[1](value) === true;
+/** The name written into a commit. Kept as a pair or parameter; a file's is left to git's order (see below). */
+const IDENTITY_KEYS = Object.freeze(['user.name', 'user.email']);
+/** A pin of a launcher's own, as another launcher hands it over: left out, since each start sets its pins anew. */
+const isOwnPin = (key, value) => LANE_GIT_CONFIG_PINS.some(([name, pinned]) => name.toLowerCase() === key.toLowerCase() && pinned === value);
+/** What a signature is made with: carried on where one is demanded, and without a demand nothing is signed. */
+const isSigningChoice = (key, value) => (/^(user\.signingkey|gpg\.ssh\.defaultkeycommand)$/i.test(key) && value !== undefined)
+  || (/^gpg\.format$/i.test(key) && ['openpgp', 'ssh', 'x509'].includes(value));
+/** git's own default for the commit graph, which may be left out. `false` is kept. */
+const isDefaultGraph = (key, value) => /^core\.commitgraph$/i.test(key) && booleanOf(value) === true;
+/** Where `GIT_GRAFT_FILE` points so that no graft file is read. */
+export const NO_GRAFT_FILE = '/nonexistent';
+const anyText = (value) => value !== undefined;
+const yesNo = (value) => booleanOf(value) !== null;
+const oneOf = (...words) => (value) => words.includes(value);
+/**
+ * Settings of the account's own files that a push may leave behind where it stops reading them, besides those
+ * {@link HARMLESS_KEYS} names: each only loosens git, serves a person at a terminal, or is overridden by the launcher.
+ * Whatever is not here, not kept and not harmless stops the push.
+ */
+const DROPPABLE_KEYS = Object.freeze([
+  [/^include(if\..+)?\.path$/is, anyText], // what the file holds is judged entry by entry
+  [/^(core\.editor|sequence\.editor|core\.pager)$/i, anyText], // for a person at a terminal
+  [/^pager\.[^.]+$/i, anyText], // the same
+  [/^((diff|merge)\.tool|(difftool|mergetool|gui)\..+)$/i, anyText], // tools a person starts
+  [/^alias\..+$/i, anyText], // a name typed by hand; never stands in for a command of git's own
+  [/^pull\.rebase$/i, (value) => yesNo(value) || ['merges', 'm', 'interactive', 'i'].includes(value)], // how a pull joins
+  [/^(rebase\.(autostash|autosquash)|fetch\.prune|fetch\.prunetags)$/i, yesNo], // tidying, no check
+  [/^push\.autosetupremote$/i, yesNo], // lets git push do more
+  [/^merge\.conflictstyle$/i, oneOf('merge', 'diff3', 'zdiff3')], // how a conflict is written
+  [/^diff\.algorithm$/i, oneOf('default', 'myers', 'minimal', 'patience', 'histogram')], // how a diff is cut
+]);
+/** Values of a kept key, other than the strict one, that git takes: without one git is no looser. */
+const LOOSER_WORDS = Object.freeze({
+  'core.safecrlf': ['warn'], 'http.followRedirects': ['initial'], 'fetch.recurseSubmodules': ['on-demand'],
+  'transfer.credentialsInUrl': ['allow', 'warn'], 'fetch.credentialsInUrl': ['allow', 'warn'], 'safe.bareRepository': ['all'],
+  'merge.ff': ['only'], 'pull.ff': ['only'], 'gpg.minTrustLevel': ['undefined', 'never', 'marginal'],
+});
+/** Is leaving out this value of the kept key `name`, which is not the strict one, only a loosening? PURE. */
+function onlyLoosens(name, value) {
+  if (name.startsWith('protocol.')) return value?.toLowerCase() === 'always';
+  if (FSCK_KEY_RE.test(name)) return ['warn', 'ignore'].includes(value);
+  const base = name.replace(/\..*\./, '.');
+  if (base === 'core.fsmonitor') return true; // a program, which the launcher does not run
+  if (base === 'gc.auto') return /^(-1|[1-9]\d*[kmg]?)$/i.test(value ?? '');
+  if (base === 'push.default') return false; // every other choice pushes more than `nothing`
+  if (base === 'push.recurseSubmodules') return booleanOf(value) === false || ['on-demand', 'only'].includes(value);
+  if (base === 'gpg.minTrustLevel') return LOOSER_WORDS[base].includes(value?.toLowerCase());
+  if (LOOSER_WORDS[base]?.includes(value)) return true;
+  const written = writtenFor(name);
+  // A program, a folder or a header of the account's: with it gone git trusts and runs less.
+  if (written === '' || written === AS_GIVEN) return value !== undefined;
+  // What is left are yes/no keys, and `merge.ff` / `pull.ff`, which take a yes/no too.
+  return (written === 'true' || written === 'false' || written === 'only') && yesNo(value);
+}
+/** May a push leave this entry of an unread file behind? PURE. */
+function mayDrop(key, value, notFromUser) {
+  const name = strictKey(key);
+  if (name) return isStrict(name, value, notFromUser) || onlyLoosens(name, value);
+  if (SIGNING_KEYS.some((each) => each.toLowerCase() === key.toLowerCase())) {
+    return yesNo(value) || (/^push\.gpgsign$/i.test(key) && value.toLowerCase() === 'if-asked');
+  }
+  // A key the launcher pins: it says what git uses, whatever the file says.
+  if (LANE_GIT_CONFIG_PINS.some(([pinned]) => pinned.toLowerCase() === key.toLowerCase())) return true;
+  return isSigningChoice(key, value) || isHarmless(key, value)
+    || DROPPABLE_KEYS.find(([pattern]) => pattern.test(key))?.[1](value) === true;
+}
+/**
+ * Variables that carry a git setting and that a launcher's environment may leave behind: transport, certificates, the
+ * ssh command. Not among them, each being a way to loosen git or only to watch it: GIT_TRACE*, GIT_ASKPASS,
+ * GIT_EXTERNAL_DIFF, GIT_EXEC_PATH. A GIT_ASKPASS left behind is carried along as `core.askPass=''`.
+ */
+const CARRYING_VARIABLE_RE = /^(GIT_((SSL|HTTP|PROXY|CURL)_.+|SSH|SSH_COMMAND)|SSL_CERT_(FILE|DIR)|CURL_CA_BUNDLE)$/i;
+/** A key git stops on: no section, no variable name, or a character that it does not take in either. PURE. */
+function unusableKey(key) {
+  const first = key.indexOf('.'), last = key.lastIndexOf('.');
+  return last <= 0 || key.includes('\n') || !/^[A-Za-z0-9-]*$/.test(key.slice(0, first))
+    || !/^[A-Za-z][A-Za-z0-9-]*$/.test(key.slice(last + 1));
+}
+
+/** The `[key, value]` entries of a settings parameters text. Throws where git would stop. PURE. */
+function parameterPairs(text = '') {
+  const pairs = [];
+  PARAMETER_RE.lastIndex = 0;
+  while (PARAMETER_RE.lastIndex < text.length) {
+    const match = PARAMETER_RE.exec(text);
+    if (!match) throw unreadable();
+    const [, first, equals, second] = match;
+    if (equals) {
+      pairs.push([unquoted(first), second === undefined ? undefined : unquoted(second)]);
+    } else {
+      const word = unquoted(first);
+      const cut = word.indexOf('=');
+      pairs.push(cut < 0 ? [word.trim(), undefined] : [word.slice(0, cut).trim(), word.slice(cut + 1)]);
+    }
+    if (unusableKey(pairs.at(-1)[0])) throw unreadable();
+  }
+  return pairs;
+}
+
+/** The numbered `[key, value]` entries of an environment. Throws where git would stop. PURE. */
+function countedPairs(env) {
+  const text = env.GIT_CONFIG_COUNT ?? '';
+  const count = /^(?:[ \t\n\v\f\r]*[+-]?\d+)?$/.test(text) ? Number(text) : -1;
+  if (!(count >= 0)) throw unreadable();
+  const pairs = [];
+  for (let i = 0; i < count; i += 1) {
+    const [key, value] = [env[`GIT_CONFIG_KEY_${i}`], env[`GIT_CONFIG_VALUE_${i}`]];
+    if (!key || unusableKey(key) || typeof value !== 'string') throw unreadable();
+    pairs.push([key, value]);
+  }
+  return pairs;
+}
+
+/** The one spelling of a setting that may be kept, or null. A `<name>` or address is case-sensitive, as in git. PURE. */
+function strictKey(key) {
+  const known = Object.keys(STRICT_SETTINGS).find((name) => name.toLowerCase() === key.toLowerCase());
+  if (known) return known;
+  const forAddress = /^(credential|http)\.(.+)\.([^.]+)$/i.exec(key);
+  if (forAddress) {
+    const section = forAddress[1].toLowerCase();
+    const name = PER_ADDRESS[section].find((each) => each.toLowerCase() === forAddress[3].toLowerCase());
+    return name ? `${section}.${forAddress[2]}.${name}` : null;
+  }
+  const message = FSCK_KEY_RE.exec(key);
+  // The list of objects to skip is a file that loosens the checks.
+  if (message) return /^skiplist$/i.test(message[2]) ? null : `${message[1]}.${message[2]}`.toLowerCase();
+  const name = /^protocol\.(.+)\.allow$/i.exec(key)?.[1];
+  return name && /^[a-z0-9+.-]+$/.test(name) ? `protocol.${name}.allow` : null;
+}
+
+/** The value a kept key is written back with, or {@link AS_GIVEN}. PURE. */
+function writtenFor(key) {
+  if (Object.hasOwn(STRICT_SETTINGS, key)) return STRICT_SETTINGS[key];
+  if (key.startsWith('protocol.')) return 'never';
+  if (FSCK_KEY_RE.test(key)) return 'error';
+  const [, section, name] = /^(credential|http)\..+\.([^.]+)$/.exec(key);
+  return STRICT_SETTINGS[`${section}.${name}`];
+}
+
+/** Is this value of a kept key the strict one? PURE. */
+function isStrict(key, value, notFromUser) {
+  const word = value?.toLowerCase();
+  if (key.startsWith('protocol.')) return word === 'never' || (word === 'user' && notFromUser);
+  const written = writtenFor(key);
+  if (written === AS_GIVEN) {
+    const name = key.replace(/\..*\./, '.');
+    // git takes a trust level in any case, and a TLS version only as written.
+    return Boolean(value) && (AS_GIVEN_WORDS[name]?.includes(name === 'http.sslVersion' ? value : word) ?? true);
+  }
+  if (written === '') return value === '';
+  // A yes/no key takes only what git reads as one; anything else (`warn` among them) is not turned into a yes.
+  if (written === 'true') return booleanOf(value) === true;
+  if (written === 'false') return isFalse(value);
+  // git compares these words as written.
+  return value === written;
+}
+
+/** The caller's settings that restrict git, those of `files` (from a settings file that is not taken over) first. A
+ *  sign-in reset counts wherever it stands, so what a caller named after it is not left to the account's own helper;
+ *  every other key's last value counts, as in git. PURE. */
+function strictPairs(env, files = []) {
+  const notFromUser = isFalse(env.GIT_PROTOCOL_FROM_USER);
+  const last = new Map();
+  for (const [key, value] of [...files, ...countedPairs(env), ...parameterPairs(env.GIT_CONFIG_PARAMETERS)]) {
+    const kept = strictKey(key);
+    if (!kept) continue;
+    // A sign-in setting named with no value at all: git stops at it when it signs in.
+    if (value === undefined && (kept === 'core.askPass' || kept.endsWith('.helper'))) throw unreadable();
+    if (!kept.endsWith('.helper')) last.set(kept, value);
+    else if (value === '') last.set(kept, '');
+  }
+  return [...last].filter(([key, value]) => isStrict(key, value, notFromUser))
+    .map(([key, value]) => [key, writtenFor(key) ?? value]);
+}
+
+/** A settings file named by path, which is neither unset nor switched off. PURE. */
+const namesFile = (value) => typeof value === 'string' && value !== '' && value !== '/dev/null';
+
+/** The NUL-separated fields of a finished settings listing. */
+function listedFields(done) {
+  if (done.status !== 0) throw unreadable();
+  return String(done.stdout ?? '').split('\0').slice(0, -1);
+}
+
+const SETTINGS_LIST_MAX = 16 * 1024 * 1024;
+
+/**
+ * The `[key, value, scope, origin]` entries git reads outside any repository under `env`, so never a lane's. A file
+ * behind a conditional include cannot be judged without a repository: its entries are given apart. Throws when git
+ * cannot read them. A conditional file that cannot be read stops in the scopes of `strict` (a file the caller named, or
+ * the caller's own where the start moves away from it); elsewhere it is named in the log and passed over.
+ */
+function settingsOutsideRepositories(env, strict = []) {
+  const read = scrubInheritedGitEnv(env);
+  for (const key of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']) {
+    if (env[key] === undefined) continue;
+    // A relative name is another file in every folder.
+    if (namesFile(env[key]) && !isAbsolute(env[key])) throw unreadable();
+    read[key] = env[key];
+  }
+  const options = { cwd: '/', env: read, encoding: 'utf8', timeout: 30000 };
+  const main = [], conditional = [], seen = new Set();
+  const add = (into, scope, origin, record) => {
+    const cut = record.indexOf('\n');
+    const key = cut < 0 ? record : record.slice(0, cut);
+    const value = cut < 0 ? undefined : record.slice(cut + 1);
+    into.push([key, value, scope, origin]);
+    if (!value || !/^includeif\..+\.path$/is.test(key)) return;
+    const passOver = () => {
+      if (strict.includes(scope)) throw unreadable();
+      logLine(`a file the account's own settings include cannot be read, and is passed over: ${shownKey(key)}`);
+    };
+    // Another account's home, or git's own install folder: a path that cannot be followed here.
+    if (/^(~[^/]|%\()/.test(value)) return passOver();
+    const file = value.startsWith('~/') ? join(env.HOME ?? '', value.slice(2))
+      : resolve(dirname(origin.replace(/^file:/, '')), value);
+    if (seen.has(file)) return;
+    // Only a file that is not there is skipped; one that may not be read is like any other that cannot be.
+    try { accessSync(file, constants.R_OK); } catch (error) {
+      return ['ENOENT', 'ENOTDIR'].includes(error.code) ? undefined : passOver();
+    }
+    seen.add(file);
+    // Named through the environment, so that the command itself stays fixed.
+    const done = spawnSync('git', ['config', '--global', '--show-origin', '--includes', '--list', '-z'],
+      { ...options, env: { ...read, GIT_CONFIG_GLOBAL: file }, maxBuffer: SETTINGS_LIST_MAX });
+    if (done.status !== 0) return passOver();
+    const fields = listedFields(done);
+    for (let i = 0; i + 1 < fields.length; i += 2) add(conditional, scope, fields[i], fields[i + 1]);
+  };
+  const fields = listedFields(spawnSync('git', ['config', '--show-scope', '--show-origin', '--includes', '--list', '-z'],
+    { ...options, maxBuffer: SETTINGS_LIST_MAX }));
+  for (let i = 0; i + 2 < fields.length; i += 3) add(main, fields[i], fields[i + 1], fields[i + 2]);
+  return { main, conditional };
+}
+
+const lastOf = (entries, name) => entries.findLast(([key]) => key.toLowerCase() === name.toLowerCase());
+
+/**
+ * The signing that any of `sources` (each in git's order) or a conditional include demands, as pairs to go after the
+ * pins. With it goes what the signature is made with, so that the lane does not choose that; the signing programs stay
+ * as pinned. PURE.
+ */
+function signingPairs(sources, conditional) {
+  const demands = SIGNING_KEYS.flatMap((name) => {
+    const found = [...sources.map((entries) => lastOf(entries, name)),
+      ...conditional.filter(([key]) => key.toLowerCase() === name.toLowerCase())]
+      .filter((entry) => entry && !isFalse(entry[1]));
+    if (!found.length) return [];
+    return [[name, found.every(([, value]) => value?.toLowerCase() === 'if-asked') ? 'if-asked' : 'true']];
+  });
+  if (!demands.length) return [];
+  const all = [...conditional, ...[...sources].reverse().flat()];
+  const choice = (name) => lastOf(all, name)?.[1];
+  const signingKey = choice('user.signingkey');
+  return [...demands,
+    ['gpg.format', choice('gpg.format') ?? 'openpgp'],
+    ['gpg.ssh.defaultKeyCommand', choice('gpg.ssh.defaultKeyCommand') ?? 'false'],
+    ...(signingKey === undefined ? [] : [['user.signingkey', signingKey]])];
+}
+
+/** Stops the start unless a caller's `key=value` is kept, is what a signature is made with, or may be left out. */
+function judgeCallerSetting(key, value, notFromUser) {
+  const name = strictKey(key);
+  if (name) {
+    // A sign-in setting named with no value at all: git stops at it when it signs in.
+    if (value === undefined && (name === 'core.askPass' || name.endsWith('.helper'))) throw unreadable();
+    if (isStrict(name, value, notFromUser)) return;
+  }
+  if (SIGNING_KEYS.some((each) => each.toLowerCase() === key.toLowerCase())
+    && (booleanOf(value) === true || (/^push\.gpgsign$/i.test(key) && value?.toLowerCase() === 'if-asked'))) return;
+  if (isOwnPin(key, value) || isSigningChoice(key, value) || isDefaultGraph(key, value) || isHarmless(key, value)) return;
+  throw refused(shownKey(key));
+}
+
+/** Stops the start where `env` leaves behind a variable of the caller's that carries a git setting. */
+function judgeCallerVariables(env, callerEnv) {
+  for (const [name, value] of Object.entries(callerEnv)) {
+    if (value === undefined || env[name] === value || !CARRYING_VARIABLE_RE.test(name)) continue;
+    // What the client calls itself, and the launcher's own ssh pin said as a variable.
+    if (name === 'GIT_HTTP_USER_AGENT' || (name === 'GIT_SSH_COMMAND' && value === 'ssh')) continue;
+    throw refused(name);
+  }
+}
+
+/** The file an entry's origin names, the same however its path was spelled (a link, a doubled slash). */
+function originFile(origin) {
+  try { return realpathSync(origin.replace(/^file:/, '')); } catch { return origin; }
+}
+
+/**
+ * Is the sign-in reset `entry` only the start of putting one helper in another's place: does the same list of the
+ * caller's files name a helper after it? Behind a condition, only the same file is looked at.
+ */
+function replacesHelper(entry, name, caller) {
+  const list = caller.main.includes(entry) ? caller.main : caller.conditional.filter((each) => each[3] === entry[3]);
+  return list.slice(list.indexOf(entry) + 1).some(([key, value]) => {
+    const later = value ? strictKey(key) : null;
+    return later?.endsWith('.helper') === true && (name === 'credential.helper' || later === name);
+  });
+}
+
+/**
+ * The strict entries of the settings files that the caller's git read and the new environment's does not, each only
+ * where git's own order made it count: a value that a later file, read either way, would have stood over is not carried.
+ * A sign-in or list reset counts unless a later value is read by the new environment too. `spoken` (numbered pairs and
+ * parameters) stands over every file. A file's name and email are not carried: as a pair they would stand over the
+ * repository's own, which a file never does. A sign-in reset that the caller's files follow with a helper of their
+ * own is not carried either: alone it would switch off the helper that the new environment signs in with.
+ */
+function strictFromUnreadFiles(caller, account, { spoken, named, notFromUser }) {
+  const read = new Set([...account.main, ...account.conditional].map((entry) => originFile(entry[3])));
+  const isRead = (entry) => read.has(originFile(entry[3]));
+  const unread = [...caller.main, ...caller.conditional].filter((entry) => !isRead(entry));
+  const lost = unread.find((entry) => !mayDrop(entry[0], entry[1], notFromUser));
+  if (lost) throw refused(shownKey(lost[0]));
+  // A name or email is left to the files git reads itself; which one is dropped is said, never its value.
+  for (const key of new Set(unread.map((entry) => entry[0].toLowerCase()))) {
+    if (IDENTITY_KEYS.includes(key)) logLine(`a name or email from a settings file is not carried on: ${key}`);
+  }
+  const said = new Set(spoken.map(([key]) => strictKey(key)));
+  const byName = new Map();
+  for (const [into, entries] of [['main', caller.main], ['conditional', caller.conditional]]) {
+    for (const entry of entries) {
+      const name = strictKey(entry[0]);
+      if (!name || IDENTITY_KEYS.includes(name)) continue;
+      if (!byName.has(name)) byName.set(name, { main: [], conditional: [] });
+      byName.get(name)[into].push(entry);
+    }
+  }
+  const carried = [];
+  for (const [name, { main, conditional }] of byName) {
+    const counts = (entry) => entry !== undefined && !isRead(entry) && isStrict(name, entry[1], notFromUser);
+    let found;
+    if (writtenFor(name) === AS_GIVEN) {
+      if (said.has(name)) continue;
+      // Whether a condition holds cannot be told here, so a choice of values behind one cannot be judged.
+      const all = [...main, ...conditional];
+      if (conditional.length && new Set(all.map((entry) => entry[1])).size > 1) {
+        // Where git reads all of them itself, it chooses; where one of them would be lost, the start stops.
+        if (all.some((entry) => named.includes(entry[2]) || !isRead(entry))) throw refused(shownKey(name));
+        continue;
+      }
+      found = [main.at(-1) ?? conditional.at(-1)].find(counts);
+    } else if (writtenFor(name) === '') {
+      const reset = main.findLastIndex((entry) => entry[1] === '');
+      const standing = reset >= 0 && !main.slice(reset + 1).some(isRead);
+      found = [...(standing ? [main[reset]] : []), ...conditional]
+        .find((entry) => counts(entry) && !(name.endsWith('.helper') && replacesHelper(entry, name, caller)));
+    } else {
+      found = [main.at(-1), ...conditional].find(counts);
+    }
+    if (found) carried.push([found[0], found[1]]);
+  }
+  return carried;
+}
+
+/**
+ * `env` (scrubbed, perhaps already pinned) with what `callerEnv` had that makes git stricter. A setting of the
+ * caller's (numbered pairs, parameters, the settings files it names with all they include) is kept, is left out
+ * because it cannot matter, or stops the start; so does a variable that carries one and that `env` leaves behind. The
+ * account's own files do not stop it, except where `env` moves away from them and something of theirs would be lost.
+ *The settings go in front of the numbered pairs `env` has, so that every pin of
+ * the launcher's still comes after. `GIT_ALLOW_PROTOCOL` outranks the `protocol.*` settings, so it is narrowed rather
+ * than dropped or copied: a list the caller brought keeps only its harmless names, a list `env` itself brings only
+ * loses names, neither keeps one the caller forbade, and an empty list allows nothing. Where the files read change
+ * (a named file, another HOME), their strict entries are carried over. Where `env` pins signing off, a demand for it
+ * from the caller's or the account's settings is put back after the pins, unless `signs` is false. Reads settings
+ * files outside any repository. Throws when git could not read them.
+ * @param {Record<string,string|undefined>} env
+ * @param {Record<string,string|undefined>} callerEnv
+ * @param {{signs?: boolean}} [options]
+ * @returns {Record<string,string|undefined>}
+ */
+export function keepCallerRestrictions(env, callerEnv, { signs = true } = {}) {
+  // No graft file: a lane's own would forge the history its launcher reads. A path that is not there, since git says a
+  // word on every graft file it can open, an empty one too.
+  const out = { ...env, GIT_GRAFT_FILE: NO_GRAFT_FILE };
+  for (const key of ['GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM']) {
+    if (callerEnv[key] === '/dev/null' || callerEnv[key] === '') out[key] = '/dev/null';
+  }
+  // git stops on a yes/no variable that is neither.
+  for (const key of ['GIT_CONFIG_NOSYSTEM', 'GIT_PROTOCOL_FROM_USER']) {
+    if (callerEnv[key] !== undefined && booleanOf(callerEnv[key]) === null) throw refused(key);
+  }
+  if (callerEnv.GIT_CONFIG_NOSYSTEM !== undefined && booleanOf(callerEnv.GIT_CONFIG_NOSYSTEM)) out.GIT_CONFIG_NOSYSTEM = '1';
+  judgeCallerVariables(out, callerEnv);
+  const pinned = countedPairs(out);
+  const signingPinned = signs && pinned.some(([key]) => key.toLowerCase() === 'commit.gpgsign');
+  const named = [['GIT_CONFIG_SYSTEM', 'system'], ['GIT_CONFIG_GLOBAL', 'global']]
+    .filter(([key]) => namesFile(callerEnv[key])).map(([, scope]) => scope);
+  const homeMoved = callerEnv.GIT_CONFIG_GLOBAL === undefined && ['HOME', 'XDG_CONFIG_HOME'].some((key) => out[key] !== callerEnv[key]);
+  const moved = named.length > 0 || homeMoved;
+  const notFromUser = isFalse(callerEnv.GIT_PROTOCOL_FROM_USER);
+  const spoken = [...countedPairs(callerEnv), ...parameterPairs(callerEnv.GIT_CONFIG_PARAMETERS)];
+  for (const [key, value] of spoken) judgeCallerSetting(key, value, notFromUser);
+  // A demand the caller gave in the environment is put back even where `env` pins nothing but dropped it.
+  const signingAsked = signs && (signingPinned
+    || SIGNING_KEYS.some((name) => {
+      const said = lastOf(spoken, name);
+      return said !== undefined && !isFalse(said[1]);
+    }));
+  const none = { main: [], conditional: [] };
+  const caller = signingAsked || moved
+    ? settingsOutsideRepositories(callerEnv, homeMoved ? [...named, 'global'] : named) : none;
+  for (const [key, value, scope] of [...caller.main, ...caller.conditional]) {
+    // An include line is followed: what the file holds is judged, not the line.
+    if (named.includes(scope) && !/^include(if\..+)?\.path$/is.test(key)) judgeCallerSetting(key, value, notFromUser);
+  }
+  const account = signingAsked || moved ? settingsOutsideRepositories(out) : none;
+  const fromFiles = moved ? strictFromUnreadFiles(caller, account, { spoken, named, notFromUser }) : [];
+  const kept = strictPairs(callerEnv, fromFiles);
+  // A caller's GIT_ASKPASS stands over the account's sign-in program, so where it is left behind that stays off.
+  if (callerEnv.GIT_ASKPASS !== undefined && out.GIT_ASKPASS === undefined && !pinned.some(([key]) => key === 'core.askPass')) {
+    kept.push(['core.askPass', '']);
+  }
+  let signing = [];
+  if (signingAsked) {
+    signing = signingPairs([
+      [...caller.main, ...spoken],
+      account.main,
+    ], [...caller.conditional, ...account.conditional]);
+  }
+  if (kept.length || signing.length) {
+    const pairs = [...kept, ...pinned, ...signing];
+    pairs.forEach(([key, value], i) => {
+      out[`GIT_CONFIG_KEY_${i}`] = key;
+      out[`GIT_CONFIG_VALUE_${i}`] = value;
+    });
+    out.GIT_CONFIG_COUNT = String(pairs.length);
+  }
+  if (isFalse(callerEnv.GIT_PROTOCOL_FROM_USER)) out.GIT_PROTOCOL_FROM_USER = '0';
+  const theirs = callerEnv.GIT_ALLOW_PROTOCOL;
+  // A list `env` only carried over from the caller is the caller's.
+  const own = out.GIT_ALLOW_PROTOCOL === theirs ? undefined : out.GIT_ALLOW_PROTOCOL;
+  const forbidden = new Set(kept.map(([key]) => key));
+  const narrowed = (list, may) => (forbidden.has('protocol.allow') ? '' : list.split(':')
+    .filter((name) => may(name) && !forbidden.has(`protocol.${name}.allow`)).join(':'));
+  if (typeof own === 'string') {
+    out.GIT_ALLOW_PROTOCOL = narrowed(own, (name) => typeof theirs !== 'string' || theirs.split(':').includes(name));
+  } else if (typeof theirs === 'string') {
+    out.GIT_ALLOW_PROTOCOL = narrowed(theirs, (name) => HARMLESS_PROTOCOLS.includes(name));
+  }
+  return out;
+}
+
+/**
+ * The environment of the one push made after the lane's settings passed {@link laneSettingsRefusal}: the
+ * `credentialPins: false` form, so the account's own helper signs in, from the account's own home. What the caller
+ * had restricted stays restricted. `home` is for tests.
+ */
+export function launcherPushEnv(env = process.env, { home } = {}) {
+  const out = laneGitHardeningEnv(scrubInheritedGitEnv(env), { credentialPins: false, home });
+  if (env.GIT_NO_LAZY_FETCH === undefined) delete out.GIT_NO_LAZY_FETCH;
+  return keepCallerRestrictions(out, env);
+}
+
+/** Lane settings a launcher refuses on top of {@link riskyLaneConfig}: programs a diff runs, and a second remote a
+ *  missing object would be fetched from. */
+const LAUNCHER_REFUSED_KEY_RE = /^(diff\.external|diff\..+\.(command|textconv)|push\.recursesubmodules|push\.followtags|submodule\.recurse|remote\.(?!origin\.).+\.(promisor|partialclonefilter))$/is;
+
+/** Why a launcher may not run git in the lane that gave this {@link LANE_CONFIG_LIST_ARGS} listing, else null. Pure. */
+export function laneSettingsRefusal(listOutput) {
+  const parts = String(listOutput ?? '').split('\0');
+  // `hidingLaneSettings` covers another work tree.
+  const found = [...riskyLaneConfig(listOutput), ...hidingLaneSettings(listOutput)];
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (parts[i] !== 'local' && parts[i] !== 'worktree') continue;
+    const key = configKeyCandidates(parts[i + 1]).find((c) => LAUNCHER_REFUSED_KEY_RE.test(c));
+    if (key !== undefined) found.push(key);
+    // Where missing objects are fetched from: only the lane's own origin.
+    const [name, value] = parts[i + 1].split('\n');
+    if (/^extensions\.partialclone$/i.test(name) && value !== 'origin') found.push(name);
+  }
+  return found.length
+    ? redactUrlCredentials(`the lane's git settings name a program or another remote (${found.join(', ')}); refusing to run git in it`)
+    : null;
 }
 
 /**

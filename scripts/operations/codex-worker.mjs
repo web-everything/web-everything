@@ -30,6 +30,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { CONSTELLATION_REPOS } from '../lib/constellation-repos.mjs';
+import { keepCallerRestrictions, NO_GRAFT_FILE, scrubInheritedGitEnv } from '../lib/lane-git-hardening.mjs';
 import { ACCEPTANCE_HEADING, ACCEPTANCE_HEADING_RE, findLevel2Headings } from '../backlog/task-agreement.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -53,6 +54,8 @@ export const GIT_HARDENING_ENV = Object.fromEntries([
   ['GIT_CONFIG_COUNT', String(GIT_PINS.length)],
   ...GIT_PINS.flatMap(([key, value], i) => [[`GIT_CONFIG_KEY_${i}`, key], [`GIT_CONFIG_VALUE_${i}`, value]]),
   ['GIT_NO_REPLACE_OBJECTS', '1'],
+  // Replacements off still reads `info/grafts`, which the same turn could write.
+  ['GIT_GRAFT_FILE', NO_GRAFT_FILE],
 ]);
 
 // ── pure planning ─────────────────────────────────────────────────────────────
@@ -357,7 +360,7 @@ export function runCodexWorker(opts, {
   const tool = (relative) => resolve(repoRoot, relative);
   const command = (cmd, args, options = {}) => exec(cmd, args, {
     cwd: repoRoot, encoding: 'utf8', timeout: 5 * 60_000, maxBuffer: MAX_BUFFER,
-    env: { ...process.env, ...GIT_HARDENING_ENV }, ...options,
+    env: keepCallerRestrictions({ ...scrubInheritedGitEnv(process.env), ...GIT_HARDENING_ENV }, process.env, { signs: false }), ...options,
   });
   const git = (...args) => command('git', ['-C', lane.path, ...GIT_HARDENING, ...args]);
   // Must run BEFORE any git call that follows Codex or Codex-written tests: a planted filter, hook or remote

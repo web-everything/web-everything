@@ -15,6 +15,7 @@ import { queueStatePath } from './drain-merge-strategy.mjs';
 import { workflowEditHold } from './merge-queue-enqueue.mjs';
 import { proveHumanOnlyLicense as defaultProveHumanOnlyLicense } from './human-only-enqueue-license.mjs';
 import { appendDaemonEvent } from './daemon-events.mjs';
+import { keepCallerRestrictions } from './lane-git-hardening.mjs';
 
 const SETTING = 'scripts/settings/merge-queue-numbering.json';
 const ENV = 'WE_MQ_NUMBER_CARDS_BEFORE_ENQUEUE';
@@ -163,25 +164,38 @@ export function openReservationPr(context, repo, num) {
 
 const hooksDisabledEnv = { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null' };
 
+const SCOPED_ENV_RE = /^GIT_(CONFIG|ALLOW_PROTOCOL$|PROTOCOL_FROM_USER$|GRAFT_FILE$)/;
+
+/** The hooks pin over `env`, with only those of its git settings that make git stricter. */
+const numberingEnv = (env) => {
+  const pinned = { ...env, ...hooksDisabledEnv };
+  delete pinned.GIT_CONFIG_PARAMETERS;
+  return keepCallerRestrictions(pinned, env);
+};
+
 /** Synchronous scope: imported numbering helpers spawn git with the inherited environment. */
 export function withHooksDisabled(fn) {
-  const previous = Object.fromEntries(Object.keys(hooksDisabledEnv).map((key) => [key, process.env[key]]));
-  Object.assign(process.env, hooksDisabledEnv);
-  try { return fn(); }
-  finally {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
+  const previous = { ...process.env };
+  const scoped = numberingEnv(previous);
+  const keys = [...new Set([...Object.keys(previous), ...Object.keys(scoped)])].filter((key) => SCOPED_ENV_RE.test(key));
+  const apply = (env) => {
+    for (const key of keys) {
+      if (env[key] === undefined) delete process.env[key];
+      else process.env[key] = env[key];
     }
-  }
+  };
+  apply(scoped);
+  try { return fn(); }
+  finally { apply(previous); }
 }
 
 const numberingStatePath = () => join(dirname(queueStatePath()), 'drain-merge-queue-numbering.json');
 // A NUL-delimited (-z) path list is returned untrimmed: trim() would strip a leading-whitespace name
 // (sorted first) into a different path. Explicit maxBuffer: the full ls-files list nears Node's 1 MiB default.
 const safeGit = (exec, cwd) => (args, root = cwd, env = {}) => {
+  const childEnv = numberingEnv({ ...process.env, ...env });
   const out = String(exec('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
-    env: { ...process.env, ...env, ...hooksDisabledEnv } }));
+    env: childEnv }));
   return args.includes('-z') || (args[0] === 'cat-file' && args[1] === 'blob') ? out : out.trim();
 };
 

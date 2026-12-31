@@ -17,9 +17,9 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { regenerateStaged, START, END } from '../gen-inventory.mjs';
 
 const OLD_BODY = '- **Plugs** 1 — 1 stable';
@@ -44,6 +44,32 @@ beforeEach(() => {
 });
 afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe('regenerateStaged writes only a plain file of the repository', () => {
+  const OUTSIDE_TEXT = 'left as it was\n';
+  let outside;
+  beforeEach(() => { outside = join(dirname(dir), `${basename(dir)}.outside`); writeFileSync(outside, OUTSIDE_TEXT); });
+  afterEach(() => rmSync(outside, { force: true }));
+
+  it('refuses a staged link whose own text holds the markers', () => {
+    // A link text that begins with two real folder names.
+    const target = `${START}x${END}/../../../${basename(outside)}`;
+    mkdirSync(join(dir, ...target.split('/').slice(0, 2)), { recursive: true });
+    rmSync(join(dir, 'AGENTS.md'));
+    symlinkSync(target, join(dir, 'AGENTS.md'));
+    git('add', 'AGENTS.md');
+    expect(() => regenerateStaged({ root: dir, body: NEW_BODY })).toThrow(/not a plain file/);
+    expect(readFileSync(outside, 'utf8')).toBe(OUTSIDE_TEXT);
+  });
+
+  it('refuses a link under an index entry with a flag set', () => {
+    git('update-index', '--assume-unchanged', 'AGENTS.md');
+    rmSync(join(dir, 'AGENTS.md'));
+    symlinkSync(outside, join(dir, 'AGENTS.md'));
+    expect(() => regenerateStaged({ root: dir, body: NEW_BODY })).toThrow(/not a plain file/);
+    expect(readFileSync(outside, 'utf8')).toBe(OUTSIDE_TEXT);
+  });
 });
 
 describe('regenerateStaged — #1414 review bounce reproduction (unstaged AGENTS.md edit must never be swept into a commit)', () => {

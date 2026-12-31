@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -473,6 +473,17 @@ describe('worker orchestration', () => {
       const call = h.calls.find(({ args }) => args[0] === marker || args.includes(marker));
       expect(call.opts.env).toMatchObject(GIT_HARDENING_ENV);
     }
+  });
+
+  it('hands no settings parameters of its caller to a child process', () => {
+    vi.stubEnv('GIT_CONFIG_PARAMETERS', "'color.diff=always'");
+    try {
+      const h = harness();
+      h.run();
+      const children = h.calls.filter(({ cmd }) => cmd !== 'snapshot' && cmd !== 'gh');
+      expect(children.length).toBeGreaterThan(0);
+      for (const call of children) expect(call.opts.env.GIT_CONFIG_PARAMETERS).toBeUndefined();
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it('refuses a planted git hook the same way (it would run inside the unhardened verify/open-pr)', () => {

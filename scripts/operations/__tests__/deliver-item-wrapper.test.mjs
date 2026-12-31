@@ -19,7 +19,7 @@ afterBuildPolicy(() => buildPolicyVi.unstubAllEnvs());
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll, onTestFinished } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 /** Written out here on purpose, so that a change to the shared list shows up as a red test. */
 const OUTSIDE_ACCESS_OFF = [
@@ -967,6 +967,9 @@ describe('fillMinimalBrief / resolveItemSpecPathBasename (#3627 gap 1)', () => {
 });
 
 // ================================================================================================
+/** A made-up lane under the temp folder, for calls that only need the folder beside it. */
+const PLAIN_LANE = join(tmpdir(), `plain-lane-${process.pid}`);
+
 // Gap 2 — openPr read `${lane}/.pr-body.md`, a file nothing ever wrote (ENOENT the moment a real run reached
 // PR-open). `buildPrBody`/`writePrBody` now generate and write a real, minimal body first.
 // ================================================================================================
@@ -994,12 +997,12 @@ describe('buildPrBody / writePrBody (#3627 gap 2)', () => {
     expect(body).toMatch(/#3627 minimal delivery-agent pipeline/);
   });
 
-  it('writePrBody writes buildPrBody\'s exact content to `${lane}/.pr-body.md` and returns that path', () => {
+  it('writePrBody writes buildPrBody\'s exact content to `.pr-body.md` beside the lane and returns that path', () => {
     const writeFile = vi.fn();
     const report = { reason: 'Implements the thing.', filesTouched: [] };
-    const path = writePrBody({ item: '1234', lane: '/lanes/lane-1', report }, { writeFile });
-    expect(path).toBe('/lanes/lane-1/.pr-body.md');
-    expect(writeFile).toHaveBeenCalledWith('/lanes/lane-1/.pr-body.md', buildPrBody({ item: '1234', report }));
+    const path = writePrBody({ item: '1234', lane: PLAIN_LANE, report }, { writeFile });
+    expect(path).toBe(join(convergeScratchDir(PLAIN_LANE), '.pr-body.md'));
+    expect(writeFile).toHaveBeenCalledWith(join(convergeScratchDir(PLAIN_LANE), '.pr-body.md'), buildPrBody({ item: '1234', report }));
   });
 });
 
@@ -1031,9 +1034,9 @@ describe('delegation marker on a non-Claude build PR (#3903, #3690)', () => {
   it('openPr writes the delegation into the body file it hands to open-pr', () => {
     const writeFile = vi.fn();
     const delegation = { provider: 'codex', model: CODEX_DELIVERY_MODEL, taskType: 'other' };
-    const path = writePrBody({ item: '1234', lane: '/lanes/lane-1', report: { reason: 'x' }, delegation }, { writeFile });
+    const path = writePrBody({ item: '1234', lane: PLAIN_LANE, report: { reason: 'x' }, delegation }, { writeFile });
     expect(parseDelegationMarker(writeFile.mock.calls[0][1])).toEqual(delegation);
-    expect(path).toBe('/lanes/lane-1/.pr-body.md');
+    expect(path).toBe(join(convergeScratchDir(PLAIN_LANE), '.pr-body.md'));
   });
 });
 
@@ -1149,6 +1152,8 @@ describe('runConverge (#3627 gap 3 — the real loop)', () => {
 
     const stepCalls = run.calls.filter((c) => c.cmd === 'node' && c.args[1] === 'step');
     expect(stepCalls.length).toBe(4); // proves the loop, not a single call mistaken for the whole thing
+    // Each step call names its lane, so the lane is checked before it as before every other call.
+    expect(stepCalls.map((c) => c.opts?.lane)).toEqual([lane, lane, lane, lane]);
     const initCalls = run.calls.filter((c) => c.cmd === 'node' && c.args[1] === 'init');
     expect(initCalls.length).toBe(1);
     expect(run.calls.some((c) => c.cmd === 'claude')).toBe(true); // the editor round actually ran
@@ -1519,7 +1524,7 @@ describe('convergeRoundTouchedFiles (#3627 bug 14 helper — the real touched-fi
     const run = vi.fn(() => porcelain);
     const paths = convergeRoundTouchedFiles('/some/lane', { run });
     expect(paths).toEqual(['src/foo.mjs', 'new-file.mjs']);
-    expect(run).toHaveBeenCalledWith('git', ['status', '--porcelain'], { cwd: '/some/lane' });
+    expect(run).toHaveBeenCalledWith('git', ['status', '--porcelain', '--ignore-submodules=dirty'], { cwd: '/some/lane' });
   });
 
   it('#3383 live #3564 trial finding — also drops commitBuildTurn\'s OWN `.delivery-commit-msg-<phase>.txt` '
@@ -1564,19 +1569,19 @@ describe('commitBuildTurn (#3565 — the wrapper commits the agent\'s OWN turn; 
     const run = vi.fn(() => '');
     const writeFile = vi.fn();
     const result = commitBuildTurn(
-      { lane: '/lane', item: '1234', provider: { name: 'codex' } },
+      { lane: PLAIN_LANE, item: '1234', provider: { name: 'codex' } },
       { run, writeFile, touchedFiles: () => ['a.mjs', 'b.md'] },
     );
     expect(result).toEqual({ committed: true, paths: ['a.mjs', 'b.md'] });
     expect(writeFile).toHaveBeenCalledTimes(1);
     const [msgFile, message] = writeFile.mock.calls[0];
-    expect(msgFile).toBe('/lane/.delivery-commit-msg-build.txt');
+    expect(msgFile).toBe(join(convergeScratchDir(PLAIN_LANE), '.delivery-commit-msg-build.txt'));
     expect(message).toMatch(/build — update a.mjs, b.md/);
     expect(message).toMatch(/Co-Authored-By: Codex <noreply@openai\.com>/);
     expect(run).toHaveBeenCalledTimes(3);
-    expect(run).toHaveBeenNthCalledWith(1, 'git', ['ls-tree', '-r', '--name-only', 'origin/main', '--', 'backlog/'], { cwd: '/lane' });
-    expect(run).toHaveBeenNthCalledWith(2, 'git', ['add', '--', 'a.mjs', 'b.md'], { cwd: '/lane' });
-    expect(run).toHaveBeenNthCalledWith(3, 'git', ['commit', '-F', msgFile, '--', 'a.mjs', 'b.md'], { cwd: '/lane' });
+    expect(run).toHaveBeenNthCalledWith(1, 'git', ['ls-tree', '-r', '--name-only', 'origin/main', '--', 'backlog/'], { cwd: PLAIN_LANE });
+    expect(run).toHaveBeenNthCalledWith(2, 'git', ['add', '--', 'a.mjs', 'b.md'], { cwd: PLAIN_LANE });
+    expect(run).toHaveBeenNthCalledWith(3, 'git', ['commit', '-F', msgFile, '--', 'a.mjs', 'b.md'], { cwd: PLAIN_LANE });
     expect(run.mock.calls[1][1]).not.toContain('-A');
     expect(run.mock.calls[1][1]).not.toContain('--all');
   });
@@ -1587,30 +1592,30 @@ describe('commitBuildTurn (#3565 — the wrapper commits the agent\'s OWN turn; 
     const run = vi.fn(() => '');
     const writeFile = vi.fn();
     commitBuildTurn(
-      { lane: '/lane', item: '1234' },
+      { lane: PLAIN_LANE, item: '1234' },
       { run, writeFile, touchedFiles: () => ['brand-new-file.mjs'] },
     );
-    expect(run).toHaveBeenNthCalledWith(2, 'git', ['add', '--', 'brand-new-file.mjs'], { cwd: '/lane' });
+    expect(run).toHaveBeenNthCalledWith(2, 'git', ['add', '--', 'brand-new-file.mjs'], { cwd: PLAIN_LANE });
   });
 
   it.each(['build', 'gate-fix'])('uses origin/main card text in the %s commit', (phase) => {
     const run = vi.fn((_cmd, args) => args[0] === 'ls-tree' ? 'backlog/4333-card.md' : args[0] === 'show' ? '# Guard acceptance rearm\n' : '');
     const writeFile = vi.fn();
-    commitBuildTurn({ lane: '/lane', item: '4333', phase }, { run, writeFile, touchedFiles: () => ['fix.mjs'] });
+    commitBuildTurn({ lane: PLAIN_LANE, item: '4333', phase }, { run, writeFile, touchedFiles: () => ['fix.mjs'] });
     expect(writeFile.mock.calls[0][1].split('\n')[0]).toBe(`WE #4333: ${phase} — Guard acceptance rearm`);
-    expect(run).toHaveBeenCalledWith('git', ['show', 'origin/main:backlog/4333-card.md'], { cwd: '/lane' });
+    expect(run).toHaveBeenCalledWith('git', ['show', 'origin/main:backlog/4333-card.md'], { cwd: PLAIN_LANE });
   });
 
   it('names the gate-fix phase distinctly (own message file, own text) for a resumed turn\'s commit', () => {
     const run = vi.fn(() => '');
     const writeFile = vi.fn();
     const result = commitBuildTurn(
-      { lane: '/lane', item: '1234', provider: { name: 'claude-restricted' }, phase: 'gate-fix' },
+      { lane: PLAIN_LANE, item: '1234', provider: { name: 'claude-restricted' }, phase: 'gate-fix' },
       { run, writeFile, touchedFiles: () => ['fix.mjs'] },
     );
     expect(result).toEqual({ committed: true, paths: ['fix.mjs'] });
     const [msgFile, message] = writeFile.mock.calls[0];
-    expect(msgFile).toBe('/lane/.delivery-commit-msg-gate-fix.txt');
+    expect(msgFile).toBe(join(convergeScratchDir(PLAIN_LANE), '.delivery-commit-msg-gate-fix.txt'));
     expect(message).toMatch(/gate-fix — update fix.mjs/);
     expect(message).toMatch(/Co-Authored-By: Claude Sonnet 5 <noreply@anthropic\.com>/);
   });
@@ -1619,7 +1624,7 @@ describe('commitBuildTurn (#3565 — the wrapper commits the agent\'s OWN turn; 
     const run = vi.fn(() => '');
     const writeFile = vi.fn();
     const result = commitBuildTurn(
-      { lane: '/lane', item: '1234' },
+      { lane: PLAIN_LANE, item: '1234' },
       { run, writeFile, touchedFiles: () => [] },
     );
     expect(result).toEqual({ committed: false, paths: [] });
@@ -1630,7 +1635,7 @@ describe('commitBuildTurn (#3565 — the wrapper commits the agent\'s OWN turn; 
   it('defaults `provider` to Claude when the caller passes none, same as every other CLAUDE_RESTRICTED_PROVIDER default in this file', () => {
     const run = vi.fn(() => '');
     const writeFile = vi.fn();
-    commitBuildTurn({ lane: '/lane', item: '1234' }, { run, writeFile, touchedFiles: () => ['a.mjs'] });
+    commitBuildTurn({ lane: PLAIN_LANE, item: '1234' }, { run, writeFile, touchedFiles: () => ['a.mjs'] });
     const [, message] = writeFile.mock.calls[0];
     expect(message).toMatch(/Co-Authored-By: Claude Sonnet 5 <noreply@anthropic\.com>/);
   });
@@ -1848,22 +1853,22 @@ describe('prefixOwnPathMentions / sanitizeOwnLocusMentions (#3565 real-trial fin
 describe('commitBuildTurn auto-fixes locus-prefix mentions before committing (#3565 real-trial finding)', () => {
   it('rewrites a touched backlog .md file\'s bare self-mentions before writing the commit message / running git commit', () => {
     const files = {
-      '/lane/backlog/1234-x.md': 'Touched `scripts/foo.mjs` in this change.',
+      [`${PLAIN_LANE}/backlog/1234-x.md`]: 'Touched `scripts/foo.mjs` in this change.',
     };
     const readFile = vi.fn((abs) => files[abs]);
     const writeFile = vi.fn((abs, content) => { files[abs] = content; });
     const run = vi.fn(() => '');
     commitBuildTurn(
-      { lane: '/lane', item: '1234' },
+      { lane: PLAIN_LANE, item: '1234' },
       {
         run, writeFile, readFile,
         touchedFiles: () => ['backlog/1234-x.md', 'scripts/foo.mjs'],
       },
     );
-    expect(files['/lane/backlog/1234-x.md']).toBe('Touched `we:scripts/foo.mjs` in this change.');
+    expect(files[`${PLAIN_LANE}/backlog/1234-x.md`]).toBe('Touched `we:scripts/foo.mjs` in this change.');
     expect(run).toHaveBeenCalledWith(
-      'git', ['commit', '-F', '/lane/.delivery-commit-msg-build.txt', '--', 'backlog/1234-x.md', 'scripts/foo.mjs'],
-      { cwd: '/lane' },
+      'git', ['commit', '-F', join(convergeScratchDir(PLAIN_LANE), '.delivery-commit-msg-build.txt'), '--', 'backlog/1234-x.md', 'scripts/foo.mjs'],
+      { cwd: PLAIN_LANE },
     );
   });
 });
@@ -1898,11 +1903,13 @@ describe('commitConvergeRound (#3627 bug 14 helper — the actual per-round comm
     // #4356 — the message file lives in the per-lane scratch dir OUTSIDE the lane, never `${FAKE_LANE}/...` directly.
     expect(msgFile).toBe(`${convergeScratchDir(FAKE_LANE)}/.converge-commit-msg-r2.txt`);
     expect(message).toMatch(/round 2/);
-    expect(run).toHaveBeenCalledTimes(5);
+    expect(run).toHaveBeenCalledTimes(8);
     expect(run).toHaveBeenNthCalledWith(2, 'git', ['add', '--', 'a.mjs', 'b.md'], { cwd: FAKE_LANE });
-    // In a lane, the author and committer are asked for right before the commit.
+    // In a lane, the author, the committer, the lint and the inventory are asked for right before the commit.
     expect(run.mock.calls.slice(2, 4).map(([, args]) => args)).toEqual([['var', 'GIT_AUTHOR_IDENT'], ['var', 'GIT_COMMITTER_IDENT']]);
-    expect(run).toHaveBeenNthCalledWith(5, 'git', ['commit', '-F', msgFile, '--', 'a.mjs', 'b.md'], { cwd: FAKE_LANE });
+    expect(run.mock.calls.slice(4, 6).map(([cmd, args]) => [cmd, basename(args[0]), args[1]]))
+      .toEqual([['node', 'lint-locus-prefix.mjs', '--staged'], ['node', 'gen-inventory.mjs', '--staged']]);
+    expect(run).toHaveBeenNthCalledWith(8, 'git', ['commit', '-F', msgFile, '--', 'a.mjs', 'b.md'], { cwd: FAKE_LANE });
     expect(run.mock.calls[0][1]).not.toContain('-A');
     expect(run.mock.calls[0][1]).not.toContain('--all');
     expect(run.mock.calls[1][1]).not.toContain('-A');
@@ -2425,7 +2432,7 @@ describe('decideParkMode (#3627 gap 4 — the real scoreEscalation rubric)', () 
     const diff = calls.find(c => c.args.includes('--numstat'));
     expect(diff.args).toEqual(expect.arrayContaining(['-z', '--no-renames', '--no-ext-diff', '--no-textconv', 'core.fsmonitor=false', 'base', 'HEAD']));
     for (const c of calls) {
-      expect(c.opts.env).toEqual(laneGitHardeningEnv());
+      expect(c.opts.env).toEqual(laneHistoryProofEnv());
       expect(c.args).toContain('--no-replace-objects');
     }
   });
@@ -2784,7 +2791,7 @@ describe('openPr (#3627 bug 1 — the real slug, never the literal <slug> placeh
     expect(cmd).toBe('node');
     expect(args).toEqual([
       `${REPO_ROOT}scripts/operations/run.mjs`, 'open-pr', '--ref=lane/4325-x', '--sha=HEAD', '--base=main',
-      `--bodyFile=${join(lane, '.pr-body.md')}`, '--requireVerified=true', '--json', ...modeArgs,
+      `--bodyFile=${join(convergeScratchDir(lane), '.pr-body.md')}`, '--requireVerified=true', '--json', ...modeArgs,
     ]);
     expect(opts.cwd).toBe(lane);
   });
@@ -3449,7 +3456,7 @@ describe('deliverItem (#3627 bug 13 — the success-path result string names the
       runId: 'group-recovery', effectKey: 'dispatch:0:0', resume: true }, provider);
     expect(result.result).toContain('PR #4321');
     expect(result.groupMembers).toEqual(['1235', 'xabc123']);
-    const body = readFileSync(join(lane, '.pr-body.md'), 'utf8');
+    const body = readFileSync(join(convergeScratchDir(lane), '.pr-body.md'), 'utf8');
     expect(body).toContain('Resolves #1235, #xabc123');
     expect(provider.spawn).not.toHaveBeenCalled();
   });
@@ -3517,7 +3524,7 @@ describe('deliverItem (#3627 bug 13 — the success-path result string names the
       const published = execFileSync.mock.calls.some(c => c[1]?.[1] === 'open-pr');
       expect(published).toBe(policy === 'requeue-alone');
       if (published) {
-        const body = readFileSync(join(lane, '.pr-body.md'), 'utf8');
+        const body = readFileSync(join(convergeScratchDir(lane), '.pr-body.md'), 'utf8');
         expect(body).toContain('Resolves #1235\n');
         expect(body).not.toContain('Resolves #1235, #1236');
         expect(body).toContain('Dropped from group: #1236 — cannot deliver');
@@ -3562,7 +3569,7 @@ describe('deliverItem (#3627 bug 13 — the success-path result string names the
         expect(openCalls).toHaveLength(0);
       } else {
         expect(result.result).toContain('PR #4321');
-        const body = readFileSync(join(lane, '.pr-body.md'), 'utf8');
+        const body = readFileSync(join(convergeScratchDir(lane), '.pr-body.md'), 'utf8');
         expect(body).toContain('Resolves #1235\n');
         expect(body).toContain('Dropped from group: #1236 — cannot deliver');
       }
@@ -3614,9 +3621,30 @@ describe('deliverItem (#3627 bug 13 — the success-path result string names the
     expect(result.result).not.toContain('undefined');
   });
 
+  // The stand-in also answers the read of where main stands, as real git does: with no base a person is asked.
+  const answerBaseRead = () => {
+    const priorExec = execFileSync.getMockImplementation();
+    execFileSync.mockImplementation((cmd, args = [], opts) => (cmd === 'git' && args.includes('rev-parse') && args.includes('refs/remotes/origin/main')
+      ? `${'b'.repeat(40)}\n` : priorExec(cmd, args, opts)));
+  };
+
+  it('parks for a person when where main stands cannot be read', async () => {
+    const priorExec = execFileSync.getMockImplementation();
+    execFileSync.mockImplementation((cmd, args = [], opts) => {
+      if (cmd === 'git' && args.includes('rev-parse') && args.includes('refs/remotes/origin/main')) throw new Error('read failed');
+      return priorExec(cmd, args, opts);
+    });
+    const result = await deliverItem(
+      { item: '9999', lane: 7, scope: [], sessionSlug: 'conveyor-9999', attemptTag: '', runId: 'dispatch-lane-fixture', effectKey: 'dispatch:0:0' },
+      { spawn: vi.fn(), vendor: 'claude' }, { newSessionId: () => 'uuid-fixed' },
+    );
+    expect(result.result).toBe('PR #4321 (review:human)');
+  });
+
   // #3850 Fork 2 — END-TO-END through the REAL `deliverItem`, not just `decideParkMode` in isolation: proves
   // the real spawned `provider.vendor` actually reaches the park decision and shows up in the real PR outcome.
   it('caps configured self-review and publishes remaining notes after resuming the same builder', async () => {
+    answerBaseRead();
     vi.stubEnv('WE_BUILD_SELF_REVIEW_ENABLED', 'true');
     vi.stubEnv('WE_BUILD_SELF_REVIEW_MAX_ROUNDS', '2');
     const provider = { spawn: vi.fn(), vendor: 'claude' };
@@ -3634,7 +3662,7 @@ describe('deliverItem (#3627 bug 13 — the success-path result string names the
     }
     expect(execFileSync.mock.calls.filter(([bin, args]) => bin === 'node' && args[1] === 'verify')).toHaveLength(3);
     expect(execFileSync.mock.calls.some(([, args]) => args[0] === 'scripts/converge-cli.mjs')).toBe(false);
-    expect(readFileSync(join(lane, '.pr-body.md'), 'utf8')).toContain('a.mjs:1 remaining defect');
+    expect(readFileSync(join(convergeScratchDir(lane), '.pr-body.md'), 'utf8')).toContain('a.mjs:1 remaining defect');
   });
 
   it('publishes an oversized diff with incomplete self-review notes in the PR body', async () => {
@@ -3653,7 +3681,7 @@ describe('deliverItem (#3627 bug 13 — the success-path result string names the
     );
     expect(result.result).toBe('PR #4321 (review:human)');
     expect(provider.spawn).toHaveBeenCalledOnce();
-    const body = readFileSync(join(lane, '.pr-body.md'), 'utf8');
+    const body = readFileSync(join(convergeScratchDir(lane), '.pr-body.md'), 'utf8');
     expect(body).toContain('Self-review incomplete');
     expect(body).toContain('human review of the full diff is required');
   });
@@ -3676,16 +3704,32 @@ describe('deliverItem (#3627 bug 13 — the success-path result string names the
     );
     expect(result.result).toBe('PR #4321 (review:human)');
     expect(reviewBuild).not.toHaveBeenCalled();
-    expect(readFileSync(join(lane, '.pr-body.md'), 'utf8')).toContain('human review of the full diff is required');
+    expect(readFileSync(join(convergeScratchDir(lane), '.pr-body.md'), 'utf8')).toContain('human review of the full diff is required');
     expect(diffCalls).toHaveLength(1);
     expect(diffCalls[0].args).toEqual(expect.arrayContaining(['--no-ext-diff', '--no-textconv', 'core.fsmonitor=false']));
     expect(diffCalls[0].opts.maxBuffer).toBe(512 * 1024 + 1);
-    expect(diffCalls[0].opts.env).toEqual(laneGitHardeningEnv());
+    expect(diffCalls[0].opts.env).toEqual(laneHistoryProofEnv());
+  });
+
+  it('takes its diffs from where main stood before the run', async () => {
+    vi.stubEnv('WE_BUILD_SELF_REVIEW_ENABLED', 'true');
+    const originalExec = execFileSync.getMockImplementation();
+    const before = 'b'.repeat(40);
+    execFileSync.mockImplementation((cmd, args = [], opts = {}) => (
+      cmd === 'git' && args.includes('refs/remotes/origin/main') && args.includes('rev-parse') ? `${before}\n` : originalExec(cmd, args, opts)));
+    await deliverItem(
+      { item: '9999', lane: 7, scope: [], sessionSlug: 'conveyor-9999', attemptTag: '', runId: 'dispatch-lane-fixture', effectKey: 'dispatch:0:0' },
+      { spawn: vi.fn(), vendor: 'claude' }, { newSessionId: () => 'uuid-fixed', reviewBuild: vi.fn(async () => []) },
+    );
+    const asked = execFileSync.mock.calls.filter(([cmd]) => cmd === 'git').map(([, args]) => args.join(' '));
+    expect(asked.some((line) => line.includes(`${before}...HEAD`))).toBe(true);
+    expect(asked.some((line) => line.includes(`merge-base HEAD ${before}`))).toBe(true);
   });
 
   // The default build settings replace the converge round with one self-review, so a Claude-executed delivery parks
   // for independent review (review:pending), never label-on-green. Pinned with no build setting from env or platform.
   it('with default build settings, a Claude-executed delivery self-reviews once, skips converge and parks review:pending', async () => {
+    answerBaseRead();
     for (const name of ['WE_BUILD_SELF_REVIEW_ENABLED', 'WE_BUILD_SELF_REVIEW_MAX_ROUNDS', 'WE_BUILD_FINAL_GATE', 'WE_BUILD_REVIEWER_EXPECTATIONS_ENABLED']) {
       vi.stubEnv(name, undefined);
     }
@@ -3717,7 +3761,7 @@ describe('deliverItem (#3627 bug 13 — the success-path result string names the
     );
     expect(provider.spawn).toHaveBeenCalledTimes(2);
     expect(result.result).toBe('PR #4321 (review:human)');
-    expect(readFileSync(join(lane, '.pr-body.md'), 'utf8')).toContain('- docs/agent/platform-decisions.md');
+    expect(readFileSync(join(convergeScratchDir(lane), '.pr-body.md'), 'utf8')).toContain('- docs/agent/platform-decisions.md');
   });
 
   // Same class: the self-check never replaces a human label the escalation score asks for (a permission-change path).
@@ -3771,11 +3815,12 @@ describe('deliverItem (#3627 bug 13 — the success-path result string names the
       { spawn: vi.fn(), vendor: 'claude' }, { newSessionId: () => 'uuid-fixed', reviewBuild: vi.fn(review) },
     )).rejects.toThrow(message);
     expect(execFileSync.mock.calls.some(([, args]) => args?.[1] === 'open-pr')).toBe(false);
-    expect(existsSync(join(lane, '.pr-body.md'))).toBe(false);
+    expect(existsSync(join(convergeScratchDir(lane), '.pr-body.md'))).toBe(false);
     expect(settleDispatchEffect).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }));
   });
 
   it('a Claude-executed delivery (provider.vendor="claude", the real registered CLAUDE_RESTRICTED_PROVIDER shape) opens label-on-green (ready-to-merge)', async () => {
+    answerBaseRead();
     const result = await deliverItem(
       { item: '9999', lane: 7, scope: [], sessionSlug: 'conveyor-9999', attemptTag: '', runId: 'dispatch-lane-fixture', effectKey: 'dispatch:0:0' },
       { spawn: vi.fn(), vendor: 'claude' },
@@ -3788,6 +3833,7 @@ describe('deliverItem (#3627 bug 13 — the success-path result string names the
   });
 
   it('a non-Claude-executed delivery (provider.vendor="codex", the real registered CODEX_PROVIDER shape) is FORCED to review:pending — never lands unreviewed on label-on-green', async () => {
+    answerBaseRead();
     const result = await deliverItem(
       { item: '9999', lane: 7, scope: [], sessionSlug: 'conveyor-9999', attemptTag: '', runId: 'dispatch-lane-fixture', effectKey: 'dispatch:0:0' },
       { spawn: vi.fn(), vendor: 'codex' },
@@ -3834,6 +3880,7 @@ describe('deliverItem (#3627 bug 13 — the success-path result string names the
         if (cmd === 'node' && a[0] === 'scripts/converge-cli.mjs' && a[1] === 'init') {
           return JSON.stringify({ action: 'land', round: 1, roundCap: 5, verdict: 'land', dismissed: [] });
         }
+        if (cmd === 'git' && a.includes('rev-parse') && a.includes('refs/remotes/origin/main')) return `${'b'.repeat(40)}\n`;
         if (cmd === 'git') return '';
         if (cmd === 'node' && String(a[0]).endsWith('scripts/operations/run.mjs') && a[1] === 'open-pr') {
           return openPrEnvelope({ outcome: 'opened', pr: 5555, url: 'https://example/pr/5555' });
@@ -4038,6 +4085,22 @@ describe('deliverItem (#4349 — settles its run-store effect + releases/holds t
         expect(resolveDeliveryLocus(scope)).not.toHaveProperty('unknown');
       }
     } finally { cwd.mockRestore(); vi.useRealTimers(); }
+  });
+
+  it('refuses what would stop the push before it acquires a lane', async () => {
+    const store = seedInFlightRun('push-refused-early');
+    acquireBuildDispatchClaim({ num: '9001', scope: [] });
+    execFileSync.mockClear();
+    vi.stubEnv('GIT_SSL_NO_VERIFY', '1');
+    const provider = { spawn: vi.fn() };
+    try {
+      await expect(deliverItem({ item: '9001', lane: 7, scope: 'we:a', sessionSlug: 'conveyor-9001', runId: 'push-refused-early', effectKey: 'dispatch:0:0' }, provider))
+        .rejects.toThrow('cannot be carried on: GIT_SSL_NO_VERIFY');
+    } finally { vi.unstubAllEnvs(); }
+    expect(store.read('push-refused-early').effects[0]).toMatchObject({ status: 'failed' });
+    expect(listBuildDispatchClaims()).toEqual([]);
+    expect(execFileSync).not.toHaveBeenCalled();
+    expect(provider.spawn).not.toHaveBeenCalled();
   });
 
   it('#4649 settles a mixed-locus preflight without acquiring or releasing any lane', async () => {
@@ -4589,6 +4652,29 @@ describe('deliverItem (#4349 — settles its run-store effect + releases/holds t
     expect(listBuildDispatchHolds()[0].meta.reason).toBe('stale/superseded');
   });
 
+  it('keeps the lane, and hands nothing back, when the launcher may not use git in it', async () => {
+    const held = join(lane, 'lane-7');
+    mkdirSync(join(held, '.git', 'remotes'), { recursive: true });
+    writeFileSync(join(held, '.git', 'remotes', 'origin'), 'URL: elsewhere\n');
+    acquireBuildDispatchClaim({ num: '9001', scope: [] });
+    tryReadDeliveryReport.mockReturnValue({ status: 'done', outcome: 'done', filesTouched: ['a.mjs'] });
+    execFileSync.mockImplementation((cmd, args = []) => {
+      const a = args || [];
+      if (cmd === 'node' && a[0] === 'scripts/lane-pool.mjs' && a[1] === 'status') {
+        return JSON.stringify({ repo: 'web-everything', root: '/pool', lanes: [{ lane: 7, path: held, exists: true }] });
+      }
+      if (cmd === 'node' || cmd === 'git') return '';
+      throw new Error(`unexpected execFileSync(${cmd}, ${JSON.stringify(a)})`);
+    });
+    await expect(deliverItem(
+      { item: '9001', lane: 7, scope: [], sessionSlug: 'conveyor-9001', attemptTag: '' },
+      { spawn: vi.fn() },
+      { newSessionId: () => 'uuid-fixed' },
+    )).rejects.toThrow(/lane kept/);
+    expect(execFileSync.mock.calls.some(([, args]) => args?.[0] === 'scripts/lane-pool.mjs' && args?.[1] === 'release')).toBe(false);
+    expect(listBuildDispatchHolds().map((h) => h.meta.num)).toEqual(['9001']);
+  });
+
   // Acquisition itself can refuse before this attempt owns any resource.
   it('settles `failed` + releases the claim even when `acquireLane` itself throws, before this attempt '
     + 'owns a lane (and therefore without any release attempt)', async () => {
@@ -4990,3 +5076,5 @@ describe('grouped resolution declarations', () => {
       }).sort()).toEqual([...groupMembers].sort());
     });
 });
+
+import { laneHistoryProofEnv } from '../../lib/lane-git-hardening.mjs';
