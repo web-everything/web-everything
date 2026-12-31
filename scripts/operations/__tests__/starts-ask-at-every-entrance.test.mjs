@@ -4,10 +4,11 @@
  * Every account below is made up except our App's published number, and every test names its own owner facts.
  */
 import { describe, it, expect, vi } from 'vitest';
-import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { runAwaitVerifyPass } from '../../conveyor/await-verify-pass.mjs';
+import { runWithRedTeamQueue } from '../../lib/red-team-dispatch-queue.mjs';
 import { runRedTeamOnSkip, ownRequestsOnly } from '../../lib/review-red-team-on-skip.mjs';
 import { runBacklogOnlyPrep } from '../../lib/red-team-backlog-only.mjs';
 import { runReconcilePass, defaultReadPrs } from '../../conveyor/reconcile-pass.mjs';
@@ -16,14 +17,11 @@ import { runExtraSeatsCli } from '../review-extra-seats.mjs';
 import { writeOpenPrSnapshot } from '../../conveyor/open-pr-snapshot.mjs';
 import { watchStuckPrs } from '../../conveyor/stuck-pr-watch.mjs';
 import { createLiveOwnerWatchIo } from '../../conveyor/pr-live-owner-watch-io.mjs';
-import { buildReviewedShaMarker } from '../../lib/review-escalation.mjs';
 
 // This suite is about the real answers, not the fixture ones from the test setup.
 vi.unmock('../../lib/our-account.mjs');
 vi.unmock('../../lib/request-owner-io.mjs');
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-const readSource = name => readFileSync(join(HERE, '..', '..', 'conveyor', name), 'utf8');
 const SLUG = 'web-everything/web-everything';
 const HEAD = 'a'.repeat(40);
 const OURS = { id: 332649731, type: 'Bot' };
@@ -103,15 +101,19 @@ describe('seat workers', () => {
     try { await fn(); return out.mock.calls.map(([s]) => String(s)).join(''); }
     finally { out.mockRestore(); err.mockRestore(); }
   };
-  it.each(['run', 'red-team', 'red-team-speculate', 'seats-speculate', 'seats-finish', 'red-team-finish', 'red-team-replay'])(
-    '%s starts nothing for a request that is not ours', async (sub) => {
+  const SUBS = ['run', 'red-team', 'red-team-speculate', 'seats-speculate', 'seats-finish', 'red-team-finish', 'red-team-replay'];
+  it.each(SUBS.flatMap(sub => [[sub, 'not-ours'], [sub, 'unknown']]))(
+    '%s starts nothing when the answer is %s', async (sub, owner) => {
       const dir = mkdtempSync(join(tmpdir(), 'seat-owner-'));
       try {
-        const out = join(dir, 'out.json'), readOwner = vi.fn(() => 'not-ours');
+        const out = join(dir, 'out.json'), readOwner = vi.fn(() => owner);
         const touched = new Proxy({}, { get: () => { throw new Error('a seat effect was reached'); } });
         const printed = await quiet(() => runExtraSeatsCli([sub, '--pr=12', `--repo=${SLUG}`, `--lane=${dir}`, `--loop-json=${out}`,
           `--read-sink=${join(dir, 'sink')}`, `--out=${out}`, `--pass=${out}`], { readOwner, seatsIo: touched, redTeamIo: touched }));
-        expect(JSON.parse(printed)).toMatchObject({ status: 'skipped' });
+        const answer = JSON.parse(printed);
+        expect(answer).toMatchObject({ status: 'skipped' });
+        // Only an unread answer is put back for the next pass.
+        expect(answer.deferredByGuard === true).toBe(owner === 'unknown');
         expect(readOwner).toHaveBeenCalledWith({ pr: 12, repo: SLUG });
         expect(existsSync(out)).toBe(sub.endsWith('-speculate'));
       } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -119,13 +121,83 @@ describe('seat workers', () => {
 });
 
 describe('stored repair waits', () => {
-  it('the pass asks between the busy check and the resume, and no-push kinds are left out', () => {
-    const source = readSource('await-verify-pass.mjs');
-    const busy = source.indexOf('if (isSessionBusy(session)) {');
-    const ask = source.indexOf('readOwner({ pr: record.pr', busy);
-    expect(ask).toBeGreaterThan(busy);
-    expect(ask).toBeLessThan(source.indexOf('io.resume({ session, prompt })', busy));
-    expect(source.slice(busy, ask)).toContain('!isNoPushRecord(record)');
+  const NOW = Date.parse('2026-12-28T12:00:00Z');
+  const record = (over = {}) => ({ v: 1, sessionId: 's-1', who: 'fix-12', repo: SLUG, pr: 12, sha: HEAD, attempt: 1,
+    requestedAt: new Date(NOW - 1000).toISOString(), lane: '/lanes/lane-5', ref: 'lane/x-12', kind: 'fix', ...over });
+  function waits(first, { status = 'green', policy = null } = {}) {
+    const store = new Map([[first.sessionId, first]]);
+    const calls = { push: [], resume: [] };
+    const io = {
+      pushPolicy: () => policy,
+      listRecords: () => [...store].map(([key, value]) => ({ key, record: value })),
+      writeRecord: (value) => { store.set(value.sessionId, value); return { ok: true }; },
+      clearRecord: (key) => { store.delete(key); },
+      laneState: () => ({ head: HEAD, dirty: false, treeHash: 'f'.repeat(64) }),
+      readMarker: () => ({ sha: HEAD, status, startedAt: new Date(NOW - 1000).toISOString(), treeHash: 'f'.repeat(64),
+        exitCode: status === 'green' ? 0 : status === 'red' ? 1 : null }),
+      rerequest: () => ({ ok: true }),
+      push: (a) => { calls.push.push(a); return { ok: true }; },
+      listSessions: () => [{ sessionId: 's-1', name: 'fix-12', state: 'done' }],
+      resume: (a) => { calls.resume.push(a); return { resumed: true }; },
+    };
+    const pass = (readOwner) => runAwaitVerifyPass({ io, nowMs: NOW, ttlMs: 150 * 60_000, readOwner, loggedPolicyLine: { value: null } });
+    return { store, calls, pass };
+  }
+  const ON = { pushBeforeGate: true, source: 'standard', invalid: [] };
+  const CASES = [['a green wait', {}], ['a red wait', { status: 'red' }], ['an early push', { status: 'running', policy: ON }]];
+
+  it.each(CASES)('%s that is not ours is cleared, with no push and no resume', async (_name, setup) => {
+    const h = waits(record(), setup), readOwner = vi.fn(() => 'not-ours');
+    const first = await h.pass(readOwner);
+    await h.pass(readOwner);
+    expect(h.calls).toEqual({ push: [], resume: [] });
+    expect(h.store.size).toBe(0);
+    expect(readOwner).toHaveBeenCalledTimes(1);
+    expect(readOwner).toHaveBeenCalledWith({ pr: 12, repo: SLUG });
+    expect(JSON.stringify(first.rows)).toContain('not-our-request');
+  });
+
+  it.each(CASES)('%s whose owner could not be read is kept, counts nothing, and is asked again', async (_name, setup) => {
+    const h = waits(record({ resumeFailures: 1 }), setup), readOwner = vi.fn(() => 'unknown');
+    for (const asked of [1, 2]) {
+      const out = await h.pass(readOwner);
+      expect(readOwner).toHaveBeenCalledTimes(asked);
+      expect(h.calls).toEqual({ push: [], resume: [] });
+      expect(h.store.get('s-1')).toMatchObject({ resumeFailures: 1 });
+      expect(h.store.get('s-1').pushRetries).toBeUndefined();
+      expect(h.store.get('s-1').earlyPush).toBeUndefined();
+      expect(JSON.stringify(out.rows)).toContain('owner-unread');
+    }
+  });
+
+  it.each([['a green wait', {}, 1, 1], ['a red wait', { status: 'red' }, 0, 1], ['an early push', { status: 'running', policy: ON }, 1, 0]])(
+    '%s of ours goes on, asked once', async (_name, setup, pushes, resumes) => {
+      const h = waits(record(), setup), readOwner = vi.fn(() => 'ours');
+      await h.pass(readOwner);
+      expect([h.calls.push.length, h.calls.resume.length]).toEqual([pushes, resumes]);
+      expect(readOwner).toHaveBeenCalledTimes(1);
+    });
+
+  it.each(['delivery', 'prepare'])('a %s wait has no request, so nothing is asked', async (kind) => {
+    const h = waits(record({ kind, pr: undefined, item: 42 })), readOwner = vi.fn(() => 'unknown');
+    await h.pass(readOwner);
+    expect(readOwner).not.toHaveBeenCalled();
+    expect(h.calls.resume).toHaveLength(1);
+  });
+});
+
+describe('the red-team queue on a partial list', () => {
+  it('each live row keeps the owner stamp of its listed row', () => {
+    const numbers = [1, 2, 3, 4];
+    const live = numbers.map(number => ({ number, headRefOid: HEAD }));
+    const queue = { confirmedBlocked: () => live, admit: () => numbers.map(pr => ({ pr })) };
+    const run = vi.fn(() => ({ dispatched: [] }));
+    runWithRedTeamQueue({ queue, repo: SLUG, inventoryComplete: false, run, capacity: { lanes: 4 },
+      plan: { refusals: numbers.map(prNumber => ({ kind: 'already-reviewed-head', prNumber, headSha: HEAD })) },
+      rawPrs: [{ number: 1, requestOwner: 'ours' }, { number: 2, requestOwner: 'not-ours' },
+        { number: 3, requestOwner: 'unknown' }, { number: 4 }] });
+    expect(run.mock.calls[0][0].rawPrs.map(row => [row.number, row.requestOwner]))
+      .toEqual([[1, 'ours'], [2, 'not-ours'], [3, 'unknown'], [4, undefined]]);
   });
 });
 
@@ -164,21 +236,75 @@ describe('stuck watch cap', () => {
       comments: [], mergeable: 'MERGEABLE', at });
     const listed = [stuck(1, '2026-12-01T00:00:00Z'), stuck(2, '2026-12-02T00:00:00Z'), stuck(3, '2026-12-03T00:00:00Z')];
     const dispatch = vi.fn(({ pr }) => ({ sessionSlug: `s-${pr}`, agentId: 'a' }));
-    watchStuckPrs({ repo: SLUG, now: Date.parse('2026-12-28T12:00:00Z'), cap: 1, listPrs: () => listed,
+    watchStuckPrs({ repo: SLUG, now: Date.parse('2026-12-28T12:00:00Z'), maxConcurrent: 1, listPrs: () => listed,
       listTimelineEvents: ({ number }) => [{ event: 'labeled', createdAt: listed[number - 1].at }], readAgents: () => [], enrich: a => a,
       countLiveInspections: () => 0, provider: { postComment: vi.fn() }, dispatch,
       readOwner: ({ pr }) => (pr === 3 ? 'ours' : 'not-ours') });
     expect(dispatch.mock.calls.map(([c]) => c.pr)).toEqual([3]);
   });
+
+  it.each([['the free places are filled', 0, [1]], ['there is no free place', 1, []]])(
+    'no owner is read once %s', (_name, live, read) => {
+      const stuck = number => ({ number, headRefName: `lane/x-${number}`, headRefOid: HEAD, labels: [{ name: 'review:changes' }],
+        comments: [], mergeable: 'MERGEABLE' });
+      const readOwner = vi.fn(() => 'ours');
+      watchStuckPrs({ repo: SLUG, now: Date.parse('2026-12-28T12:00:00Z'), maxConcurrent: 1, listPrs: () => [stuck(1), stuck(2), stuck(3)],
+        listTimelineEvents: ({ number }) => [{ event: 'labeled', createdAt: `2026-12-0${number}T00:00:00Z` }], readAgents: () => [],
+        enrich: a => a, countLiveInspections: () => live, provider: { postComment: vi.fn() },
+        dispatch: ({ pr }) => ({ sessionSlug: `s-${pr}`, agentId: 'a' }), readOwner });
+      expect(readOwner.mock.calls.map(([c]) => c.pr)).toEqual(read);
+    });
 });
 
 describe('the live watch owner read', () => {
+  const pr = { repo: SLUG, number: 863, headRefOid: HEAD };
+  const ownerPath = `repos/${SLUG}/pulls/863`;
+  /** The repair action's own planner read, `times` over, through the io's default owner reader. */
+  async function reads(times, { later = false } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'live-owner-read-'));
+    // No program can be found: a read that skipped the bounded reader fails here instead of leaving the host.
+    vi.stubEnv('PATH', '');
+    const readGhText = vi.fn(args => {
+      if (args[3] === ownerPath) return JSON.stringify({ user: OURS, head: { repo: { full_name: SLUG } }, base: { repo: { full_name: SLUG } } });
+      if (args[1] === 'graphql') return JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 0 } } } } });
+      return '[]';
+    });
+    const seen = [];
+    let clock;
+    try {
+      writeFileSync(join(dir, 'platform.json'), '{}');
+      const env = { GH_REPO: SLUG, WE_PLATFORM_PREFERENCES_FILE: join(dir, 'platform.json'), WE_LIVE_OWNER_WATCH_ACT: '1',
+        WE_COORDINATION_ROOT: join(dir, 'coordination'), WE_LIVE_OWNER_WATCH_DIR: join(dir, 'watch'),
+        WE_NEEDS_YOU_FEED: join(dir, 'feed.jsonl'), WE_POLICY_CASCADE_LOG: '0' };
+      const io = await createLiveOwnerWatchIo({ env, home: dir, root: dir, now: Date.now(), adapters: { readGhText,
+        resolveLiveQueueBaseline: () => ({ slots: 1, backlogMinutes: 0, maxWaitMinutes: 30 }),
+        buildFixThrottle: () => ({ tryAdmit: () => ({ admit: false }) }),
+        reconcileFixDispatch: ({ readPrs }) => {
+          if (later) clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 120_000);
+          for (let i = 0; i < times; i++) seen.push(readPrs()[0].requestOwner);
+          return { dispatched: [] };
+        } } });
+      await io.execute({ pr, action: 'fix-dispatch' });
+      return { seen, calls: readGhText.mock.calls.map(([args]) => args) };
+    } finally { clock?.mockRestore(); vi.unstubAllEnvs(); rmSync(dir, { recursive: true, force: true }); }
+  }
+
   it('goes through the bounded reader', async () => {
-    const readGhText = vi.fn(() => JSON.stringify({ user: OURS, head: { repo: { full_name: SLUG } }, base: { repo: { full_name: SLUG } } }));
-    const source = readSource('pr-live-owner-watch-io.mjs');
-    expect(source).toMatch(/const readOwner = adapters\.readOwner \?\? [\s\S]{0,200}readGhText\(args\)/);
-    expect(typeof createLiveOwnerWatchIo).toBe('function');
-    expect(readGhText).not.toHaveBeenCalled();
-    expect(buildReviewedShaMarker(HEAD)).toContain(HEAD);
-  });
+    const out = await reads(1);
+    expect(out.seen).toEqual(['ours']);
+    expect(out.calls.filter(args => args[3] === ownerPath)).toHaveLength(1);
+  }, 60_000);
+
+  it('counts against the calls of the pass and stops when they are used up', async () => {
+    const out = await reads(20);
+    expect(out.calls).toHaveLength(16);
+    expect(out.seen[0]).toBe('ours');
+    expect(out.seen.at(-1)).toBe('unknown');
+  }, 60_000);
+
+  it('starts no read past the deadline of the pass', async () => {
+    const out = await reads(2, { later: true });
+    expect(out.seen).toEqual(['unknown', 'unknown']);
+    expect(out.calls.filter(args => args[3] === ownerPath)).toHaveLength(0);
+  }, 60_000);
 });

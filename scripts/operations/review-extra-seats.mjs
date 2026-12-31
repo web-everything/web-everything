@@ -2590,7 +2590,10 @@ export function runExtraSeatsCli(argv = process.argv.slice(2), { redTeamIo, seat
   if (SEAT_COMMANDS.includes(sub) && flag('pr') && flag('repo')) {
     const owner = readOwner({ pr: Number(flag('pr')), repo: flag('repo') });
     if (owner !== 'ours') {
-      const result = { status: 'skipped', reason: owner === 'unknown' ? 'owner-unread: whose request this is could not be read' : `not-our-request: ${OWN_REQUESTS_ONLY}` };
+      // Not read is not an answer: the deferral makes the job put the pass back, so the next one asks again.
+      const result = owner === 'unknown'
+        ? { status: 'skipped', deferredByGuard: true, reason: 'owner-unread: whose request this is could not be read' }
+        : { status: 'skipped', reason: `not-our-request: ${OWN_REQUESTS_ONLY}` };
       // The job waits for a speculative worker's own output file, so the answer goes there too.
       if (sub.endsWith('-speculate') && flag('out')) writeFileSync(flag('out'), `${JSON.stringify(result)}\n`);
       emit(result, sub.startsWith('red-team') ? renderRedTeamSummary : renderSeatSummary);
