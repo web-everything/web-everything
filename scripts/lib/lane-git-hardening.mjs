@@ -507,7 +507,7 @@ export function hardenLaneGitArgs(args) {
 /** Lane-local config keys that name a command, proxy, remote rewrite or credential source and are NOT pinned inert
  *  (a pin to a fixed value would break legitimate auth). A lane whose local/worktree scope defines one is refused
  *  BEFORE the agent runs and again before the push — a baseline an earlier agent poisoned is not trusted. Pure. */
-export const RISKY_LANE_CONFIG_RE = /^(credential\..*|core\.(askpass|gitproxy|editor)|merge\..+\.(driver|recursive)|gpg\..*|trailer\..+\.(cmd|command)|gc\.recentobjectshook|http\..*|https\..*|url\..+\.(insteadof|pushinsteadof)|protocol\..*|remote\..+\.(pushurl|proxy|receivepack|uploadpack|vcs)|include\.path|includeif\..+|filter\..+|alias\..+|hook\..+)$/is;
+export const RISKY_LANE_CONFIG_RE = /^(credential\..*|core\.(askpass|gitproxy|editor)|merge\..+\.(driver|recursive)|gpg\..*|trailer\..+\.(cmd|command)|gc\.recentobjectshook|http\..*|https\..*|url\..*\.(insteadof|pushinsteadof)|protocol\..*|remote\..+\.(pushurl|proxy|receivepack|uploadpack|vcs)|include\.path|includeif\..+|filter\..+|alias\..+|hook\..+)$/is;
 export const SAFE_REMOTE_URL_RE = /^(https:\/\/|ssh:\/\/|git@[\w.-]+:)/i;
 export function riskyLaneConfig(listOutput) {
   const parts = String(listOutput ?? '').split('\0');
@@ -531,11 +531,11 @@ export function riskyLaneConfig(listOutput) {
 
 
 /** Settings a fetch acts on: a program it names, or another address it sends the fetch to. */
-const FETCH_STEERING_KEY_RE = /^((filter|hook)\..+|core\.gitproxy|gc\.recentobjectshook|url\..+\.(insteadof|pushinsteadof))$/is;
+const FETCH_STEERING_KEY_RE = /^((filter|hook)\..+|core\.gitproxy|gc\.recentobjectshook|url\..*\.(insteadof|pushinsteadof))$/is;
 
-/** What a lane's own settings may hold: what git writes when it clones and what the pool tools write, with a commit
- *  identity, branch tracking, submodule addresses and the lane's other remotes. */
-const LANE_OWN_KEY_RE = /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath|commitgraph|sparsecheckout|sparsecheckoutcone)|index\.sparse|extensions\.(objectformat|worktreeconfig|refstorage)|gc\.auto|(fetch|transfer)\.unpacklimit|user\..+|branch\..+\.(remote|merge|rebase|description)|submodule\..+\.(url|active)|remote\.(?!origin\.).+\.[^.]+|remote\.origin\.(url|fetch|tagopt|prune|promisor|partialclonefilter|followremotehead|gh-resolved))$/is;
+/** What a lane's own settings may hold: what git, gh and the pool tools write into one, with a commit identity, branch
+ *  tracking, submodule addresses and the lane's other remotes. */
+const LANE_OWN_KEY_RE = /^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks|hookspath|commitgraph|sparsecheckout|sparsecheckoutcone)|index\.sparse|extensions\.(objectformat|compatobjectformat|worktreeconfig|relativeworktrees|refstorage)|gc\.auto|(fetch|transfer)\.unpacklimit|lfs\.repositoryformatversion|user\..+|branch\..+\.(remote|merge|rebase|description|gh-merge-base|vscode-merge-base)|submodule\.(active|.+\.(url|active))|remote\.(?!origin\.).+\.[^.]+|remote\.origin\.(url|fetch|tagopt|prune|promisor|partialclonefilter|followremotehead|gh-resolved))$/is;
 /** Settings that {@link hidingLaneSettings} judges. They stay in place, so that the lane keeps being refused. */
 const LANE_HIDING_KEY_RE = /^(core\.(worktree|excludesfile)|diff\.ignoresubmodules|submodule\..+\.ignore)$/is;
 
@@ -551,30 +551,52 @@ function ownSettings(listOutput) {
   return found;
 }
 
-/** Settings with which git refuses, warns or keeps more than it does by itself, switched on. A lane keeps them. */
-const STRICTER_SWITCH_RE = /^((fetch|transfer|receive)\.fsckobjects|core\.(protect(hfs|ntfs)|safecrlf|fsyncobjectfiles|warnambiguousrefs)|receive\.deny(nonfastforwards|deletes)|merge\.verifysignatures|extensions\.preciousobjects|gc\.cruftpacks|clean\.requireforce|push\.useforceifincludes)$/i;
-/** The same for settings that take a word: the word with which git does so. */
-const STRICTER_WORDS = [[/^push\.default$/i, /^nothing$/], [/^(pull|merge)\.ff$/i, /^only$/], [/^((fetch|receive)\.)?fsck\.(?!skiplist$)[^.]+$/i, /^error$/i],
-  [/^receive\.deny(currentbranch|deletecurrent)$/i, /^(refuse|true|yes|on|1)$/i], [/^apply\.whitespace$/i, /^(warn|error(-all)?)$/],
-  [/^receive\.maxinputsize$/i, /^[1-9]\d*[kmg]?$/i], [/^transfer\.credentialsinurl$/i, /^(warn|die)$/], [/^core\.checkroundtripencoding$/i, /\S/],
-  [/^core\.safecrlf$/i, /^warn$/i], [/^push\.recursesubmodules$/i, /^check$/], [/^rebase\.missingcommitscheck$/i, /^(warn|error)$/i],
-  // Never expire: nothing that git's clean-up could still give back is dropped.
-  [/^gc\.((.+\.)?reflogexpire(unreachable)?|pruneexpire|worktreepruneexpire|rerere(un)?resolved)$/is, /^(never|false)$/],
-  [/^(maintenance\.auto|fetch\.prune(tags)?)$/i, /^(false|no|off|0)$/i],
-  // Only a list that adds to what is flushed to disk; `none` and a `-` entry take away.
-  [/^core\.fsync$/i, /^(?![\s\S]*(^|[\s,])(-|none($|[\s,])))[\s\S]*\S/i], [/^core\.fsyncmethod$/i, /^fsync$/]];
-const isStricter = ({ key, value, bare }) => (STRICTER_SWITCH_RE.test(key) && (bare || /^(true|yes|on|[1-9]\d*)$/i.test(value)))
-  || STRICTER_WORDS.some(([name, word]) => name.test(key) && word.test(value));
+/** Taken out whatever they say, as are the {@link RISKY_LANE_CONFIG_RE} names: each can run something, send git
+ *  elsewhere, or keep a change or a bad object from being seen. */
+const TAKE_OUT_KEY_RE = /^(core\.(sshcommand|fsmonitor|pager|alternaterefscommand|attributesfile|checkstat|ignorestat|autocrlf|eol|sharedrepository)|init\.templatedir|(pager|difftool|mergetool|guitool|browser|man|sendemail|instaweb)\..+|tar\..+\.command|lfs\.(url|pushurl|customtransfer\..+|extension\..+)|diff\.(external|submodule|.+\.(command|textconv))|sequence\.editor|interactive\.difffilter|uploadpack\.packobjectshook|receive\.(procreceiverefs|certnonceslop)|submodule\.(recurse|.+\.update)|extensions\.partialclone|(fetch|transfer)\.bundleuri|fetch\.(recursesubmodules|all)|gc\.repackfilter(to)?|remote\.(pushdefault|origin\.(push|mirror))|checkout\.defaultremote|push\.pushoption|branch\..+\.(pushremote|mergeoptions)|((fetch|receive)\.)?fsck\.skiplist)$/is;
+/** Taken out only when the value loosens a check or a protection. A key without a value reads as `true`. */
+const OFF = /^(false|no|off|0|)$/i;
+const LOOSENING = [
+  [/^((fetch|transfer|receive)\.fsckobjects|core\.(protecthfs|protectntfs|safecrlf|fsyncobjectfiles|warnambiguousrefs|trustctime|checkroundtripencoding)|receive\.(denynonfastforwards|denydeletes|maxinputsize|certnonceseed)|merge\.verifysignatures|extensions\.preciousobjects|gc\.cruftpacks|clean\.requireforce|(pull|merge)\.ff|(commit|tag|push)\.gpgsign|tag\.forcesignannotated|push\.(useforceifincludes|recursesubmodules)|status\.showuntrackedfiles)$/i, OFF],
+  [/^receive\.deny(currentbranch|deletecurrent)$/i, /^(false|no|off|0|ignore|warn|updateinstead)$/i],
+  [/^((fetch|receive)\.)?fsck\.[^.]+$/i, /^(ignore|warn)$/i],
+  [/^apply\.whitespace$/i, /^nowarn$/i], [/^transfer\.credentialsinurl$/i, /^allow$/i], [/^rebase\.missingcommitscheck$/i, /^ignore$/i],
+  [/^core\.fsync$/i, /^$|(^|[\s,])(-|none($|[\s,]))/i], [/^core\.fsyncmethod$/i, /^writeout-only$/i],
+  // Where a plain push goes.
+  [/^push\.default$/i, /^(?!nothing$)/],
+  // What git's clean-up drops: everything now, or a clean-up switched on.
+  [/^gc\.((.+\.)?reflogexpire(unreachable)?|pruneexpire|worktreepruneexpire|rerere(un)?resolved)$/is, /^(now|all|0(\D.*)?)$/i],
+  [/^(maintenance\.auto|fetch\.prune(tags)?)$/i, /^(true|yes|on|[1-9]\d*)$/i],
+];
+/** A list of hidden refs: every value counts, and one that starts with `!` shows a ref again. */
+const HIDDEN_REFS_KEY_RE = /^(receive|uploadpack|transfer)\.hiderefs$/i;
 
 /** A branch may track the pool's origin or the lane itself; another remote would be where a plain push goes. */
 const isForeignBranchRemote = ({ key, value }) => /^branch\..+\.remote$/is.test(key) && value !== 'origin' && value !== '.';
 
-/** The keys of a listing that do not belong in a lane's own settings. Git takes the last value of a key, so that one
- *  tells whether a key makes it stricter, or which remote a branch names. */
+const isTakenOut = (setting) => {
+  const { key, value, bare } = setting;
+  return isForeignBranchRemote(setting) || TAKE_OUT_KEY_RE.test(key) || RISKY_LANE_CONFIG_RE.test(key)
+    || LOOSENING.some(([name, word]) => name.test(key) && word.test(bare ? 'true' : value));
+};
+
+/** The lane's own keys that the strict clean-up takes out (`takeOut`), and those that are on no list (`unknown`),
+ *  which stay as they are. Git takes the last value of a key, so that one is judged. */
 function foreignKeys(listOutput) {
-  const last = new Map(ownSettings(listOutput).map((setting) => [setting.key, setting]));
-  return new Set([...last.values()].filter((setting) => isForeignBranchRemote(setting)
-    || (!LANE_OWN_KEY_RE.test(setting.key) && !LANE_HIDING_KEY_RE.test(setting.key) && !isStricter(setting))).map(({ key }) => key));
+  const settings = ownSettings(listOutput).filter(({ key }) => !LANE_HIDING_KEY_RE.test(key));
+  const last = [...new Map(settings.map((setting) => [setting.key, setting])).values()];
+  const takeOut = new Set([...settings.filter(({ key, value }) => HIDDEN_REFS_KEY_RE.test(key) && value.startsWith('!')),
+    ...last.filter(isTakenOut)].map(({ key }) => key));
+  return { takeOut, unknown: last.map(({ key }) => key).filter((key) => !takeOut.has(key) && !LANE_OWN_KEY_RE.test(key)) };
+}
+
+/** The unknown keys of a listing, fit for a message: the first and last part of each name, never a value, and not the
+ *  middle of a name, which can hold an address with a password. Pure. */
+export function unknownLaneSettings(listOutput) {
+  return [...new Set(foreignKeys(listOutput).unknown.map((key) => {
+    const parts = key.split('.');
+    return parts.length > 2 ? `${parts[0]}.*.${parts.at(-1)}` : key;
+  }))];
 }
 
 /** A format of the refs that names a place, or that git does not write itself, can put them in another repository. */
@@ -583,8 +605,9 @@ const isForeignRefStore = ({ key, value }) => /^extensions\.refstorage$/i.test(k
 /** Does the listing still name a filter, a hook, a setting that steers a fetch, a ref store elsewhere, or any setting
  *  that does not belong in a lane's own settings? Pure. */
 export function namesLanePrograms(listOutput) {
+  const { takeOut, unknown } = foreignKeys(listOutput);
   return laneFilterDrivers(listOutput).length > 0 || riskyLaneConfig(listOutput).some((key) => FETCH_STEERING_KEY_RE.test(key))
-    || foreignKeys(listOutput).size > 0 || ownSettings(listOutput).some(isForeignRefStore);
+    || takeOut.size > 0 || unknown.length > 0 || ownSettings(listOutput).some(isForeignRefStore);
 }
 
 /** An address in a form two spellings of one repository share. Only on github.com are the https, ssh and
@@ -697,7 +720,7 @@ export function scrubRiskyLaneConfig(dir, {
   run = (args, opts) => execFileSync('git', laneReadArgs(args), { ...opts, encoding: 'utf8', env: laneGitHardeningEnv(scrubGitRepoEnv(process.env)), timeout: 30000, maxBuffer: 16 * 1024 * 1024 }),
   log = () => {},
   onConfig = () => {},
-  // Also remove every setting that does not belong in a lane, for a caller about to fetch or hand the lane out.
+  // Also take out what a lane must not hold, for a caller about to fetch or hand the lane out.
   strict = false,
 } = {}) {
   const removed = [], kept = [];
@@ -706,7 +729,7 @@ export function scrubRiskyLaneConfig(dir, {
     const output = String(run([...LANE_CONFIG_LIST_ARGS], opts));
     onConfig(output);
     const parts = output.split('\0');
-    const sections = new Set(), foreign = strict ? foreignKeys(output) : new Set();
+    const sections = new Set(), foreign = strict ? foreignKeys(output).takeOut : new Set();
     for (let i = 0; i + 1 < parts.length; i += 2) {
       const scope = parts[i], entry = parts[i + 1];
       const [risky] = riskyLaneConfig(`${scope}\0${entry}\0`);
@@ -714,7 +737,7 @@ export function scrubRiskyLaneConfig(dir, {
       const key = risky ?? other?.key;
       if (!key) continue;
       let remote = /^remote\.(.+)\.[^.]+$/is.exec(key);
-      // A single key of `origin` that does not belong can go; the section itself always stays.
+      // A single key of `origin` that is to go can go; the section itself always stays.
       if (remote?.[1] === 'origin') {
         if (!other) { kept.push(key); continue; }
         remote = null;

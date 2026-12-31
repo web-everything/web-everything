@@ -212,7 +212,7 @@ import { checkLaneHold, laneHoldJournalFields, clearLaneAwaitRecords } from './l
 import { resolveLaneHoldSettings } from './lib/lane-lease.mjs';
 import { applyLaneDietConfig, laneDietConfigState, LANE_DEFAULT_FETCH, LANE_OPS_NEGATIVE_FETCH } from './lib/lane-git-diet.mjs';
 import { writeLineSync } from './lib/write-all-sync.mjs';
-import { pinDeveloperDir, dropGitLocationEnv, laneGitHardeningEnv, scrubGitLocationEnv, scrubGitRepoEnv, scrubRiskyLaneConfig, LANE_CONFIG_LIST_ARGS, laneEnvWithoutOwnFilters, namesLanePrograms, hidingLaneSettings, originDrift, poolAddress, nestedRepositoryState, nestedRepositoryReason, laneReadArgs } from './lib/lane-git-hardening.mjs';
+import { pinDeveloperDir, dropGitLocationEnv, laneGitHardeningEnv, scrubGitLocationEnv, scrubGitRepoEnv, scrubRiskyLaneConfig, LANE_CONFIG_LIST_ARGS, laneEnvWithoutOwnFilters, namesLanePrograms, unknownLaneSettings, hidingLaneSettings, originDrift, poolAddress, nestedRepositoryState, nestedRepositoryReason, laneReadArgs } from './lib/lane-git-hardening.mjs';
 import { laneMaskingConfig, laneRedirectConfig, wellFormedConfigList, withHonestReportingPins } from './lib/health-watch-lane-scan.mjs';
 import { readGitIdentity, laneIdentityReport, ensureLaneHooksPath, resolveGitIdentityPlaceholders, GIT_IDENTITY_FIX_HINT } from './lib/git-identity.mjs';
 import { renewLeaseMarker, withLaneLeaseMutation } from './lib/lane-lease-io.mjs';
@@ -2910,10 +2910,14 @@ function scrubClaimedLaneConfig(dir, reason, { refuse, hidden = false, origin } 
   const { removed, kept } = scrubRiskyLaneConfig(dir, { log, strict: !!refuse, onConfig: (output) => { listing = output; dietConfig = laneDietConfigState(output); } });
   if (refuse) {
     // Look again only when there was something to clean.
-    const after = removed.length || kept.length ? laneConfigListing(dir) : '';
+    const after = removed.length || kept.length ? laneConfigListing(dir) : listing;
     if (after === null) refuse(dir, PROGRAM_SETTING, { settingsUnreadable: true });
     // The first listing failed, so nothing was cleaned: the lane is not used on the second one alone.
-    else if (listing === null || namesLanePrograms(after)) refuse(dir, PROGRAM_SETTING);
+    else if (listing === null || namesLanePrograms(after)) {
+      // A setting on no list stayed as it was: it is named, without its value, so that a person can look.
+      const unknown = listing === null ? [] : unknownLaneSettings(after);
+      refuse(dir, unknown.length ? `it has a setting that is not on the list for a lane (${unknown.join(', ')})` : PROGRAM_SETTING);
+    }
     // Another work tree is never worked on, `--force` or not: it may be another lane's.
     else if (hidingLaneSettings(listing).some((key) => /^core\.worktree$/i.test(key))) refuse(dir, HIDING_SETTING);
     else if (hidden && (hidingLaneSettings(listing).length || hidingLaneSettings(after).length)) refuse(dir, HIDING_SETTING);

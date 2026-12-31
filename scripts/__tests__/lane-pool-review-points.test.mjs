@@ -7,7 +7,8 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { laneReadArgs, laneGitHardeningEnv, namesLanePrograms, nestedRepositoryState, scrubRiskyLaneConfig } from '../lib/lane-git-hardening.mjs';
+import { laneReadArgs, laneGitHardeningEnv, namesLanePrograms, nestedRepositoryState, scrubRiskyLaneConfig, unknownLaneSettings, riskyLaneConfig } from '../lib/lane-git-hardening.mjs';
+import { laneDietConfigOps } from '../lib/lane-git-diet.mjs';
 import { lanesNeedingDecision, whoisForLane } from '../lane-whois.mjs';
 import { planSalvageCandidates, reclaimFinishedLanes } from '../conveyor/lane-pool-health-watch.mjs';
 import { withGhStub } from './fixtures/shared-git-fixture.mjs';
@@ -63,7 +64,7 @@ describe('settings that do not belong in a lane', () => {
   });
 });
 
-describe('settings with which git refuses more', () => {
+describe('settings the clean-up does not know, and the ones it takes out', () => {
   const kept = [['fetch.fsckObjects', 'true'], ['transfer.fsckObjects', 'yes'], ['receive.fsckObjects', 'on'], ['core.protectHFS', '1'],
     ['core.protectNTFS', 'true'], ['push.default', 'nothing'], ['receive.denyNonFastForwards', 'true'], ['receive.denyDeletes', 'true'],
     ['core.safecrlf', 'true'], ['merge.verifySignatures', 'true'], ['pull.ff', 'only'], ['merge.ff', 'only'], ['fsck.badDate', 'error'],
@@ -79,8 +80,10 @@ describe('settings with which git refuses more', () => {
     ['rebase.missingCommitsCheck', 'error']];
   // A value of the same key with which git keeps less or says less; `false` where none is named.
   const weaker = { 'push.default': 'current', 'apply.whitespace': 'nowarn', 'receive.maxInputSize': '0', 'transfer.credentialsInUrl': 'allow',
-    'core.checkRoundtripEncoding': '', 'gc.pruneExpire': 'now', 'gc.worktreePruneExpire': 'now', 'gc.reflogExpire': 'now', 'gc.reflogExpireUnreachable': '30.days',
+    'core.checkRoundtripEncoding': '', 'gc.pruneExpire': 'now', 'gc.worktreePruneExpire': 'now', 'gc.reflogExpire': 'now',
     'gc.refs/stash.reflogExpire': 'now', 'gc.refs/remotes/*.reflogExpireUnreachable': 'now', 'gc.rerereResolved': '0', 'gc.rerereUnresolved': '0',
+    // 30 days is git's own default here, so it loosens nothing; `now` does.
+    'gc.reflogExpireUnreachable': 'now',
     'maintenance.auto': 'true', 'fetch.prune': 'true', 'fetch.pruneTags': 'true', 'core.fsync': 'none', 'core.fsyncMethod': 'writeout-only',
     'push.recurseSubmodules': 'no', 'rebase.missingCommitsCheck': 'ignore' };
   const lane = () => {
@@ -90,15 +93,102 @@ describe('settings with which git refuses more', () => {
   };
   const valuesOf = (dir, key) => spawnSync('git', ['config', '--local', '--get-all', key], { cwd: dir, encoding: 'utf8' }).stdout.trim();
   const listing = (dir) => git(['config', '--show-scope', '--includes', '--null', '--list'], dir);
-  it.each(kept)('%s = %s stays in the lane', (key, value) => {
+  // The five points of the ruling on d553f838, and settings that are on no list.
+  const ruled = [['commit.gpgSign', 'true'], ['tag.gpgSign', 'true'], ['push.gpgSign', 'true'], ['push.gpgSign', 'if-asked'],
+    ['receive.hideRefs', 'refs/heads/held'], ['uploadpack.hideRefs', 'refs/heads/held'], ['transfer.hideRefs', 'refs/heads/held'],
+    ['gc.reflogExpire', '400.days'], ['gc.pruneExpire', '90.days.ago'], ['gc.rerereResolved', '365'],
+    ['push.recurseSubmodules', 'on-demand'], ['receive.certNonceSeed', 'made-up-seed'], ['gc.packRefs', 'never'], ['made.up', 'x']];
+  it.each([...kept, ...ruled])('%s = %s is still there afterwards', (key, value) => {
     const dir = lane();
     git(['config', key, value], dir);
-    expect(namesLanePrograms(listing(dir))).toBe(false);
     scrubRiskyLaneConfig(dir, { strict: true });
     expect(valuesOf(dir, key)).toBe(value);
+    // Not on the lane's list, so the lane is not used by a step that asks for a clean one.
+    expect(namesLanePrograms(listing(dir))).toBe(true);
+  });
+  it('keeps every value of a key that has several', () => {
+    const dir = lane();
+    for (const value of ['refs/heads/one', 'refs/heads/two']) git(['config', '--add', 'receive.hideRefs', value], dir);
+    scrubRiskyLaneConfig(dir, { strict: true });
+    expect(valuesOf(dir, 'receive.hideRefs')).toBe('refs/heads/one\nrefs/heads/two');
+  });
+  it('takes out a hidden-ref list that shows a ref again, wherever the entry stands', () => {
+    const dir = lane();
+    for (const value of ['!refs/heads/held', 'refs/heads/two']) git(['config', '--add', 'uploadpack.hideRefs', value], dir);
+    scrubRiskyLaneConfig(dir, { strict: true });
+    expect(valuesOf(dir, 'uploadpack.hideRefs')).toBe('');
+  });
+  it.each(['core.sshCommand', 'core.fsmonitor', 'core.pager', 'core.alternateRefsCommand', 'core.attributesFile', 'core.checkStat',
+    'core.ignoreStat', 'core.autocrlf', 'core.eol', 'core.sharedRepository', 'core.editor', 'core.askPass', 'core.gitProxy', 'init.templateDir',
+    'pager.log', 'difftool.x.cmd', 'mergetool.x.cmd', 'guitool.x.cmd', 'browser.x.cmd', 'man.x.cmd', 'sendemail.sendmailCmd', 'instaweb.httpd',
+    'tar.zip.command', 'lfs.url', 'lfs.pushurl', 'lfs.customtransfer.x.path', 'lfs.extension.x.clean', 'diff.external', 'diff.submodule',
+    'diff.x.command', 'diff.x.textconv', 'sequence.editor', 'interactive.diffFilter', 'uploadpack.packObjectsHook', 'receive.procReceiveRefs',
+    'receive.certNonceSlop', 'submodule.recurse', 'submodule.x.update', 'extensions.partialClone', 'fetch.bundleURI', 'transfer.bundleURI',
+    'fetch.recurseSubmodules', 'fetch.all', 'gc.repackFilter', 'gc.repackFilterTo', 'remote.pushDefault', 'remote.origin.push',
+    'remote.origin.mirror', 'remote.origin.pushurl', 'remote.origin.proxy', 'checkout.defaultRemote', 'push.pushOption', 'branch.main.pushRemote',
+    'branch.main.mergeOptions', 'fsck.skipList', 'receive.fsck.skipList', 'credential.helper', 'merge.x.driver', 'gpg.program',
+    'trailer.x.command', 'gc.recentObjectsHook', 'http.proxy', 'url.x.insteadOf', 'protocol.allow', 'include.path', 'includeIf.x.path',
+    'filter.x.clean', 'alias.x', 'hook.x.command'])('%s is taken out', (key) => {
+    const dir = lane();
+    git(['config', key, key === 'push.pushOption' ? 'ci.skip' : 'true'], dir);
+    expect(scrubRiskyLaneConfig(dir, { strict: true }).kept).toEqual([]);
+    expect(valuesOf(dir, key)).toBe('');
+  });
+  // The second reading of bb44b8b9: a rewrite with an empty base, and proxy and TLS settings, also with an address in the key.
+  it.each([['url..insteadOf', 'https://'], ['url..pushInsteadOf', 'https://'], ['url.https://example.invalid/.insteadOf', 'nothing:'],
+    ['http.proxy', 'http://127.0.0.1:9'], ['http.https://example.invalid/.proxy', 'http://127.0.0.1:9'], ['http.sslVerify', 'false'],
+    ['http.https://example.invalid/.sslVerify', 'false'], ['http.sslCAInfo', 'made-up.pem'], ['remote.origin.proxy', 'http://127.0.0.1:9'],
+  ])('%s is taken out, and the lane is not used while it is there', (key, value) => {
+    const dir = lane();
+    git(['config', key, value], dir);
+    expect(riskyLaneConfig(listing(dir))).toHaveLength(1);
+    expect(namesLanePrograms(listing(dir))).toBe(true);
+    expect(unknownLaneSettings(listing(dir))).toEqual([]);
+    scrubRiskyLaneConfig(dir, { strict: true });
+    expect(valuesOf(dir, key)).toBe('');
+  });
+  it.each([
+    ['a value in quotes with blanks', 'made.up', '"made up secret" with blanks', 'made.up'],
+    ['a lowercase variable name', 'made.up', 'made_up_token=abc123', 'made.up'],
+    ['a value over several lines', 'made.up', 'first-made-up\nsecond-made-up', 'made.up'],
+    ['a value cut short', 'made.up', '"made-up-cut', 'made.up'],
+    ['a secret in the middle of the key', 'made.https://u:made-up-pass@host.invalid/.thing', 'x', 'made.*.thing'],
+  ])('names the first and last part of an unknown key, never %s', (_name, key, value, shown) => {
+    const names = unknownLaneSettings(`local\0${key}\n${value}\0`);
+    expect(names).toEqual([shown]);
+    expect(names.join()).not.toMatch(/made[-_ ]up[-_ ]|made-up-pass|secret/);
+  });
+  it('does not refuse a lane with what git and our tools write in its life', () => {
+    const origin = join(base, 'origin.git');
+    git(['init', '--quiet', '--bare', '--initial-branch=main', origin], base);
+    const seed = join(base, 'seed');
+    git(['clone', '--quiet', origin, seed], base);
+    commit(seed, 'file.txt');
+    git(['push', '--quiet', 'origin', 'main'], seed);
+    const dir = join(base, 'life');
+    git(['clone', '--quiet', '--reference', seed, origin, dir], base);
+    git(['remote', 'set-url', 'origin', 'https://github.com/o/r.git'], dir);
+    for (const [key, value] of [['gc.auto', '0'], ['core.hooksPath', '.githooks'], ['core.commitGraph', 'false'], ['user.name', 't'],
+      ['user.email', 't@t.com'], ['remote.origin.gh-resolved', 'base'], ['branch.main.gh-merge-base', 'main'], ['branch.main.vscode-merge-base', 'origin/main'],
+      ['lfs.repositoryformatversion', '0'], ['submodule.active', '.']]) git(['config', key, value], dir);
+    for (const args of laneDietConfigOps()) git(args, dir);
+    git(['remote', 'add', 'fork', 'https://github.com/o/fork.git'], dir);
+    git(['checkout', '--quiet', '-b', 'lane/x.y', 'origin/main'], dir);
+    git([...who, 'commit', '--quiet', '--allow-empty', '-m', 'work'], dir);
+    git(['push', '--quiet', '-u', origin, 'HEAD'], dir);
+    git(['branch', '--quiet', '--set-upstream-to=origin/main'], dir);
+    git(['worktree', 'add', '--quiet', '--detach', join(base, 'tree')], dir);
+    git(['sparse-checkout', 'set', '--cone', '--sparse-index', 'in'], dir);
+    const before = listing(dir);
+    expect(unknownLaneSettings(before)).toEqual([]);
+    expect(namesLanePrograms(before)).toBe(false);
+    expect(scrubRiskyLaneConfig(dir, { strict: true })).toEqual({ removed: [], kept: [] });
+    expect(listing(dir)).toBe(before);
   });
   it.each([...[...new Set(kept.map(([key]) => key))].map((key) => [key, weaker[key] ?? (/fsck\./.test(key) ? 'ignore' : 'false')]),
-    ['fetch.fsck.skipList', 'error'], ['core.fsync', 'all,-reference'], ['gc.packRefs', 'never']])('%s = %s goes', (key, value) => {
+    ['fetch.fsck.skipList', 'error'], ['core.fsync', 'all,-reference'], ['commit.gpgSign', 'false'], ['tag.gpgSign', 'false'],
+    ['push.gpgSign', 'false'], ['core.trustctime', 'false'], ['status.showUntrackedFiles', 'no'], ['receive.certNonceSeed', ''],
+    ['receive.denyCurrentBranch', 'updateInstead']])('%s = %s goes', (key, value) => {
     const dir = lane();
     git(['config', key, value], dir);
     expect(namesLanePrograms(listing(dir))).toBe(true);
@@ -257,6 +347,17 @@ describe('a lane that cannot be read', () => {
     await done;
     expect(existsSync(file)).toBe(true);
   }, 60_000);
+
+  it('is not handed out with a setting that is not on its list, which stays and is named without its value', () => {
+    git(['config', 'commit.gpgSign', 'true'], two);
+    git(['config', 'made.up', 'made-up-secret value'], two);
+    const r = run(['acquire', '--lane=2', '--session=second']);
+    expect(r.code, r.text).not.toBe(0);
+    expect(r.text).toContain('commit.gpgsign, made.up');
+    expect(r.text).not.toContain('made-up-secret');
+    expect(git(['config', 'made.up'], two)).toBe('made-up-secret value');
+    expect(existsSync(two)).toBe(true);
+  });
 
   // A reset writes the branch's remote itself; a hand-out without one does not.
   it.each([
