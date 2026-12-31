@@ -1,6 +1,8 @@
-import { FINDING_CLASSES, allClasses, classAction, readFindingClassPolicy, validAlsoClasses } from './finding-class-policy.mjs';
-import { scrubPublish } from './secret-scrub.mjs';
+import { FINDING_CLASSES, allClasses, classAction, readFindingClassPolicy } from './finding-class-policy.mjs';
+import { breakKey, flatText, isRepoPath, sealedBreakKeys } from './red-team-shared.mjs';
+export { isRepoPath, sealedBreakKeys };
 import { readSealedStatus } from './red-team-sealed-status.mjs';
+import { publishableEvidence, recordedBreak } from './review-red-team-policy.mjs';
 /**
  * @file scripts/lib/red-team-gate.mjs
  * @description CONFIRMED POST-ACCEPT RED-TEAM BREAKS GO BACK TO THE FIXER (card x1b8hlo, operator go 2026-10-10).
@@ -79,9 +81,6 @@ const WRITER_SUB_ORDER = Object.freeze([
 const WRITER_HEAD_LINE_RE = /^Advisory only: this comment changes no label itself; the red-team gate \(setting `redTeam\.confirmedBreaks`\) sends a confirmed broken break back to the fixer\. Head `([0-9a-f]{12})` · red team [^\s`/]+\/[^\s`]+(?: · re-check (ok|pending|not-needed|error))? · recorded verdict `(accept|changes|needs-human|null)`\.$/;
 const WRITER_FILES_READ_RE = /^ {3}- Files read: (?!none$)[\w./@+-]+(?:, [\w./@+-]+)*$/;
 
-/** A repository-relative path: the one shape of a file named as read, for the writer, a stored row and a comment. */
-export const isRepoPath = p => typeof p === 'string' && /^[\w./@+-]+$/.test(p)
-  && !p.split('/').some(part => !part || part === '.' || part === '..' || part === '.git' || part.startsWith('--'));
 const filesReadOf = line => (WRITER_FILES_READ_RE.test(line) ? line.slice('   - Files read: '.length).split(', ') : null);
 
 /**
@@ -897,13 +896,6 @@ function gateActionLines(body) {
 
 // ── One hold decision (PR #6622): the sealed stored evidence is the authority, a posted comment only adds holds ──
 
-const flatText = v => String(v ?? '').replace(/\s+/g, ' ').trim();
-const WITHHELD_TEXT = '[withheld: failed the secret scrub]';
-/** The text the comment renderer would publish for a model field: scrubbed, clipped to 600, one line. */
-const publishedText = v => v == null ? null : flatText(scrubPublish(String(v)).length ? WITHHELD_TEXT : String(v).slice(0, 600));
-const breakKey = b => JSON.stringify([b.category, b.impact, b.file, b.line, b.summary, b.scenario || null,
-  b.findingClass ?? null, b.classBasis ?? null, [...(b.alsoClasses ?? [])].sort(), b.security === true]);
-
 /**
  * THE projection mask for a seat-posted result (PR #6622): its stored findings keep only category, file, line, summary
  * and the confirmed flag (review-job's status projection), so both sides are compared on exactly those fields: impact,
@@ -917,29 +909,6 @@ export function projectedBreakKeys(keys) {
 
 /** A stored findings list that can be read whole: a list of objects. PURE. */
 export const isFindingList = v => Array.isArray(v) && Array.from(v).every(f => f !== null && typeof f === 'object' && !Array.isArray(f));
-
-/**
- * SHARED NORMALIZER, stored side: the confirmed breaks of stored findings (seat row or result), each reduced to the
- * fields a posted comment shows (category, impact, file, line, summary, scenario, class, classBasis, extra classes,
- * security flag) exactly as the renderer would write them. Order-free. PURE.
- */
-export function sealedBreakKeys(findings) {
-  const cls = v => flatText(publishedText(v)).replace(/[(),]/g, ' ').trim();
-  return (Array.isArray(findings) ? findings : []).filter(f => f && (f.confirmedByRecheck === true || f.confirmed === true))
-    .map(f => {
-      // Exactly the fields the full renderer reads (`impactIfUnfixed`, `failure_scenario`), never an alias it ignores:
-      // an alias would make the publisher's own faithful comment disagree with its seal forever.
-      const impact = cls(f.impactIfUnfixed) || 'impact?';
-      return breakKey({ category: flatText(cls(f.category) || 'uncategorised'), impact: impact === 'impact?' ? null : flatText(impact),
-        file: f.file ? flatText(publishedText(f.file)).replaceAll('`', "'") : null,
-        line: f.file && Number.isInteger(f.line) ? f.line : null, summary: flatText(publishedText(f.summary)),
-        scenario: f.failure_scenario ? flatText(publishedText(f.failure_scenario)) : null,
-        findingClass: FINDING_CLASSES.includes(f.findingClass) ? f.findingClass : null,
-        classBasis: FINDING_CLASSES.includes(f.findingClass) && typeof f.classBasis === 'string' ? flatText(publishedText(f.classBasis)) : null,
-        alsoClasses: f.findingClass ? validAlsoClasses(f.alsoClasses, f.findingClass) : [],
-        security: f.securityReachableToday === true });
-    }).sort();
-}
 
 /** SHARED NORMALIZER, posted side: the same keys read back from a PARSED red-team comment. PURE. */
 export function postedBreakKeys(parsed) {
@@ -966,6 +935,11 @@ export function redTeamHoldDecision({ comments, pr, head, sealed } = {}) {
   if (sealed.findings !== undefined) {
     // An entry that is no object cannot be read, so the list is never read as holding no break.
     if (!isFindingList(sealed.findings)) return { held: true, reason: 'stored red-team evidence is unreadable' };
+    // The publisher's check, before any break key is taken. A ruled rerun's result written without a verdict and count
+    // has its list speak for both.
+    const evidence = sealed.ruledWithoutCount === true
+      ? { findings: sealed.findings, foldedVerdict: 'accept', confirmedMissCount: sealed.findings.filter(recordedBreak).length } : sealed;
+    if (!publishableEvidence(evidence)) return { held: true, reason: 'stored red-team evidence does not pass the publication check' };
     const stored = projectedBreakKeys(sealedBreakKeys(sealed.findings));
     if (!stored.length) return { held: false, reason: null };
     const { posted, keys } = redTeamBreaksAgree({ comments, pr, head, breaks: [] });

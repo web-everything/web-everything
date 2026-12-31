@@ -11,6 +11,13 @@ import { informationalProvenance } from '../../lib/carried-provenance.mjs';
 import { planRedTeamRecovery } from '../../lib/review-red-team-on-skip.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from '../../lib/provider-routing.mjs';
 import { publishStoredRedTeamResult } from '../../lib/red-team-withheld-publish.mjs';
+import { readSealedStatus, sealedFromStatus } from '../../lib/red-team-sealed-status.mjs';
+import { recordRedTeamStatus } from '../../lib/drain-red-team-evidence.mjs';
+import { resolveScorecardStorePath } from '../../conveyor/run-scorecard-store.mjs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const REPO = 'web-everything/web-everything', PR = 5, REV = 'a'.repeat(40);
 const found = { summary: 'the loop is wrong', category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', failure_scenario: 'x',
@@ -438,7 +445,7 @@ describe('a row with conflicting confirmation flags is held', () => {
 
   it('the hold decision reads such a list as unreadable', () => {
     expect(redTeamHoldDecision({ comments: [], pr: PR, head: REV, sealed: { findings: ['x'] } }).held).toBe(true);
-    expect(redTeamHoldDecision({ comments: [], pr: PR, head: REV, sealed: { findings: [] } }).held).toBe(false);
+    expect(redTeamHoldDecision({ comments: [], pr: PR, head: REV, sealed: { findings: [], foldedVerdict: 'accept', confirmedMissCount: 0 } }).held).toBe(false);
   });
 });
 
@@ -658,5 +665,198 @@ describe('an honest row that does not say "no" is still published, never rerun',
     expect((await w.run()).status).toBe('ran');
     expect(priorRedTeamRow(JSON.parse(JSON.stringify(w.records)), PR, REV, REPO)).not.toBeNull();
     expect(priorRedTeamRow(w.records, PR, REV, REPO)).toBe(w.records[0]);
+  });
+});
+
+const broken = { ...rendered, confirmedByRecheck: true, recheckOutcome: 'confirmed', recheckReason: 'demonstrated break' };
+const broke = over => row({ findings: [broken], confirmedMissCount: 1, foldedVerdict: 'changes', callId: 'b', ...over });
+const rowOf = finding => (finding.confirmedByRecheck === true
+  ? row({ findings: [finding], confirmedMissCount: 1, foldedVerdict: 'changes' }) : row({ findings: [finding] }));
+const resumes = [['the normal way', {}], ['the recovery way', { redTeamMode: 'resume' }]];
+const publisher = readSeatRow => {
+  let current = { repo: REPO, pr: PR, head: REV, status: 'finished', result: 'ran' };
+  const posted = vi.fn();
+  const run = () => publishStoredRedTeamResult({ status: { repo: REPO, pr: PR, head: REV }, statusDir: '/nowhere',
+    withLock: (_path, fn) => fn(), readStatus: () => current, publishNeedsYou: () => {}, listComments: () => [],
+    writeStatus: next => { current = next; }, postComment: posted, ...(readSeatRow ? { readSeatRow } : {}) });
+  return { run, posted };
+};
+
+describe('resume asks the same check as the publisher', () => {
+  describe.each(resumes)('%s', (_way, extra) => {
+    it.each([
+      ['a break flag beside a "no"', { ...broken, confirmed: false }],
+      ['a "no" beside the other break flag', { ...rendered, confirmed: true }],
+      ['an unknown field on a break', { ...broken, note: 'see this' }],
+    ])('%s publishes nothing and starts nothing', async (_name, finding) => {
+      const w = world({ records: [rowOf(finding)] });
+      const out = await w.run(extra);
+      expect(out.status).not.toBe('resumed');
+      expect(w.posted).toEqual([]);
+      expect(w.asked).not.toHaveBeenCalled();
+      expect(w.records).toHaveLength(1);
+    });
+
+    it.each([['a clean row', () => row()], ['a row with a break', () => broke()],
+      ['an older row with no count and no verdict', () => without(without(row(), 'confirmedMissCount'), 'foldedVerdict')]])(
+      '%s is published once', async (_name, make) => {
+        const w = world({ records: [make()] });
+        expect((await w.run(extra)).status).toBe('resumed');
+        expect(w.posted).toHaveLength(1);
+      });
+  });
+});
+
+describe('a break on another row of the same head stops a clean row', () => {
+  it.each(resumes)('nothing is published, %s', async (_name, extra) => {
+    const w = world({ records: [broke(), row()] });
+    expect((await w.run(extra)).status).not.toBe('resumed');
+    expect(w.posted).toEqual([]);
+    expect(w.asked).not.toHaveBeenCalled();
+    expect(w.records).toHaveLength(2);
+  });
+
+  describe.each(resumes)('a break the newest row does not hold, %s', (_name, extra) => {
+    const other = { ...broken, summary: 'another break', line: 2 };
+    it.each([
+      ['while the newest row has a break of its own', () => [broke(), broke({ findings: [other], callId: 'n' })]],
+      ['while the newest row holds only one of two', () => [broke({ findings: [broken, other], confirmedMissCount: 2 }), broke({ callId: 'n' })]],
+      ['with a miss count and an empty list', () => [broke({ findings: [], findingsCount: 0 }), row()]],
+      ['with a miss count and no list', () => [broke({ findings: undefined }), row()]],
+      ['with a miss count and text for a list', () => [broke({ findings: 'x' }), row()]],
+      ['with a miss count and an unreadable list', () => [broke({ findings: [null] }), row()]],
+      ['with a flag written as text', () => [row({ findings: [{ ...stored, confirmedByRecheck: 'true' }], callId: 'b' }), row()]],
+      ['with the other flag written as a number', () => [row({ findings: [{ ...stored, confirmed: 1 }], callId: 'b' }), row()]],
+    ])('%s stops the posting', async (_case, records) => {
+      const w = world({ records: records() });
+      expect((await w.run(extra)).status).not.toBe('resumed');
+      expect(w.posted).toEqual([]);
+      expect(w.asked).not.toHaveBeenCalled();
+    });
+
+    it('and is posted when the newest row holds the same break', async () => {
+      const w = world({ records: [broke(), broke({ callId: 'n' })] });
+      expect((await w.run(extra)).status).toBe('resumed');
+      expect(w.posted).toHaveLength(1);
+    });
+  });
+
+  it('the message says a new commit is needed', async () => {
+    const w = world({ records: [broke(), row()] });
+    expect((await w.run()).reason).toContain('a new commit');
+    expect(w.plan().why).toContain('a new commit');
+  });
+
+  it('the recovery plan plans nothing', () => {
+    expect(world({ records: [broke(), row()] }).plan().mode).toBe('skip');
+    expect(world({ records: [row()] }).plan().mode).toBe('resume');
+  });
+
+  it('the older publishing way posts nothing, reading the real store', () => {
+    const root = mkdtempSync(join(tmpdir(), 'break-elsewhere-'));
+    try {
+      vi.stubEnv('CONVEYOR_STATE_ROOT', root);
+      mkdirSync(join(root, '.conveyor'), { recursive: true });
+      const path = resolveScorecardStorePath(process.env);
+      expect(path.startsWith(root)).toBe(true);
+      const write = records => writeFileSync(path, JSON.stringify({ records }));
+      write([broke(), row()]);
+      const held = publisher();
+      expect(held.run().status).not.toBe('posted');
+      expect(held.posted).not.toHaveBeenCalled();
+      write([row()]);
+      const free = publisher();
+      expect(free.run()).toEqual({ status: 'posted' });
+    } finally { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); }
+  });
+
+  // The recovery way refuses every head with a ruled row, before and after.
+  it('a clean row after a ruled rerun is not stopped by the break that was ruled on', async () => {
+    const ruledStuck = row({ findings: [], findingsCount: 1, recheckStatus: 'not-needed', ruledResult: { id: 7, at: '2026-12-30T00:00:00Z' }, callId: 'r' });
+    const w = world({ records: [broke(), ruledStuck, row()] });
+    expect((await w.run()).status).toBe('resumed');
+    expect(w.posted).toHaveLength(1);
+  });
+
+  it('a break recorded after the ruled rerun still stops it', async () => {
+    const ruled = broke({ ruledResult: { id: 7, at: '2026-12-30T00:00:00Z' } });
+    const w = world({ records: [ruled, row()] });
+    expect((await w.run()).status).toBe('error');
+    expect(w.posted).toEqual([]);
+  });
+});
+
+describe('the hold for a direct post checks the evidence before it takes the break keys', () => {
+  const held = result => redTeamHoldDecision({ comments: [], pr: PR, head: REV,
+    sealed: sealedFromStatus({ head: REV, status: 'finished', result }, REV) }).held;
+  const short = { summary: 's', file: null, line: null, category: 'edge-case', confirmed: false };
+  const direct = over => ({ status: 'ran', comment: 'posted', foldedVerdict: 'accept', confirmedMissCount: 0, findings: [short], ...over });
+
+  it.each([
+    ['a flag written as text', { findings: [{ ...short, confirmed: 'true' }] }],
+    ['a "confirmed" outcome with neither flag', { findings: [{ summary: 's', recheckOutcome: 'confirmed' }] }],
+    ['a miss count the list does not show', { confirmedMissCount: 1 }],
+    ['"changes" with no break', { foldedVerdict: 'changes' }],
+    ['no verdict', { foldedVerdict: null }],
+    ['an empty list with no verdict and no count', { findings: [], foldedVerdict: undefined, confirmedMissCount: undefined }],
+    ['a ruled result with a flag written as text', { ruledResult: { id: 7 }, foldedVerdict: undefined, confirmedMissCount: undefined,
+      findings: [{ ...short, confirmed: 'true' }] }],
+  ])('%s holds', (_name, over) => expect(held(direct(over))).toBe(true));
+
+  it.each([
+    ['a whole result with no break', {}],
+    ['a whole empty result', { findings: [] }],
+    ['a ruled result written without a verdict and count', { ruledResult: { id: 7 }, foldedVerdict: undefined, confirmedMissCount: undefined }],
+  ])('%s does not hold', (_name, over) => expect(held(direct(over))).toBe(false));
+
+  it('carried findings are the ones checked, whatever the stored verdict also holds', () => {
+    const sealed = sealedFromStatus({ head: REV, status: 'finished', result: 'resumed', storedFindings: [{ ...short, confirmed: true }],
+      storedVerdict: { findings: [], foldedVerdict: 'accept', confirmedMissCount: 0 } }, REV);
+    expect(sealed.findings).toHaveLength(1);
+    expect(redTeamHoldDecision({ comments: [], pr: PR, head: REV, sealed }).held).toBe(true);
+  });
+
+  it('the verdict and count stay with findings carried across a rewrite', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carried-verdict-'));
+    try {
+      const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), WE_RED_TEAM_STATUS_LABELS: 'false' };
+      const input = { repo: REPO, pr: PR, loopPayload: payload, status: 'finished' };
+      const after = over => {
+        recordRedTeamStatus({ ...input, result: direct(over) }, { env });
+        recordRedTeamStatus({ ...input, result: 'resumed' }, { env });
+        return redTeamHoldDecision({ comments: [], pr: PR, head: REV, sealed: readSealedStatus({ repo: REPO, pr: PR, head: REV, env }) }).held;
+      };
+      expect(after({})).toBe(false);
+      expect(after({ confirmedMissCount: 1 })).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('an empty list with no verdict and no count is stored as unreadable', () => {
+  it('when its comment is already up', () => {
+    let current = { repo: REPO, pr: PR, head: REV, status: 'finished', result: { status: 'ran', comment: 'withheld', findings: [] } };
+    publishStoredRedTeamResult({ status: { repo: REPO, pr: PR, head: REV }, statusDir: '/nowhere', withLock: (_path, fn) => fn(),
+      readStatus: () => current, publishNeedsYou: () => {}, writeStatus: next => { current = next; }, postComment: () => {},
+      listComments: () => [{ ...trusted, body: clean() }] });
+    expect(current.sealedBreaks).toBe('unreadable');
+  });
+});
+
+// A loop between these hangs a fresh import of them under the test runner.
+describe('gate, policy and run result', () => {
+  const lib = join(dirname(fileURLToPath(import.meta.url)), '../../lib');
+  const names = ['red-team-gate.mjs', 'review-red-team-policy.mjs', 'red-team-run-result.mjs'].map(n => join(lib, n));
+  const reached = (from, seen = new Set()) => {
+    for (const [, path] of readFileSync(from, 'utf8').matchAll(/^(?:import|export)\s(?:[^;'"]*?\sfrom\s+)?['"](\.[^'"]+)['"]/gm)) {
+      const next = join(dirname(from), path);
+      if (!seen.has(next)) reached(next, seen.add(next));
+    }
+    return seen;
+  };
+
+  it('import each other in no circle, and the shared module imports none of them', () => {
+    const loops = names.flatMap((a, i) => names.slice(i + 1).filter(b => reached(a).has(b) && reached(b).has(a)).map(b => [a, b]));
+    expect(loops).toEqual([]);
+    expect(names.filter(n => reached(join(lib, 'red-team-shared.mjs')).has(n))).toEqual([]);
   });
 });

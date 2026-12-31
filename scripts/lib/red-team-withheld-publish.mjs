@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomic, withFileLock } from './atomic-json-file.mjs';
 import { redTeamStatusDir } from './drain-red-team-evidence.mjs';
-import { renderRedTeamComment, redTeamCommentPosted as markerPosted, priorRedTeamRow } from '../operations/review-extra-seats.mjs';
+import { renderRedTeamComment, redTeamCommentPosted as markerPosted, resumableRedTeamRow } from '../operations/review-extra-seats.mjs';
 import { readStore, resolveScorecardStorePath } from '../conveyor/run-scorecard-store.mjs';
 import { redTeamMarker, parseRedTeamComment, sealedBreakKeys, postedBreakKeys, redTeamBreaksAgree, redTeamHoldDecision, isFindingList } from './red-team-gate.mjs';
 import { conflictingBreakFlags, publishableEvidence } from './review-red-team-policy.mjs';
@@ -38,7 +38,7 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
   redTeamCommentPosted = markerPosted, scrub = scrubPublish,
   statusDir = redTeamStatusDir(), withLock = withFileLock,
   readStatus = path => JSON.parse(readFileSync(path, 'utf8')),
-  readSeatRow = ({ repo, pr, head }) => priorRedTeamRow(
+  readSeatRow = ({ repo, pr, head }) => resumableRedTeamRow(
     readStore({ path: resolveScorecardStorePath(process.env), strict: true }).records, pr, head, repo),
   writeStatus,
   publishNeedsYou = publishAttention, now = () => new Date().toISOString(),
@@ -71,15 +71,12 @@ export function publishStoredRedTeamResult({ status, listComments, postComment, 
       }
     };
     // Evidence that does not pass the one check is sealed as unreadable, never as its break list: every reader holds.
-    // An empty list with no verdict and no count names no break to seal; publishing it still takes the whole check.
-    const bare = res => Array.isArray(res?.findings) && res.findings.length === 0
-      && res.foldedVerdict === undefined && res.confirmedMissCount === undefined;
-    const sealable = res => (publishableEvidence(res) || bare(res) ? res.findings : undefined);
+    const sealable = res => (publishableEvidence(res) ? res.findings : undefined);
     const holdLegacy = () => {
       // Its own flag: an earlier publish-failed alert must not silence this one (they name different problems).
       if (!status.legacyHoldPublished) {
         publishNeedsYou({ kind: 'red-team-legacy-ran-unreadable', pr, repo, head,
-          reason: 'Legacy red-team evidence is unreadable or conflicts with the posted comment; operator review required.' });
+          reason: 'Legacy red-team evidence is unreadable or conflicts with the posted comment; operator review required. If another row of this head records a break, the head needs a new commit.' });
         status = { ...status, legacyHoldPublished: true };
         writeStatus(status);
       } else if (sealDirty) writeStatus(status);

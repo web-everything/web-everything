@@ -31,7 +31,7 @@ export function pidExistence(pid, kill = (p, s) => process.kill(p, s)) {
 }
 import { redTeamEnabled, redTeamOwedFor, redTeamCardOnly, finishedWholeRedTeamSeat, wholeRedTeamPass } from './review-red-team-policy.mjs';
 import { readRedTeamProbes, redTeamForHead, redTeamResultCommentForHead, readConfirmedBreaks, readRedTeamDisposition, redTeamHoldPendingOnly } from './red-team-gate.mjs';
-import { readSealedStatus } from './red-team-sealed-status.mjs';
+import { readSealedStatus, verdictOfResult } from './red-team-sealed-status.mjs';
 import { commentCreatedAt } from '../conveyor/round-extension-mark.mjs';
 import { latestAcceptRecord } from './accept-carry-forward.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
@@ -1126,6 +1126,12 @@ export function carriedStoredFindings(prior, result, status = 'finished') {
   return status === 'finished' && carried === LEGACY_PENDING ? undefined : carried;
 }
 
+/** The verdict and miss count that belong to the findings {@link carriedStoredFindings} returned. PURE. */
+function carriedStoredVerdict(prior, carried) {
+  if (carried === prior.storedFindings) return prior.storedVerdict;
+  return prior.result && typeof prior.result === 'object' ? verdictOfResult(prior.result) : undefined;
+}
+
 /** The legacy `ran` carry: not a findings list, so every reader holds it as unreadable (`sealedFromStatus`). */
 const LEGACY_PENDING = 'unreadable-pending-pass';
 
@@ -1199,7 +1205,8 @@ function writeRedTeamStatusLocked(path, { repo, pr, head, loopPayload, status, r
       ...(prior?.sealedPosted !== undefined ? { sealedPosted: prior.sealedPosted } : {}),
       ...(prior?.legacyHoldPublished === true ? { legacyHoldPublished: true } : {}),
     } : {}),
-    ...(carriedStoredFindings(prior, result, status) !== undefined ? { storedFindings: carriedStoredFindings(prior, result, status) } : {}),
+    ...(carriedStoredFindings(prior, result, status) !== undefined ? { storedFindings: carriedStoredFindings(prior, result, status),
+      storedVerdict: carriedStoredVerdict(prior, carriedStoredFindings(prior, result, status)) } : {}),
     ...(durableRetryCount > 0 ? { retryCount: durableRetryCount } : {}), skipCardOnly: readRedTeamProbes({ env }).value.skipCardOnly,
     pid: process.pid, host, pidNamespace: namespace, pidStart: readPidStart(process.pid) });
 }

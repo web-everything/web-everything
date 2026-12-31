@@ -10,7 +10,7 @@ import { RED_TEAM_PROBE_DEFAULTS } from '../red-team-gate.mjs';
 import { SAFE_DIRECTION } from '../settings-safe-direction.mjs';
 import { ACCESS_WORDS, NOT_A_WAY_IN, WAYS_IN, WAY_IDS, WAY_IN_PATHS, couldLetSomebodyIn, waysIn } from '../could-let-somebody-in.mjs';
 import { redTeamBrokePr, redTeamNoWayIn, redTeamPathsNoWayIn } from '../review-red-team-policy.mjs';
-import * as redTeamRunResult from '../red-team-run-result.mjs';
+import * as redTeamShared from '../red-team-shared.mjs';
 
 const WE = 'web-everything/web-everything';
 const ask = (repo, ...paths) => couldLetSomebodyIn({ repo, paths, complete: true });
@@ -539,7 +539,7 @@ describe('may the red team be skipped', () => {
 
   it.each(incompleteHistoryRows)('completion mutation gate: %s must catch a bypassed completion predicate', (_name, row) => {
     retainsPass(row);
-    const completion = vi.spyOn(redTeamRunResult, 'completedRedTeamSeat').mockReturnValue(true);
+    const completion = vi.spyOn(redTeamShared, 'completedRedTeamSeat').mockReturnValue(true);
     try {
       expect(redTeamBrokePr([row], 7, WE)).toBe(false);
       expect(() => retainsPass(row)).toThrow();

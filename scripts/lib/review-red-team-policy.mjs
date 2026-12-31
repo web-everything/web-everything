@@ -4,11 +4,9 @@ import { redTeamRequired, VERDICTS } from './jury-core.mjs';
 import { ADVISORY_OUTCOMES } from './advisory-labels.mjs';
 import { advisoryLabelOutcome } from './review-advisory-outcome.mjs';
 import { couldLetSomebodyIn } from './could-let-somebody-in.mjs';
-import { completedRedTeamSeat, isSecurityFinding } from './red-team-run-result.mjs';
+import { completedRedTeamSeat, isRepoPath, isSecurityFinding, sealedBreakKeys } from './red-team-shared.mjs';
 import { REVIEW_SEAT_DISPATCH_KIND } from './provider-routing.mjs';
 import { FINDING_CLASSES } from './finding-class-policy.mjs';
-import { isRepoPath } from './red-team-gate.mjs';
-
 const named = value => typeof value === 'string' && value.trim() !== '';
 
 const plainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -148,15 +146,27 @@ export const recordedBreak = f => f?.confirmedByRecheck === true || f?.confirmed
  *  such a finding and nothing replaces it; a person reads the stored evidence. PURE. */
 export const conflictingBreakFlags = f => f?.confirmed === true && f.confirmedByRecheck !== true;
 
+const listed = r => (Array.isArray(r?.findings) ? r.findings : []);
+/** A miss count the row's list does not show in full. PURE. */
+const missCountUnshown = r => r?.confirmedMissCount !== undefined && r.confirmedMissCount !== 0
+  && !(listed(r).every(plainObject) && r.confirmedMissCount === listed(r).filter(recordedBreak).length);
+/** A row whose record of breaks cannot be trusted: a miss count not shown, or a confirmation flag that is no boolean.
+ *  Beside a newer row it is read as holding a break, never as clean. PURE. */
+const damagedBreakRecord = r => missCountUnshown(r)
+  || listed(r).some(f => [f?.confirmed, f?.confirmedByRecheck].some(v => v !== undefined && typeof v !== 'boolean'));
+
 /** Does any of one head's rows record a break, by either flag? Every row is looked at, not only the newest. Then no new
  *  pass is started there: a person reads the stored evidence, or has ruled on the break (the ruled rerun). PURE. */
-export const rowsRecordBreak = rows => rows.some(r => Array.isArray(r?.findings) && r.findings.some(recordedBreak));
+export const rowsRecordBreak = rows => rows.some(r => listed(r).some(recordedBreak) || missCountUnshown(r));
 
-/** A finished row with no recorded break that does not hold up as it stands: its count and list differ, a finding is not
- *  in the form the writer stores, or its list is empty without saying in full that nothing was found. Nothing is
- *  published from it; the pass is unfinished. A row without a readable list, with a recorded break, of a ruled rerun, or
- *  with a count or verdict that cannot be read as harmless is left to the resume's own checks: they publish nothing from
- *  unreadable evidence and run nothing again. PURE. */
+/** Does another of one head's rows record a break that `last` does not hold? Breaks are compared by the keys the seal
+ *  uses, and a damaged row counts. Rows before the last ruled rerun were ruled on. `rows` in the order written. PURE. */
+export const breakOnAnotherRow = (rows, last) => {
+  const held = new Set(sealedBreakKeys(listed(last)));
+  return rows.slice(Math.max(0, rows.findLastIndex(r => r?.ruledResult != null)))
+    .some(r => r !== last && (damagedBreakRecord(r) || sealedBreakKeys(listed(r)).some(key => !held.has(key))));
+};
+
 export const redTeamRowUnfinished = r => Array.isArray(r?.findings)
   && !((r.confirmedMissCount !== undefined && r.confirmedMissCount !== 0) || ![undefined, null, 'accept'].includes(r.foldedVerdict)
     || r.findings.some(recordedBreak) || r.ruledResult != null || !r.findings.every(plainObject))

@@ -1409,7 +1409,8 @@ export function runReviewJob(opts = {}, io = createReviewJobIo()) {
       if (ruledResult && !redTeam?.deferredByGuard && !redTeam?.deferredByCap && status !== 'disabled') {
         const comment = redTeam?.comment ?? { status: 'error', reason: 'ruled rerun did not publish a fresh result; inspect this head' };
         ruledOutcome = { status: status === 'ran' && comment.status === 'posted' ? 'ran' : 'failed',
-          ruledResult, findings: redTeam?.findings, comment, ...(comment.reason ? { reason: comment.reason } : {}) };
+          ruledResult, findings: redTeam?.findings, foldedVerdict: redTeam?.foldedVerdict,
+          confirmedMissCount: redTeam?.confirmedMissCount, comment, ...(comment.reason ? { reason: comment.reason } : {}) };
       }
       // `failed` is execution failure, never an unpublished completion. Persist it below so
       // reviewRedTeamOnSkip can use failedRedTeamRetry's single, cooldown/cap-guarded retry.
