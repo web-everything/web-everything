@@ -22,6 +22,9 @@ never asks for class names or a markup shape.
   (on the web a child of the row with that `slot`), in the order of the list, before the row is connected. Its `id` is
   only how a case and a driver name it. A press on a link of the page is followed as on any page.
 - `reword`: the page sets the `words` of the element `element` to these, and waits until the row is drawn.
+- `add-link`: the page puts the words of the element `element` into a link to `href`, inside that element, and waits
+  until the row is drawn. The element is the same one as before.
+- `read`: note now, for `readings`, the keys named in `of`.
 - `unmark`: the page takes every mark of decoration off the element `element`, and waits until the row is drawn.
 - `focus`: put the keyboard focus on the link of the row's title.
 - `render-list`: build one `list` with `attributes`, holding this many `records` before it is connected, and wait until it is
@@ -124,6 +127,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `titleStateShownWhole` | whether all of the title's words and all of what is drawn for the state are in sight inside the row, no part cut off, covered or replaced by a mark of omission |
 | `noteWraps` | whether the words of the note are drawn on more than one line, all of them in sight |
 | `elementsShown` | the `id` of each element of the case that a reader sees in the row, in the order shown |
+| `readings` | what the `read` steps noted, in order: for each one its keys and their values |
 | `elementsKept` | of those, the `id` of each that is the very element the page gave, not a copy or a rebuilt one, unchanged by the row, and still a direct child of it |
 | `toldInOrder` | the expected texts that assistive technology gets from the row in this order (stop at the first that it does not) |
 | `notTold` | the expected texts that assistive technology does not get from the row, neither in its text nor in the name of anything in it |
@@ -1196,6 +1200,13 @@ a button that leads nowhere.
 
 The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, and `current/<name>` for
 `record-list/current/<name>`.
+| shows an element with a link where the link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
+| drops the words of an element whose link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `text` |
+| does not say that the link beside an element is refused | `an-element-that-gets-a-link-later-is-kept-out` | `saysRefused` |
+| does not warn about an element whose link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `warned` |
+| looks for a link only at the element itself | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
+| does not look again into an element that was changed | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
+| keeps an element without a link out where the link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `readings` |
 
 ## Not graded
 
@@ -1258,6 +1269,7 @@ addresses, names, sizes and colours is asked of the page.
 | RL-17 | giving, taking away and moving it moves no word, and the sign or edge is seen whole, in the row's own padding or beside the row | `current/no-word-moves-in-a-padded-list-that-cuts-off` `current/no-word-moves-without-padding-where-nothing-is-cut-off` `current/current-taken-away-moves-no-word` `current/current-moved-moves-no-word` |
 | RL-17 | only in a list that cuts off and whose rows have no padding do the open row's words give way, and the developer is told once for the list | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` |
 | RL-17 | the open row lies no higher than any other row: what the page lays above it is seen there and takes the press | `current/a-menu-of-the-row-before-lies-over-the-open-row` `current/a-heading-that-stays-lies-over-the-open-row` |
+| RV-18 | where the title's link is refused, an element that is a link, holds one or cannot be looked into is not shown, also when the link comes into it later | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` `an-element-that-gets-a-link-later-is-kept-out` |
 
 ## Running them against an implementation
 

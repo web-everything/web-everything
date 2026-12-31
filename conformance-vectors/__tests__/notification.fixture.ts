@@ -31,7 +31,7 @@ export const samples = [
   'lets one that waits move up while it clears', 'starts the time again when it is moved',
   'loses the ones that wait when it is moved', 'falls behind the page when it is moved', 'announces again when it is moved',
   'announces a changed one while it waits', 'tells of a clear newest first', 'says a danger politely',
-  'gives a danger the short time',
+  'gives a danger the short time', 'makes up an id that the page gave',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -162,10 +162,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
     if (!step.severity && is('gives no severity when none is given')) severity = undefined;
     const given = step.id;
-    if (given === undefined) do made += 1; while (ids.includes(`made-${made}`));
+    if (given === undefined) do made += 1; while (ids.includes(`made-${made}`) && !is('makes up an id that the page gave'));
     const id = given ?? `made-${made}`;
+    // A made-up id is new only when no other notification has it.
+    const taken = given === undefined && ids.includes(id);
     ids.push(id);
-    returned.push(given ?? (!step.id && is('returns nothing when no id is given') ? '' : 'new'));
+    returned.push(given ?? (is('returns nothing when no id is given') ? '' : taken ? id : 'new'));
     const danger = step.severity === 'danger';
     const duration = danger && !step.duration && !step.action && is('gives a danger the short time')
       ? 'short' : timeFor(severity, step.duration, step.action);

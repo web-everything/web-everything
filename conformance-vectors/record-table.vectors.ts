@@ -376,6 +376,23 @@ export const recordTableSuite: ConformanceVectorSuite = {
     // Nothing changes above; below, five go and ten come.
     redraw('records-that-come-and-go-below-leave-the-row-where-it-is', many(0, 59).keys, many(0, 59).records, many(0, 59).links, 40,
       runs([0, 44], [50, 69]), { focusOn: [40, 'name'], rowStays: true }),
+    // Rows that come and go: one row per record, in the order given (RT-4), drawn again after a change (RT-5).
+    vector('redraw/a-record-that-is-added-gets-its-row', [
+      render([names(['Ada', 'Cy']), column('owner', 'Owner', ['Eve', 'Gus'])]),
+      { do: 'read', of: ['rows'] },
+      { do: 'set', properties: {}, columns: { name: { values: ['Ada', 'Bo', 'Cy'] }, owner: { values: ['Eve', 'Fay', 'Gus'] } } },
+    ], {
+      readings: [{ rows: [['Ada', 'Eve'], ['Cy', 'Gus']] }], rows: [['Ada', 'Eve'], ['Bo', 'Fay'], ['Cy', 'Gus']],
+      drawnInTurn: true,
+    }),
+    vector('redraw/a-record-that-is-taken-away-loses-its-row', [
+      render([names(['Ada', 'Bo', 'Cy']), column('owner', 'Owner', ['Eve', 'Fay', 'Gus'])]),
+      { do: 'read', of: ['rows'] },
+      { do: 'set', properties: {}, columns: { name: { values: ['Ada', 'Cy'] }, owner: { values: ['Eve', 'Gus'] } } },
+    ], {
+      readings: [{ rows: [['Ada', 'Eve'], ['Bo', 'Fay'], ['Cy', 'Gus']] }], rows: [['Ada', 'Eve'], ['Cy', 'Gus']],
+      nowhere: ['Bo', 'Fay'], drawnInTurn: true,
+    }),
     vector('redraw/changes-in-one-turn-are-one-redraw', [
       render([names(['Ada']), column('owner', 'Owner', ['Ben'])]),
       { do: 'set', properties: {}, columns: { name: { values: ['Cy'] }, owner: { values: ['Dee'] } } },
@@ -491,6 +508,16 @@ export const recordTableSuite: ConformanceVectorSuite = {
       { do: 'read', of: ['elementsIn'] },
       { do: 'set', properties: {}, columns: { review: { links: [false, null] } }, elements: linkAndBadge },
     ]),
+    // The refusal stands already; the link comes into the page's element after it is drawn (RV-18).
+    withElements('an-element-that-gets-a-link-later-is-kept-out', [
+      names(['Ada', 'Ben']), column('review', 'Review', [null, null], { links: [false, false] }),
+    ], [
+      el('m', 'badge', { words: 'Late' }, ['review', 0]),
+      el('n', 'badge', { words: 'Waiting' }, ['review', 1]),
+    ], {
+      readings: [{ elementsIn: [[0, 'review', 'm'], [1, 'review', 'n']] }], elementsIn: [[1, 'review', 'n']],
+      linkTargets: [], textRead: ['Late', 'Waiting'], refusedSaid: [true, true], warned: true,
+    }, [{ do: 'read', of: ['elementsIn'] }, { do: 'add-link', element: 'm', href: '/reviews/7' }]),
     withElements('an-element-that-goes-leaves-the-focus-on-the-part', noted(['Ada', 'Ben']), noteFields(0, 1), {
       elementsIn: [[0, 'note', 'f1']], focusOn: 'part',
     }, [...typeInTheSecond, {

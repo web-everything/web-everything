@@ -64,7 +64,9 @@ export const samples = [
   'shows an element with a link where the link is refused', 'leaves an element with nothing to say as it is',
   'calls a decoration missing', 'takes the element that names a row for decoration', 'drops a given reason beside a decoration',
   'looks for a link only at the element itself', 'shows a closed element where the link is refused',
-  'does not see a link that is refused later', 'leaves the focus nowhere when the element that had it goes',
+  'does not see a link that is refused later', 'draws no row for a record that comes later',
+  'keeps the row of a record that has gone', 'does not look again into an element that was changed',
+  'keeps an element without a link out where the link is refused', 'leaves the focus nowhere when the element that had it goes',
   'calls an image with an empty alt missing',
   'keeps the place only when records come', 'takes the record at the old place when records go',
   'pads the cells inside a page element like its own', 'fills the values inside a page element like its own',
@@ -110,7 +112,11 @@ function runElements(vector: ConformanceVector, fault: Sample | undefined, runs:
       ...(is('does not see a link that is refused later') ? { links: c.properties.links } : {}),
     },
   }));
-  const after = set && !is('leaves the elements at their old places') ? set.elements! : given;
+  // A link that the page puts into its element after the element is drawn.
+  const addedLinks = new Map((steps as unknown as { do: string; element?: string; href?: string }[])
+    .filter((one) => one.do === 'add-link').map((one) => [one.element!, one.href!]));
+  const after = (set && !is('leaves the elements at their old places') ? set.elements! : given)
+    .map((one) => (addedLinks.has(one.id) ? { ...one, kind: 'holder', href: addedLinks.get(one.id) } : one));
   const plainOf = (list: ColumnInput[]) => runPlain({
     ...vector,
     steps: [{ ...first, columns: list }, ...(set ? [{ ...set, columns: {} }] : [])],
@@ -158,8 +164,10 @@ function runElements(vector: ConformanceVector, fault: Sample | undefined, runs:
   for (const one of places) one.refused = cellOf(asGiven, one)?.refused ?? false;
   const keptOut = (one: Place) => (one.refused || is('keeps an element with a link out although its link is not refused')) && (one.element.kind === 'link'
     || (one.element.kind === 'holder' && !is('looks for a link only at the element itself'))
-    || (one.element.kind === 'closed' && !is('shows a closed element where the link is refused')))
-    && !is('shows an element with a link where the link is refused');
+    || (one.element.kind === 'closed' && !is('shows a closed element where the link is refused'))
+    || is('keeps an element without a link out where the link is refused'))
+    && !is('shows an element with a link where the link is refused')
+    && !(addedLinks.has(one.element.id) && is('does not look again into an element that was changed'));
   // A link that is given for an element is not used; a refusal is still said.
   const table = plainOf(filled(
     (one) => (keptOut(one) && is('says nothing for an element that it keeps out') ? ' '
@@ -300,12 +308,14 @@ export type Way = 'scrolls' | 'wraps' | 'opens';
 export function runVector(
   vector: ConformanceVector, fault?: Sample, runs: Runs = asTheContractSays, way: Way = 'scrolls',
 ): Record<string, unknown> {
-  if (!('elements' in (vector.steps[0] ?? {}))) return runPlain(vector, fault, runs, way).observed;
-  const observed = runElements(vector, fault, runs);
+  const draw = 'elements' in (vector.steps[0] ?? {})
+    ? (one: ConformanceVector) => runElements(one, fault, runs)
+    : (one: ConformanceVector) => runPlain(one, fault, runs, way).observed;
+  const observed = draw(vector);
   // A `read` step notes what stands there before the lists are set anew.
   const reads = (vector.steps as unknown as { do: string; of?: string[] }[]).filter((one) => one.do === 'read');
   if (!reads.length) return observed;
-  const before = runElements({ ...vector, steps: [vector.steps[0]!] } as ConformanceVector, fault, runs);
+  const before = draw({ ...vector, steps: [vector.steps[0]!] } as ConformanceVector);
   return { ...observed, readings: reads.map((one) => Object.fromEntries((one.of ?? []).map((key) => [key, before[key]]))) };
 }
 
@@ -322,6 +332,20 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     attributes: column.attributes,
     properties: { ...column.properties, ...changes[column.attributes.key] },
   }));
+  // Faults in the rows that come and go: a record is told by the text of its first column.
+  const firstColumns = steps[0]!.columns as ColumnInput[];
+  const firstNames = firstColumns[0]?.properties.values ?? [];
+  const nextNames = columns[0]?.properties.values ?? [];
+  const gone = firstNames.flatMap((value, i) => (nextNames.includes(value) ? [] : [i]));
+  if (is('draws no row for a record that comes later')) {
+    for (const column of columns) column.properties.values = column.properties.values.slice(0, firstNames.length);
+  }
+  if (is('keeps the row of a record that has gone')) {
+    columns.forEach((column, at) => {
+      const before = firstColumns[at]!.properties.values;
+      column.properties.values = [...column.properties.values, ...gone.map((i) => before[i])];
+    });
+  }
   const keys = set?.properties.keys ?? step.properties.keys;
   const readerZone = step.readerZone ?? 'UTC';
   const narrow = (step.width ?? 800) <= 320;

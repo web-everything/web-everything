@@ -282,6 +282,7 @@ export const meterSuite: ConformanceVectorSuite = {
       meters: 1, valueNow: 256, valueText: '256 GiB free', limitAt: 0.3, limitPast: true, limitSilent: true, limitLines: 1,
       text: [floor], pieces: ['limit', 'limit-text'], saidOnce: [floor, '256 GiB free'], nextAfterMeter: [floor],
       nameLacks: ['refused'], valueTextLacks: ['refused'], exposedToAt: ['bar', 'name', 'limit-text'],
+      descriptionLacks: [floor], limitPastSides: ['above', 'below'],
     }),
     limited('ceiling-is-drawn', {
       label: 'Processor', value: '71.4', max: '100', valuetext: '71.4% busy', limit: '85', 'limit-text': 'Work waits from 85%',
@@ -323,6 +324,7 @@ export const meterSuite: ConformanceVectorSuite = {
     limited('words-written-as-text',{ ...disk(), 'limit-text': '<img src=x>' }, { text: ['<img src=x>'], noElement: ['img'] }),
     limited('said-beside-hides-the-bar', { ...without(disk(), 'limit-text'), 'said-beside': 'words' }, {
       limitAt: 0.3, metersHeard: 0, notSaid: ['256 GiB free'], exposedToAt: ['name'], wordsHeard: true,
+      hiddenFromAt: ['bar'],
     }, { page: beside }),
     limited('said-beside-keeps-the-sentence', pointing, {
       limitAt: 0.3, metersHeard: 0, notSaid: ['Free disk', '256 GiB free'], exposedToAt: ['limit-text'],

@@ -47,7 +47,10 @@ const withElements = (
   attributes: Record<string, string>,
   elements: ReturnType<typeof el>[],
   expect: Record<string, unknown>,
-  after: { do: string; element?: string; words?: string; attributes?: Record<string, string>; properties?: Record<string, unknown> }[] = [],
+  after: {
+    do: string; element?: string; words?: string; href?: string; of?: string[];
+    attributes?: Record<string, string>; properties?: Record<string, unknown>;
+  }[] = [],
   properties: Record<string, unknown> = {},
   width = 800,
 ) => {
@@ -666,6 +669,12 @@ export const recordListSuite: ConformanceVectorSuite = {
       el('t', 'title', 'link', { words: title, href: '/own/7' }),
     ], { elementsShown: [], text: [title], followed: null, saysRefused: true, warned: true },
     [{ do: 'set', attributes: { 'link-refused': '' }, properties: {} }]),
+    // The refusal stands already; the link comes into the page's element after the row is drawn (RV-18).
+    withElements('an-element-that-gets-a-link-later-is-kept-out', { title: texts.title, 'link-refused': '' }, [
+      el('t', 'title', 'badge', { words: title }),
+    ], {
+      readings: [{ elementsShown: ['t'] }], elementsShown: [], text: [title], followed: null, saysRefused: true, warned: true,
+    }, [{ do: 'read', of: ['elementsShown'] }, { do: 'add-link', element: 't', href: '/own/7' }]),
     withElements('an-element-that-holds-a-link-is-kept-out-too', { title: texts.title }, [
       el('t', 'title', 'holder', { words: title, href: '/own/7' }),
     ], { elementsShown: [], text: [title], followed: null, saysRefused: true, warned: true }, [], { link: false }),

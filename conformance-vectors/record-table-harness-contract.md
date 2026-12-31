@@ -26,6 +26,8 @@ Where the cell of a `focus` step holds an element, put the focus on that element
 
 - `press`: press the element `element` with a pointer.
 - `type`: the reader types `text` in the element `element`.
+- `add-link`: the page puts the words of the element `element` into a link to `href`, inside that element, and waits
+  until the table is drawn again. The element is the same one as before.
 - `read`: note now, for `readings`, the keys named in `of`.
 
 | `kind` | The driver builds |
@@ -383,6 +385,25 @@ The case names are short for `record-table/<name>`.
 | hides a picture of the page and says its name as text | `element/a-drawing-with-a-name-is-read` | `imageNames` |
 | hides a picture of the page and says its name as text | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `imageNames` |
 | hides a picture of the page and offers the trend line in its place | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `imageNames` |
+| takes false for no link given | `element/an-element-that-gets-a-link-later-is-kept-out` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
+| drops a refused link without a word | `element/an-element-that-gets-a-link-later-is-kept-out` | `refusedSaid` |
+| draws only in the next frame | `redraw/a-record-that-is-added-gets-its-row` | `drawnInTurn` |
+| draws only in the next frame | `redraw/a-record-that-is-taken-away-loses-its-row` | `drawnInTurn` |
+| draws a change only in the next frame | `redraw/a-record-that-is-added-gets-its-row` | `drawnInTurn` |
+| draws a change only in the next frame | `redraw/a-record-that-is-taken-away-loses-its-row` | `drawnInTurn` |
+| follows a refused address by a script | `element/an-element-that-gets-a-link-later-is-kept-out` | `linkTargets` |
+| follows a refused address on a later press only | `element/an-element-that-gets-a-link-later-is-kept-out` | `linkTargets` |
+| shows an element with a link where the link is refused | `element/an-element-that-gets-a-link-later-is-kept-out` | `elementsIn` `linkTargets` `warned` |
+| looks for a link only at the element itself | `element/an-element-that-gets-a-link-later-is-kept-out` | `elementsIn` `linkTargets` `warned` |
+| draws no row for a record that comes later | `redraw/a-record-that-is-added-gets-its-row` | `rows` |
+| keeps the row of a record that has gone | `redraw/a-record-that-is-taken-away-loses-its-row` | `rows` `nowhere` |
+| keeps the row of a record that has gone | `redraw/changes-in-one-turn-are-one-redraw` | `rows` |
+| does not look again into an element that was changed | `element/an-element-that-gets-a-link-later-is-kept-out` | `elementsIn` `linkTargets` `warned` |
+| says nothing for an element that it keeps out | `element/an-element-that-gets-a-link-later-is-kept-out` | `textRead` |
+| keeps an element without a link out where the link is refused | `element/a-refused-address-does-not-come-back-in-an-element` | `elementsIn` |
+| keeps an element without a link out where the link is refused | `element/a-refused-link-does-not-come-back-in-an-element` | `elementsIn` |
+| keeps an element without a link out where the link is refused | `element/a-holder-of-a-link-is-kept-out-from-the-first-drawing` | `elementsIn` |
+| keeps an element without a link out where the link is refused | `element/an-element-that-gets-a-link-later-is-kept-out` | `readings` `elementsIn` |
 
 ## Not graded
 
@@ -418,8 +439,8 @@ reads them. Each rule below says what has no case.
 | RT-1 | `structure/a-table-with-column-and-row-headers` | |
 | RT-2 | `structure/a-table-with-column-and-row-headers`, `structure/a-hidden-caption-still-names-the-table` | a table without `caption`, which the host must give |
 | RT-3 | `structure/a-wide-table-scrolls-in-a-reachable-region`, `structure/a-table-too-wide-to-fit-scrolls-or-opens` | |
-| RT-4 | `values/every-record-in-the-order-given`, `values/a-shorter-list-gives-missing-places` | |
-| RT-5 | every case gives its input this way; `values/every-record-in-the-order-given` and `redraw/changes-in-one-turn-are-one-redraw` for when it is drawn | that no other input is read |
+| RT-4 | `values/every-record-in-the-order-given`, `values/a-shorter-list-gives-missing-places`, `redraw/a-record-that-is-added-gets-its-row`, `redraw/a-record-that-is-taken-away-loses-its-row` | |
+| RT-5 | every case gives its input this way; `values/every-record-in-the-order-given` and `redraw/changes-in-one-turn-are-one-redraw`, `redraw/a-record-that-is-added-gets-its-row`, `redraw/a-record-that-is-taken-away-loses-its-row` for when it is drawn | that no other input is read |
 | RT-6 | `values/*`, `figures/*`, `tones/the-shape-stands-in-the-state-word` | an unknown `format` word, ready text in a number column |
 | RT-7 | `structure/empty-keeps-the-headers`, `structure/empty-with-no-column` | `empty-hidden`, and the part's own words without `empty` |
 | RT-8 | `narrow/values-stay-reachable-and-said-where` | a row that opens, which a part MAY draw |

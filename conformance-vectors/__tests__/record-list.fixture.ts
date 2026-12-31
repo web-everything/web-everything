@@ -64,7 +64,8 @@ export const samples = [
   'calls a decoration missing', 'takes out a decoration', 'takes a title for decoration',
   'keeps quiet when the mark of decoration goes', 'says only of a title that it is missing',
   'looks for a link only at the element itself', 'shows a closed element where the link is refused',
-  'takes null for a refused link', 'does not take false for a refused link beside an element',
+  'does not look again into an element that was changed', 'takes null for a refused link',
+  'keeps an element without a link out where the link is refused', 'does not take false for a refused link beside an element',
   'hides a title only where the reason is the word hidden',
   'hides the value of a tile only where the reason is the word hidden',
   'does not take a refused link object beside an element', 'takes one mark of decoration for the whole place',
@@ -174,10 +175,17 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   let given = first.elements.map((one) => ({ ...one }));
   const firstRead = Object.fromEntries(first.elements.map((one) => [one.id, one.words]));
   let takenOut = false;
+  /** The elements that the page has put a link into after the row was drawn. */
+  const addedLinks = new Set<string>();
   for (const step of later) {
     if (step.do === 'reword') given = given.map((one) => (one.id === step.element ? { ...one, words: step.words } : one));
     if (step.do === 'unmark' && !is('keeps quiet when the mark of decoration goes')) {
       given = given.map((one) => (one.id === step.element ? { ...one, decoration: false } : one));
+    }
+    if (step.do === 'add-link') {
+      const { href } = step as { href?: string };
+      given = given.map((one) => (one.id === step.element ? { ...one, kind: 'holder', href } : one));
+      addedLinks.add(step.element!);
     }
     if (step.do === 'take-out' && !is('does not see that an element was taken out')) {
       given = given.filter((one) => one.id !== step.element);
@@ -199,8 +207,10 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
         : titleLink.state === 'refused' && !is('does not take a refused link object beside an element');
   const keptOut = (one: Element) => refused && one.slot === 'title' && (one.kind === 'link'
     || (one.kind === 'holder' && !is('looks for a link only at the element itself'))
-    || (one.kind === 'closed' && !is('shows a closed element where the link is refused')))
-    && !is('shows an element with a link where the link is refused');
+    || (one.kind === 'closed' && !is('shows a closed element where the link is refused'))
+    || is('keeps an element without a link out where the link is refused'))
+    && !is('shows an element with a link where the link is refused')
+    && !(addedLinks.has(one.id) && is('does not look again into an element that was changed'));
   const beside = is('shows an element beside a hidden entry');
   const shown = placed.filter((one) => !keptOut(one) && !(hidden && one.slot === 'title' && !beside)
     && !(one.kind === 'closed' && is('takes out an element it cannot read'))
@@ -941,7 +951,13 @@ function runSteps(given: ConformanceVector, fault?: Sample, kind?: RightKind): R
   if (vector.steps[0]?.do === 'render-rows') return runCurrent(vector, fault, kind);
   if (vector.steps[0].do === 'render-list') return runList(vector, fault);
   if (vector.steps[0]?.do === 'render-tile') return runTile(vector, fault);
-  return 'elements' in vector.steps[0] ? runElements(vector, fault, kind) : runRow(vector, fault, kind).observed;
+  if (!('elements' in vector.steps[0])) return runRow(vector, fault, kind).observed;
+  const observed = runElements(vector, fault, kind);
+  // A `read` step notes what stands there before anything is changed.
+  const reads = (vector.steps as unknown as { do: string; of?: string[] }[]).filter((one) => one.do === 'read');
+  if (!reads.length) return observed;
+  const before = runElements({ ...vector, steps: [vector.steps[0]!] } as ConformanceVector, fault, kind);
+  return { ...observed, readings: reads.map((one) => Object.fromEntries((one.of ?? []).map((key) => [key, before[key]]))) };
 }
 
 /** Where `end` stands (RL-13). A character is taken to be 8 pixels wide; a driver measures. */
