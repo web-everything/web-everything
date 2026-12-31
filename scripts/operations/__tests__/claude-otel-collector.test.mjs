@@ -5,10 +5,10 @@
  * — no mocked transport for that one, since the whole point of this file is "does a real POST body get
  * parsed and stored," and `node:http`/`fetch` are both already real in this test runtime.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { rmSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { connect } from 'node:net';
+import { connect, Server } from 'node:net';
 import { networkInterfaces } from 'node:os';
 import {
   parseOtlpAttributes, parseOtlpMetricsExport, otelSampleToRecord, claudeOtelDayKey,
@@ -201,6 +201,26 @@ describe('startOtelCollectorServer — real HTTP round trip on an ephemeral port
     try {
       for (const { address } of addresses.filter((a) => !a.internal && a.family === 'IPv4')) expect(await reaches(address, port)).toBe(false);
     } finally { await close(); }
+  });
+
+  it.each(['EADDRNOTAVAIL', 'EAFNOSUPPORT'])('keeps IPv4 and says so once on a machine without IPv6 (%s)', async (code) => {
+    const listen = Server.prototype.listen;
+    const spy = vi.spyOn(Server.prototype, 'listen').mockImplementation(function (options, ...rest) {
+      if (options?.host !== '::1') return listen.call(this, options, ...rest);
+      queueMicrotask(() => this.emit('error', Object.assign(new Error(code), { code })));
+      return this;
+    });
+    const store = createMemoryOtelStore(), lines = [];
+    try {
+      const { servers, port, close } = await startOtelCollectorServer({ port: 0, store, log: (line) => lines.push(line) });
+      try {
+        expect(servers.map((s) => s.address().address)).toEqual(['127.0.0.1']);
+        expect(lines).toEqual(['claude-otel-collector: no IPv6 loopback on this machine, listening on IPv4 only']);
+        const res = await fetch(`http://127.0.0.1:${port}/v1/logs`, { method: 'POST', body: '{}' });
+        expect(res.status).toBe(200);
+      } finally { await close(); }
+      expect(await reaches('127.0.0.1', port)).toBe(false);
+    } finally { spy.mockRestore(); }
   });
 
   it.runIf(hasV6)('fails, and keeps nothing open, when one of the two addresses is taken', async () => {
