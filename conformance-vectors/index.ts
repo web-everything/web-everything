@@ -29,6 +29,7 @@ export { codeViewSuite } from './code-view.vectors.js';
 export { dialogSuite } from './dialog.vectors.js';
 export { popoverSuite } from './popover.vectors.js';
 export { analyticsSuite } from './analytics.vectors.js';
+export { appShellSuite } from './app-shell.vectors.js';
 export { reliabilitySuite } from './reliability.vectors.js';
 export { webthemeSuite } from './webtheme.vectors.js';
 export { timeTrackSuite } from './time-track.vectors.js';
@@ -105,6 +106,7 @@ import { codeViewSuite } from './code-view.vectors.js';
 import { dialogSuite } from './dialog.vectors.js';
 import { popoverSuite } from './popover.vectors.js';
 import { analyticsSuite } from './analytics.vectors.js';
+import { appShellSuite } from './app-shell.vectors.js';
 import { reliabilitySuite } from './reliability.vectors.js';
 import { webthemeSuite } from './webtheme.vectors.js';
 import { timeTrackSuite } from './time-track.vectors.js';
@@ -165,6 +167,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   dialogSuite,
   popoverSuite,
   analyticsSuite,
+  appShellSuite,
   reliabilitySuite,
   webthemeSuite,
   timeTrackSuite,

@@ -149,25 +149,127 @@
         {
           "kind": "class",
           "name": "AppShellElement",
-          "description": "Chrome layout primitive that frames a page: a (sticky) header with a brand lockup and a header-controls region, an optional nav landmark, the main content region (preceded by a skip link), and an optional footer. Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C). Packaged as the persistent light-DOM `<we-app-shell>` custom element (#1617, B-mechanism per block-standard §7) whose reactive `config` property re-renders the shell; with `slotMain` it projects the element's authored light-DOM children into `<main>` (a real `<slot>` only projects in shadow DOM).",
+          "description": "The frame of a page: a header with the brand and the page's own controls, the navigation beside the content or in the header when wide and in a drawer when narrow, the content region (reached by a skip link), and an optional footer. The page gives its parts in the slots `brand`, `controls`, `nav`, `footer` and the content; the property `config` (finished nodes) stays as the older way, and the slots win over it. Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C). Packaged as the persistent light-DOM `<we-app-shell>` custom element (#1617, B-mechanism per block-standard §7) whose reactive `config` property re-renders the shell; with `slotMain` it projects the element's authored light-DOM children into `<main>` (a real `<slot>` only projects in shadow DOM).",
+          "customElement": true,
+          "tagName": "we-app-shell",
+          "attributes": [
+            {
+              "name": "narrow-below",
+              "type": {
+                "text": "number"
+              },
+              "description": "Below this width of the window, in CSS pixels, the navigation goes away from the side into a drawer. A value that is no number counts as the default, and the developer is warned (AS-3).",
+              "default": "800"
+            },
+            {
+              "name": "nav-place",
+              "type": {
+                "text": "string"
+              },
+              "description": "Where the navigation stands when wide: `side` or `header`. Another word counts as `side`, and the developer is warned (AS-3).",
+              "default": "side"
+            },
+            {
+              "name": "nav-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the button that opens the navigation when narrow, and the title of its drawer; \"Menu\" in the page's language without it (AS-3)."
+            },
+            {
+              "name": "scroll-header",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The header scrolls away with the page instead of staying at the top (AS-5).",
+              "default": "false"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "config",
+              "privacy": "public",
+              "type": {
+                "text": "AppShellConfig"
+              },
+              "description": "The older way: brand, header controls, navigation, content and footer as finished nodes. Setting it again redraws the shell. Where the page also uses a named slot, the slots win and the developer is warned (AS-1)."
+            }
+          ],
+          "slots": [
+            {
+              "name": "brand",
+              "description": "The brand in the header."
+            },
+            {
+              "name": "controls",
+              "description": "The page's own controls in the header."
+            },
+            {
+              "name": "nav",
+              "description": "The navigation; it is a navigation landmark itself."
+            },
+            {
+              "name": "",
+              "description": "The content of the page (default slot)."
+            },
+            {
+              "name": "footer",
+              "description": "The footer; without it there is none."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "skip",
+              "description": "The skip link."
+            },
+            {
+              "name": "header",
+              "description": "The page's header."
+            },
+            {
+              "name": "brand",
+              "description": "The place of the brand."
+            },
+            {
+              "name": "controls",
+              "description": "The place of the header controls."
+            },
+            {
+              "name": "menu",
+              "description": "The button that opens the navigation when narrow."
+            },
+            {
+              "name": "nav",
+              "description": "The place of the navigation."
+            },
+            {
+              "name": "main",
+              "description": "The content region."
+            },
+            {
+              "name": "footer",
+              "description": "The footer."
+            }
+          ],
           "x-webeverything": {
             "webStandards": {
               "landmarkRoles": {
                 "status": "WAI-ARIA",
                 "pattern": "header / nav / main / footer landmark elements structure the page for assistive technology",
-                "adoption": "App Shell emits native <header>, <nav aria-label>, <main>, <footer> landmark regions",
+                "adoption": "App Shell emits the header, main and footer landmarks; the navigation landmark is what the page puts into `nav`",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/HTML/Element/main"
               },
               "skipLink": {
                 "status": "WCAG 2.4.1",
                 "pattern": "A skip link as the first focusable element lets keyboard users bypass repeated chrome",
-                "adoption": "App Shell renders a skip link targeting the focusable <main> region",
+                "adoption": "App Shell renders a skip link that moves the focus to the content region, which is no stop for Tab",
                 "reference": "https://www.w3.org/WAI/WCAG21/Techniques/general/G1"
               },
               "positionSticky": {
                 "status": "Baseline",
                 "pattern": "position: sticky pins the header to the top on scroll without JavaScript",
-                "adoption": "Sticky header is the default; opt out via config",
+                "adoption": "Sticky header is the default; opt out with `scroll-header` or through config",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/CSS/position"
               }
             },
