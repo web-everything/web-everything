@@ -1,4 +1,5 @@
 import { beforeEach, afterEach, afterAll, expect } from 'vitest';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
 import { syncBuiltinESMExports } from 'node:module';
@@ -15,7 +16,7 @@ import { KEEPALIVE_ANCHOR_ENV, killKeepAlives } from './scripts/lib/test-keepali
 // explicitly or mocks node:os itself to opt into disk evidence.
 const realUserInfo = os.userInfo.bind(os);
 // Unique per test file (this setup runs once per file) and never pre-created; removed in afterAll below.
-const TEST_HOMEDIR = join(tmpdir(), `we-test-home-${process.pid}-${Math.random().toString(36).slice(2)}`);
+const TEST_HOMEDIR = join(tmpdir(), `we-test-home-${process.pid}-${randomUUID()}`);
 os.userInfo = ((...args: unknown[]) => ({ ...(realUserInfo as (...a: unknown[]) => object)(...args), homedir: TEST_HOMEDIR })) as typeof os.userInfo;
 syncBuiltinESMExports();
 
