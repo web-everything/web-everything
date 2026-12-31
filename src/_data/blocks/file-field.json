@@ -1,6 +1,7 @@
 {
   "id": "file-field",
   "name": "File Field",
+  "exports": ["FileFieldElement"],
   "status": "draft",
   "type": "Component",
   "summary": "Files as a field of a form: the platform's own <input type=\"file\"> with a label, help, an error, the names of what is chosen, a button to take it away and a check of kind and size (not built yet). With as=\"button\" it is one button, for a page that takes the file at once. The page's rules FF-1 to FF-8 hold. The part opens, reads and sends no file. A zone for dropping files is the Data Transfer block.",

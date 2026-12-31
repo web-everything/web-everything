@@ -19,6 +19,7 @@ export const samples = [
   'says missing in English on every page', 'says nothing of a missing choice', 'leaves disabled choices usable',
   'sends the choice of a disabled group', 'forgets the choice when disabled',
   'does not warn about readonly', 'lets readonly stop a choice', 'sends the value under another name',
+  'sends the choice twice',
   'sends nothing for a choice', 'sends an empty text when nothing is on', 'moves the focus when words change',
   'loses the choice when words change', 'keeps the old label of the group', 'focuses the first choice always',
   'focuses the first choice though it is off', 'says an invalid group is valid', 'says that the check passes',
@@ -465,13 +466,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     visible(g).filter((d) => when && d.help !== undefined).map((d) => [d.label, d.help]),
   );
   const sent = () => {
-    const out: Record<string, string> = {};
+    const out: Record<string, string | string[]> = {};
     if (spec.forms === 'none') return out;
     groups.forEach((g) => {
       const name = attr(g, 'name');
       if (!name || (disabled(g) && !is('sends the choice of a disabled group'))) return;
       const key = is('sends the value under another name') ? 'value' : name;
-      if (g.on !== null && !is('sends nothing for a choice')) out[key] = g.on;
+      if (g.on !== null && !is('sends nothing for a choice')) out[key] = is('sends the choice twice') ? [g.on, g.on] : g.on;
       else if (g.on === null && is('sends an empty text when nothing is on')) out[key] = '';
     });
     return out;

@@ -1044,6 +1044,9 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('slider-start-between-two-steps', [slider({ step: '10', value: '37' })], {
       value: 40, sent: { volume: '40' },
     }),
+    field('slider-with-decimals-reaches-its-end', [slider({ min: '0', max: '0.3', step: '0.1', value: '0.3' })], {
+      value: 0.3, thumbAt: 1, sent: { volume: '0.3' },
+    }),
     field('slider-page-sets-outside-and-between', [
       slider({ step: '10' }), setNumber(150), read('value'), setNumber(-50), read('value'), setNumber(37),
     ], { readings: [{ value: 100 }, { value: 0 }], value: 40, events: [] }),

@@ -4295,9 +4295,9 @@
       "exports": [
         {
           "kind": "js",
-          "name": "FileField",
+          "name": "FileFieldElement",
           "declaration": {
-            "name": "FileField",
+            "name": "FileFieldElement",
             "module": "@frontierui/blocks/file-field/index.ts"
           }
         }
@@ -6979,9 +6979,9 @@
       "exports": [
         {
           "kind": "js",
-          "name": "RadioGroup",
+          "name": "RadioGroupElement",
           "declaration": {
-            "name": "RadioGroup",
+            "name": "RadioGroupElement",
             "module": "@frontierui/blocks/radio-group/index.ts"
           }
         }
@@ -10870,9 +10870,9 @@
               "name": "valueText",
               "privacy": "public",
               "type": {
-                "text": "string | ((value: number) => string)"
+                "text": "string | ((value: number) => string) | null"
               },
-              "description": "The words for the value, a text or a function from the value to a text. Setting it, also to the same function, asks for the words again."
+              "description": "The words for the value, a text or a function from the value to a text; `null` takes them away, and the number is told again. Setting it, also to the same function, asks for the words again."
             },
             {
               "kind": "field",

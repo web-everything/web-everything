@@ -221,7 +221,7 @@ the page wrote the tooltip.
 | does not open when the pointer rests | `words-longer-than-the-window` | `readings` |
 | closes although the pointer is there | `words-longer-than-the-window` | `seen` |
 | makes the tooltip a stop for Tab | `words-longer-than-the-window` | `focused` |
-| makes a tooltip that scrolls a stop for Tab | `words-longer-than-the-window` | `readings` `focused` |
+| makes a tooltip that scrolls a stop for Tab | `words-longer-than-the-window` | `focused` |
 | does not open when the pointer rests | `pressed-while-the-focus-stays` | `seen` |
 | does not open when the pointer rests | `pressed-while-the-pointer-stays` | `readings` |
 | does not open for the keyboard | `pressed-while-the-focus-stays` | `readings` |

@@ -78,7 +78,7 @@ export const samples = [
   'makes a slider required', 'calls a required slider wrong', 'lets readonly stop a slider',
   'draws the thumb away from the value', 'reads the value of a slider as text',
   'starts a slider without a value at its min', 'starts a slider without a value at 50',
-  'keeps a value outside the limits', 'keeps a value between two steps',
+  'keeps a value outside the limits', 'keeps a value between two steps', 'loses the last step of a slider with decimals',
   'cuts a value to the limit of before', 'does not show the words',
   'tells the number though the page gives words', 'shows the number though the page gives words',
   'tells nothing without words', 'shows nothing without words', 'keeps the words that were taken away',
@@ -565,8 +565,10 @@ function makeField(vector: ConformanceVector, first: Step, spec: Spec, fault?: S
     const off = as.free && (out < min || out > max);
     if (!off && !as.loose && !is('keeps a value between two steps')) {
       out = min + Math.round((out - min) / step) * step;
-      if (out > max) out -= step;
-      out = rounded(out, Math.max(decimals(step), decimals(min)));
+      const places = Math.max(decimals(step), decimals(min));
+      if (!is('loses the last step of a slider with decimals')) out = rounded(out, places);
+      if (out > max) out = rounded(out - step, places);
+      out = rounded(out, places);
     }
     return out;
   };

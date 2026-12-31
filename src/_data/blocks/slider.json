@@ -18,7 +18,7 @@
   ],
   "properties": [
     { "name": "value", "type": "number", "description": "The number that is on, never empty. Setting it sends no event." },
-    { "name": "valueText", "type": "string | ((value: number) => string)", "description": "The words for the value, a text or a function from the value to a text. Setting it, also to the same function, asks for the words again." },
+    { "name": "valueText", "type": "string | ((value: number) => string) | null", "description": "The words for the value, a text or a function from the value to a text; `null` takes them away, and the number is told again. Setting it, also to the same function, asks for the words again." },
     { "name": "validity", "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
     { "name": "checkValidity", "kind": "method", "description": "The input's own check." },
     { "name": "reportValidity", "kind": "method", "description": "The input's own check, reported to the reader." }

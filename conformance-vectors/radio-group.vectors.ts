@@ -140,9 +140,9 @@ export const radioGroupSuite: ConformanceVectorSuite = {
       valid: true, checkPasses: true, submits: true,
     }),
     field('disabled-later', [
-      group({ value: 'b' }), focus, read('focused', 'sent'), leave, change({ disabled: true }), tab, choose('Cherry'),
+      group({ value: 'b' }), focus, read('focused', 'sent'), leave, change({ disabled: true }), tab, read('focused'), choose('Cherry'),
     ], {
-      readings: [{ focused: 'Banana', sent: { fruit: 'b' } }], sent: {}, focused: 'after', value: 'b', events: [],
+      readings: [{ focused: 'Banana', sent: { fruit: 'b' } }, { focused: 'after' }], sent: {}, value: 'b', events: [],
     }),
     field('read-only-warns', [group(), read('warned', 'value'), change({ readonly: true }), choose('Banana')], {
       readings: [{ warned: false, value: null }], warned: true, value: 'b',

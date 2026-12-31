@@ -113,8 +113,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const scrolls = (t: Held) => page.width === 'narrow' && page.textSize === 'large' && t.words.length > 2000;
   // A part with a fault that makes a tooltip a stop draws its box right after the control, in the order of `Tab`.
   const stopsInOrder = () => [
-    ...(is('makes a tooltip that scrolls a stop for Tab') && open.some(scrolls) ? ['tooltip'] : []),
-    ...controls.flatMap((c) => (is('makes the tooltip a stop for Tab') && tipOf(c.id) ? [c.id, 'tooltip'] : [c.id])),
+    ...controls.flatMap((c) => {
+      const tip = tipOf(c.id);
+      const stop = is('makes the tooltip a stop for Tab') ? tip !== undefined
+        : is('makes a tooltip that scrolls a stop for Tab') && open.some((t) => t === tip && scrolls(t));
+      return stop ? [c.id, 'tooltip'] : [c.id];
+    }),
     'after',
   ];
 

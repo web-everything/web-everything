@@ -417,7 +417,7 @@ const isSpellingSuite = {
     {
       id: 'webdirectives-ssr/if/address-kept',
       description:
-        'The four schemes and every address without a scheme are kept, written as they are and escaped once. ' +
+        'The four schemes and an address without a scheme are kept, unless the address holds a login. What is kept is written as it is and escaped once. ' +
         'A colon after `/`, `?` or `#` makes no scheme, and a reference in the data is text.',
       input:
         '<template is="if" condition="show"><a href="{{a}}">go</a><a href="{{b}}">go</a><a ' +
