@@ -908,6 +908,14 @@ describe('a queue run that merge-gate held only while waiting for the red team l
     expect(holds([redGate(groupLog(NO_RESULT))])).toBe(false);
     expect(holds([redGate(groupLog(NO_RESULT, NO_RESULT))])).toBe(false);
   });
+  it('keeps a companion with its own blocking row missing from the final held list', () => {
+    const log = groupLog(NO_RESULT, NO_RESULT).replace(`held: #${pr}, #77`, 'held: #77');
+    expect(holds([redGate(log)])).toBe(true);
+  });
+  it('keeps the hold for a log with two final HOLD lines', () => {
+    const log = `${waitLog()}\n${TS} merge-gate: HOLD — held: #${pr}`;
+    expect(holds([redGate(log)])).toBe(true);
+  });
   it('keeps a companion held when another member has an open break', () => {
     expect(holds([redGate(groupLog('post-accept red team confirmed a break requiring send-back'))])).toBe(true);
   });

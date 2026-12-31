@@ -29,7 +29,9 @@ import { planReconcile } from '../../conveyor/reconcile-core.mjs';
 const countingRule = vi.hoisted(() => ({ on: false }));
 vi.mock('../../lib/red-team-result-counts.mjs', async original => {
   const real = await original();
-  return { ...real, uncountedRedTeamResult: (...args) => (countingRule.on ? real.uncountedRedTeamResult(...args) : null) };
+  return { ...real,
+    uncountedRedTeamResult: (...args) => (countingRule.on ? real.uncountedRedTeamResult(...args) : null),
+    hasEditedTrustedComment: (...args) => (countingRule.on ? real.hasEditedTrustedComment(...args) : false) };
 });
 vi.mock('../../lib/github-app-identity.mjs',async original => ({ ...await original(), readBotLogins: () => ['web-everything', 'web-everything[bot]', 'plateau-merger'] }));
 const { readFileSync: readRollbackBody } = await vi.importActual('node:fs');
@@ -652,21 +654,24 @@ describe('cleared-head carry (#7675)', () => {
     const cases = [
       ['carries an unedited result of the red team app', 'web-everything', ids => ids, true],
       ['refuses an edited result', 'web-everything', ids => ids.filter(id => id !== 'IC_result'), false],
+      ['refuses a trusted comment edited to erase its result', 'web-everything', ids => ids.filter(id => id !== 'IC_erased'), false],
       ['refuses a result of unknown edit history', 'web-everything', () => undefined, false],
       ['refuses the operator account', 'chalbert', ids => ids, false],
       ['refuses another app', 'plateau-merger', ids => ids, false],
     ];
     it.each(cases)('rebase carry %s', (_, login, unedited, carried) => {
       const io = fixture(), ids = ['IC_accept', 'IC_result', 'IC_gate'];
-      const comments = [trusted(`<!-- reviewed-sha: ${a} -->`), by(login, trusted(clearA)), trusted(gateA)]
-        .map((c, i) => ({ ...c, id: ids[i] }));
-      io.readCarryEvidence = () => ({ headSha: b, comments, unedited: unedited(ids) });
+      const comments = [{ ...trusted('replaced body'), id: 'IC_erased' },
+        ...[trusted(`<!-- reviewed-sha: ${a} -->`), by(login, trusted(clearA)), trusted(gateA)]
+          .map((c, i) => ({ ...c, id: ids[i] }))];
+      io.readCarryEvidence = () => ({ headSha: b, comments, unedited: unedited(comments.map(c => c.id)) });
       expect(run(io).outcome === 'carried').toBe(carried);
       expect(io.postCarryComment).toHaveBeenCalledTimes(carried ? 1 : 0);
     });
     it.each(cases)('cleared-head carry %s', (_, login, unedited, carried) => {
       const io = clearedFixture();
-      const comments = thread().map(c => (c.id === 'IC_advisory' ? by(login, { ...c, id: 'IC_result' }) : c));
+      const comments = [{ ...trusted('replaced body'), id: 'IC_erased' },
+        ...thread().map(c => (c.id === 'IC_advisory' ? by(login, { ...c, id: 'IC_result' }) : c))];
       io.readCarryEvidence = vi.fn(() => ({ headSha: b, comments, unedited: unedited(comments.map(c => c.id)) }));
       if (!carried) return normal(io);
       expect(run(io)).toMatchObject({ outcome: 'carried', via: 'cleared-head' });

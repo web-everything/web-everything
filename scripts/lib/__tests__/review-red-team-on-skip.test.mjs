@@ -2987,6 +2987,16 @@ describe('daemon rows without formal reviews', () => {
     noCarry(o);
   });
 
+  it('does not publish a carry past a break edited to name no result after planning', () => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0];
+    raw.comments.forEach((c, i) => { c.id = `IC_${i}`; });
+    expect(planned(o)).toBe('carry');
+    const erased = { ...oldResult(raw), id: 'IC_erased', body: 'replaced body' };
+    o.readComments = () => [erased, ...raw.comments];
+    o.readUnedited = () => raw.comments.map(c => c.id);
+    noCarry(o);
+  });
+
   it('counts an unreadable policy as a break when carrying "not required"', () => {
     const o = daemonOptions(5929), raw = o.rawPrs[0];
     raw.comments.unshift(oldResult(raw));
