@@ -42,6 +42,46 @@ function draw(list, jobs) {
   }));
 }
 {% endhighlight %}
+<p>A connection (<a href="#ls-10">LS-10</a>). The line says how it stands. The time of the last change stands beside the line, never in its text. The page waits five seconds before it says that the connection is lost:</p>
+{% highlight "html" %}
+<p>
+  <we-status-line id="link" text="Connecting" tone="neutral">Connecting</we-status-line>
+  <span id="changed" hidden>Changed <we-relative-time past></we-relative-time></span>
+  <button type="button" id="again" hidden>Try again</button>
+</p>
+<script type="module">
+  const line = document.getElementById('link');
+  const changed = document.getElementById('changed');
+  const again = document.getElementById('again');
+  const show = (words, tone) => {
+    line.setAttribute('text', words);
+    line.setAttribute('tone', tone);
+  };
+  /* The address is written by the page. */
+  const source = new EventSource('/events');
+  let waiting;
+  source.addEventListener('open', () => {
+    clearTimeout(waiting);
+    waiting = undefined;
+    show('Live', 'success');
+  });
+  source.addEventListener('error', () => {
+    if (source.readyState === EventSource.CLOSED) {
+      clearTimeout(waiting);
+      show('Off', 'neutral');
+      again.hidden = false;
+      return;
+    }
+    /* Each try that fails comes here. One wait is started, and the words stay between tries. */
+    waiting ??= setTimeout(() => show('Connection lost, trying again', 'warning'), 5000);
+  });
+  source.addEventListener('message', () => {
+    changed.querySelector('we-relative-time').setAttribute('datetime', new Date().toISOString());
+    changed.hidden = false;
+  });
+  again.addEventListener('click', () => location.reload());
+</script>
+{% endhighlight %}
 
 <h3 id="status-line-rules">Rules</h3>
 <p><a href="/blocks/badge/#pp-3">PP-3</a> and <a href="/blocks/badge/#pp-5">PP-5</a> hold, on light and dark pages. Long words wrap: they never make the page scroll sideways and are seen whole. The rules are for <code>we-status-line</code>.</p>
@@ -55,6 +95,18 @@ function draw(list, jobs) {
   <li id="ls-7"><strong>LS-7 Polite.</strong> A status line never speaks at once, also while something else is said. What must be heard at once, or must stay until it is read, is a <a href="/blocks/notification/">notification</a>.</li>
   <li id="ls-8"><strong>LS-8 Without script</strong> the words inside the tag are seen. A page that needs the line without script puts them there.</li>
   <li id="ls-9"><strong>LS-9 Modal dialogs.</strong> A line inside an open modal dialog is said from a region inside that dialog. A line behind the dialog waits until it has closed, and then says the latest words only, also when the dialog stands in a shadow tree or was opened from inside another part.</li>
+  <li id="ls-10"><strong>LS-10 A connection.</strong> A page that shows how a connection stands writes that as the line's text, in words for the reader, such as <em>Connecting</em>, <em>Live</em>, <em>Connection lost, trying again</em>, <em>Off</em> or <em>Sample data</em>. The line takes <code>tone</code>, one of the tone words of <a href="/blocks/record-table/#rv-5">RV-5</a>; for a connection <code>neutral</code>, <code>success</code> or <code>warning</code>. It draws the shared sign of that tone beside the words, the one that a <a href="/blocks/color-key/#ck-2">Color Key</a> shows for a <code>glyph</code>, so that two states are never told apart by colour alone. The words say the state, so the sign is told to nobody. Any other word gives no tone and no sign, and the developer is warned; once per page for the same word is enough. A line with no text draws no sign. A changed <code>tone</code> with the same words says nothing, and words that wait stay as they are; a change of the text and the tone together says the words once.
+    <p>What is said is that the connection was lost, and after that, that it is back. <em>Connecting</em> at the start isn't said (<a href="#ls-3">LS-3</a>).</p>
+    <p>The line cannot know the connection. These are the page's duty:</p>
+    <ul>
+      <li>It waits some seconds, for example five, before it writes that the connection is lost, so that a shorter loss changes nothing and says nothing.</li>
+      <li>Once lost, the text stays <em>Connection lost, trying again</em> until the connection is live again or given up. <em>Connecting</em> does not come between the tries.</li>
+      <li>It keeps the time out of the text. <em>Changed 2 min ago</em> stands beside the line as <a href="/blocks/relative-time/">relative time</a>; in the line's text it would be said again each minute.</li>
+      <li><em>Live</em> means that the connection stands, not that the data are new. How old they are is said at the data (<a href="/blocks/data-state/">data state</a>). When the connection is lost, the data stay on the page, and that line says how old they are.</li>
+      <li>Where nothing is sent to this site, that is another reason than a lost connection: nobody tries again there, and the page does not say that it does.</li>
+      <li>A button <em>Try again</em> is the page's own and stands after the line.</li>
+    </ul>
+  </li>
 </ul>
 <p>Not covered: several lines that are to be heard as one message, a history of what was said, sounds, and how long a message stays on the page.</p>
 

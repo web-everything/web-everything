@@ -130,6 +130,10 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
     spoken('error/window-held',
       [send(0, 'error', 'Not saved', 'save'), count(100), send(100, 'error', 'Offline', 'net')],
       ['Not saved', 'Offline', '3 results'], { notAfter: { 'Not saved': 150, '3 results': 1300 } }),
+    // A name that somebody typed is said as it stands; it never becomes an element.
+    spoken('text/markup-is-said-as-words', [
+      count(0, '3 results for <b>milk</b> &amp; <i>'), commit(0, '<img src="x"> dropped', 'a'), send(1500, 'error', '<p>Not saved'),
+    ], ['3 results for <b>milk</b> &amp; <i>', '<img src="x"> dropped', '<p>Not saved']),
     spoken('text/empty-with-no-tag-does-nothing',
       [count(0), send(0, 'move', 'Milk at 2'), count(500, '5 results'), send(700, 'move', ''), send(700, 'count', '')],
       ['3 results', 'Milk at 2', '5 results']),

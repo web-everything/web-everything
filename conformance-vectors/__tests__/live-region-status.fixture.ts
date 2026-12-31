@@ -70,8 +70,13 @@ export const samples = [
   'does not cancel an event that replaces a waiting one', 'cancels only the first event it takes',
   'takes only an event that can be cancelled',
   'gives a newer text the language of the one it replaces', 'cancels only the events of counts',
+  'reads a message as markup',
 ] as const;
 export type Sample = (typeof samples)[number];
+
+/** What is left to read of a text that was taken for markup. */
+const withoutTags = (text: string): string =>
+  text.split('<').map((part, i) => (i === 0 ? part : part.slice(part.indexOf('>') + 1))).join('');
 
 interface Message { kind: string; message: string; tag?: string; atMs: number; lang?: string; cancelable?: false }
 /** `lang` is the mark that the region carries for the text; absent: none. */
@@ -266,7 +271,8 @@ export function announce(
     mark = fault === 'does not mark a message that has a language' ? undefined
       : fault === 'leaves the mark on the next message' ? next.lang ?? mark
         : fault === 'gives a waiting message the language of the latest one' ? latest : next.lang;
-    said.push({ atMs: now, message: next.message, ...(mark === undefined ? {} : { lang: mark }) });
+    const asSaid = fault === 'reads a message as markup' ? withoutTags(next.message) : next.message;
+    said.push({ atMs: now, message: asSaid, ...(mark === undefined ? {} : { lang: mark }) });
     if (next.tag !== undefined) written.set(next.tag, next.message);
     const textsStay = fault !== 'drops a count or loading message that is passed';
     const errorsStay = fault !== 'keeps only the latest error';
