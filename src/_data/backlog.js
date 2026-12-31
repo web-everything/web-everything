@@ -394,11 +394,16 @@ function derive(text, { isReport = false } = {}) {
   };
 }
 
-function loadReport(relPath) {
+function loadReport(relPath, file) {
   const p = join(ROOT, normalizeRelatedReport(relPath));
   if (!existsSync(p)) return null;
-  const { content } = matter(readFileSync(p, 'utf8')); // reports have no frontmatter
-  return derive(content, { isReport: true });
+  // A report that cannot be read stops the load on purpose: nothing that judges cards may pass while one is missing.
+  try {
+    const { content } = matter(readFileSync(p, 'utf8')); // reports have no frontmatter
+    return derive(content, { isReport: true });
+  } catch (err) {
+    throw new Error(`backlog/${file} shows ${relPath}, which cannot be read: ${err.reason || err.message}`, { cause: err });
+  }
 }
 
 // #4166 — the loader body, factored out from the default export so a SCOPED caller (below) can hand it an
@@ -444,7 +449,7 @@ function buildBacklog(fileNames) {
       // Own markdown body wins; else mirror the related report; else nothing.
       const src = ownBody
         ? derive(ownBody)
-        : (typeof data.relatedReport === 'string' ? loadReport(data.relatedReport) : null) || {};
+        : (typeof data.relatedReport === 'string' ? loadReport(data.relatedReport, file) : null) || {};
 
       const reportDate = typeof data.relatedReport === 'string'
         ? (data.relatedReport.match(/(\d{4}-\d{2}-\d{2})/) || [])[1]
