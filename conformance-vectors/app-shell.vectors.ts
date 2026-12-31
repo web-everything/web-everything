@@ -268,6 +268,9 @@ export const appShellSuite: ConformanceVectorSuite = {
     frame('a-link-target-is-not-under-the-header', [render(), press('to-part')], {
       underHeader: false, headerStays: true,
     }),
+    frame('the-focus-after-a-link-is-not-under-the-header', [render(), press('to-part'), focusOn('upper')], {
+      focused: 'upper', underHeader: false, headerStays: true,
+    }),
     frame('the-page-gets-its-scroll-padding-back', [
       render({}, { partLater: true, scrollPadding: '12px' }), read('rootPadding'), addPart, read('headerStays'),
       removePart,

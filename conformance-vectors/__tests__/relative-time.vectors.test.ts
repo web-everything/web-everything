@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { relativeTimeSuite } from '../relative-time.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
 import { conformanceSuites } from '../index.js';
-import { germanWords, runVector, samples, type OwnWords, type Sample } from './relative-time.fixture.js';
+import { germanWords, runVector, samples, unfitWords, type OwnWords, type Sample } from './relative-time.fixture.js';
 
 const short = (id: string) => id.replace('relative-time/time/', '');
 const cases = relativeTimeSuite.vectors;
@@ -119,6 +119,25 @@ describe('the relative time on the model', () => {
   it('a right part with other German words of its own passes every case', () => {
     const other = { underMinute: 'keine Minute', notKnown: 'unbekannt' };
     expect(cases.filter((v) => broken(v, runVector(v, undefined, other), other).length > 0).map((v) => short(v.id))).toEqual([]);
+  });
+
+  it.each([
+    ['the model has', germanWords, []],
+    ['another part has', { underMinute: 'keine Minute', notKnown: 'unbekannt' }, []],
+    ['hold those letters inside a word', { underMinute: 'Bananenminute', notKnown: 'unbekannt' }, []],
+    ['lack one', { underMinute: 'keine Minute' }, ['notKnown']],
+    ['are empty', { underMinute: '', notKnown: ' ' }, ['underMinute', 'notKnown']],
+    ['are no text', { underMinute: 0, notKnown: 'unbekannt' }, ['underMinute']],
+    ['are a dash', { underMinute: 'keine Minute', notKnown: '\u2014' }, ['notKnown']],
+    ['are a hyphen', { underMinute: 'keine Minute', notKnown: '-' }, ['notKnown']],
+    ['are the English for under a minute', { underMinute: 'Under a minute', notKnown: 'unbekannt' }, ['underMinute']],
+    ['are the English for not known', { underMinute: 'keine Minute', notKnown: 'not known' }, ['notKnown']],
+    ['are the English of the other', { underMinute: 'not known', notKnown: 'unbekannt' }, ['underMinute']],
+    ['do not differ', { underMinute: 'unbekannt', notKnown: 'unbekannt' }, ['underMinute', 'notKnown']],
+    ['hold a digit', { underMinute: 'unter 1 Minute', notKnown: 'unbekannt' }, ['underMinute']],
+    ['hold NaN', { underMinute: 'NaN Minuten', notKnown: 'unbekannt' }, ['underMinute']],
+  ] as const)('own German words that %s', (_, given, unfit) => {
+    expect(unfitWords(given)).toEqual(unfit);
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {

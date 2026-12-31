@@ -59,7 +59,7 @@ export const samples = [
   'tells the button as open after Escape', 'tells the button as open after a link',
   'leaves the focus out of sight when nothing else is in sight', 'leaves the focus nowhere when nothing is in sight',
   'keeps its scroll padding when the header starts to scroll',
-  'lets the header cover the focus when it stays again', 'takes the last thing in sight for the focus',
+  'lets the header cover the focus when it stays again', 'lets the header cover the focus once a link was followed', 'takes the last thing in sight for the focus',
   'does not measure when the window grows',
 ] as const;
 export type Sample = (typeof samples)[number];
@@ -99,6 +99,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let scrolled = false;
   let targetUnder = false;
   let focusUnder = false;
+  let followed = false;
   let skipWasSeen = false;
   let historyAdded = 0;
   let visits = 0;
@@ -380,6 +381,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       case 'headerStays': return stays();
       case 'underHeader': return stays() && ((focusUnder && is('lets the header cover the focus'))
         || (targetUnder && is('lets the header cover a link target'))
+        || (followed && is('lets the header cover the focus once a link was followed'))
         || (focusUnder && scrolledAway && is('lets the header cover the focus when it stays again')));
       case 'rootPadding': return padding();
       case 'switches': return switches;
@@ -499,12 +501,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         } else if (on === 'to-part') {
           focused = 'to-part';
           targetUnder = true;
+          followed = true;
         }
         break;
       }
       case 'focusOn': {
         move(step.on as string);
         focusUnder = true;
+        targetUnder = false; // the thing looked at is now the one with the focus
         break;
       }
       case 'type': typed = step.words as string; break;

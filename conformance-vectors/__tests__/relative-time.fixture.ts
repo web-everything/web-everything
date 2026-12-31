@@ -79,6 +79,17 @@ type Time = Spec & {
 export const germanWords = { underMinute: 'weniger als eine Minute', notKnown: 'nicht bekannt' };
 export type OwnWords = typeof germanWords;
 
+/** The keys whose text is missing or breaks a limit that the contract sets on a part's own words in another language. */
+export function unfitWords(given: Partial<Record<keyof OwnWords, unknown>>): (keyof OwnWords)[] {
+  const plain = (word: unknown) => (typeof word === 'string' ? word.trim().toLowerCase() : '');
+  const alike = plain(given.underMinute) === plain(given.notKnown);
+  return (['underMinute', 'notKnown'] as const).filter((key) => {
+    const word = plain(given[key]);
+    return word === '' || /^\p{Pd}+$/u.test(word) || ['under a minute', 'not known'].includes(word)
+      || /\p{Nd}|\bnan\b/u.test(word) || alike;
+  });
+}
+
 const S = 1000;
 const M = 60 * S;
 const H = 60 * M;

@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { fileFieldSuite } from '../file-field.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
-import { runVector, samples, type Sample } from './file-field.fixture.js';
+import { holds, runVector, samples, type Sample } from './file-field.fixture.js';
 
 const short = (id: string) => id.replace('file-field/field/', '');
 const cases = fileFieldSuite.vectors;
@@ -61,6 +61,20 @@ describe('the file field on the model', () => {
     expect(line.where).toHaveLength(1);
     const v = cases.find((one) => short(one.id) === line.where[0])!;
     expect(broken(v, runVector(v, words))).toEqual(line.keys);
+  });
+
+  it.each([
+    ['at most 5 MB', '5 MB', true], ['at most 5.0 MB', '5 MB', true], ['5MB', '5 MB', true],
+    ['5,000,000 bytes', '5 MB', true], ['5000 kB', '5 MB', true],
+    ['4 MB', '5 MB', false], ['4.9 MB', '5 MB', false], ['15 MB', '5 MB', false], ['5.1 MB', '5 MB', false],
+    ['1,5 MB', '5 MB', false], ['1.5 MB', '5 MB', false], ['1e5 MB', '5 MB', false], ['v5 MB', '5 MB', false],
+    ['5 MBit', '5 MB', false], ['no size', '5 MB', false],
+    ['5.99 MB', '5999999 B', true], ['5.9 MB', '5999999 B', true], ['5 MB', '5999999 B', true],
+    ['6 MB', '5999999 B', false], ['6.0 MB', '5999999 B', false],
+    ['5.9999994 MB', '5999999 B', false], ['5.9999990 MB', '5999999 B', true], ['5.9999991 MB', '5999999 B', false],
+    ['at most 5.9 MB; it has 15 MB', '5999999 B', true], ['<b>bold.txt', '<b>', true],
+  ] as const)('whether “%s” holds “%s”: %s', (words, entry, held) => {
+    expect(holds(words, entry)).toBe(held);
   });
 
   it('no two samples give the same result everywhere', () => {

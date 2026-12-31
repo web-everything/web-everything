@@ -27,7 +27,7 @@
   "designDecisions": [
     "The area is the link's own, not a script that passes a press on: a new tab, the menu of the right button, a long press and dragging stay the browser's.",
     "The part lays areas, not things: where two stand too close the developer is told, and the page's things stay where they are.",
-    "A whole row is pressed only where the pointer in use is coarse, so that the text of a row can still be selected with a mouse; `row=\"always\"` asks for the other choice."
+    "A whole row is pressed only where the device's main pointer is coarse, so that the text of a row can still be selected with a mouse; `row=\"always\"` asks for the other choice."
   ],
   "webStandards": {
     "targetSize": {

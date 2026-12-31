@@ -112,16 +112,21 @@ const rightToLeft = (name: string) => /[\u0590-\u08FF]/.test(name);
 
 const units: Record<string, number> = { B: 1, byte: 1, bytes: 1, kB: 1000, MB: 1000000 };
 
-/** Whether the words hold an entry. An entry that is a size stands for a limit, not for its letters. */
-function holds(words: string, entry: string): boolean {
+/**
+ * Whether the words hold an entry. An entry that is a size stands for a limit, not for its letters: the words hold it
+ * when a size in them is that limit rounded down at its last digit. It is worked out in whole numbers.
+ */
+export function holds(words: string, entry: string): boolean {
   const asked = /^(\d+) (B|kB|MB)$/.exec(entry);
   if (!asked) return words.includes(entry);
-  const limit = Number(asked[1]) * units[asked[2]!]!;
-  return [...words.matchAll(/(\d[\d,]*(?:\.(\d+))?) ?(bytes|byte|B|kB|MB)\b/g)].some((written) => {
-    const unit = units[written[3]!]!;
-    const said = Math.round(Number(written[1]!.split(',').join('')) * unit);
-    const step = unit / 10 ** (written[2]?.length ?? 0);
-    return said <= limit && limit < said + step;
+  const limit = BigInt(asked[1]!) * BigInt(units[asked[2]!]!);
+  const sizes = words.matchAll(/(?<![\p{L}\d.,])(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))? ?(bytes|byte|B|kB|MB)\b/gu);
+  return [...sizes].some((written) => {
+    const decimals = written[2] ?? '';
+    const digits = BigInt(written[1]!.split(',').join('') + decimals);
+    const unit = BigInt(units[written[3]!]!);
+    const parts = BigInt(`1${'0'.repeat(decimals.length)}`);
+    return digits * unit <= limit * parts && limit * parts < (digits + BigInt(1)) * unit;
   });
 }
 

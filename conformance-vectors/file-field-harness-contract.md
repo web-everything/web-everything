@@ -65,8 +65,9 @@ driver cannot read is reported as incomplete, with the name of each such key, an
 An entry that is a size, a number followed by a blank and `B`, `kB` or `MB`, is not looked for letter by letter. It
 stands for a limit of that many bytes (1 kB is 1,000 bytes, 1 MB is 1,000,000). The words hold it when at least one size
 written in them is that limit rounded down at the last digit written: not above the limit, and less than one unit of that
-digit below it. A written size is a number, with or without a decimal point and commas between thousands, then `B`,
-`byte`, `bytes`, `kB` or `MB`, with or without a blank between. So for `5 MB` the words `5 MB` and `5.0 MB` hold it,
+digit below it, compared exactly, without rounding. A written size is a number, with or without a decimal point and
+commas between thousands, with no letter, digit, point or comma right before it, then `B`, `byte`, `bytes`, `kB` or
+`MB`, with or without a blank between. So for `5 MB` the words `5 MB` and `5.0 MB` hold it,
 and `4 MB`, `4.9 MB` and `15 MB` do not. In `noText` such an entry is returned when the words do not hold it.
 
 | Key | The driver returns |
@@ -373,7 +374,6 @@ MUST pass every case for which it has no line. The case names are short for `fil
 | refuses a file of exactly the largest size | `exactly-the-largest-size` | `invalid` `valid` `submits` |
 | lets one byte too many through | `one-byte-too-large` | `invalid` `valid` `wrongWords` `descriptionHas` |
 | lets one byte too many through | `one-of-two-too-large` | `invalid` `wrongWords` |
-| lets one byte too many through | `size-is-rounded-down` | `wrongWords` |
 | lets one byte too many through | `size-in-thousands` | `wrongWords` |
 | lets one byte too many through | `page-error-wins` | `submits` |
 | lets one byte too many through | `max-size-lowered-after-the-choice` | `invalid` `wrongWords` |
@@ -456,7 +456,7 @@ MUST pass every case for which it has no line. The case names are short for `fil
 | counts 1 MB as 1,048,576 bytes | `max-size-lowered-after-the-choice` | `wrongWords` |
 | counts 1 MB as 1,048,576 bytes | `fault-said-once-while-in-field` | `politely` |
 | counts 1 MB as 1,048,576 bytes | `button-error-seen-and-told` | `wrongWords` `descriptionHas` |
-| rounds the size up | `size-is-rounded-down` | `wrongWords` |
+| rounds the size up | `size-is-rounded-down` | `wrongWords` `noText` |
 | takes a max-size that is no number as a limit | `max-size-that-is-no-number` | `invalid` `valid` |
 | takes a max-size below 1 as a limit | `max-size-of-zero` | `invalid` |
 | takes a max-size below 1 as a limit | `max-size-below-one` | `invalid` |

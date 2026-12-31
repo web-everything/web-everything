@@ -241,8 +241,8 @@ export const fileFieldSuite: ConformanceVectorSuite = {
       invalid: true, wrongWords: ['scan.pdf', '5 MB'],
     }),
     field('size-is-rounded-down', [
-      render({ 'max-size': '5999999' }), choose(file('wide.pdf', 'application/pdf', 6000000)),
-    ], { wrongWords: ['5999999 B'] }),
+      render({ 'max-size': '5999999' }), choose(file('wide.pdf', 'application/pdf', 7000000)),
+    ], { wrongWords: ['5999999 B'], noText: ['6 MB'] }),
     field('size-in-thousands', [render({ 'max-size': '2000' }), choose(file('a.txt', 'text/plain', 2001))], {
       wrongWords: ['2 kB'],
     }),
