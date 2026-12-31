@@ -31,6 +31,8 @@ returned as a code; words of the page, and any other words, as `{ page: words }`
 | `{ own: 'as-of', ago }` in a short form | the age, where a limit can't be read | as of 3 days ago |
 | `{ own: 'short', word }` | the one word of the short form for `part`, `unsettled`, `empty`, `unread`, `withheld`, `reading` or `late` | not read |
 | `{ own: 'exact', at, shown }` | the exact time of the moment `at`, behind the age | 10:00 AM |
+| `{ own: 'warning' }` | the word of the tone of a warning: told only, before the line's words, where the page's tone makes the line stronger and there is no `why` | warning |
+| `{ own: 'error' }` | the word of the tone of an error: told only, before the line's words, where the page's tone makes the line stronger and there is no `why` | error |
 
 The page's words of `what` and `why` are each a piece of their own, `{ page: words }`. So a count with `what` is two
 pieces: the count, then the words. A `why` that is empty or only blanks is no piece.
@@ -1333,7 +1335,7 @@ The case names are short for `data-state/line/<name>`.
 | does not say what is there | `the-words-of-a-weaker-tone-change-nothing` | `described` |
 | does not say what is there | `an-unknown-tone-word` | `seen` `described` |
 | does not say what is there | `an-empty-tone` | `described` |
-| does not say what is there | `a-tone-without-why-gives-the-sign-alone` | `seen` `described` |
+| does not say what is there | `a-tone-without-why-gives-the-sign-alone` | `seen` `told` `described` |
 | does not say what is there | `tone-in-the-short-form` | `seen` `told` `described` |
 | does not say what is there | `tone-taken-away` | `readings` `described` |
 | does not say what is there | `the-properties-what-and-tone-are-set` | `readings` `seen` `described` |
@@ -1381,7 +1383,7 @@ The case names are short for `data-state/line/<name>`.
 | never says how many | `the-words-of-a-weaker-tone-change-nothing` | `described` |
 | never says how many | `an-unknown-tone-word` | `seen` `described` |
 | never says how many | `an-empty-tone` | `described` |
-| never says how many | `a-tone-without-why-gives-the-sign-alone` | `seen` `described` |
+| never says how many | `a-tone-without-why-gives-the-sign-alone` | `seen` `told` `described` |
 | never says how many | `tone-in-the-short-form` | `seen` `told` `described` |
 | never says how many | `tone-taken-away` | `readings` `described` |
 | never says how many | `the-properties-what-and-tone-are-set` | `readings` `seen` `described` |
@@ -1442,10 +1444,10 @@ The case names are short for `data-state/line/<name>`.
 | says an age of now without as-of | `the-words-of-a-weaker-tone-change-nothing` | `described` |
 | says an age of now without as-of | `an-unknown-tone-word` | `seen` `described` |
 | says an age of now without as-of | `an-empty-tone` | `described` |
-| says an age of now without as-of | `a-tone-without-why-gives-the-sign-alone` | `seen` `described` |
-| says an age of now without as-of | `a-tone-on-a-line-with-nothing-to-say` | `seen` `described` |
+| says an age of now without as-of | `a-tone-without-why-gives-the-sign-alone` | `seen` `told` `described` |
+| says an age of now without as-of | `a-tone-on-a-line-with-nothing-to-say` | `seen` `told` `described` |
 | says an age of now without as-of | `tone-in-the-short-form` | `told` `described` |
-| says an age of now without as-of | `tone-in-the-short-form-without-why` | `described` |
+| says an age of now without as-of | `tone-in-the-short-form-without-why` | `told` `described` |
 | says an age of now without as-of | `tone-taken-away` | `readings` `described` |
 | says an age of now without as-of | `the-properties-what-and-tone-are-set` | `readings` `seen` `described` |
 | rounds the age | `what-is-told-follows-the-line` | `readings` |
@@ -1653,8 +1655,8 @@ The case names are short for `data-state/line/<name>`.
 | says something of its own for whole | `a-weaker-tone-on-a-very-late-line` | `seen` `described` |
 | says something of its own for whole | `a-warning-tone-on-a-late-line` | `seen` `described` |
 | says something of its own for whole | `an-error-tone-on-a-very-late-line` | `described` |
-| says something of its own for whole | `a-tone-on-a-line-with-nothing-to-say` | `seen` `described` |
-| says something of its own for whole | `tone-in-the-short-form-without-why` | `seen` `described` |
+| says something of its own for whole | `a-tone-on-a-line-with-nothing-to-say` | `seen` `told` `described` |
+| says something of its own for whole | `tone-in-the-short-form-without-why` | `seen` `told` `described` |
 | says no age | `late-and-fresh-again-in-one-turn` | `seen` |
 | says no age | `what-comes-before-late-the-age-and-why` | `seen` `described` |
 | says no age | `unsettled-and-late` | `seen` `described` |
@@ -1768,15 +1770,15 @@ The case names are short for `data-state/line/<name>`.
 | ignores tone | `tone-error-on-every-state` | `tone` `toneWithoutColour` |
 | ignores tone | `a-warning-tone-on-a-late-line` | `tone` `toneWithoutColour` |
 | ignores tone | `an-error-tone-on-a-very-late-line` | `tone` `toneWithoutColour` |
-| ignores tone | `a-tone-without-why-gives-the-sign-alone` | `tone` `toneWithoutColour` |
-| ignores tone | `a-tone-on-a-line-with-nothing-to-say` | `takesRoom` `tone` `toneWithoutColour` |
+| ignores tone | `a-tone-without-why-gives-the-sign-alone` | `tone` `toneWithoutColour` `told` `described` |
+| ignores tone | `a-tone-on-a-line-with-nothing-to-say` | `takesRoom` `tone` `toneWithoutColour` `told` `described` |
 | ignores tone | `tone-in-the-short-form` | `tone` `toneWithoutColour` |
-| ignores tone | `tone-in-the-short-form-without-why` | `mark` `tone` `toneWithoutColour` |
+| ignores tone | `tone-in-the-short-form-without-why` | `mark` `tone` `toneWithoutColour` `told` `described` |
 | ignores tone | `tone-taken-away` | `readings` |
 | ignores tone | `the-properties-what-and-tone-are-set` | `tone` |
 | takes error for warning | `tone-error-on-every-state` | `tone` `toneWithoutColour` |
 | takes error for warning | `an-error-tone-on-a-very-late-line` | `tone` `toneWithoutColour` |
-| takes error for warning | `a-tone-without-why-gives-the-sign-alone` | `tone` `toneWithoutColour` |
+| takes error for warning | `a-tone-without-why-gives-the-sign-alone` | `tone` `toneWithoutColour` `told` `described` |
 | takes error for warning | `tone-in-the-short-form` | `tone` `toneWithoutColour` |
 | takes error for warning | `tone-taken-away` | `readings` |
 | takes error for warning | `the-properties-what-and-tone-are-set` | `tone` |
@@ -1801,10 +1803,10 @@ The case names are short for `data-state/line/<name>`.
 | says a word of its own for the tone | `tone-error-on-every-state` | `seen` `described` |
 | says a word of its own for the tone | `a-warning-tone-on-a-late-line` | `seen` `described` |
 | says a word of its own for the tone | `an-error-tone-on-a-very-late-line` | `described` |
-| says a word of its own for the tone | `a-tone-without-why-gives-the-sign-alone` | `seen` `described` |
-| says a word of its own for the tone | `a-tone-on-a-line-with-nothing-to-say` | `seen` `described` |
+| says a word of its own for the tone | `a-tone-without-why-gives-the-sign-alone` | `seen` `told` `described` |
+| says a word of its own for the tone | `a-tone-on-a-line-with-nothing-to-say` | `seen` `told` `described` |
 | says a word of its own for the tone | `tone-in-the-short-form` | `told` `described` |
-| says a word of its own for the tone | `tone-in-the-short-form-without-why` | `described` |
+| says a word of its own for the tone | `tone-in-the-short-form-without-why` | `told` `described` |
 | says a word of its own for the tone | `tone-taken-away` | `readings` |
 | says a word of its own for the tone | `the-properties-what-and-tone-are-set` | `seen` `described` |
 | shows the tone of the page by colour alone | `tone-warning-on-every-state` | `toneWithoutColour` |
@@ -1818,7 +1820,7 @@ The case names are short for `data-state/line/<name>`.
 | draws no sign on a line with nothing to say | `a-tone-on-a-line-with-nothing-to-say` | `takesRoom` |
 | draws no sign on a line with nothing to say | `tone-in-the-short-form-without-why` | `mark` |
 | draws no tone in the short form | `tone-in-the-short-form` | `tone` `toneWithoutColour` |
-| draws no tone in the short form | `tone-in-the-short-form-without-why` | `mark` `tone` `toneWithoutColour` |
+| draws no tone in the short form | `tone-in-the-short-form-without-why` | `mark` `tone` `toneWithoutColour` `told` `described` |
 | keeps the tone after it is taken away | `tone-taken-away` | `tone` |
 | leaves what and tone out of the properties | `the-properties-are-the-attributes` | `properties` |
 | does not tell of whole with counts that do not fit | `whole-with-more-used-than-there-are-stays-whole` | `warned` |
@@ -2253,6 +2255,111 @@ The case names are short for `data-state/line/<name>`.
 | says age not known at a limit it cannot read although the age is known | `an-empty-very-late-after-is-no-limit` | `seen` `tone` |
 | reads an empty late-after as 0 | `an-empty-late-after-is-no-limit` | `seen` `events` `warned` |
 | reads an empty very-late-after as 0 | `an-empty-very-late-after-is-no-limit` | `seen` `tone` `events` |
+| says something of its own for whole | `the-tone-word-in-german` | `seen` `told` `described` |
+| says something of its own for whole | `the-tone-word-goes-with-the-tone` | `readings` `takesRoom` `told` `described` |
+| says something of its own for whole | `the-tone-word-gives-way-to-why` | `readings` `seen` `told` `described` |
+| says its words in English on every page | `the-tone-word-in-german` | `told` `described` |
+| says an age of now without as-of | `the-tone-word-in-german` | `seen` `told` `described` |
+| says an age of now without as-of | `the-tone-word-goes-with-the-tone` | `readings` `takesRoom` `told` `described` |
+| says an age of now without as-of | `the-tone-word-gives-way-to-why` | `readings` `seen` `told` `described` |
+| does not show why | `the-tone-word-gives-way-to-why` | `seen` `told` `described` |
+| shows why only beside other words | `the-tone-word-gives-way-to-why` | `seen` `told` `described` |
+| describes nothing | `a-tone-on-a-line-with-nothing-to-say` | `described` |
+| describes nothing | `the-tone-word-in-german` | `described` |
+| describes nothing | `the-tone-word-goes-with-the-tone` | `readings` |
+| describes nothing | `the-tone-word-gives-way-to-why` | `readings` `described` |
+| describes nothing | `tone-in-the-short-form-without-why` | `described` |
+| keeps the first words in the description | `the-tone-word-goes-with-the-tone` | `described` |
+| keeps the first words in the description | `the-tone-word-gives-way-to-why` | `described` |
+| describes with the short form | `tone-in-the-short-form-without-why` | `described` |
+| keeps room when it has nothing to say | `the-tone-word-goes-with-the-tone` | `takesRoom` |
+| tells what it first drew | `the-tone-word-gives-way-to-why` | `told` `described` |
+| ignores tone | `the-tone-word-in-german` | `takesRoom` `tone` `told` `described` |
+| ignores tone | `the-tone-word-goes-with-the-tone` | `readings` |
+| ignores tone | `the-tone-word-gives-way-to-why` | `readings` `tone` |
+| takes error for warning | `the-tone-word-in-german` | `tone` `told` `described` |
+| takes error for warning | `the-tone-word-goes-with-the-tone` | `readings` |
+| does not tell of a tone without why | `the-tone-word-in-german` | `warned` |
+| does not tell of a tone without why | `the-tone-word-goes-with-the-tone` | `warned` |
+| says a word of its own for the tone | `the-tone-word-in-german` | `seen` `told` `described` |
+| says a word of its own for the tone | `the-tone-word-goes-with-the-tone` | `readings` |
+| says a word of its own for the tone | `the-tone-word-gives-way-to-why` | `readings` `seen` `told` `described` |
+| tells nothing of a sign drawn alone | `a-tone-on-a-line-with-nothing-to-say` | `told` `described` |
+| tells nothing of a sign drawn alone | `the-tone-word-in-german` | `told` `described` |
+| tells nothing of a sign drawn alone | `the-tone-word-goes-with-the-tone` | `readings` |
+| tells nothing of a sign drawn alone | `the-tone-word-gives-way-to-why` | `readings` |
+| tells nothing of a sign drawn alone | `tone-in-the-short-form-without-why` | `told` `described` |
+| says warning for a sign of error | `the-tone-word-in-german` | `told` `described` |
+| says warning for a sign of error | `the-tone-word-goes-with-the-tone` | `readings` |
+| keeps the word of a tone that is gone | `the-tone-word-goes-with-the-tone` | `told` `described` |
+| draws no sign on a line with nothing to say | `the-tone-word-in-german` | `takesRoom` |
+| draws no sign on a line with nothing to say | `the-tone-word-goes-with-the-tone` | `readings` |
+| keeps the tone after it is taken away | `the-tone-word-goes-with-the-tone` | `takesRoom` `tone` `told` `described` |
+| does not say what is there | `a-warning-tone-beside-counts` | `seen` `told` `described` |
+| does not say what is there | `a-warning-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
+| does not say what is there | `an-error-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
+| does not say what is there | `the-tone-word-in-the-short-form` | `seen` `told` `described` |
+| says the same for empty and unread | `a-warning-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
+| says the same for empty and unread | `an-error-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
+| never says how many | `a-warning-tone-beside-counts` | `seen` `told` `described` |
+| says an age of now without as-of | `a-warning-tone-beside-counts` | `seen` `told` `described` |
+| says an age of now without as-of | `a-warning-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
+| says an age of now without as-of | `an-error-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
+| says an age of now without as-of | `the-tone-word-in-the-short-form` | `told` `described` |
+| describes nothing | `a-warning-tone-beside-counts` | `described` |
+| describes nothing | `a-warning-tone-on-a-line-that-warns-by-itself` | `described` |
+| describes nothing | `an-error-tone-on-a-line-that-warns-by-itself` | `described` |
+| describes nothing | `the-tone-word-in-the-short-form` | `described` |
+| shows the whole line in the short form | `the-tone-word-in-the-short-form` | `seen` |
+| draws no mark in the short form | `the-tone-word-in-the-short-form` | `mark` |
+| tells only the short form | `the-tone-word-in-the-short-form` | `told` `described` |
+| describes with the short form | `the-tone-word-in-the-short-form` | `described` |
+| writes a zero where the figure would stand | `a-warning-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
+| writes a zero where the figure would stand | `an-error-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
+| warns for part | `a-warning-tone-beside-counts` | `told` `described` |
+| does not warn for unread | `a-warning-tone-on-a-line-that-warns-by-itself` | `told` `described` |
+| takes unsettled for an unknown word | `the-tone-word-in-the-short-form` | `seen` `told` `described` |
+| takes unsettled for whole | `the-tone-word-in-the-short-form` | `seen` `told` `described` |
+| says being read for unsettled | `the-tone-word-in-the-short-form` | `seen` `told` `described` |
+| says part of it for unsettled | `the-tone-word-in-the-short-form` | `seen` `told` `described` |
+| warns for unsettled | `the-tone-word-in-the-short-form` | `told` `described` |
+| says the full words for unsettled in the short form | `the-tone-word-in-the-short-form` | `seen` |
+| ignores tone | `a-warning-tone-beside-counts` | `tone` `told` `described` |
+| ignores tone | `an-error-tone-on-a-line-that-warns-by-itself` | `tone` `told` `described` |
+| ignores tone | `the-tone-word-in-the-short-form` | `tone` `told` `described` |
+| takes error for warning | `an-error-tone-on-a-line-that-warns-by-itself` | `tone` `told` `described` |
+| does not tell of a tone without why | `a-warning-tone-beside-counts` | `warned` |
+| does not tell of a tone without why | `a-warning-tone-on-a-line-that-warns-by-itself` | `warned` |
+| does not tell of a tone without why | `an-error-tone-on-a-line-that-warns-by-itself` | `warned` |
+| does not tell of a tone without why | `the-tone-word-in-the-short-form` | `warned` |
+| says a word of its own for the tone | `a-warning-tone-beside-counts` | `seen` `told` `described` |
+| says a word of its own for the tone | `a-warning-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
+| says a word of its own for the tone | `an-error-tone-on-a-line-that-warns-by-itself` | `seen` `told` `described` |
+| says a word of its own for the tone | `the-tone-word-in-the-short-form` | `told` `described` |
+| says warning for a sign of error | `a-tone-without-why-gives-the-sign-alone` | `told` `described` |
+| says warning for a sign of error | `an-error-tone-on-a-line-that-warns-by-itself` | `told` `described` |
+| keeps telling the word of the tone beside a why that comes later | `the-tone-word-gives-way-to-why` | `told` `described` |
+| tells the word of the tone only where the line has no other words | `a-tone-without-why-gives-the-sign-alone` | `told` `described` |
+| tells the word of the tone only where the line has no other words | `a-warning-tone-beside-counts` | `told` `described` |
+| tells the word of the tone only where the line has no other words | `an-error-tone-on-a-line-that-warns-by-itself` | `told` `described` |
+| tells the word of the tone only where the line has no other words | `the-tone-word-in-the-short-form` | `told` `described` |
+| tells the word of a tone that changes nothing | `a-warning-tone-on-a-line-that-warns-by-itself` | `told` `described` |
+| tells no word of a tone on a line that warns by itself | `an-error-tone-on-a-line-that-warns-by-itself` | `told` `described` |
+| tells the word of a tone beside why | `tone-warning-on-every-state` | `described` |
+| tells the word of a tone beside why | `tone-error-on-every-state` | `described` |
+| tells the word of a tone beside why | `a-warning-tone-on-a-late-line` | `described` |
+| tells the word of a tone beside why | `an-error-tone-on-a-very-late-line` | `described` |
+| tells the word of a tone beside why | `the-tone-word-gives-way-to-why` | `told` `described` |
+| tells the word of a tone beside why | `tone-in-the-short-form` | `told` `described` |
+| tells the word of a tone beside why | `tone-taken-away` | `readings` |
+| tells the word of a tone beside why | `the-properties-what-and-tone-are-set` | `described` |
+| puts the word of the tone behind the words | `a-tone-without-why-gives-the-sign-alone` | `told` `described` |
+| puts the word of the tone behind the words | `a-warning-tone-beside-counts` | `told` `described` |
+| puts the word of the tone behind the words | `an-error-tone-on-a-line-that-warns-by-itself` | `told` `described` |
+| puts the word of the tone behind the words | `the-tone-word-in-the-short-form` | `told` `described` |
+| tells no word of a tone in the short form | `the-tone-word-in-the-short-form` | `told` `described` |
+| tells no word of a tone in the short form | `tone-in-the-short-form-without-why` | `told` `described` |
+| draws no tone in the short form | `the-tone-word-in-the-short-form` | `tone` `told` `described` |
 
 ## Running them against an implementation
 
@@ -2264,12 +2371,12 @@ imports `dataStateSuite` from `@webeverything/conformance-vectors`.
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| DS-1 | `what-stands-behind-the-counts` `what-comes-before-late-the-age-and-why` `what-without-counts-is-not-shown` `what-with-used-alone-is-not-shown` `what-says-nothing-in-other-states` `what-is-text` `what-in-the-short-form` `what-with-whole-and-fewer-used` `what-taken-away` `what-in-german` `unsettled-says-that-it-can-still-change` `unsettled-is-never-alike` `unsettled-with-why` `unsettled-with-equal-counts` `unsettled-with-more-used-than-there-are` `unsettled-with-a-count-that-cannot-be-read` `unsettled-with-fewer-used-is-part` `unsettled-again-when-the-counts-agree` `unsettled-and-late` `unsettled-asks-for-an-age-at-a-limit` `unsettled-in-the-short-form` `unsettled-and-late-in-the-short-form` `unsettled-in-german` `whole-says-nothing` `no-state-is-whole` `part-says-how-many` `empty-says-that-there-is-nothing` `unread-says-that-it-could-not-be-read` `withheld-says-that-it-is-not-given` `reading-says-that-it-is-being-read` `an-unknown-word-is-unread` `four-words-that-are-never-alike` `part-without-counts` `part-with-used-alone` `part-with-of-alone` `part-with-a-count-that-is-no-number` `part-with-a-count-that-is-not-whole` `part-with-a-count-below-nothing` `part-with-more-used-than-there-are` `part-with-all-of-them` `part-with-none-used` `counts-belong-to-part-alone` `counts-that-change` `a-state-that-changes` `a-state-taken-away-is-whole` `the-words-in-german` `the-language-changes` `an-empty-state-is-unread` `an-empty-state-with-counts-is-unread` `the-property-set-to-null-is-unread` `the-property-set-to-undefined-is-unread` `used-without-a-state-is-part` `of-without-a-state-is-part` `counts-without-a-state-are-part` `whole-with-fewer-used-is-part` `whole-again-when-the-counts-agree` `whole-with-all-of-them-used-tells-nothing` `whole-with-more-used-than-there-are-stays-whole` `whole-with-one-count-alone-tells-nothing` `whole-with-a-count-that-cannot-be-read-stays-whole` `whole-taken-away-from-counts-is-part` `part-with-a-total-that-is-no-count` `counts-do-not-change-withheld-or-reading` `the-short-form-has-a-word-for-each-state` `part-without-counts-with-why` `part-with-an-empty-why` `part-with-a-why-of-blanks` `part-with-used-alone-and-why` `part-with-of-alone-and-why` `part-with-a-count-that-cannot-be-read-and-why` `part-with-more-used-than-there-are-and-why` `why-taken-away-from-a-part-without-counts` `part-without-counts-with-why-in-the-short-form` `part-with-an-empty-count-says-no-number` `whole-with-an-empty-count-stays-whole` | the language that the part puts on its own words where it has none for the page's (RV-13): no key reads it; how a count is written beyond a whole number from 0, such as with a sign, blanks round it, an exponent or another base (`+5`, ` 5 `, `1e2`, `0x10`): the page says nothing of it |
+| DS-1 | `what-stands-behind-the-counts` `what-comes-before-late-the-age-and-why` `what-without-counts-is-not-shown` `what-with-used-alone-is-not-shown` `what-says-nothing-in-other-states` `what-is-text` `what-in-the-short-form` `what-with-whole-and-fewer-used` `what-taken-away` `what-in-german` `unsettled-says-that-it-can-still-change` `unsettled-is-never-alike` `unsettled-with-why` `unsettled-with-equal-counts` `unsettled-with-more-used-than-there-are` `unsettled-with-a-count-that-cannot-be-read` `unsettled-with-fewer-used-is-part` `unsettled-again-when-the-counts-agree` `unsettled-and-late` `unsettled-asks-for-an-age-at-a-limit` `unsettled-in-the-short-form` `unsettled-and-late-in-the-short-form` `unsettled-in-german` `whole-says-nothing` `no-state-is-whole` `part-says-how-many` `empty-says-that-there-is-nothing` `unread-says-that-it-could-not-be-read` `withheld-says-that-it-is-not-given` `reading-says-that-it-is-being-read` `an-unknown-word-is-unread` `four-words-that-are-never-alike` `part-without-counts` `part-with-used-alone` `part-with-of-alone` `part-with-a-count-that-is-no-number` `part-with-a-count-that-is-not-whole` `part-with-a-count-below-nothing` `part-with-more-used-than-there-are` `part-with-all-of-them` `part-with-none-used` `counts-belong-to-part-alone` `counts-that-change` `a-state-that-changes` `a-state-taken-away-is-whole` `the-words-in-german` `the-language-changes` `an-empty-state-is-unread` `an-empty-state-with-counts-is-unread` `the-property-set-to-null-is-unread` `the-property-set-to-undefined-is-unread` `used-without-a-state-is-part` `of-without-a-state-is-part` `counts-without-a-state-are-part` `whole-with-fewer-used-is-part` `whole-again-when-the-counts-agree` `whole-with-all-of-them-used-tells-nothing` `whole-with-more-used-than-there-are-stays-whole` `whole-with-one-count-alone-tells-nothing` `whole-with-a-count-that-cannot-be-read-stays-whole` `whole-taken-away-from-counts-is-part` `part-with-a-total-that-is-no-count` `counts-do-not-change-withheld-or-reading` `the-short-form-has-a-word-for-each-state` `part-without-counts-with-why` `part-with-an-empty-why` `part-with-a-why-of-blanks` `part-with-used-alone-and-why` `part-with-of-alone-and-why` `part-with-a-count-that-cannot-be-read-and-why` `part-with-more-used-than-there-are-and-why` `why-taken-away-from-a-part-without-counts` `part-without-counts-with-why-in-the-short-form` `part-with-an-empty-count-says-no-number` `whole-with-an-empty-count-stays-whole` | the language that the part puts on its own words where it has none for the page's (RV-11): no key reads it; how a count is written beyond a whole number from 0, such as with a sign, blanks round it, an exponent or another base (`+5`, ` 5 `, `1e2`, `0x10`): the page says nothing of it |
 | DS-2 | `the-age-is-said` `the-age-is-cut-not-rounded` `under-a-minute-is-now` `the-age-counts-on` `without-as-of-nothing-of-the-age` `as-of-taken-away` `as-of-taken-away-without-a-limit` `a-blank-for-the-t-and-an-offset-without-a-colon` `small-letters-are-no-moment` `a-time-without-a-zone-is-no-moment` `a-day-alone-is-no-moment` `an-empty-as-of` `an-as-of-a-minute-ahead-is-now` `an-as-of-more-than-a-minute-ahead` `an-as-of-a-minute-after-from-is-now` `an-as-of-more-than-a-minute-after-from` `an-as-of-ahead-gets-known-by-itself` `a-good-as-of-ends-the-unknown-age` `a-late-limit-without-a-moment` `a-very-late-limit-without-a-moment` `a-limit-without-a-moment-beside-part` `a-limit-without-a-moment-beside-empty` `no-age-is-asked-of-unread-reading-or-withheld` `an-unreadable-limit-without-a-moment-says-age-not-known` `an-unreadable-very-late-limit-without-a-moment` `an-unreadable-limit-without-a-moment-beside-part` `an-unreadable-limit-without-a-moment-beside-empty` `a-source-heard-of-cannot-be-judged-by-an-unreadable-limit` `an-unreadable-limit-asks-no-age-of-unread-reading-or-withheld` `an-unreadable-limit-leaves-the-whole-line-as-it-is` `the-short-form-says-the-age-at-an-unreadable-limit` `the-short-form-says-the-age-alone-with-whole` `the-short-form-says-the-age-behind-unread` `a-readable-very-late-limit-counts-alone` `a-readable-late-limit-counts-alone` `a-readable-limit-of-two-is-met-by-heard-at` `a-limit-that-can-be-read-again-ends-the-age-in-the-short-form` `a-limit-taken-away-ends-the-age-in-the-short-form` `the-age-in-the-short-form-counts-on` `a-heard-at-a-minute-ahead-counts` `a-heard-at-more-than-a-minute-ahead` `a-heard-at-ahead-is-told-while-fresh` `a-heard-at-a-minute-after-from-counts` `a-heard-at-more-than-a-minute-after-from` `a-heard-at-ahead-counts-by-itself-later` `a-heard-at-ahead-is-no-moment-to-judge-by` `a-new-as-of-with-an-old-heard-at-is-not-late` `late-with-a-later-as-of-says-no-last-heard` `two-moments-that-are-the-same` `an-unknown-as-of-is-judged-by-heard-at` `an-unknown-as-of-with-a-fresh-heard-at` `an-unknown-as-of-gets-late-by-heard-at` `just-before-the-limit-it-is-fresh` `at-the-limit-it-is-late-by-itself` `very-late-warns` `a-new-as-of-ends-it` `a-source-heard-of-late-is-not-late` `a-source-not-heard-of-says-both` `a-quiet-source-gets-late-by-itself` `a-sign-of-life-ends-it` `heard-of-with-no-as-of` `from-makes-age-and-lateness-stand-still` `late-as-seen-from-another-time` `from-taken-away` `very-late-after-alone` `very-late-after-smaller-than-late-after` `a-heard-at-that-is-no-moment` `a-from-that-is-no-moment` `a-limit-that-is-no-number` `a-very-late-limit-that-is-no-number` `with-a-from-that-is-no-moment-the-age-counts-on` `full-today-says-the-time` `full-on-another-day-says-the-day` `full-judges-today-in-the-readers-zone` `full-says-the-year-counted-from-from` `full-with-from-judges-today-by-from` `full-beside-late` `full-stands-before-why` `full-moves-with-a-new-as-of` `full-gets-the-day-when-midnight-passes` `full-taken-away` `full-without-as-of-adds-nothing` `full-with-heard-at-alone-adds-nothing` `full-leaves-the-time-of-heard-at-relative` `full-with-an-empty-as-of-adds-nothing` `full-with-an-as-of-ahead-adds-nothing` `full-in-the-short-form` `full-in-the-short-form-at-an-unreadable-limit` `full-in-german` `full-set-by-script` `unknown-says-that-the-age-is-not-known` `unknown-beside-part-empty-and-unsettled` `unknown-adds-nothing-to-unread` `unknown-adds-nothing-to-reading-or-withheld` `unknown-is-judged-by-heard-at` `unknown-at-a-limit-without-heard-at-is-said-once` `unknown-with-full-adds-no-time` `unknown-with-a-capital-is-told` `unknown-with-blanks-round-it-is-told` `unknown-is-no-word-for-heard-at` `unknown-replaced-by-a-moment` `a-moment-replaced-by-unknown` `unknown-is-no-word-for-from` `unknown-leaves-unread-a-warning` `unknown-with-reading-or-withheld-is-very-late-by-heard-at` `an-empty-as-of-beside-reading-is-not-unknown` `an-empty-as-of-beside-withheld-is-not-unknown` `an-empty-late-after-is-no-limit` `an-empty-very-late-after-is-no-limit` | ages of 30 days and more (also with `full`, where the day is then written once), and ages that change while the computer sleeps: the rules RE grade them; how a limit is written beyond a number from 0, such as with a sign, blanks round it, an exponent or another base (`+5`, ` 5 `, `1e2`, `0x10`): the page says nothing of it |
 | DS-3 | `late-and-part` `late-and-unread` `late-and-empty` `unread-with-older-data` | none |
 | DS-4 | `why-stands-after-the-words` `why-is-text` `why-alone-with-whole` `why-taken-away` | none |
 | DS-5 | `for-describes-the-thing` `for-describes-each-of-two-things` `a-description-of-the-page-stays-before` `for-taken-away-leaves-the-description-of-the-page` `the-description-follows-the-line` `two-lines-for-one-thing` `the-first-line-keeps-its-place` `the-thing-drawn-anew` `the-thing-that-comes-later` `for-names-nothing` `for-names-plain-text` `the-short-form-of-a-count` `the-short-form-of-a-late-figure` `the-short-form-of-a-late-count` `the-short-form-of-late-and-unread` `the-short-form-of-an-unknown-age` `the-short-form-of-a-count-with-an-unknown-age` `the-short-form-of-unread-late-and-unknown` `the-short-form-of-unread` `the-short-form-taken-away` `what-is-told-follows-the-line` `why-is-text-where-it-is-only-told` `for-describes-a-group` `for-that-names-another-thing` | an id inside another part's shadow tree, which the rule says isn't reached; where the page puts the line |
 | DS-6 | `unread-shows-no-figure` | that the page draws no figure of its own: a person looks |
 | DS-7 | `a-change-is-not-said` `one-event-at-the-limit-and-no-more` `one-event-when-late-from-the-start` `a-setting-that-makes-it-late` `a-smaller-limit-makes-it-late` `very-late-sends-no-second-event` `a-second-event-after-it-was-fresh` `late-while-in-the-background` `twenty-lines-in-one-turn` `no-event-with-from` `the-event-comes-after-the-change` `a-line-drawn-anew-sends-again` `a-listener-that-draws-anew-ends` `a-sign-of-life-lets-it-be-late-again` `late-and-fresh-again-in-one-turn` | that a screen reader stays silent; one and the same line that is taken out and put back; that the page's one status line keeps its words when a line drawn anew sends again |
-| DS-8, RV-5, PP-3 to PP-5 | `tone-warning-on-every-state` `tone-error-on-every-state` `a-weaker-tone-on-unread` `a-weaker-tone-on-a-very-late-line` `the-words-of-a-weaker-tone-change-nothing` `a-warning-tone-on-a-late-line` `an-error-tone-on-a-very-late-line` `an-unknown-tone-word` `an-empty-tone` `a-tone-without-why-gives-the-sign-alone` `a-tone-on-a-line-with-nothing-to-say` `tone-in-the-short-form` `tone-in-the-short-form-without-why` `tone-taken-away` `unread-warns` `part-is-neutral` `late-and-part-is-neutral` `very-late-warns-also-with-withheld` `words-that-never-warn` `long-words` `long-words-in-the-short-form` `without-script-the-words-inside-are-seen` `late-and-unread-warns` `with-script-the-words-inside-are-not-seen` | contrast and colours on light and dark pages, asked of the page that styles the part; what the sign of a tone looks like, beyond that it tells the tones apart |
+| DS-8, RV-5, PP-3 to PP-5 | `tone-warning-on-every-state` `tone-error-on-every-state` `a-weaker-tone-on-unread` `a-weaker-tone-on-a-very-late-line` `the-words-of-a-weaker-tone-change-nothing` `a-warning-tone-on-a-late-line` `an-error-tone-on-a-very-late-line` `an-unknown-tone-word` `an-empty-tone` `a-tone-without-why-gives-the-sign-alone` `a-tone-on-a-line-with-nothing-to-say` `the-tone-word-in-german` `the-tone-word-goes-with-the-tone` `the-tone-word-gives-way-to-why` `a-warning-tone-beside-counts` `a-warning-tone-on-a-line-that-warns-by-itself` `an-error-tone-on-a-line-that-warns-by-itself` `the-tone-word-in-the-short-form` `tone-in-the-short-form` `tone-in-the-short-form-without-why` `tone-taken-away` `unread-warns` `part-is-neutral` `late-and-part-is-neutral` `very-late-warns-also-with-withheld` `words-that-never-warn` `long-words` `long-words-in-the-short-form` `without-script-the-words-inside-are-seen` `late-and-unread-warns` `with-script-the-words-inside-are-not-seen` | contrast and colours on light and dark pages, asked of the page that styles the part; what the sign of a tone looks like, beyond that it tells the tones apart |
 | Properties | `the-properties-what-and-tone-are-set` `the-properties-are-the-attributes` `a-property-that-is-set-counts` `the-property-full-is-the-attribute` `counts-set-to-no-value-are-like-counts-that-are-absent` | what a property gives where its attribute is absent or holds no number, and a property other than `state`, `used` and `of` set to no value: neither the page nor the list of the block's properties says |

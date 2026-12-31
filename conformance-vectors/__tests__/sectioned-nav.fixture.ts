@@ -32,6 +32,7 @@ export const samples = [
   'does not let the event bubble', 'lets the event be cancelled', 'closes the others when one opens',
   'keeps the links of a closed section in sight', 'keeps the links of a closed section told',
   'keeps the links of a closed section in the Tab order', 'hides the links of a section without a head that is not open',
+  'keeps the links of a section that a key closed',
   'makes one Tab stop of all links', 'skips the heads with Tab', 'closes at Escape in a link', 'closes at Escape on a head',
   'holds Escape back', 'keeps Escape from the page', 'takes the focus away at Escape',
   // SN-5: the present page
@@ -287,17 +288,20 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
 
   const isOpen = (block: Block) => open.get(block.key) === true;
+  /* The sections that a key closed, for the sample that keeps their links. */
+  const keyClosed = new Set<Block['key']>();
+  const keptByKey = (block: Block) => keyClosed.has(block.key) && is('keeps the links of a section that a key closed');
   const linksSeen = (block: Block) => {
     if (!block.headed) return !is('hides the links of a section without a head that is not open') || isOpen(block);
-    return isOpen(block) || is('keeps the links of a closed section in sight');
+    return isOpen(block) || keptByKey(block) || is('keeps the links of a closed section in sight');
   };
   const linksTold = (block: Block) => {
     if (!block.headed) return !is('hides the links of a section without a head that is not open') || isOpen(block);
-    return isOpen(block) || is('keeps the links of a closed section told');
+    return isOpen(block) || keptByKey(block) || is('keeps the links of a closed section told');
   };
   const linksStop = (block: Block) => {
     if (!block.headed) return !is('hides the links of a section without a head that is not open') || isOpen(block);
-    return isOpen(block) || is('keeps the links of a closed section in the Tab order');
+    return isOpen(block) || keptByKey(block) || is('keeps the links of a closed section in the Tab order');
   };
   const kept = (block: Block) => block.items.filter((i) => i.address !== null || !is('drops the words of a refused link'));
 
@@ -438,6 +442,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     toggle(part, block);
     if (name === 'Space' && is('turns over twice at Space')) toggle(part, block);
     if (!isOpen(block) && is('stops telling the state of a head that a key closed')) closedByKey.add(block.key);
+    if (!isOpen(block)) keyClosed.add(block.key);
   };
 
   const names = (items: Item[]) => items.map((i) => i.name);

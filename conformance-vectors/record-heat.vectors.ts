@@ -145,11 +145,12 @@ export const recordHeatSuite: ConformanceVectorSuite = {
 
     // Redraw.
     vector('redraw/the-region-keeps-focus-and-scroll-place', [
-      render(wide, { width: 600 }),
+      // No wrapping fits this grid, so there is something to focus and to scroll however the part lays it out.
+      render(tooWide, { width: 320 }),
       { do: 'focus', on: 'region' },
       { do: 'scroll' },
-      { do: 'set', properties: { values: wide.map((_, i) => i + 2) } },
-    ], { focusOn: 'region', scrollKept: true }),
+      { do: 'set', properties: { values: tooWide.map((_, i) => i + 2) } },
+    ], { focusOn: 'region', scrollKept: true, cells: [tooWide.map((_, i) => String(i + 2))] }),
     vector('redraw/changes-in-one-turn-are-one-redraw', [
       render([['Ada', 'Mon', 1]]),
       { do: 'set', properties: lists([['Ben', 'Tue', 2]]) },

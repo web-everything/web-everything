@@ -74,13 +74,16 @@ export const samples = [
   'makes a region of its own beside the one the page gives', 'counts errors toward the turn of a lost text',
   'says a count before a loading message', 'takes the messages of one source only',
   'says nothing where the page gives a region',
-  'reads a message as markup',
+  'reads a message as markup', 'reads a message as markup and then puts the plain text back',
 ] as const;
 export type Sample = (typeof samples)[number];
 
 /** What is left to read of a text that was taken for markup. */
 const withoutTags = (text: string): string =>
   text.split('<').map((part, i) => (i === 0 ? part : part.slice(part.indexOf('>') + 1))).join('');
+/** The names of the elements that a text makes when it is taken for markup. */
+const elementsIn = (text: string): string[] =>
+  text.split('<').slice(1).flatMap((part) => part.match(/^[a-z][a-z0-9-]*/i)?.[0] ?? []);
 
 interface Message {
   kind: string; message: string; tag?: string; atMs: number; lang?: string; cancelable?: false; from?: string;
@@ -96,10 +99,12 @@ const isText = (m: Message) => m.kind === 'loading' || m.kind === 'count';
 
 /**
  * Everything the model writes into its region up to `untilMs`, with the time of each. `cancelled` is filled with
- * one value for each send that has arrived: whether its event is cancelled.
+ * one value for each send that has arrived: whether its event is cancelled. `made` is filled with the names of the
+ * elements that are made from a message at any time, whether or not they stay.
  */
 export function announce(
   sends: Message[], pauseMs: number, fault?: Sample, lostAfter = 3, untilMs = 60000, cancelled: boolean[] = [],
+  made: string[] = [],
 ): Said[] {
   const said: Said[] = [];
   /** Commits and moves written in a row while a loading or count text waited. */
@@ -279,6 +284,9 @@ export function announce(
       : fault === 'leaves the mark on the next message' ? next.lang ?? mark
         : fault === 'gives a waiting message the language of the latest one' ? latest : next.lang;
     const asSaid = fault === 'reads a message as markup' ? withoutTags(next.message) : next.message;
+    if (fault === 'reads a message as markup' || fault === 'reads a message as markup and then puts the plain text back') {
+      made.push(...elementsIn(next.message));
+    }
     said.push({
       atMs: now, message: asSaid, kind: next.kind, ...(next.from === undefined ? {} : { from: next.from }),
       ...(mark === undefined ? {} : { lang: mark }),
@@ -356,10 +364,11 @@ export function observe(v: ConformanceVector, fault?: Sample, ownNumber = 3): Re
   const counting = fault === 'counts only commits toward the turn of a lost text when no number is set' && mount.lostAfter === undefined
     ? 'counts only commits toward the turn of a lost text' : fault;
   const cancelled: boolean[] = [];
+  const made: string[] = [];
   const heard = fault === 'takes the messages of one source only'
     ? sends.filter((one) => one.from === sends[0]?.from) : sends;
   const said = mount.pageRegion && fault === 'says nothing where the page gives a region'
-    ? [] : announce(heard, mount.pauseMs, counting, mount.lostAfter ?? own, mount.untilMs, cancelled);
+    ? [] : announce(heard, mount.pauseMs, counting, mount.lostAfter ?? own, mount.untilMs, cancelled, made);
   if (said.length > mount.maxWrites) return {};
   const at = (message: string) => said.find((one) => one.message === message)?.atMs;
   const commits = new Set(sends.filter((one) => one.kind === 'commit' && one.message).map((one) => one.message));
@@ -373,6 +382,7 @@ export function observe(v: ConformanceVector, fault?: Sample, ownNumber = 3): Re
     toldAs: said.map((one) => (one.kind === 'error' && fault === 'says an error assertively' ? 'assertive' : 'polite')),
     focusMoved: said.length > 0 && fault === 'moves the focus to the region',
     cancelled,
+    madeElements: made,
     saidIn: said.map((one) => one.lang ?? null),
     commitsSaid: said.map((one) => one.message).filter((message) => commits.has(message)),
     late: Object.entries(mount.notAfter ?? {}).filter(([m, t]) => (at(m) ?? Infinity) > t).map(([m]) => m),

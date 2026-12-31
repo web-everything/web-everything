@@ -858,19 +858,49 @@ export const dataStateSuite: ConformanceVectorSuite = {
       tone: ['neutral'], described: describes(count(3, 9), page(why)), warned: true,
     }),
     one('a-tone-without-why-gives-the-sign-alone', [onTable({ state: 'part', used: '3', of: '9', tone: 'error' })], {
-      seen: [[count(3, 9)]], tone: ['error'], toneWithoutColour: ['error'], described: describes(count(3, 9)), warned: true,
+      seen: [[count(3, 9)]], tone: ['error'], toneWithoutColour: ['error'], told: [[own('error'), count(3, 9)]],
+      described: describes(own('error'), count(3, 9)), warned: true,
+    }),
+    one('a-warning-tone-beside-counts', [onTable({ state: 'part', used: '3', of: '9', tone: 'warning' })], {
+      seen: [[count(3, 9)]], tone: ['warning'], told: [[own('warning'), count(3, 9)]],
+      described: describes(own('warning'), count(3, 9)), warned: true,
+    }),
+    one('a-warning-tone-on-a-line-that-warns-by-itself', [onTable({ state: 'unread', tone: 'warning' })], {
+      seen: [[unread]], tone: ['warning'], told: [[unread]], described: describes(unread), warned: true,
+    }),
+    one('an-error-tone-on-a-line-that-warns-by-itself', [onTable({ state: 'unread', tone: 'error' })], {
+      seen: [[unread]], tone: ['error'], told: [[own('error'), unread]], described: describes(own('error'), unread),
+      warned: true,
+    }),
+    one('the-tone-word-in-the-short-form', [onTable({ state: 'unsettled', tone: 'warning', short: true })], {
+      seen: [[brief('unsettled')]], mark: [1], tone: ['warning'], told: [[own('warning'), unsettled]],
+      described: describes(own('warning'), unsettled), warned: true,
     }),
     one('a-tone-on-a-line-with-nothing-to-say', [onTable({ tone: 'warning' })], {
-      seen: [[]], takesRoom: [true], tone: ['warning'], toneWithoutColour: ['warning'], described: described(['orders']),
+      seen: [[]], takesRoom: [true], tone: ['warning'], toneWithoutColour: ['warning'],
+      told: [[own('warning')]], described: describes(own('warning')), warned: true,
+    }),
+    one('the-tone-word-in-german', [onTable({ tone: 'error' }, { lang: 'de' })], {
+      seen: [[]], takesRoom: [true], tone: ['error'], told: [[own('error')]], described: describes(own('error')),
       warned: true,
+    }),
+    one('the-tone-word-goes-with-the-tone', [
+      onTable({ tone: 'error' }), read('takesRoom', 'told', 'described'), change({ tone: null }),
+    ], {
+      readings: [{ takesRoom: [true], told: [[own('error')]], described: describes(own('error')) }],
+      takesRoom: [false], tone: ['neutral'], told: [[]], described: described(['orders']), warned: true,
+    }),
+    one('the-tone-word-gives-way-to-why', [onTable({ tone: 'warning' }), read('told', 'described'), change({ why })], {
+      readings: [{ told: [[own('warning')]], described: describes(own('warning')) }],
+      seen: [[page(why)]], told: [[page(why)]], described: describes(page(why)), tone: ['warning'],
     }),
     one('tone-in-the-short-form', [onTable({ state: 'part', used: '3', of: '9', tone: 'error', why, short: true })], {
       seen: [[count(3, 9)]], mark: [1], tone: ['error'], toneWithoutColour: ['error'], told: [[count(3, 9), page(why)]],
       described: describes(count(3, 9), page(why)), warned: false,
     }),
     one('tone-in-the-short-form-without-why', [onTable({ tone: 'warning', short: true })], {
-      seen: [[]], mark: [1], tone: ['warning'], toneWithoutColour: ['warning'], described: described(['orders']),
-      warned: true,
+      seen: [[]], mark: [1], tone: ['warning'], toneWithoutColour: ['warning'],
+      told: [[own('warning')]], described: describes(own('warning')), warned: true,
     }),
     one('tone-taken-away', [
       onTable({ state: 'part', used: '3', of: '9', tone: 'error', why }), read('tone', 'described'), change({ tone: null }),

@@ -111,6 +111,11 @@ export const samples = [
   'ignores tone', 'takes error for warning', 'lets a weaker tone calm the line', 'drops the tone on a late line',
   'takes an unknown tone word for a warning', 'does not tell of an unknown tone word', 'tells of a weaker tone word',
   'does not tell of a tone without why', 'tells of a tone although why is there', 'says a word of its own for the tone',
+  'tells nothing of a sign drawn alone', 'says warning for a sign of error', 'keeps the word of a tone that is gone',
+  'keeps telling the word of the tone beside a why that comes later',
+  'tells the word of the tone only where the line has no other words', 'tells the word of a tone that changes nothing',
+  'tells no word of a tone on a line that warns by itself', 'tells the word of a tone beside why',
+  'puts the word of the tone behind the words', 'tells no word of a tone in the short form',
   'shows the tone of the page by colour alone', 'draws no sign on a line with nothing to say',
   'draws no tone in the short form', 'keeps the tone after it is taken away', 'leaves what and tone out of the properties',
   // DS-1: part without counts
@@ -198,6 +203,8 @@ type Line = {
   settledShown?: Shown;
   keptAsOf?: string;
   wasDeclared?: boolean;
+  /** For faulty parts: the word of a tone that was once told for a sign drawn alone. */
+  toldTone?: string;
 };
 
 const start = Date.parse('2026-12-30T12:00:00Z');
@@ -717,6 +724,29 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (short(l) && is('reads why as markup where it is only told')) {
       told = told.map((p) => ('page' in p ? { page: readAsMarkup(p.page) } : p));
     }
+    /* Where the page's tone makes the line stronger and no `why` says it, the tone's word is told before the words. */
+    const given = scripted ? pageTone(l) : undefined;
+    const strong = given !== undefined && STRONG.includes(given);
+    const stronger = strong && (is('tells the word of a tone that changes nothing')
+      || RANK.indexOf(given) > RANK.indexOf(ownTone(l)));
+    const bare = (whyOf(l) ?? '').trim() === '' || is('tells the word of a tone beside why');
+    const word = (tone: string) => piece(l, { own: is('says warning for a sign of error') ? 'warning' : tone });
+    const withWord = (tone: string) => (is('puts the word of the tone behind the words')
+      ? [...told, word(tone)] : [word(tone), ...told]);
+    const left = (told.length === 0 && is('tells nothing of a sign drawn alone'))
+      || (told.length > 0 && is('tells the word of the tone only where the line has no other words'))
+      || (stronger && ownTone(l) !== 'neutral' && is('tells no word of a tone on a line that warns by itself'))
+      || (short(l) && is('tells no word of a tone in the short form'));
+    if (stronger && bare && !left) {
+      l.toldTone = given;
+      return withWord(given);
+    }
+    if (l.toldTone !== undefined) {
+      if (value(l, 'tone') === undefined && is('keeps the word of a tone that is gone')) return withWord(l.toldTone);
+      if (stronger && !bare && is('keeps telling the word of the tone beside a why that comes later')) {
+        return withWord(l.toldTone);
+      }
+    }
     return told;
   };
 
@@ -731,8 +761,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       : format.format(-ago.n, ago.unit as Intl.RelativeTimeFormatUnit);
     const number = numbers(p.lang);
     const table: Record<string, string> = de
-      ? { whole: 'vollständig', part: 'ein Teil davon', unsettled: 'kann sich noch ändern', empty: 'nichts vorhanden', unread: 'nicht lesbar', withheld: 'hier nicht mitgeschickt', reading: 'wird gelesen', late: 'verspätet', 'age-unknown': 'Alter nicht bekannt' }
-      : { whole: 'complete', part: 'part of it', unsettled: 'can still change', empty: 'nothing there', unread: "couldn't be read", withheld: 'not sent here', reading: 'being read', late: 'late', 'age-unknown': 'age not known' };
+      ? { warning: 'Warnung', error: 'Fehler', whole: 'vollständig', part: 'ein Teil davon', unsettled: 'kann sich noch ändern', empty: 'nichts vorhanden', unread: 'nicht lesbar', withheld: 'hier nicht mitgeschickt', reading: 'wird gelesen', late: 'verspätet', 'age-unknown': 'Alter nicht bekannt' }
+      : { warning: 'warning', error: 'error', whole: 'complete', part: 'part of it', unsettled: 'can still change', empty: 'nothing there', unread: "couldn't be read", withheld: 'not sent here', reading: 'being read', late: 'late', 'age-unknown': 'age not known' };
     const briefs: Record<string, string> = de
       ? { part: 'teilweise', unsettled: 'noch offen', empty: 'nichts', unread: 'nicht gelesen', withheld: 'nicht mitgeschickt', reading: 'liest', late: 'verspätet' }
       : { part: 'part', unsettled: 'may change', empty: 'none', unread: 'not read', withheld: 'not sent', reading: 'reading', late: 'late' };

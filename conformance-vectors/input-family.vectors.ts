@@ -152,6 +152,12 @@ const worded = (attributes: Attributes = {}, valueText: ValueWords = percent): C
 const giveWords = (valueText: ValueWords | null): ConformanceStep => ({ do: 'setValueText', valueText });
 const sameWords: ConformanceStep = { do: 'setValueText', same: true };
 const setNumber = (value: number): ConformanceStep => ({ do: 'set', value });
+/** The page sets the property `min`, `max` or `step` of a slider. */
+const setProperty = (property: 'min' | 'max' | 'step', value: number): ConformanceStep => ({ do: 'set', property, value });
+/** What the three number properties of a slider give. */
+const numbers = (min: number, max: number, step = 1) => ({ min, max, step });
+/** The limits that the input of one field has. */
+const between = (min: string, max: string) => [{ min, max }];
 const take: ConformanceStep = { do: 'take' };
 const move = (to: number | 'start' | 'end'): ConformanceStep => ({ do: 'move', to });
 const letGo: ConformanceStep = { do: 'letGo' };
@@ -522,6 +528,20 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('date-before-min-in-a-year-before-100', [
       day({ min: '0050-04-01' }), focus, enter('0050-03-01'), leave,
     ], { value: '0050-03-01', typed: '0050-03-01', invalid: true, valid: false, checkPasses: false }),
+    // The platform's date fields know no year 0000; 0001 is the first year, and 0001 to 0099 are years like others.
+    field('date-year-0000-as-attribute', [day({ value: '0000-02-29' })], nothingTaken),
+    field('date-year-0000-as-property', [day(), set('0000-12-31')], nothingTaken),
+    field('datetime-year-0000-as-attribute', [moment({ value: '0000-02-29T12:00' })], nothingTaken),
+    field('datetime-year-0000-as-property', [moment(), set('0000-12-31T12:00')], nothingTaken),
+    field('date-max-in-year-0000', [day({ max: '0000-12-31' }), focus, enter('2027-02-28'), leave], noLimit('2027-02-28')),
+    field('datetime-max-in-year-0000', [
+      moment({ max: '0000-12-31T12:00' }), focus, enter('2027-02-28T12:00'), leave,
+    ], noLimit('2027-02-28T12:00')),
+    field('date-in-year-1', [day({ value: '0001-01-01' })], { value: '0001-01-01', typed: '0001-01-01', warned: false }),
+    field('date-in-year-99', [day(), set('0099-12-31')], { value: '0099-12-31', typed: '0099-12-31', warned: false }),
+    field('datetime-in-year-1', [moment({ value: '0001-01-01T12:00' })], {
+      value: '0001-01-01T12:00', typed: '0001-01-01T12:00', warned: false,
+    }),
     field('date-on-the-limits', [
       day(limits), focus, enter('2027-03-11'), leave, read('value', 'invalid'), focus, enter('2027-03-24'), leave,
       read('value', 'invalid'),
@@ -1108,6 +1128,56 @@ export const inputFamilySuite: ConformanceVectorSuite = {
     field('slider-value-setting-in-a-later-turn', past(
       change({ max: '200' }), change({ value: '150' }),
     ), pastExpected),
+
+    // SL-2, SL-4 and SL-5: the properties `min`, `max` and `step`
+    field('slider-number-properties-without-settings', [slider()], {
+      numberProperties: numbers(0, 100), value: 50, events: [],
+    }),
+    field('slider-number-properties-give-the-settings', [
+      slider({ min: '10', max: '30', step: '5' }), read('numberProperties'), change({ max: '50' }),
+      read('numberProperties'), change({ min: '0' }), read('numberProperties'), change({ step: '10' }),
+    ], {
+      readings: [
+        { numberProperties: numbers(10, 30, 5) }, { numberProperties: numbers(10, 50, 5) },
+        { numberProperties: numbers(0, 50, 5) },
+      ],
+      numberProperties: numbers(0, 50, 10), events: [],
+    }),
+    field('slider-min-set-as-a-property', [
+      bounded({ value: '30' }), read('numberProperties', 'value'), setProperty('min', 70),
+    ], {
+      readings: [{ numberProperties: numbers(0, 100), value: 30 }], numberProperties: numbers(70, 100), value: 70,
+      thumbAt: 0, limits: between('70', '100'), events: [],
+    }),
+    field('slider-max-set-as-a-property', [
+      bounded({ value: '60' }), read('numberProperties', 'value'), setProperty('max', 40),
+    ], {
+      readings: [{ numberProperties: numbers(0, 100), value: 60 }], numberProperties: numbers(0, 40), value: 40,
+      thumbAt: 1, limits: between('0', '40'), events: [],
+    }),
+    field('slider-step-set-as-a-property', [
+      bounded({ value: '37' }), read('numberProperties', 'value'), setProperty('step', 10),
+    ], {
+      readings: [{ numberProperties: numbers(0, 100), value: 37 }], numberProperties: numbers(0, 100, 10), value: 40,
+      thumbAt: 0.4, limits: between('0', '100'), events: [],
+    }),
+    field('slider-value-then-max-property-in-one-turn', past(together(setNumber(150), setProperty('max', 200))), {
+      readings: [{ value: 50 }], numberProperties: numbers(0, 200), value: 150, thumbAt: 0.8,
+      limits: between('0', '200'), events: [],
+    }),
+    field('slider-max-property-then-value-in-one-turn', past(together(setProperty('max', 200), setNumber(150))), {
+      readings: [{ value: 50 }], numberProperties: numbers(0, 200), value: 150, thumbAt: 0.8,
+      limits: between('0', '200'), events: [],
+    }),
+    field('slider-value-then-min-property-in-one-turn', past(together(setNumber(-20), setProperty('min', -50))), {
+      readings: [{ value: 50 }], numberProperties: numbers(-50, 100), value: -20, thumbAt: 0.2,
+      limits: between('-50', '100'), events: [],
+    }),
+    field('slider-value-then-step-property-in-one-turn', [
+      bounded({ step: '10', value: '20' }), read('value'), together(setNumber(25), setProperty('step', 5)),
+    ], {
+      readings: [{ value: 20 }], numberProperties: numbers(0, 100, 5), value: 25, thumbAt: 0.3, events: [],
+    }),
 
     // SL-3: what the value means
     field('slider-words-function-that-throws', ...badWords('throws')),

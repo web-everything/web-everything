@@ -64,7 +64,13 @@ const redraw = (
   render(wide(names(records, { links })), { width: 600, properties: keys ? { keys } : {} }),
   { do: 'focus', record: place, column: 'name' },
   { do: 'scroll' },
-  { do: 'set', properties: next.keys ? { keys: next.keys } : {}, columns: { name: { values: next.records, links: next.links } } },
+  // Every column is given anew, so that all of them hold the same number of records.
+  {
+    do: 'set',
+    properties: next.keys ? { keys: next.keys } : {},
+    columns: Object.fromEntries(wide(names(next.records, { links: next.links }))
+      .map((one) => [String(one.attributes.key), one.properties])),
+  },
 ], expect);
 
 /** Records with the numbers `first` to `last`, each with a key, a name and a link of its own. */
@@ -375,7 +381,7 @@ export const recordTableSuite: ConformanceVectorSuite = {
       runs([-3, -1], [5, 49], [60, 69]), { focusOn: [38, 'name'], rowStays: true }),
     // Nothing changes above; below, five go and ten come.
     redraw('records-that-come-and-go-below-leave-the-row-where-it-is', many(0, 59).keys, many(0, 59).records, many(0, 59).links, 40,
-      runs([0, 44], [50, 69]), { focusOn: [40, 'name'], rowStays: true }),
+      runs([0, 44], [50, 69]), { focusOn: [40, 'name'], rowStays: true, text: ['Run 169'], nowhere: ['Run 145'] }),
     // Rows that come and go: one row per record, in the order given (RT-4), drawn again after a change (RT-5).
     vector('redraw/a-record-that-is-added-gets-its-row', [
       render([names(['Ada', 'Cy']), column('owner', 'Owner', ['Eve', 'Gus'])]),
