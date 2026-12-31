@@ -265,6 +265,16 @@ export const fileFieldSuite: ConformanceVectorSuite = {
     field('unknown-kind-with-a-type-among-endings', [render({ accept: '.pdf,image/*' }), choose(unknown)], {
       invalid: false, valid: true,
     }),
+    // One kind has several names: a voice memo comes as audio/x-m4a from one browser and as audio/mp4 from another.
+    field('another-name-of-a-kind-with-its-ending', [
+      render({ accept: 'audio/mp4' }), choose(file('memo.m4a', 'audio/x-m4a', 10)), submit,
+    ], { invalid: false, valid: true, submits: [{ attachment: ['memo.m4a'] }] }),
+    field('another-name-of-a-kind-with-another-ending', [
+      render({ accept: 'audio/mp4' }), choose(file('memo.txt', 'audio/x-m4a', 10)),
+    ], { invalid: true, wrongWords: ['memo.txt'] }),
+    field('a-known-wrong-kind-with-a-fitting-ending', [
+      render({ accept: 'application/pdf' }), choose(file('scan.pdf', 'text/plain', 10)),
+    ], { invalid: true, wrongWords: ['scan.pdf'] }),
     field('unknown-kind-with-a-fitting-ending', [render({ accept: '.pdf' }), choose(file('a.pdf', '', 10))], {
       invalid: false,
     }),
