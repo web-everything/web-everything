@@ -115,11 +115,17 @@ describe('a changed file inside a nested repository', () => {
     return { lane, collect: () => run('scripts/readiness/scope-lease-collect.mjs', ['--json']) };
   };
 
-  it('keeps an unreadable index in what a lease is seen to work on', () => {
+  it('keeps an unreadable index in observed lease scope', () => {
     const { lane, collect } = leasedLane();
-    expect(collect()).not.toContain('.git/index');
+    const observed = () => {
+      const { leases } = JSON.parse(collect());
+      expect(leases).toHaveLength(1);
+      expect(leases[0].session).toBe('nested-callers');
+      return leases[0].observed;
+    };
+    expect(observed()).not.toContain('origin:.git/index');
     writeFileSync(join(lane, '.git', 'index'), 'not an index');
-    expect(collect()).toContain('.git/index');
+    expect(observed()).toContain('origin:.git/index');
   });
 
   it.each([['its own mode', false], ['an unusual mode beside an ordinary one', true]])('keeps the nested path in what a lease is seen to work on: %s', (_, unusual) => {
