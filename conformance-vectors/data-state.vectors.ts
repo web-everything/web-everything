@@ -71,6 +71,23 @@ const one = (id: string, steps: ConformanceStep[], expect: Record<string, unknow
 };
 
 const why = 'Some records stay on your computer';
+/** The page's words for what is counted. */
+const what = 'logs read';
+const unsettled = own('unsettled');
+/** One line that describes the table, and what the table is then described by. */
+const onTable = (attributes: Attributes, more: Page = {}) => solo({ ...attributes, for: 'orders' }, { things: [table], ...more });
+const describes = (...words: unknown[]) => described(['orders', by(words)]);
+const describesFirst = (...words: unknown[]) => described(['orders', by(words, 's0')]);
+/** A line for each of the seven states, each with the tone and the page's sentence. */
+const states = ['whole', 'part', 'unsettled', 'empty', 'unread', 'withheld', 'reading'];
+const everyState = (tone: string) => render(
+  states.map((state, i) => line({ state, tone, why, ...(state === 'part' ? { used: '3', of: '9' } : {}), ...(i === 0 ? { for: 'orders' } : {}) }, `s${i}`)),
+  { things: [table] },
+);
+const everySeen = [
+  [page(why)], [count(3, 9), page(why)], [unsettled, page(why)], [own('empty'), page(why)], [unread, page(why)],
+  [own('withheld'), page(why)], [own('reading'), page(why)],
+];
 const longWord = 'Pneumonoultramicroscopicsilicovolcanoconiosisandthensomemorelettersthatneverbreakanywhere';
 const longWhy = `${'Some of these records stay on your computer and are not sent here. '.repeat(4)}${longWord}`;
 const ids = Array.from({ length: 20 }, (_, i) => `n${String(i + 1).padStart(2, '0')}`);
@@ -179,13 +196,13 @@ export const dataStateSuite: ConformanceVectorSuite = {
       seen: [[]], warned: false,
     }),
     one('whole-with-more-used-than-there-are-stays-whole', [solo({ state: 'whole', used: '40', of: '36' })], {
-      seen: [[]], warned: false,
+      seen: [[]], warned: true,
     }),
     one('whole-with-one-count-alone-tells-nothing', [
       render([line({ state: 'whole', used: '18' }), line({ state: 'whole', of: '36' }, 'two')]),
     ], { seen: [[], []], warned: false }),
     one('whole-with-a-count-that-cannot-be-read-stays-whole', [solo({ state: 'whole', used: 'many', of: '36' })], {
-      seen: [[]], warned: false,
+      seen: [[]], warned: true,
     }),
     one('whole-taken-away-from-counts-is-part', [
       solo({ state: 'whole', used: '36', of: '36' }), read('seen'), change({ state: null }),
@@ -668,6 +685,9 @@ export const dataStateSuite: ConformanceVectorSuite = {
     }),
 
     // DS-7, again: a sign of life makes it fresh, so it can be late once more.
+    one('late-and-fresh-again-in-one-turn', [
+      solo({ 'as-of': before(62), 'late-after': '300' }), together(change({ 'as-of': before(420) }), change({ 'as-of': before(5) })),
+    ], { seen: [[asOfNow]], events: [] }),
     one('a-sign-of-life-lets-it-be-late-again', [
       solo({ 'as-of': before(10900), 'heard-at': before(750), 'late-after': '600' }), read('events'),
       change({ 'heard-at': before(5) }), pass(600000),
@@ -683,16 +703,195 @@ export const dataStateSuite: ConformanceVectorSuite = {
       render([line({ state: 'unread' }, 'one', 'Read at 11:53')]),
     ], { seen: [[unread]], told: [[unread]] }),
 
+    // DS-1: what is counted. Each case also asks what the described thing gets (DS-5).
+    one('what-stands-behind-the-counts', [onTable({ state: 'part', used: '3', of: '9', what })], {
+      seen: [[count(3, 9), page(what)]], described: describes(count(3, 9), page(what)), warned: false,
+    }),
+    one('what-comes-before-late-the-age-and-why', [
+      onTable({ state: 'part', used: '3', of: '9', what, why, 'as-of': before(420), 'late-after': '300' }),
+    ], {
+      seen: [[count(3, 9), page(what), late, asOf(7, 'minute'), page(why)]],
+      described: describes(count(3, 9), page(what), late, asOf(7, 'minute'), page(why)),
+    }),
+    one('what-without-counts-is-not-shown', [onTable({ state: 'part', what })], {
+      seen: [[part]], described: describes(part), warned: true,
+    }),
+    one('what-with-used-alone-is-not-shown', [onTable({ state: 'part', used: '3', what })], {
+      seen: [[part]], described: describes(part), warned: true,
+    }),
+    one('what-says-nothing-in-other-states', [
+      render([
+        line({ state: 'whole', used: '9', of: '9', what, for: 'orders' }), line({ state: 'empty', used: '3', of: '9', what }, 'two'),
+        line({ state: 'unread', used: '3', of: '9', what }, 'three'), line({ state: 'withheld', used: '3', of: '9', what }, 'four'),
+        line({ state: 'reading', used: '3', of: '9', what }, 'five'),
+      ], { things: [table] }),
+    ], {
+      seen: [[], [own('empty')], [unread], [own('withheld')], [own('reading')]], described: described(['orders']),
+    }),
+    one('what-is-text', [onTable({ state: 'part', used: '3', of: '9', what: '<b>logs</b> read' })], {
+      seen: [[count(3, 9), page('<b>logs</b> read')]], described: describes(count(3, 9), page('<b>logs</b> read')),
+      noElement: ['b', 'i'],
+    }),
+    one('what-in-the-short-form', [onTable({ state: 'part', used: '3', of: '9', what, why, short: true })], {
+      seen: [[count(3, 9), page(what)]], mark: [1], told: [[count(3, 9), page(what), page(why)]],
+      described: describes(count(3, 9), page(what), page(why)),
+    }),
+    one('what-with-whole-and-fewer-used', [onTable({ state: 'whole', used: '3', of: '9', what })], {
+      seen: [[count(3, 9), page(what)]], described: describes(count(3, 9), page(what)), warned: true,
+    }),
+    one('what-taken-away', [
+      onTable({ state: 'part', used: '3', of: '9', what }), read('seen', 'described'), change({ what: null }),
+    ], {
+      readings: [{ seen: [[count(3, 9), page(what)]], described: describes(count(3, 9), page(what)) }],
+      seen: [[count(3, 9)]], described: describes(count(3, 9)),
+    }),
+    one('what-in-german', [onTable({ state: 'part', used: '3', of: '9', what: 'Protokolle gelesen' }, { lang: 'de' })], {
+      seen: [[count(3, 9), page('Protokolle gelesen')]], described: describes(count(3, 9), page('Protokolle gelesen')),
+    }),
+
+    // DS-1: all there, not yet checked.
+    one('unsettled-says-that-it-can-still-change', [onTable({ state: 'unsettled' })], {
+      seen: [[unsettled]], described: describes(unsettled), tone: ['neutral'], takesRoom: [true], warned: false,
+    }),
+    one('unsettled-is-never-alike', [
+      render([
+        line({ state: 'unsettled', for: 'orders' }), line({ state: 'part' }, 'two'), line({ state: 'reading' }, 'three'),
+        line({ state: 'unread' }, 'four'),
+      ], { things: [table] }),
+    ], {
+      seen: [[unsettled], [part], [own('reading')], [unread]], alike: [], described: describes(unsettled),
+    }),
+    one('unsettled-with-why', [onTable({ state: 'unsettled', why })], {
+      seen: [[unsettled, page(why)]], described: describes(unsettled, page(why)), warned: false,
+    }),
+    one('unsettled-with-equal-counts', [onTable({ state: 'unsettled', used: '9', of: '9', what })], {
+      seen: [[unsettled]], digits: [''], described: describes(unsettled), warned: false, contradictions: 0,
+    }),
+    one('unsettled-with-more-used-than-there-are', [onTable({ state: 'unsettled', used: '10', of: '9' })], {
+      seen: [[unsettled]], digits: [''], described: describes(unsettled), warned: true,
+    }),
+    one('unsettled-with-a-count-that-cannot-be-read', [onTable({ state: 'unsettled', used: 'many', of: '9' })], {
+      seen: [[unsettled]], described: describes(unsettled), warned: true,
+    }),
+    one('unsettled-with-fewer-used-is-part', [onTable({ state: 'unsettled', used: '3', of: '9', what })], {
+      seen: [[count(3, 9), page(what)]], described: describes(count(3, 9), page(what)), tone: ['neutral'],
+      warned: true, contradictions: 1,
+    }),
+    one('unsettled-again-when-the-counts-agree', [
+      onTable({ state: 'unsettled', used: '3', of: '9' }), read('seen', 'contradictions'), change({ used: '9' }),
+    ], {
+      readings: [{ seen: [[count(3, 9)]], contradictions: 1 }], seen: [[unsettled]], described: describes(unsettled),
+      contradictions: 1,
+    }),
+    one('unsettled-and-late', [onTable({ state: 'unsettled', 'as-of': before(420), 'late-after': '300' })], {
+      seen: [[unsettled, late, asOf(7, 'minute')]], described: describes(unsettled, late, asOf(7, 'minute')),
+      tone: ['neutral'],
+    }),
+    one('unsettled-asks-for-an-age-at-a-limit', [onTable({ state: 'unsettled', 'late-after': '300' })], {
+      seen: [[unsettled, unknown]], described: describes(unsettled, unknown), tone: ['warning'], warned: true,
+    }),
+    one('unsettled-in-the-short-form', [onTable({ state: 'unsettled', why, short: true })], {
+      seen: [[brief('unsettled')]], mark: [1], told: [[unsettled, page(why)]], described: describes(unsettled, page(why)),
+    }),
+    one('unsettled-and-late-in-the-short-form', [
+      onTable({ state: 'unsettled', 'as-of': before(420), 'late-after': '300', short: true }),
+    ], {
+      seen: [[brief('unsettled'), brief('late')]], told: [[unsettled, late, asOf(7, 'minute')]],
+      described: describes(unsettled, late, asOf(7, 'minute')),
+    }),
+    one('unsettled-in-german', [onTable({ state: 'unsettled' }, { lang: 'de' })], {
+      seen: [[unsettled]], described: describes(unsettled),
+    }),
+
+    // DS-8: a tone that the page gives.
+    one('tone-warning-on-every-state', [everyState('warning')], {
+      seen: everySeen, tone: Array(7).fill('warning'), toneWithoutColour: Array(7).fill('warning'),
+      described: describesFirst(page(why)), warned: false,
+    }),
+    one('tone-error-on-every-state', [everyState('error')], {
+      seen: everySeen, tone: Array(7).fill('error'), toneWithoutColour: Array(7).fill('error'),
+      described: describesFirst(page(why)), warned: false,
+    }),
+    one('a-weaker-tone-on-unread', [
+      render([
+        line({ state: 'unread', tone: 'neutral', why, for: 'orders' }), line({ state: 'unread', tone: 'info', why }, 'two'),
+        line({ state: 'unread', tone: 'success', why }, 'three'),
+      ], { things: [table] }),
+    ], {
+      tone: ['warning', 'warning', 'warning'], toneWithoutColour: ['warning', 'warning', 'warning'],
+      described: describes(unread, page(why)), warned: false,
+    }),
+    one('a-weaker-tone-on-a-very-late-line', [
+      onTable({ 'as-of': before(420), 'late-after': '300', 'very-late-after': '400', tone: 'neutral', why }),
+    ], {
+      seen: [[late, asOf(7, 'minute'), page(why)]], tone: ['warning'],
+      described: describes(late, asOf(7, 'minute'), page(why)), warned: false,
+    }),
+    one('the-words-of-a-weaker-tone-change-nothing', [
+      render([
+        line({ state: 'part', used: '3', of: '9', tone: 'success', why, for: 'orders' }),
+        line({ state: 'part', used: '3', of: '9', tone: 'info' }, 'two'),
+      ], { things: [table] }),
+    ], {
+      tone: ['neutral', 'neutral'], described: describes(count(3, 9), page(why)), warned: false,
+    }),
+    one('a-warning-tone-on-a-late-line', [
+      onTable({ 'as-of': before(420), 'late-after': '300', tone: 'warning', why }),
+    ], {
+      seen: [[late, asOf(7, 'minute'), page(why)]], tone: ['warning'], toneWithoutColour: ['warning'],
+      described: describes(late, asOf(7, 'minute'), page(why)),
+    }),
+    one('an-error-tone-on-a-very-late-line', [
+      onTable({ 'as-of': before(420), 'late-after': '300', 'very-late-after': '400', tone: 'error', why }),
+    ], {
+      tone: ['error'], toneWithoutColour: ['error'], described: describes(late, asOf(7, 'minute'), page(why)),
+    }),
+    one('an-unknown-tone-word', [onTable({ state: 'part', used: '3', of: '9', tone: 'loud', why })], {
+      seen: [[count(3, 9), page(why)]], tone: ['neutral'], described: describes(count(3, 9), page(why)), warned: true,
+    }),
+    one('an-empty-tone', [onTable({ state: 'part', used: '3', of: '9', tone: '', why })], {
+      tone: ['neutral'], described: describes(count(3, 9), page(why)), warned: true,
+    }),
+    one('a-tone-without-why-gives-the-sign-alone', [onTable({ state: 'part', used: '3', of: '9', tone: 'error' })], {
+      seen: [[count(3, 9)]], tone: ['error'], toneWithoutColour: ['error'], described: describes(count(3, 9)), warned: true,
+    }),
+    one('a-tone-on-a-line-with-nothing-to-say', [onTable({ tone: 'warning' })], {
+      seen: [[]], takesRoom: [true], tone: ['warning'], toneWithoutColour: ['warning'], described: described(['orders']),
+      warned: true,
+    }),
+    one('tone-in-the-short-form', [onTable({ state: 'part', used: '3', of: '9', tone: 'error', why, short: true })], {
+      seen: [[count(3, 9)]], mark: [1], tone: ['error'], toneWithoutColour: ['error'], told: [[count(3, 9), page(why)]],
+      described: describes(count(3, 9), page(why)), warned: false,
+    }),
+    one('tone-in-the-short-form-without-why', [onTable({ tone: 'warning', short: true })], {
+      seen: [[]], mark: [1], tone: ['warning'], toneWithoutColour: ['warning'], described: described(['orders']),
+      warned: true,
+    }),
+    one('tone-taken-away', [
+      onTable({ state: 'part', used: '3', of: '9', tone: 'error', why }), read('tone', 'described'), change({ tone: null }),
+    ], {
+      readings: [{ tone: ['error'], described: describes(count(3, 9), page(why)) }],
+      tone: ['neutral'], described: describes(count(3, 9), page(why)),
+    }),
+    one('the-properties-what-and-tone-are-set', [
+      onTable({ state: 'part', used: '3', of: '9' }), read('seen', 'tone'), property('what', what),
+      property('why', why), property('tone', 'error'),
+    ], {
+      readings: [{ seen: [[count(3, 9)]], tone: ['neutral'] }],
+      seen: [[count(3, 9), page(what), page(why)]], tone: ['error'],
+      described: describes(count(3, 9), page(what), page(why)),
+    }),
+
     // The properties: each is its attribute.
     one('the-properties-are-the-attributes', [
       solo({
-        state: 'part', used: '18', of: '36', 'as-of': before(242), 'heard-at': before(62), 'late-after': '600',
-        'very-late-after': '900', from: before(10), why, for: 'orders', short: true,
+        state: 'part', used: '18', of: '36', what, 'as-of': before(242), 'heard-at': before(62), 'late-after': '600',
+        'very-late-after': '900', from: before(10), why, tone: 'error', for: 'orders', short: true,
       }, { things: [table] }),
     ], {
       properties: [{
-        state: 'part', used: 18, of: 36, asOf: before(242), heardAt: before(62), lateAfter: 600, veryLateAfter: 900,
-        from: before(10), why, htmlFor: 'orders', short: true,
+        state: 'part', used: 18, of: 36, what, asOf: before(242), heardAt: before(62), lateAfter: 600,
+        veryLateAfter: 900, from: before(10), why, tone: 'error', htmlFor: 'orders', short: true,
       }],
     }),
     one('a-property-that-is-set-counts', [

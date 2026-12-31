@@ -1,6 +1,6 @@
 # Status line: how to grade an implementation
 
-Suite: `status-line.vectors.ts`, rules LS-1 to LS-9 of the Status Line page, for a line of status on a page that is also
+Suite: `status-line.vectors.ts`, rules LS-1 to LS-10 of the Status Line page, for a line of status on a page that is also
 said to assistive technology. A case asks only for what a reader, a developer or a page can observe. It never asks for
 class names or a markup shape.
 
@@ -37,7 +37,7 @@ page's turn end, so that what a part does at the end of a turn is done. A line i
 - `change`: the page changes those settings of the line; `true` sets a setting with no value of its own, `null` takes it
   away. A text that is set again to what it was is still set.
 - `set`: the page sets the property `property` of the line to `to` by script; `null` is no value. The names are `text`,
-  `say`, `sayFirst`, `key`, `wait` and `keepRoom` (another platform maps them to its own).
+  `say`, `sayFirst`, `key`, `wait`, `keepRoom` and `tone` (another platform maps them to its own).
 - `inside`: the page changes the words inside the line's tag to `words`.
 - `together`: the `steps` in it are done in one turn of the page, in order, without waiting between them.
 - `pass`: `ms` milliseconds pass.
@@ -82,15 +82,19 @@ that key MUST fail.
 | `emptyFirst` | for each region of the lines that got words, in the order made: whether it had been in the page, empty, for at least 150 ms before its first words |
 | `unheard` | the words that were written into a region while assistive technology could not reach it (behind an open modal dialog) |
 | `warned` | whether the developer was given a warning about a line |
+| `tonesTold` | the unknown words written as `tone` since the start after which the developer was given a warning before the next step, or before the end of the case; each word once, in the order written |
 | `noElement` | the expected element names of which no line has an element made from a text |
 | `sideways` | whether the page can be scrolled sideways |
 | `inPlace` | whether everything that the lines draw is within the left and right edges of the place that the page gives them |
 | `cutOff` | the texts of lines that are not seen whole; empty: none |
+| `sign` | for each line, in page order, the tone whose shared sign is drawn beside its words: `neutral`, `info`, `success`, `warning` or `error`; `other` for a sign that is none of the five; empty: no sign. The driver reads it from what is drawn: it compares the shape with the glyph that a Color Key of the same platform draws for each tone |
+| `signsApart` | whether, with every colour set to one text colour on one background colour, any two lines that were given different tones of the five still differ in the shape drawn beside the words; no tone and an unknown word count together as one more tone |
+| `told` | for each line, in page order, everything that assistive technology gets from what is drawn of the line: its text and the name of anything in it, joined by one blank; empty: nothing |
 | `readings` | for each `read` step in order, the values of the keys named in it, as they were then |
 
 Inside `readings`, each key means what it means above.
 
-`takesRoom`, `emptyFirst`, `unheard`, `sideways`, `inPlace` and `cutOff` need a real browser or a screen. A case with a
+`takesRoom`, `emptyFirst`, `unheard`, `sideways`, `inPlace`, `cutOff`, `sign` and `signsApart` need a real browser or a screen. A case with a
 key that a driver cannot read is reported as incomplete, with the name of each such key, and never as passed. The same
 holds for a case with a step that a driver cannot take. Nothing that a rule forbids is left out of grading for that
 reason. On a platform without a web page, a driver maps a line, a live region, a dialog and the event to what that
@@ -814,6 +818,135 @@ The case names are short for `status-line/line/<name>`.
 | says the new words at a new key | `a-line-given-a-new-key-says-nothing` | `said` |
 | counts only the uses since the line came | `a-later-line-waits-for-a-use-before-it-came` | `readings` |
 | misses a dialog that another part opened | `behind-a-dialog-that-another-part-opens` | `readings` `unheard` |
+| does not show the text | `each-tone-has-its-sign` | `sign` `signsApart` `told` `seen` |
+| does not show the text | `a-line-without-a-tone-has-no-sign` | `sign` `signsApart` `told` |
+| does not show the text | `a-tone-taken-away-takes-the-sign` | `readings` `told` |
+| does not show the text | `a-tone-changed-to-an-unknown-word-gives-none` | `readings` `seen` `told` |
+| does not show the text | `an-unknown-tone-from-the-start` | `sign` `signsApart` `told` |
+| does not show the text | `the-tone-set-by-script` | `readings` `sign` |
+| does not show the text | `an-emptied-line-draws-no-sign` | `readings` |
+| does not show the text | `a-changed-tone-alone-says-nothing` | `readings` `sign` |
+| does not show the text | `a-changed-tone-alone-sends-nothing` | `sign` |
+| does not show the text | `a-change-of-text-and-tone-in-one-turn-says-the-words-once` | `sign` |
+| does not show the text | `a-tone-that-comes-after-the-words-says-nothing-more` | `readings` `sign` |
+| does not show the text | `words-that-wait-stay-when-only-the-tone-changes` | `readings` |
+| does not show the text | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `sign` |
+| does not show the text | `a-line-built-anew-with-another-tone-says-nothing` | `readings` `sign` |
+| does not show the text | `lost-and-live-again-are-each-said-once` | `readings` `seen` `sign` |
+| keeps room for an empty line | `an-emptied-line-draws-no-sign` | `takesRoom` |
+| sends no event | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `said` `sent` |
+| also says what the shared region took | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `said` |
+| sends an event that cannot be cancelled | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `said` `sent` |
+| says nothing without a shared region | `a-change-of-text-and-tone-in-one-turn-says-the-words-once` | `said` |
+| says nothing without a shared region | `a-tone-that-comes-after-the-words-says-nothing-more` | `readings` `said` |
+| says nothing without a shared region | `words-that-wait-stay-when-only-the-tone-changes` | `said` |
+| says nothing without a shared region | `lost-and-live-again-are-each-said-once` | `readings` `said` |
+| says everything twice | `a-change-of-text-and-tone-in-one-turn-says-the-words-once` | `said` |
+| says everything twice | `a-tone-that-comes-after-the-words-says-nothing-more` | `readings` `said` |
+| says everything twice | `words-that-wait-stay-when-only-the-tone-changes` | `said` |
+| says everything twice | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `said` |
+| says everything twice | `lost-and-live-again-are-each-said-once` | `readings` `said` |
+| sends another kind | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `sent` |
+| sends no language | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `sent` |
+| reads only the lang on the line itself | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `sent` |
+| says the first text | `a-tone-taken-away-takes-the-sign` | `said` |
+| says the first text | `a-tone-changed-to-an-unknown-word-gives-none` | `said` |
+| says the first text | `the-tone-set-by-script` | `said` |
+| says the first text | `a-changed-tone-alone-says-nothing` | `said` |
+| says the first text | `a-changed-tone-alone-sends-nothing` | `said` `sent` |
+| says the first text | `words-that-wait-stay-when-only-the-tone-changes` | `readings` `said` |
+| says the first text | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `sent` |
+| says the first text | `a-line-built-anew-with-another-tone-says-nothing` | `said` |
+| says the first text | `lost-and-live-again-are-each-said-once` | `readings` `said` |
+| says the same text again | `a-line-built-anew-with-another-tone-says-nothing` | `said` |
+| says the same text again | `lost-and-live-again-are-each-said-once` | `said` |
+| does not wait for rest | `words-that-wait-stay-when-only-the-tone-changes` | `readings` |
+| does not count a key | `words-that-wait-stay-when-only-the-tone-changes` | `readings` |
+| waits two seconds | `words-that-wait-stay-when-only-the-tone-changes` | `said` |
+| waits for rest without wait | `a-change-of-text-and-tone-in-one-turn-says-the-words-once` | `said` |
+| waits for rest without wait | `a-tone-that-comes-after-the-words-says-nothing-more` | `readings` `said` |
+| waits for rest without wait | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `said` `sent` |
+| marks a tone by colour alone | `each-tone-has-its-sign` | `sign` `signsApart` |
+| marks a tone by colour alone | `a-line-without-a-tone-has-no-sign` | `sign` `signsApart` |
+| marks a tone by colour alone | `a-tone-taken-away-takes-the-sign` | `readings` |
+| marks a tone by colour alone | `a-tone-changed-to-an-unknown-word-gives-none` | `readings` |
+| marks a tone by colour alone | `an-unknown-tone-from-the-start` | `sign` `signsApart` |
+| marks a tone by colour alone | `the-tone-set-by-script` | `readings` `sign` |
+| marks a tone by colour alone | `an-emptied-line-draws-no-sign` | `readings` |
+| marks a tone by colour alone | `a-changed-tone-alone-says-nothing` | `readings` `sign` |
+| marks a tone by colour alone | `a-changed-tone-alone-sends-nothing` | `sign` |
+| marks a tone by colour alone | `a-change-of-text-and-tone-in-one-turn-says-the-words-once` | `sign` |
+| marks a tone by colour alone | `a-tone-that-comes-after-the-words-says-nothing-more` | `readings` `sign` |
+| marks a tone by colour alone | `words-that-wait-stay-when-only-the-tone-changes` | `readings` |
+| marks a tone by colour alone | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `sign` |
+| marks a tone by colour alone | `a-line-built-anew-with-another-tone-says-nothing` | `readings` `sign` |
+| marks a tone by colour alone | `lost-and-live-again-are-each-said-once` | `readings` `sign` |
+| draws the same sign for every tone | `each-tone-has-its-sign` | `sign` `signsApart` |
+| draws the same sign for every tone | `a-line-without-a-tone-has-no-sign` | `sign` |
+| draws the same sign for every tone | `a-tone-taken-away-takes-the-sign` | `readings` |
+| draws the same sign for every tone | `a-tone-changed-to-an-unknown-word-gives-none` | `readings` |
+| draws the same sign for every tone | `an-unknown-tone-from-the-start` | `sign` |
+| draws the same sign for every tone | `the-tone-set-by-script` | `readings` `sign` |
+| draws the same sign for every tone | `an-emptied-line-draws-no-sign` | `readings` |
+| draws the same sign for every tone | `a-changed-tone-alone-says-nothing` | `readings` `sign` |
+| draws the same sign for every tone | `a-changed-tone-alone-sends-nothing` | `sign` |
+| draws the same sign for every tone | `a-change-of-text-and-tone-in-one-turn-says-the-words-once` | `sign` |
+| draws the same sign for every tone | `a-tone-that-comes-after-the-words-says-nothing-more` | `readings` `sign` |
+| draws the same sign for every tone | `words-that-wait-stay-when-only-the-tone-changes` | `readings` |
+| draws the same sign for every tone | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `sign` |
+| draws the same sign for every tone | `a-line-built-anew-with-another-tone-says-nothing` | `readings` `sign` |
+| draws the same sign for every tone | `lost-and-live-again-are-each-said-once` | `readings` `sign` |
+| gives a line without a tone the neutral sign | `a-line-without-a-tone-has-no-sign` | `sign` `signsApart` |
+| gives a line without a tone the neutral sign | `a-tone-taken-away-takes-the-sign` | `sign` |
+| tells the sign to assistive technology | `each-tone-has-its-sign` | `told` |
+| tells the sign to assistive technology | `a-line-without-a-tone-has-no-sign` | `told` |
+| tells the sign to assistive technology | `an-unknown-tone-from-the-start` | `told` |
+| keeps the sign when the tone is taken away | `a-tone-taken-away-takes-the-sign` | `sign` |
+| does not follow a changed tone | `a-tone-taken-away-takes-the-sign` | `sign` |
+| does not follow a changed tone | `a-tone-changed-to-an-unknown-word-gives-none` | `sign` |
+| does not follow a changed tone | `the-tone-set-by-script` | `sign` |
+| does not follow a changed tone | `a-changed-tone-alone-says-nothing` | `sign` |
+| does not follow a changed tone | `a-changed-tone-alone-sends-nothing` | `sign` |
+| does not follow a changed tone | `a-change-of-text-and-tone-in-one-turn-says-the-words-once` | `sign` |
+| does not follow a changed tone | `a-tone-that-comes-after-the-words-says-nothing-more` | `sign` |
+| does not follow a changed tone | `words-that-wait-stay-when-only-the-tone-changes` | `readings` |
+| does not follow a changed tone | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `sign` |
+| does not follow a changed tone | `lost-and-live-again-are-each-said-once` | `readings` `sign` |
+| takes an unknown tone for neutral | `a-tone-changed-to-an-unknown-word-gives-none` | `sign` |
+| takes an unknown tone for neutral | `an-unknown-tone-from-the-start` | `sign` `signsApart` |
+| takes an unknown tone for neutral | `a-second-unknown-word-gives-no-sign-either` | `sign` |
+| keeps the sign at an unknown tone | `a-tone-changed-to-an-unknown-word-gives-none` | `sign` |
+| does not warn about an unknown tone | `a-tone-changed-to-an-unknown-word-gives-none` | `warned` |
+| does not warn about an unknown tone | `an-unknown-tone-from-the-start` | `warned` |
+| does not warn about an unknown tone | `a-second-unknown-word-gives-no-sign-either` | `readings` `tonesTold` |
+| warns about every tone | `each-tone-has-its-sign` | `warned` |
+| warns about every tone | `a-line-without-a-tone-has-no-sign` | `warned` |
+| warns about every tone | `a-tone-taken-away-takes-the-sign` | `warned` |
+| warns about every tone | `a-tone-changed-to-an-unknown-word-gives-none` | `readings` |
+| draws a sign on an empty line | `an-emptied-line-draws-no-sign` | `sign` |
+| says the words again at a changed tone | `a-tone-taken-away-takes-the-sign` | `said` |
+| says the words again at a changed tone | `a-tone-changed-to-an-unknown-word-gives-none` | `said` |
+| says the words again at a changed tone | `the-tone-set-by-script` | `said` |
+| says the words again at a changed tone | `a-changed-tone-alone-says-nothing` | `said` |
+| says the words again at a changed tone | `a-changed-tone-alone-sends-nothing` | `said` `sent` |
+| says the words again at a changed tone | `a-tone-that-comes-after-the-words-says-nothing-more` | `said` |
+| says the words again at a changed tone | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `sent` |
+| says a changed tone with a second voice | `a-tone-taken-away-takes-the-sign` | `said` |
+| says a changed tone with a second voice | `a-tone-changed-to-an-unknown-word-gives-none` | `said` |
+| says a changed tone with a second voice | `the-tone-set-by-script` | `said` |
+| says a changed tone with a second voice | `a-changed-tone-alone-says-nothing` | `said` |
+| says a changed tone with a second voice | `a-changed-tone-alone-sends-nothing` | `said` |
+| says a changed tone with a second voice | `a-change-of-text-and-tone-in-one-turn-says-the-words-once` | `said` |
+| says a changed tone with a second voice | `a-tone-that-comes-after-the-words-says-nothing-more` | `said` |
+| says a changed tone with a second voice | `words-that-wait-stay-when-only-the-tone-changes` | `readings` `said` |
+| says a changed tone with a second voice | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `said` |
+| says a changed tone with a second voice | `lost-and-live-again-are-each-said-once` | `readings` `said` |
+| takes back waiting words at a changed tone | `words-that-wait-stay-when-only-the-tone-changes` | `said` |
+| takes back waiting words at a changed tone | `words-at-the-shared-region-stay-when-only-the-tone-changes` | `said` |
+| says waiting words at once at a changed tone | `words-that-wait-stay-when-only-the-tone-changes` | `readings` |
+| says the words of a new line with another tone | `a-line-built-anew-with-another-tone-says-nothing` | `said` |
+| warns about the first unknown tone word only | `a-second-unknown-word-gives-no-sign-either` | `tonesTold` |
+
 
 ## Running them against an implementation
 
@@ -834,4 +967,5 @@ imports `statusLineSuite` from `@webeverything/conformance-vectors`.
 | LS-7 | `words-about-an-error-are-polite` `polite-while-another-source-speaks` `two-lines-at-one-time` | that a page takes a notification for what must be heard at once: a person looks |
 | LS-8 | `without-script-the-words-inside-are-seen` `without-script-the-words-inside-are-seen-beside-a-text` | none |
 | LS-9 | `in-a-modal-dialog-it-is-said-inside-it` `in-a-modal-dialog-the-region-outside-is-not-used` `behind-a-modal-dialog-the-latest-words-wait` `behind-a-modal-dialog-with-a-shared-region` `behind-a-dialog-that-is-not-modal-it-does-not-wait` `one-line-in-the-dialog-and-one-behind-it` `behind-a-dialog-in-a-shadow-tree-it-waits` `behind-a-dialog-that-another-part-opens` | a shared region that stands inside the dialog; a dialog inside a dialog; a line that itself stands in a shadow tree |
+| LS-10 | `each-tone-has-its-sign` `a-line-without-a-tone-has-no-sign` `a-tone-taken-away-takes-the-sign` `a-tone-changed-to-an-unknown-word-gives-none` `an-unknown-tone-from-the-start` `a-second-unknown-word-gives-no-sign-either` `the-tone-set-by-script` `an-emptied-line-draws-no-sign` `a-changed-tone-alone-says-nothing` `a-changed-tone-alone-sends-nothing` `a-change-of-text-and-tone-in-one-turn-says-the-words-once` `a-tone-that-comes-after-the-words-says-nothing-more` `words-that-wait-stay-when-only-the-tone-changes` `words-at-the-shared-region-stay-when-only-the-tone-changes` `a-line-built-anew-with-another-tone-says-nothing` `lost-and-live-again-are-each-said-once` | what only the page can do, since the line does not know the connection: waiting some seconds before it writes "lost", keeping that text between the tries, keeping the time out of the text, what it says at the data, and its button |
 | PP-3, PP-5 | `a-long-word-in-the-text` `a-long-word-inside-the-tag` | that a page hides no word (PP-3), and colours and dark pages (PP-5): both are asked of the page that styles the part, and a person checks them |

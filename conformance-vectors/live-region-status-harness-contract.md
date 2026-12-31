@@ -24,7 +24,7 @@ uses its own number, and `commit/lost-text-has-its-turn-with-nothing-set` and
 
 | Key | What is read |
 | --- | --- |
-| `said` | Every text written into the region, in order. |
+| `said` | Every text written into the region, in order, as it reads there: words that look like markup are words. |
 | `late` | The messages of `notAfter` (on `mount`) that are written later than their time, or never. |
 | `early` | The messages of `notBefore` (on `mount`) that are written sooner than their time. |
 | `commitsSaid` | Of the texts written into the region, in order, those that are the message of a `send` of kind `commit`. |
@@ -159,6 +159,7 @@ other cases too.
 | cancels only the events of counts | `take/an-event-of-each-kind-is-cancelled` | `cancelled` |
 | takes an event and does not cancel it | `take/an-event-of-each-kind-is-cancelled` | `cancelled` |
 | cancels only the first event it takes | `take/an-event-of-each-kind-is-cancelled` | `cancelled` |
+| reads a message as markup | `text/markup-is-said-as-words` | `said` |
 
 ## Running them
 

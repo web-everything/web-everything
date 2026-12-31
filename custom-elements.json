@@ -2584,9 +2584,9 @@
             {
               "name": "state",
               "type": {
-                "text": "'whole' | 'part' | 'empty' | 'unread' | 'withheld' | 'reading'"
+                "text": "'whole' | 'part' | 'unsettled' | 'empty' | 'unread' | 'withheld' | 'reading'"
               },
-              "description": "What is there. Without it, whole, which says nothing of its own, or part where used or of is given. An unknown word or an empty one counts as unread. Whole with used below of counts as part."
+              "description": "What is there. Without it, whole, which says nothing of its own, or part where used or of is given. An unknown word or an empty one counts as unread. Unsettled says that it can still change. Whole or unsettled with used below of counts as part."
             },
             {
               "name": "used",
@@ -2601,6 +2601,13 @@
                 "text": "number"
               },
               "description": "With part, how many there are in all: a whole number from 0."
+            },
+            {
+              "name": "what",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for what is counted, seen behind the counts, as text. Without counts that are shown it says nothing."
             },
             {
               "name": "as-of",
@@ -2645,6 +2652,13 @@
               "description": "The page's own sentence, seen after the part's words, as text."
             },
             {
+              "name": "tone",
+              "type": {
+                "text": "'warning' | 'error'"
+              },
+              "description": "A stronger tone for the line, never a weaker one. Its word is that of why."
+            },
+            {
               "name": "for",
               "type": {
                 "text": "string"
@@ -2686,6 +2700,15 @@
                 "text": "number | null"
               },
               "description": "The attribute of."
+            },
+            {
+              "kind": "field",
+              "name": "what",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute what."
             },
             {
               "kind": "field",
@@ -2740,6 +2763,15 @@
                 "text": "string"
               },
               "description": "The attribute why."
+            },
+            {
+              "kind": "field",
+              "name": "tone",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute tone."
             },
             {
               "kind": "field",
@@ -11630,7 +11662,7 @@
         {
           "kind": "class",
           "name": "StatusLineElement",
-          "description": "A line of status that is seen on the page and said once, politely, when it changes: not at the first drawing, not again when the page is drawn anew, and on request not while the reader is busy. The page's rules LS-1 to LS-9 hold. It says its words through the shared region of the Live Region Status Intent.",
+          "description": "A line of status that is seen on the page and said once, politely, when it changes: not at the first drawing, not again when the page is drawn anew, and on request not while the reader is busy. The page's rules LS-1 to LS-10 hold. It says its words through the shared region of the Live Region Status Intent.",
           "customElement": true,
           "tagName": "we-status-line",
           "attributes": [
@@ -11675,6 +11707,13 @@
                 "text": "boolean"
               },
               "description": "The line keeps its room while it has no text."
+            },
+            {
+              "name": "tone",
+              "type": {
+                "text": "string"
+              },
+              "description": "neutral, info, success, warning or error: the shared sign of that tone is drawn beside the words. Any other word gives no tone and one warning."
             }
           ],
           "members": [
@@ -11731,6 +11770,15 @@
                 "text": "boolean"
               },
               "description": "The attribute keep-room."
+            },
+            {
+              "kind": "field",
+              "name": "tone",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute tone."
             }
           ],
           "slots": [

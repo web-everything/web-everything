@@ -66,6 +66,7 @@ export const samples = [
   'asks for no age at a limit without a moment', 'asks for an age only at late-after',
   'asks for an age only with whole', 'adds age not known to every state',
   // DS-1: whole beside counts
+  'does not tell of whole with counts that do not fit', 'does not tell of unsettled with counts that do not fit',
   'does not tell of whole with counts below', 'tells of whole with all of them used', 'tells of whole at any count',
   'tells of whole with fewer used at every drawing', 'tells of whole with fewer used only once in its life',
   'stays part when the counts agree again', 'takes whole for part with all of them used',
@@ -87,7 +88,7 @@ export const samples = [
   'drops age not known in the short form', 'puts age not known before what is there in the short form',
   // DS-7: the task of its own, and a line drawn anew
   'sends data-late while the setting is made', 'sends data-late again in the same task',
-  'does not send again for a line drawn anew',
+  'does not send again for a line drawn anew', 'sends data-late for a line that is fresh again',
   // Further branches of DS-1, DS-2, DS-5, DS-7 and DS-8, and the properties
   'takes any total', 'takes withheld and reading for part with fewer used',
   'says the full words for empty, withheld and reading in the short form',
@@ -96,6 +97,22 @@ export const samples = [
   'stays on the thing named before although for names another', 'does not send again after a sign of life',
   'lets late hold over unread', 'draws the words inside beside its own', 'has no properties for its attributes',
   'does not write the attribute at a property set',
+  // DS-1: what is counted
+  'ignores what', 'puts what before the counts', 'shows what without counts', 'shows what with any state',
+  'reads what as markup', 'drops what in the short form', 'keeps what after it is taken away',
+  'drops what where whole counts as part',
+  // DS-1: unsettled
+  'takes unsettled for an unknown word', 'takes unsettled for whole', 'says being read for unsettled',
+  'says part of it for unsettled', 'shows the counts with unsettled', 'keeps unsettled although fewer were used',
+  'takes unsettled for part with all of them used', 'takes unsettled for part with counts it cannot read',
+  'does not tell of unsettled with counts below', 'asks for no age of unsettled', 'warns for unsettled',
+  'says the full words for unsettled in the short form',
+  // DS-8: a tone that the page gives
+  'ignores tone', 'takes error for warning', 'lets a weaker tone calm the line', 'drops the tone on a late line',
+  'takes an unknown tone word for a warning', 'does not tell of an unknown tone word', 'tells of a weaker tone word',
+  'does not tell of a tone without why', 'tells of a tone although why is there', 'says a word of its own for the tone',
+  'shows the tone of the page by colour alone', 'draws no sign on a line with nothing to say',
+  'draws no tone in the short form', 'keeps the tone after it is taken away', 'leaves what and tone out of the properties',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -119,7 +136,7 @@ type Line = {
   clock: number;
   lateClock: number;
   wasLate: boolean; sentEver: boolean; wasWarning: boolean;
-  firstState?: string | null; lang: string; keptWhy?: string; keptFrom?: string; keptShort?: boolean; stuck?: boolean;
+  firstState?: string | null; lang: string; keptWhat?: string; keptTone?: string; keptWhy?: string; keptFrom?: string; keptShort?: boolean; stuck?: boolean;
   /** The things that `for` was found to name. */
   found: Map<string, Thing>;
   missed: Set<string>;
@@ -140,12 +157,18 @@ type Line = {
 };
 
 const start = Date.parse('2026-12-30T12:00:00Z');
-const words = ['whole', 'part', 'empty', 'unread', 'withheld', 'reading'];
+const words = ['whole', 'part', 'unsettled', 'empty', 'unread', 'withheld', 'reading'];
+/** The tones that a page can give a line, and the other words for a tone, which change nothing. */
+const STRONG = ['warning', 'error'];
+const WEAK = ['neutral', 'info', 'success'];
+const RANK = ['neutral', 'warning', 'error'];
 /** Each property, its attribute and its kind. */
 const PROPERTIES = [
-  ['state', 'state', 'text'], ['used', 'used', 'number'], ['of', 'of', 'number'], ['asOf', 'as-of', 'text'],
+  ['state', 'state', 'text'], ['used', 'used', 'number'], ['of', 'of', 'number'], ['what', 'what', 'text'],
+  ['asOf', 'as-of', 'text'],
   ['heardAt', 'heard-at', 'text'], ['lateAfter', 'late-after', 'number'], ['veryLateAfter', 'very-late-after', 'number'],
-  ['from', 'from', 'text'], ['why', 'why', 'text'], ['htmlFor', 'for', 'text'], ['short', 'short', 'text'],
+  ['from', 'from', 'text'], ['why', 'why', 'text'], ['tone', 'tone', 'text'], ['htmlFor', 'for', 'text'],
+  ['short', 'short', 'text'],
 ] as const;
 
 export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
@@ -234,10 +257,26 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const count = (n: number) => Number.isInteger(n) && n >= 0;
     const read = count(used) && count(of);
     const fewer = read && used < of;
+    /** Both are given, and they can't be right: the line stays, the developer learns it. */
+    const unfit = set(l, 'used') && set(l, 'of') && (!read || used > of);
+    if (given === 'unsettled') {
+      if (is('takes unsettled for an unknown word')) {
+        warn();
+        return 'unread';
+      }
+      if (is('takes unsettled for whole')) return 'whole';
+      if (fewer && !is('does not tell of unsettled with counts below')) warn();
+      if (unfit && !is('does not tell of unsettled with counts that do not fit')) warn();
+      if (fewer && !is('keeps unsettled although fewer were used')) return 'part';
+      if ((read && used === of && is('takes unsettled for part with all of them used'))
+        || (set(l, 'used') && set(l, 'of') && !read && is('takes unsettled for part with counts it cannot read'))) return 'part';
+      return 'unsettled';
+    }
     if (fewer && given !== 'whole' && is('takes every state for part with fewer used')) return 'part';
     if (fewer && (given === 'withheld' || given === 'reading')
       && is('takes withheld and reading for part with fewer used')) return 'part';
     if (given === 'whole') {
+      if (unfit && !is('does not tell of whole with counts that do not fit')) warn();
       if ((fewer && !is('does not tell of whole with counts below'))
         || (read && used === of && is('tells of whole with all of them used'))
         || (counted && is('tells of whole at any count'))) warn();
@@ -319,7 +358,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (is('asks for an age at a limit it cannot read only for late-after')) broken = broken && set(l, 'late-after');
     if (broken) l.wasBroken = true;
     const state = stateOf(l);
-    let asks = state === 'whole' || state === 'part' || state === 'empty';
+    let asks = state === 'whole' || state === 'part' || state === 'empty'
+      || (state === 'unsettled' && !is('asks for no age of unsettled'));
     if (is('asks for an age only with whole')) asks = state === 'whole';
     if (is('adds age not known to every state')) asks = true;
     const noLimit = broken && !is('does not ask for an age at a limit it cannot read')
@@ -363,6 +403,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (found) return [found];
     }
     if (state === 'whole') return is('says something of its own for whole') ? [piece(l, { own: 'whole' })] : [];
+    if (state === 'unsettled') {
+      if (is('says being read for unsettled')) return [piece(l, { own: 'reading' })];
+      if (is('says part of it for unsettled')) return [piece(l, { own: 'part' })];
+      if (is('shows the counts with unsettled') && set(l, 'used')) {
+        const found = counts();
+        if (found) return [piece(l, { own: 'unsettled' }), found];
+      }
+    }
     if (is('does not say what is there')) return [];
     if (state === 'part') return [counts() ?? piece(l, { own: 'part' })];
     if (state === 'unread') {
@@ -380,14 +428,36 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return [piece(l, { own: state })];
   };
 
-  const whyOf = (l: Line): string | undefined => value(l, 'why') ?? (is('keeps why after it is taken away') ? l.keptWhy : undefined);
   const readAsMarkup = (text: string) => text.split('<')
     .map((part, i) => (i === 0 ? part : part.slice(part.indexOf('>') + 1))).join('');
+  const isCount = (p: Piece) => 'code' in p && p.code.own === 'count';
+  const whatOf = (l: Line): string | undefined => (is('ignores what') ? undefined
+    : value(l, 'what') ?? (is('keeps what after it is taken away') ? l.keptWhat : undefined));
+  const whatPiece = (l: Line): Piece | undefined => {
+    const what = whatOf(l);
+    if (what === undefined) return undefined;
+    if (is('drops what where whole counts as part') && value(l, 'state') === 'whole') return undefined;
+    return { page: is('reads what as markup') ? readAsMarkup(what) : what };
+  };
+  /** What is there, with the page's words for what is counted. */
+  const withWhat = (l: Line, there: Piece[]): Piece[] => {
+    const what = whatPiece(l);
+    if (!what) return there;
+    const at = there.findIndex(isCount);
+    const partly = there.some((p) => 'code' in p && p.code.own === 'part');
+    if (at < 0) {
+      return is('shows what with any state') || (partly && is('shows what without counts')) ? [...there, what] : there;
+    }
+    const out = [...there];
+    out.splice(is('puts what before the counts') ? at : at + 1, 0, what);
+    return out;
+  };
 
+  const whyOf = (l: Line): string | undefined => value(l, 'why') ?? (is('keeps why after it is taken away') ? l.keptWhy : undefined);
   /** The whole line: what is there, late, last heard, the age, why. */
   const full = (l: Line): Piece[] => {
     const { asOf, heardAt, isLate, unknown, broken } = judge(l);
-    let there = statePieces(l);
+    let there = withWhat(l, statePieces(l));
     const out: Piece[] = [];
     if (isLate && is('says late in place of what is there')) there = [];
     out.push(...there);
@@ -407,6 +477,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (broken && asOf !== undefined && is('says the age twice at a limit it cannot read')) {
       out.push(piece(l, { own: 'as-of', ago: agoOf(since(l, asOf)) }));
     }
+    if (is('says a word of its own for the tone') && STRONG.includes(value(l, 'tone') ?? '')) {
+      out.push({ page: value(l, 'tone')! });
+    }
     const why = whyOf(l);
     if (why !== undefined && !is('does not show why') && !(out.length === 0 && is('shows why only beside other words'))) {
       const drawn: Piece = { page: is('reads why as markup') ? readAsMarkup(why) : why };
@@ -423,9 +496,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const { asOf, isLate, unknown, aged } = judge(l);
     const out: Piece[] = [];
     if (there && 'code' in there && !(isLate && is('drops what is there in the short form when late'))) {
-      const long = ['empty', 'withheld', 'reading'].includes(there.code.own)
-        && is('says the full words for empty, withheld and reading in the short form');
-      out.push(there.code.own === 'count' || long ? there : piece(l, { own: 'short', word: there.code.own }));
+      const long = (['empty', 'withheld', 'reading'].includes(there.code.own)
+        && is('says the full words for empty, withheld and reading in the short form'))
+        || (there.code.own === 'unsettled' && is('says the full words for unsettled in the short form'));
+      const word = there.code.own === 'count' || long ? there : piece(l, { own: 'short', word: there.code.own });
+      out.push(...(is('drops what in the short form') ? [word] : withWhat(l, [word])));
     }
     if (isLate && !(out.length > 0 && is('drops late in the short form when something is missing'))) {
       out.push(piece(l, { own: 'short', word: 'late' }));
@@ -483,11 +558,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       : format.format(-ago.n, ago.unit as Intl.RelativeTimeFormatUnit);
     const number = new Intl.NumberFormat(p.lang);
     const table: Record<string, string> = de
-      ? { whole: 'vollständig', part: 'ein Teil davon', empty: 'nichts vorhanden', unread: 'nicht lesbar', withheld: 'hier nicht mitgeschickt', reading: 'wird gelesen', late: 'verspätet', 'age-unknown': 'Alter nicht bekannt' }
-      : { whole: 'complete', part: 'part of it', empty: 'nothing there', unread: "couldn't be read", withheld: 'not sent here', reading: 'being read', late: 'late', 'age-unknown': 'age not known' };
+      ? { whole: 'vollständig', part: 'ein Teil davon', unsettled: 'kann sich noch ändern', empty: 'nichts vorhanden', unread: 'nicht lesbar', withheld: 'hier nicht mitgeschickt', reading: 'wird gelesen', late: 'verspätet', 'age-unknown': 'Alter nicht bekannt' }
+      : { whole: 'complete', part: 'part of it', unsettled: 'can still change', empty: 'nothing there', unread: "couldn't be read", withheld: 'not sent here', reading: 'being read', late: 'late', 'age-unknown': 'age not known' };
     const briefs: Record<string, string> = de
-      ? { part: 'teilweise', empty: 'nichts', unread: 'nicht gelesen', withheld: 'nicht mitgeschickt', reading: 'liest', late: 'verspätet' }
-      : { part: 'part', empty: 'none', unread: 'not read', withheld: 'not sent', reading: 'reading', late: 'late' };
+      ? { part: 'teilweise', unsettled: 'noch offen', empty: 'nichts', unread: 'nicht gelesen', withheld: 'nicht mitgeschickt', reading: 'liest', late: 'verspätet' }
+      : { part: 'part', unsettled: 'may change', empty: 'none', unread: 'not read', withheld: 'not sent', reading: 'reading', late: 'late' };
     if (own === 'count') return `${number.format(used!)} ${de ? 'von' : 'of'} ${number.format(of!)}`;
     if (own === 'heard') return `${de ? 'zuletzt gehört' : 'last heard'} ${age}`;
     if (own === 'as-of') return `${de ? 'Stand' : 'as of'} ${age}`;
@@ -547,6 +622,18 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return { id: thing.id, by: parts };
   });
 
+  /** What the developer is told of a tone that the page gives. */
+  const tellTone = (l: Line) => {
+    const tone = value(l, 'tone');
+    if (tone === undefined) return;
+    if (STRONG.includes(tone)) {
+      const bare = (value(l, 'why') ?? '').trim() === '';
+      if ((bare && !is('does not tell of a tone without why')) || (!bare && is('tells of a tone although why is there'))) warn();
+    } else if (WEAK.includes(tone)) {
+      if (is('tells of a weaker tone word')) warn();
+    } else if (!is('does not tell of an unknown tone word')) warn();
+  };
+
   /** The end of a turn: each line looks at what is there and how old it is. */
   const turn = () => {
     if (!scripted) return;
@@ -560,14 +647,18 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       link(l, false);
       const used = Number(value(l, 'used') ?? NaN);
       const of = Number(value(l, 'of') ?? NaN);
-      const fewer = value(l, 'state') === 'whole' && [used, of].every((n) => Number.isInteger(n) && n >= 0) && used < of;
-      const anew = is('tells of whole with fewer used at every drawing') ? fewer : fewer && !l.wasFewer
-        && !(l.toldFewer === true && is('tells of whole with fewer used only once in its life'));
-      if (anew && !is('does not tell of whole with counts below')) {
+      const whole = value(l, 'state') === 'whole';
+      const fewer = (whole || value(l, 'state') === 'unsettled')
+        && [used, of].every((n) => Number.isInteger(n) && n >= 0) && used < of;
+      const anew = whole && is('tells of whole with fewer used at every drawing') ? fewer : fewer && !l.wasFewer
+        && !(whole && l.toldFewer === true && is('tells of whole with fewer used only once in its life'));
+      if (anew && !(whole && is('does not tell of whole with counts below'))
+        && !(!whole && is('does not tell of unsettled with counts below'))) {
         contradictions++;
         l.toldFewer = true;
       }
       l.wasFewer = fewer;
+      tellTone(l);
       const { isLate, warning } = judge(l);
       if (isLate) l.stuck = true;
       const held = fromOf(l) !== undefined
@@ -649,6 +740,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     l.lateClock = now;
     l.changed = ++order;
     l.keptWhy = value(l, 'why') ?? l.keptWhy;
+    l.keptWhat = value(l, 'what') ?? l.keptWhat;
+    l.keptTone = value(l, 'tone') ?? l.keptTone;
     l.keptFrom = value(l, 'from') ?? l.keptFrom;
     l.keptShort = set(l, 'short') || l.keptShort;
     if (silently && judge(l).isLate && !l.wasLate) l.wasLate = true;
@@ -671,6 +764,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       }
       settle(l, is('sends nothing when a setting makes it late'));
       link(l, true);
+      if (is('sends data-late for a line that is fresh again') && !l.wasLate && judge(l).isLate && fromOf(l) === undefined) {
+        pending.push({ line: l.id, detail: null, bubbles: true });
+        l.wasLate = true;
+      }
       if (is('sends data-late while the setting is made')) {
         turn();
         deliver();
@@ -721,11 +818,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
   };
 
-  /** `unread` warns and very late warns; the strongest holds. */
-  const toneOf = (l: Line) => {
+  /** `unread` warns and very late warns. */
+  const ownTone = (l: Line): string => {
     const state = stateOf(l);
     const forced = (state === 'withheld' && is('warns for withheld')) || (state === 'reading' && is('warns for reading'))
-      || (state === 'empty' && is('warns for empty')) || (state === 'part' && is('warns for part'));
+      || (state === 'empty' && is('warns for empty')) || (state === 'part' && is('warns for part'))
+      || (state === 'unsettled' && is('warns for unsettled'));
     const unreadWarns = state === 'unread' && !is('does not warn for unread')
       && !(is('lets late hold over unread') && judge(l).isLate);
     const calm = state !== 'whole' && state !== 'unread' && is('lets what is there hold over very late');
@@ -733,13 +831,33 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const unknownWarns = unknown && !is('does not warn where the age is not known');
     return forced || unreadWarns || unknownWarns || (warning && !calm) ? 'warning' : 'neutral';
   };
+  /** The tone that the page gives, where the part takes one. */
+  const pageTone = (l: Line): string | undefined => {
+    const given = value(l, 'tone') ?? (is('keeps the tone after it is taken away') ? l.keptTone : undefined);
+    if (given === undefined || is('ignores tone')) return undefined;
+    if (short(l) && is('draws no tone in the short form')) return undefined;
+    if (is('drops the tone on a late line') && judge(l).isLate) return undefined;
+    if (STRONG.includes(given)) return is('takes error for warning') ? 'warning' : given;
+    if (WEAK.includes(given)) return is('lets a weaker tone calm the line') ? 'calm' : undefined;
+    return is('takes an unknown tone word for a warning') ? 'warning' : undefined;
+  };
+  /** The strongest holds. */
+  const toneOf = (l: Line): string => {
+    const own = ownTone(l);
+    const given = pageTone(l);
+    if (given === 'calm') return 'neutral';
+    return given !== undefined && RANK.indexOf(given) > RANK.indexOf(own) ? given : own;
+  };
+  /** Whether a line that has no words still draws the sign of the page's tone. */
+  const signAlone = (l: Line) => scripted && pageTone(l) !== undefined && toneOf(l) !== 'neutral'
+    && !is('draws no sign on a line with nothing to say');
   const longWords = () => lines.some((l) => drawnOf(l).map(text).join(' ').split(' ').some((word) => word.length > 40));
   const seen = () => lines.map((l) => drawnOf(l).map(code));
   const observe = (): Record<string, () => unknown> => ({
     seen,
     told: () => lines.map((l) => toldOf(l).map(code)),
     takesRoom: () => lines.map((l) => (drawnOf(l).length === 0
-      ? is('keeps room when it has nothing to say') : !is('takes no room for its words'))),
+      ? signAlone(l) || is('keeps room when it has nothing to say') : !is('takes no room for its words'))),
     digits: () => lines.map((l) => drawnOf(l).map(text).join(' ').replace(/\D/g, '')),
     alike: () => {
       const drawn = lines.map((l) => drawnOf(l).map(text).join(' '));
@@ -748,13 +866,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     },
     mark: () => lines.map((l) => {
       if (!short(l) || is('draws no mark in the short form')) return 0;
-      if (drawnOf(l).length === 0) return is('draws a mark where the short form has nothing to say') ? 1 : 0;
+      if (drawnOf(l).length === 0) return signAlone(l) || is('draws a mark where the short form has nothing to say') ? 1 : 0;
       return is('draws a mark for each word of the short form') ? drawnOf(l).length : 1;
     }),
     tone: () => lines.map(toneOf),
     // The words of unread and of an unknown age tell the warning; a very late line needs a sign of its own.
-    toneWithoutColour: () => lines.map((l) => (is('tells a warning by colour alone') && stateOf(l) !== 'unread'
-      && !judge(l).unknown ? 'neutral' : toneOf(l))),
+    toneWithoutColour: () => lines.map((l) => {
+      if (is('shows the tone of the page by colour alone') && pageTone(l) !== undefined) return ownTone(l);
+      return is('tells a warning by colour alone') && stateOf(l) !== 'unread' && !judge(l).unknown ? 'neutral' : toneOf(l);
+    }),
     apart: () => events.slice(1).map(() => !is('sends data-late again in the same task')),
     described,
     events: () => events.map((e) => ({ ...e })),
@@ -763,10 +883,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     warned: () => warned,
     contradictions: () => contradictions,
     noElement: () => (((vector.expect as Record<string, unknown>).noElement ?? ['b', 'i']) as string[])
-      .filter((tag) => !lines.some((l) => (is('reads why as markup') || (short(l) && is('reads why as markup where it is only told')))
-        && ((value(l, 'why') ?? '').includes(`<${tag}>`) || (l.keptWhy ?? '').includes(`<${tag}>`)))),
+      .filter((tag) => !lines.some((l) => ((is('reads why as markup') || (short(l) && is('reads why as markup where it is only told')))
+        && ((value(l, 'why') ?? '').includes(`<${tag}>`) || (l.keptWhy ?? '').includes(`<${tag}>`)))
+        || (is('reads what as markup') && (value(l, 'what') ?? '').includes(`<${tag}>`)))),
     properties: () => lines.map((l) => (is('has no properties for its attributes') ? {} : Object.fromEntries(
-      PROPERTIES.filter(([, name]) => set(l, name)).map(([property, name, kind]) => [
+      PROPERTIES.filter(([, name]) => set(l, name)
+        && !(['what', 'tone'].includes(name) && is('leaves what and tone out of the properties'))).map(([property, name, kind]) => [
         property, kind === 'number' ? Number(value(l, name)) : l.attributes[name],
       ]),
     ))),

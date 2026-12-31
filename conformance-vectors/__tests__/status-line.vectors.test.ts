@@ -35,7 +35,7 @@ describe('the status line on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(statusLineSuite)).not.toThrow();
     expect(conformanceSuites).toContain(statusLineSuite);
-    expect(cases).toHaveLength(109);
+    expect(cases).toHaveLength(125);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
