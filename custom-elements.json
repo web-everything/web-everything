@@ -2002,7 +2002,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "ColourKey",
+          "name": "ColorKeyElement",
           "description": "A named list that says which sign in the picture beside it means what, for a picture that has no key of its own. No two entries differ by colour alone, and a missing figure is not a zero. The shared record value rules are on the Record Table page.",
           "customElement": true,
           "tagName": "we-color-key",
@@ -2149,9 +2149,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "ColourKey",
+          "name": "ColorKeyElement",
           "declaration": {
-            "name": "ColourKey",
+            "name": "ColorKeyElement",
+            "module": "@frontierui/blocks/color-key/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerColorKey",
+          "declaration": {
+            "name": "registerColorKey",
             "module": "@frontierui/blocks/color-key/index.ts"
           }
         }
@@ -4285,7 +4293,7 @@
         {
           "kind": "class",
           "name": "EmptyStateElement",
-          "description": "What stands in the place of a whole page or panel that has nothing to draw: a title, the reason in words, and the page's own action (not built yet). The page's rules EP-1 to EP-8 hold. It never speaks by itself; the page says a failure once, by a status line.",
+          "description": "What stands in the place of a whole page or panel that has nothing to draw: a title, the reason in words, and the page's own action. The page's rules EP-1 to EP-8 hold. It never speaks by itself; the page says a failure once, by a status line.",
           "customElement": true,
           "tagName": "we-empty-state",
           "attributes": [
@@ -4520,6 +4528,14 @@
             "name": "EmptyStateElement",
             "module": "@frontierui/blocks/empty-state/index.ts"
           }
+        },
+        {
+          "kind": "js",
+          "name": "registerEmptyState",
+          "declaration": {
+            "name": "registerEmptyState",
+            "module": "@frontierui/blocks/empty-state/index.ts"
+          }
         }
       ]
     },
@@ -4577,7 +4593,7 @@
         {
           "kind": "class",
           "name": "FileFieldElement",
-          "description": "Files as a field of a form: the platform's own <input type=\"file\"> with a label, help, an error, the names of what is chosen, a button to take it away and a check of kind and size (not built yet). With as=\"button\" it is one button, for a page that takes the file at once. The page's rules FF-1 to FF-8 hold. The part opens, reads and sends no file. A zone for dropping files is the Data Transfer block.",
+          "description": "Files as a field of a form: the platform's own <input type=\"file\"> with a label, help, an error, the names of what is chosen, a button to take it away and a check of kind and size. With as=\"button\" it is one button, for a page that takes the file at once. The page's rules FF-1 to FF-8 hold. The part opens, reads and sends no file. A zone for dropping files is the Data Transfer block.",
           "customElement": true,
           "tagName": "we-file-field",
           "attributes": [
@@ -4752,6 +4768,14 @@
           "name": "FileFieldElement",
           "declaration": {
             "name": "FileFieldElement",
+            "module": "@frontierui/blocks/file-field/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerFileField",
+          "declaration": {
+            "name": "registerFileField",
             "module": "@frontierui/blocks/file-field/index.ts"
           }
         }
@@ -8647,7 +8671,7 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "RecordRange",
+          "name": "RecordRangeElement",
           "description": "A read-only figure of ranges on one scale, one row for each record: low to high, with an optional middle and one mark for all rows. Every value it draws can also be read as text. The shared record value rules are on the Record Table page.",
           "customElement": true,
           "tagName": "we-record-range",
@@ -8882,9 +8906,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "RecordRange",
+          "name": "RecordRangeElement",
           "declaration": {
-            "name": "RecordRange",
+            "name": "RecordRangeElement",
+            "module": "@frontierui/blocks/record-range/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordRange",
+          "declaration": {
+            "name": "registerRecordRange",
             "module": "@frontierui/blocks/record-range/index.ts"
           }
         }

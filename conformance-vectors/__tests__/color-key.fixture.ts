@@ -604,10 +604,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const links = entries.filter((e) => e.link.href);
     return {
       list: !loose,
-      name: drawn.name,
+      name: drawn.name?.trim() ? drawn.name : null, // a name of blanks is none for assistive technology
       // A name by reference is written by the page's own element, not by the part.
       nameSeen: drawn.name !== null && !(is('tells the name without showing it') && attributes.label !== undefined),
-      own: entries.map(shownOwn),
+      own: entries.map((e) => (shownOwn(e)?.trim() ? shownOwn(e) : null)), // blanks are not seen
       ground: entries.map((e) => (groundOf(e) === null ? null : entries.findIndex((x) => groundOf(x) === groundOf(e)))),
       warned: warnings > 0,
       items: loose ? 0 : entries.length,

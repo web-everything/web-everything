@@ -68,7 +68,7 @@ is reported as incomplete, naming each such key, and never as passed.
 | `flat` | per entry with a `line`, `dashed` or `dotted` sign, whether its stroke is drawn wider than it is high; `null` for every other entry |
 | `alike` | per entry, the place of the first entry whose sign, as drawn and with all colour left out, looks the same as its own; `null` when no sign is seen |
 | `numbers` | per entry, the number that its sign shows, or `null`; a sign of the page's own is not a number |
-| `own` | per entry, the characters that the page gave as its own sign and that are seen on the entry's sign, as one text, or `null` when none of them are seen there |
+| `own` | per entry, the characters that the page gave as its own sign and that are seen on the entry's sign, as one text, or `null` when none of them are seen there; where they are the entry's own number, the driver also reads whether the entry names an own sign (CK-5) |
 | `ground` | per entry with a sign of the page's own seen on its sign, the place of the first such entry whose sign, with all colour and those characters left out, looks the same as its own; `null` for every other entry |
 | `readable` | per entry whose sign has a number or a sign of the page's own to show, whether it is seen and its contrast with what it stands on is at least 4.5:1; `null` for an entry with neither. For a sign of the page's own before forced colours, measure on a build of the case in which the driver gave no colours, so that the implementation's own are read |
 | `warned` | whether the developer had at least one warning from the part when it was first drawn |
@@ -706,8 +706,8 @@ has no line.
 | leaves out only the second of two same signs | `two-entries-with-one-own-sign-keep-their-numbers` | `own` `numbers` `names` |
 | says nothing about two same signs | `two-entries-with-one-own-sign` | `warned` |
 | says nothing about two same signs | `two-entries-with-one-own-sign-keep-their-numbers` | `warned` |
-| takes an empty own sign | `an-empty-own-sign` | `own` `names` `warnings` |
-| takes blanks for a sign | `an-own-sign-of-blanks` | `own` `names` `warnings` |
+| takes an empty own sign | `an-empty-own-sign` | `names` `warnings` |
+| takes blanks for a sign | `an-own-sign-of-blanks` | `names` `warnings` |
 | takes three characters for a sign | `an-own-sign-of-three-characters` | `own` `names` `warnings` |
 | cuts a long sign to two characters | `an-own-sign-of-three-characters` | `own` `names` `warnings` |
 | counts code points | `one-or-two-characters-as-a-reader-sees-them` | `own` `warnings` |
@@ -754,7 +754,7 @@ has no line.
 | takes any reference for a name | `a-reference-that-comes-to-lead-nowhere` | `noted` `name` |
 | takes any reference for a name | `a-label-taken-away-leaves-the-reference` | `name` |
 | takes any reference for a name | `a-label-that-comes-later-wins` | `noted` |
-| takes an element without words for a name | `a-reference-to-an-element-without-words` | `name` `warnings` |
+| takes an element without words for a name | `a-reference-to-an-element-without-words` | `warnings` |
 | takes an element without words for a name | `a-reference-to-several-elements` | `name` |
 | reads only the first id of a reference | `a-reference-to-several-elements` | `name` |
 | names by several ids in the order of the page | `a-reference-to-several-elements` | `name` |

@@ -4,6 +4,11 @@
   "status": "draft",
   "type": "Component",
   "summary": "A named list that says which sign in the picture beside it means what, for a picture that has no key of its own. No two entries differ by colour alone, and a missing figure is not a zero. The shared record value rules are on the Record Table page.",
+  "implementedBy": "@frontierui/blocks/color-key/index.ts",
+  "exports": [
+    "ColorKeyElement",
+    "registerColorKey"
+  ],
   "tagName": "we-color-key",
   "relatedProject": "webblocks",
   "dependsOn": [],

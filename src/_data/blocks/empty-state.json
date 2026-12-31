@@ -37,10 +37,14 @@
   ],
   "events": [],
   "name": "Empty State",
-  "exports": ["EmptyStateElement"],
+  "implementedBy": "@frontierui/blocks/empty-state/index.ts",
+  "exports": [
+    "EmptyStateElement",
+    "registerEmptyState"
+  ],
   "status": "draft",
   "type": "Component",
-  "summary": "What stands in the place of a whole page or panel that has nothing to draw: a title, the reason in words, and the page's own action (not built yet). The page's rules EP-1 to EP-8 hold. It never speaks by itself; the page says a failure once, by a status line.",
+  "summary": "What stands in the place of a whole page or panel that has nothing to draw: a title, the reason in words, and the page's own action. The page's rules EP-1 to EP-8 hold. It never speaks by itself; the page says a failure once, by a status line.",
   "composesIntents": [
     "status-indicator"
   ],
