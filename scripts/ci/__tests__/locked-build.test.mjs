@@ -4,16 +4,19 @@
 // they print, and what the copy of its output refuses. Docker is a stand-in here; nothing is started.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync,
+  symlinkSync, writeFileSync,
 } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { deflateSync } from 'node:zlib';
 import yaml from 'js-yaml';
-import { HOME, LABEL, NODE_IMAGE, VOLUME, plan } from '../locked-build.mjs';
-import { LIMITS, STEERING_NAMES, copyOutput, refusedName } from '../copy-build-output.mjs';
+import { HOME, NODE_IMAGE, labelOf, plan, volumeOf } from '../locked-build.mjs';
+import { LIMITS, STEERING_NAMES, copyOutput, isWholePng, refusedName, screenshotNames } from '../copy-build-output.mjs';
 import { GUARD_FLOOR } from '../../lib/protected-path-floor.mjs';
+import { keepAliveScript } from '../../lib/test-keepalive.mjs';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 const BUILD = join(ROOT, 'scripts/ci/locked-build.mjs');
@@ -22,23 +25,79 @@ const workflow = name => yaml.load(readFileSync(join(ROOT, '.github/workflows', 
 const DEPLOY = workflow('deploy.yml').jobs.deploy;
 const VISUAL = workflow('update-visual-baselines.yml').jobs['update-baselines'];
 const PLAYWRIGHT = VISUAL.steps.find(step => step.env?.PLAYWRIGHT_IMAGE).env.PLAYWRIGHT_IMAGE;
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
+const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+// The chunk checksum, bit by bit: a second way to the value the program takes from its table. Not zlib's, which an
+// older Node 22 lacks.
+const crc32 = data => {
+  let value = 0xffffffff;
+  for (const byte of data) {
+    value ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) value = (value >>> 1) ^ (0xedb88320 & -(value & 1));
+  }
+  return (value ^ 0xffffffff) >>> 0;
+};
+const chunk = (type, body = Buffer.alloc(0)) => {
+  const inner = Buffer.concat([Buffer.from(type, 'latin1'), body]);
+  const length = Buffer.alloc(4);
+  const check = Buffer.alloc(4);
+  length.writeUInt32BE(body.length);
+  check.writeUInt32BE(crc32(inner));
+  return Buffer.concat([length, inner, check]);
+};
+// One red pixel, eight bits RGB: the header, the packed row (filter byte and three colour bytes) and the end mark.
+const header = ({ width = 1, height = 1, depth = 8, colour = 2, compression = 0, filter = 0, interlace = 0 } = {}) => {
+  const body = Buffer.from([0, 0, 0, 0, 0, 0, 0, 0, depth, colour, compression, filter, interlace]);
+  body.writeUInt32BE(width, 0);
+  body.writeUInt32BE(height, 4);
+  return chunk('IHDR', body);
+};
+const IHDR = header();
+const PACKED = deflateSync(Buffer.from([0, 255, 0, 0]));
+const IDAT = chunk('IDAT', PACKED);
+// The end mark as every PNG has it, written out with its known checksum, ae426082.
+const IEND = Buffer.from('0000000049454e44ae426082', 'hex');
+const png = (...chunks) => Buffer.concat([SIGNATURE, ...chunks]);
+const PNG = png(IHDR, IDAT, IEND);
+const SHOT = 'home-chromium-linux.png';
 
 let dir;
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'locked-build-')); });
+// The real path: on a Mac the temporary folder is reached through a link, which the copy of screenshots refuses.
+beforeEach(() => { dir = realpathSync(mkdtempSync(join(tmpdir(), 'locked-build-'))); });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-const planOf = mode => plan({ mode, we: '/w/web-everything', fui: '/w/frontierui', out: '/w/out', sha: 'abc123def', playwrightImage: PLAYWRIGHT });
+const planOf = (mode, run = 'r1') => plan({ mode, we: '/w/web-everything', fui: '/w/frontierui', out: '/w/out', sha: 'abc123def', playwrightImage: PLAYWRIGHT, run });
 const stepNames = mode => planOf(mode).map(step => step.name);
 /** The values that follow each `flag` in a docker call. */
 const after = (argv, flag) => argv.flatMap((arg, n) => (arg === flag ? [argv[n + 1]] : []));
 const imageAt = argv => argv.length - 4;
 
 describe('the locked build: what each container gets', () => {
-  it('copies in, installs, builds, and for the baselines takes the screenshots', () => {
-    expect(stepNames('site')).toEqual(['copy in web-everything', 'copy in frontierui', 'install', 'page build']);
-    expect(stepNames('visual'))
-      .toEqual(['copy in web-everything', 'copy in frontierui', 'install', 'page build', 'screenshots']);
+  const BEFORE_BUILD = [
+    'copy in web-everything package files', 'copy in frontierui package files', 'fetch packages',
+    'copy in web-everything', 'copy in frontierui', 'install scripts',
+  ];
+  it('fetches the packages before the sources come in, builds, and for the baselines takes the screenshots', () => {
+    expect(stepNames('site')).toEqual([...BEFORE_BUILD, 'page build']);
+    expect(stepNames('visual')).toEqual([...BEFORE_BUILD, 'page build', 'screenshots']);
+  });
+
+  it('pipes the package files only before the fetch, and the sources after it', () => {
+    for (const mode of ['site', 'visual']) {
+      expect(planOf(mode).filter(step => step.source).map(step => [step.source, step.packagesOnly])).toEqual([
+        ['/w/web-everything', true], ['/w/frontierui', true], ['/w/web-everything', false], ['/w/frontierui', false],
+      ]);
+    }
+  });
+
+  it('gives each run its own volume and label', () => {
+    for (const run of ['r1', 'r2']) {
+      for (const { argv } of planOf('site', run)) {
+        expect(after(argv, '--label')).toEqual([labelOf(run)]);
+        expect(after(argv, '-v')[0]).toBe(`${volumeOf(run)}:${HOME}`);
+      }
+    }
+    expect(volumeOf('r1')).not.toBe(volumeOf('r2'));
+    expect(labelOf('r1')).not.toBe(labelOf('r2'));
   });
 
   const every = check => {
@@ -49,7 +108,7 @@ describe('the locked build: what each container gets', () => {
     ['drops every capability', argv => expect(after(argv, '--cap-drop')).toEqual(['ALL'])],
     ['cannot gain new privileges', argv => expect(after(argv, '--security-opt')).toEqual(['no-new-privileges'])],
     ['runs as a plain user', argv => expect(after(argv, '--user')).toEqual(['1000:1000'])],
-    ['carries the label it is looked for by', argv => expect(after(argv, '--label')).toEqual([LABEL])],
+    ['carries the label it is looked for by', argv => expect(after(argv, '--label')).toEqual([labelOf('r1')])],
     ['is an image named by digest', argv => {
       expect(argv[imageAt(argv)]).toMatch(/@sha256:[0-9a-f]{64}$/);
       expect([NODE_IMAGE, PLAYWRIGHT]).toContain(argv[imageAt(argv)]);
@@ -58,16 +117,17 @@ describe('the locked build: what each container gets', () => {
       .filter(arg => /^--(privileged|cap-add|pid|ipc|userns|device|volumes-from|env-file|mount|group-add)\b/.test(arg))).toEqual([])],
   ])('every container %s', (_label, check) => every(check));
 
-  it.each(['site', 'visual'])('%s: only the install has the network', mode => {
+  it.each(['site', 'visual'])('%s: only the package fetch has the network', mode => {
     expect(planOf(mode).map(step => [step.name, after(step.argv, '--network')]))
-      .toEqual(stepNames(mode).map(name => [name, [name === 'install' ? 'bridge' : 'none']]));
+      .toEqual(stepNames(mode).map(name => [name, [name === 'fetch packages' ? 'bridge' : 'none']]));
   });
 
   it.each(['site', 'visual'])('%s: the volume and, only at the end, the one output folder are mounted', mode => {
     const steps = planOf(mode);
     const last = steps.length - 1;
     steps.forEach(({ argv }, n) => {
-      expect(after(argv, '-v')).toEqual(n === last ? [`${VOLUME}:${HOME}`, '/w/out:/out'] : [`${VOLUME}:${HOME}`]);
+      const volume = `${volumeOf('r1')}:${HOME}`;
+      expect(after(argv, '-v')).toEqual(n === last ? [volume, '/w/out:/out'] : [volume]);
       expect(argv.filter(arg => /docker\.sock|GITHUB|RUNNER|\.git\b|--volume|--tmpfs/.test(arg))).toEqual([]);
     });
   });
@@ -84,13 +144,109 @@ describe('the locked build: what each container gets', () => {
     }
   });
 
-  it('installs from the lock file, and builds in another container than it installs in', () => {
+  it('fetches from the lock file with install scripts off, runs them later, and builds in another container', () => {
     const script = name => planOf('site').find(step => step.name === name).argv.at(-1);
     // Whole and exact: `set -e` first, and nothing that swallows a failure.
-    expect(script('install')).toBe(`set -e\ncd ${HOME}/frontierui\nnpm ci\ncd ${HOME}/web-everything\nnpm ci`);
+    expect(script('fetch packages')).toBe(`set -e\ncd ${HOME}/frontierui\nnpm ci --ignore-scripts\n`
+      + `cd ${HOME}/web-everything\nnpm ci --ignore-scripts`);
+    const install = 'npm ci --offline';
+    for (const mode of ['site', 'visual']) {
+      expect(planOf(mode).find(step => step.name === 'install scripts').argv.at(-1))
+        .toBe(`set -e\ncd ${HOME}/frontierui\n${install}\ncd ${HOME}/web-everything\n${install}`);
+    }
+    expect(planOf('visual').find(step => step.name === 'fetch packages').argv.at(-1))
+      .toContain(`npm install --no-save --ignore-scripts --prefix ${HOME}/serve serve@14.2.4`);
     expect(script('page build')).toBe(`set -e\ncd ${HOME}/frontierui\nnpm run build:tools\n`
       + `cd ${HOME}/web-everything\nnpm run build:docs\ncp -R _site/. /out/`);
   });
+
+  const PROBE = { probe: 'file:probe.tgz' };
+  const rootLifecycle = (hooks, failIn, optional) => {
+    const repositories = ['frontierui', 'web-everything'];
+    const env = {
+      ...process.env, HOME: dir, npm_config_cache: join(dir, 'cache'), npm_config_offline: 'true',
+      npm_config_audit: 'false', npm_config_fund: 'false', npm_config_ignore_scripts: 'false',
+    };
+    const execute = (step, expectedStatus = 0) => {
+      const script = planOf('site').find(item => item.name === step).argv.at(-1);
+      const done = spawnSync('sh', ['-c', script.replaceAll(HOME, `'${dir.replaceAll("'", "'\\''")}'`)], {
+        cwd: dir, env, encoding: 'utf8', timeout: 30_000,
+      });
+      expect(done.status, done.stderr || done.stdout).toBe(expectedStatus);
+    };
+    for (const name of repositories) {
+      const root = join(dir, name);
+      mkdirSync(root);
+      writeFileSync(join(root, 'package.json'), JSON.stringify({
+        name, version: '1.0.0',
+        scripts: Object.fromEntries(hooks.map(hook => [hook, 'node lifecycle.cjs'])),
+        ...(optional && { [optional]: PROBE }),
+      }));
+      writeFileSync(join(root, 'package-lock.json'), JSON.stringify({
+        name, version: '1.0.0', lockfileVersion: 3, requires: true,
+        packages: {
+          '': { name, version: '1.0.0', hasInstallScript: true, ...(optional && { [optional]: PROBE }) },
+          ...(optional && { 'node_modules/probe': {
+            version: '1.0.0', resolved: PROBE.probe, hasInstallScript: true, optional: optional === 'optionalDependencies',
+          } }),
+        },
+      }));
+    }
+    if (optional) {
+      mkdirSync(join(dir, 'package'));
+      writeFileSync(join(dir, 'package', 'package.json'), JSON.stringify({ name: 'probe', version: '1.0.0', scripts: { install: 'exit 7' } }));
+      for (const name of repositories) expect(spawnSync('tar', ['-C', dir, '-czf', join(dir, name, 'probe.tgz'), 'package']).status).toBe(0);
+    }
+    execute('fetch packages');
+    for (const name of repositories) {
+      expect(existsSync(join(dir, name, 'hooks.log'))).toBe(false);
+      // Only now do the sources arrive; every hook needs this file to run.
+      writeFileSync(join(dir, name, 'lifecycle.cjs'), `
+require('node:fs').appendFileSync('hooks.log', process.env.npm_lifecycle_event + '\\n');
+if (${JSON.stringify(name === failIn)} && process.env.npm_lifecycle_event === 'prepare') process.exit(7);
+`);
+    }
+    const logged = name => existsSync(join(dir, name, 'hooks.log'))
+      ? readFileSync(join(dir, name, 'hooks.log'), 'utf8').trim().split('\n') : [];
+    return { execute, logged, repositories };
+  };
+
+  const ROOT_HOOKS = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'];
+  it('replays the root install lifecycle after sources arrive', () => {
+    const { execute, logged, repositories } = rootLifecycle(ROOT_HOOKS);
+    execute('install scripts');
+    for (const name of repositories) {
+      expect(logged(name), name).toEqual(ROOT_HOOKS);
+    }
+  }, 60_000);
+
+  it.each([
+    ['no root hooks', []],
+    ['prepare companions without prepare', ['prepublish', 'preprepare', 'postprepare']],
+  ])('replays the offline install with %s', (_label, hooks) => {
+    const { execute, logged, repositories } = rootLifecycle(hooks);
+    execute('install scripts');
+    for (const name of repositories) expect(logged(name), name).toEqual(hooks);
+  }, 60_000);
+
+  it('an optional package whose install script fails is left out, as npm ci does it', () => {
+    const { execute, repositories } = rootLifecycle([], undefined, 'optionalDependencies');
+    for (const name of repositories) expect(existsSync(join(dir, name, 'node_modules', 'probe'))).toBe(true);
+    execute('install scripts');
+    for (const name of repositories) expect(existsSync(join(dir, name, 'node_modules', 'probe'))).toBe(false);
+  }, 60_000);
+
+  it('a needed package whose install script fails ends the offline phase', () => {
+    rootLifecycle([], undefined, 'dependencies').execute('install scripts', 7);
+  }, 60_000);
+
+  it.each(['frontierui', 'web-everything'])('stops the offline phase when %s prepare fails', failIn => {
+    const { execute, logged } = rootLifecycle(ROOT_HOOKS, failIn);
+    execute('install scripts', 7);
+    expect(logged(failIn)).toEqual(ROOT_HOOKS.slice(0, -1));
+    if (failIn === 'frontierui') expect(logged('web-everything')).toEqual([]);
+    else expect(logged('frontierui')).toEqual(ROOT_HOOKS);
+  }, 60_000);
 
   it('visual: takes the screenshots anew, in the pinned Playwright image, and hands them out', () => {
     const { argv } = planOf('visual').at(-1);
@@ -102,7 +258,8 @@ describe('the locked build: what each container gets', () => {
 
   it.each([undefined, 'mcr.microsoft.com/playwright:v1.58.1-jammy', 'made-up@sha256:PLACEHOLDER'])(
     'refuses a screenshot image that is not named by its digest: %s', image => {
-      expect(() => plan({ mode: 'visual', we: '/a', fui: '/b', out: '/c', sha: 'x', playwrightImage: image })).toThrow(/digest/);
+      expect(() => plan({ mode: 'visual', we: '/a', fui: '/b', out: '/c', sha: 'x', playwrightImage: image, run: 'r' }))
+        .toThrow(/digest/);
     });
 
   it('uses the official image of the Node version in .nvmrc', () => {
@@ -141,23 +298,43 @@ const argv = process.argv.slice(2);
 if (process.env.NEVER_READS && argv.includes('-i')) process.exit(125);
 let piped = '';
 if (argv.includes('-i')) piped = readFileSync(0).toString('latin1');
-appendFileSync(process.env.CALLS, JSON.stringify({ argv, git: piped.includes('made-up-git-config'), source: piped.includes('made-up-page') }) + '\\n');
+const has = text => piped.includes(text);
+appendFileSync(process.env.CALLS, JSON.stringify({
+  argv, git: has('made-up-git-config'), source: has('made-up-page'), manifest: has('made-up-manifest'),
+  untracked: has('made-up-local'),
+}) + '\\n');
 if (argv[0] === 'run') {
   console.log('::add-mask::made_up_password=hunter-made-up');
   console.error('"made up value"\\nmade up line two');
   if (argv.at(-1).includes(process.env.FAIL_AT || '\\0')) process.exit(3);
+  if (process.env.HANG_AT && argv.at(-1).includes(process.env.HANG_AT)) {
+    process.kill(process.ppid, process.env.HANG_SIGNAL || 'SIGTERM');
+    ${keepAliveScript({ maxLifetimeMs: 20_000 })}
+  }
 }
 if (argv[0] === 'ps') process.stdout.write(process.env.LEFT || '');
 `;
-  const run = (extra = {}, args = []) => {
+  const git = (tree, ...args) => expect(spawnSync('git', args, {
+    cwd: join(dir, tree), env: { PATH: process.env.PATH, HOME: dir },
+  }).status).toBe(0);
+  const LOCAL = ['.env', '.env.test', '.cloudflare.env', 'notes.txt'];
+  const repository = tree => {
+    mkdirSync(join(dir, tree), { recursive: true });
+    if (existsSync(join(dir, tree, '.git'))) return;
+    writeFileSync(join(dir, tree, 'page.njk'), 'made-up-page');
+    if (!existsSync(join(dir, tree, 'package.json'))) writeFileSync(join(dir, tree, 'package.json'), 'made-up-manifest');
+    writeFileSync(join(dir, tree, 'removed'), 'x');
+    git(tree, 'init', '-q');
+    git(tree, 'add', '.');
+    rmSync(join(dir, tree, 'removed')); // tracked and no longer there: left out, not an error
+    writeFileSync(join(dir, tree, '.git', 'made-up'), 'made-up-git-config');
+    for (const name of LOCAL) writeFileSync(join(dir, tree, name), 'made-up-local');
+  };
+  const run = (extra = {}, args = [], trees = ['web-everything', 'frontierui'], program) => {
     writeFileSync(join(dir, 'docker'), DOCKER);
     chmodSync(join(dir, 'docker'), 0o755);
-    for (const tree of ['web-everything', 'frontierui']) {
-      mkdirSync(join(dir, tree, '.git'), { recursive: true });
-      writeFileSync(join(dir, tree, '.git', 'config'), 'made-up-git-config');
-      writeFileSync(join(dir, tree, 'page.njk'), 'made-up-page');
-    }
-    const done = spawnSync(process.execPath, [BUILD, 'site', 'web-everything', 'frontierui', 'out', ...args], {
+    for (const tree of trees) repository(tree);
+    const done = spawnSync(process.execPath, program ?? [BUILD, 'site', 'web-everything', 'frontierui', 'out', ...args], {
       cwd: dir, encoding: 'utf8', timeout: 30_000,
       env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, CALLS: join(dir, 'calls'), ...extra },
     });
@@ -174,11 +351,93 @@ if (argv[0] === 'ps') process.stdout.write(process.env.LEFT || '');
     expect(said).toContain('locked build: page build ok');
     expect(calls.filter(call => call.source)).toHaveLength(2);
     expect(calls.filter(call => call.git)).toHaveLength(0);
-    expect(calls.map(call => call.argv[0])).toEqual(['run', 'run', 'run', 'run', 'ps', 'volume']);
+    expect(calls.map(call => call.argv[0])).toEqual([...Array(7).fill('run'), 'ps', 'volume']);
     expect(statSync(join(dir, 'out')).mode & 0o777).toBe(0o777);
   });
 
-  it.each(['npm ci', 'build:docs'])('a failure at %s ends it, says how to find the cause, and shows nothing else', at => {
+  it('packs only tracked files, so local files stay out', () => {
+    const { exit, said, calls } = run();
+    expect(exit, said).toBe(0);
+    expect(calls.filter(call => call.untracked)).toHaveLength(0);
+    expect(calls.filter(call => call.manifest)).toHaveLength(4);
+  });
+
+  it('gives the package fetch the package files only', () => {
+    const { calls } = run();
+    expect(calls.slice(0, 2).map(call => [call.manifest, call.source])).toEqual([[true, false], [true, false]]);
+  });
+
+  it.each(['web-everything', 'frontierui'])('starts nothing when git cannot list the files of %s', broken => {
+    mkdirSync(join(dir, broken), { recursive: true });
+    writeFileSync(join(dir, broken, '.git'), 'gitdir: made-up-nowhere');
+    const { exit, said, calls } = run({}, [], ['web-everything', 'frontierui'].filter(tree => tree !== broken));
+    expect(exit).toBe(2);
+    expect(said).toContain('git could not list the tracked files');
+    expect(calls).toEqual([]);
+  });
+
+  it.each(['node_modules/made-up/index.js', 'parts/Node_Modules/index.js', 'parts/node_modules'])(
+    'starts nothing when a tracked file lies in node_modules: %s', file => {
+      mkdirSync(dirname(join(dir, 'frontierui', file)), { recursive: true });
+      writeFileSync(join(dir, 'frontierui', file), 'made-up-code');
+      const { exit, said, calls } = run();
+      expect(exit).toBe(2);
+      expect(said).toContain('one lies in node_modules');
+      expect(calls).toEqual([]);
+    });
+
+  it('removes its own volume and containers only, under a name no other run has', () => {
+    const first = run({ LEFT: 'abc\n' }).calls;
+    rmSync(join(dir, 'calls'));
+    rmSync(join(dir, 'out'), { recursive: true });
+    const second = run().calls;
+    const volume = calls => calls.find(call => call.argv[0] === 'volume').argv.at(-1);
+    const label = calls => after(calls[0].argv, '--label')[0];
+    for (const calls of [first, second]) {
+      expect(after(calls.find(call => call.argv[0] === 'ps').argv, '--filter')).toEqual([`label=${label(calls)}`]);
+      expect(after(calls[0].argv, '-v')[0]).toBe(`${volume(calls)}:${HOME}`);
+    }
+    expect(first.find(call => call.argv[0] === 'rm').argv).toEqual(['rm', '--force', 'abc']);
+    expect(volume(first)).not.toBe(volume(second));
+    expect(label(first)).not.toBe(label(second));
+  });
+
+  it.each(['SIGTERM', 'SIGINT', 'SIGHUP'])('on %s it ends its step at once and removes what it made', signal => {
+    const from = Date.now();
+    const { exit, calls } = run({ HANG_AT: 'build:docs', HANG_SIGNAL: signal });
+    expect(exit).toBe(1);
+    // The stand-in would end by itself only after 20 seconds.
+    expect(Date.now() - from).toBeLessThan(12_000);
+    expect(calls.slice(-2).map(call => call.argv[0])).toEqual(['ps', 'volume']);
+  });
+
+  it.each([['fetch packages', 3], ['page build', 7]])(
+    'a stop after "%s ok", between steps, starts no further step and ends with exit 1', (name, started) => {
+      for (const tree of ['web-everything', 'frontierui']) repository(tree);
+      // The signal is handed to the program while it says that the step ended, when no container runs.
+      writeFileSync(join(dir, 'between.mjs'), `
+const { main } = await import(${JSON.stringify(pathToFileURL(BUILD).href)});
+process.exitCode = await main(['site', 'web-everything', 'frontierui', 'out'], {}, line => {
+  if (line === ${JSON.stringify(`locked build: ${name} ok`)}) process.emit('SIGTERM');
+});
+`);
+      const { exit, calls } = run({}, [], undefined, [join(dir, 'between.mjs')]);
+      expect(exit).toBe(1);
+      expect(calls.map(call => call.argv[0])).toEqual([...Array(started).fill('run'), 'ps', 'volume']);
+    });
+
+  it('pipes nothing from a folder that took the place of a tracked file', () => {
+    for (const tree of ['web-everything', 'frontierui']) repository(tree);
+    const swapped = join(dir, 'web-everything', 'page.njk');
+    rmSync(swapped);
+    mkdirSync(swapped);
+    writeFileSync(join(swapped, 'untracked'), 'made-up-local');
+    const { exit, said, calls } = run();
+    expect(exit, said).toBe(0);
+    expect(calls.filter(call => call.untracked)).toHaveLength(0);
+  });
+
+  it.each(['npm ci --ignore-scripts', 'npm ci --offline', 'build:docs'])('a failure at %s ends it, says how to find the cause, and shows nothing else', at => {
     const { exit, said, calls } = run({ FAIL_AT: at });
     expect(exit).toBe(1);
     expect(said).toContain('failed (exit 3)');
@@ -190,10 +449,10 @@ if (argv[0] === 'ps') process.stdout.write(process.env.LEFT || '');
   it('ends when a container never starts and so never reads the sources', () => {
     // More than a pipe holds, so tar waits for a reader that isn't there.
     mkdirSync(join(dir, 'web-everything'));
-    writeFileSync(join(dir, 'web-everything', 'large'), Buffer.alloc(4 * 1024 * 1024));
+    writeFileSync(join(dir, 'web-everything', 'package.json'), Buffer.alloc(4 * 1024 * 1024));
     const { exit, said, calls } = run({ NEVER_READS: '1' });
     expect(exit, said).toBe(1);
-    expect(said).toContain('copy in web-everything failed (exit 125)');
+    expect(said).toContain('copy in web-everything package files failed (exit 125)');
     expect(calls.at(-1).argv.slice(0, 2)).toEqual(['volume', 'rm']);
   });
 
@@ -297,31 +556,162 @@ describe('the copy of the build output', () => {
   });
 
   it('takes screenshots over the ones that are there, and keeps the others', () => {
-    put('page-chromium-linux.png', PNG);
+    put(SHOT, PNG);
     mkdirSync(join(dir, 'to'));
-    writeFileSync(join(dir, 'to/page-chromium-linux.png'), 'old');
+    writeFileSync(join(dir, 'to', SHOT), 'old');
     writeFileSync(join(dir, 'to/other.png'), 'kept');
     copy('images');
-    expect(readFileSync(join(dir, 'to/page-chromium-linux.png'))).toEqual(PNG);
-    expect(readdirSync(join(dir, 'to')).sort()).toEqual(['other.png', 'page-chromium-linux.png']);
+    expect(readFileSync(join(dir, 'to', SHOT))).toEqual(PNG);
+    expect(readdirSync(join(dir, 'to')).sort()).toEqual([SHOT, 'other.png']);
+  });
+
+  it('knows one screenshot name for each listed page', () => {
+    const { pages } = JSON.parse(readFileSync(join(ROOT, 'tests/visual/pages.json'), 'utf8'));
+    expect([...screenshotNames()]).toEqual(pages.map(page => `${page.name}-chromium-linux.png`));
+  });
+
+  const PHYS = chunk('pHYs', Buffer.alloc(9));
+  it('takes the picture chunks, and picture data in more than one piece', () => {
+    expect(isWholePng(PNG)).toBe(true);
+    expect(isWholePng(png(IHDR, chunk('sBIT', Buffer.from([8, 8, 8])), PHYS,
+      chunk('IDAT', PACKED.subarray(0, 3)), chunk('IDAT', PACKED.subarray(3)), IEND))).toBe(true);
+  });
+
+  const TEXT = chunk('tEXt', Buffer.from('made up\0private'));
+  const tail = Buffer.from('made up private');
+  const wrongCheck = Buffer.from(PNG);
+  wrongCheck[wrongCheck.length - 20] ^= 1;
+  it.each([
+    ['the signature alone', SIGNATURE],
+    ['a signature and other bytes', Buffer.concat([SIGNATURE, tail])],
+    ['a picture cut in its last chunk', PNG.subarray(0, -1)],
+    ['a picture with no end mark', png(IHDR, IDAT)],
+    ['a picture with no picture data', png(IHDR, IEND)],
+    ['bytes behind the end mark', Buffer.concat([PNG, tail])],
+    ['a chunk behind the end mark', png(IHDR, IDAT, IEND, TEXT)],
+    ['a text chunk', png(IHDR, TEXT, IDAT, IEND)],
+    ['a chunk it does not know', png(IHDR, chunk('prVt', tail), IDAT, IEND)],
+    ['a known chunk of another length', png(IHDR, chunk('pHYs', tail), IDAT, IEND)],
+    ['a chunk that comes twice', png(IHDR, PHYS, PHYS, IDAT, IEND)],
+    ['bytes in the end mark', png(IHDR, IDAT, chunk('IEND', tail))],
+    ['bytes behind the packed picture', png(IHDR, chunk('IDAT', Buffer.concat([PACKED, tail])), IEND)],
+    ['more picture than the size says', png(IHDR, chunk('IDAT', deflateSync(Buffer.alloc(40))), IEND)],
+    ['a checksum that does not fit', wrongCheck],
+  ])('refuses %s', (_label, data) => {
+    put(SHOT, data);
+    expect(() => copy('images')).toThrow('not a screenshot');
+    expect(readdirSync(join(dir, 'to'))).toEqual([]);
   });
 
   it.each([
-    ['a folder', () => put('a/page.png', PNG), 'a folder among the screenshots'],
+    ['a 16-bit header', png(header({ depth: 16 }), IDAT, IEND)],
+    ['a wrong compression method', png(header({ compression: 1 }), IDAT, IEND)],
+    ['a wrong filter method', png(header({ filter: 1 }), IDAT, IEND)],
+    ['an interlaced picture', png(header({ interlace: 1 }), IDAT, IEND)],
+    ['a row filter byte of 5', png(IHDR, chunk('IDAT', deflateSync(Buffer.from([5, 255, 0, 0]))), IEND)],
+    ['less picture data than the size says', png(IHDR, chunk('IDAT', deflateSync(Buffer.from([0, 255]))), IEND)],
+  ])('refuses, with all checksums right, %s', (_label, data) => {
+    put(SHOT, data);
+    expect(() => copy('images')).toThrow('not a screenshot');
+    expect(readdirSync(join(dir, 'to'))).toEqual([]);
+  });
+
+  it('refuses a picture of more than 64 million pixels, though its data fills the size', () => {
+    const [width, height] = [8001, 8000];
+    put(SHOT, png(header({ width, height }), chunk('IDAT', deflateSync(Buffer.alloc((1 + width * 3) * height))), IEND));
+    expect(() => copy('images')).toThrow('not a screenshot');
+    expect(readdirSync(join(dir, 'to'))).toEqual([]);
+  }, 30_000);
+
+  it('needs no checksum function from zlib, which Node has only from 22.2 on', () => {
+    writeFileSync(join(dir, 'older.mjs'), `
+import zlib from 'node:zlib';
+import { syncBuiltinESMExports } from 'node:module';
+zlib.crc32 = undefined;
+syncBuiltinESMExports();
+const { isWholePng } = await import(${JSON.stringify(pathToFileURL(COPY).href)});
+console.log(isWholePng(Buffer.from(process.argv[2], 'base64')));
+`);
+    const done = spawnSync(process.execPath, [join(dir, 'older.mjs'), PNG.toString('base64')], { encoding: 'utf8' });
+    expect(done.stdout, done.stderr).toBe('true\n');
+  });
+
+  // As the baselines job lays it out: the program's own checkout beside the one the pictures go into, the whole
+  // reached through a link.
+  const workspace = () => {
+    for (const file of ['scripts/ci/copy-build-output.mjs', 'tests/visual/pages.json']) {
+      mkdirSync(join(dir, 'ws/trusted', file, '..'), { recursive: true });
+      copyFileSync(join(ROOT, file), join(dir, 'ws/trusted', file));
+    }
+    mkdirSync(join(dir, 'ws/web-everything/tests'), { recursive: true });
+    mkdirSync(join(dir, 'ws/locked-out'));
+    writeFileSync(join(dir, 'ws/locked-out', SHOT), PNG);
+    symlinkSync(join(dir, 'ws'), join(dir, 'linked'));
+    return to => spawnSync(process.execPath, [
+      join(dir, 'linked/trusted/scripts/ci/copy-build-output.mjs'), 'images', join(dir, 'linked/locked-out'),
+      join(dir, 'linked', to),
+    ], { encoding: 'utf8' });
+  };
+
+  it.each(['web-everything/tests/shots', 'trusted/tests/shots'])(
+    'copies into %s when the checkout itself is reached through a link', to => {
+      const done = workspace()(to);
+      expect(done.status, done.stdout).toBe(0);
+      expect(readFileSync(join(dir, 'ws', to, SHOT))).toEqual(PNG);
+    });
+
+  it.each([
+    ['the parent folder', 'web-everything/tests/visual', '../../elsewhere', 'web-everything/tests/visual/shots'],
+    ['a folder further up', 'web-everything/tests/visual', '../../elsewhere', 'web-everything/tests/visual/deeper/shots'],
+    ['into the program\'s own checkout', 'web-everything/tests/visual', '../../trusted/tests', 'web-everything/tests/visual/shots'],
+    ['back to the folder it stands in', 'back', '.', 'back/shots'],
+  ])('refuses a link as %s on the way to the screenshot folder', (_label, at, leadsTo, to) => {
+    const into = workspace();
+    mkdirSync(join(dir, 'ws/elsewhere/deeper'), { recursive: true });
+    symlinkSync(leadsTo, join(dir, 'ws', at));
+    const done = into(to);
+    expect(done.stdout).toBe('copy refused: a link on the way to the screenshot folder\n');
+    expect(done.status).toBe(1);
+    expect(existsSync(join(dir, 'ws', to, SHOT))).toBe(false);
+  });
+
+  it('stops listing a folder as soon as there are too many entries', () => {
+    for (let n = 0; n < 200; n += 1) put(`file-${n}`);
+    // In its own process: it counts the names read and refuses a listing of a whole folder.
+    writeFileSync(join(dir, 'count.mjs'), `
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+let reads = 0;
+const read = fs.Dir.prototype.readSync;
+fs.Dir.prototype.readSync = function (...args) { reads += 1; return read.apply(this, args); };
+fs.readdirSync = () => { throw new Error('a whole listing'); };
+syncBuiltinESMExports();
+const { copyOutput, LIMITS } = await import(${JSON.stringify(pathToFileURL(COPY).href)});
+let why;
+try { copyOutput('site', process.argv[2], process.argv[3], { ...LIMITS, entries: 5 }); } catch (error) { why = error.message; }
+console.log(JSON.stringify({ why, reads }));
+`);
+    const done = spawnSync(process.execPath, [join(dir, 'count.mjs'), out(), join(dir, 'to')], { encoding: 'utf8' });
+    expect(JSON.parse(done.stdout || 'null'), done.stderr).toEqual({ why: 'too many files and folders', reads: 6 });
+  });
+
+  it.each([
+    ['a folder', () => put(`a/${SHOT}`, PNG), 'a folder among the screenshots'],
     ['another kind of file', () => put('run.mjs', PNG), 'not a screenshot'],
-    ['a hidden name', () => put('.page.png', PNG), 'not a screenshot'],
-    ['a text named like a picture', () => put('page.png', 'made up'), 'not a screenshot'],
-    ['a link', () => symlinkSync('/etc/hosts', join(out(), 'page.png')), 'a link or a special file'],
+    ['a picture of no listed page', () => put('other-chromium-linux.png', PNG), 'not a screenshot'],
+    ['a hidden name', () => put(`.${SHOT}`, PNG), 'not a screenshot'],
+    ['a text named like a picture', () => put(SHOT, 'made up'), 'not a screenshot'],
+    ['a link', () => symlinkSync('/etc/hosts', join(out(), SHOT)), 'a link or a special file'],
   ])('refuses among the screenshots %s', (_label, make, why) => {
     make();
     expect(() => copy('images')).toThrow(why);
   });
 
   it('does not write through a link that stands where a screenshot goes', () => {
-    put('page.png', PNG);
+    put(SHOT, PNG);
     mkdirSync(join(dir, 'to'));
     writeFileSync(join(dir, 'kept'), 'kept');
-    symlinkSync(join(dir, 'kept'), join(dir, 'to/page.png'));
+    symlinkSync(join(dir, 'kept'), join(dir, 'to', SHOT));
     expect(() => copy('images')).toThrow('where a screenshot goes');
     expect(readFileSync(join(dir, 'kept'), 'utf8')).toBe('kept');
   });
@@ -337,6 +727,19 @@ describe('the workflows use it so', () => {
     const run = [...steps, ...VISUAL.steps].flatMap(step => [...(step.run ?? '').matchAll(/\bscripts\/ci\/[\w.-]+\.mjs/g)].map(match => match[0]));
     expect([...new Set(run)].sort()).toEqual(['scripts/ci/copy-build-output.mjs', 'scripts/ci/locked-build.mjs']);
     for (const path of run) expect(GUARD_FLOOR).toContain(path);
+  });
+
+  it('the baselines run their own programs from the default branch, never from the named branch', () => {
+    const helpers = VISUAL.steps.find(step => step.with?.path === 'trusted');
+    expect(helpers?.with).toEqual({
+      ref: '${{ github.event.repository.default_branch }}', path: 'trusted', 'persist-credentials': false,
+    });
+    const scripts = VISUAL.steps.flatMap(step => [...(step.run ?? '').matchAll(/[\w./-]*scripts\/[\w./-]+\.mjs/g)]
+      .map(match => match[0]));
+    expect(scripts).toEqual([
+      'trusted/scripts/ci/locked-build.mjs', 'trusted/scripts/ci/copy-build-output.mjs',
+      '../trusted/scripts/operations/machine-pr-title.mjs',
+    ]);
   });
 
   it('no checkout of the deploy or of the baselines keeps its token', () => {
@@ -405,8 +808,8 @@ describe('the workflows use it so', () => {
   it('copies the screenshots right after the build, and nothing else from it', () => {
     const list = VISUAL.steps;
     const build = list.findIndex(step => step.env?.PLAYWRIGHT_IMAGE);
-    expect(list[build].run).toBe('node web-everything/scripts/ci/locked-build.mjs visual web-everything frontierui locked-out');
-    expect(list[build + 1].run).toBe('node web-everything/scripts/ci/copy-build-output.mjs images locked-out '
+    expect(list[build].run).toBe('node trusted/scripts/ci/locked-build.mjs visual web-everything frontierui locked-out');
+    expect(list[build + 1].run).toBe('node trusted/scripts/ci/copy-build-output.mjs images locked-out '
       + 'web-everything/tests/visual/rendered-site-visual.spec.ts-snapshots');
   });
 });
