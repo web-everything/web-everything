@@ -726,6 +726,8 @@ export function readRecoveryWitness({ repo, pr, head, env = process.env, runsDir
   if (bytes !== null) { try { statusAt = statSync(path).mtimeMs; } catch { statusAt = undefined; } }
   if (bytes !== null && (!parsed || parsed.repo !== repo || Number(parsed.pr) !== Number(pr) || parsed.head !== head)) throw Error('recovery writer identity mismatch');
   const records = readScorecards();
+  // An entry that cannot be read may be this head's: no recovery is built on what is left of the list.
+  if (!Array.isArray(records) || !records.every(r => r !== null && typeof r === 'object' && !Array.isArray(r))) throw Error('stored review records unreadable');
   const headRows = headRedTeamRows(records, pr, head, repo);
   const seats = headRows.filter(r => r.dispatchKind === 'review-seat');
   const lookup = reviewRunLookup({ repo, pr, head, runsDir, list, read, stat, tieBreak: 'id-desc', scanSettings, warn, now });
