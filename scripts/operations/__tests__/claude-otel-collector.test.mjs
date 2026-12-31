@@ -203,10 +203,12 @@ describe('startOtelCollectorServer — real HTTP round trip on an ephemeral port
     } finally { await close(); }
   });
 
-  it.each(['EADDRNOTAVAIL', 'EAFNOSUPPORT'])('keeps IPv4 and says so once on a machine without IPv6 (%s)', async (code) => {
+  it.each(['EADDRNOTAVAIL', 'EAFNOSUPPORT'])('retains IPv4 and logs once when IPv6 is unavailable (%s)', async (code) => {
     const listen = Server.prototype.listen;
+    let ipv6Attempts = 0;
     const spy = vi.spyOn(Server.prototype, 'listen').mockImplementation(function (options, ...rest) {
       if (options?.host !== '::1') return listen.call(this, options, ...rest);
+      ipv6Attempts++;
       queueMicrotask(() => this.emit('error', Object.assign(new Error(code), { code })));
       return this;
     });
@@ -214,11 +216,25 @@ describe('startOtelCollectorServer — real HTTP round trip on an ephemeral port
     try {
       const { servers, port, close } = await startOtelCollectorServer({ port: 0, store, log: (line) => lines.push(line) });
       try {
+        expect(ipv6Attempts).toBe(1);
         expect(servers.map((s) => s.address().address)).toEqual(['127.0.0.1']);
         expect(lines).toEqual(['claude-otel-collector: no IPv6 loopback on this machine, listening on IPv4 only']);
-        const res = await fetch(`http://127.0.0.1:${port}/v1/logs`, { method: 'POST', body: '{}' });
+        const body = {
+          resourceMetrics: [{ scopeMetrics: [{ metrics: [{
+            name: 'claude_code.token.usage', unit: 'tokens',
+            sum: { dataPoints: [{ attributes: [{ key: 'type', value: { stringValue: 'input' } }], asInt: '7' }] },
+          }] }] }],
+        };
+        const res = await fetch(`http://127.0.0.1:${port}/v1/metrics`, { method: 'POST', body: JSON.stringify(body) });
         expect(res.status).toBe(200);
+        expect(store.readAll()).toHaveLength(1);
+        expect(store.readAll()[0]).toMatchObject({ name: 'claude_code.token.usage', unit: 'tokens', value: 7, attributes: { type: 'input' } });
+        expect(lines).toEqual([
+          'claude-otel-collector: no IPv6 loopback on this machine, listening on IPv4 only',
+          'claude-otel-collector: recorded 1 sample(s)',
+        ]);
       } finally { await close(); }
+      expect(servers.every((s) => !s.listening && s.address() === null)).toBe(true);
       expect(await reaches('127.0.0.1', port)).toBe(false);
     } finally { spy.mockRestore(); }
   });
