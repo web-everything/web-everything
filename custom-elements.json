@@ -5667,11 +5667,11 @@
     },
     {
       "kind": "javascript-module",
-      "path": "@frontierui/blocks/renderers/pagination/index.ts",
+      "path": "@frontierui/blocks/pagination/index.ts",
       "declarations": [
         {
           "kind": "class",
-          "name": "PaginationModule",
+          "name": "PaginationElement",
           "description": "Previous and next with the range of the records shown, and page numbers with shortening when the total is known. The part changes nothing by itself: a press asks the host for a page with `page-change`, or, with `param`, the controls are links. The paged form of the Collection Operations `page` stage.",
           "customElement": true,
           "tagName": "we-pagination",
@@ -5854,18 +5854,10 @@
       "exports": [
         {
           "kind": "js",
-          "name": "PaginationModule",
+          "name": "PaginationElement",
           "declaration": {
-            "name": "PaginationModule",
-            "module": "@frontierui/blocks/renderers/pagination/index.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "PaginationBehavior",
-          "declaration": {
-            "name": "PaginationBehavior",
-            "module": "@frontierui/blocks/renderers/pagination/index.ts"
+            "name": "PaginationElement",
+            "module": "@frontierui/blocks/pagination/index.ts"
           }
         },
         {
@@ -5873,7 +5865,7 @@
           "name": "registerPagination",
           "declaration": {
             "name": "registerPagination",
-            "module": "@frontierui/blocks/renderers/pagination/index.ts"
+            "module": "@frontierui/blocks/pagination/index.ts"
           }
         }
       ]
@@ -6475,39 +6467,66 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "RadioGroup",
-          "description": "Native-first over a `<input type=\"radio\">` group sharing a `name`: single-select among mutually-exclusive choices. Realizes the `selection` intent (model: single) and composes `focus-delegation` (roving — arrow keys move AND select within the group, the group is a single Tab stop). Native exclusivity comes free from the shared `name`; a `<fieldset>` + `<legend>` names the group. Zero JS for the standard case. Sliced from #468 (form-control inventory).",
+          "name": "RadioGroupElement",
+          "description": "A field for choosing one of a few choices that need a sentence each: the platform's own radio buttons under one label, with help, an error and, for each choice, words of help (not built yet). The page's rules RG-1 to RG-7 hold. It realizes the Selection Intent (model: single, not deselectable) and composes Focus Delegation (roving: the group is one stop for Tab, the arrow keys move and choose). Plain radio buttons that share a name in a <fieldset> need no script. Sliced from #468 (form-control inventory).",
+          "customElement": true,
+          "tagName": "we-radio-group",
           "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the group, seen above or beside the choices."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the choices and told as the description of the group."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
             {
               "name": "name",
               "type": {
                 "text": "string"
               },
-              "description": "Shared `name` across the `<input type=\"radio\">` group — native exclusivity comes free from it."
+              "description": "The name a form sends the value under."
             },
             {
               "name": "value",
               "type": {
                 "text": "string"
               },
-              "description": "The selected option’s value among the mutually-exclusive choices.",
-              "fieldName": "value"
-            },
-            {
-              "name": "disabled",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "Disables the whole group.",
-              "default": "false"
+              "description": "The value the group starts with; without it, the option marked selected, else nothing is on."
             },
             {
               "name": "required",
               "type": {
                 "text": "boolean"
               },
-              "description": "Requires a selection for native constraint validation.",
-              "default": "false"
+              "description": "One of the choices must be on."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
             }
           ],
           "members": [
@@ -6516,22 +6535,74 @@
               "name": "value",
               "privacy": "public",
               "type": {
-                "text": "string"
+                "text": "string | null"
               },
-              "description": "Gets or sets the selected value; arrow keys move selection (and focus) within the single Tab stop (roving).",
-              "reflects": true,
-              "attribute": "value"
+              "description": "The value of the choice that is on, or nothing. Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "options",
+              "privacy": "public",
+              "type": {
+                "text": "{ value: string; label: string; disabled?: boolean; group?: string; help?: string }[]"
+              },
+              "description": "The choices. It wins over the page's own options."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            },
+            {
+              "kind": "method",
+              "name": "focus",
+              "privacy": "public",
+              "description": "Moves the focus to the choice that is on, or without one to the first that isn't off."
             }
           ],
           "slots": [
             {
               "name": "",
-              "description": "The radio options (default slot); a `<fieldset>`/`<legend>` names the group."
+              "description": "The page's own option and optgroup elements; an option may carry data-help. They stay where they are and are neither seen nor told; the group copies them."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader chose."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader's choice is done."
             }
           ],
           "x-webeverything": {
             "implementsIntent": "selection",
             "composesIntents": [
+              "selection",
               "focus-delegation"
             ],
             "webStandards": {
@@ -10706,7 +10777,7 @@
     },
     {
       "kind": "javascript-module",
-      "path": "@frontierui/blocks/stepper/StepperElement.ts",
+      "path": "@frontierui/blocks/stepper/index.ts",
       "declarations": [
         {
           "kind": "class",
@@ -10753,7 +10824,7 @@
               "type": {
                 "text": "CustomEvent"
               },
-              "description": "Before the part goes forward; `detail.from` and `detail.to`. The page can cancel it to say no."
+              "description": "Asks the page before the part goes forward, once the fields are all right; `detail.from` and `detail.to`. The page can cancel it to say no. With `progression=\"locked\"` it comes before every move forward, once for a jump over several steps. With `free` it comes only for Next, or for `step` set to the following step; a mark and a jump send none. Going back, and Next on the last step, send none."
             },
             {
               "name": "step-change",
@@ -10806,15 +10877,7 @@
           "name": "StepperElement",
           "declaration": {
             "name": "StepperElement",
-            "module": "@frontierui/blocks/stepper/StepperElement.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "StepperBehavior",
-          "declaration": {
-            "name": "StepperBehavior",
-            "module": "@frontierui/blocks/stepper/StepperElement.ts"
+            "module": "@frontierui/blocks/stepper/index.ts"
           }
         },
         {
@@ -10822,7 +10885,7 @@
           "name": "registerStepper",
           "declaration": {
             "name": "registerStepper",
-            "module": "@frontierui/blocks/stepper/StepperElement.ts"
+            "module": "@frontierui/blocks/stepper/index.ts"
           }
         }
       ]

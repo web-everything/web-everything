@@ -27,7 +27,7 @@ the fields of the shown step, `prev`, `next`. The page's language is English.
   many-line field; `required` means that the browser's own check calls it faulty while it is empty; `check` is another rule of that check: `mail` calls it faulty while it holds something that is no mail address (on the web, an input of type `email`), and not while it is empty; `value` is what it
   holds at the start. `inner` is a stepper that stands in the step, with a `label` and `steps` of its own. `marks` is the
   words of the page's marks, the first one leading to step 1; without it there are no marks. `place` means that the page
-  has an element in which the part writes the place. `form` means that a form of the page stands around the whole part.
+  has an element in which the part writes the place. `form` means that a form of the page stands around the whole part, with one button of its own after `after` that sends it, so that `Enter` in a field can send the form as the platform does it; the page's other buttons are then plain buttons (on the web, `type="button"`).
   `cancels` says which `step-request` events the page cancels: `all`, `first` (only the first of the case) or `later`
   (all but the first), or a number: only the one with that number in the case, counted from 1. Set everything before the part is connected. At the start the focus is on `before`.
 - `press`: give the thing named in `on` the focus and press it, as a reader does with a pointer or a keyboard. When it
@@ -163,9 +163,16 @@ The case names are short for `stepper/steps/<name>`.
 | shows every step | `the-current-step-turned-off` | `shown` |
 | shows every step | `the-last-step-removed` | `shown` |
 | shows every step | `no-step-left` | `readings` |
-| keeps the other steps in the accessibility tree | `the-first-drawing` | `told` |
+| keeps the other steps in the accessibility tree | `the-first-drawing` | `told` `stepName` |
 | keeps the other steps in the accessibility tree | `what-was-typed-stays` | `told` |
 | keeps the other steps in the accessibility tree | `next-goes-one-on` | `told` |
+| keeps the other steps in the accessibility tree | `a-step-without-a-name-is-counted` | `stepName` |
+| keeps the other steps in the accessibility tree | `the-focus-goes-to-the-step` | `stepName` |
+| keeps the other steps in the accessibility tree | `a-step-added-before` | `stepName` |
+| keeps the other steps in the accessibility tree | `a-step-added-after` | `stepName` |
+| keeps the other steps in the accessibility tree | `a-step-turned-off-and-on` | `readings` |
+| keeps the other steps in the accessibility tree | `a-step-that-is-off-from-the-start` | `stepName` |
+| keeps the other steps in the accessibility tree | `names-with-markup-stay-words` | `stepName` |
 | does not name the part | `the-first-drawing` | `partName` |
 | does not name the part | `names-with-markup-stay-words` | `partName` |
 | does not warn about a part with no name | `no-label-warns` | `warned` |
@@ -280,7 +287,6 @@ The case names are short for `stepper/steps/<name>`.
 | does not let a step be taken again | `free-a-jump-asks-nothing` | `shown` `events` |
 | does not let a step be taken again | `a-jump-forward-over-done-steps-asks` | `focused` `events` |
 | lets the reader go no further than one step | `a-mark-goes-to-its-step` | `shown` `step` `events` `current` |
-| lets the reader go no further than one step | `locked-a-mark-ahead-does-nothing` | `events` |
 | lets the reader go no further than one step | `locked-forward-again-to-the-first-not-left` | `shown` `step` `events` |
 | lets the reader go no further than one step | `locked-not-beyond-the-first-not-left` | `shown` `unavailable` `events` |
 | lets the reader go no further than one step | `free-any-step-at-any-time` | `readings` `events` |
@@ -381,6 +387,21 @@ The case names are short for `stepper/steps/<name>`.
 | says nothing when the fields stop it | `a-faulty-last-step-does-not-finish` | `events` |
 | asks the fields only of a button | `a-step-set-by-the-page-asks-the-fields` | `shown` `focused` `events` |
 | sends the request before it asks the fields | `free-next-still-asks` | `events` |
+| shows every step | `free-the-following-step-set-by-the-page-asks` | `shown` |
+| shows every step | `free-a-mark-to-the-following-step-asks-nothing` | `shown` |
+| does not take a mark | `free-a-mark-to-the-following-step-asks-nothing` | `shown` `events` |
+| does not take the property step | `free-the-following-step-set-by-the-page-asks` | `shown` `step` `events` |
+| holds a step set to the next one as locked | `free-the-following-step-set-by-the-page-asks` | `events` |
+| takes the following step set by the page for a jump in free mode | `free-the-following-step-set-by-the-page-asks` | `events` |
+| takes a mark to the following step for Next in free mode | `free-a-mark-to-the-following-step-asks-nothing` | `shown` `events` |
+| takes a mark to the following step for Next in free mode | `a-step-left-by-a-mark-is-not-done` | `done` |
+| takes a mark to the following step for Next in free mode | `redrawn-two-of-one-name-in-other-places` | `readings` `done` |
+| takes free as locked | `free-a-mark-to-the-following-step-asks-nothing` | `shown` `events` |
+| asks a jump in free mode | `free-a-mark-to-the-following-step-asks-nothing` | `shown` `events` |
+| asks nothing on next in free mode | `free-the-following-step-set-by-the-page-asks` | `events` |
+| does not send a request | `free-the-following-step-set-by-the-page-asks` | `events` |
+| sends no change | `free-the-following-step-set-by-the-page-asks` | `events` |
+| sends no change | `free-a-mark-to-the-following-step-asks-nothing` | `events` |
 | sends the request before it asks the fields | `a-faulty-field-stops-next` | `events` |
 | sends the request before it asks the fields | `the-first-faulty-field-gets-the-focus` | `events` |
 | sends the request before it asks the fields | `a-step-set-by-the-page-asks-the-fields` | `events` |
@@ -388,11 +409,10 @@ The case names are short for `stepper/steps/<name>`.
 | sends the request before it asks the fields | `enter-with-a-faulty-field` | `events` |
 | ignores Enter in a one-line field | `enter-in-a-one-line-field-means-next` | `shown` `formSent` `events` |
 | ignores Enter in a one-line field | `enter-on-the-last-step-finishes` | `formSent` `events` |
-| ignores Enter in a one-line field | `enter-with-a-faulty-field` | `formSent` `events` |
+| ignores Enter in a one-line field | `enter-with-a-faulty-field` | `events` |
 | ignores Enter in a one-line field | `enter-in-a-field-of-an-inner-stepper` | `innerShown` `innerEvents` |
 | lets Enter send the form | `enter-in-a-one-line-field-means-next` | `formSent` |
 | lets Enter send the form | `enter-on-the-last-step-finishes` | `formSent` |
-| lets Enter send the form | `enter-with-a-faulty-field` | `formSent` |
 | takes Enter in a many-line field as Next | `enter-in-a-many-line-field` | `typed` `shown` `events` |
 | takes Enter on a button as Next | `enter-on-previous-goes-back` | `shown` `events` |
 | finishes without asking the fields | `a-faulty-last-step-does-not-finish` | `events` `focused` |
@@ -420,8 +440,20 @@ The case names are short for `stepper/steps/<name>`.
 | shows done by colour only | `flow-complete-once-for-each-press` | `done` |
 | shows done by colour only | `a-step-added-before` | `done` |
 | shows done by colour only | `the-name-for-styling` | `parts` |
-| writes done over the words of the page | `done-says-so-in-words` | `markWords` `parts` |
+| writes done over the words of the page | `done-says-so-in-words` | `done` `markWords` `parts` |
 | writes done over the words of the page | `the-name-for-styling` | `parts` |
+| writes done over the words of the page | `step-set-by-the-page-goes-one-on` | `done` |
+| writes done over the words of the page | `cancel-and-set-the-step-later` | `done` |
+| writes done over the words of the page | `the-page-brings-the-reader-back` | `done` |
+| writes done over the words of the page | `done-stays-after-going-back` | `done` |
+| writes done over the words of the page | `a-step-left-by-a-mark-is-not-done` | `done` |
+| writes done over the words of the page | `a-blocked-step-is-not-done` | `done` |
+| writes done over the words of the page | `flow-complete-once-for-each-press` | `done` |
+| writes done over the words of the page | `a-step-added-before` | `done` |
+| writes done over the words of the page | `redrawn-steps-are-the-same-steps` | `done` |
+| writes done over the words of the page | `redrawn-with-a-step-more-before` | `done` |
+| writes done over the words of the page | `redrawn-with-the-focus-elsewhere` | `done` |
+| writes done over the words of the page | `another-step-in-the-place-of-the-current` | `done` |
 | gives the done word no name for styling | `done-says-so-in-words` | `parts` |
 | gives the done word no name for styling | `the-name-for-styling` | `parts` |
 | counts a step left by a mark as done | `a-step-left-by-a-mark-is-not-done` | `done` |
@@ -769,7 +801,6 @@ The case names are short for `stepper/steps/<name>`.
 | shows every step | `redrawn-two-of-one-name-in-other-places` | `readings` `shown` |
 | does not take a next button | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
 | does not take a next button | `redrawn-two-of-one-name-in-other-places` | `readings` `shown` `step` `current` `done` `place` |
-| does not take a next button | `redrawn-with-fewer-and-only-new-steps` | `focused` `events` |
 | does not take a mark | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
 | does not take a mark | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
 | does not take a mark | `redrawn-two-of-one-name-in-other-places` | `readings` `shown` `step` `current` `done` `place` |
@@ -780,7 +811,6 @@ The case names are short for `stepper/steps/<name>`.
 | takes free as locked | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
 | takes free as locked | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
 | takes free as locked | `redrawn-two-of-one-name-in-other-places` | `readings` `shown` `step` `current` `done` `place` |
-| does not send a request | `redrawn-with-fewer-and-only-new-steps` | `events` |
 | marks two steps as current | `redrawn-two-of-one-name-the-second-stays-current` | `current` |
 | marks two steps as current | `redrawn-two-of-one-name-the-second-stays-done` | `current` |
 | marks two steps as current | `redrawn-two-of-one-name-in-other-places` | `current` |
@@ -789,28 +819,22 @@ The case names are short for `stepper/steps/<name>`.
 | marks no step as current | `redrawn-two-of-one-name-in-other-places` | `current` |
 | shows done by colour only | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
 | shows done by colour only | `redrawn-two-of-one-name-in-other-places` | `readings` `done` |
+| writes done over the words of the page | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
+| writes done over the words of the page | `redrawn-two-of-one-name-in-other-places` | `readings` `done` |
 | counts a step left by a mark as done | `redrawn-two-of-one-name-the-second-stays-current` | `done` |
 | counts a step left by a mark as done | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
 | counts a step left by a mark as done | `redrawn-two-of-one-name-in-other-places` | `readings` `done` |
 | counts the current step as done | `redrawn-two-of-one-name-the-second-stays-current` | `done` |
 | counts the current step as done | `redrawn-two-of-one-name-the-second-stays-done` | `readings` `done` |
 | counts the current step as done | `redrawn-two-of-one-name-in-other-places` | `readings` `done` |
-| counts the current step as done | `redrawn-with-fewer-and-only-new-steps` | `done` |
 | does not write the place | `redrawn-two-of-one-name-the-second-stays-current` | `place` |
 | does not write the place | `redrawn-two-of-one-name-the-second-stays-done` | `place` |
 | does not write the place | `redrawn-two-of-one-name-in-other-places` | `place` |
-| does not write the place | `redrawn-with-fewer-and-only-new-steps` | `place` |
 | writes the place without the total | `redrawn-two-of-one-name-the-second-stays-current` | `place` |
 | writes the place without the total | `redrawn-two-of-one-name-the-second-stays-done` | `place` |
 | writes the place without the total | `redrawn-two-of-one-name-in-other-places` | `place` |
-| writes the place without the total | `redrawn-with-fewer-and-only-new-steps` | `place` |
-| sends no change | `redrawn-with-fewer-and-only-new-steps` | `events` |
-| does not move the focus | `redrawn-with-fewer-and-only-new-steps` | `focused` |
 | keeps the old count after a change | `redrawn-two-of-one-name-the-second-stays-current` | `place` |
 | keeps the old count after a change | `redrawn-two-of-one-name-the-second-stays-done` | `place` |
-| keeps the old count after a change | `redrawn-with-fewer-and-only-new-steps` | `place` |
-| leaves the focus nowhere when the current step goes | `redrawn-with-fewer-and-only-new-steps` | `focused` |
-| sends a change when a step goes | `redrawn-with-fewer-and-only-new-steps` | `events` |
 | forgets done when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-done` | `done` |
 | forgets done when the steps are redrawn | `redrawn-two-of-one-name-in-other-places` | `done` |
 | goes back to the first step when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
@@ -819,8 +843,6 @@ The case names are short for `stepper/steps/<name>`.
 | goes by the place when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
 | goes by the place when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-done` | `shown` `step` `current` `done` `place` |
 | goes by the place when the steps are redrawn | `redrawn-two-of-one-name-in-other-places` | `shown` `step` `current` `done` `place` |
-| goes by the place when the steps are redrawn | `redrawn-with-fewer-and-only-new-steps` | `done` |
-| takes a new step in an old place as done | `redrawn-with-fewer-and-only-new-steps` | `done` |
 | makes the first step of a name current when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
 | makes the first step of a name current when the steps are redrawn | `redrawn-two-of-one-name-in-other-places` | `shown` `step` `current` `place` |
 | takes every step of a done name as done when the steps are redrawn | `redrawn-two-of-one-name-the-second-stays-done` | `done` |
@@ -828,6 +850,18 @@ The case names are short for `stepper/steps/<name>`.
 | matches the steps of one name from the last | `redrawn-two-of-one-name-the-second-stays-current` | `shown` `step` `current` `place` |
 | matches the steps of one name from the last | `redrawn-two-of-one-name-the-second-stays-done` | `shown` `step` `current` `done` `place` |
 | matches the steps of one name from the last | `redrawn-two-of-one-name-in-other-places` | `shown` `step` `current` `done` `place` |
+| does not take a next button | `redrawn-with-fewer-and-only-new-steps` | `focused` `events` |
+| does not send a request | `redrawn-with-fewer-and-only-new-steps` | `events` |
+| counts the current step as done | `redrawn-with-fewer-and-only-new-steps` | `done` |
+| does not write the place | `redrawn-with-fewer-and-only-new-steps` | `place` |
+| writes the place without the total | `redrawn-with-fewer-and-only-new-steps` | `place` |
+| sends no change | `redrawn-with-fewer-and-only-new-steps` | `events` |
+| does not move the focus | `redrawn-with-fewer-and-only-new-steps` | `focused` |
+| keeps the old count after a change | `redrawn-with-fewer-and-only-new-steps` | `place` |
+| leaves the focus nowhere when the current step goes | `redrawn-with-fewer-and-only-new-steps` | `focused` |
+| sends a change when a step goes | `redrawn-with-fewer-and-only-new-steps` | `events` |
+| goes by the place when the steps are redrawn | `redrawn-with-fewer-and-only-new-steps` | `done` |
+| takes a new step in an old place as done | `redrawn-with-fewer-and-only-new-steps` | `done` |
 | shows nothing when none of the old steps is left | `redrawn-with-fewer-and-only-new-steps` | `shown` `step` `place` `focused` |
 
 ## Running them
@@ -843,9 +877,9 @@ browser; elsewhere report those cases as not run.
 |---|---|---|
 | ST-1 | `the-first-drawing` `no-label-warns` `a-step-without-a-name-is-counted` `what-was-typed-stays` | what a warning says |
 | ST-2 | `next-goes-one-on` `previous-goes-one-back` `a-mark-goes-to-its-step` `step-set-by-the-page-goes-one-on` `previous-on-the-first-step-does-nothing` `previous-is-available-after-next` `the-buttons-of-an-inner-stepper` `the-buttons-of-the-outer-stepper` `an-inner-stepper-finishes-alone` `step-zero-is-no-step` `a-step-past-the-end-is-no-step` `a-step-that-is-no-number` | a fraction as a step; the property read with no step left |
-| ST-3 | `locked-a-mark-ahead-does-nothing` `locked-the-page-cannot-jump-ahead` `locked-back-to-any-earlier-step` `locked-forward-again-to-the-first-not-left` `locked-not-beyond-the-first-not-left` `free-any-step-at-any-time` `free-the-page-can-jump` `free-a-jump-asks-nothing` `free-next-still-asks` `free-finishing-shows-a-faulty-step` `free-finishing-asks-the-shown-step-first` `free-finishing-shows-the-first-faulty-step` | a change of `progression` after the first drawing; whether a mark that is not available is a stop for `Tab` |
+| ST-3 | `locked-a-mark-ahead-does-nothing` `locked-the-page-cannot-jump-ahead` `locked-back-to-any-earlier-step` `locked-forward-again-to-the-first-not-left` `locked-not-beyond-the-first-not-left` `free-any-step-at-any-time` `free-the-page-can-jump` `free-a-jump-asks-nothing` `free-next-still-asks` `free-finishing-shows-a-faulty-step` `free-finishing-asks-the-shown-step-first` `free-finishing-shows-the-first-faulty-step` `free-the-following-step-set-by-the-page-asks` `free-a-mark-to-the-following-step-asks-nothing` | a change of `progression` after the first drawing; whether a mark that is not available is a stop for `Tab` |
 | ST-4 | `a-faulty-field-stops-next` `a-field-that-holds-the-wrong-thing-stops-next` `the-first-faulty-field-gets-the-focus` `right-fields-let-the-step-go` `only-the-fields-of-this-step` `the-page-says-no` `going-back-with-a-faulty-field` `going-back-asks-the-page-nothing` `the-page-says-no-to-a-step-that-it-set` `cancel-and-set-the-step-later` `the-page-brings-the-reader-back` `a-step-set-by-the-page-asks-the-fields` `a-jump-forward-over-done-steps-asks` `a-jump-stops-at-a-faulty-step-between` `the-page-says-no-to-a-jump-that-would-stop-between` `finishing-shows-a-faulty-step` `the-shown-step-of-an-inner-stepper-is-asked` `a-hidden-step-of-an-inner-stepper-is-not-asked` `enter-in-a-one-line-field-means-next` `enter-on-the-last-step-finishes` `enter-with-a-faulty-field` `enter-in-a-many-line-field` `enter-on-previous-goes-back` `enter-on-next-goes-one-step` `enter-in-a-field-of-an-inner-stepper` | how the browser shows why a field is faulty (its own message cannot be read by a driver); `Enter` with a modifier; a button with no type inside a form |
 | ST-5 | `the-current-mark-alone` `done-says-so-in-words` `done-stays-after-going-back` `a-step-left-by-a-mark-is-not-done` `a-blocked-step-is-not-done` `marks-become-available` `the-place-in-words` | a list that the page puts around the marks; the word for done and its language; the words of the place in another language |
 | ST-6 | `what-stands-at-each-event` `what-stands-when-blocked` `the-focus-goes-to-the-step` `the-step-is-no-tab-stop` `flow-complete-once-for-each-press` `a-faulty-last-step-does-not-finish` `no-event-when-nothing-changes` `headings-stay-as-written` `the-events-bubble` | where the focus is while an event is heard; the group names in another language |
-| ST-7 | `a-step-added-before` `a-step-added-after` `a-step-turned-off-and-on` `a-step-that-is-off-from-the-start` `the-current-step-removed-with-the-focus-in-it` `the-current-step-removed-with-the-focus-elsewhere` `the-current-step-turned-off` `the-last-step-removed` `no-step-left` `no-step-left-with-the-focus-in-it` `redrawn-steps-are-the-same-steps` `redrawn-with-a-step-more-before` `redrawn-with-the-focus-elsewhere` `another-step-in-the-place-of-the-current` `redrawn-without-the-last-step` `redrawn-two-of-one-name-the-second-stays-current` `redrawn-two-of-one-name-the-second-stays-done` `redrawn-two-of-one-name-in-other-places` `redrawn-with-fewer-and-only-new-steps` | two steps with one name; other changes at once than in these cases; a step hidden in another way than `data-step-off` |
+| ST-7 | `a-step-added-before` `a-step-added-after` `a-step-turned-off-and-on` `a-step-that-is-off-from-the-start` `the-current-step-removed-with-the-focus-in-it` `the-current-step-removed-with-the-focus-elsewhere` `the-current-step-turned-off` `the-last-step-removed` `no-step-left` `no-step-left-with-the-focus-in-it` `redrawn-steps-are-the-same-steps` `redrawn-with-a-step-more-before` `redrawn-with-the-focus-elsewhere` `another-step-in-the-place-of-the-current` `redrawn-without-the-last-step` `redrawn-two-of-one-name-the-second-stays-current` `redrawn-two-of-one-name-the-second-stays-done` `redrawn-two-of-one-name-in-other-places` `redrawn-with-fewer-and-only-new-steps` | a redraw with more or fewer steps of one name than before (ST-7 would need to say which of them are the same); other changes at once than in these cases; a step hidden in another way than `data-step-off` |
 | ST-8 | `names-with-markup-stay-words` `the-name-for-styling` | the size of the buttons (PP-4), which the part draws none of; that nothing is hidden by the page (PP-3) and colours and dark pages (PP-5), which are asked of the page that styles the part |

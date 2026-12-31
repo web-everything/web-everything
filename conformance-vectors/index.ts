@@ -18,6 +18,7 @@ export { presentationA11ySuite } from './presentation-a11y.vectors.js';
 export { navListA11ySuite } from './nav-list-a11y.vectors.js';
 export { sectionedNavSuite } from './sectioned-nav.vectors.js';
 export { inputFamilySuite } from './input-family.vectors.js';
+export { radioGroupSuite } from './radio-group.vectors.js';
 export { textNodeSuite } from './text-node.vectors.js';
 export { treegridArbitrationSuite } from './treegrid-arbitration.vectors.js';
 export { webpolicySuite } from './webpolicy.vectors.js';
@@ -93,6 +94,7 @@ import { presentationA11ySuite } from './presentation-a11y.vectors.js';
 import { navListA11ySuite } from './nav-list-a11y.vectors.js';
 import { sectionedNavSuite } from './sectioned-nav.vectors.js';
 import { inputFamilySuite } from './input-family.vectors.js';
+import { radioGroupSuite } from './radio-group.vectors.js';
 import { textNodeSuite } from './text-node.vectors.js';
 import { treegridArbitrationSuite } from './treegrid-arbitration.vectors.js';
 import { webpolicySuite } from './webpolicy.vectors.js';
@@ -152,6 +154,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   navListA11ySuite,
   sectionedNavSuite,
   inputFamilySuite,
+  radioGroupSuite,
   textNodeSuite,
   treegridArbitrationSuite,
   webpolicySuite,

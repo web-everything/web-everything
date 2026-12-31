@@ -1,19 +1,28 @@
-<h2>Radio Group</h2>
-<p>Native-first over a <code>&lt;input type="radio"&gt;</code> group sharing a <code>name</code>:
-<strong>single-select</strong> among mutually-exclusive choices. It realizes the
-<a href="/intents/selection/">selection</a> intent (<code>model: single</code>) and composes
-<a href="/intents/focus-delegation/">focus-delegation</a> (roving). Sliced from the
+<h2>Radio Group — one of a few choices that need a sentence each</h2>
+<p>The <strong>radio group</strong> is a single choice among a few, one under the other, each with room for words of its own. It realizes the
+<a href="/intents/selection/">selection</a> intent (<code>model: single</code>, <code>deselectable=false</code>, as the <a href="/blocks/segmented-control/">segmented control</a> does: a press on the choice that is on doesn't take it back) and composes
+<a href="/intents/focus-delegation/">focus-delegation</a> (roving). For two to five short choices that should stand in one row, take the <a href="/blocks/segmented-control/">segmented control</a>; for many, the <a href="/blocks/input-family/#input-rules-select">select field</a>. Sliced from the
 <a href="/backlog/468-form-control-block-inventory-datepicker-timepicker-input-fam/">form-control
 inventory (#468)</a>.</p>
 
-<h3>What it provides</h3>
+<h3 id="radio-rules">Rules</h3>
+<p><a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a> hold, on light and dark pages. Long words wrap: they never make the page scroll sideways and are seen whole. The rules are for <code>we-radio-group</code>. It is not built yet.</p>
 <ul>
-  <li>A set of <code>&lt;input type="radio"&gt;</code> sharing one <code>name</code>, wrapped in a
-    <code>&lt;fieldset&gt;</code> with a <code>&lt;legend&gt;</code> naming the group.</li>
-  <li>Mutual exclusivity + a single submitted value — free from the shared <code>name</code>.</li>
-  <li>Roving focus: arrow keys move focus <em>and</em> change selection; the whole group is a single
-    <kbd>Tab</kbd> stop (the checked radio, or the first when none is selected).</li>
+  <li id="rg-1"><strong>RG-1 A field with several controls.</strong> <code>we-radio-group</code> has <code>label</code>, <code>label-hidden</code>, <code>help</code>, <code>error</code>, <code>name</code>, <code>required</code> and <code>disabled</code> as the <a href="/blocks/input-family/#input-rules">text field</a> has them (<a href="/blocks/input-family/#in-2">IN-2</a> to <a href="/blocks/input-family/#in-5">IN-5</a>, <a href="/blocks/input-family/#in-7">IN-7</a>, <a href="/blocks/input-family/#in-8">IN-8</a>); where those rules say field, the group is meant, and the label names the group. That something is wrong or required is told on the group, not on each choice. <code>focus()</code> goes to the choice that is the stop for <kbd>Tab</kbd>. <code>readonly</code> is as in <a href="/blocks/input-family/#se-1">SE-1</a>: the developer is warned and nothing else happens. It also passes on the platform's own check: <code>validity</code>, <code>checkValidity()</code> and <code>reportValidity()</code>, as the text field does (<a href="/blocks/input-family/#in-1">IN-1</a>). With <code>required</code> and nothing on, the check fails and the form isn't sent.</li>
+  <li id="rg-2"><strong>RG-2 Choices.</strong> As in <a href="/blocks/input-family/#se-2">SE-2</a>: the page's own <code>&lt;option&gt;</code> and <code>&lt;optgroup&gt;</code>, or the property <code>options</code>. Each choice may have <code>help</code> (<code>data-help</code> on an <code>&lt;option&gt;</code>): it is seen under the choice's label and told as its description, not as part of its name. Labels and help are text, never HTML. An <code>&lt;option hidden&gt;</code> isn't drawn; as the start, nothing is seen as on and <code>value</code> is its value.</li>
+  <li id="rg-3"><strong>RG-3 Start.</strong> Nothing is on, unless <code>value</code> or an <code>&lt;option selected&gt;</code> says so: <code>value</code> wins over <code>selected</code>, and of several marked ones the last counts. With nothing on, <code>value</code> is <code>null</code> and a form sends nothing for the group. The first choice is never taken for the reader. With <code>required</code>, an entry is then missing, in the words of the select field ("Choose one", in the page's language). A reset of the form goes back to this start and sends no <code>input</code> or <code>change</code>. The order in which the page gives the settings, and a reset, are as in <a href="/blocks/input-family/#se-3">SE-3</a>.</li>
+  <li id="rg-4"><strong>RG-4 Values that aren't there, choices set anew.</strong> <a href="/blocks/input-family/#se-4">SE-4</a> and <a href="/blocks/input-family/#se-5">SE-5</a> hold, and "back to the start" is <a href="#rg-3">RG-3</a>. Whether a choice is put back when the reader comes back to the page is the browser's, and the part doesn't promise it. The focus stays on its choice; when that choice goes, the focus goes to the choice that is now the stop for <kbd>Tab</kbd>.</li>
+  <li id="rg-5"><strong>RG-5 Keys</strong> are the platform's. The group is one stop for <kbd>Tab</kbd>, at the choice that is on, else at the first that isn't off, also when the start is a hidden option (<a href="#rg-2">RG-2</a>). The arrow keys go on and back and choose, over the ends and past the choices that are off. <kbd>Space</kbd> chooses. <kbd>Enter</kbd> on a choice sends a form that has a submit button, as the platform's radio does; without one the browsers differ.</li>
+  <li id="rg-6"><strong>RG-6 Events.</strong> <code>input</code> and <code>change</code>, once each for each choice of the reader; none from script, none for a press or a <kbd>Space</kbd> on the choice that is on.</li>
+  <li id="rg-7"><strong>RG-7 Look.</strong> The choices stand one under the other. The whole row of a choice, with its help, can be pressed. Which one is on isn't told by colour alone. Two groups on one page never share their choice, also with the same <code>name</code>, except in one form: there the platform makes them exclusive, so both can't be sent; the developer is warned, and nothing else is promised.</li>
 </ul>
+<p>Not covered: a choice with a field of its own inside ("Other: …"), pictures, cards, taking the choice back, and where attributes go that the group doesn't know (the last sentence of <a href="/blocks/input-family/#in-7">IN-7</a>).</p>
+{% highlight "html" %}
+<we-radio-group label="Receipt" name="receipt">
+  <option value="email" data-help="Sent as soon as you pay.">By email</option>
+  <option value="post" data-help="Arrives within a week.">By post</option>
+</we-radio-group>
+{% endhighlight %}
 
 <h3>Web Standards Alignment</h3>
 <we-data-table>
@@ -23,23 +32,23 @@ inventory (#468)</a>.</p>
     <td><a href="https://html.spec.whatwg.org/multipage/input.html#radio-button-state-(type=radio)">HTML <code>input type=radio</code></a> (shared <code>name</code>)</td>
     <td>WHATWG HTML</td>
     <td>Exclusivity and the single value are the platform's; the block adds the
-      <code>&lt;fieldset&gt;</code>/<code>&lt;legend&gt;</code> grouping + labelling contract.</td>
+      grouping and labelling contract of the rules above.</td>
   </tr>
   <tr>
     <td><a href="https://www.w3.org/WAI/ARIA/apg/patterns/radio/">WAI-ARIA APG Radio Group</a></td>
     <td>W3C WAI-ARIA APG</td>
-    <td>Native radios already implement the roving model — <kbd>↑↓←→</kbd> move + select, group is one
-      Tab stop. This is the <a href="/intents/focus-delegation/">focus-delegation</a> <code>roving</code>
+    <td>Native radios already implement the roving model — the arrow keys move and select, the group is one
+      <kbd>Tab</kbd> stop. This is the <a href="/intents/focus-delegation/">focus-delegation</a> <code>roving</code>
       value, composed rather than re-implemented.</td>
   </tr>
 </table>
 </we-data-table>
 
 <h3>Native-first</h3>
-<p>The standard case is <strong>zero JavaScript</strong> — native radios sharing a <code>name</code> give
-exclusivity, the single value, and the roving keyboard model for free. Distinct from a
+<p>Where a page needs none of what the part adds, it is <strong>zero JavaScript</strong>: native radios sharing a <code>name</code>,
+wrapped in a <code>&lt;fieldset&gt;</code> with a <code>&lt;legend&gt;</code> naming the group, give
+exclusivity, the single submitted value and the roving keyboard model for free. Distinct from a
 <a href="/blocks/checkbox/">checkbox group</a>: radios are single-select (<code>model: single</code>),
 a checkbox group is multi-select (<code>model: multiple</code>).</p>
 
-<p class="text-sm text-gray-600"><em>Status: draft standard. No reference runtime needed for the native
-case; any enhanced styling/behavior is a deferred Frontier UI build.</em></p>
+<p class="text-sm text-gray-600"><em>Status: draft standard. The part is a deferred Frontier UI build; plain radio buttons need none.</em></p>
