@@ -6,7 +6,8 @@
  * runs `check:standards`.
  *
  * FAIL-CLOSED by construction: a `pull_request` needs a NON-EMPTY cards/docs diff; a `merge_group`
- * needs a NON-EMPTY cards-only diff, both for the whole group from fresh main and for its last entry. A push (main must always run the full suite), a manual
+ * needs a NON-EMPTY cards-only diff for the whole group from fresh main; its last entry may add cards only,
+ * or nothing. A push (main must always run the full suite), a manual
  * dispatch, an empty or unreadable diff, and everything else (including `..` tricks and look-alike
  * prefixes such as `backlog-tools/` or `docs-tools/`) all run the full suite.
  *

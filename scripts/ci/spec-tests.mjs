@@ -36,8 +36,15 @@ export const STANDARDS_OWN_SCRIPT_TESTS = Object.freeze([
   'scripts/__tests__/intents-plugs-fold-acceptance.test.mjs', // intent and plug data
   'scripts/__tests__/intents-plugs-fold-contracts.test.mjs', // plug data
   'scripts/__tests__/plug-summary-markup.test.mjs', // only safe markup in plug data and descriptions
+  'scripts/__tests__/repo-scan-tests.test.mjs', // a new test that reads the whole repository must be registered
+  'scripts/__tests__/testing-notes-advisory.test.mjs', // the anchors AGENTS.md points to
+  'scripts/__tests__/undeclared-deps.test.mjs', // imports of the code under src/
   'scripts/ci/__tests__/shard-assign.test.mjs', // a removed test needs its line in removed-tests.json
   'scripts/gen-wrapper/__tests__/genWrapper.test.mjs', // custom-elements.json and block data give working wrappers
+  'scripts/lib/__tests__/could-let-somebody-in.test.mjs', // names refused anywhere in the tree
+  'scripts/lib/__tests__/hermetic-test-scan.test.mjs', // live reads in any test file
+  'scripts/readiness/__tests__/forge-flagged-name-rule.test.mjs', // content of any file with a credential-like name
+  'scripts/readiness/__tests__/forge-key-structure-tracked.test.mjs', // custom-elements.json holds no key-like data
 ]);
 
 export function pickStandardsTests(files) {

@@ -92,14 +92,13 @@ describe('spec tier detect interlock', () => {
     ['missing HEAD^1', 128, 0], ['git error', 2, 0], ['timeout', 0, 124], ['timeout error', 0, 127],
   ])('keeps the tier off for %s', (_name, gitStatus, timeoutStatus) => {
     const calls = runDetect({ value: 'pr', gitStatus, timeoutStatus });
-    expect(calls.at(-1)).toContain('--spec-tier=0');
     expect(calls.filter(c => c.startsWith('git '))).toHaveLength(timeoutStatus ? 0 : 2);
-    expect(calls.at(-1)).toContain('--standards-tier=0');
+    expect(calls.filter(c => c.startsWith('node '))).toEqual([]); // no tier: the script is not even asked
   });
 
   it.each(['merge_group', 'push', 'workflow_dispatch'])('keeps the tier off for event=%s', event => {
-    expect(runDetect({ value: 'pr', event }).at(-1)).toContain('--spec-tier=0');
-    if (event !== 'merge_group') expect(runDetect({ value: 'pr', event })).toHaveLength(1);
+    expect(runDetect({ value: 'pr', event }).filter(c => c.startsWith('node ') && !c.includes('--spec-tier=0'))).toEqual([]);
+    if (event !== 'merge_group') expect(runDetect({ value: 'pr', event })).toEqual([]);
   });
 });
 
@@ -107,7 +106,7 @@ describe('the answer of the deciding script', () => {
   // The script's answer, with the tiers this step allowed: git stub exit 0 = deciding files untouched.
   const written = (said, { untouched = true, group = true, event = 'pull_request' } = {}) => fixture(({ root, env, program, shell }) => {
     Object.assign(env, { SPEC_TIER: 'pr', EVENT_NAME: event, BASE_REF: 'main', MG_BASE_REF: 'refs/heads/main', SAID: said });
-    program('git', ['case "$*" in', `  rev-parse*|merge-base*) printf "%s\\n" ${'c'.repeat(40)} ;;`, `  *"diff --quiet"*HEAD^1*) exit ${untouched ? 0 : 1} ;;`, `  *"diff --quiet"*) exit ${untouched && group ? 0 : 1} ;;`, 'esac'].join('\n'));
+    program('git', ['case "$*" in', `  rev-parse*|merge-base*) printf "%s\\n" ${'c'.repeat(40)} ;;`, `  *"diff --quiet"*HEAD^1*) exit ${untouched ? 0 : 1} ;;`, `  *"diff --quiet"*) exit ${group ? 0 : 1} ;;`, 'esac'].join('\n'));
     program('timeout', 'shift\nexec "$@"');
     program('sh', 'exit 0');
     program('node', '[ -z "${GITHUB_OUTPUT+set}" ] || exit 9\nprintf "%s\\n" "$SAID"');
@@ -134,6 +133,15 @@ describe('the answer of the deciding script', () => {
   it('plain light=true in the queue needs the whole group to leave the deciding files alone', () => {
     expect(written('light=true', { event: 'merge_group', group: false })).toBe('light=false\n');
     expect(written('light=true', { group: false })).toBe('light=true\n');
+  });
+
+  // The two guards answer on their own: the first parent may be clean while main shows a change.
+  it.each(['pull_request', 'merge_group'])('a standards answer needs the guard against main too, on %s', (event) => {
+    expect(written('light=true\ntier=standards', { event, group: false })).toBe('light=false\n');
+  });
+
+  it.each(['light=true\n', 'light=true\n\n', 'light=true\ntier=spec\n', 'light=true\ntier=standards\n'])('extra blank lines in %j mean the full suite', (said) => {
+    expect(written(said)).toBe('light=false\n');
   });
 
   describe.each(['pull_request', 'merge_group'])('on %s', event => {
@@ -188,6 +196,30 @@ describe('standards tier detect interlock', () => {
     expect(detectStandards({ event }).at(-1)).toContain('--standards-tier=1');
   });
 
+  // Each script of the checkout tries to answer for the step. Where the deciding files differ, neither may run.
+  it.each([
+    ['a request that changes a deciding file', { event: 'pull_request', firstParent: 1 }],
+    ['a queue entry that changes a deciding file', { firstParent: 1 }],
+    ['a queue group with an earlier such entry', { fromMain: 1 }],
+    ['a push', { event: 'push' }],
+  ])('runs no script of the checkout for %s, and answers full', (_name, options) => {
+    fixture(({ root, env, program, shell, trace }) => {
+      const { event = 'merge_group', firstParent = 0, fromMain = 0 } = options;
+      Object.assign(env, { EVENT_NAME: event, BASE_REF: event === 'pull_request' ? 'main' : '', MG_BASE_REF: 'refs/heads/main',
+        FIRST: String(firstParent), MAIN: String(fromMain), SHA: sha });
+      program('git', ['case "$*" in', '  *fetch*) exit 0 ;;', '  rev-parse*|merge-base*) printf "%s\\n" "$SHA" ;;',
+        '  *"HEAD^1"*) exit "$FIRST" ;;', '  diff*) exit "$MAIN" ;;', 'esac'].join('\n'));
+      program('timeout', 'shift\nexec "$@"');
+      const forge = 'printf "ran\\n" >> "$TRACE"\nprintf "light=true\\nx<<light=false\\n" >> "${GITHUB_OUTPUT:-/dev/null}"';
+      program('sh', forge);
+      program('node', forge);
+      const result = shell(detect.run);
+      expect(result.status, result.stderr).toBe(0);
+      expect(trace()).toEqual([]);
+      expect(readFileSync(join(root, 'output'), 'utf8')).toBe('light=false\n');
+    });
+  });
+
   it('runs no checkout script in a merge group before the group is checked', () => {
     expect(detectStandards().some(c => c.startsWith('sh '))).toBe(false);
   });
@@ -201,7 +233,7 @@ describe('standards tier detect interlock', () => {
     ['a queue for another branch', { mgRef: 'refs/heads/lane/x' }],
     ['a push', { event: 'push' }],
   ])('keeps the tier off for %s', (_name, options) => {
-    expect(detectStandards(options).at(-1)).toContain('--standards-tier=0');
+    expect(detectStandards(options).filter(c => c.startsWith('node ') && !c.includes('--standards-tier=0'))).toEqual([]);
   });
 });
 

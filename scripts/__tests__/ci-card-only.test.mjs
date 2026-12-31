@@ -370,10 +370,13 @@ describe('merge_group card-only light path', () => {
     const cwd = mkdtempSync(join(tmpdir(), 'ci-group-workflow-'));
     try {
       writeFileSync(join(cwd, 'node'), '#!/bin/sh\nprintf "%s\n" "$@" > "$CAPTURE"\n', { mode: 0o755 });
+      // The script is asked only where the deciding files are untouched, against main too in a merge group.
+      writeFileSync(join(cwd, 'git'), `#!/bin/sh\ncase "$*" in rev-parse*|merge-base*) echo ${'c'.repeat(40)} ;; esac\n`, { mode: 0o755 });
+      writeFileSync(join(cwd, 'timeout'), '#!/bin/sh\nshift\nexec "$@"\n', { mode: 0o755 });
       const capture = join(cwd, 'args');
       const base = 'a'.repeat(40);
       execFileSync('bash', ['-e', '-c', script], { cwd, env: { ...process.env, PATH: `${cwd}:${process.env.PATH}`,
-        EVENT_NAME: 'merge_group', MG_BASE_SHA: base, BASE_SHA: '', BASE_REF: '',
+        EVENT_NAME: 'merge_group', MG_BASE_SHA: base, MG_BASE_REF: 'refs/heads/main', BASE_SHA: '', BASE_REF: '',
         CAPTURE: capture, GITHUB_OUTPUT: join(cwd, 'output') }, stdio: ['ignore', 'pipe', 'pipe'] });
       expect(readFileSync(capture, 'utf8').split('\n')).toContain(`--base=${base}`);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
