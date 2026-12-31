@@ -28,9 +28,14 @@
     { "name": "change", "class": "Event", "description": "The platform's event: the reader let go or pressed a key." }
   ],
   "name": "Slider",
+  "implementedBy": "@frontierui/blocks/slider/index.ts",
+  "exports": [
+    "SliderElement",
+    "registerSlider"
+  ],
   "status": "draft",
   "type": "Component",
-  "summary": "A field for choosing a number by its place along a line: the platform's own <input type=\"range\"> with a label, help, an error and the page's words for the value (not built yet). The page's rules SL-1 to SL-7 hold for this one thumb. It realizes the Selection Intent's range variant and composes the Input, Locale and Translation intents. A dual-thumb (from-to) range, marks along the line and an upright slider are a draft without rules.",
+  "summary": "A field for choosing a number by its place along a line: the platform's own <input type=\"range\"> with a label, help, an error and the page's words for the value. The page's rules SL-1 to SL-7 hold for this one thumb. It realizes the Selection Intent's range variant and composes the Input, Locale and Translation intents. A dual-thumb (from-to) range, marks along the line and an upright slider are a draft without rules.",
   "implementsIntent": "selection",
   "composesIntents": [
     "selection",
