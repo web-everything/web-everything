@@ -28,10 +28,10 @@ const lines = contract
     return { words: words as Sample, where: quoted(where), keys: quoted(keys) };
   });
 
-describe('note lines and the action of a record list row on the model', () => {
+describe('a record list row, a tile that opens and an empty list on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordListSuite)).not.toThrow();
-    expect(cases).toHaveLength(76);
+    expect(cases).toHaveLength(162);
   });
 
   it.each(samples)('fails the cases of its lines and no other: %s', (words) => {
@@ -55,7 +55,7 @@ describe('note lines and the action of a record list row on the model', () => {
   });
 
   const hiddenBy = (step: unknown) => hides((step as { properties?: { absence?: Absence } }).properties?.absence);
-  it.each(cases.filter((v) => v.steps.some(hiddenBy)).map((v) => [short(v.id), v] as const))('hides a title said to be hidden in either way: %s', (_, v) => {
+  it.each(cases.filter((v) => v.steps.some(hiddenBy)).map((v) => [short(v.id), v] as const))('hides what is said to be hidden in either way: %s', (_, v) => {
     for (const absence of [{ reason: 'hidden' }, { hidden: true }]) {
       const steps = v.steps.map((step) => (hiddenBy(step)
         ? { ...step, properties: { ...(step.properties as Record<string, unknown>), absence } } : step));

@@ -35,12 +35,13 @@
     { "name": "state", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. The state word." },
     { "name": "tone", "on": ["we-record-row", "we-record-tile"], "type": "string", "description": "On row and tile: neutral, info, success, warning or error." },
     { "name": "end", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. Trailing text." },
-    { "name": "href", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. A plain address for the title." },
-    { "name": "link-refused", "on": ["we-record-row"], "type": "boolean", "description": "On we-record-row. The host refused the link." },
+    { "name": "href", "on": ["we-record-row", "we-record-tile"], "type": "string", "description": "On row and tile: a plain address, for the title of a row or the value of a tile." },
+    { "name": "link-refused", "on": ["we-record-row", "we-record-tile"], "type": "boolean", "description": "On row and tile: the host refused the link." },
     { "name": "action", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. The word of an action at the end, such as Review." },
     { "name": "action-href", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. A plain address for the action." },
     { "name": "action-refused", "on": ["we-record-row"], "type": "boolean", "description": "On we-record-row. The host refused the action's link." },
     { "name": "action-of", "on": ["we-record-row"], "type": "string", "description": "On we-record-row. What the action acts on, for its name. Without it, the title." },
+    { "name": "current", "on": ["we-record-row"], "type": "boolean", "description": "On we-record-row. The row whose detail stands beside the list (RL-17). The text false means not current; any other text, and none, means current." },
     { "name": "at", "on": ["we-record-row"], "type": "string", "description": "In a story only. When it happened: a date and time with an offset, or a date alone." },
     { "name": "until", "on": ["we-record-row"], "type": "string", "description": "In a story only. When it ended, for something that lasted; written as at." },
     { "name": "goes-on", "on": ["we-record-row"], "type": "boolean", "description": "In a story only. In place of until: it still goes on." },
@@ -54,7 +55,8 @@
     { "name": "more", "on": ["we-record-items"], "type": "number", "description": "On we-record-items. How many texts are not listed." }
   ],
   "properties": [
-    { "name": "link", "on": ["we-record-row"], "type": "object | string | false | null", "description": "On we-record-row. A view link object, an address, null or false." },
+    { "name": "current", "on": ["we-record-row"], "type": "boolean", "description": "On we-record-row. Whether the row is the current one (RL-17), written back to the attribute, which is taken away when false." },
+    { "name": "link", "on": ["we-record-row", "we-record-tile"], "type": "object | string | false | null", "description": "On row and tile: a view link object, an address, null or false." },
     { "name": "actionLink", "on": ["we-record-row"], "type": "object | string | false | null", "description": "On we-record-row. The same for the action." },
     { "name": "notes", "on": ["we-record-row"], "type": "readonly (string | number | boolean | null)[]", "description": "On we-record-row. More note lines." },
     { "name": "absence", "on": ["we-record-row", "we-record-tile", "we-record-group"], "type": "object", "description": "On row, tile and group. Why the title, value or heading is missing." },
@@ -70,7 +72,7 @@
   "slots": [
     { "name": "", "on": ["we-record-list", "we-record-group", "we-record-tiles"], "description": "Rows in a list or group; tiles in a tile set." },
     { "name": "title", "on": ["we-record-row"], "description": "On we-record-row. The page's own element, instead of the title text (RL-14)." },
-    { "name": "note", "on": ["we-record-row"], "description": "On we-record-row. The page's own element, instead of the note text (RL-14)." },
+    { "name": "note", "on": ["we-record-row", "we-record-tile"], "description": "On row and tile: the page's own element, instead of the note text (RL-14, RL-16)." },
     { "name": "state", "on": ["we-record-row"], "description": "On we-record-row. The page's own element, instead of the state word (RL-14)." },
     { "name": "end", "on": ["we-record-row"], "description": "On we-record-row. The page's own element, instead of the end text (RL-14)." }
   ],
