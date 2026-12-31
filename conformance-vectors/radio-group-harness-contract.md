@@ -109,7 +109,7 @@ order, the entries for which the key holds. A key is read from the first group u
 | `values` | what the page reads as `value` of each group, in their order |
 | `on` | the words of the choices that assistive technology is told are on, of all groups, in the order drawn |
 | `seenOn` | the words of the choices that have the mark, of all groups, in the order drawn |
-| `sent` | the names and values that the forms would send now, as one name to one value |
+| `sent` | the names and values that the forms would send now: each name with its value, or with the list of its values, in order, where the name is sent more than once |
 | `events` | the `input` and `change` events that reached the page from the groups, in order, from the start of the case, each one listed, also when the same name comes twice |
 | `list` | the choices as drawn, in order: for a choice its words as `label`, its `value`, and `off` (`true`) when assistive technology is told that it can't be chosen; for a group of choices its words, as told, as `group` and its choices as `choices` |
 | `stray` | the words of the page's own options that are seen, or given to assistive technology, anywhere else than in the drawn choices |
@@ -132,7 +132,7 @@ order, the entries for which the key holds. A key is read from the first group u
 | `smallTargets` | the words of the choices whose area that takes a press is smaller than 24 by 24 CSS pixels (or the platform's own unit) |
 | `sideways` | whether the page can be scrolled sideways |
 | `inPlace` | whether everything that the group draws is within the left and right edges of the place that the page gives it |
-| `cutOff` | the words (label, choice or help) that are not seen whole |
+| `cutOff` | the words (label, choice, help or error) that are not seen whole |
 | `readings` | for each `read` step in order, the values of the keys named in it, as they were then |
 
 `labelSeen`, `seenOn`, `seenBelow`, `stacked`, `moreThanColour`, `smallTargets`, `sideways`, `inPlace`, `cutOff` and the
@@ -197,7 +197,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | says missing in English on every page | `required-words-in-german` | `noText` |
 | says nothing of a missing choice | `required-wrong-after-leaving` | `text` `descriptionHas` |
 | says nothing of a missing choice | `required-wrong-after-sending` | `text` |
-| leaves disabled choices usable | `disabled-later` | `focused` `value` `events` |
+| leaves disabled choices usable | `disabled-later` | `readings` `value` `events` |
 | sends the choice of a disabled group | `disabled-later` | `sent` |
 | forgets the choice when disabled | `disabled-later` | `value` |
 | does not warn about readonly | `read-only-warns` | `warned` |
@@ -954,6 +954,25 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | keeps the old stop when the page sets a value | `tab-goes-to-the-one-the-page-set` | `focused` |
 | lets a long help of the group push the page sideways | `a-long-word-in-the-help-of-the-group` | `sideways` |
 | cuts a long error off | `a-long-word-in-the-error` | `cutOff` |
+| sends the choice twice | `disabled-later` | `readings` |
+| sends the choice twice | `chosen-and-sent` | `sent` |
+| sends the choice twice | `own-content-written-anew` | `sent` |
+| sends the choice twice | `own-content-written-anew-without-the-choice` | `sent` |
+| sends the choice twice | `hidden-option-is-the-start` | `readings` |
+| sends the choice twice | `start-with-the-options-set-first` | `sent` |
+| sends the choice twice | `start-with-settings-in-one-turn` | `sent` |
+| sends the choice twice | `reset-and-read-in-one-turn` | `readings` |
+| sends the choice twice | `starts-at-the-value-attribute` | `sent` |
+| sends the choice twice | `starts-at-the-selected-option` | `sent` |
+| sends the choice twice | `empty-value-with-its-choice` | `sent` |
+| sends the choice twice | `reset-goes-back-to-the-value` | `sent` |
+| sends the choice twice | `value-set-by-the-page` | `sent` |
+| sends the choice twice | `browser-puts-back` | `readings` |
+| sends the choice twice | `value-set-through-the-form` | `sent` |
+| sends the choice twice | `enter-sends-with-a-required-choice-on` | `sent` |
+| sends the choice twice | `value-set-back-by-a-listener-of-the-page` | `sent` |
+| sends the choice twice | `two-groups-with-two-names-in-one-form` | `sent` |
+| sends the choice twice | `disabled-taken-away` | `sent` |
 
 ## Running them against an implementation
 

@@ -240,7 +240,7 @@
     },
     {
       "id": "webdirectives-ssr/if/address-kept",
-      "description": "The four schemes and every address without a scheme are kept, written as they are and escaped once. A colon after `/`, `?` or `#` makes no scheme, and a reference in the data is text.",
+      "description": "The four schemes and an address without a scheme are kept, unless the address holds a login. What is kept is written as it is and escaped once. A colon after `/`, `?` or `#` makes no scheme, and a reference in the data is text.",
       "input": "<template is=\"if\" condition=\"show\"><a href=\"{{a}}\">go</a><a href=\"{{b}}\">go</a><a href=\"{{c}}\">go</a><a href=\"{{d}}\">go</a><a href=\"{{e}}\">go</a><a href=\"{{f}}\">go</a><a href=\"{{g}}\">go</a><a href=\"{{h}}\">go</a></template>",
       "data": {
         "show": true,
@@ -1027,7 +1027,7 @@
     },
     {
       "id": "webdirectives-ssr/type/if/address-kept",
-      "description": "The four schemes and every address without a scheme are kept, written as they are and escaped once. A colon after `/`, `?` or `#` makes no scheme, and a reference in the data is text.",
+      "description": "The four schemes and an address without a scheme are kept, unless the address holds a login. What is kept is written as it is and escaped once. A colon after `/`, `?` or `#` makes no scheme, and a reference in the data is text.",
       "input": "<template type=\"if\" condition=\"show\"><a href=\"{{a}}\">go</a><a href=\"{{b}}\">go</a><a href=\"{{c}}\">go</a><a href=\"{{d}}\">go</a><a href=\"{{e}}\">go</a><a href=\"{{f}}\">go</a><a href=\"{{g}}\">go</a><a href=\"{{h}}\">go</a></template>",
       "data": {
         "show": true,
