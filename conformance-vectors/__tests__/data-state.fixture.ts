@@ -152,6 +152,9 @@ export const samples = [
   // DS-2: a day or a time that does not exist
   'takes a day that does not exist', 'takes a month that does not exist', 'takes a time that does not exist',
   'takes no 29 February for a day',
+  // DS-2: the word in the short form, the exact time beside now and after the age is gone; DS-1: a count of 0 alone
+  'says nothing for unknown in the short form', 'drops the exact time when the age is now',
+  'keeps the exact time when the age becomes unknown', 'takes a count of 0 alone for no count',
 ] as const;
 export type Sample = (typeof samples)[number];
 /** Things that a right part may also do. Each passes every case. */
@@ -208,6 +211,7 @@ type Line = {
   /** For faulty parts: `full` once set, the first exact time and its day, and the age that `unknown` replaced. */
   keptFull?: boolean;
   firstExact?: Code;
+  lastExact?: Code;
   settledShown?: Shown;
   keptAsOf?: string;
   wasDeclared?: boolean;
@@ -528,6 +532,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
     if (is('lets why excuse one count alone')) none = !(set(l, 'used') && set(l, 'of'));
     if (is('looks only at used for a part without counts')) none = !set(l, 'used');
     if (is('lets why excuse counts that cannot be used')) none = true;
+    if (is('takes a count of 0 alone for no count')) {
+      none = (!set(l, 'used') || numberOf(l, 'used') === 0) && (!set(l, 'of') || numberOf(l, 'of') === 0);
+    }
     const sentence = is('remembers a why that is gone') ? value(l, 'why') ?? l.keptWhy : whyOf(l);
     if (!none || sentence === undefined) return false;
     let worded = sentence.trim() !== '';
@@ -656,8 +663,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
     else if (shown !== undefined && !is('says no age') && !drop) {
       out.push(piece(l, { own: 'as-of', ago: agoOf(since(l, shown)) }));
       const given = value(l, 'as-of');
-      if (fullOn(l) && asOf !== undefined && given !== undefined && !(isLate && is('drops the exact time when late'))) {
+      if (fullOn(l) && asOf !== undefined && given !== undefined && !(isLate && is('drops the exact time when late'))
+        && !(agoOf(since(l, shown)) === 'now' && is('drops the exact time when the age is now'))) {
         const exact = piece(l, exactCode(l, declared ? l.keptAsOf! : given));
+        if ('code' in exact) l.lastExact = exact.code;
         if (is('writes the exact time before the age')) out.splice(out.length - 1, 0, exact);
         else out.push(exact);
       }
@@ -667,6 +676,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
     }
     /* Faulty parts that write an exact time where no age is said. */
     if (fullOn(l)) {
+      if (unknown && l.lastExact !== undefined && is('keeps the exact time when the age becomes unknown')) {
+        out.push(piece(l, l.lastExact));
+      }
       if (ahead && is('writes the exact time of a moment that is ahead')) {
         out.push(piece(l, exactCode(l, value(l, 'as-of')!)));
       }
@@ -699,7 +711,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
   const brief = (l: Line): Piece[] => {
     const state = stateOf(l);
     const [there] = statePieces(l);
-    const { asOf, isLate, unknown, aged } = judge(l);
+    const { asOf, isLate, unknown, aged, declared } = judge(l);
     const out: Piece[] = [];
     if (there && 'code' in there && !(isLate && is('drops what is there in the short form when late'))) {
       const long = (['empty', 'withheld', 'reading'].includes(there.code.own)
@@ -712,6 +724,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, variant?: V
       out.push(piece(l, { own: 'short', word: 'late' }));
     }
     if (unknown && !is('drops age not known in the short form')
+      && !(declared && is('says nothing for unknown in the short form'))
       && !(isLate && is('says late in place of age not known'))) {
       const word = piece(l, { own: 'age-unknown' });
       if (is('puts age not known before what is there in the short form')) out.unshift(word);

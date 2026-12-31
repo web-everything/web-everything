@@ -8,7 +8,7 @@
     { "name": "used", "type": "number", "description": "With part, how many there are of the data that was used: a whole number from 0, not above of." },
     { "name": "of", "type": "number", "description": "With part, how many there are in all: a whole number from 0." },
     { "name": "what", "type": "string", "description": "The page's own words for what is counted, seen behind the counts, as text. Without counts that are shown it says nothing." },
-    { "name": "as-of", "type": "string", "description": "The moment the data is from, with its zone. The line then says its age, or that the age is not known. The word unknown, in small letters, says that the source gives no time; nobody is told of it." },
+    { "name": "as-of", "type": "string", "description": "The moment the data is from, with its zone. The line then says its age, or that the age is not known. The word unknown, in small letters, says that the source gives no time: the reader is told that the age is not known, except with unread, reading and withheld, and the developer is not warned." },
     { "name": "heard-at", "type": "string", "description": "The moment the source last gave a sign of life. Late is counted from the later of it and as-of." },
     { "name": "late-after", "type": "number", "description": "The age in seconds from which the line says late." },
     { "name": "very-late-after", "type": "number", "description": "The age in seconds from which the tone is a warning." },

@@ -361,10 +361,10 @@ export const copyButtonSuite: ConformanceVectorSuite = {
 
     // CB-5: the page is told
     one('the-page-is-told-of-a-copy', [render(), click], {
-      events: [ok], eventBubbles: true, eventCancelable: false, atEvent: { clipboard: command },
+      events: [ok], eventBubbles: true, eventCancelable: false, atEvent: { clipboard: command }, notOnEvent: [command],
     }),
     one('the-page-is-told-of-a-refusal', [render({ value: command }, refused), click], {
-      events: [no], eventBubbles: true, eventCancelable: false,
+      events: [no], eventBubbles: true, eventCancelable: false, notOnEvent: [command],
     }),
     one('taken-out-before-the-answer', [
       render({ value: command }, waits), focus, press(), takeOut, answer(1), putBack,
@@ -372,6 +372,16 @@ export const copyButtonSuite: ConformanceVectorSuite = {
     one('taken-out-before-a-refusal', [
       render({ value: command }, waits), focus, press(), takeOut, answer(1, false), putBack,
     ], { events: [], announced: [], saidSeen: null, fields: 0 }),
+
+    one('put-back-before-the-answer', [
+      render({ value: command }, waits), focus, press(), takeOut, read('drawn'), putBack, answer(1),
+    ], {
+      readings: [{ drawn: false }], drawn: true, writes: [command], clipboard: command, events: [], announced: [],
+      saidSeen: null, fields: 0,
+    }),
+    one('put-back-before-a-refusal', [
+      render({ value: command }, waits), focus, press(), takeOut, read('drawn'), putBack, answer(1, false),
+    ], { readings: [{ drawn: false }], drawn: true, writes: [command], events: [], announced: [], saidSeen: null, fields: 0 }),
 
     // CB-6: hidden text
     one('no-field-refused-says-only-that', [render({ value: secret, 'no-field': true }, refused), focus, press()], {
@@ -406,16 +416,20 @@ export const copyButtonSuite: ConformanceVectorSuite = {
     ], { readings: [{ fields: 1 }], fields: 0, saidSeen: 'not-copied', focused: 'after' }),
     one('a-password-field-is-copied', [from({ id: 'cmd', kind: 'password', text: secret }), focus, press()], {
       clipboard: secret, saidSeen: 'copied', warned: false, noText: [secret], notSaid: [secret], events: [ok],
+      notOnEvent: [secret],
     }),
     one('a-refused-password-shows-no-field', [
       from({ id: 'cmd', kind: 'password', text: secret }, refused), focus, press(),
-    ], { saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no] }),
+    ], { saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no], notOnEvent: [secret] }),
     one('a-field-made-a-password-field-after-the-press', [
       from({ id: 'cmd', kind: 'input', text: secret }, waits), focus, press(), retype('password'), answer(1, false),
-    ], { writes: [secret], saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no] }),
+    ], {
+      writes: [secret], saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no],
+      notOnEvent: [secret],
+    }),
     one('a-password-field-at-the-press-counts-after-it-changes', [
       from({ id: 'cmd', kind: 'password', text: secret }, waits), focus, press(), retype('input'), answer(1, false),
-    ], { saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no] }),
+    ], { saidSeen: 'not-copied', fields: 0, noText: [secret], notSaid: [secret], events: [no], notOnEvent: [secret] }),
 
     one('no-field-set-by-script', [
       render({ value: secret }, refused), focus, press(), read('field'), setProperty('noField', true),

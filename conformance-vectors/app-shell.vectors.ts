@@ -344,8 +344,8 @@ export const appShellSuite: ConformanceVectorSuite = {
       render({}, { width: 320, height: 256, controls: 'many' }), read('headerStays'), scrollPage, remove('controls'), scrollPage,
     ], { readings: [{ headerStays: false }], headerStays: true }),
     frame('the-window-shrinks-and-the-header-settles', [
-      render({}, { controls: 'many' }), read('headerStays'), scrollPage, mark, resize(320, 256),
-    ], { readings: [{ headerStays: true }], headerStays: false, switches: 1 }),
+      render({}, { controls: 'many', scrollPadding: '12px' }), read('headerStays'), scrollPage, mark, resize(320, 256),
+    ], { readings: [{ headerStays: true }], headerStays: false, switches: 1, rootPadding: 'page' }),
     frame('large-enough-to-press', [narrow(), tab], { smallTargets: [] }),
     frame('colours-come-from-named-values', [narrow({}, { theme: true }), tab], { ownColours: [] }),
     frame('the-part-names-for-styling', [narrow()], { partNames: parts }),

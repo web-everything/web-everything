@@ -77,6 +77,8 @@ export const samples = [
   'names the button after a refusal', 'names the button after an empty press', 'takes the failed words and the field away by a clock',
   'shows the answer that comes after a value set by script', 'shows the answer that comes after a changed from',
   'tells the old words after the language changes', 'reads empty-label as markup', 'reads failed-label as markup without a field',
+  // CB-5: a part put back before the answer, and the text on the event beside its detail
+  'looks only whether it is in the page when the answer comes', 'puts the text into a property of the event',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -138,12 +140,18 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let eventCancelable = false;
   let retyped = false;
   const writes: string[] = [];
+  /** How often the part has been taken out. */
+  let removals = 0;
   /** What a press keeps for its answer. */
-  type Sent = { write: number; press: number; text: string; generation: number; noField: boolean; password: boolean };
+  type Sent = {
+    write: number; press: number; text: string; generation: number; removals: number; noField: boolean; password: boolean;
+  };
   const pending: Sent[] = [];
   /** How often what stands there has stopped being about the part. */
   let generation = 0;
   const events: unknown[] = [];
+  /** What an event carries beside its detail. */
+  const onEvents: string[] = [];
   const announced: string[] = [];
   const warnings: string[] = [];
   const readings: Record<string, unknown>[] = [];
@@ -250,6 +258,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (ok && secretField && is('puts a password into the event of a copy that worked')) detail.text = text;
     if (retyped && is('puts the text into the event after the field changed its kind')) detail.text = text;
     events.push(detail);
+    if (is('puts the text into a property of the event')) onEvents.push(text);
     if (is('sends an event that does not bubble')) eventBubbles = false;
     /* Sent on the document, it is never heard on the part. */
     if (is('sends the event on the document itself, also once the part is out of the page')) eventBubbles = false;
@@ -311,11 +320,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const answer = (sent: Sent, ok: boolean) => {
     const { press, text } = sent;
     if (ok) clipboard = text;
-    if (!attached) {
+    /* Out of the page now, or taken out since the press: either way the attempt is dropped. */
+    const taken = sent.removals !== removals && !is('looks only whether it is in the page when the answer comes');
+    if (!attached || taken) {
       /* The document is still there when the part is gone. */
       if (is('sends events after it is taken out')
         || is('sends the event on the document itself, also once the part is out of the page')) event(ok, text, sent.password);
-      if (is('draws the answer after it is put back')) late = { kind: ok ? 'copied' : 'failed', lang };
+      if (is('draws the answer after it is put back')) {
+        late = { kind: ok ? 'copied' : 'failed', lang };
+        if (attached) said = late;
+      }
       return;
     }
     const newest = press === presses;
@@ -422,7 +436,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const secretField = password();
     if (secretField && is('warns about a password field')) warnings.push('from names a password field');
     if (secretField && is('does not copy a password')) text = '';
-    const sent: Sent = { write: 0, press: presses, text, generation, noField: flag('no-field'), password: secretField };
+    const sent: Sent = {
+      write: 0, press: presses, text, generation, removals, noField: flag('no-field'), password: secretField,
+    };
     if (mode === 'none') { answer(sent, false); return; }
     writes.push(text);
     if (is('writes twice for one press')) writes.push(text);
@@ -488,6 +504,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       case 'buttonText': return buttonText;
       case 'focused': return focused;
       case 'events': return events.map((e) => ({ ...(e as object) }));
+      case 'notOnEvent': return wanted.filter((w) => !onEvents.some((one) => one.includes(w)));
       case 'eventBubbles': return eventBubbles;
       case 'eventCancelable': return eventCancelable;
       case 'atEvent': return atEvent;
@@ -592,7 +609,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         if (is('follows the text of the from element')) changed();
         break;
       case 'language': lang = (step.to as string | undefined) ?? lang; break;
-      case 'take-out': attached = false; said = null; field = null; fields = 0; focused = null; break;
+      case 'take-out': removals += 1; attached = false; said = null; field = null; fields = 0; focused = null; break;
       case 'put-back':
         attached = true;
         if (late) said = late;

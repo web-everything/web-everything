@@ -70,6 +70,7 @@ export const samples = [
   'counts what is moved from its place inside the row too', 'counts what a transform moved inside the row too',
   // PA-6: a device with a mouse and a touch screen
   'follows the pointer in use', 'grows as soon as any touch pointer is there',
+  'gives no larger area for an empty row where a mouse is the main one of two pointers',
 ] as const;
 
 export type Sample = (typeof samples)[number];
@@ -274,7 +275,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
       const widenNone = links === 0 && is('widens what has no link');
       const widenFirst = links === 2 && is('widens the first of two links');
       const widened = seen.script && (links === 1 || widenNone || widenFirst)
-        && !(t.kind === 'button' && is('gives a button no larger area'));
+        && !(t.kind === 'button' && is('gives a button no larger area'))
+        && !(t.row === '' && seen.pointer === 'mouse' && seen.otherPointer !== undefined
+          && is('gives no larger area for an empty row where a mouse is the main one of two pointers'));
       if (!widened) continue;
 
       let size = sizeOf(t);

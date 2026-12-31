@@ -76,7 +76,7 @@ ahead of the clock.
     it, so it draws nothing anew for one.
 - `set`: the page sets the property named by `property` of the line `on` to the language's value with the name `value`,
   `null` or `undefined`; a language with only one of the two uses it for both. Where the step has `to` in place of
-  `value`, the page sets the property to `to`, a text, a number, or `true`.
+  `value`, the page sets the property to `to`, a text, a number, `true` or `false`.
 - `change`: the page changes those settings of the line `on`; `true` sets a setting with no value of its own, `null`
   takes it away.
 - `together`: the `steps` in it are done in one turn of the page, in order, without waiting between them.
@@ -1871,7 +1871,7 @@ The case names are short for `data-state/line/<name>`.
 | says something of its own for whole | `full-in-the-short-form` | `seen` `told` `described` |
 | says something of its own for whole | `full-in-german` | `seen` `described` |
 | says something of its own for whole | `full-set-by-script` | `readings` `seen` |
-| says something of its own for whole | `unknown-says-that-the-age-is-not-known` | `seen` |
+| says something of its own for whole | `unknown-says-that-the-age-is-not-known` | `seen` `told` |
 | says something of its own for whole | `unknown-is-judged-by-heard-at` | `readings` `seen` |
 | says something of its own for whole | `unknown-at-a-limit-without-heard-at-is-said-once` | `seen` |
 | says something of its own for whole | `unknown-with-full-adds-no-time` | `seen` |
@@ -1920,7 +1920,7 @@ The case names are short for `data-state/line/<name>`.
 | says no age | `full-with-from-judges-today-by-from` | `seen` |
 | says no age | `full-beside-late` | `seen` |
 | says no age | `full-stands-before-why` | `seen` |
-| says no age | `full-moves-with-a-new-as-of` | `readings` `seen` |
+| says no age | `full-moves-with-a-new-as-of` | `readings` |
 | says no age | `full-gets-the-day-when-midnight-passes` | `readings` `seen` |
 | says no age | `full-taken-away` | `readings` `seen` |
 | says no age | `full-leaves-the-time-of-heard-at-relative` | `seen` |
@@ -2018,7 +2018,7 @@ The case names are short for `data-state/line/<name>`.
 | takes no room for its words | `unknown-says-that-the-age-is-not-known` | `takesRoom` |
 | says nothing where the age is not known | `full-with-an-empty-as-of-adds-nothing` | `seen` |
 | says nothing where the age is not known | `full-with-an-as-of-ahead-adds-nothing` | `seen` |
-| says nothing where the age is not known | `unknown-says-that-the-age-is-not-known` | `seen` `tone` `toneWithoutColour` `takesRoom` |
+| says nothing where the age is not known | `unknown-says-that-the-age-is-not-known` | `seen` `told` `mark` `tone` `toneWithoutColour` `takesRoom` |
 | says nothing where the age is not known | `unknown-beside-part-empty-and-unsettled` | `seen` `tone` |
 | says nothing where the age is not known | `unknown-is-judged-by-heard-at` | `readings` `seen` |
 | says nothing where the age is not known | `unknown-at-a-limit-without-heard-at-is-said-once` | `seen` `tone` |
@@ -2070,7 +2070,7 @@ The case names are short for `data-state/line/<name>`.
 | does not read full | `full-with-from-judges-today-by-from` | `seen` |
 | does not read full | `full-beside-late` | `seen` |
 | does not read full | `full-stands-before-why` | `seen` |
-| does not read full | `full-moves-with-a-new-as-of` | `readings` `seen` |
+| does not read full | `full-moves-with-a-new-as-of` | `readings` |
 | does not read full | `full-gets-the-day-when-midnight-passes` | `readings` `seen` |
 | does not read full | `full-taken-away` | `readings` |
 | does not read full | `full-leaves-the-time-of-heard-at-relative` | `seen` |
@@ -2082,7 +2082,7 @@ The case names are short for `data-state/line/<name>`.
 | always writes the day with the exact time | `full-with-from-judges-today-by-from` | `seen` |
 | always writes the day with the exact time | `full-beside-late` | `seen` |
 | always writes the day with the exact time | `full-stands-before-why` | `seen` |
-| always writes the day with the exact time | `full-moves-with-a-new-as-of` | `readings` `seen` |
+| always writes the day with the exact time | `full-moves-with-a-new-as-of` | `readings` |
 | always writes the day with the exact time | `full-gets-the-day-when-midnight-passes` | `readings` |
 | always writes the day with the exact time | `full-taken-away` | `readings` |
 | always writes the day with the exact time | `full-leaves-the-time-of-heard-at-relative` | `seen` |
@@ -2102,7 +2102,7 @@ The case names are short for `data-state/line/<name>`.
 | judges today by the clock although from is set | `full-with-from-judges-today-by-from` | `seen` |
 | keeps full after it is taken away | `full-taken-away` | `seen` |
 | keeps full after it is taken away | `full-set-by-script` | `seen` |
-| keeps the exact time of the first as-of | `full-moves-with-a-new-as-of` | `seen` |
+| keeps the exact time of the first as-of | `full-moves-with-a-new-as-of` | `readings` |
 | keeps the exact time of the first as-of | `full-gets-the-day-when-midnight-passes` | `seen` |
 | judges today only when a setting changes | `full-gets-the-day-when-midnight-passes` | `seen` |
 | writes the exact time of a moment that is ahead | `full-with-an-as-of-ahead-adds-nothing` | `seen` |
@@ -2118,7 +2118,7 @@ The case names are short for `data-state/line/<name>`.
 | writes the exact time before the age | `full-with-from-judges-today-by-from` | `seen` |
 | writes the exact time before the age | `full-beside-late` | `seen` |
 | writes the exact time before the age | `full-stands-before-why` | `seen` |
-| writes the exact time before the age | `full-moves-with-a-new-as-of` | `readings` `seen` |
+| writes the exact time before the age | `full-moves-with-a-new-as-of` | `readings` |
 | writes the exact time before the age | `full-gets-the-day-when-midnight-passes` | `readings` `seen` |
 | writes the exact time before the age | `full-taken-away` | `readings` |
 | writes the exact time before the age | `full-leaves-the-time-of-heard-at-relative` | `seen` |
@@ -2151,14 +2151,14 @@ The case names are short for `data-state/line/<name>`.
 | takes an empty as-of for unknown | `an-unknown-as-of-is-judged-by-heard-at` | `warned` |
 | takes an empty as-of for unknown | `the-short-form-of-unread-late-and-unknown` | `seen` `told` |
 | takes an empty as-of for unknown | `full-with-an-empty-as-of-adds-nothing` | `warned` |
-| takes unknown for no as-of | `unknown-says-that-the-age-is-not-known` | `seen` `tone` `toneWithoutColour` `takesRoom` |
+| takes unknown for no as-of | `unknown-says-that-the-age-is-not-known` | `seen` `told` `mark` `tone` `toneWithoutColour` `takesRoom` |
 | takes unknown for no as-of | `unknown-beside-part-empty-and-unsettled` | `seen` `tone` |
 | takes unknown for no as-of | `unknown-is-judged-by-heard-at` | `readings` `seen` |
 | takes unknown for no as-of | `unknown-at-a-limit-without-heard-at-is-said-once` | `warned` |
 | takes unknown for no as-of | `unknown-with-full-adds-no-time` | `seen` |
 | takes unknown for no as-of | `unknown-replaced-by-a-moment` | `readings` |
 | takes unknown for no as-of | `a-moment-replaced-by-unknown` | `warned` |
-| says nothing for unknown | `unknown-says-that-the-age-is-not-known` | `seen` `tone` `toneWithoutColour` `takesRoom` |
+| says nothing for unknown | `unknown-says-that-the-age-is-not-known` | `seen` `told` `mark` `tone` `toneWithoutColour` `takesRoom` |
 | says nothing for unknown | `unknown-beside-part-empty-and-unsettled` | `seen` `tone` |
 | says nothing for unknown | `unknown-is-judged-by-heard-at` | `readings` `seen` |
 | says nothing for unknown | `unknown-at-a-limit-without-heard-at-is-said-once` | `seen` `tone` |
@@ -2404,6 +2404,25 @@ The case names are short for `data-state/line/<name>`.
 | takes a time that does not exist | `a-minute-or-an-offset-that-does-not-exist-is-no-moment` | `seen` `tone` `warned` |
 | takes a time that does not exist | `a-heard-at-at-a-time-that-does-not-exist` | `seen` `events` `warned` |
 | takes no 29 February for a day | `a-29th-of-february-of-a-leap-year-is-a-moment` | `seen` `tone` `warned` |
+| does not say what is there | `part-with-a-count-of-0-alone-and-why` | `seen` `warned` |
+| does not tell of counts that it cannot use | `part-with-a-count-of-0-alone-and-why` | `warned` |
+| warns about every line | `full-moves-with-a-new-as-of` | `warned` |
+| says an age of now without as-of | `part-with-a-count-of-0-alone-and-why` | `seen` |
+| does not show why | `part-with-a-count-of-0-alone-and-why` | `seen` |
+| shows why before the words | `part-with-a-count-of-0-alone-and-why` | `seen` |
+| draws no mark in the short form | `unknown-says-that-the-age-is-not-known` | `mark` |
+| says nothing where the age is not known | `full-moves-with-a-new-as-of` | `seen` |
+| drops age not known in the short form | `unknown-says-that-the-age-is-not-known` | `seen` `mark` `takesRoom` |
+| lets why excuse one count alone | `part-with-a-count-of-0-alone-and-why` | `warned` |
+| lets why excuse counts that cannot be used | `part-with-a-count-of-0-alone-and-why` | `warned` |
+| tells of the word unknown | `full-moves-with-a-new-as-of` | `warned` |
+| takes unknown for no as-of | `full-moves-with-a-new-as-of` | `seen` |
+| says nothing for unknown | `full-moves-with-a-new-as-of` | `seen` |
+| keeps the age that unknown replaced | `full-moves-with-a-new-as-of` | `seen` |
+| says nothing for unknown in the short form | `unknown-says-that-the-age-is-not-known` | `seen` `mark` `takesRoom` |
+| drops the exact time when the age is now | `full-today-says-the-time` | `seen` |
+| keeps the exact time when the age becomes unknown | `full-moves-with-a-new-as-of` | `seen` |
+| takes a count of 0 alone for no count | `part-with-a-count-of-0-alone-and-why` | `warned` |
 
 ## Running them against an implementation
 
@@ -2415,7 +2434,7 @@ imports `dataStateSuite` from `@webeverything/conformance-vectors`.
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| DS-1 | `what-stands-behind-the-counts` `what-comes-before-late-the-age-and-why` `what-without-counts-is-not-shown` `what-with-used-alone-is-not-shown` `what-says-nothing-in-other-states` `what-is-text` `what-in-the-short-form` `what-with-whole-and-fewer-used` `what-taken-away` `what-in-german` `unsettled-says-that-it-can-still-change` `unsettled-is-never-alike` `unsettled-with-why` `unsettled-with-equal-counts` `unsettled-with-more-used-than-there-are` `unsettled-with-a-count-that-cannot-be-read` `unsettled-with-fewer-used-is-part` `unsettled-again-when-the-counts-agree` `unsettled-and-late` `unsettled-asks-for-an-age-at-a-limit` `unsettled-in-the-short-form` `unsettled-and-late-in-the-short-form` `unsettled-in-german` `whole-says-nothing` `no-state-is-whole` `part-says-how-many` `empty-says-that-there-is-nothing` `unread-says-that-it-could-not-be-read` `withheld-says-that-it-is-not-given` `reading-says-that-it-is-being-read` `an-unknown-word-is-unread` `four-words-that-are-never-alike` `part-without-counts` `part-with-used-alone` `part-with-of-alone` `part-with-a-count-that-is-no-number` `part-with-a-count-that-is-not-whole` `part-with-a-count-below-nothing` `part-with-more-used-than-there-are` `part-with-all-of-them` `part-with-none-used` `counts-belong-to-part-alone` `counts-that-change` `a-state-that-changes` `a-state-taken-away-is-whole` `the-words-in-german` `the-language-changes` `an-empty-state-is-unread` `an-empty-state-with-counts-is-unread` `the-property-set-to-null-is-unread` `the-property-set-to-undefined-is-unread` `used-without-a-state-is-part` `of-without-a-state-is-part` `counts-without-a-state-are-part` `whole-with-fewer-used-is-part` `whole-again-when-the-counts-agree` `whole-with-all-of-them-used-tells-nothing` `whole-with-more-used-than-there-are-stays-whole` `whole-with-one-count-alone-tells-nothing` `whole-with-a-count-that-cannot-be-read-stays-whole` `whole-taken-away-from-counts-is-part` `part-with-a-total-that-is-no-count` `counts-do-not-change-withheld-or-reading` `the-short-form-has-a-word-for-each-state` `part-without-counts-with-why` `part-with-an-empty-why` `part-with-a-why-of-blanks` `part-with-used-alone-and-why` `part-with-of-alone-and-why` `part-with-a-count-that-cannot-be-read-and-why` `part-with-more-used-than-there-are-and-why` `why-taken-away-from-a-part-without-counts` `part-without-counts-with-why-in-the-short-form` `part-with-an-empty-count-says-no-number` `whole-with-an-empty-count-stays-whole` | the language that the part puts on its own words where it has none for the page's (RV-11): no key reads it; how a count is written beyond a whole number from 0, such as with a sign, blanks round it, an exponent or another base (`+5`, ` 5 `, `1e2`, `0x10`): the page says nothing of it |
+| DS-1 | `what-stands-behind-the-counts` `what-comes-before-late-the-age-and-why` `what-without-counts-is-not-shown` `what-with-used-alone-is-not-shown` `what-says-nothing-in-other-states` `what-is-text` `what-in-the-short-form` `what-with-whole-and-fewer-used` `what-taken-away` `what-in-german` `unsettled-says-that-it-can-still-change` `unsettled-is-never-alike` `unsettled-with-why` `unsettled-with-equal-counts` `unsettled-with-more-used-than-there-are` `unsettled-with-a-count-that-cannot-be-read` `unsettled-with-fewer-used-is-part` `unsettled-again-when-the-counts-agree` `unsettled-and-late` `unsettled-asks-for-an-age-at-a-limit` `unsettled-in-the-short-form` `unsettled-and-late-in-the-short-form` `unsettled-in-german` `whole-says-nothing` `no-state-is-whole` `part-says-how-many` `empty-says-that-there-is-nothing` `unread-says-that-it-could-not-be-read` `withheld-says-that-it-is-not-given` `reading-says-that-it-is-being-read` `an-unknown-word-is-unread` `four-words-that-are-never-alike` `part-without-counts` `part-with-used-alone` `part-with-of-alone` `part-with-a-count-that-is-no-number` `part-with-a-count-that-is-not-whole` `part-with-a-count-below-nothing` `part-with-more-used-than-there-are` `part-with-all-of-them` `part-with-none-used` `counts-belong-to-part-alone` `counts-that-change` `a-state-that-changes` `a-state-taken-away-is-whole` `the-words-in-german` `the-language-changes` `an-empty-state-is-unread` `an-empty-state-with-counts-is-unread` `the-property-set-to-null-is-unread` `the-property-set-to-undefined-is-unread` `used-without-a-state-is-part` `of-without-a-state-is-part` `counts-without-a-state-are-part` `whole-with-fewer-used-is-part` `whole-again-when-the-counts-agree` `whole-with-all-of-them-used-tells-nothing` `whole-with-more-used-than-there-are-stays-whole` `whole-with-one-count-alone-tells-nothing` `whole-with-a-count-that-cannot-be-read-stays-whole` `whole-taken-away-from-counts-is-part` `part-with-a-total-that-is-no-count` `counts-do-not-change-withheld-or-reading` `the-short-form-has-a-word-for-each-state` `part-without-counts-with-why` `part-with-an-empty-why` `part-with-a-why-of-blanks` `part-with-used-alone-and-why` `part-with-a-count-of-0-alone-and-why` `part-with-of-alone-and-why` `part-with-a-count-that-cannot-be-read-and-why` `part-with-more-used-than-there-are-and-why` `why-taken-away-from-a-part-without-counts` `part-without-counts-with-why-in-the-short-form` `part-with-an-empty-count-says-no-number` `whole-with-an-empty-count-stays-whole` | the language that the part puts on its own words where it has none for the page's (RV-11): no key reads it; how a count is written beyond a whole number from 0, such as with a sign, blanks round it, an exponent or another base (`+5`, ` 5 `, `1e2`, `0x10`): the page says nothing of it |
 | DS-2 | `the-age-is-said` `the-age-is-cut-not-rounded` `under-a-minute-is-now` `the-age-counts-on` `without-as-of-nothing-of-the-age` `as-of-taken-away` `as-of-taken-away-without-a-limit` `a-blank-for-the-t-and-an-offset-without-a-colon` `small-letters-are-no-moment` `a-time-without-a-zone-is-no-moment` `a-day-alone-is-no-moment` `a-day-that-does-not-exist-is-no-moment` `a-29th-of-february-of-a-leap-year-is-a-moment` `a-month-that-does-not-exist-is-no-moment` `a-minute-or-an-offset-that-does-not-exist-is-no-moment` `a-heard-at-at-a-time-that-does-not-exist` `an-empty-as-of` `an-as-of-a-minute-ahead-is-now` `an-as-of-more-than-a-minute-ahead` `an-as-of-a-minute-after-from-is-now` `an-as-of-more-than-a-minute-after-from` `an-as-of-ahead-gets-known-by-itself` `a-good-as-of-ends-the-unknown-age` `a-late-limit-without-a-moment` `a-very-late-limit-without-a-moment` `a-limit-without-a-moment-beside-part` `a-limit-without-a-moment-beside-empty` `no-age-is-asked-of-unread-reading-or-withheld` `an-unreadable-limit-without-a-moment-says-age-not-known` `an-unreadable-very-late-limit-without-a-moment` `an-unreadable-limit-without-a-moment-beside-part` `an-unreadable-limit-without-a-moment-beside-empty` `a-source-heard-of-cannot-be-judged-by-an-unreadable-limit` `an-unreadable-limit-asks-no-age-of-unread-reading-or-withheld` `an-unreadable-limit-leaves-the-whole-line-as-it-is` `the-short-form-says-the-age-at-an-unreadable-limit` `the-short-form-says-the-age-alone-with-whole` `the-short-form-says-the-age-behind-unread` `a-readable-very-late-limit-counts-alone` `a-readable-late-limit-counts-alone` `a-readable-limit-of-two-is-met-by-heard-at` `a-limit-that-can-be-read-again-ends-the-age-in-the-short-form` `a-limit-taken-away-ends-the-age-in-the-short-form` `the-age-in-the-short-form-counts-on` `a-heard-at-a-minute-ahead-counts` `a-heard-at-more-than-a-minute-ahead` `a-heard-at-ahead-is-told-while-fresh` `a-heard-at-a-minute-after-from-counts` `a-heard-at-more-than-a-minute-after-from` `a-heard-at-ahead-counts-by-itself-later` `a-heard-at-ahead-is-no-moment-to-judge-by` `a-new-as-of-with-an-old-heard-at-is-not-late` `late-with-a-later-as-of-says-no-last-heard` `two-moments-that-are-the-same` `an-unknown-as-of-is-judged-by-heard-at` `an-unknown-as-of-with-a-fresh-heard-at` `an-unknown-as-of-gets-late-by-heard-at` `just-before-the-limit-it-is-fresh` `at-the-limit-it-is-late-by-itself` `very-late-warns` `a-new-as-of-ends-it` `a-source-heard-of-late-is-not-late` `a-source-not-heard-of-says-both` `a-quiet-source-gets-late-by-itself` `a-sign-of-life-ends-it` `heard-of-with-no-as-of` `from-makes-age-and-lateness-stand-still` `late-as-seen-from-another-time` `from-taken-away` `very-late-after-alone` `very-late-after-smaller-than-late-after` `a-heard-at-that-is-no-moment` `a-from-that-is-no-moment` `a-limit-that-is-no-number` `a-very-late-limit-that-is-no-number` `with-a-from-that-is-no-moment-the-age-counts-on` `full-today-says-the-time` `full-on-another-day-says-the-day` `full-judges-today-in-the-readers-zone` `full-says-the-year-counted-from-from` `full-with-from-judges-today-by-from` `full-beside-late` `full-stands-before-why` `full-moves-with-a-new-as-of` `full-gets-the-day-when-midnight-passes` `full-taken-away` `full-without-as-of-adds-nothing` `full-with-heard-at-alone-adds-nothing` `full-leaves-the-time-of-heard-at-relative` `full-with-an-empty-as-of-adds-nothing` `full-with-an-as-of-ahead-adds-nothing` `full-in-the-short-form` `full-in-the-short-form-at-an-unreadable-limit` `full-in-german` `full-set-by-script` `unknown-says-that-the-age-is-not-known` `unknown-beside-part-empty-and-unsettled` `unknown-adds-nothing-to-unread` `unknown-adds-nothing-to-reading-or-withheld` `unknown-is-judged-by-heard-at` `unknown-at-a-limit-without-heard-at-is-said-once` `unknown-with-full-adds-no-time` `unknown-with-a-capital-is-told` `unknown-with-blanks-round-it-is-told` `unknown-is-no-word-for-heard-at` `unknown-replaced-by-a-moment` `a-moment-replaced-by-unknown` `unknown-is-no-word-for-from` `unknown-leaves-unread-a-warning` `unknown-with-reading-or-withheld-is-very-late-by-heard-at` `an-empty-as-of-beside-reading-is-not-unknown` `an-empty-as-of-beside-withheld-is-not-unknown` `an-empty-late-after-is-no-limit` `an-empty-very-late-after-is-no-limit` | ages of 30 days and more (also with `full`, where the day is then written once), and ages that change while the computer sleeps: the rules RE grade them; how a limit is written beyond a number from 0, such as with a sign, blanks round it, an exponent or another base (`+5`, ` 5 `, `1e2`, `0x10`): the page says nothing of it |
 | DS-3 | `late-and-part` `late-and-unread` `late-and-empty` `unread-with-older-data` | none |
 | DS-4 | `why-stands-after-the-words` `why-is-text` `why-alone-with-whole` `why-taken-away` | none |

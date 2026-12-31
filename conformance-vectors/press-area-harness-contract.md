@@ -841,6 +841,9 @@ line.
 | follows the pointer in use | `a-mouse-device-with-touch-keeps-the-mouse-area` | `opens` `followed` `clicks` |
 | follows the pointer in use | `a-touch-device-with-a-mouse-keeps-the-row` | `opens` `followed` `clicks` |
 | grows as soon as any touch pointer is there | `a-mouse-device-with-touch-keeps-the-mouse-area` | `readings` `opens` `followed` `clicks` |
+| makes the area 24 by default | `a-mouse-device-with-touch-keeps-the-mouse-area` | `area` `followed` `clicks` |
+| makes the area no higher than the words | `a-mouse-device-with-touch-keeps-the-mouse-area` | `area` `followed` `clicks` |
+| gives no larger area for an empty row where a mouse is the main one of two pointers | `a-mouse-device-with-touch-keeps-the-mouse-area` | `area` `followed` `clicks` |
 
 ## Running them against an implementation
 

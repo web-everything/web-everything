@@ -90,6 +90,8 @@ export const samples = [
   'keeps the old name of the button to take away', 'takes away the first file only',
   'keeps the words after an empty value on the one button', 'keeps the words after a reset on the one button',
   'drops the error of the page at a clear', 'lets a disabled one button take files',
+  // the size before the page hears input, and one announcement at one politeness
+  'checks the size only at change', 'says an error politely and again as an alert',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -404,8 +406,9 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
       case 'wrongShown': return wrongSeen() !== '';
       case 'announced': return [...announced];
       case 'politely': return entries.filter((entry) => {
-        const written = announced.filter((one) => one.politeness === 'polite' && holds(one.words, entry, true));
-        return written.length === 1 && holds(written[0]!.words, entry);
+        /* Every announcement of it counts, whatever its politeness; the only one is polite. */
+        const written = announced.filter((one) => holds(one.words, entry, true));
+        return written.length === 1 && written[0]!.politeness === 'polite' && holds(written[0]!.words, entry);
       });
       case 'requiredTold': return required() && !has('does not tell that it is required');
       case 'requiredSeen': return required() && !has('shows no sign of required');
@@ -456,6 +459,7 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
     const politeness = has('says an error that comes as an alert') ? 'assertive' : 'polite';
     announced.push({ words, politeness });
     if (has('says an error that comes twice')) announced.push({ words, politeness });
+    if (has('says an error politely and again as an alert')) announced.push({ words, politeness: 'assertive' });
   };
 
   /**
@@ -507,7 +511,8 @@ export function runVector(vector: ConformanceVector, sample?: Sample, right: Rig
     if (!has('sends no input event for a choice')) {
       events.push('input');
       if (page.sendsOnInput) {
-        send(has('tells that the field is wrong only after the page has heard input'),
+        send(has('tells that the field is wrong only after the page has heard input')
+          || (has('checks the size only at change') && files.every(fitsKind) && !files.every(fitsSize)),
           has('tells a page that sends on input of the choice before') ? validBefore : undefined);
       }
     }

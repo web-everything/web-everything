@@ -345,6 +345,9 @@ export const fileFieldSuite: ConformanceVectorSuite = {
     field('refused-file-not-sent-by-a-page-that-sends-on-input', [
       render({ accept: '.pdf' }, { sendsOnInput: true }), choose(notes),
     ], { files: [notes], submits: [null], invalid: true, events: pair }),
+    field('file-too-large-not-sent-by-a-page-that-sends-on-input', [
+      render({ 'max-size': fileLimit }, { sendsOnInput: true }), choose(big),
+    ], { files: [big], submits: [null], invalid: true, events: pair }),
     field('right-file-sent-by-a-page-that-sends-on-input', [
       render({ accept: '.pdf' }, { sendsOnInput: true }), choose(pdf),
     ], { files: [pdf], submits: [{ attachment: ['report.pdf'] }], invalid: false, events: pair }),

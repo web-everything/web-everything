@@ -449,10 +449,14 @@ export const pressAreaSuite: ConformanceVectorSuite = {
 
     // PA-6, again: a device with both. The main pointer is used first, then the other one.
     part('a-mouse-device-with-touch-keeps-the-mouse-area', [
-      inRow('', [], { pointer: 'mouse', otherPointer: 'touch' }), probe(...ends), read('opens'),
+      inRow('', [], { pointer: 'mouse', otherPointer: 'touch' }), probe(...ends), read('opens'), measure('a'),
+      pressBy('mouse', 'above a'), pressBy('touch', 'above a'),
       pressBy('mouse', 'words a'), pressBy('mouse', 'row end'), pressBy('touch', 'words a'), pressBy('touch', 'row end'),
       probe(...ends),
-    ], { readings: [{ opens: notCovered }], opens: notCovered, followed: ['a', 'a'], clicks: ['a', 'a'] }),
+    ], {
+      readings: [{ opens: notCovered }], opens: notCovered, area: { a: full }, followed: ['a', 'a', 'a', 'a'],
+      clicks: ['a', 'a', 'a', 'a'],
+    }),
     part('a-touch-device-with-a-mouse-keeps-the-row', [
       inRow('', [], { pointer: 'touch', otherPointer: 'mouse' }), probe(...ends), read('opens'),
       pressBy('touch', 'words a'), pressBy('touch', 'row end'), pressBy('mouse', 'words a'), pressBy('mouse', 'row end'),

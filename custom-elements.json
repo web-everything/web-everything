@@ -2614,7 +2614,7 @@
               "type": {
                 "text": "string"
               },
-              "description": "The moment the data is from, with its zone. The line then says its age, or that the age is not known. The word unknown, in small letters, says that the source gives no time; nobody is told of it."
+              "description": "The moment the data is from, with its zone. The line then says its age, or that the age is not known. The word unknown, in small letters, says that the source gives no time: the reader is told that the age is not known, except with unread, reading and withheld, and the developer is not warned."
             },
             {
               "name": "heard-at",
