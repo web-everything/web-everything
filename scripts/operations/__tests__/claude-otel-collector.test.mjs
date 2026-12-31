@@ -7,6 +7,9 @@
  */
 import { describe, it, expect } from 'vitest';
 import { rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
+import { networkInterfaces } from 'node:os';
 import {
   parseOtlpAttributes, parseOtlpMetricsExport, otelSampleToRecord, claudeOtelDayKey,
   createMemoryOtelStore, createFileOtelStore, startOtelCollectorServer,
@@ -169,5 +172,44 @@ describe('startOtelCollectorServer — real HTTP round trip on an ephemeral port
       const res = await fetch(`http://localhost:${port}/nope`);
       expect(res.status).toBe(404);
     } finally { await close(); }
+  });
+
+  const reaches = (host, port) => new Promise((resolve) => {
+    const socket = connect({ host, port, timeout: 2000 });
+    const done = (answer) => { socket.destroy(); resolve(answer); };
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+    socket.once('timeout', () => done(false));
+  });
+  const addresses = Object.values(networkInterfaces()).flat();
+  const hasV6 = addresses.some((a) => a.address === '::1');
+
+  it('listens on the loopback addresses and on no other', async () => {
+    const { servers, port, close } = await startOtelCollectorServer({ port: 0, store: createMemoryOtelStore(), log: () => {} });
+    try {
+      expect(servers.map((s) => s.address().address)).toEqual(hasV6 ? ['127.0.0.1', '::1'] : ['127.0.0.1']);
+      expect(servers.every((s) => s.address().port === port)).toBe(true);
+      expect(await reaches('127.0.0.1', port)).toBe(true);
+      if (hasV6) expect(await reaches('::1', port)).toBe(true);
+    } finally { await close(); }
+    expect(await reaches('127.0.0.1', port)).toBe(false);
+    if (hasV6) expect(await reaches('::1', port)).toBe(false);
+  });
+
+  it("can't be reached by this machine's address in the network", async () => {
+    const { port, close } = await startOtelCollectorServer({ port: 0, store: createMemoryOtelStore(), log: () => {} });
+    try {
+      for (const { address } of addresses.filter((a) => !a.internal && a.family === 'IPv4')) expect(await reaches(address, port)).toBe(false);
+    } finally { await close(); }
+  });
+
+  it.runIf(hasV6)('fails, and keeps nothing open, when one of the two addresses is taken', async () => {
+    const other = createServer();
+    await new Promise((r) => other.listen({ port: 0, host: '::1' }, r));
+    const { port } = other.address();
+    try {
+      await expect(startOtelCollectorServer({ port, store: createMemoryOtelStore(), log: () => {} })).rejects.toThrow(/EADDRINUSE/);
+      expect(await reaches('127.0.0.1', port)).toBe(false);
+    } finally { await new Promise((r) => other.close(r)); }
   });
 });
