@@ -26,7 +26,7 @@ import { liveResultGateState, redTeamGateMarker, redTeamMarker } from '../red-te
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import { buildVerdictCarriedMarker } from '../review-verdict-carried-marker.mjs';
 import { buildReviewedShaMarker, buildClearedHumanMarker } from '../review-escalation.mjs';
-import { attemptsOf, redTeamLines, tally, collectQueueAttempts } from '../../ci/red-team-queue-count.mjs';
+import { attemptsOf, redTeamLines, tally, collectQueueAttempts, main as queueCountMain } from '../../ci/red-team-queue-count.mjs';
 import { gatherPrFacts, readGroupPrs,readLedgerConfig, mergeEventOfFlags, pinnedHeadOf, bodyHistoryOf, groupHeadsOf, verifyRunningWorkflow } from '../../merge-gate-check.mjs';
 import { findDuplicateIds } from '../duplicate-id-tripwire.mjs';
 import { buildVerdictRecord, buildLedgerEvent } from '../verdict-ledger.mjs';
@@ -110,11 +110,25 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
     ['another head’s result', [oldResult]],
     ['a stranger’s result', [{ ...result(), author: { login: 'stranger', id: 1, type: 'User' } }]],
     ['our login without a number', [{ ...result(), author: { login: 'web-everything' } }]],
+    ['a ruling without an account number', [breakResult, cap, { ...ruling, author: { login: 'chalbert', type: 'User' } }]],
+    ['a ruling without an account type', [breakResult, cap, { ...ruling, author: { login: 'chalbert', id: 760299 } }]],
+    ['a viewer-authored ruling without an account', [breakResult, cap, { ...ruling, author: { login: 'configured-bot' }, viewerDidAuthor: true }]],
     ['our number without a type', [{ ...result(), author: { login: 'web-everything', id: 332649731 } }]],
   ])('queue + hold: %s holds', (_name, comments) => {
     const fact = threadFact(comments);
     expect(fact.ok).toBe(false);
     expect(evaluate(fact)).toMatchObject({ ok: false, row: { status: 'hold', reason: fact.reason } });
+  });
+
+  it('a configured trusted login outside the source roster also needs an account number on every comment', () => {
+    const script = `import { readRedTeamThreadFact } from ${JSON.stringify(new URL('../../merge-gate-check.mjs', import.meta.url).href)};
+      const comments = JSON.parse(process.argv[1]);
+      process.stdout.write(JSON.stringify(readRedTeamThreadFact({ repo: 'o/r', num: 7, head: '${HEAD}', labels: [],
+        readComments: () => comments, readHold: () => ({ ok: true }), scope: () => null })));`;
+    const out = execFileSync(process.execPath, ['--input-type=module', '-e', script,
+      JSON.stringify([result(), posted('operator ruling', { login: 'configured-operator', type: 'User' })])],
+    { encoding: 'utf8', env: { ...process.env, WE_OPERATOR_LOGINS: 'configured-operator' }, timeout: 10_000 });
+    expect(JSON.parse(out)).toMatchObject({ ok: false, reason: expect.stringContaining('account number and type') });
   });
 
   it.each([['a clean result', [result()]], ['"not required"', [notRequired]], ['a valid carry', [oldResult, carry]],
@@ -295,10 +309,11 @@ describe('red-team queue attempt collector', () => {
   const job = (id, hour, conclusion = 'success') => ({ id, name: 'merge-gate', status: 'completed', conclusion, completed_at: at(hour) });
   const line = (num, pass) => `red-team (count): would ${pass ? 'pass' : 'hold'}: reason (#${num} at abc123)\n`;
   const merged = [{ number: 7, mergedAt: at(16) }];
-  function collect(runs, jobs, logs) {
+  function collect(runs, jobs, logs, pages = { 1: runs }) {
     const gh = vi.fn((args) => {
       const path = args.find((a) => a.startsWith('repos/'));
-      if (path === 'repos/o/r/actions/runs?event=merge_group&per_page=100&page=1') return JSON.stringify({ workflow_runs: runs });
+      const page = /\/runs\?event=merge_group&per_page=100&page=(\d+)$/.exec(path)?.[1];
+      if (page) return JSON.stringify({ workflow_runs: pages[page] ?? [], total_count: Object.values(pages).reduce((n, rows) => n + rows.length, 0) });
       const runId = /\/runs\/(\d+)\/jobs\?filter=all&per_page=100$/.exec(path)?.[1];
       if (runId) {
         const listed = jobs[runId];
@@ -343,6 +358,75 @@ describe('red-team queue attempt collector', () => {
     ]);
     expect(out.result).toEqual({ attempts: 3, inARow: 1, endedAt: { num: 9, why: 'would hold' },
       holds: [{ num: 9, at: at(13), reason: 'reason', merged: false }] });
+  });
+
+  it.each([false, true])('collector includes a recent rerun of an older queue run (across pages=%s)', (acrossPages) => {
+    const old = { ...run(2, 9), created_at: '2026-01-01T00:00:00Z' };
+    const first = acrossPages ? [run(1, 7), ...Array.from({ length: 99 }, (_, i) => ({ ...old, id: i + 3, name: 'Other workflow' }))] : [run(1, 7), old];
+    const out = collect(first, { 1: [job(1, 14), job(3, 12)], 2: [
+      { ...job(4, 11), completed_at: old.created_at }, job(2, 13),
+    ] }, { 1: line(7, true), 2: line(9, false), 3: line(7, true) }, acrossPages ? { 1: first, 2: [old] } : undefined);
+    expect(out.seen).toContainEqual({ num: 9, pass: false, reason: 'reason', at: at(13) });
+    expect(out.unread).toBe(0);
+    expect(out.complete).toBe(true);
+    expect(out.result).toEqual({ attempts: 3, inARow: 1, endedAt: { num: 9, why: 'would hold' },
+      holds: [{ num: 9, at: at(13), reason: 'reason', merged: false }] });
+    if (acrossPages) expect(out.gh.mock.calls.some(([args]) => args.includes('repos/o/r/actions/runs?event=merge_group&per_page=100&page=2'))).toBe(true);
+  });
+
+  it('collector marks pagination exhaustion incomplete', () => {
+    const pages = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [i + 1,
+      Array.from({ length: 100 }, (_, j) => run(i * 100 + j + 1, 7))]));
+    const jobs = Object.fromEntries(Array.from({ length: 2000 }, (_, i) => [i + 1, [job(1, 14)]]));
+    const out = collect([], jobs, { 1: line(7, true) }, pages);
+    expect(out.complete).toBe(false);
+    expect(out.incompleteReason).toMatch(/20.*pages/);
+    expect(out.gh.mock.calls.filter(([args]) => args.some(a => /event=merge_group/.test(a)))).toHaveLength(20);
+    const printed = [];
+    expect(queueCountMain(['--repo=o/r'], { gh: args => args[0] === 'pr' ? JSON.stringify(merged) : out.gh(args),
+      write: s => printed.push(s) })).toBe(1);
+    expect(printed.join('')).toContain('queue count incomplete:');
+    expect(printed.join('')).not.toMatch(/queue attempts counted:|would pass, in a row:|would hold: none/);
+  });
+
+  it.each(['unreadable', 'missing list', 'malformed list'])('collector and report refuse a %s run-list page', (kind) => {
+    const gh = args => {
+      if (args[0] === 'pr') return JSON.stringify(merged);
+      if (kind === 'unreadable') throw new Error('HTTP 502');
+      return JSON.stringify(kind === 'missing list' ? {} : { workflow_runs: {} });
+    };
+    expect(collectQueueAttempts({ repo: 'o/r', merged, gh }))
+      .toMatchObject({ complete: false, incompleteReason: 'queue run list unreadable on page 1' });
+    const printed = [];
+    expect(queueCountMain(['--repo=o/r'], { gh, write: s => printed.push(s) })).toBe(1);
+    expect(printed.join('')).toContain('queue count incomplete:');
+    expect(printed.join('')).not.toMatch(/queue attempts counted:|would pass, in a row:|would hold: none/);
+  });
+
+  it.each([0, 1, 100])('collector and report mark a short page incomplete when total_count promises more runs (%s already read)', (read) => {
+    const gh = args => {
+      if (args[0] === 'pr') return JSON.stringify(merged);
+      const path = args.find(a => a.startsWith('repos/'));
+      if (path.endsWith('page=1')) return JSON.stringify({ total_count: 101,
+        workflow_runs: Array.from({ length: read }, (_, i) => ({ ...run(i + 1, 7), name: 'Other workflow' })) });
+      if (path.endsWith('page=2')) return JSON.stringify({ total_count: 101, workflow_runs: [] });
+      throw new Error(`unexpected call: ${path}`);
+    };
+    expect(collectQueueAttempts({ repo: 'o/r', merged, gh })).toMatchObject({ complete: false,
+      incompleteReason: `queue run list incomplete on page ${read === 100 ? 2 : 1}` });
+    const printed = [];
+    expect(queueCountMain(['--repo=o/r'], { gh, write: s => printed.push(s) })).toBe(1);
+    expect(printed.join('')).toContain('queue count incomplete:');
+    expect(printed.join('')).not.toMatch(/queue attempts counted:|would pass, in a row:|would hold: none/);
+  });
+
+  it('the report prints the streak after a complete run-list read', () => {
+    const out = collect([run(1, 7)], { 1: [job(1, 14)] }, { 1: line(7, true) });
+    const printed = [];
+    expect(queueCountMain(['--repo=o/r'], { gh: args => args[0] === 'pr' ? JSON.stringify(merged) : out.gh(args),
+      write: s => printed.push(s) })).toBe(0);
+    expect(printed.join('')).toContain('would pass, in a row: 1');
+    expect(printed.join('')).not.toContain('incomplete');
   });
 
   it.each(['success', 'cancelled'])('collector records unreadable logs as streak-ending attempts: %s', (conclusion) => {
@@ -703,6 +787,18 @@ const gather = (rules, extra = {}) => gatherPrFacts({
 const evaluated = (facts, id) => evaluatePrGates(facts).results.find((row) => row.id === id);
 
 describe('gatherPrFacts red-team publication hold', () => {
+  it('a moved live head with a clean result cannot replace the queue pinned head', () => {
+    const clean = renderRedTeamComment({ pr: 7, rev: HEAD, provider: 'codex', model: 'm', findings: [], recheckStatus: 'ok', foldedVerdict: 'accept' });
+    const body = clean.replace(/\\/g, '\\\\').replace(/\n/g, '\\n');
+    const rules = [GH_PR,
+      [/commits\/a{40}\/status\?/, JSON.stringify({ total_count: 0, statuses: [] })],
+      [/api --paginate .*issues\/7\/comments/, `${body}\t2026-10-10T02:00:00Z\tweb-everything\tIC_1\thttps://x\tBot\t332649731\n`],
+      [/api graphql .*comments\{totalCount/, JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: 1 } } } } })]];
+    expect(gather(rules).redTeamThread).toMatchObject({ ok: true });
+    expect(gather(rules, { expectedHeadSha: 'b'.repeat(40), requireExpectedHead: true }).redTeamThread)
+      .toEqual({ ok: false, reason: 'waiting for the red team: head not pinned' });
+  });
+
   const GH_SUCCESS = [/commits\/a{40}\/check-runs/, JSON.stringify({ total_count: 1, check_runs: [{ id: 1, name: 'red-team',
     head_sha: HEAD, external_id: 'o/r#7', app: { id: 5037855 }, status: 'completed', conclusion: 'success' }] })];
   const holdEnv = (source, { hold = false } = {}) => {

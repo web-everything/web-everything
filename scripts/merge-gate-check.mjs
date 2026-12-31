@@ -41,7 +41,9 @@ import { fileURLToPath } from 'node:url';
 import { evaluatePrGates, evaluateGroup, groupMembership, prNumberOfSubject, formatPrResult, loadRedTeamInQueue } from './lib/merge-gate-ci.mjs';
 import { redTeamEnqueueHold, queueLabels, RED_TEAM_BREAK_HOLD } from './lib/drain-queue-safety.mjs';
 import { RED_TEAM_WAITING } from './lib/merge-gate-verdict.mjs';
-import { carriesAccount } from './lib/marker-authorship.mjs';
+import { carriesAccount, isTrustedMarkerAuthor } from './lib/marker-authorship.mjs';
+import { accountFacts } from './lib/our-account.mjs';
+import { OUR_ACCOUNTS } from './lib/github-app-identity.mjs';
 import { readCompletePrComments } from './conveyor/pr-comments-complete.mjs';
 import { standingRulingScope, readStandingRuling, readOperatorIssues, headIsCardOnly, headBelongsToPr, readUneditedCommentIds } from './conveyor/standing-ruling-io.mjs';
 import { deferCandidacyHoldsOnPrEvent, loadMergeGateHoldSetting } from './lib/merge-gate-hold-class.mjs';
@@ -170,6 +172,7 @@ export function readLedgerConfig(read = readDeclaredSettings) {
 }
 
 const carriesRedTeam = (c) => /red[- ]team/i.test(String(c?.body ?? ''));
+const namesOurAccount = (c) => OUR_ACCOUNTS.some((a) => a.login === String(c?.author?.login ?? c?.user?.login ?? '').toLowerCase().replace(/\[bot\]$/, ''));
 
 /**
  * What the merge service's own rule says about the thread of this exact head (`redTeamEnqueueHold`): no second rule.
@@ -202,8 +205,8 @@ export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFile
       if (Array.isArray(comments) && !published()) return unpublished();
     }
     if (!Array.isArray(comments)) return waiting('comment thread unreadable or incomplete after 3 tries');
-    // A login alone is not enough: every red-team comment must carry the account number and type GitHub names.
-    if (comments.some((c) => carriesRedTeam(c) && !(carriesAccount(c) && (c.author ?? c.user)?.type))) {
+    // Rulings can release a break without saying "red team". Require identity on all of our comments too.
+    if (comments.some((c) => (carriesRedTeam(c) || namesOurAccount(c) || isTrustedMarkerAuthor(c)) && !(carriesAccount(c) && accountFacts(c)?.type))) {
       return waiting('a red-team comment names no account number and type');
     }
     const gh = exec === execFileSync ? undefined : (args) => exec('gh', args, { encoding: 'utf8' });

@@ -238,8 +238,8 @@ export function excuseMergeGateRows(rows, { prNumber, headSha, labels, readVerdi
     if (!classification.excused) {
       const holds = verdict.results?.filter(blocking) ?? [];
       // Card 273, #5157: annotation rides on candidacyHoldIsNotCiFailure; off never annotates.
-      if (holds.length && (holds.every(isRedTeamWaiting)
-        || holds.every(reviewOwnedAmong(holds, { reviewStarts: hasOpenReviewLabel(labels) && !headReviewed })))) {
+      const review = reviewOwnedAmong(holds, { reviewStarts: hasOpenReviewLabel(labels) && !headReviewed });
+      if (holds.length && holds.every(r => isRedTeamWaiting(r) || review(r))) {
         const replacement = { ...row, mergeGateReviewHold: { holds: holds.map(r => r.id), jobId } };
         return { rows: rows.map(r => r === row ? replacement : r), excused: false, reviewHold: true };
       }

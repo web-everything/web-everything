@@ -49,16 +49,30 @@ export function tally(merged, seen) {
   };
 }
 
-/** Read queue attempts, including reruns and PRs that never merged. `gh` is the GitHub runner. */
+/** Read queue attempts, including reruns and PRs that never merged. A bounded partial read is explicitly incomplete. */
 export function collectQueueAttempts({ repo, merged, gh }) {
   const oldest = Math.min(...merged.map((p) => Date.parse(p.mergedAt)));
   const seen = [];
   let unread = 0;
+  let listed = 0;
+  let expectedTotal;
   for (let page = 1; page <= 20; page++) {
-    const runs = JSON.parse(gh(['api', `repos/${repo}/actions/runs?event=merge_group&per_page=100&page=${page}`])).workflow_runs ?? [];
+    let runs;
+    try {
+      const response = JSON.parse(gh(['api', `repos/${repo}/actions/runs?event=merge_group&per_page=100&page=${page}`]));
+      runs = response.workflow_runs;
+      if (!Array.isArray(runs) || !Number.isSafeInteger(response.total_count) || response.total_count < 0) throw new Error('run list missing');
+      expectedTotal ??= response.total_count;
+      if (response.total_count !== expectedTotal || runs.length !== Math.min(100, expectedTotal - listed)) {
+        return { seen, unread, complete: false, incompleteReason: `queue run list incomplete on page ${page}` };
+      }
+      listed += runs.length;
+    } catch {
+      return { seen, unread, complete: false, incompleteReason: `queue run list unreadable on page ${page}` };
+    }
     for (const run of runs) {
       const num = Number(/\/pr-([1-9][0-9]*)-/.exec(run.head_branch ?? '')?.[1]);
-      if (run.name !== 'Merge gate' || !num || Date.parse(run.created_at) < oldest - 86_400_000) continue;
+      if (run.name !== 'Merge gate' || !num) continue;
       try {
         // filter=all: a rerun is its own attempt.
         const { jobs, total_count: total } = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100`]));
@@ -68,6 +82,8 @@ export function collectQueueAttempts({ repo, merged, gh }) {
         let runUnread = false;
         for (const job of gateJobs) {
           const at = job.completed_at ?? run.updated_at ?? run.created_at;
+          // Creation order says nothing about rerun completion. Filter attempts, never whole runs or pages.
+          if (Date.parse(at) < oldest - 86_400_000) continue;
           try {
             if (job.status !== 'completed') throw new Error('merge-gate job not completed');
             // Cancelled jobs may already have printed a verdict; missing logs still end the streak.
@@ -84,13 +100,15 @@ export function collectQueueAttempts({ repo, merged, gh }) {
         seen.push({ num, pass: null, at: run.updated_at ?? run.created_at });
       }
     }
-    // A queue run can be hours older than its merge; one extra day covers that.
-    if (runs.length < 100 || Date.parse(runs.at(-1).created_at) < oldest - 86_400_000) break;
+    if (runs.length < 100) return { seen, unread, complete: true };
   }
-  return { seen, unread };
+  return { seen, unread, complete: false, incompleteReason: 'queue history still has runs after 20 full pages' };
 }
 
-function main(argv) {
+export function main(argv, {
+  gh = (args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }),
+  write = (s) => process.stdout.write(s),
+} = {}) {
   const flag = (name) => argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
   const repo = flag('repo');
   const limit = Number(flag('limit') ?? 80);
@@ -98,16 +116,19 @@ function main(argv) {
     process.stderr.write('usage: --repo=<owner/name> [--limit=<n>]\n');
     return 3;
   }
-  const gh = (args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
   const merged = JSON.parse(gh(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', 'main', '--limit', String(limit), '--json', 'number,mergedAt']));
-  if (!merged.length) { process.stdout.write('no merged PRs read\n'); return 1; }
-  const { seen, unread } = collectQueueAttempts({ repo, merged, gh });
+  if (!merged.length) { write('no merged PRs read\n'); return 1; }
+  const { seen, unread, complete, incompleteReason } = collectQueueAttempts({ repo, merged, gh });
+  write(`merged PRs read: ${merged.length}; queue runs unread: ${unread}\n`);
+  if (!complete) {
+    write(`queue count incomplete: ${incompleteReason}; no complete count or passing streak reported\n`);
+    return 1;
+  }
   const result = tally(merged, seen);
-  process.stdout.write(`merged PRs read: ${merged.length}; queue runs unread: ${unread}\n`);
-  process.stdout.write(`queue attempts counted: ${result.attempts}\n`);
-  process.stdout.write(`would pass, in a row: ${result.inARow}${result.endedAt ? ` (ends at #${result.endedAt.num}: ${result.endedAt.why})` : ''}\n`);
-  for (const h of result.holds) process.stdout.write(`would hold on #${h.num} (${h.merged ? 'merged' : 'not merged'}, ${h.at}): ${h.reason}\n`);
-  if (!result.holds.length) process.stdout.write('would hold: none\n');
+  write(`queue attempts counted: ${result.attempts}\n`);
+  write(`would pass, in a row: ${result.inARow}${result.endedAt ? ` (ends at #${result.endedAt.num}: ${result.endedAt.why})` : ''}\n`);
+  for (const h of result.holds) write(`would hold on #${h.num} (${h.merged ? 'merged' : 'not merged'}, ${h.at}): ${h.reason}\n`);
+  if (!result.holds.length) write('would hold: none\n');
   return 0;
 }
 
