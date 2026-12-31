@@ -303,7 +303,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (!href.trim()) return is('links an empty config address');
     let url: URL;
     try { url = new URL(href, address); } catch { return false; }
-    if (is('refuses only script addresses')) { if (url.protocol === 'javascript:') return false; }
+    if (is('refuses only script addresses')) { if (['javascript:', 'data:', 'vbscript:'].includes(url.protocol)) return false; }
     else if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
     if (url.protocol === 'http:' && is('links only https addresses')) return false;
     if (is('refuses relative config addresses') && !/^(\/|https?:)/.test(href)) return false;
