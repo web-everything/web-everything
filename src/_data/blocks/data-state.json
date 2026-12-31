@@ -21,8 +21,8 @@
   ],
   "properties": [
     { "name": "state", "type": "string", "description": "The attribute state. Set to undefined or null, it writes an empty one, which counts as unread." },
-    { "name": "used", "type": "number | null", "description": "The attribute used." },
-    { "name": "of", "type": "number | null", "description": "The attribute of." },
+    { "name": "used", "type": "number | null", "description": "The attribute used. Set to undefined or null, it takes the attribute away." },
+    { "name": "of", "type": "number | null", "description": "The attribute of. Set to undefined or null, it takes the attribute away." },
     { "name": "what", "type": "string", "description": "The attribute what." },
     { "name": "asOf", "type": "string", "description": "The attribute as-of." },
     { "name": "heardAt", "type": "string", "description": "The attribute heard-at." },

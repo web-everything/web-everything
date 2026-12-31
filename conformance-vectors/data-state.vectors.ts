@@ -36,6 +36,9 @@ const add = (thing: Thing): ConformanceStep => ({ do: 'add', thing });
 const read = (...of: string[]): ConformanceStep => ({ do: 'read', of });
 /** The page sets the property `state` to no value. */
 const unset = (value: 'null' | 'undefined'): ConformanceStep => ({ do: 'set', on: 'one', property: 'state', value });
+/** The page sets the property `used` or `of` of a line to no value. */
+const noCount = (name: 'used' | 'of', value: 'null' | 'undefined', on = 'one'): ConformanceStep => (
+  { do: 'set', on, property: name, value });
 /** A moment that lies `seconds` after the start of the case. */
 const after = (seconds: number) => before(-seconds);
 /** The page sets a property of the line. */
@@ -1051,6 +1054,62 @@ export const dataStateSuite: ConformanceVectorSuite = {
     one('a-moment-replaced-by-unknown', [old(), read('seen', 'tone'), change({ 'as-of': 'unknown' })], {
       readings: [{ seen: [[late, asOf(7, 'minute')]], tone: ['neutral'] }], seen: [[unknown]], tone: ['warning'],
       warned: false,
+    }),
+
+    // A count property set to no value takes its attribute away, so the count is absent. Line one gets null, line two
+    // undefined.
+    one('counts-set-to-no-value-are-like-counts-that-are-absent', [
+      render([line({ state: 'part', used: '18', of: '36', why }), line({ state: 'part', used: '18', of: '36', why }, 'two')]),
+      read('seen', 'warned'),
+      together(
+        noCount('used', 'null'), noCount('of', 'null'), noCount('used', 'undefined', 'two'), noCount('of', 'undefined', 'two'),
+      ),
+    ], {
+      readings: [{ seen: [[count(18, 36), page(why)], [count(18, 36), page(why)]], warned: false }],
+      seen: [[part, page(why)], [part, page(why)]], warned: false,
+    }),
+
+    // DS-1: an empty text, or blanks alone, is no whole number from 0, and never a 0.
+    one('part-with-an-empty-count-says-no-number', [render([
+      line({ state: 'part', used: '', of: '36' }), line({ state: 'part', used: '0', of: '' }, 'two'),
+      line({ state: 'part', used: '   ', of: '36' }, 'three'),
+    ])], { seen: [[part], [part], [part]], digits: ['', '', ''], warned: true }),
+    one('whole-with-an-empty-count-stays-whole', [solo({ state: 'whole', used: '', of: '36' })], {
+      seen: [[]], warned: true, contradictions: 0,
+    }),
+
+    // DS-2: a limit that is an empty text, or blanks alone, is no number: it counts as not given, never as 0.
+    one('an-empty-late-after-is-no-limit', [render([
+      line({ 'as-of': before(242), 'late-after': '' }), line({ 'as-of': before(242), 'late-after': '   ' }, 'two'),
+    ])], {
+      seen: [[asOf(4, 'minute')], [asOf(4, 'minute')]], tone: ['neutral', 'neutral'], events: [], warned: true,
+    }),
+    one('an-empty-very-late-after-is-no-limit', [render([
+      line({ 'as-of': before(242), 'late-after': '600', 'very-late-after': '' }),
+      line({ 'as-of': before(242), 'very-late-after': '   ' }, 'two'),
+    ])], {
+      seen: [[asOf(4, 'minute')], [asOf(4, 'minute')]], tone: ['neutral', 'neutral'], events: [], warned: true,
+    }),
+
+    // DS-2: the word is declared for `as-of` alone, and an empty text is not the word.
+    one('unknown-is-no-word-for-from', [
+      solo({ 'as-of': before(242), from: 'unknown' }), read('seen', 'warned'), pass(60000),
+    ], { readings: [{ seen: [[asOf(4, 'minute')]], warned: true }], seen: [[asOf(5, 'minute')]], warned: true }),
+    one('unknown-leaves-unread-a-warning', [solo({ state: 'unread', 'as-of': 'unknown' })], {
+      seen: [[unread]], tone: ['warning'], toneWithoutColour: ['warning'], warned: false,
+    }),
+    one('unknown-with-reading-or-withheld-is-very-late-by-heard-at', [render([
+      line({ state: 'reading', 'as-of': 'unknown', 'heard-at': before(750), 'late-after': '300', 'very-late-after': '600' }),
+      line({ state: 'withheld', 'as-of': 'unknown', 'heard-at': before(750), 'late-after': '300', 'very-late-after': '600' }, 'two'),
+    ])], {
+      seen: [[own('reading'), late, heard(12, 'minute')], [own('withheld'), late, heard(12, 'minute')]],
+      tone: ['warning', 'warning'], toneWithoutColour: ['warning', 'warning'], warned: false,
+    }),
+    one('an-empty-as-of-beside-reading-is-not-unknown', [solo({ state: 'reading', 'as-of': '' })], {
+      seen: [[own('reading'), unknown]], tone: ['warning'], toneWithoutColour: ['warning'], warned: true,
+    }),
+    one('an-empty-as-of-beside-withheld-is-not-unknown', [solo({ state: 'withheld', 'as-of': '' })], {
+      seen: [[own('withheld'), unknown]], tone: ['warning'], toneWithoutColour: ['warning'], warned: true,
     }),
   ],
 };

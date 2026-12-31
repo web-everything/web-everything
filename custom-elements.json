@@ -2697,7 +2697,7 @@
               "type": {
                 "text": "number | null"
               },
-              "description": "The attribute used."
+              "description": "The attribute used. Set to undefined or null, it takes the attribute away."
             },
             {
               "kind": "field",
@@ -2706,7 +2706,7 @@
               "type": {
                 "text": "number | null"
               },
-              "description": "The attribute of."
+              "description": "The attribute of. Set to undefined or null, it takes the attribute away."
             },
             {
               "kind": "field",

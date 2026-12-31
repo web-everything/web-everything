@@ -134,6 +134,16 @@ export const samples = [
   'says age not known twice at a limit for unknown', 'tells of unknown at a limit without heard-at',
   'adds age not known to unread at unknown', 'adds age not known to reading and withheld at unknown',
   'takes unknown as a word of heard-at too', 'keeps the age that unknown replaced', 'keeps unknown after a good moment',
+  // DS-1: a count property set to no value
+  'takes a count set to null for 0', 'writes NaN for a count set to undefined',
+  // DS-1: a count that is written empty
+  'reads an empty count as 0',
+  // DS-2: a limit that is written empty
+  'reads an empty late-after as 0', 'reads an empty very-late-after as 0',
+  // DS-2: the word unknown elsewhere, and beside the states that add no age for it
+  'takes unknown as a word of from too', 'stands still at unknown in from', 'takes the warning of unread away at unknown',
+  'does not judge by heard-at for reading at unknown', 'does not judge by heard-at for withheld at unknown',
+  'takes an empty as-of of reading for unknown', 'takes an empty as-of of withheld for unknown',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -251,6 +261,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const set = (l: Line, name: string) => l.attributes[name] !== undefined && l.attributes[name] !== null;
   const short = (l: Line) => (is('keeps the short form') ? l.keptShort === true : set(l, 'short'));
   const warn = () => { warned = true; };
+  /** A count or a limit as it is written. An absent one, an empty text and blanks alone are no number. */
+  const numberOf = (l: Line, name: string): number => {
+    const given = value(l, name);
+    const zero = name === 'late-after' ? is('reads an empty late-after as 0')
+      : name === 'very-late-after' ? is('reads an empty very-late-after as 0') : is('reads an empty count as 0');
+    if (given === undefined || (given.trim() === '' && !zero)) return NaN;
+    return Number(given);
+  };
 
   /** Whether `as-of` says that the source gives no time. */
   const declares = (l: Line): boolean => {
@@ -258,7 +276,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (given === undefined) return false;
     return given === 'unknown' || (is('takes any capitals of unknown') && given.toLowerCase() === 'unknown')
       || (is('takes unknown with blanks around it') && given.trim() === 'unknown')
-      || (is('takes an empty as-of for unknown') && given === '');
+      || (is('takes an empty as-of for unknown') && given === '')
+      || (is('takes an empty as-of of reading for unknown') && given === '' && value(l, 'state') === 'reading')
+      || (is('takes an empty as-of of withheld for unknown') && given === '' && value(l, 'state') === 'withheld');
   };
 
   /** A moment, or nothing. */
@@ -270,6 +290,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       return undefined;
     }
     if (name === 'heard-at' && asGiven === 'unknown' && is('takes unknown as a word of heard-at too')) return undefined;
+    if (name === 'from' && asGiven === 'unknown' && is('takes unknown as a word of from too')) return undefined;
     let given = is('takes small letters') ? asGiven.toUpperCase() : asGiven;
     if (!is('takes only a T between the date and the time')) given = given.replace(/^(\d{4}-\d\d-\d\d) /, '$1T');
     if (given.includes('T') && !is('takes only an offset with a colon')) given = given.replace(/([+-]\d\d)(\d\d)$/, '$1:$2');
@@ -287,7 +308,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const limit = (l: Line, name: string): number | undefined => {
     const given = value(l, name);
     if (given === undefined) return undefined;
-    const n = Number(given);
+    const n = numberOf(l, name);
     if (Number.isFinite(n) && n >= 0) return n;
     if (!is('does not tell of a limit that is no number')) warn();
     return is('takes a limit that is no number for 0') ? 0 : undefined;
@@ -316,8 +337,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (!is('does not tell of an empty state')) warn();
       return 'unread';
     }
-    const used = Number(value(l, 'used') ?? NaN);
-    const of = Number(value(l, 'of') ?? NaN);
+    const used = numberOf(l, 'used');
+    const of = numberOf(l, 'of');
     const count = (n: number) => Number.isInteger(n) && n >= 0;
     const read = count(used) && count(of);
     const fewer = read && used < of;
@@ -360,7 +381,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (is('does not read from')) return undefined;
     const given = moment(l, 'from');
     if (given !== undefined) return given;
-    return is('keeps from after it is taken away') && l.keptFrom ? Date.parse(l.keptFrom) : undefined;
+    /* What such a part keeps is a moment: a text that never was one is not kept. */
+    const last = Date.parse(l.keptFrom ?? '');
+    return is('keeps from after it is taken away') && !Number.isNaN(last) ? last : undefined;
   };
 
   /** Seconds from a moment to the one that is counted to. */
@@ -406,6 +429,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (is('counts late from heard-at although as-of is later')) counted = heardAt ?? asOf;
     if (given && asOf === undefined && is('does not judge by heard-at when as-of is unknown')) counted = undefined;
     if (declared && is('does not judge by heard-at at the word unknown')) counted = undefined;
+    if (declared && value(l, 'state') === 'reading' && is('does not judge by heard-at for reading at unknown')) counted = undefined;
+    if (declared && value(l, 'state') === 'withheld' && is('does not judge by heard-at for withheld at unknown')) counted = undefined;
     const reached = (seconds: number | undefined) => {
       if (seconds === undefined || counted === undefined || is('is never late')) return false;
       const bound = is('is late ten seconds early') ? seconds - 10
@@ -503,8 +528,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const given = value(l, 'state');
     if (is('shows an unknown word as it is given') && given && !words.includes(given)) return [{ page: given }];
     const counts = () => {
-      const used = Number(value(l, 'used') ?? NaN);
-      const of = Number(value(l, 'of') ?? NaN);
+      const used = numberOf(l, 'used');
+      const of = numberOf(l, 'of');
       const whole = (n: number) => Number.isInteger(n) && n >= 0;
       const usable = is('takes any total') ? set(l, 'of') && whole(used) && !(used > of)
         : whole(used) && whole(of) && used <= of;
@@ -531,7 +556,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (state === 'unread') {
       if (is('says the same for empty and unread')) return [piece(l, { own: 'empty' })];
       if (is('shows the counts with unread data') && set(l, 'used')) {
-        return [piece(l, { own: 'unread' }), piece(l, { own: 'count', used: Number(value(l, 'used')), of: Number(value(l, 'of')) })];
+        return [piece(l, { own: 'unread' }), piece(l, { own: 'count', used: numberOf(l, 'used'), of: numberOf(l, 'of') })];
       }
       if (is('writes a zero where the figure would stand') && !set(l, 'as-of')) {
         return [{ page: '0' }, piece(l, { own: 'unread' })];
@@ -798,13 +823,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     let many = false;
     for (const l of lines) {
       const frozen = (is('does not look again after the background') && (away || wasAway))
-        || (is('stands still at a from that is no moment') && value(l, 'from') !== undefined && fromOf(l) === undefined);
+        || (is('stands still at a from that is no moment') && value(l, 'from') !== undefined && fromOf(l) === undefined)
+        || (is('stands still at unknown in from') && value(l, 'from') === 'unknown');
       if (!is('does not count the age on') && !frozen) l.clock = now;
       if (!is('does not become late by itself') && !frozen) l.lateClock = now;
       if (is('warns about every line')) warn();
       link(l, false);
-      const used = Number(value(l, 'used') ?? NaN);
-      const of = Number(value(l, 'of') ?? NaN);
+      const used = numberOf(l, 'used');
+      const of = numberOf(l, 'of');
       const whole = value(l, 'state') === 'whole';
       const fewer = (whole || value(l, 'state') === 'unsettled')
         && [used, of].every((n) => Number.isInteger(n) && n >= 0) && used < of;
@@ -947,9 +973,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         link(l, true);
         return;
       }
-      const gone = is(s.value === 'null' ? 'takes the attribute away at a property set to null'
-        : 'takes the attribute away at a property set to undefined');
-      l.attributes[s.property!] = gone ? null : '';
+      /* No value: a count is then absent, and `state` is written empty. */
+      let written: string | null = null;
+      if (s.property === 'state') {
+        const gone = is(s.value === 'null' ? 'takes the attribute away at a property set to null'
+          : 'takes the attribute away at a property set to undefined');
+        written = gone ? null : '';
+      } else if (s.value === 'null') {
+        if (is('takes a count set to null for 0')) written = '0';
+      } else if (is('writes NaN for a count set to undefined')) written = 'NaN';
+      l.attributes[s.property!] = written;
       settle(l, false);
     } else if (s.do === 'together') {
       for (const inner of s.steps!) apply(inner);
@@ -994,6 +1027,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const { warning, unknown, declared } = judge(l);
     const unknownWarns = unknown && !is('does not warn where the age is not known')
       && !(declared && is('does not warn at the word unknown'));
+    if (state === 'unread' && declared && is('takes the warning of unread away at unknown')) return 'neutral';
     return forced || unreadWarns || unknownWarns || (warning && !calm) ? 'warning' : 'neutral';
   };
   /** The tone that the page gives, where the part takes one. */
@@ -1055,7 +1089,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       PROPERTIES.filter(([, name]) => set(l, name)
         && !(['what', 'tone'].includes(name) && is('leaves what and tone out of the properties'))
         && !(name === 'full' && is('leaves full out of the properties'))).map(([property, name, kind]) => [
-        property, kind === 'number' ? Number(value(l, name)) : l.attributes[name],
+        property, kind === 'number' ? numberOf(l, name) : l.attributes[name],
       ]),
     ))),
     sideways: () => longWords() && is('lets a long word push the page sideways'),
