@@ -218,6 +218,30 @@ describe('what a judge takes over', () => {
     expect([copied(endless), copied(fresh())]).toEqual([false, false]);
   });
 
+  it('counts the depth of a shared part at every place where it stands', () => {
+    const copied = (value: unknown) => typeof takeOver({ value }, ['value']).get('value') !== 'symbol';
+    const around = (one: unknown, levels: number) => { for (let i = 0; i < levels; i += 1) one = i % 2 ? [one] : { one }; return one; };
+    const shared = around([0], 59); // 60 levels deep
+    // The second place lies 1 + `levels` below the value, and the shared part goes 60 deeper from there.
+    for (const [levels, fits] of [[DEEPEST - 61, true], [DEEPEST - 60, false]] as const) {
+      expect([copied([shared, around(shared, levels)]), copied([around(shared, levels), shared])]).toEqual([fits, fits]);
+    }
+  });
+
+  it('counts own keys before it looks at them, also those that are not enumerable and those of one list shared', () => {
+    let looked = 0;
+    const keys = Array.from({ length: 1000 }, (_, i) => `k${i}`);
+    const hollow = () => new Proxy({}, {
+      ownKeys: () => keys,
+      getOwnPropertyDescriptor: () => { looked += 1; return { enumerable: false, configurable: true, value: 1 }; },
+    });
+    const copied = (objects: number) => typeof takeOver({ value: Array.from({ length: objects }, hollow) }, ['value']).get('value') !== 'symbol';
+    expect(copied(MOST_VALUES / keys.length)).toBe(true);
+    looked = 0;
+    expect(copied(MOST_VALUES / keys.length + 1)).toBe(false);
+    expect(looked).toBe(MOST_VALUES);
+  });
+
   it('takes no key inside a value that is inherited by the time it is read', () => {
     const inner = Object.create(null) as Observed;
     Object.setPrototypeOf(inner, Object.assign(Object.create(null) as Observed, { later: 1 }));

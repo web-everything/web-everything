@@ -12,7 +12,7 @@ name: CI
 #   job `test-shard` — the 2000+ vitest suite split across N runners (`vitest run --shard=i/N`, #2682),
 #                 each emitting a partial coverage report. A matrix job, so its own check names are
 #                 `test-shard (1..N)`, NOT a required check.
-#   job `coverage-merge` — combines nine coverage artifacts and applies the 80% bar (#2082).
+#   job `coverage-merge` — combines sixteen coverage artifacts and applies the 80% bar (#2082).
 #   jobs `standards` / `host-paths` — independent repo health and host-local path checks.
 #   job `test` — THE required shell-only gate over shards, coverage, integration and health checks.
 #   job `smoke` — deploy smoke (build:docs, #2220) + the deterministic Playwright interaction lane (#2070,
@@ -48,8 +48,8 @@ on:
     branches: [main, 'lane/**']  # lane/**: a GitHub-stacked PR runs its own required checks while its base is open (stack.reviewWhileBaseOpen)
   # GitHub merge queue (merge-delivery strategy `github-merge-queue`): the required checks `test`, `smoke` and
   # `daemon-soak` re-run on each merge-group commit (main + the entries ahead + this PR). Check names unchanged so
-  # the ruleset requires the same names. A merge_group can be light for a validated cards-only diff,
-  # and always runs the full soak (daemon-soak-scope: not a pull_request ⇒ run=true).
+  # the ruleset requires the same names. A merge_group can be light for a validated cards-only diff (full soak), or
+  # run the standards tier: no full suite and no soak in the group, main runs both after landing.
   merge_group:
   workflow_dispatch:
   # Called only by ci-self.yml (manual dry run of a branch's own ci.yml). github.event_name stays the
@@ -72,7 +72,7 @@ jobs:
   # CARD-ONLY LIGHT PATH (actions-queue-relief, 2026-10-03). A PR that changes only `backlog/**` runs the
   # independent `standards` job's `check:standards` (the backlog/card guards) but NOT the unit shards, coverage merge,
   # integration suite, docs build or Playwright lane. Detection is `scripts/ci-card-only.mjs` (tested):
-  # PRs permit cards/docs; merge_group permits only cards against its validated ancestor base.
+  # PRs permit cards/docs; merge_group permits cards alone in the whole group from fresh main, or the standards tier.
   # A push to main, manual dispatch, empty or unreadable diff runs the full suite. Fail closed: if this job fails, `light` is
   # empty (not 'true'), and `test` / `smoke` below fail on `needs.changes.result != 'success'`.
   #
@@ -111,6 +111,7 @@ jobs:
           MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
           SPEC_TIER: ${{ vars.WE_SPEC_LIGHT_TIER }}
+          MG_BASE_REF: ${{ github.event.merge_group.base_ref }}
         run: |
           SPEC_TIER_ARG=0
           if [ "$SPEC_TIER" = "pr" ] && [ "$EVENT_NAME" = "pull_request" ]; then
@@ -118,18 +119,69 @@ jobs:
               SPEC_TIER_ARG=1
             fi
           fi
+          # STANDARDS TIER: the change must not steer its own decision. Before any checkout script runs, what
+          # decides must be untouched against the first parent; below, also against fresh main (a queue group's
+          # first parent covers only its last entry).
+          STANDARDS_TIER_ARG=0
+          DECIDERS_SAME=0
+          if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "merge_group" ]; then
+            if timeout 20 git diff --quiet --no-ext-diff --no-textconv "HEAD^1" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then
+              DECIDERS_SAME=1
+            fi
+          fi
           FRESH_MAIN_SHA=""
           if [ "$EVENT_NAME" = "merge_group" ]; then
             BASE_SHA="$MG_BASE_SHA"
+            if [ "$MG_BASE_REF" = "refs/heads/main" ]; then BASE_REF=main; fi
           fi
-          if [ "$BASE_REF" = "main" ]; then
-            if sh scripts/ci/fetch-main-history.sh; then
+          # No script of the checkout runs where what decides differs: nothing but full could be accepted there.
+          if [ "$BASE_REF" = "main" ] && [ "$DECIDERS_SAME" = "1" ]; then
+            fetched=0
+            if [ "$EVENT_NAME" = "merge_group" ]; then
+              # Inline on purpose: no script from the queued group runs before the group as a whole is checked.
+              if timeout 240 git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin +refs/heads/main:refs/remotes/origin/main; then fetched=1; fi
+            elif sh scripts/ci/fetch-main-history.sh; then
+              fetched=1
+            fi
+            if [ "$fetched" = "1" ]; then
               FRESH_MAIN_SHA=$(git rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}') || FRESH_MAIN_SHA=""
             else
               echo "ci-card-only: main fetch failed; full suite" >&2
             fi
           fi
-          node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" >> "$GITHUB_OUTPUT"
+          if [ "$DECIDERS_SAME" = "1" ] && [ -n "$FRESH_MAIN_SHA" ]; then
+            MAIN_BASE=$(git merge-base --all "$FRESH_MAIN_SHA" HEAD) || MAIN_BASE=""
+            if [[ "$MAIN_BASE" =~ ^[0-9a-f]{40}$ ]]; then
+              if timeout 20 git diff --quiet --no-ext-diff --no-textconv "$MAIN_BASE" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then
+                STANDARDS_TIER_ARG=1
+              fi
+            fi
+          fi
+          # In the queue the first parent covers only the last entry: the plain light way needs the whole group clean too.
+          if [ "$EVENT_NAME" = "merge_group" ] && [ "$STANDARDS_TIER_ARG" != "1" ]; then
+            DECIDERS_SAME=0
+          fi
+          # The answer counts only in one of its known forms, and a tier only where this step allowed it.
+          # The "x" keeps every line end of the answer: $() would drop them, and the whole answer is compared.
+          DECIDED=$'light=false\nx'
+          if [ "$DECIDERS_SAME" = "1" ]; then
+            DECIDED=$(unset GITHUB_OUTPUT; node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" --standards-tier="$STANDARDS_TIER_ARG" && printf x)
+          else
+            echo "ci-card-only: the deciding files differ, or this event decides nothing; full suite" >&2
+          fi
+          ANSWER_ALLOWED=0
+          case "$DECIDED" in
+            $'light=false\nx') ANSWER_ALLOWED=1 ;;
+            $'light=true\nx') ANSWER_ALLOWED="$DECIDERS_SAME" ;;
+            $'light=true\ntier=spec\nx') ANSWER_ALLOWED="$SPEC_TIER_ARG" ;;
+            $'light=true\ntier=standards\nx') ANSWER_ALLOWED="$STANDARDS_TIER_ARG" ;;
+          esac
+          DECIDED=${DECIDED%$'\nx'}
+          if [ "$ANSWER_ALLOWED" != "1" ]; then
+            echo "ci-card-only: answer not allowed here; full suite" >&2
+            DECIDED=light=false
+          fi
+          printf '%s\n' "$DECIDED" >> "$GITHUB_OUTPUT"
       - name: Reuse the merge-queue result for this exact sha (main push only)
         id: reuse
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -235,11 +287,11 @@ jobs:
       # cancelling would hide which other shards also failed.
       fail-fast: false
       matrix:
-        # Nine time-balanced coverage shards plus one no-coverage group.
+        # Sixteen time-balanced coverage shards plus one no-coverage group.
         # Keep this SINGLE-DIMENSION matrix: strategy.job-total counts every combination.
-        # Shards 1-9 cover tests that reach coverage-counted files; shard 10 runs the rest.
-        # Keep --expect=9 in coverage-merge and the /9 unit-suite divisors in lockstep.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        # Shards 1-16 cover tests that reach coverage-counted files; shard 17 runs the rest.
+        # The counts come from scripts/ci/mq-result-reuse.mjs; ci-group-counts.test.mjs pins every copy here.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
     steps:
       - name: Record shard start
         if: ${{ needs.changes.outputs.light != 'true' }}
@@ -305,19 +357,19 @@ jobs:
       # scripts/ci/test-timings.json), not vitest's blind `--shard=i/N`. Every file is in exactly one shard.
       # Card 12: `--group=covered` is the tests that can reach a coverage-counted file (scripts/ci/coverage-reach.mjs);
       # only those run under --coverage, so the covered files' numbers are unchanged.
-      - name: Unit suite shard ${{ matrix.shard }}/9 (coverage, no per-shard bar)
+      - name: Unit suite shard ${{ matrix.shard }}/16 (coverage, no per-shard bar)
         id: covered
-        if: ${{ needs.changes.outputs.light != 'true' && (matrix.shard != 10) }}
+        if: ${{ needs.changes.outputs.light != 'true' && (matrix.shard != 17) }}
         working-directory: web-everything
         run: |
           set -o pipefail
           # Capture first, then split: reading the list through a process substitution drops the producer's exit status, so a failing
           # assignment would leave `files` empty and run the WHOLE suite. (scripts/ci/__tests__/ci-shard-steps.test.mjs)
-          list=$(node scripts/ci/shard-assign.mjs --suite=unit --group=covered --shard=${{ matrix.shard }}/9) || { echo "::error::shard-assign failed; refusing to run an unfiltered suite"; exit 1; }
+          list=$(node scripts/ci/shard-assign.mjs --suite=unit --group=covered --shard=${{ matrix.shard }}/16) || { echo "::error::shard-assign failed; refusing to run an unfiltered suite"; exit 1; }
           [ -n "$list" ] || { echo "::error::shard-assign returned an empty file list"; exit 1; }
           files=()
           while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done <<< "$list"
-          echo "unit shard ${{ matrix.shard }}/9: ${#files[@]} files"
+          echo "unit shard ${{ matrix.shard }}/16: ${#files[@]} files"
           test_args=(npm run test:coverage:shard -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs))
           rc=0
           "${test_args[@]}" 2>&1 | tee "$RUNNER_TEMP/shard-${{ matrix.shard }}.log" || rc=$?
@@ -332,7 +384,7 @@ jobs:
 
       - name: Unit suite no-coverage group (scripts tests that cannot reach a covered file)
         id: nocov
-        if: ${{ needs.changes.outputs.light != 'true' && (matrix.shard == 10) }}
+        if: ${{ needs.changes.outputs.light != 'true' && (matrix.shard == 17) }}
         working-directory: web-everything
         run: |
           set -o pipefail
@@ -362,9 +414,9 @@ jobs:
 
       # Upload this shard's partial coverage for the `coverage-merge` job to merge. `if-no-files-found: error`
       # turns a missing report into a red shard (not a silent under-count) — the merge's --expect guard
-      # is the second line of defence. The no-coverage group (shard 10) produces none.
+      # is the second line of defence. The no-coverage group (shard 17) produces none.
       - name: Upload shard coverage
-        if: ${{ needs.changes.outputs.light != 'true' && (matrix.shard != 10) }}
+        if: ${{ needs.changes.outputs.light != 'true' && (matrix.shard != 17) }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: coverage-shard-${{ matrix.shard }}
@@ -426,11 +478,14 @@ jobs:
           path: web-everything/shard-resources.json
           if-no-files-found: ignore
 
-  # CI-SPEC-LIGHT-TIER.S4: off unless an admin sets WE_SPEC_LIGHT_TIER=pr.
-  # A light PR never certifies main: merge groups still run the complete suites.
+  # THE TESTS OF BOTH LIGHT TIERS.
+  # tier=spec (CI-SPEC-LIGHT-TIER.S4): pull requests only, off unless an admin sets WE_SPEC_LIGHT_TIER=pr.
+  # tier=standards (scripts/ci-card-only.mjs STANDARDS_PATHS): pull requests AND merge groups; main then runs the
+  # full suite. The job keeps the name `spec-tests` for both ON PURPOSE: every reader of check results (deploy,
+  # lane-verify, main-red, prototype-load) already treats a `spec-tests (N)` suite as a PARTIAL run, never as full CI.
   spec-tests:
     needs: changes
-    if: ${{ needs.changes.result == 'success' && needs.changes.outputs.tier == 'spec' }}
+    if: ${{ needs.changes.result == 'success' && (needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards') }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -473,9 +528,11 @@ jobs:
         run: npm ci
       - name: Spec tests part ${{ matrix.part }}/5
         working-directory: web-everything
+        env:
+          TIER: ${{ needs.changes.outputs.tier }}
         run: |
           set -o pipefail
-          list=$(node scripts/ci/spec-tests.mjs --part=${{ matrix.part }}/5) || { echo "::error::spec-tests failed; refusing to run an unfiltered suite; run full CI."; exit 1; }
+          list=$(node scripts/ci/spec-tests.mjs --part=${{ matrix.part }}/5 --tier="$TIER") || { echo "::error::spec-tests failed; refusing to run an unfiltered suite; run full CI."; exit 1; }
           [ -n "$list" ] || { echo "::error::spec-tests returned an empty file list; run full CI."; exit 1; }
           files=()
           while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done <<< "$list"
@@ -512,10 +569,10 @@ jobs:
         with:
           path: web-everything/coverage-shards
           pattern: coverage-shard-*
-      # Expect exactly the nine coverage shards; the tenth group runs without coverage.
+      # Expect exactly the sixteen coverage shards; the last group runs without coverage.
       - name: Merge coverage + enforce 80% bar (#2082)
         working-directory: web-everything
-        run: npm run coverage:merge -- coverage-shards --threshold=80 --expect=9
+        run: npm run coverage:merge -- coverage-shards --threshold=80 --expect=16
 
   host-paths:
     runs-on: ubuntu-latest
@@ -573,6 +630,21 @@ jobs:
               fi
               exit 0
               ;;
+            standards)
+              if [ "${{ github.event_name }}" != "pull_request" ] && [ "${{ github.event_name }}" != "merge_group" ]; then
+                echo "::error::Standards tier requires a pull request or a merge group; run full CI."
+                exit 1
+              fi
+              if [ "${{ needs.changes.outputs.light }}" != "true" ]; then
+                echo "::error::Standards tier requires light=true; run full CI."
+                exit 1
+              fi
+              if [ "${{ needs.spec-tests.result }}" != "success" ]; then
+                echo "::error::Standards-side tests did not succeed."
+                exit 1
+              fi
+              exit 0
+              ;;
             "")
               if [ "${{ needs.spec-tests.result }}" != "skipped" ]; then
                 echo "::error::Spec tests must be skipped outside the spec tier; run full CI."
@@ -610,7 +682,7 @@ jobs:
             const unavailable = 'Incomplete shard timing evidence; inspect completed jobs and wait for a fresh CI run.';
             if (!Number.isInteger(data.total_count) || data.total_count > 100 || !Array.isArray(data.jobs)
               || data.jobs.length !== data.total_count || data.jobs.some(job => typeof job?.name !== 'string')) throw new Error(unavailable);
-            const expected = Array.from({ length: 10 }, (_, i) => `test-shard (${i + 1})`);
+            const expected = Array.from({ length: 17 }, (_, i) => `test-shard (${i + 1})`);
             const shards = data.jobs.filter(job => job.name.startsWith('test-shard'));
             if (shards.length !== expected.length || expected.some(name => shards.filter(job => job.name === name).length !== 1)) throw new Error(unavailable);
             const durations = shards.map(job => {
@@ -780,13 +852,13 @@ jobs:
   # test. Now three jobs:
   #   job `daemon-soak-scope` — legacy paths OR fail-closed inert markdown selector, run ONCE (not per-shard) so the ~10s no-daemon-code skip
   #                 stays exactly as cheap as it was in the single-job version.
-  #   job `soak-shard`  — an 8-way matrix (`scripts/conveyor/soak/shard-files.mjs`): shard 1 is ALWAYS the 50-tick
+  #   job `soak-shard`  — a 12-way matrix (`scripts/conveyor/soak/shard-files.mjs`): shard 1 is ALWAYS the 50-tick
   #                 baseline alone (it dwarfs any one break scenario, so a blind file-count split would strand it
-  #                 next to a handful of breaks in one shard while the rest sit idle); shards 2-8 balance the
+  #                 next to a handful of breaks in one shard while the rest sit idle); shards 2-12 balance the
   #                 `breaks/*.soak.test.mjs` files by measured time, discovered from disk — a new break scenario (one
   #                 new file) lands in a shard automatically, no shard-list to hand-maintain, so wall time stays
   #                 balanced as scenarios grow. A matrix job, so its own check names are
-  #                 `soak-shard (1..8)`, NOT required (mirrors `test-shard`'s non-required matrix checks).
+  #                 `soak-shard (1..12)`, NOT required (mirrors `test-shard`'s non-required matrix checks).
   #   job `daemon-soak` — THE required aggregating check, name UNCHANGED: skips in ~10s when `daemon-soak-scope`
   #                 found no daemon code touched (identical observable behavior to before the split), red if the
   #                 scope job itself failed (fail closed), otherwise red unless EVERY shard succeeded. Full coverage is preserved — sharding only changes WHERE
@@ -812,16 +884,16 @@ jobs:
           MQ_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           MQ_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
-          # CI-SOAK-SCOPE-MQ: only a merge_group may narrow the soak (shard 1 still runs); push and dispatch run all 8.
+          # CI-SOAK-SCOPE-MQ: only a merge_group may narrow the soak (shard 1 still runs); push and dispatch run all 12.
           if [ "${{ github.event_name }}" != "pull_request" ] && [ "${{ github.event_name }}" != "merge_group" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"; echo 'shards=[1,2,3,4,5,6,7,8]' >> "$GITHUB_OUTPUT"; exit 0
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo 'shards=[1,2,3,4,5,6,7,8,9,10,11,12]' >> "$GITHUB_OUTPUT"; exit 0
           fi
           # Run this guard before any checkout-controlled script (including history
           # helpers). Missing merge-base history in the shallow checkout selects all
           # shards through the fallback below rather than executing head code first.
           # Unknown or incomplete contribution evidence always selects all shards.
           scope_tmp=''
-          trap 'rc=$?; if [ -n "$scope_tmp" ]; then rm -rf -- "$scope_tmp" || rc=1; fi; if [ "$rc" -ne 0 ]; then echo "soak-scope: contribution-or-scope-failed; selecting all shards" >&2; echo "run=true" >> "$GITHUB_OUTPUT"; echo "shards=[1,2,3,4,5,6,7,8]" >> "$GITHUB_OUTPUT"; exit 0; fi' EXIT
+          trap 'rc=$?; if [ -n "$scope_tmp" ]; then rm -rf -- "$scope_tmp" || rc=1; fi; if [ "$rc" -ne 0 ]; then echo "soak-scope: contribution-or-scope-failed; selecting all shards" >&2; echo "run=true" >> "$GITHUB_OUTPUT"; echo "shards=[1,2,3,4,5,6,7,8,9,10,11,12]" >> "$GITHUB_OUTPUT"; exit 0; fi' EXIT
           if [ "${{ github.event_name }}" = "merge_group" ]; then
             BASE_SHA="$MQ_BASE_SHA"; HEAD_SHA="$MQ_HEAD_SHA"
           fi
@@ -878,7 +950,7 @@ jobs:
           # in the workflow before executing any checkout code, including self-tests.
           if grep -E '^(scripts/conveyor/soak/|scripts/lib/daemon-soak-scope\.mjs$|\.github/)' "$scope_tmp/paths" > "$scope_tmp/policy-hits"; then
             echo "soak-scope: policy-changed; selecting all shards"
-            echo "run=true" >> "$GITHUB_OUTPUT"; echo 'shards=[1,2,3,4,5,6,7,8]' >> "$GITHUB_OUTPUT"; exit 0
+            echo "run=true" >> "$GITHUB_OUTPUT"; echo 'shards=[1,2,3,4,5,6,7,8,9,10,11,12]' >> "$GITHUB_OUTPUT"; exit 0
           else
             scope_rc=$?
             if [ "$scope_rc" -ne 1 ]; then
@@ -907,7 +979,7 @@ jobs:
           if [ -n "$hits" ] || [ "$selected" != "run=false" ]; then
             echo "Soak scope requires all shards:"; printf '  %s\n' "$hits"
             echo "run=true" >> "$GITHUB_OUTPUT"
-            echo 'shards=[1,2,3,4,5,6,7,8]' >> "$GITHUB_OUTPUT"
+            echo 'shards=[1,2,3,4,5,6,7,8,9,10,11,12]' >> "$GITHUB_OUTPUT"
           else
             echo "Audited inert markdown only — merge queue still runs shard 1."
             echo "run=false" >> "$GITHUB_OUTPUT"
@@ -919,17 +991,17 @@ jobs:
         shell: bash
         run: node scripts/conveyor/soak/soak-scope.mjs --self-test
 
-  # One shard of the soak: shard 1 is the 50-tick baseline alone, shards 2-8 balance the break scenarios by
-  # measured time (`scripts/conveyor/soak/shard-files.mjs`). Keep seven runners for breaks without competing
+  # One shard of the soak: shard 1 is the 50-tick baseline alone, shards 2-12 balance the break scenarios by
+  # measured time (`scripts/conveyor/soak/shard-files.mjs`). Keep eleven runners for breaks without competing
   # with the baseline's daemon worlds. `fail-fast: false` mirrors `test-shard`: one shard's break
   # failing must not hide a sibling shard's own result.
   soak-shard:
     needs: [daemon-soak-scope, changes]
     # R1068: shards run in the merge queue / on main / on dispatch, never on a pull_request push (~28k CI min/day).
-    # CI-SOAK-SCOPE-MQ: the matrix comes from the scope job. Shard 1 (the baseline) always runs; shards 2-8 run
-    # only when daemon code was touched (or the scope is unknown). Total stays 8, so it is not strategy.job-total.
+    # CI-SOAK-SCOPE-MQ: the matrix comes from the scope job. Shard 1 (the baseline) always runs; shards 2-12 run
+    # only when daemon code was touched (or the scope is unknown). Total stays 12, so it is not strategy.job-total.
     # CI-MAIN-REUSE-MQ: skipped when main reuses the merge queue's full run of this exact sha.
-    if: needs.daemon-soak-scope.result == 'success' && (needs.daemon-soak-scope.outputs.run == 'true' || needs.daemon-soak-scope.outputs.run == 'false') && github.event_name != 'pull_request' && needs.changes.outputs.reuse != 'true'
+    if: needs.daemon-soak-scope.result == 'success' && (needs.daemon-soak-scope.outputs.run == 'true' || needs.daemon-soak-scope.outputs.run == 'false') && github.event_name != 'pull_request' && needs.changes.outputs.reuse != 'true' && needs.changes.outputs.tier != 'standards'
     runs-on: ubuntu-latest
     # Measured 2026-10-14: time-balanced shards finish in ~8-14 min on main (shard 3: 13m24s and 13m48s on two
     # green main runs), so the old 15-min cap sat ~1 min above a healthy run. PR #5187's shard 3 was CANCELLED at
@@ -965,10 +1037,10 @@ jobs:
       - name: Install
         run: npm ci
 
-      - name: Soak shard ${{ matrix.shard }}/8
+      - name: Soak shard ${{ matrix.shard }}/12
         id: suite
         run: |
-          test_args=(npm run test:soak:shard -- --shard=${{ matrix.shard }}/8 $(node scripts/ci/quarantine-skip.mjs --job="soak-shard (${{ matrix.shard }})"))
+          test_args=(npm run test:soak:shard -- --shard=${{ matrix.shard }}/12 $(node scripts/ci/quarantine-skip.mjs --job="soak-shard (${{ matrix.shard }})"))
           "${test_args[@]}"
           case " ${test_args[*]} " in
             *" --exclude"*|*" --quarantined"*) ;;
@@ -1037,6 +1109,23 @@ jobs:
     steps:
       - name: Gate on shard results
         run: |
+          # The tier must have been decided by `changes`: a failed or missing decision, or an unknown tier, is red.
+          if [ "${{ needs.changes.result }}" != "success" ]; then
+            echo "changes did not succeed (result: ${{ needs.changes.result }}) - failing closed."; exit 1
+          fi
+          case "${{ needs.changes.outputs.tier }}" in
+            ""|spec) ;;
+            standards)
+              # STANDARDS TIER: no soak shard runs, also not shard 1 in the queue; main soaks after landing.
+              if [ "${{ github.event_name }}" != "pull_request" ] && [ "${{ github.event_name }}" != "merge_group" ]; then
+                echo "Standards tier requires a pull request or a merge group."; exit 1
+              fi
+              if [ "${{ needs.changes.outputs.light }}" != "true" ] || [ "${{ needs.daemon-soak-scope.result }}" != "success" ] || [ "${{ needs.soak-shard.result }}" != "skipped" ]; then
+                echo "Standards tier needs light=true, a successful scope job and no soak shard."; exit 1
+              fi
+              echo "standards tier: soak runs on main after landing"; exit 0 ;;
+            *) echo "Unknown CI tier; run full CI."; exit 1 ;;
+          esac
           # R1068: on a pull_request the soak is deferred to the merge queue (shards do not run there), so the
           # required check succeeds at once. Every other event (merge_group, push, dispatch) falls through to the
           # full gate below, which fails closed.
@@ -1063,7 +1152,7 @@ jobs:
           esac
           # The matrix comes from a separate `shards` output: it must agree with `run`, or the coverage is unproven.
           case "${{ needs.daemon-soak-scope.outputs.run }}/${{ needs.daemon-soak-scope.outputs.shards }}" in
-            true/\[1,2,3,4,5,6,7,8\]|false/\[1\]) ;;
+            true/\[1,2,3,4,5,6,7,8,9,10,11,12\]|false/\[1\]) ;;
             *) echo "daemon-soak-scope run/shards outputs disagree (run/shards: '${{ needs.daemon-soak-scope.outputs.run }}/${{ needs.daemon-soak-scope.outputs.shards }}')."; exit 1 ;;
           esac
           # CI-MAIN-REUSE-MQ: after the scope checks above, only an explicit reuse=true from a successful
@@ -1113,19 +1202,27 @@ jobs:
             echo "changes (card-only detection) did not succeed (result: ${{ needs.changes.result }}) - failing closed."
             exit 1
           fi
-          if [ "${{ needs.changes.outputs.light }}" = "true" ] && [ "${{ needs.changes.outputs.tier }}" != "spec" ]; then
-            echo "Card-only PR: docs build + interaction lane intentionally not run."
-          fi
+          case "${{ needs.changes.outputs.tier }}" in
+            "")
+              if [ "${{ needs.changes.outputs.light }}" = "true" ]; then
+                echo "Card-only PR: docs build + interaction lane intentionally not run."
+              fi ;;
+            spec|standards)
+              if [ "${{ needs.changes.outputs.light }}" != "true" ]; then
+                echo "Tier without light=true - failing closed."; exit 1
+              fi ;;
+            *) echo "Unknown CI tier - failing closed."; exit 1 ;;
+          esac
       # Same sibling layout as `test-shard` / deploy.yml — WE's `build:docs` shells out to FUI's render CLI.
       #   $GITHUB_WORKSPACE/web-everything  (this repo)
       #   $GITHUB_WORKSPACE/frontierui      (the tool sibling)
       - name: Checkout WE
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           path: web-everything
       - name: Checkout FUI (sibling)
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: frontier-ui/frontierui
@@ -1134,7 +1231,7 @@ jobs:
           path: frontierui
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         with:
           node-version: 22
           cache: npm
@@ -1146,14 +1243,14 @@ jobs:
       # `build:docs` calls the pinned component-render CLI produced by build:tools.
       # Fork PRs can restore base-branch caches, so private FUI tools must be built on each run.
       - name: Install + build FUI tools
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         working-directory: frontierui
         run: |
           npm ci
           npm run build:tools
 
       - name: Install
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         working-directory: web-everything
         run: npm ci
 
@@ -1161,12 +1258,12 @@ jobs:
       # gated CI a broken docs build (e.g. the #2184 transforms.cjs mis-wire) merged green and silently
       # broke the deploy. FUI's render CLI is already built above, so this needs no extra setup; ~25s.
       - name: Build WE docs (deploy smoke)
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         working-directory: web-everything
         run: npm run build:docs
 
       - name: Guard full-build asset sizes
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         working-directory: web-everything
         run: |
           node scripts/check-site-asset-size.mjs _site
@@ -1180,12 +1277,12 @@ jobs:
       # Ubuntu mirror (every merge-queue batch failed on azure.archive.ubuntu.com resolution).
 
       - name: Rendered content and accessibility
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         working-directory: web-everything
         run: node scripts/readiness/heavy-admission.mjs run -- node node_modules/@playwright/test/cli.js test --config=tests/content/playwright.config.ts
 
       - name: Interaction lane
-        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' }}
+        if: ${{ needs.changes.outputs.light != 'true' || needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards' }}
         working-directory: web-everything
         run: npm run test:interaction
         env:

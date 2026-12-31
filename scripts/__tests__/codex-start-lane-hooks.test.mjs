@@ -8,7 +8,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runCodexDirectExec, CODEX_DIRECT_SHIM_DIR } from '../codex-direct-task.mjs';
+import { runCodexDirectExec, CODEX_DIRECT_SHIM_DIR, CODEX_SHIM_DIR } from '../codex-direct-task.mjs';
 import { codexStartEnv } from '../lib/codex-model-routing.mjs';
 import { defaultCodexSpawnEnv } from '../lib/codex-judge-spawn.mjs';
 import { defaultSpawnCodexAgent } from '../operations/codex-delivery-provider.mjs';
@@ -87,7 +87,8 @@ describe('the lane\'s own hooks, by kind of Codex start', () => {
       logFile: join(made.root, 'events.jsonl'), stream: false, cli: made.cli, env, ...options });
     expect(made.statuses()).toEqual({ commit: 0, push: 97 });
     const { own } = made.commandPaths();
-    expect(own.split(':')).toEqual(expect.arrayContaining(['/usr/bin', '/bin', '/usr/sbin', '/sbin']));
+    const shims = options.review ? [CODEX_DIRECT_SHIM_DIR] : [CODEX_DIRECT_SHIM_DIR, CODEX_SHIM_DIR];
+    expect(own.split(':')).toEqual([...shims, '/usr/bin', '/bin', '/usr/sbin', '/sbin']);
     expect(spawnSync('git', ['status'], { cwd: made.lane, env: { HOME: made.root, PATH: own } }).status).toBe(0);
   });
 
@@ -127,10 +128,36 @@ describe('the direct task\'s `git` shim', () => {
     ['push'], ['-C', '.', 'push'], ['-c', 'core.pager=cat', 'push'], ['--git-dir', '.git', 'push'],
     ['--git-dir=.git', 'push'], ['--work-tree', '.', 'push'], ['--no-pager', '-C', '.', 'push'],
     ['-P', 'push'], ['--no-pager', 'push'], ['--exec-path=made-up', 'push'], ['--shallow-file', 'made-up', 'push'],
+    // The options whose value is a word of its own: the value must not be taken for the subcommand.
+    ['--namespace', 'made-up', 'push'], ['--super-prefix', 'made-up/', 'push'],
+    ['--config-env', 'core.pager=HOME', 'push'], ['--attr-source', 'HEAD', 'push'],
   ])('refuses %s %s %s %s', (...args) => {
     const result = run(madeUpLane(), ...args, 'origin', 'HEAD:refs/heads/made-up');
     expect(result.status).toBe(97);
     expect(result.stderr).toMatch(/`git push` is not allowed/);
+  });
+
+  it.each([
+    ['send-pack', ['send-pack']], ['send-pack', ['-C', '.', 'send-pack']],
+    ['subtree push', ['subtree', 'push', '--prefix=made-up']],
+    ['subtree push', ['subtree', '--prefix=made-up', 'push']],
+    ['subtree push', ['subtree', '--prefix', 'made-up', 'push']],
+    ['subtree push', ['-C', '.', 'subtree', '-q', '-P', 'made-up', 'push']],
+  ])('refuses `git %s`, written as %j, and nothing reaches the remote', (named, args) => {
+    const made = madeUpLane();
+    const result = run(made, ...args, made.remote, 'HEAD:refs/heads/made-up');
+    expect(result.status).toBe(97);
+    expect(result.stderr).toBe(`REFUSED: \`git ${named}\` is not allowed inside a Codex direct-task run; leave the changes for the caller.\n`);
+    expect(spawnSync(REAL_GIT, ['-C', made.remote, 'for-each-ref'], { encoding: 'utf8' }).stdout).toBe('');
+  });
+
+  it.each([
+    ['subtree', 'split', '--prefix=push', 'HEAD'], ['subtree', '--prefix', 'push', 'split'],
+    ['subtree', 'add', '--prefix=made-up', 'push', 'main'], ['log', 'send-pack'],
+  ])('does not refuse %s %s %s', (...args) => {
+    const result = run(madeUpLane(), ...args);
+    expect(result.status).not.toBe(97);
+    expect(result.stderr).not.toMatch(/REFUSED/);
   });
 
   it.each([

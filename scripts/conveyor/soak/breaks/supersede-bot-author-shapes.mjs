@@ -20,7 +20,7 @@ const b = {
     const { buildSupersededStandDownComment } = await import(pathToFileURL(join(sourceRoot, 'scripts/conveyor/stand-down.mjs')).href);
     const repo = ['fixture', 'project'].join('/');
     const source = { number: 20, id: 'PR_20', state: 'MERGED', body: 'Supersedes: #10',
-      author: { login: 'web-everything' }, mergedAt: '2026-11-25T10:00:00Z',
+      author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, mergedAt: '2026-11-25T10:00:00Z',
       updatedAt: '2026-11-25T11:00:00Z', headRefOid: 'a'.repeat(40), lastEditedAt: null, editor: null };
     const target = { number: 10, id: 'PR_10', state: 'OPEN', headRefOid: 'b'.repeat(40), labels: [], comments: [] };
     let bodyReads = 0;
@@ -28,14 +28,15 @@ const b = {
     let closedPages = 0;
     const old = '2020-01-01T00:00:00Z';
     const history = Array.from({ length: 12000 }, (_, i) => ({ number: i + 100,
-      state: 'closed', body: '', merged_at: old, updated_at: old, user: source.author }));
+      state: 'closed', body: '', merged_at: old, updated_at: old,
+      user: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 } }));
     const exec = (cmd, args) => {
       if (cmd !== 'gh' || args[0] !== 'api') throw new Error(`unexpected IO: ${cmd} ${args.join(' ')}`);
       if (args[1] === 'graphql') {
         if (args.some(a => a.includes('pullRequest(number:'))) {
           bodyReads += 1;
           return JSON.stringify({ data: { repository: { pullRequest: { ...source,
-            author: { login: bodyReads % 2 ? 'web-everything' : 'web-everything[bot]' } } } } });
+            author: { ...source.author, login: bodyReads % 2 ? 'web-everything' : 'web-everything[bot]' } } } } });
         }
         // GitHub search lags REST for hours: it has not indexed the merge yet, so it counts 0 where REST lists 1.
         if (args.some(a => a.startsWith('q='))) return JSON.stringify({ data: { search: { issueCount: 0 } } });
@@ -45,7 +46,7 @@ const b = {
       const open = url.searchParams.get('state') === 'open';
       if (!open) closedPages += 1;
       const rows = open ? [{ number: 10 }] : [{ number: 20,
-        body: source.body, merged_at: source.mergedAt, updated_at: source.updatedAt, user: { login: 'web-everything[bot]' } }, ...history];
+        body: source.body, merged_at: source.mergedAt, updated_at: source.updatedAt, user: { login: 'web-everything[bot]', type: 'Bot', id: 332649731 } }, ...history];
       const page = Number(url.searchParams.get('page'));
       return JSON.stringify(rows.slice((page - 1) * 100, page * 100));
     };
@@ -53,7 +54,7 @@ const b = {
       settings: { hold: true, lookbackDays: 14 }, exec, readPr: () => target,
       postHold: ({ hold }) => {
         writes += 1;
-        target.comments.push({ author: { login: 'web-everything' }, body: buildSupersededStandDownComment(hold) });
+        target.comments.push({ author: { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 }, body: buildSupersededStandDownComment(hold) });
         return { ok: true, labeled: true };
       } });
     const results = [tick(), tick()];

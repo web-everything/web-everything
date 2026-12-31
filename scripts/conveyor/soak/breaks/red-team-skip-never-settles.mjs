@@ -86,7 +86,7 @@ export default {
           const events = [];
           const out = runReviewJob({ repo, pr, redTeamOnly, expectedHead: head }, {
             liveHead: () => head, root: sourceRoot, now: () => 1000, newActorId: () => 'soak-skip',
-            readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
+            readRequestOwner: () => 'ours', readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
             acquireLane: () => ({ lanePath: sourceRoot }), releaseLane: () => {}, prepareLane: () => ({ head }),
             report: () => {}, log: () => {},
             runLoop: () => ({ status: 0, stdout: JSON.stringify(loopPayload), stderr: '' }),
@@ -189,7 +189,7 @@ export default {
         };
         let dispatches = 0, runnerCalls = 0, job;
         const arc = { liveHead: () => head, root: scratch, now: Date.now, newActorId: () => 'soak-skip-daemon',
-          readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
+          readRequestOwner: () => 'ours', readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
           acquireLane: () => ({ lanePath: scratch }), releaseLane: () => {}, report: () => {}, log: () => {},
           prepareLane: () => ({ head }), fetchRedTeamHead: () => ({ head }),
           readRedTeamOnlyPayload: production.readRedTeamOnlyPayload,
@@ -200,7 +200,7 @@ export default {
         };
         const tick = () => runRedTeamOnSkip({ repo, env: daemonEnv,
           plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }] },
-          rawPrs: [{ number: pr, headRefOid: head, comments, labels: ['review:accepted'], reviews: [] }],
+          rawPrs: [{ number: pr, headRefOid: head, comments, labels: ['review:accepted'], reviews: [], requestOwner: 'ours' }],
           readWitness, readEvidence, readStatus: () => evidence.readRedTeamStatus(key),
           setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map(),
           capacity: { lanes: 1 }, settle, syncLabels: () => {},

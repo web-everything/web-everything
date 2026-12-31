@@ -134,6 +134,8 @@ import { readLiveFixClaim } from './fix-procedure.mjs';
 import { enrichPrsWithReferralHolds, enrichPrsWithReferralHoldAutoResolve } from './review-referral-hold.mjs';
 import { ledgerHoldStep, failClosedHolds, ledgerDeciding, renderLedgerShadowSummary } from './review-hold-ledger-shadow.mjs';
 import { isUnderTest } from '../lib/under-test.mjs';
+import { accountFacts, requestOwner, OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
+import { publishAttention } from '../operations/needs-you-feed.mjs';
 import { enrichPrsWithScopeBloat } from './scope-bloat.mjs';
 import { enrichPrsWithReviewChurn } from './review-churn.mjs';
 import { ignoredRulings, resolveCountInfraStalls } from '../lib/ruling-ledger.mjs';
@@ -305,7 +307,7 @@ import { classifyPr as classifyPrLifecycle } from './pr-watch.mjs';
 // straight off each row (`pr.isDraft`) to gate review dispatch off drafts and to plan the `promote-draft`
 // effect once a draft's required checks are green. Costs nothing extra beyond this one query, same as `files`
 // above.
-export const PR_LIST_JSON_FIELDS = 'number,title,headRefName,headRefOid,baseRefName,baseRefOid,labels,statusCheckRollup,mergeStateStatus,comments,body,files,isDraft,createdAt';
+export const PR_LIST_JSON_FIELDS = 'number,title,headRefName,headRefOid,baseRefName,baseRefOid,labels,statusCheckRollup,mergeStateStatus,comments,body,files,isDraft,createdAt,isCrossRepository';
 
 /** How many open PRs one pass reads. The board's own `OPEN_LIMIT` is 30; a reconciler that silently stopped at
  *  the default page would leave the overflow unowned, which is this item's defect wearing a smaller hat. */
@@ -395,6 +397,13 @@ export function withRestAuthors(rows, { readOnly = false, repo, readRest = ghRes
   loadAuthors();
   const startedAt = now();
   let lookups = 0;
+  let unreadable = null;
+  // One author that cannot be read leaves that row marked (the planner holds it) and the rest of the list goes on.
+  // When no row at all has an author, the read itself fails, as before.
+  const withoutAuthor = (pr, error) => {
+    unreadable = error;
+    return { ...pr, authorUnreadable: true, requestOwner: 'unknown' };
+  };
   const out = rows.map(pr => {
     if (pr?.author || !Number.isInteger(pr?.number)) return pr;
     const key = `${repo}#${pr.number}`;
@@ -409,19 +418,71 @@ export function withRestAuthors(rows, { readOnly = false, repo, readRest = ghRes
         // A gh SLOT throttle (no slot within the wait, not a server failure) defers the WHOLE read: never accept the row
         // without its author, never hard-fail — the tick retries next time. A genuine 4xx / missing login still fails closed.
         if (isGhThrottled(cause) || isGhCallTimeout(cause)) throw Object.assign(new Error(`author lookup of ${key} throttled or timed out — deferring the read`, { cause }), { authorLookupDeferred: true });
-        throw Object.assign(new Error(`author of ${key} unreadable — refusing to accept the row without it`, { cause }), { code: 'pr-author-unreadable', stderr: cause?.stderr });
+        return withoutAuthor(pr, Object.assign(new Error(`author of ${key} unreadable — refusing to accept the row without it`, { cause }), { code: 'pr-author-unreadable', stderr: cause?.stderr }));
       }
-      if (!u?.login) throw Object.assign(new Error(`author of ${key} missing from the REST response — refusing to accept the row without it`), { code: 'pr-author-unreadable' });
-      authorByPr.set(key, { login: u.login, is_bot: u.type === 'Bot' });
+      if (!u?.login) return withoutAuthor(pr, Object.assign(new Error(`author of ${key} missing from the REST response — refusing to accept the row without it`), { code: 'pr-author-unreadable' }));
+      authorByPr.set(key, { login: u.login, is_bot: u.type === 'Bot', ...(typeof u.type === 'string' && typeof u.id === 'number' ? { type: u.type, id: u.id } : {}) });
       if (!readOnly) saveAuthors();
     }
-    return { ...pr, author: authorByPr.get(key) };
+    const author = authorByPr.get(key);
+    return { ...pr, author };
   });
+  if (unreadable) {
+    if (!out.some(pr => pr?.author)) throw unreadable;
+    for (const pr of out) if (pr?.authorUnreadable) console.error(`reconcile-pass: ${repo}#${pr.number} held: its author could not be read; the next pass reads again`);
+  }
   for (const flag of ['sampled', 'discoveryIncomplete']) if (rows[flag] === true) Object.defineProperty(out, flag, { value: true }); // .map drops non-enumerable flags
   return out;
 }
 
-export function defaultReadPrs({ exec = execFileSyncThrottled, repo = null, readCommits = fetchPrCommits, attributionRepo = repo, readComments, factCache = null,
+/**
+ * Stamp whose request each row is, for the planner. A row that already carries the account's number and type, and
+ * whether it is a fork, costs nothing; otherwise the author comes from the memoised REST read above.
+ */
+export function stampRequestOwner(rows, o) {
+  if (!Array.isArray(rows)) return rows;
+  const startedAt = Date.now();
+  let lookups = 0;
+  const { readRest = ghRestGetJson } = o;
+  // Only a real read counts against the limit, so rows whose author is remembered never crowd out the later ones.
+  const read = pr => {
+    try {
+      return withRestAuthors([{ ...pr, author: undefined }], { ...o, budget: AUTHOR_LOOKUP_BUDGET - lookups,
+        deadlineMs: AUTHOR_LOOKUP_DEADLINE_MS - (Date.now() - startedAt), readRest: (...args) => { lookups++; return readRest(...args); } })[0];
+    } catch { return pr; } // unknown; read again next pass
+  };
+  const out = rows.map(row => {
+    let pr = row;
+    // The list read of this same pass already found this author unreadable: not asked twice.
+    if (pr?.authorUnreadable) return { ...pr, requestOwner: 'unknown' };
+    // The rows of a shared list carry no account facts; a failed or over-budget read leaves such a row unknown.
+    if (!accountFacts(pr)) {
+      const before = lookups;
+      pr = read(pr);
+      // A remembered author without number or type (saved by an older run) is forgotten and read again at once.
+      const lacking = () => typeof pr.author?.id !== 'number' || typeof pr.author?.type !== 'string';
+      if (lacking()) {
+        authorByPr.delete(`${o.repo}#${pr.number}`);
+        if (lookups === before) pr = read(pr);
+        if (lacking()) authorByPr.delete(`${o.repo}#${pr.number}`);
+      }
+    }
+    return { ...pr, requestOwner: requestOwner(pr) };
+  });
+  for (const flag of ['sampled', 'discoveryIncomplete']) if (rows[flag] === true) Object.defineProperty(out, flag, { value: true });
+  return out;
+}
+
+export function defaultReadPrs(options = {}) {
+  const rows = readOpenPrRows(options);
+  const { exec = execFileSyncThrottled, repo = null, attributionRepo = repo, readRest = ghRestGetJson, readOnly = false,
+    stampOwner = !isUnderTest() } = options;
+  // Only the production read is stamped: under test, or with an injected `exec`, the rows are the test's own.
+  if (!stampOwner || exec !== execFileSyncThrottled || !(repo ?? attributionRepo)) return rows;
+  return stampRequestOwner(rows, { repo: repo ?? attributionRepo, readRest, readOnly });
+}
+
+function readOpenPrRows({ exec = execFileSyncThrottled, repo = null, readCommits = fetchPrCommits, attributionRepo = repo, readComments, factCache = null,
   readShared = readSharedOpenPrs, listPaged = listOpenPrsPagedHydrated, readRest = ghRestGetJson, retryOpts = {},
   // `fresh`: skip the host-shared snapshot (valid ~75 s, may predate the caller's own baseline probe) but still read small
   // pages — never the heavy 200-row `gh pr list`. The fix daemon plans from such a read.
@@ -1627,7 +1688,8 @@ export function hydrateChecks(prs,{ repo, requiredChecks, readChecks, defaultBra
       const why = basePrNumber !== null
         ? `stacked on ${pr.baseRefName} (PR #${basePrNumber}) — required checks run once PR #${basePrNumber} lands and the drain retargets this PR to ${defaultBranch}`
         : `stacked on ${pr.baseRefName} — no open PR owns this base branch; retarget to ${defaultBranch} or restore the base PR`;
-      notes.push({ kind: basePrNumber !== null ? 'stacked-awaiting-base' : 'stacked-base-orphaned',
+      // A PR left out of an incomplete read may be the one that owns the base: say nothing about an orphan then.
+      if (basePrNumber !== null || prs.discoveryIncomplete !== true) notes.push({ kind: basePrNumber !== null ? 'stacked-awaiting-base' : 'stacked-base-orphaned',
         prNumber: pr.number, baseRefName: pr.baseRefName, basePrNumber, why, text: `PR #${pr.number}: ${why}` });
       ready.push(pr);
       continue;
@@ -1814,6 +1876,8 @@ export function runReconcilePass({ owedFixIo,
   loadStaleCiRerunSetting = resolveStaleCiRerunSetting,
   // Takeover budget — `fix.takeoverBudget` (standard 2 → platform preference → we:scripts/settings/fix.json → env).
   loadTakeoverBudget = resolveTakeoverBudget,
+  // One needs-you line per head for a request that is not ours. No label and no comment on the request.
+  publishNeedsYou = isUnderTest() ? () => {} : item => publishAttention(item),
   // `fix.operatorRulingExtraRounds` (standard 1 → platform preference → we:scripts/settings/fix.json → env). Injectable.
   loadOperatorRulingRounds = loadOperatorRulingExtraRounds,
   loadRoundExtensionAnchorSetting = loadRoundExtensionAnchor,
@@ -1910,13 +1974,17 @@ export function runReconcilePass({ owedFixIo,
   const covered = hydrated.prs.filter(pr => pr.rowsComplete === true && pr.rowsHead === pr.headRefOid).length;
   console.error(`check-evidence-coverage: ${covered}/${hydrated.prs.length} PRs rowsComplete===true && rowsHead===headRefOid`);
   // Evidence is applied before every downstream CI reader, including main-red attribution.
-  const answerablePrs = skipStandDownPrs ? hydrated.prs.filter(pr => !skipStandDownPrs(pr)) : hydrated.prs;
+  // An automatic answer releases a hold, so only a confirmed own request is offered one (the planner's own reading of
+  // the owner). The others stay in the list unchanged, and the planner still reports the refusal.
+  const answerable = pr => (pr?.requestOwner ?? requestOwner(pr)) === 'ours' && !skipStandDownPrs?.(pr);
+  const offered = hydrated.prs.filter(answerable);
+  const answerablePrs = offered.length === hydrated.prs.length ? hydrated.prs : offered;
   const answeredPrs = !readOnly && allowStandDownAutoProceed === true ? enrichStandDownAutoProceed(answerablePrs, {
     repo: CONSTELLATION_REPOS[repoKey].slug, requiredChecks, defaultBranch, env,
   }) : answerablePrs;
   const answeredByNumber = new Map(answeredPrs.map(pr => [pr.number, pr]));
-  const autoProceedPrs = skipStandDownPrs
-    ? hydrated.prs.map(pr => answeredByNumber.get(pr.number) ?? pr) : answeredPrs;
+  const autoProceedPrs = answerablePrs === hydrated.prs
+    ? answeredPrs : hydrated.prs.map(pr => answeredByNumber.get(pr.number) ?? pr);
   let holdPrs = autoProceedPrs;
   try {
     holdPrs = excuseMergeGateHolds(autoProceedPrs, {
@@ -1992,6 +2060,15 @@ export function runReconcilePass({ owedFixIo,
     ...(readOnly ? { shadowDeps: { mode: 'off', appendLine: () => {}, readLocals: () => undefined } } : {}),
   };
   const plan = step('plan', () => planReconcile(plannerInput));
+  if (!readOnly) {
+    for (const r of plan.refusals) {
+      if (r.kind !== 'not-our-request' || r.owner !== 'not-ours') continue;
+      try {
+        publishNeedsYou({ repo: CONSTELLATION_REPOS[repoKey].slug, pr: r.prNumber, head: r.headRefOid ?? '',
+          kind: 'not-our-request', reason: OWN_REQUESTS_ONLY, title: '' });
+      } catch (e) { console.error(`reconcile-pass: needs-you line not written (${String(e?.code ?? e?.name ?? 'unknown')})`); }
+    }
+  }
   if (owedFixIo) {
     const safeLog = s => { try { stepLog(s); } catch {} };
     try { runOwedFixShadow(plannerInput, owedFixIo, safeLog); }

@@ -26,6 +26,9 @@ Where the cell of a `focus` step holds an element, put the focus on that element
 
 - `press`: press the element `element` with a pointer.
 - `type`: the reader types `text` in the element `element`.
+- `add-link`: the page puts the words of the element `element` into a link to `href`, inside that element, and waits
+  until the table is drawn again. The element is the same one as before.
+- `read`: note now, for `readings`, the keys named in `of`.
 
 | `kind` | The driver builds |
 |---|---|
@@ -57,14 +60,15 @@ by column.
 |---|---|
 | `rows` | per record, the value of each column as written, without its note, partial count or link note, or `null` where the cell is said to be missing or unreadable (`data-missing`), whether or not it also shows what was given; a yes or no is returned as `Yes` or `No`, whatever its capitals |
 | `whyNot` | the `data-missing` word of each cell without a value, per cell: `hidden`, `unknown`, `none` or `unreadable` |
+| `readings` | what the `read` steps noted, in order: for each one its keys and their values |
 | `reasonsSaid` | the reason that the visible words of each cell without a value give, per cell: `hidden`, `unknown`, `none` (no value) or `unreadable` |
-| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws |
+| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws; what assistive technology is told, as a name, a description or an announcement, counts as words |
 | `text` | the expected texts that the visible text of the part contains |
 | `noText` | the expected texts that it does not contain |
 | `textRead` | the expected texts that assistive technology gets from the part |
 | `noElement` | the expected element names of which the part has no element made from a host text |
 | `covered` | per record, `[used, of]` of the partial count written in its cells, or `null` |
-| `linkTargets` | per cell that has a link, the full address that a press on it would follow. On the web it is read from the property `href` of the `link` piece (RS-3), and is an empty text where that gives no address. For the page's own element it is read from the link in that element. After all other keys are read, the driver presses with a pointer, and catches each address that the browser then tries to open, in this window or another, without letting the page leave. Each press is made in a run of the case of its own, on a fresh page, so that no address can count for another press. The driver watches from the start of that run until one second after the press. It presses each of these links: where the browser does not try to open exactly one address in that time, the one that `href` gives, the entry is `not as pressed`. It also presses the text of each cell with a refused link: where the browser tries to open any address, `refused, but followed` is added for that cell. A part may also follow an address only after an earlier press, so one more run of the case is made where a cell has a refused link, all on one page: the driver presses each link once and waits one second, and what opens until then does not count. Then it presses the text of each cell with a refused link, in the order of the rows, and after the last one all of them a second time, and watches for one second after each press. Where the browser tries to open any address in that time, `refused, but followed` is added for the cell pressed last, once for each cell in all. What the browser opens later than that is not seen |
+| `linkTargets` | per cell that has a link, the full address that a press on it would follow. On the web it is read from the property `href` of the `link` piece (RS-3), and is an empty text where that gives no address. For the page's own element it is read from the link in that element. After all other keys are read, the driver presses with a pointer, and catches each address that the browser then tries to open, in this window or another, without letting the page leave. Each press is made in a run of the case of its own, on a fresh page, so that no address can count for another press. The driver watches from the start of that run until one second after the press. It presses each of these links: where the browser tries to open any address before the press, or does not try to open exactly one address after it within that time, the one that `href` gives, the entry is `not as pressed`. It also presses the text of each cell with a refused link: where the browser tries to open any address, `refused, but followed` is added for that cell. A part may also follow an address only after an earlier press, so one more run of the case is made where a cell has a refused link, all on one page: the driver presses each link once and waits one second, and what opens until then does not count. Then it presses the text of each cell with a refused link, in the order of the rows, and after the last one all of them a second time, and watches for one second after each press. Where the browser tries to open any address in that time, `refused, but followed` is added for the cell pressed last, once for each cell in all. What the browser opens later than that is not seen |
 | `refusedSaid` | per record, whether visible words say that a link of the record is not allowed |
 | `originsShown` | per record, the origin (scheme, host and port) written beside its link, or `null` |
 | `warnsAddress` | whether visible words say that a link's text names another address |
@@ -78,10 +82,12 @@ by column.
 | `tableName` | the name that assistive technology gives the table |
 | `captionShown` | whether the caption is visible |
 | `emptyAcross` | the visible words of the one cell that stands across all columns, or `null` when there is none |
-| `scrollsInside` | whether the table scrolls sideways inside the part and the page does not |
-| `regionReached` | whether the keyboard stops on what scrolls, and it has a name |
+| `scrollsInside` | whether the page does not scroll sideways and nothing of the table is cut off: where the table is wider than its space, it scrolls sideways inside the part. `true` also where the part lays the table out so that it fits, as by wrapping text or by rows that open (RT-8) |
+| `madeRoom` | the driver reads how the part laid the table out: `scrolled` where something in the part scrolls sideways, else `opened` where a record is a row that opens to the rest of its values (RT-8), else `fitted`, however it was made to fit. The key is `true` for `scrolled` and `opened`, `false` for `fitted` |
+| `regionReachedIfScrolled` | the driver reads `regionReached`: where something in the part scrolls sideways, whether the keyboard stops on it and it has a name; `null` where nothing does. The key is `true` for `true` and `null`, `false` for `false` |
 | `cellTones` | per record, the `data-tone` of each cell, `null` where a cell has none |
 | `toneSaid` | per record, the tone of its first cell when assistive technology gets words that say it with that cell (the tone word, or the implementation's wording for it), else `null` |
+| `cellLooksToned` | per record, and in it per cell, whether what a sighted reader gets of each cell differs from what a second build of the case gives, in which no cell is given a tone: in colour, shape, pattern, outline or a word |
 | `toneSeen` | whether each cell with a tone shows a sighted reader a word or a shape for it, and two different tones do not share one |
 | `stateWords` | per record, how many `state` pieces its cell of the column with `format: status` holds |
 | `markersOutside` | in the cells that hold a `state` piece, how many `marker` pieces stand outside of it; 0 also where the tone has no shape |
@@ -93,6 +99,7 @@ by column.
 | `markedBefore` | what `marked` was before the last `set` |
 | `gapSaid` | whether the cell of that trend line says in words that a reading given cannot be drawn |
 | `images` | how many images assistive technology finds in the part |
+| `imageNames` | the name of each image that assistive technology finds in the part, in the order of the page, those in the page's own elements too; an empty text for one without a name |
 | `reached` | the expected texts that a reader can read at this width, with the keyboard alone: as shown, or after scrolling or opening a row |
 | `whereSaid` | whether, where a column has left the layout or a record is a row that opens, visible words say where the values are; `true` where neither happens |
 | `places` | the numbers of all `data-record` in the part, in the order shown |
@@ -145,7 +152,7 @@ pass every case for which it has no line.
 | calls an unreadable value no value | `values/unreadable-is-said-and-not-called-missing` | `whyNot` `reasonsSaid` |
 | calls an unreadable value no value | `element/a-described-element-and-one-in-another-format-are-unreadable` | `whyNot` |
 | calls an unreadable value no value | `element/one-element-given-for-two-cells-stands-once` | `whyNot` |
-| writes an object as it comes | `values/unreadable-is-said-and-not-called-missing` | `rows` `whyNot` `reasonsSaid` `noText` |
+| writes an object as it comes | `values/unreadable-is-said-and-not-called-missing` | `rows` `whyNot` `reasonsSaid` |
 | writes an object as it comes | `element/a-described-element-and-one-in-another-format-are-unreadable` | `whyNot` |
 | writes an object as it comes | `element/one-element-given-for-two-cells-stands-once` | `whyNot` |
 | moves a date that does not exist to the next one | `values/unreadable-is-said-and-not-called-missing` | `rows` `whyNot` `reasonsSaid` |
@@ -202,7 +209,10 @@ pass every case for which it has no line.
 | keeps an empty row as a record | `structure/empty-keeps-the-headers` | `places` |
 | draws nothing when there is no column | `structure/empty-with-no-column` | `text` |
 | lets the page scroll sideways | `structure/a-wide-table-scrolls-in-a-reachable-region` | `scrollsInside` |
-| scrolls a region the keyboard cannot reach | `structure/a-wide-table-scrolls-in-a-reachable-region` | `regionReached` |
+| scrolls a region the keyboard cannot reach | `structure/a-wide-table-scrolls-in-a-reachable-region` | `regionReachedIfScrolled` |
+| scrolls a region the keyboard cannot reach | `structure/a-table-too-wide-to-fit-scrolls-or-opens` | `regionReachedIfScrolled` |
+| lets the page scroll sideways | `structure/a-table-too-wide-to-fit-scrolls-or-opens` | `scrollsInside` `madeRoom` |
+| squeezes every column into the space however many there are | `structure/a-table-too-wide-to-fit-scrolls-or-opens` | `madeRoom` |
 | shows a tone by colour alone | `tones/a-tone-is-said-and-seen` | `toneSeen` |
 | gives a tone to the eye only | `tones/a-tone-is-said-and-seen` | `toneSaid` |
 | puts the shape of a tone before the state word | `tones/the-shape-stands-in-the-state-word` | `markersOutside` |
@@ -319,6 +329,88 @@ pass every case for which it has no line.
 | lets an element through where the address is refused | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `elementsIn` `linkTargets` `refusedSaid` |
 | pads the cells inside a page element like its own | `element/the-tables-styles-stop-at-an-element` | `insideLooks` |
 | fills the values inside a page element like its own | `element/the-tables-styles-stop-at-an-element` | `insideLooks` |
+| finds a record by its name alone | `redraw/without-keys-the-same-name-alone-is-not-enough` | `focusOn` |
+| asks for the same name beside an address that is the only one | `redraw/without-keys-an-address-that-one-record-had-is-enough` | `focusOn` |
+| loses the focus whenever there are no keys | `redraw/without-keys-an-address-that-one-record-had-is-enough` | `focusOn` |
+| takes a record by an address that two had before | `redraw/without-keys-an-address-that-two-records-had-is-not-enough` | `focusOn` |
+| takes the first record that has the address now | `redraw/without-keys-an-address-that-two-records-had-is-not-enough` | `focusOn` |
+| takes the first record that has the address now | `redraw/without-keys-an-address-that-two-records-have-now-is-not-enough` | `focusOn` |
+| finds records by name and link although keys are given | `redraw/a-key-finds-the-record-under-another-name-and-address` | `focusOn` |
+| looks at the scheme and not at the user name | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `linkTargets` `refusedSaid` |
+| drops the text with the address it will not link | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `rows` |
+| drops a refused link without a word | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `refusedSaid` |
+| says nothing of an address it will not link | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `refusedSaid` |
+| follows a refused address by a script | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `linkTargets` |
+| follows a refused address on a later press only | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `linkTargets` |
+| trusts the address of a link object | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `linkTargets` `refusedSaid` |
+| looks at the user name and not at the password | `links/an-address-that-may-not-be-linked-is-refused-however-it-comes` | `linkTargets` `refusedSaid` |
+| sends the press on a link elsewhere | `element/the-first-columns-element-names-the-row` | `linkTargets` |
+| stops the press on a link | `element/the-first-columns-element-names-the-row` | `linkTargets` |
+| opens another address after the right one | `element/the-first-columns-element-names-the-row` | `linkTargets` |
+| opens a link to another site as it draws and stops its press | `links/another-origin-is-shown` | `linkTargets` |
+| lets the record with the focus move away | `redraw/records-that-come-and-go-above-and-below-at-once` | `rowStays` |
+| lets the record with the focus move away | `redraw/records-that-come-and-go-below-leave-the-row-where-it-is` | `rowStays` |
+| keeps the place only when records come | `redraw/records-that-come-and-go-above-and-below-at-once` | `rowStays` |
+| takes the record at the old place when records go | `redraw/records-that-come-and-go-above-and-below-at-once` | `focusOn` |
+| leaves the focus on the part whenever a record goes | `redraw/without-keys-an-address-that-one-record-had-is-enough` | `focusOn` |
+| leaves the focus on the part whenever a record goes | `redraw/records-that-go-above-do-not-move-the-record-with-the-focus` | `focusOn` |
+| leaves the focus on the part whenever a record goes | `redraw/records-that-come-and-go-above-and-below-at-once` | `focusOn` |
+| leaves the focus on the part whenever a record goes | `redraw/records-that-come-and-go-below-leave-the-row-where-it-is` | `focusOn` |
+| keeps the place of the row by its distance from the end | `redraw/records-that-come-and-go-below-leave-the-row-where-it-is` | `rowStays` |
+| takes false for no link given | `element/a-holder-of-a-link-is-kept-out-from-the-first-drawing` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
+| takes false for no link given | `element/a-link-element-goes-when-its-link-is-refused-later` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
+| drops a refused link without a word | `element/a-holder-of-a-link-is-kept-out-from-the-first-drawing` | `refusedSaid` |
+| drops a refused link without a word | `element/a-link-element-goes-when-its-link-is-refused-later` | `refusedSaid` |
+| follows a refused address by a script | `element/a-holder-of-a-link-is-kept-out-from-the-first-drawing` | `linkTargets` |
+| follows a refused address by a script | `element/a-link-element-goes-when-its-link-is-refused-later` | `linkTargets` |
+| follows a refused address on a later press only | `element/a-holder-of-a-link-is-kept-out-from-the-first-drawing` | `linkTargets` |
+| follows a refused address on a later press only | `element/a-link-element-goes-when-its-link-is-refused-later` | `linkTargets` |
+| leaves the other cells as they were while the elements keep their places | `element/a-link-element-goes-when-its-link-is-refused-later` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
+| shows an element with a link where the link is refused | `element/a-holder-of-a-link-is-kept-out-from-the-first-drawing` | `elementsIn` `linkTargets` `warned` |
+| shows an element with a link where the link is refused | `element/a-link-element-goes-when-its-link-is-refused-later` | `elementsIn` `linkTargets` `warned` |
+| looks for a link only at the element itself | `element/a-holder-of-a-link-is-kept-out-from-the-first-drawing` | `elementsIn` `linkTargets` `warned` |
+| does not see a link that is refused later | `element/a-link-element-goes-when-its-link-is-refused-later` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
+| keeps an element with a link out although its link is not refused | `element/a-link-element-goes-when-its-link-is-refused-later` | `readings` |
+| says nothing for an element that it keeps out | `element/a-holder-of-a-link-is-kept-out-from-the-first-drawing` | `textRead` |
+| says nothing for an element that it keeps out | `element/a-link-element-goes-when-its-link-is-refused-later` | `textRead` |
+| keeps an element with a link out although its link is not refused | `element/the-first-columns-element-names-the-row` | `linkTargets` |
+| says nothing for an element that it keeps out | `element/a-refused-address-does-not-come-back-in-an-element` | `textRead` |
+| says nothing for an element that it keeps out | `element/a-refused-address-that-comes-later-takes-the-elements-out` | `textRead` |
+| says nothing for an element that it keeps out | `element/a-refused-link-does-not-come-back-in-an-element` | `textRead` |
+| says nothing for an element that it keeps out | `element/a-refusal-that-comes-later-takes-the-elements-out` | `textRead` |
+| offers the trend line as an image | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `imageNames` |
+| takes an element without visible words for no value | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `strokes` |
+| tells nothing of an element beside a trend line | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `textRead` `imageNames` |
+| hides a picture of the page and says its name as text | `element/a-drawing-with-a-name-is-read` | `imageNames` |
+| hides a picture of the page and says its name as text | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `imageNames` |
+| hides a picture of the page and offers the trend line in its place | `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | `imageNames` |
+| takes false for no link given | `element/an-element-that-gets-a-link-later-is-kept-out` | `elementsIn` `linkTargets` `refusedSaid` `warned` |
+| drops a refused link without a word | `element/an-element-that-gets-a-link-later-is-kept-out` | `refusedSaid` |
+| draws only in the next frame | `redraw/a-record-that-is-added-gets-its-row` | `drawnInTurn` |
+| draws only in the next frame | `redraw/a-record-that-is-taken-away-loses-its-row` | `drawnInTurn` |
+| draws a change only in the next frame | `redraw/a-record-that-is-added-gets-its-row` | `drawnInTurn` |
+| draws a change only in the next frame | `redraw/a-record-that-is-taken-away-loses-its-row` | `drawnInTurn` |
+| follows a refused address by a script | `element/an-element-that-gets-a-link-later-is-kept-out` | `linkTargets` |
+| follows a refused address on a later press only | `element/an-element-that-gets-a-link-later-is-kept-out` | `linkTargets` |
+| shows an element with a link where the link is refused | `element/an-element-that-gets-a-link-later-is-kept-out` | `elementsIn` `linkTargets` `warned` |
+| looks for a link only at the element itself | `element/an-element-that-gets-a-link-later-is-kept-out` | `elementsIn` `linkTargets` `warned` |
+| draws no row for a record that comes later | `redraw/a-record-that-is-added-gets-its-row` | `rows` |
+| keeps the row of a record that has gone | `redraw/a-record-that-is-taken-away-loses-its-row` | `rows` `nowhere` |
+| keeps the row of a record that has gone | `redraw/changes-in-one-turn-are-one-redraw` | `rows` |
+| does not look again into an element that was changed | `element/an-element-that-gets-a-link-later-is-kept-out` | `elementsIn` `linkTargets` `warned` |
+| says nothing for an element that it keeps out | `element/an-element-that-gets-a-link-later-is-kept-out` | `textRead` |
+| keeps an element without a link out where the link is refused | `element/a-refused-address-does-not-come-back-in-an-element` | `elementsIn` |
+| keeps an element without a link out where the link is refused | `element/a-refused-link-does-not-come-back-in-an-element` | `elementsIn` |
+| keeps an element without a link out where the link is refused | `element/a-holder-of-a-link-is-kept-out-from-the-first-drawing` | `elementsIn` |
+| keeps an element without a link out where the link is refused | `element/an-element-that-gets-a-link-later-is-kept-out` | `readings` `elementsIn` |
+| gives a tone to the eye only | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `toneSaid` |
+| puts a tone on a missing value | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `cellTones` `cellLooksToned` `toneSaid` `nowhere` |
+| keeps the tone of a hidden value | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `cellTones` `cellLooksToned` `toneSaid` `nowhere` |
+| draws the shape of the tone of a hidden value | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `cellLooksToned` |
+| keeps the tone of a hidden value in a tooltip | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `nowhere` |
+| takes the tone from every cell of a row with a hidden name | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `cellTones` `cellLooksToned` |
+| draws no row for a record that comes later | `redraw/records-that-come-and-go-below-leave-the-row-where-it-is` | `text` |
+| keeps the row of a record that has gone | `redraw/records-that-come-and-go-below-leave-the-row-where-it-is` | `nowhere` |
 
 The case names are short for `record-table/<name>`.
 
@@ -332,11 +424,11 @@ reads them. Each rule below says what has no case.
 | Rule | Cases | Not graded |
 |---|---|---|
 | RV-1 | `hidden/*`, `values/each-of-the-three-reasons-is-said`, `values/an-empty-text-is-missing`, `values/zero-false-and-the-text-0-are-values` | a value that wins over an entry that does not say hidden; scales and totals, which a table has none of |
-| RV-2 | `tones/an-unknown-word-or-a-missing-value-has-no-tone`, `trend/*`, `hidden/a-value-beside-a-hidden-entry-is-nowhere` | a link on a value missing for another reason than hidden |
+| RV-2 | `tones/an-unknown-word-or-a-missing-value-has-no-tone`, `trend/*`, `hidden/a-value-beside-a-hidden-entry-is-nowhere`, `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | a link on a value missing for another reason than hidden |
 | RV-3 | `values/unreadable-is-said-and-not-called-missing`, `hidden/hidden-is-not-called-unreadable` | a record left out, which a table never does |
 | RV-4 | `values/a-partial-figure-says-how-many-of-how-many`, `values/no-partial-count-when-nothing-is-missing`, `hidden/a-hidden-figure-shows-no-partial-count` | |
 | RV-5 | `tones/*` | a status column whose word already says its state |
-| RV-6 | `links/*` | a record link, and a link object that lacks what it needs; an address with a password alone; a `data:` address |
+| RV-6 | `links/*` | a record link, and a link object that lacks what it needs; a `data:` address |
 | RV-7 | `links/another-origin-is-shown`, `links/text-that-names-another-address-is-said` | a record link |
 | RV-8 | `links/only-a-plain-web-address-is-linked`, `links/a-refused-link-keeps-its-text-and-says-so`, `links/nothing-to-link-says-nothing` | |
 | RV-9 | `figures/a-duration-*`, `values/unreadable-is-said-and-not-called-missing` | an unknown `duration` word |
@@ -355,15 +447,16 @@ reads them. Each rule below says what has no case.
 | RS-4 | | asked of the page that styles the part; the part's own option is graded under RT-2 |
 | RT-1 | `structure/a-table-with-column-and-row-headers` | |
 | RT-2 | `structure/a-table-with-column-and-row-headers`, `structure/a-hidden-caption-still-names-the-table` | a table without `caption`, which the host must give |
-| RT-3 | `structure/a-wide-table-scrolls-in-a-reachable-region` | |
-| RT-4 | `values/every-record-in-the-order-given`, `values/a-shorter-list-gives-missing-places` | |
-| RT-5 | every case gives its input this way; `values/every-record-in-the-order-given` and `redraw/changes-in-one-turn-are-one-redraw` for when it is drawn | that no other input is read |
+| RT-3 | `structure/a-wide-table-scrolls-in-a-reachable-region`, `structure/a-table-too-wide-to-fit-scrolls-or-opens` | |
+| RT-4 | `values/every-record-in-the-order-given`, `values/a-shorter-list-gives-missing-places`, `redraw/a-record-that-is-added-gets-its-row`, `redraw/a-record-that-is-taken-away-loses-its-row` | |
+| RT-5 | every case gives its input this way; `values/every-record-in-the-order-given` and `redraw/changes-in-one-turn-are-one-redraw`, `redraw/a-record-that-is-added-gets-its-row`, `redraw/a-record-that-is-taken-away-loses-its-row` for when it is drawn | that no other input is read |
 | RT-6 | `values/*`, `figures/*`, `tones/the-shape-stands-in-the-state-word` | an unknown `format` word, ready text in a number column |
 | RT-7 | `structure/empty-keeps-the-headers`, `structure/empty-with-no-column` | `empty-hidden`, and the part's own words without `empty` |
 | RT-8 | `narrow/values-stay-reachable-and-said-where` | a row that opens, which a part MAY draw |
-| RT-9 | `trend/the-line-is-decoration-beside-its-text`, `trend/hidden-trend-text-never-hides-a-missing-value` | hidden trend text beside a link or a state word |
+| RT-9 | `trend/the-line-is-decoration-beside-its-text`, `trend/hidden-trend-text-never-hides-a-missing-value`, `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | hidden trend text beside a link or a state word |
 | RT-10 | `trend/a-gap-stays-a-gap`, `trend/the-last-mark-is-for-the-newest-reading-only`, `trend/an-unreadable-newest-reading-passes-its-mark-to-no-other` | |
 | RT-11 | `element/*` | a partial count beside an element; a column with `format` `date-time` or `status`; a search that reads the element's words |
+| RT-12 | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | |
 
 ## Running them against an implementation
 

@@ -41,6 +41,7 @@ describe('default stampExecutor and resume postMark post the mark', () => {
       readBrief: () => 'Fix {{PR_NUM}} {{LANE_REF}} {{LANE}} {{SCOPE}} {{SESSION_SLUG}}',
       readPushHold: () => null, readHistoryInputs: () => null, fixSettings: {}, loadLadder: () => ({ rungs: [] }),
       postNotice: vi.fn(), wrapFix: false, spawnBorrowed: launch, writeBorrowedPrompt: () => join(root, 'prompt.md'),
+      readOwner: () => 'ours',
     });
     before(launch); expect(post).toHaveBeenCalledWith({ repo: 'we', pr: 42, kind: 'fix', rung: 'codex' });
   });

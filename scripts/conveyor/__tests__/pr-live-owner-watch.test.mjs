@@ -1,4 +1,5 @@
 /** @file R863 ownership, safety, durable budgets, smells and health cadence regressions. */
+import { restAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
 import { describe, it, expect, vi, afterEach, beforeAll } from 'vitest';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, readSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -86,10 +87,16 @@ describe('pure owner classification and planning', () => {
   ])('maps the owed state to its existing entry point (%s)', (p, e, action) => {
     expect(planActions([classified(p, evidence(e))], [], NOW)[0].action).toBe(action);
   });
-  it('bot timing-only PR selects validator and missing validator selects NEEDS-YOU', () => {
-    const p = pr({ author: { login: 'app-bot' }, files: [{ path: 'scripts/ci/test-timings.json' }] });
+  it('bot timing-only PR selects the validator, and without a validator gets its normal steps', () => {
+    const p = pr({ labels: ['review:pending'], author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 },
+      files: [{ path: 'scripts/ci/test-timings.json' }] });
     expect(planActions([classified(p, evidence({ validatorAvailable: true }))], [], NOW)[0].action).toBe('validate-data-refresh');
-    expect(planActions([classified(p)], [], NOW)[0]).toMatchObject({ action: 'needs-you', reason: 'validator missing' });
+    expect(planActions([classified(p)], [], NOW)[0].action).toBe('review-dispatch');
+  });
+  it('a timing-only PR from a bot that is not ours gets its normal steps', () => {
+    const p = pr({ labels: ['review:pending'], author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 1 },
+      files: [{ path: 'scripts/ci/test-timings.json' }] });
+    expect(planActions([classified(p, evidence({ validatorAvailable: true }))], [], NOW)[0].action).toBe('review-dispatch');
   });
   it('caps one action per PR per hour across changed heads and counts orphan intent', () => {
     const row = classified(pr({ labels: ['status:fixing'] }));
@@ -115,7 +122,7 @@ describe('pass audit and admission', () => {
     ['fix-dispatch', { mergeable: 'CONFLICTING' }, {}],
     ['review-dispatch', { labels: ['review:pending'] }, {}],
     ['red-team-dispatch', {}, { redTeamOwed: true }],
-    ['validate-data-refresh', { author: 'app-bot', files: ['scripts/ci/test-timings.json'] }, { validatorAvailable: true }],
+    ['validate-data-refresh', { author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 }, files: ['scripts/ci/test-timings.json'] }, { validatorAvailable: true }],
   ])('default report-only in mode on never calls admission or execute for %s', async (action, facts, e) => {
     const h = harness([pr(facts)], { config: {}, readEvidence: () => evidence(e) });
     const result = await h.run('on');
@@ -174,12 +181,12 @@ describe('pass audit and admission', () => {
     await h.run(); expect(h.events[0].reason).toContain('operator-approval');
     expect(h.io.execute).not.toHaveBeenCalled(); expect(h.history).toEqual([]);
   });
-  it('validator path uses the injected action adapter and missing validator only emits', async () => {
-    const p = pr({ author: 'app-bot', files: ['scripts/ci/test-timings.json'] });
+  it('validator path uses the injected action adapter and a missing validator never executes it', async () => {
+    const p = pr({ author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 }, files: ['scripts/ci/test-timings.json'] });
     const h = harness([p], { readEvidence: vi.fn(() => evidence({ validatorAvailable: true })) });
     await h.run(); expect(h.io.execute.mock.calls[0][0].action).toBe('validate-data-refresh');
     const missing = harness([p]); await missing.run();
-    expect(missing.events[0].reason).toContain('validator missing'); expect(missing.io.execute).not.toHaveBeenCalled();
+    expect(missing.io.execute).not.toHaveBeenCalled();
   });
   it('skips PRs handled by stall-sweep during the same hour', async () => {
     const h = harness(undefined, { readSweepHistory: () => ({ complete: true, records: [{ repo: pr().repo, pr: 863, ts: ago(10), phase: 'intent' }] }) });
@@ -371,6 +378,36 @@ describe('portable feed IO and settings', () => {
       loadReviewJob: async () => reviewJob, ...adapters,
     } }) };
   }
+  it('the timings request from our App keeps its normal steps; a stranger with the same login never gets the data step', async () => {
+    const row = (number, id) => ({ number, id, headRefOid: 'a'.repeat(40), labels: [{ name: 'review:pending' }], isDraft: false,
+      mergeable: 'MERGEABLE', statusCheckRollup: [], files: [{ path: 'scripts/ci/test-timings.json' }],
+      author: { login: 'app/web-everything', is_bot: true } });
+    const account = (id, databaseId) => ({ id, author: { __typename: 'Bot', databaseId } });
+    const { io } = await localIo({ readGhText: args => JSON.stringify(args[0] === 'pr'
+      ? [row(1, 'PR_timings_ours'), row(2, 'PR_timings_stranger')]
+      : { data: { repository: { nameWithOwner: pr().repo },
+        nodes: [account('PR_timings_ours', 332649731), account('PR_timings_stranger', 999)] } }) });
+    const listed = io.listPRs();
+    const steps = e => planActions(listed.map(p => classified(p, evidence(e))), [], NOW).map(a => a.action);
+    expect(listed[0].author.databaseId).toBe(332649731);
+    expect(steps({})).toEqual(['review-dispatch', 'review-dispatch']);
+    expect(steps({ validatorAvailable: true })).toEqual(['validate-data-refresh', 'review-dispatch']);
+  });
+  it('continues readable PR actions when another author account is unreadable', async () => {
+    const row = number => ({ number, id: `PR_part_read_${number}`, headRefOid: 'a'.repeat(40), labels: [{ name: 'review:pending' }],
+      isDraft: false, mergeable: 'MERGEABLE', statusCheckRollup: [], author: { login: 'app/web-everything', is_bot: true } });
+    const { io } = await localIo({ readGhText: args => {
+      if (args[0] === 'pr') return JSON.stringify([row(1), row(2)]);
+      if (args.includes('ids[]=PR_part_read_1')) throw new Error('gh down');
+      return JSON.stringify({ data: { repository: { nameWithOwner: pr().repo },
+        nodes: [{ id: 'PR_part_read_2', author: { __typename: 'Bot', databaseId: 332649731 } }] } });
+    } });
+    const h = harness([], { listPRs: io.listPRs });
+    const result = await h.run();
+    expect(result.actions.filter(a => a.phase === 'did').map(a => [a.pr, a.action])).toEqual([[2, 'review-dispatch']]);
+    expect(result.held).toContainEqual({ pr: 1, reason: expect.stringContaining('author account unreadable') });
+    expect(h.io.execute).toHaveBeenCalledTimes(1);
+  });
   it('reads the existing human + JSON feed format as a byte tail', () => {
     const dir = mkdtempSync(join(process.env.TMPDIR || tmpdir(), 'live-owner-')); dirs.push(dir);
     const path = join(dir, 'events.jsonl'), line = 'NEEDS-YOU repo#0 live-owner-watch: NO-MERGE {"at":"2026-11-10T18:00:00Z","kind":"live-owner-watch"}';
@@ -482,7 +519,7 @@ describe('portable feed IO and settings', () => {
     expect(dispatchManualPass.mock.calls[0][0]).toMatchObject({ daemon: 'red-team', redTeamMode: 'resume', expectedHead: pr().headRefOid });
   });
   const queueBaseline = { slots: 1, backlogMinutes: 0, maxWaitMinutes: 30 };
-  const comment = (id, body = 'fixture comment') => ({ node_id: `IC_${id}`, body, user: { login: 'web-everything' } });
+  const comment = (id, body = 'fixture comment') => ({ node_id: `IC_${id}`, body, user: { login: 'web-everything', ...restAccount('web-everything') } });
   function commentGh(comments = [], totalCount = comments.length) {
     return vi.fn(args => {
       if (args[0] === 'pr') return JSON.stringify({ headRefOid: pr().headRefOid });
@@ -504,13 +541,23 @@ describe('portable feed IO and settings', () => {
     const { io, dir } = await localIo(adapters);
     expect((await io.execute({ pr: pr(), action: 'fix-dispatch' })).ok).toBe(true);
     const input = reconcileFixDispatch.mock.calls[0][0];
-    expect(input.repo).toBe('we'); expect(input.readPrs()).toEqual([{ ...pr(), comments: [] }]);
+    expect(input.repo).toBe('we'); expect(input.readPrs()).toEqual([{ ...pr(), comments: [], requestOwner: 'ours' }]);
     expect(adapters.resolveLiveQueueBaseline).toHaveBeenCalledWith({ checkoutRoot: dir, env: expect.objectContaining({ GH_REPO: pr().repo }) });
     expect(adapters.buildFixThrottle).toHaveBeenCalledWith({ env: expect.objectContaining({ GH_REPO: pr().repo }) });
     expect(input.queueAdmission.active).toBe(true);
     expect(input.queueAdmission.tryAdmit('fix')).toMatchObject({ admit: false });
     expect(input.dispatchThrottle).toBe(adapters.buildFixThrottle.mock.results[0].value);
     expect(input.dispatchThrottle.tryAdmit('fix')).toMatchObject({ admit: false, kind: 'fix-cap' });
+  });
+  it('an unread owner reaches the repair planner and the review planner as unknown', async () => {
+    const reconcileFixDispatch = vi.fn(() => ({ dispatched: [] }));
+    const fix = await localIo(fixAdapters({ reconcileFixDispatch, readOwner: () => 'unknown' }));
+    await fix.io.execute({ pr: pr(), action: 'fix-dispatch' });
+    expect(reconcileFixDispatch.mock.calls[0][0].readPrs()[0].requestOwner).toBe('unknown');
+    const reconcileReview = vi.fn(() => ({ dispatch: [], refusals: [] }));
+    const review = await localIo(await reviewAdapters({ reconcileReview, readOwner: () => 'unknown' }));
+    await review.io.execute({ pr: pr({ labels: [{ name: 'review:pending' }] }), action: 'review-dispatch' });
+    expect(reconcileReview.mock.calls[0][0].readPrs()[0].requestOwner).toBe('unknown');
   });
   it.each(['baseline throws', 'baseline missing', 'baseline bypassed', 'baseline malformed', 'throttle throws', 'throttle missing'])
   ('fix adapter holds when admission cannot be built: %s', async failure => {

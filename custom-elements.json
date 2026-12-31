@@ -149,25 +149,127 @@
         {
           "kind": "class",
           "name": "AppShellElement",
-          "description": "Chrome layout primitive that frames a page: a (sticky) header with a brand lockup and a header-controls region, an optional nav landmark, the main content region (preceded by a skip link), and an optional footer. Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C). Packaged as the persistent light-DOM `<we-app-shell>` custom element (#1617, B-mechanism per block-standard §7) whose reactive `config` property re-renders the shell; with `slotMain` it projects the element's authored light-DOM children into `<main>` (a real `<slot>` only projects in shadow DOM).",
+          "description": "The frame of a page: a header with the brand and the page's own controls, the navigation beside the content or in the header when wide and in a drawer when narrow, the content region (reached by a skip link), and an optional footer. The page gives its parts in the slots `brand`, `controls`, `nav`, `footer` and the content; the property `config` (finished nodes) stays as the older way, and the slots win over it. Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C). Packaged as the persistent light-DOM `<we-app-shell>` custom element (#1617, B-mechanism per block-standard §7) whose reactive `config` property re-renders the shell; with `slotMain` it projects the element's authored light-DOM children into `<main>` (a real `<slot>` only projects in shadow DOM).",
+          "customElement": true,
+          "tagName": "we-app-shell",
+          "attributes": [
+            {
+              "name": "narrow-below",
+              "type": {
+                "text": "number"
+              },
+              "description": "Below this width of the window, in CSS pixels, the navigation goes away from the side into a drawer. A value that is no number counts as the default, and the developer is warned (AS-3).",
+              "default": "800"
+            },
+            {
+              "name": "nav-place",
+              "type": {
+                "text": "string"
+              },
+              "description": "Where the navigation stands when wide: `side` or `header`. Another word counts as `side`, and the developer is warned (AS-3).",
+              "default": "side"
+            },
+            {
+              "name": "nav-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the button that opens the navigation when narrow, and the title of its drawer; \"Menu\" in the page's language without it (AS-3)."
+            },
+            {
+              "name": "scroll-header",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The header scrolls away with the page instead of staying at the top (AS-5).",
+              "default": "false"
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "config",
+              "privacy": "public",
+              "type": {
+                "text": "AppShellConfig"
+              },
+              "description": "The older way: brand, header controls, navigation, content and footer as finished nodes. Setting it again redraws the shell. Where the page also uses a named slot, the slots win and the developer is warned (AS-1)."
+            }
+          ],
+          "slots": [
+            {
+              "name": "brand",
+              "description": "The brand in the header."
+            },
+            {
+              "name": "controls",
+              "description": "The page's own controls in the header."
+            },
+            {
+              "name": "nav",
+              "description": "The navigation; it is a navigation landmark itself."
+            },
+            {
+              "name": "",
+              "description": "The content of the page (default slot)."
+            },
+            {
+              "name": "footer",
+              "description": "The footer; without it there is none."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "skip",
+              "description": "The skip link."
+            },
+            {
+              "name": "header",
+              "description": "The page's header."
+            },
+            {
+              "name": "brand",
+              "description": "The place of the brand."
+            },
+            {
+              "name": "controls",
+              "description": "The place of the header controls."
+            },
+            {
+              "name": "menu",
+              "description": "The button that opens the navigation when narrow."
+            },
+            {
+              "name": "nav",
+              "description": "The place of the navigation."
+            },
+            {
+              "name": "main",
+              "description": "The content region."
+            },
+            {
+              "name": "footer",
+              "description": "The footer."
+            }
+          ],
           "x-webeverything": {
             "webStandards": {
               "landmarkRoles": {
                 "status": "WAI-ARIA",
                 "pattern": "header / nav / main / footer landmark elements structure the page for assistive technology",
-                "adoption": "App Shell emits native <header>, <nav aria-label>, <main>, <footer> landmark regions",
+                "adoption": "App Shell emits the header, main and footer landmarks; the navigation landmark is what the page puts into `nav`",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/HTML/Element/main"
               },
               "skipLink": {
                 "status": "WCAG 2.4.1",
                 "pattern": "A skip link as the first focusable element lets keyboard users bypass repeated chrome",
-                "adoption": "App Shell renders a skip link targeting the focusable <main> region",
+                "adoption": "App Shell renders a skip link that moves the focus to the content region, which is no stop for Tab",
                 "reference": "https://www.w3.org/WAI/WCAG21/Techniques/general/G1"
               },
               "positionSticky": {
                 "status": "Baseline",
                 "pattern": "position: sticky pins the header to the top on scroll without JavaScript",
-                "adoption": "Sticky header is the default; opt out via config",
+                "adoption": "Sticky header is the default; opt out with `scroll-header` or through config",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/CSS/position"
               }
             },
@@ -328,50 +430,101 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Autocomplete",
-          "description": "The editable, filterable concrete member of the droplist family — an <input role=\"combobox\"> bound to a separate role=\"listbox\" surface (<auto-complete>). The richest member: typing narrows the collection (filter) instead of seeking within it (type-ahead), and DOM focus stays on the input while virtual focus moves through the listbox. A form-associated custom element so <form>/FormData/reset/validity work like a native control, mirroring the WAI-ARIA APG Combobox (list-autocomplete) pattern.",
+          "name": "AutocompleteElement",
+          "description": "A text field with suggestions, the editable member of the droplist family: the reader types what they like or picks a suggestion that the page gives. The page's rules AC-1 to AC-9 hold. The focus stays in the field while one suggestion is marked in the list, mirroring the WAI-ARIA APG Combobox pattern. The field doesn't filter, sort or fetch.",
           "customElement": true,
           "tagName": "we-autocomplete",
           "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
             {
               "name": "name",
               "type": {
                 "text": "string"
               },
-              "description": "Form-control name; flows through to the enclosing <form>.",
-              "fieldName": "name"
-            },
-            {
-              "name": "src",
-              "type": {
-                "text": "string"
-              },
-              "description": "Query endpoint URL prefix the filter trait appends the typed text to (async mode); omit for a client-mode inline option set.",
-              "fieldName": "src"
+              "description": "The name a form sends the value under."
             },
             {
               "name": "value",
               "type": {
                 "text": "string"
               },
-              "description": "Initial committed value; mirrored to the DOM property.",
-              "fieldName": "value"
+              "description": "The text the field starts with."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The field must not be empty."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "readonly",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's read-only: sent, not changed, and there is no list."
+            },
+            {
+              "name": "type",
+              "type": {
+                "text": "string"
+              },
+              "description": "As on the text field, such as search; an unknown word is text."
             },
             {
               "name": "placeholder",
               "type": {
                 "text": "string"
               },
-              "description": "Input placeholder shown when empty.",
-              "fieldName": "placeholder"
+              "description": "Words seen in the empty field. They never stand for the label."
             },
             {
-              "name": "clearable",
+              "name": "mark-first",
               "type": {
                 "text": "boolean"
               },
-              "description": "Show the clear (X) affordance once the value is non-empty.",
-              "fieldName": "clearable"
+              "description": "The first suggestion that isn't off is marked as soon as there is a list."
+            },
+            {
+              "name": "status",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words about the suggestions, seen under the list and said instead of the count."
             }
           ],
           "members": [
@@ -382,19 +535,67 @@
               "type": {
                 "text": "string"
               },
-              "description": "Gets or sets the form-submittable committed value string (matches <input>.value).",
-              "reflects": true,
-              "attribute": "value"
+              "description": "The text in the field. Setting it sends no event."
             },
             {
               "kind": "field",
-              "name": "selectedOption",
+              "name": "suggestions",
               "privacy": "public",
               "type": {
-                "text": "{ value: string; label: string } | null"
+                "text": "{ id: string; label: string; note?: string; group?: string; disabled?: boolean }[]"
               },
-              "description": "Gets the rich, programmatic representation of the committed option; not form-submittable. Read-only.",
+              "description": "The suggestions, in the page's order. The page sets them in answer to each input, also when they stay the same."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
               "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            },
+            {
+              "kind": "method",
+              "name": "focus",
+              "privacy": "public",
+              "description": "Moves the focus to the field."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed the text. Picking sends none."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "Once, when the reader leaves and the text differs from the one at the last change or at the start."
+            },
+            {
+              "name": "suggestion-pick",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The reader picked a suggestion; `detail.id` and `detail.label` are its own, and the text is already in the field. It bubbles and can't be cancelled."
             }
           ],
           "x-webeverything": {
@@ -405,14 +606,12 @@
               "selection",
               "input",
               "live-region-status",
-              "loader",
-              "windowed-collection",
               "collection-operations",
               "typography"
             ],
             "webStandards": {
               "ariaCombobox": {
-                "usage": "An `<input role=\"combobox\">` with `aria-autocomplete=\"list\"`, `aria-expanded`, and `aria-controls` bound to a separate `role=\"listbox\"`; the active option is tracked with `aria-activedescendant` as the input filters. Reconciled with the 2025 APG combobox guidance (#1266): the popup is wired via `aria-controls` (the 2025 APG recommendation over the older `aria-owns`), which this block already does. APG recognizes four popup types — `listbox` (this block's default), `grid`, `tree`, and `dialog` (set via `aria-haspopup`); the editable-combobox-with-grid-popup variant the 2025 update added is not yet a WE member (a future carve), but the vocabulary here stays the listbox profile.",
+                "usage": "A text input told as a combobox with a list, whether it is open and which suggestion is current, while the focus stays on the input. APG recognizes other popup types (grid, tree, dialog); this block has the listbox only.",
                 "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/combobox/"
               }
             },
@@ -424,9 +623,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Autocomplete",
+          "name": "AutocompleteElement",
           "declaration": {
-            "name": "Autocomplete",
+            "name": "AutocompleteElement",
+            "module": "@frontierui/blocks/autocomplete/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerAutocomplete",
+          "declaration": {
+            "name": "registerAutocomplete",
             "module": "@frontierui/blocks/autocomplete/index.ts"
           }
         }
@@ -826,6 +1033,66 @@
           "kind": "class",
           "name": "BreadcrumbElement",
           "description": "A structured trail showing the user's location within a site or data hierarchy, as an ordered list of links from root to current. Native-first: it IS a <nav aria-label=\"Breadcrumb\"> wrapping an ordered list of <a> elements, with the current page a plain non-link node carrying aria-current=\"page\" — the block adds only what the bare markup cannot express alone: overflow collapse when the trail is too wide for its container, and a separator that is presentational (CSS ::before / aria-hidden), never an announced character. It composes the Navigation Intent (it is a navigation landmark) and the Typography Intent (the responsible-truncation paradigm for a long crumb label). Deliberately distinct from nav-list (APG Disclosure Navigation menus), from tabs (panel switching), and from a stepper (a linear process, not a location).",
+          "customElement": true,
+          "tagName": "we-breadcrumb",
+          "attributes": [
+            {
+              "name": "items",
+              "type": {
+                "text": "string"
+              },
+              "description": "The trail from the top to the current page, as a list in JSON; each entry has a label and, optionally, an href."
+            },
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the navigation landmark; without it, the part's own word."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "items",
+              "privacy": "public",
+              "type": {
+                "text": "{ label: string; href?: string }[]"
+              },
+              "description": "The trail from the top to the current page. With fewer than two items nothing is drawn."
+            },
+            {
+              "kind": "field",
+              "name": "label",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the navigation landmark."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "breadcrumb",
+              "description": "The trail (data-piece)."
+            },
+            {
+              "name": "item",
+              "description": "An item before the current one (data-piece)."
+            },
+            {
+              "name": "current",
+              "description": "The current item (data-piece)."
+            },
+            {
+              "name": "separator",
+              "description": "What stands between two things of the trail (data-piece)."
+            },
+            {
+              "name": "button",
+              "description": "The button that stands for the folded items (data-piece)."
+            }
+          ],
           "x-webeverything": {
             "implementsIntent": "navigation",
             "composesIntents": [
@@ -877,14 +1144,6 @@
           "name": "planBreadcrumb",
           "declaration": {
             "name": "planBreadcrumb",
-            "module": "@frontierui/blocks/breadcrumb/index.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "isSafeHref",
-          "declaration": {
-            "name": "isSafeHref",
             "module": "@frontierui/blocks/breadcrumb/index.ts"
           }
         }
@@ -1739,6 +1998,175 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/color-key/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "ColorKeyElement",
+          "description": "A named list that says which sign in the picture beside it means what, for a picture that has no key of its own. No two entries differ by colour alone, and a missing figure is not a zero. The shared record value rules are on the Record Table page.",
+          "customElement": true,
+          "tagName": "we-color-key",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the list. Required unless aria-labelledby names an element with words."
+            },
+            {
+              "name": "aria-labelledby",
+              "type": {
+                "text": "string"
+              },
+              "description": "Without label, the ids of elements in the part's own tree whose words are the name."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "labels",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The words of each entry, in the order shown. There is one entry per label."
+            },
+            {
+              "kind": "field",
+              "name": "marks",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "The shape of each sign: fill (default), line, dashed, dotted, band, point, glyph or gap."
+            },
+            {
+              "kind": "field",
+              "name": "tones",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "neutral, info, success, warning or error."
+            },
+            {
+              "kind": "field",
+              "name": "series",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | null)[]"
+              },
+              "description": "The colour of an entry without a tone: a whole number from 1."
+            },
+            {
+              "kind": "field",
+              "name": "values",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | string | null)[]"
+              },
+              "description": "Optional. A figure after the words of each entry."
+            },
+            {
+              "kind": "field",
+              "name": "texts",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The host's own wording of a figure. It states the same number."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a figure is missing, and for a gap the reason that its sign shows."
+            },
+            {
+              "kind": "field",
+              "name": "labelAbsences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a label is missing."
+            },
+            {
+              "kind": "field",
+              "name": "coverage",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The used, of and missing counts of a figure."
+            },
+            {
+              "kind": "field",
+              "name": "links",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. Where the words of an entry lead."
+            },
+            {
+              "kind": "field",
+              "name": "keys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            },
+            {
+              "kind": "field",
+              "name": "signs",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "Optional. A sign of the page's own for an entry of fill or band: one or two characters."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "useOfColor": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.4.1 Use of Color and 1.3.1 Info and Relationships",
+                "usage": "The signs differ by more than colour, and the entries are a named list whose words are told",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "ColorKeyElement",
+          "declaration": {
+            "name": "ColorKeyElement",
+            "module": "@frontierui/blocks/color-key/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerColorKey",
+          "declaration": {
+            "name": "registerColorKey",
+            "module": "@frontierui/blocks/color-key/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/component/index.ts",
       "declarations": [
         {
@@ -1878,6 +2306,207 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/copy-button/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "CopyButtonElement",
+          "description": "A button that copies a text, says in words whether it worked, and, where the browser has no clipboard or refuses, shows the text in a field to copy from. The page's rules CB-1 to CB-8 hold. It realizes the copy-out half of the Data Transfer intent.",
+          "customElement": true,
+          "tagName": "we-copy-button",
+          "attributes": [
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "The text to copy. It wins over from."
+            },
+            {
+              "name": "from",
+              "type": {
+                "text": "string"
+              },
+              "description": "The id of an element in the same tree whose text, or value, is copied at the press."
+            },
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the button; without it the part's own word for copying."
+            },
+            {
+              "name": "no-field",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "A refusal shows no field with the text. About the screen only; it is no protection."
+            },
+            {
+              "name": "copied-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words after a copy that worked."
+            },
+            {
+              "name": "failed-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words after a refusal."
+            },
+            {
+              "name": "empty-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words when there is nothing to copy."
+            },
+            {
+              "name": "field-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field with the text."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The text to copy. Setting it does not write the attribute."
+            },
+            {
+              "kind": "field",
+              "name": "from",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The id of the element to copy from."
+            },
+            {
+              "kind": "field",
+              "name": "label",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The name of the button."
+            },
+            {
+              "kind": "field",
+              "name": "noField",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Whether a refusal shows no field."
+            },
+            {
+              "kind": "field",
+              "name": "copiedLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The words after a copy that worked."
+            },
+            {
+              "kind": "field",
+              "name": "failedLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The words after a refusal."
+            },
+            {
+              "kind": "field",
+              "name": "emptyLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The words when there is nothing to copy."
+            },
+            {
+              "kind": "field",
+              "name": "fieldLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The name of the field."
+            }
+          ],
+          "events": [
+            {
+              "name": "copy-done",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "After each attempt, with detail.ok. It bubbles, can't be cancelled and does not carry the text."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "button",
+              "description": "The button."
+            },
+            {
+              "name": "status",
+              "description": "The words beside the button."
+            },
+            {
+              "name": "field",
+              "description": "The field with the text, when the clipboard can't take it."
+            }
+          ],
+          "x-webeverything": {
+            "implementsIntent": "data-transfer",
+            "composesIntents": [
+              "data-transfer",
+              "live-region-status"
+            ],
+            "webStandards": {
+              "clipboard": {
+                "usage": "navigator.clipboard.writeText. No older way of copying is tried before the field, because its yes is no proof.",
+                "reference": "https://www.w3.org/TR/clipboard-apis/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "CopyButtonElement",
+          "declaration": {
+            "name": "CopyButtonElement",
+            "module": "@frontierui/blocks/copy-button/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerCopyButton",
+          "declaration": {
+            "name": "registerCopyButton",
+            "module": "@frontierui/blocks/copy-button/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/renderers/data-grid/index.ts",
       "declarations": [
         {
@@ -1961,6 +2590,293 @@
           "declaration": {
             "name": "registerDataGrid",
             "module": "@frontierui/blocks/renderers/data-grid/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/data-state/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "DataStateElement",
+          "description": "One line that says how far a figure, a table or a panel can be trusted: what is there, and how old it is. The page's rules DS-1 to DS-8 hold. It never speaks by itself; the page says once, by a status line, that data is late.",
+          "customElement": true,
+          "tagName": "we-data-state",
+          "attributes": [
+            {
+              "name": "state",
+              "type": {
+                "text": "'whole' | 'part' | 'unsettled' | 'empty' | 'unread' | 'withheld' | 'reading'"
+              },
+              "description": "What is there. Without it, whole, which says nothing of its own, or part where used or of is given. An unknown word or an empty one counts as unread. Unsettled says that it can still change. Whole or unsettled with used below of counts as part."
+            },
+            {
+              "name": "used",
+              "type": {
+                "text": "number"
+              },
+              "description": "With part, how many there are of the data that was used: a whole number from 0, not above of."
+            },
+            {
+              "name": "of",
+              "type": {
+                "text": "number"
+              },
+              "description": "With part, how many there are in all: a whole number from 0."
+            },
+            {
+              "name": "what",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for what is counted, seen behind the counts, as text. Without counts that are shown it says nothing."
+            },
+            {
+              "name": "as-of",
+              "type": {
+                "text": "string"
+              },
+              "description": "The moment the data is from, with its zone. The line then says its age, or that the age is not known. The word unknown, in small letters, says that the source gives no time: the reader is told that the age is not known, except with unread, reading and withheld, and the developer is not warned."
+            },
+            {
+              "name": "heard-at",
+              "type": {
+                "text": "string"
+              },
+              "description": "The moment the source last gave a sign of life. Late is counted from the later of it and as-of."
+            },
+            {
+              "name": "late-after",
+              "type": {
+                "text": "number"
+              },
+              "description": "The age in seconds from which the line says late."
+            },
+            {
+              "name": "very-late-after",
+              "type": {
+                "text": "number"
+              },
+              "description": "The age in seconds from which the tone is a warning."
+            },
+            {
+              "name": "from",
+              "type": {
+                "text": "string"
+              },
+              "description": "A moment from which age and lateness are counted; they then stand still."
+            },
+            {
+              "name": "why",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own sentence, seen after the part's words, as text."
+            },
+            {
+              "name": "tone",
+              "type": {
+                "text": "'warning' | 'error'"
+              },
+              "description": "A stronger tone for the line, never a weaker one. Its word is that of why."
+            },
+            {
+              "name": "for",
+              "type": {
+                "text": "string"
+              },
+              "description": "The ids of the tables, panels or groups that the line speaks of, set apart by blanks. It is added to their description."
+            },
+            {
+              "name": "short",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "One mark and one word, for a single figure. Assistive technology still gets the whole line."
+            },
+            {
+              "name": "full",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The exact time of as-of is said beside its age, with the day where it is not today, in the reader's zone. It adds nothing where no age is said, and nothing that is seen in the short form."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "state",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute state. Set to undefined or null, it writes an empty one, which counts as unread."
+            },
+            {
+              "kind": "field",
+              "name": "used",
+              "privacy": "public",
+              "type": {
+                "text": "number | null"
+              },
+              "description": "The attribute used. Set to undefined or null, it takes the attribute away."
+            },
+            {
+              "kind": "field",
+              "name": "of",
+              "privacy": "public",
+              "type": {
+                "text": "number | null"
+              },
+              "description": "The attribute of. Set to undefined or null, it takes the attribute away."
+            },
+            {
+              "kind": "field",
+              "name": "what",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute what."
+            },
+            {
+              "kind": "field",
+              "name": "asOf",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute as-of."
+            },
+            {
+              "kind": "field",
+              "name": "heardAt",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute heard-at."
+            },
+            {
+              "kind": "field",
+              "name": "lateAfter",
+              "privacy": "public",
+              "type": {
+                "text": "number | null"
+              },
+              "description": "The attribute late-after."
+            },
+            {
+              "kind": "field",
+              "name": "veryLateAfter",
+              "privacy": "public",
+              "type": {
+                "text": "number | null"
+              },
+              "description": "The attribute very-late-after."
+            },
+            {
+              "kind": "field",
+              "name": "from",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute from."
+            },
+            {
+              "kind": "field",
+              "name": "why",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute why."
+            },
+            {
+              "kind": "field",
+              "name": "tone",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute tone."
+            },
+            {
+              "kind": "field",
+              "name": "htmlFor",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute for."
+            },
+            {
+              "kind": "field",
+              "name": "short",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute short."
+            },
+            {
+              "kind": "field",
+              "name": "full",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute full."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "Words that are seen without script."
+            }
+          ],
+          "events": [
+            {
+              "name": "data-late",
+              "type": {
+                "text": "Event"
+              },
+              "description": "Sent once when the line becomes late, by itself or by a new setting, and not again before it was fresh in between. It goes out in a task of its own, bubbles and carries nothing that the attributes don't say. None is sent while from is set."
+            }
+          ],
+          "x-webeverything": {
+            "composesIntents": [
+              "status-indicator"
+            ],
+            "webStandards": {
+              "description": {
+                "usage": "The line is part of the description of what it speaks of.",
+                "reference": "https://www.w3.org/TR/wai-aria-1.2/#aria-describedby"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "DataStateElement",
+          "declaration": {
+            "name": "DataStateElement",
+            "module": "@frontierui/blocks/data-state/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerDataState",
+          "declaration": {
+            "name": "registerDataState",
+            "module": "@frontierui/blocks/data-state/index.ts"
           }
         }
       ]
@@ -2463,7 +3379,7 @@
         {
           "kind": "class",
           "name": "DialogElement",
-          "description": "The abstract substrate every dialog-based surface conforms to — a top-layer surface that interrupts or overlays the page, owning the shared modal-surface machinery: focus containment, escape/outside/backdrop dismissal, scroll-lock, modal-vs-non-modal mode, and the native-first top-layer mount. Like droplist, the base is not a shippable widget — it is the family substrate. Its concrete members are distinct configurations of the Modal Intent's placement over this one substrate: a centered modal (placement=center, the tag we-dialog of this block), and, as blocks of their own, an edge Drawer (placement=start/end + slide, #360), and a bottom Sheet (placement=bottom). Native-first by construction: built on the native <dialog> element (showModal for the modal focus-trap, inert background, and ::backdrop; the platform top layer) and the Popover API for the non-modal case — never a position:fixed + z-index re-implementation. It realizes the Modal Intent and composes Focus Containment (the trap), Surface (elevation/material), and Motion (enter/exit).",
+          "description": "The abstract substrate every dialog-based surface conforms to — a top-layer surface that interrupts or overlays the page, owning the shared modal-surface machinery: focus containment, escape/outside/backdrop dismissal, scroll-lock, modal-vs-non-modal mode, and the native-first top-layer mount. Like droplist, the base is not a shippable widget — it is the family substrate. Its concrete members are distinct configurations of the Modal Intent's placement over this one substrate: a centered modal (placement=center, the tag we-dialog of this block) and, as a block of its own, an edge Drawer (placement=start/end/bottom, may slide in, #360); at the lower edge a drawer is often called a sheet. Native-first by construction: built on the native <dialog> element (showModal for the modal focus-trap, inert background, and ::backdrop; the platform top layer) and the Popover API for the non-modal case — never a position:fixed + z-index re-implementation. It realizes the Modal Intent and composes Focus Containment (the trap), Surface (elevation/material), and Motion (enter/exit).",
           "customElement": true,
           "tagName": "we-dialog",
           "attributes": [
@@ -2492,7 +3408,7 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Reads and sets whether the dialog is shown. Opening moves the focus into it; after closing, the focus returns to where it was.",
+              "description": "Reads and sets whether the dialog is shown. Opening moves the focus into it; after closing, the focus returns to where it was before, or to the control pressed last where the browser gives a pressed button no focus; is that gone, to the dialog below, else the page's main content, else the start of the page (DG-6).",
               "reflects": true,
               "attribute": "open"
             },
@@ -3040,33 +3956,34 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Drawer",
-          "description": "The edge-anchored, sliding concrete member of the dialog family — a panel that enters from a viewport edge (a navigation drawer, a filter panel, a detail pane). It does NOT re-implement the modal-surface machinery: it extends the abstract dialog block (focus containment, escape/outside/backdrop dismissal, scroll-lock, modal/non-modal mode, top-layer mount are all inherited) and fixes the configuration to an edge — the Modal Intent's placement=start|end (RTL-aware), with a slide-in/out motion and swipe-to-dismiss added on top of the inherited dismissal. Relationship to the dialog family mirrors dropdown to droplist: a concrete member, not a standalone widget and not a flag on one widget. Its siblings are the centered modal (placement=center) and the bottom sheet (placement=bottom).",
+          "name": "DrawerElement",
+          "description": "A dialog at an edge of the window: navigation, filters, the details of one thing. The tag `we-drawer` follows the rules of the dialog (DG-1 to DG-11) with the same attributes, slots, events and part names, and adds the edge (`side`: `start`, `end` or `bottom`), the room it leaves, closing when a link inside is followed, and movement (DW-1 to DW-5). It is not closed by a swipe. At the lower edge it is often called a sheet; that is a drawer too.",
+          "customElement": true,
+          "tagName": "we-drawer",
           "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The title of the drawer, seen at its top, and its name."
+            },
             {
               "name": "open",
               "type": {
                 "text": "boolean"
               },
-              "description": "Whether the drawer is shown; inherits the dialog family top-layer + focus model.",
+              "description": "Whether the drawer is shown.",
               "default": "false",
               "fieldName": "open"
             },
             {
-              "name": "placement",
+              "name": "side",
               "type": {
-                "text": "'start' | 'end'"
+                "text": "'start' | 'end' | 'bottom'"
               },
-              "description": "Which viewport edge the panel slides in from (RTL-aware) — the Modal Intent `placement=start|end`.",
+              "description": "The edge of the window the drawer stands at. `start` and `end` follow the direction of writing. Another word counts as `start`, and the developer is warned (DW-2).",
               "default": "start"
-            },
-            {
-              "name": "dismissible",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "Whether backdrop/outside-click and swipe-to-dismiss close the drawer (on top of the inherited Escape dismissal).",
-              "default": "true"
             }
           ],
           "members": [
@@ -3077,15 +3994,84 @@
               "type": {
                 "text": "boolean"
               },
-              "description": "Gets or sets the shown state; while open as a modal the rest of the page is `inert`.",
+              "description": "Reads and sets whether the drawer is shown. Opening moves the focus into it; after closing, the focus returns to where it was before, or to the control pressed last where the browser gives a pressed button no focus; is that gone, to the dialog below, else the page's main content, else the start of the page (DG-6).",
               "reflects": true,
               "attribute": "open"
+            },
+            {
+              "kind": "field",
+              "name": "returnValue",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The value of the button that closed the drawer through a form with `method=\"dialog\"`; empty again at each opening."
+            },
+            {
+              "kind": "field",
+              "name": "side",
+              "privacy": "public",
+              "type": {
+                "text": "'start' | 'end' | 'bottom'"
+              },
+              "description": "Reads and sets the edge the drawer stands at. It can change while the drawer is open (DW-2).",
+              "reflects": true,
+              "attribute": "side"
             }
           ],
           "slots": [
             {
               "name": "",
-              "description": "The drawer content (default slot)."
+              "description": "The content of the drawer (default slot)."
+            },
+            {
+              "name": "actions",
+              "description": "The buttons at the end."
+            }
+          ],
+          "events": [
+            {
+              "name": "dialog-opened",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The drawer has opened. Does not bubble."
+            },
+            {
+              "name": "dialog-closed",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The drawer has closed; `detail.reason` is `escape`, `outside`, `explicit` or `link`. Does not bubble."
+            },
+            {
+              "name": "dialog-cancel",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Sent before the reader closes the drawer by Close, Escape, a press beside or the system's way back, with the same `detail.reason` as `dialog-closed`; the page can stop it. Not sent for a link. Does not bubble."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "panel",
+              "description": "The surface container that holds the content."
+            },
+            {
+              "name": "title",
+              "description": "The title at the top."
+            },
+            {
+              "name": "close",
+              "description": "The control named Close."
+            },
+            {
+              "name": "content",
+              "description": "The place of the content."
+            },
+            {
+              "name": "actions",
+              "description": "The place of the buttons at the end."
             }
           ],
           "x-webeverything": {
@@ -3097,7 +4083,7 @@
             ],
             "webStandards": {
               "dialog": {
-                "usage": "The edge-anchored member of the dialog family: the same native `<dialog>` top-layer + focus model, sliding in from a viewport edge.",
+                "usage": "A modal `<dialog>` at an edge of the window: the same top layer and focus model as the dialog.",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/API/HTMLDialogElement"
               },
               "inertAttribute": {
@@ -3113,9 +4099,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Drawer",
+          "name": "DrawerElement",
           "declaration": {
-            "name": "Drawer",
+            "name": "DrawerElement",
+            "module": "@frontierui/blocks/drawer/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerDrawer",
+          "declaration": {
+            "name": "registerDrawer",
             "module": "@frontierui/blocks/drawer/index.ts"
           }
         }
@@ -3294,6 +4288,259 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/empty-state/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "EmptyStateElement",
+          "description": "What stands in the place of a whole page or panel that has nothing to draw: a title, the reason in words, and the page's own action. The page's rules EP-1 to EP-8 hold. It never speaks by itself; the page says a failure once, by a status line.",
+          "customElement": true,
+          "tagName": "we-empty-state",
+          "attributes": [
+            {
+              "name": "reason",
+              "type": {
+                "text": "'none' | 'no-match' | 'part' | 'unread' | 'withheld' | 'reading' | 'not-connected' | 'not-chosen'"
+              },
+              "description": "Why there is nothing to draw. Unknown, empty or missing counts as unread and is told to the developer."
+            },
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is meant, such as Orders. It is the heading; without it, or with only blanks or characters that nobody can see, there is none, and the developer is told unless aria-labelledby leads to an element with words."
+            },
+            {
+              "name": "aria-labelledby",
+              "type": {
+                "text": "string"
+              },
+              "description": "Without label, ids of elements in the part's own tree; when one has words, the developer is not told of the missing label."
+            },
+            {
+              "name": "text",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own sentence, shown as text beside the part's words for the reason."
+            },
+            {
+              "name": "heading-level",
+              "type": {
+                "text": "number"
+              },
+              "description": "2 to 6, default 3."
+            },
+            {
+              "name": "none-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words in place of the part's words for the reason none. Empty, or only blanks or characters that nobody can see, the part's own words are used; the same holds for each of these words."
+            },
+            {
+              "name": "no-match-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason no-match."
+            },
+            {
+              "name": "part-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason part."
+            },
+            {
+              "name": "unread-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason unread, also where the reason is unknown, empty or missing."
+            },
+            {
+              "name": "withheld-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason withheld."
+            },
+            {
+              "name": "reading-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason reading."
+            },
+            {
+              "name": "not-connected-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason not-connected."
+            },
+            {
+              "name": "not-chosen-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words for the reason not-chosen."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "reason",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The attribute reason. Set to null, it takes the reason away."
+            },
+            {
+              "kind": "field",
+              "name": "label",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute label."
+            },
+            {
+              "kind": "field",
+              "name": "text",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute text."
+            },
+            {
+              "kind": "field",
+              "name": "headingLevel",
+              "privacy": "public",
+              "type": {
+                "text": "number | null"
+              },
+              "description": "The attribute heading-level."
+            },
+            {
+              "kind": "field",
+              "name": "noneLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute none-label."
+            },
+            {
+              "kind": "field",
+              "name": "noMatchLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute no-match-label."
+            },
+            {
+              "kind": "field",
+              "name": "partLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute part-label."
+            },
+            {
+              "kind": "field",
+              "name": "unreadLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute unread-label."
+            },
+            {
+              "kind": "field",
+              "name": "withheldLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute withheld-label."
+            },
+            {
+              "kind": "field",
+              "name": "readingLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute reading-label."
+            },
+            {
+              "kind": "field",
+              "name": "notConnectedLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute not-connected-label."
+            },
+            {
+              "kind": "field",
+              "name": "notChosenLabel",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute not-chosen-label."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The page's own elements, such as a button or a link. Bare text is for the time before the script; a blank between two elements stays a gap."
+            }
+          ],
+          "x-webeverything": {
+            "composesIntents": [
+              "status-indicator"
+            ],
+            "webStandards": {
+              "heading": {
+                "usage": "The title is a heading at the level that the page gives.",
+                "reference": "https://www.w3.org/TR/wai-aria-1.2/#heading"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "EmptyStateElement",
+          "declaration": {
+            "name": "EmptyStateElement",
+            "module": "@frontierui/blocks/empty-state/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerEmptyState",
+          "declaration": {
+            "name": "registerEmptyState",
+            "module": "@frontierui/blocks/empty-state/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/attributes/on-event/OnEventAttribute.ts",
       "declarations": [
         {
@@ -3335,6 +4582,201 @@
           "declaration": {
             "name": "registerEventAttributes",
             "module": "@frontierui/blocks/attributes/on-event/OnEventAttribute.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/file-field/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "FileFieldElement",
+          "description": "Files as a field of a form: the platform's own <input type=\"file\"> with a label, help, an error, the names of what is chosen, a button to take it away and a check of kind and size. With as=\"button\" it is one button, for a page that takes the file at once. The page's rules FF-1 to FF-8 hold. The part opens, reads and sends no file. A zone for dropping files is the Data Transfer block.",
+          "customElement": true,
+          "tagName": "we-file-field",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen above or beside it; on the one button, its words."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the files under."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "A file must be chosen."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "multiple",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's: several files can be chosen."
+            },
+            {
+              "name": "accept",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's list of endings and types. The dialog takes it as a hint; the field checks it."
+            },
+            {
+              "name": "capture",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's hint to take a new picture or recording."
+            },
+            {
+              "name": "max-size",
+              "type": {
+                "text": "number"
+              },
+              "description": "The largest size of one file, in bytes."
+            },
+            {
+              "name": "as",
+              "type": {
+                "text": "'button'"
+              },
+              "description": "The field is only one button. Another word leaves an ordinary field."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "files",
+              "privacy": "public",
+              "type": {
+                "text": "FileList | null"
+              },
+              "description": "The chosen files, as the platform's list (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the first chosen file, or empty. Only an empty text can be set, and it takes the files away."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "clear",
+              "privacy": "public",
+              "description": "Takes the chosen files away, without an event."
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The reader chose files, or took them away."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The reader's choice is done."
+            }
+          ],
+          "x-webeverything": {
+            "implementsIntent": "input",
+            "webStandards": {
+              "fileInput": {
+                "status": "HTML Living Standard",
+                "pattern": "input type=file",
+                "usage": "The control is the platform's own file input: dialog, form sending and dropping onto it are the platform's",
+                "reference": "https://html.spec.whatwg.org/multipage/input.html#file-upload-state-(type=file)"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "FileFieldElement",
+          "declaration": {
+            "name": "FileFieldElement",
+            "module": "@frontierui/blocks/file-field/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerFileField",
+          "declaration": {
+            "name": "registerFileField",
+            "module": "@frontierui/blocks/file-field/index.ts"
           }
         }
       ]
@@ -3576,7 +5018,7 @@
         {
           "kind": "class",
           "name": "TextFieldElement",
-          "description": "Native-first over the text-ish `<input>` family: a text field and a number field, each the platform's own input with a label, help, an error and, for numbers, less and more buttons and a unit around it. Realizes the `input` intent. The platform input carries semantics, keyboard, form sending and validation for free; the part never replaces it and adds no validation engine. Currency, phone and masked fields are planned: an opt-in display-format layer (Intl) and input mask over a raw value. Sliced from #468 (form-control inventory).",
+          "description": "Native-first over the text-ish `<input>` family: a text field and a number field, each the platform's own input with a label, help, an error and, for numbers, less and more buttons and a unit around it; a select field, the platform's own `<select>` with the same words (not built yet); and a large text box for several lines, the platform's own `<textarea>` with the same words (not built yet). Realizes the `input` intent. The platform input carries semantics, keyboard, form sending and validation for free; the part never replaces it and adds no validation engine. Currency, phone and masked fields are planned: an opt-in display-format layer (Intl) and input mask over a raw value. Sliced from #468 (form-control inventory).",
           "customElement": true,
           "tagName": "we-text-field",
           "attributes": [
@@ -3715,6 +5157,178 @@
         },
         {
           "kind": "class",
+          "name": "TextAreaElement",
+          "customElement": true,
+          "tagName": "we-text-area",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen above or beside it."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "The value the field starts with."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The field must be filled in."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "readonly",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's read-only: sent, can be read and copied."
+            },
+            {
+              "name": "placeholder",
+              "type": {
+                "text": "string"
+              },
+              "description": "Seen in the field while nothing is on or written. A select field then starts with no choice, unless `value` or an own `<option selected>` names one, and the words can't be picked; in a large text box a long one counts as text for the height."
+            },
+            {
+              "name": "rows",
+              "type": {
+                "text": "number"
+              },
+              "description": "The fewest lines the field shows.",
+              "default": "3"
+            },
+            {
+              "name": "max-rows",
+              "type": {
+                "text": "number"
+              },
+              "description": "The most lines the field grows to with its text. Without it the field doesn't grow."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the field holds, with `\\n` for each line break. Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "selectionStart",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "Where the selection starts, or the place of the cursor: the control's own."
+            },
+            {
+              "kind": "field",
+              "name": "selectionEnd",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "Where the selection ends: the control's own."
+            },
+            {
+              "kind": "method",
+              "name": "select",
+              "privacy": "public",
+              "description": "Selects all of the text in the control."
+            },
+            {
+              "kind": "method",
+              "name": "setSelectionRange",
+              "privacy": "public",
+              "description": "Sets the selection or the place of the cursor in the control."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed what the field holds."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader's change is done."
+            }
+          ]
+        },
+        {
+          "kind": "class",
           "name": "NumberInputElement",
           "customElement": true,
           "tagName": "we-number-input",
@@ -3849,6 +5463,141 @@
               "name": "reportValidity",
               "privacy": "public",
               "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed what the field holds."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader's change is done."
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "SelectFieldElement",
+          "customElement": true,
+          "tagName": "we-select-field",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen above or beside it."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "The value the field starts with."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The field must be filled in."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "placeholder",
+              "type": {
+                "text": "string"
+              },
+              "description": "Seen in the field while nothing is on or written. A select field then starts with no choice, unless `value` or an own `<option selected>` names one, and the words can't be picked; in a large text box a long one counts as text for the height."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The value of the choice that is on, or nothing. Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "options",
+              "privacy": "public",
+              "type": {
+                "text": "{ value: string; label: string; disabled?: boolean; group?: string }[]"
+              },
+              "description": "The choices. It wins over the page's own options."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The page's own option and optgroup elements. They stay where they are and are neither seen nor told; the field copies them."
             }
           ],
           "events": [
@@ -4748,115 +6497,76 @@
     },
     {
       "kind": "javascript-module",
-      "path": "@frontierui/blocks/renderers/pagination/index.ts",
+      "path": "@frontierui/blocks/pagination/index.ts",
       "declarations": [
         {
           "kind": "class",
-          "name": "PaginationModule",
-          "description": "The blocks-layer home for the Collection Operations `page` stage. Renders paged controls inside a `<nav aria-label=\"pagination\">` landmark with `aria-current=\"page\"`, syncs the active page to a shareable self-canonical `?page=n` URL via the History API (Navigation API as enhancement; cross-document View Transitions for zero-JS server-rendered transitions), and wires `advance:auto` to an IntersectionObserver scroll sentinel. Numbered / prev-next / load-more presentations over the orthogonal `pageMode` × `advance` axes; infinite scroll = append + auto, never a peer mode. Ships a consumable `PaginationBehavior` (and a `<page-nav>` element) that mounts the verified renderer, delegates page / load-more clicks, clamps + advances the page state, and emits `pagination-change`; first consumer is the loan-origination pipeline (#317).",
+          "name": "PaginationElement",
+          "description": "Previous and next with the range of the records shown, and page numbers with shortening when the total is known. The part changes nothing by itself: a press asks the host for a page with `page-change`, or, with `param`, the controls are links. The paged form of the Collection Operations `page` stage. This description is that of the `we-pagination` element; the Pagination renderer contract (`PaginationOptions`, its example cases and the Pagination Playground) is a separate, earlier interface.",
           "customElement": true,
           "tagName": "we-pagination",
           "attributes": [
             {
-              "name": "page:nav",
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the navigation landmark."
+            },
+            {
+              "name": "page",
+              "type": {
+                "text": "number"
+              },
+              "description": "The page shown, counted from 1."
+            },
+            {
+              "name": "page-size",
+              "type": {
+                "text": "number"
+              },
+              "description": "The number of records on a page."
+            },
+            {
+              "name": "total",
+              "type": {
+                "text": "number"
+              },
+              "description": "The number of records; left out when it is not known."
+            },
+            {
+              "name": "last",
               "type": {
                 "text": "boolean"
               },
-              "description": "Behavior selector that attaches PaginationBehavior to the control container, rendering the nav landmark."
+              "description": "Without a total: this is the last page."
             },
             {
-              "name": "aria-label",
+              "name": "numbered",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Page numbers between Previous and Next, when the total is known."
+            },
+            {
+              "name": "param",
               "type": {
                 "text": "string"
               },
-              "description": "Labels the pagination nav landmark (\"pagination\"); each landmark gets a unique label when more than one exists."
-            },
-            {
-              "name": "aria-current",
-              "type": {
-                "text": "string"
-              },
-              "description": "Set to \"page\" on the active page link to mark the current page."
-            },
-            {
-              "name": "data-url-sync",
-              "type": {
-                "text": "string"
-              },
-              "description": "Selects URL-state sync ('none' | 'query-param'); 'query-param' writes a self-canonical ?page=n via the History API.",
-              "default": "none",
-              "fieldName": "urlSync"
-            },
-            {
-              "name": "data-page-mode",
-              "type": {
-                "text": "string"
-              },
-              "description": "Selects the page mode ('paged' | 'append'); append grows the list, paged replaces the slice.",
-              "default": "paged",
-              "fieldName": "mode"
-            },
-            {
-              "name": "data-advance",
-              "type": {
-                "text": "string"
-              },
-              "description": "Selects the advance trigger ('manual' | 'auto'); 'auto' wires an IntersectionObserver scroll sentinel.",
-              "default": "manual",
-              "fieldName": "advance"
+              "description": "The query parameter for the page. With it the controls are links."
             }
           ],
           "members": [
             {
               "kind": "field",
-              "name": "mode",
-              "privacy": "public",
-              "type": {
-                "text": "'paged' | 'append'"
-              },
-              "description": "Gets or sets the page mode — whether advancing replaces the slice (paged) or grows the list (append).",
-              "reflects": true,
-              "attribute": "data-page-mode"
-            },
-            {
-              "kind": "field",
-              "name": "advance",
-              "privacy": "public",
-              "type": {
-                "text": "'manual' | 'auto'"
-              },
-              "description": "Gets or sets the advance trigger — next slice requested by click (manual) or automatically at the scroll boundary (auto). Default 'manual'.",
-              "reflects": true,
-              "attribute": "data-advance"
-            },
-            {
-              "kind": "field",
-              "name": "urlSync",
-              "privacy": "public",
-              "type": {
-                "text": "'none' | 'query-param'"
-              },
-              "description": "Gets or sets URL-state sync — 'query-param' writes a self-canonical ?page=n URL.",
-              "reflects": true,
-              "attribute": "data-url-sync"
-            },
-            {
-              "kind": "field",
-              "name": "rangeLabel",
-              "privacy": "public",
-              "type": {
-                "text": "'none' | 'range'"
-              },
-              "description": "Gets or sets the result-range label mode — 'range' surfaces 'showing 21–40 of 500' and requires a known total (offset/page protocol only)."
-            },
-            {
-              "kind": "field",
-              "name": "pageIndex",
+              "name": "page",
               "privacy": "public",
               "type": {
                 "text": "number"
               },
-              "description": "Gets or sets the zero-based active page index in the page-state model."
+              "description": "Reads and sets the page shown, counted from 1.",
+              "reflects": true,
+              "attribute": "page"
             },
             {
               "kind": "field",
@@ -4865,25 +6575,66 @@
               "type": {
                 "text": "number"
               },
-              "description": "Gets or sets the number of items per slice (selector defaults pending #060)."
-            },
-            {
-              "kind": "field",
-              "name": "pageCount",
-              "privacy": "public",
-              "type": {
-                "text": "number"
-              },
-              "description": "Gets the total number of pages; absent under a cursor protocol (no total)."
+              "description": "Reads and sets the number of records on a page.",
+              "reflects": true,
+              "attribute": "page-size"
             },
             {
               "kind": "field",
               "name": "total",
               "privacy": "public",
               "type": {
-                "text": "number"
+                "text": "number | null"
               },
-              "description": "Gets the total item count; absent under a cursor protocol."
+              "description": "Reads and sets the number of records; null when it is not known.",
+              "reflects": true,
+              "attribute": "total"
+            },
+            {
+              "kind": "field",
+              "name": "last",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Reads and sets whether this is the last page, without a total.",
+              "reflects": true,
+              "attribute": "last"
+            }
+          ],
+          "events": [
+            {
+              "name": "page-change",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "A reader asked for a page by pressing a button; `detail.page` is the page asked for. It bubbles. Links send no event."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "pagination",
+              "description": "The whole part (data-piece)."
+            },
+            {
+              "name": "range",
+              "description": "The words that say which records are shown."
+            },
+            {
+              "name": "previous",
+              "description": "Previous."
+            },
+            {
+              "name": "next",
+              "description": "Next."
+            },
+            {
+              "name": "page",
+              "description": "A page number."
+            },
+            {
+              "name": "gap",
+              "description": "The sign for numbers left out."
             }
           ],
           "x-webeverything": {
@@ -4891,66 +6642,37 @@
             "traits": [
               {
                 "name": "withRangeLabel",
-                "description": "Surfaces the slice as a 'showing 21-40 of 500' result-range label. Requires a known total -> offset/page protocol only.",
+                "description": "The range of the records shown, such as '21-40 of 500'; without a total only '21-40' or 'from 41'.",
                 "intentDimension": "rangeLabel"
               },
               {
-                "name": "withPageSizeSelect",
-                "description": "Adds a page-size selector (e.g. 10 / 25 / 50 / 100). Recommended options and persistence pending #060.",
+                "name": "withPageNumbers",
+                "description": "Page numbers with shortening, when the total is known (`numbered`).",
                 "intentDimension": "page"
               },
               {
-                "name": "withAutoAdvance",
-                "description": "Turns append into infinite scroll by fetching the next slice at an IntersectionObserver scroll sentinel (advance:auto).",
-                "intentDimension": "advance"
-              },
-              {
                 "name": "withUrlSync",
-                "description": "Reflects the active page in a shareable, back-button-restorable ?page=n URL via the History API.",
+                "description": "With `param`, the controls are links to an address for each page.",
                 "intentDimension": "urlSync"
               }
             ],
             "webStandards": {
               "paginationNavLandmark": {
                 "status": "W3C WAI-ARIA APG",
-                "pattern": "Pagination controls wrapped in a `<nav aria-label=\"pagination\">` landmark; the active page link marked `aria-current=\"page\"`",
-                "adoption": "PaginationBehavior renders the nav landmark and projects the active page as aria-current='page'; each landmark gets a unique label when more than one exists",
+                "pattern": "Pagination controls in a navigation landmark with a name of its own",
+                "adoption": "The part is a navigation landmark named by `label`",
                 "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/landmark-regions/"
               },
               "ariaCurrent": {
                 "status": "WAI-ARIA 1.1",
-                "pattern": "aria-current='page' marks the active page within the pagination nav",
-                "adoption": "Set on the active page link; the companion sortDirection->aria-sort projection on table headers is deferred to the grid block",
+                "pattern": "aria-current='page' marks the current page number",
+                "adoption": "Set on the current number when the part has numbers",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-current"
-              },
-              "historyApi": {
-                "status": "Baseline 2020",
-                "pattern": "pushState/popstate/scrollRestoration sync ?page=n to a shareable, back-button-restorable URL",
-                "adoption": "The native-first baseline for urlSync='query-param'; the active page is a self-canonical ?page=n and restores on back/forward",
-                "reference": "https://developer.mozilla.org/en-US/docs/Web/API/History/pushState"
-              },
-              "navigationApi": {
-                "status": "Baseline 2026",
-                "pattern": "A single navigate event intercepts same-origin same-document navigations",
-                "adoption": "Progressive enhancement over the History API baseline — used when available, never required",
-                "reference": "https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API"
-              },
-              "crossDocumentViewTransitions": {
-                "status": "Progressive enhancement",
-                "pattern": "@view-transition { navigation: auto; } animates full-page navigation between server-rendered ?page=n pages with zero JS",
-                "adoption": "The MPA/server-rendered branch opts in via the CSS rule on both pages; no script required",
-                "reference": "https://developer.chrome.com/docs/web-platform/view-transitions/cross-document"
-              },
-              "intersectionObserver": {
-                "status": "Baseline",
-                "pattern": "A scroll sentinel observed by IntersectionObserver requests the next slice at the scroll boundary",
-                "adoption": "Wires advance:auto (append + auto = infinite scroll); rendering delegates to Windowed Collection, lifecycle to Loader",
-                "reference": "https://developer.mozilla.org/en-US/docs/Web/API/IntersectionObserver"
               },
               "selfCanonicalUrls": {
                 "status": "Google Search Central",
-                "pattern": "Each page is its own unique self-referencing canonical ?page=n; rel=next/prev is deprecated (2019) and never emitted as primary machinery",
-                "adoption": "Server-rendered <a href> page links are the indexable default; load-more/auto content provides a crawlable paginated path alongside the interactive UI",
+                "pattern": "Each page has its own address, which names itself as canonical",
+                "adoption": "With `param` the controls are links to the address of each page",
                 "reference": "https://developers.google.com/search/docs/specialty/ecommerce/pagination-and-incremental-page-loading"
               }
             },
@@ -4962,18 +6684,10 @@
       "exports": [
         {
           "kind": "js",
-          "name": "PaginationModule",
+          "name": "PaginationElement",
           "declaration": {
-            "name": "PaginationModule",
-            "module": "@frontierui/blocks/renderers/pagination/index.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "PaginationBehavior",
-          "declaration": {
-            "name": "PaginationBehavior",
-            "module": "@frontierui/blocks/renderers/pagination/index.ts"
+            "name": "PaginationElement",
+            "module": "@frontierui/blocks/pagination/index.ts"
           }
         },
         {
@@ -4981,7 +6695,7 @@
           "name": "registerPagination",
           "declaration": {
             "name": "registerPagination",
-            "module": "@frontierui/blocks/renderers/pagination/index.ts"
+            "module": "@frontierui/blocks/pagination/index.ts"
           }
         }
       ]
@@ -5356,6 +7070,92 @@
     },
     {
       "kind": "javascript-module",
+      "path": "@frontierui/blocks/press-area/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "PressAreaElement",
+          "description": "A larger area to press round the page's own small link or button, such as a number in a sentence, a table cell or a row. Nothing moves for it, it never lies over anything else that can be pressed, and the link stays the link. The page's rules PA-1 to PA-9 hold.",
+          "customElement": true,
+          "tagName": "we-press-area",
+          "attributes": [
+            {
+              "name": "size",
+              "type": {
+                "text": "number"
+              },
+              "description": "The least width and height of the area, in CSS pixels. What is no number counts as not set.",
+              "default": "44"
+            },
+            {
+              "name": "row",
+              "type": {
+                "text": "string"
+              },
+              "description": "The area is the whole row. With no value only where the device's main pointer is coarse (touch); `always` for every pointer."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "size",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "The least width and height of the area, in CSS pixels."
+            },
+            {
+              "kind": "field",
+              "name": "row",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "As the attribute: nothing for no row, an empty text for a row only where the device's main pointer is coarse (touch), `always` for every pointer."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The page's own link or button, one of them. The part makes none and changes neither."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "targetSize": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 2.5.8 Target Size (Minimum) and 2.5.5 Target Size (Enhanced)",
+                "usage": "Under 24 by 24 CSS pixels the developer is told; the default size is 44.",
+                "reference": "https://www.w3.org/TR/WCAG22/#target-size-minimum"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "PressAreaElement",
+          "declaration": {
+            "name": "PressAreaElement",
+            "module": "@frontierui/blocks/press-area/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerPressArea",
+          "declaration": {
+            "name": "registerPressArea",
+            "module": "@frontierui/blocks/press-area/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
       "path": "@frontierui/blocks/progress/index.ts",
       "declarations": [
         {
@@ -5505,39 +7305,66 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "RadioGroup",
-          "description": "Native-first over a `<input type=\"radio\">` group sharing a `name`: single-select among mutually-exclusive choices. Realizes the `selection` intent (model: single) and composes `focus-delegation` (roving — arrow keys move AND select within the group, the group is a single Tab stop). Native exclusivity comes free from the shared `name`; a `<fieldset>` + `<legend>` names the group. Zero JS for the standard case. Sliced from #468 (form-control inventory).",
+          "name": "RadioGroupElement",
+          "description": "A field for choosing one of a few choices that need a sentence each: the platform's own radio buttons under one label, with help, an error and, for each choice, words of help (not built yet). The page's rules RG-1 to RG-7 hold. It realizes the Selection Intent (model: single, not deselectable) and composes Focus Delegation (roving: the group is one stop for Tab, the arrow keys move and choose). Plain radio buttons that share a name in a <fieldset> need no script. Sliced from #468 (form-control inventory).",
+          "customElement": true,
+          "tagName": "we-radio-group",
           "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the group, seen above or beside the choices."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the choices and told as the description of the group."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
             {
               "name": "name",
               "type": {
                 "text": "string"
               },
-              "description": "Shared `name` across the `<input type=\"radio\">` group — native exclusivity comes free from it."
+              "description": "The name a form sends the value under."
             },
             {
               "name": "value",
               "type": {
                 "text": "string"
               },
-              "description": "The selected option’s value among the mutually-exclusive choices.",
-              "fieldName": "value"
-            },
-            {
-              "name": "disabled",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "Disables the whole group.",
-              "default": "false"
+              "description": "The value the group starts with; without it, the option marked selected, else nothing is on."
             },
             {
               "name": "required",
               "type": {
                 "text": "boolean"
               },
-              "description": "Requires a selection for native constraint validation.",
-              "default": "false"
+              "description": "One of the choices must be on."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
             }
           ],
           "members": [
@@ -5546,22 +7373,74 @@
               "name": "value",
               "privacy": "public",
               "type": {
-                "text": "string"
+                "text": "string | null"
               },
-              "description": "Gets or sets the selected value; arrow keys move selection (and focus) within the single Tab stop (roving).",
-              "reflects": true,
-              "attribute": "value"
+              "description": "The value of the choice that is on, or nothing. Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "options",
+              "privacy": "public",
+              "type": {
+                "text": "{ value: string; label: string; disabled?: boolean; group?: string; help?: string }[]"
+              },
+              "description": "The choices. It wins over the page's own options."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            },
+            {
+              "kind": "method",
+              "name": "focus",
+              "privacy": "public",
+              "description": "Moves the focus to the choice that is on, or without one to the first that isn't off."
             }
           ],
           "slots": [
             {
               "name": "",
-              "description": "The radio options (default slot); a `<fieldset>`/`<legend>` names the group."
+              "description": "The page's own option and optgroup elements; an option may carry data-help. They stay where they are and are neither seen nor told; the group copies them."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader chose."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader's choice is done."
             }
           ],
           "x-webeverything": {
             "implementsIntent": "selection",
             "composesIntents": [
+              "selection",
               "focus-delegation"
             ],
             "webStandards": {
@@ -5578,9 +7457,9 @@
       "exports": [
         {
           "kind": "js",
-          "name": "RadioGroup",
+          "name": "RadioGroupElement",
           "declaration": {
-            "name": "RadioGroup",
+            "name": "RadioGroupElement",
             "module": "@frontierui/blocks/radio-group/index.ts"
           }
         }
@@ -5788,6 +7667,15 @@
                 "text": "readonly unknown[]"
               },
               "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            },
+            {
+              "kind": "field",
+              "name": "links",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (object | string | false | null)[]"
+              },
+              "description": "One link per record, at the same places: a view link object, an address, null or false."
             }
           ],
           "x-webeverything": {
@@ -6326,14 +8214,14 @@
               "type": {
                 "text": "string"
               },
-              "description": "On we-record-row. A plain address for the title."
+              "description": "On row and tile: a plain address, for the title of a row or the value of a tile."
             },
             {
               "name": "link-refused",
               "type": {
                 "text": "boolean"
               },
-              "description": "On we-record-row. The host refused the link."
+              "description": "On row and tile: the host refused the link."
             },
             {
               "name": "action",
@@ -6362,6 +8250,13 @@
                 "text": "string"
               },
               "description": "On we-record-row. What the action acts on, for its name. Without it, the title."
+            },
+            {
+              "name": "current",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On we-record-row. The row whose detail stands beside the list (RL-17). The text false means not current; any other text, and none, means current."
             },
             {
               "name": "at",
@@ -6395,12 +8290,21 @@
           "members": [
             {
               "kind": "field",
+              "name": "current",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On we-record-row. Whether the row is the current one (RL-17), written back to the attribute, which is taken away when false."
+            },
+            {
+              "kind": "field",
               "name": "link",
               "privacy": "public",
               "type": {
                 "text": "object | string | false | null"
               },
-              "description": "On we-record-row. A view link object, an address, null or false."
+              "description": "On row and tile: a view link object, an address, null or false."
             },
             {
               "kind": "field",
@@ -6437,7 +8341,7 @@
             },
             {
               "name": "note",
-              "description": "On we-record-row. The page's own element, instead of the note text (RL-14)."
+              "description": "On row and tile: the page's own element, instead of the note text (RL-14, RL-16)."
             },
             {
               "name": "state",
@@ -6565,6 +8469,20 @@
               "description": "On row and tile: neutral, info, success, warning or error."
             },
             {
+              "name": "href",
+              "type": {
+                "text": "string"
+              },
+              "description": "On row and tile: a plain address, for the title of a row or the value of a tile."
+            },
+            {
+              "name": "link-refused",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "On row and tile: the host refused the link."
+            },
+            {
               "name": "value",
               "type": {
                 "text": "string"
@@ -6573,6 +8491,15 @@
             }
           ],
           "members": [
+            {
+              "kind": "field",
+              "name": "link",
+              "privacy": "public",
+              "type": {
+                "text": "object | string | false | null"
+              },
+              "description": "On row and tile: a view link object, an address, null or false."
+            },
             {
               "kind": "field",
               "name": "absence",
@@ -6590,6 +8517,12 @@
                 "text": "object"
               },
               "description": "On we-record-tile. The used, of and missing counts of a figure."
+            }
+          ],
+          "slots": [
+            {
+              "name": "note",
+              "description": "On row and tile: the page's own element, instead of the note text (RL-14, RL-16)."
             }
           ]
         },
@@ -6728,6 +8661,263 @@
           "declaration": {
             "name": "registerRecordList",
             "module": "@frontierui/blocks/record-list/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/record-range/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RecordRangeElement",
+          "description": "A read-only figure of ranges on one scale, one row for each record: low to high, with an optional middle and one mark for all rows. Every value it draws can also be read as text. The shared record value rules are on the Record Table page.",
+          "customElement": true,
+          "tagName": "we-record-range",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the figure. Required."
+            },
+            {
+              "name": "kind",
+              "type": {
+                "text": "string"
+              },
+              "description": "number (default), date or time."
+            },
+            {
+              "name": "unit",
+              "type": {
+                "text": "string"
+              },
+              "description": "The unit written after numbers."
+            },
+            {
+              "name": "duration",
+              "type": {
+                "text": "string"
+              },
+              "description": "Values are seconds, written as largest, two or clock."
+            },
+            {
+              "name": "zone",
+              "type": {
+                "text": "string"
+              },
+              "description": "The IANA time zone of dates and times. Without it the reader's zone."
+            },
+            {
+              "name": "scale",
+              "type": {
+                "text": "string"
+              },
+              "description": "log for numbers and durations above zero. Without it the scale is even."
+            },
+            {
+              "name": "min",
+              "type": {
+                "text": "string"
+              },
+              "description": "Where the scale starts. With dates and times also now."
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "string"
+              },
+              "description": "Where the scale ends. With dates and times also now."
+            },
+            {
+              "name": "mark",
+              "type": {
+                "text": "string"
+              },
+              "description": "One line through all rows. With dates and times also now."
+            },
+            {
+              "name": "mark-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the mark."
+            },
+            {
+              "name": "low-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the low end is called. Without it the part uses its own words."
+            },
+            {
+              "name": "middle-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the middle is called."
+            },
+            {
+              "name": "high-label",
+              "type": {
+                "text": "string"
+              },
+              "description": "What the high end is called."
+            },
+            {
+              "name": "caption-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "Hides the name from sight only."
+            },
+            {
+              "name": "empty",
+              "type": {
+                "text": "string"
+              },
+              "description": "What to say when there is no record. Without it the part uses its own words."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "labels",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "One name per record, in the order shown."
+            },
+            {
+              "kind": "field",
+              "name": "lows",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | string | null)[]"
+              },
+              "description": "The low end of each record, at the same places."
+            },
+            {
+              "kind": "field",
+              "name": "highs",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | string | null)[]"
+              },
+              "description": "The high end of each record."
+            },
+            {
+              "kind": "field",
+              "name": "middles",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (number | string | null)[]"
+              },
+              "description": "Optional. The middle of each record."
+            },
+            {
+              "kind": "field",
+              "name": "tones",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "neutral, info, success, warning or error."
+            },
+            {
+              "kind": "field",
+              "name": "notes",
+              "privacy": "public",
+              "type": {
+                "text": "readonly (string | null)[]"
+              },
+              "description": "A short note per record."
+            },
+            {
+              "kind": "field",
+              "name": "absences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a value is missing: one entry per record, or a list of three. An entry may carry words in text."
+            },
+            {
+              "kind": "field",
+              "name": "labelAbsences",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Why a label is missing."
+            },
+            {
+              "kind": "field",
+              "name": "coverage",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "The used, of and missing counts of a record."
+            },
+            {
+              "kind": "field",
+              "name": "links",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. The link of each record, carried by its name."
+            },
+            {
+              "kind": "field",
+              "name": "keys",
+              "privacy": "public",
+              "type": {
+                "text": "readonly unknown[]"
+              },
+              "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "nonTextContent": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.1.1 Non-text Content and 1.4.1 Use of Color",
+                "usage": "The drawing is hidden from assistive technology and the same figures are written in each row",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              },
+              "reflow": {
+                "status": "W3C Recommendation",
+                "pattern": "WCAG 2.2 1.4.10 Reflow",
+                "usage": "In a narrow box the words of a row stand over its band and nothing scrolls sideways",
+                "reference": "https://www.w3.org/TR/WCAG22/"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RecordRangeElement",
+          "declaration": {
+            "name": "RecordRangeElement",
+            "module": "@frontierui/blocks/record-range/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRecordRange",
+          "declaration": {
+            "name": "registerRecordRange",
+            "module": "@frontierui/blocks/record-range/index.ts"
           }
         }
       ]
@@ -7093,6 +9283,13 @@
                 "text": "string"
               },
               "description": "What to say when there is no cell. Without it the part uses its own words."
+            },
+            {
+              "name": "said-beside",
+              "type": {
+                "text": "string"
+              },
+              "description": "The id of an element beside the strip whose words say all that the strip says. While it is there, seen and told, the strip is hidden from assistive technology (MT-12, MT-13)."
             }
           ],
           "members": [
@@ -7761,6 +9958,157 @@
           "declaration": {
             "name": "registerRecordTrend",
             "module": "@frontierui/blocks/record-trend/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/relative-time/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "RelativeTimeElement",
+          "description": "A time said by how far it is from now, such as \"4 min. ago\", that stays right by itself, says nothing to assistive technology when it changes, and keeps the exact time in reach. The page's rules RE-1 to RE-8 hold.",
+          "customElement": true,
+          "tagName": "we-relative-time",
+          "attributes": [
+            {
+              "name": "datetime",
+              "type": {
+                "text": "string"
+              },
+              "description": "The moment, a date and time with its zone (Z or an offset). Any other text is no moment."
+            },
+            {
+              "name": "full",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The exact time is seen beside the words, with the day when it is not today."
+            },
+            {
+              "name": "length",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The time between the moment and now alone, for the middle of a sentence."
+            },
+            {
+              "name": "past",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The moment has been: one that lies ahead shows as now."
+            },
+            {
+              "name": "from",
+              "type": {
+                "text": "string"
+              },
+              "description": "A moment to count from instead of now; the words then stand still."
+            },
+            {
+              "name": "zone",
+              "type": {
+                "text": "string"
+              },
+              "description": "The IANA time zone of the exact time. Without it, the reader's zone."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "dateTime",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute datetime."
+            },
+            {
+              "kind": "field",
+              "name": "full",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute full."
+            },
+            {
+              "kind": "field",
+              "name": "length",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute length."
+            },
+            {
+              "kind": "field",
+              "name": "past",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute past."
+            },
+            {
+              "kind": "field",
+              "name": "from",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute from."
+            },
+            {
+              "kind": "field",
+              "name": "zone",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute zone."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The time in words that is seen without script, and that stays where datetime is no moment."
+            }
+          ],
+          "x-webeverything": {
+            "webStandards": {
+              "timeElement": {
+                "usage": "The moment is carried by the platform's time element.",
+                "reference": "https://html.spec.whatwg.org/multipage/text-level-semantics.html#the-time-element"
+              },
+              "relativeTimeFormat": {
+                "usage": "The words are the platform's own relative time in the reader's language.",
+                "reference": "https://tc39.es/ecma402/#relativetimeformat-objects"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "RelativeTimeElement",
+          "declaration": {
+            "name": "RelativeTimeElement",
+            "module": "@frontierui/blocks/relative-time/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerRelativeTime",
+          "declaration": {
+            "name": "registerRelativeTime",
+            "module": "@frontierui/blocks/relative-time/index.ts"
           }
         }
       ]
@@ -8810,20 +11158,51 @@
         {
           "kind": "class",
           "name": "SectionedNavElement",
-          "description": "Sectioned-disclosure navigation panel: collapsible section heads (W3C APG Disclosure Navigation) over link lists — the sectioned counterpart of the flat nav-list block. Click toggles a section, Escape collapses the focused one, and the active link carries aria-current. Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C). Packaged as the persistent light-DOM `<we-sectioned-nav>` custom element (#1616, B-mechanism per block-standard §7) whose reactive `config` property re-renders the nav; the headless nav:section trait stays attachable to author markup.",
+          "description": "A navigation in sections: one named navigation landmark, links under heads that the reader opens and closes (W3C APG Disclosure Navigation), and the present page marked. The links are the platform's. The sectioned counterpart of the flat nav-list block. The page's rules SN-1 to SN-7 are for we-sectioned-nav; the built part is still to be changed to them.",
+          "customElement": true,
+          "tagName": "we-sectioned-nav",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the navigation landmark."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "sections",
+              "privacy": "public",
+              "type": {
+                "text": "{ id: string; label?: string; open?: boolean; links: { label: string; href?: string; current?: boolean; note?: string }[] }[]"
+              },
+              "description": "The sections and their links, in order. Words are text, never HTML. open counts when a section first comes; current marks the present page."
+            }
+          ],
+          "events": [
+            {
+              "name": "section-toggle",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The reader opened or closed a section. Bubbles, can't be cancelled, sent after the section has turned over."
+            }
+          ],
           "x-webeverything": {
             "implementsIntent": "navigation",
             "webStandards": {
               "disclosureNavigation": {
                 "status": "W3C APG Pattern",
-                "pattern": "Disclosure Navigation Menu — section heads expose aria-expanded + aria-controls over collapsible link lists",
-                "adoption": "Each section head is a button with aria-expanded/aria-controls; Escape collapses the focused section",
+                "pattern": "Disclosure Navigation Menu: each head is a button that says whether its section of links is open",
+                "adoption": "The heads are buttons with aria-expanded; Escape is left to the page (SN-4)",
                 "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/examples/disclosure-navigation/"
               },
               "ariaCurrent": {
                 "status": "WAI-ARIA 1.1",
-                "pattern": "aria-current='page' marks the link for the current page",
-                "adoption": "The current link in a section carries aria-current='page'",
+                "pattern": "aria-current='page' marks the link for the present page",
+                "adoption": "At most one link carries aria-current='page' (SN-5)",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-current"
               }
             },
@@ -8846,38 +11225,6 @@
           "name": "registerSectionedNav",
           "declaration": {
             "name": "registerSectionedNav",
-            "module": "@frontierui/blocks/sectioned-nav/index.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "createSectionedNav",
-          "declaration": {
-            "name": "createSectionedNav",
-            "module": "@frontierui/blocks/sectioned-nav/index.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "mountSectionedNav",
-          "declaration": {
-            "name": "mountSectionedNav",
-            "module": "@frontierui/blocks/sectioned-nav/index.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "mountSectionedNavLight",
-          "declaration": {
-            "name": "mountSectionedNavLight",
-            "module": "@frontierui/blocks/sectioned-nav/index.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "mountInDocument",
-          "declaration": {
-            "name": "mountInDocument",
             "module": "@frontierui/blocks/sectioned-nav/index.ts"
           }
         }
@@ -9218,15 +11565,66 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Slider",
-          "description": "A control for selecting a numeric value — or a min–max range — along a track. It realizes the Selection Intent's range variant (SelectionVariant = 'boolean' | 'item' | 'range'), which no block delivered before. Native-first by construction: a single-thumb slider IS <input type=\"range\">, so the block's job is only the enhancements the native control cannot express alone — a dual-thumb (from–to) range, rich ticks and labelled marks, and locale-aware value formatting (units, number format) surfaced through aria-valuetext. It composes the Selection Intent (variant=range, constraints.min/max), the Input Intent (pointer drag vs keyboard vs touch modality), and the Locale / Translation intents (value formatting). Native stays the baseline; a custom track/thumb is used only when the native element is ruled out.",
+          "name": "SliderElement",
+          "description": "A field for choosing a number by its place along a line: the platform's own <input type=\"range\"> with a label, help, an error and the page's words for the value. The page's rules SL-1 to SL-7 hold for this one thumb. It realizes the Selection Intent's range variant and composes the Input, Locale and Translation intents. A dual-thumb (from-to) range, marks along the line and an upright slider are a draft without rules.",
+          "customElement": true,
+          "tagName": "we-slider",
           "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen above or beside it."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "value-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The words for the value are only told, not seen."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "number"
+              },
+              "description": "The value the slider starts with; without it, the middle."
+            },
             {
               "name": "min",
               "type": {
                 "text": "number"
               },
-              "description": "Lower bound of the track (composed Selection Intent `constraints.min`).",
+              "description": "The lowest value allowed; also where the steps start.",
               "default": "0"
             },
             {
@@ -9234,7 +11632,7 @@
               "type": {
                 "text": "number"
               },
-              "description": "Upper bound of the track (`constraints.max`).",
+              "description": "The highest value allowed.",
               "default": "100"
             },
             {
@@ -9242,32 +11640,15 @@
               "type": {
                 "text": "number"
               },
-              "description": "Granularity of value changes along the track.",
+              "description": "The distance between two allowed values.",
               "default": "1"
-            },
-            {
-              "name": "value",
-              "type": {
-                "text": "number | [number, number]"
-              },
-              "description": "The current value — a single number, or a `[from, to]` pair for a dual-thumb range.",
-              "fieldName": "value"
-            },
-            {
-              "name": "range",
-              "type": {
-                "text": "boolean"
-              },
-              "description": "Dual-thumb from–to range mode (the Selection range variant native `<input type=\"range\">` cannot express alone).",
-              "default": "false"
             },
             {
               "name": "disabled",
               "type": {
                 "text": "boolean"
               },
-              "description": "Disables the control.",
-              "default": "false"
+              "description": "The platform's disabled: not sent, takes no focus."
             }
           ],
           "members": [
@@ -9276,20 +11657,86 @@
               "name": "value",
               "privacy": "public",
               "type": {
-                "text": "number | [number, number]"
+                "text": "number"
               },
-              "description": "Gets or sets the value; arrow/Home/End follow the APG slider keyboard model.",
-              "reflects": true,
-              "attribute": "value"
+              "description": "The number that is on, never empty. Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "min",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "The attribute min. Setting it sends no event.",
+              "default": "0"
+            },
+            {
+              "kind": "field",
+              "name": "max",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "The attribute max. Setting it sends no event.",
+              "default": "100"
+            },
+            {
+              "kind": "field",
+              "name": "step",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "The attribute step. Setting it sends no event.",
+              "default": "1"
             },
             {
               "kind": "field",
               "name": "valueText",
               "privacy": "public",
               "type": {
-                "text": "string"
+                "text": "string | ((value: number) => string) | null"
               },
-              "description": "Locale-aware formatted value surfaced through `aria-valuetext` (units, number format)."
+              "description": "The words for the value, a text or a function from the value to a text; `null` takes them away, and the number is told again. Setting it, also to the same function, asks for the words again."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: each value on the way."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader let go or pressed a key."
             }
           ],
           "x-webeverything": {
@@ -9314,9 +11761,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Slider",
+          "name": "SliderElement",
           "declaration": {
-            "name": "Slider",
+            "name": "SliderElement",
+            "module": "@frontierui/blocks/slider/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerSlider",
+          "declaration": {
+            "name": "registerSlider",
             "module": "@frontierui/blocks/slider/index.ts"
           }
         }
@@ -9329,12 +11784,12 @@
         {
           "kind": "class",
           "name": "renderStatusIndicator",
-          "description": "Reference render for the Status Indicator intent (#354), the visual member of the Web Lifecycle protocol. `renderStatusIndicator` projects an entity's current lifecycle state onto a semantic status token across the intent's `tone` (neutral|info|progress|positive|caution|critical), `shape` (badge|pill|dot|text), and `affordance` (display-only|actionable) dimensions. It owns the display, not the rules: tone maps to a theme token (never a bespoke hex), the label text carries the state (never colour-only), and `role=\"status\"` marks the standing indicator while a transition announcement composes the Live Region Status intent. Ships an element form and a string form (`statusIndicatorHTML`) for table/innerHTML contexts.",
+          "description": "Reference render for the Status Indicator intent (#354), the visual member of the Web Lifecycle protocol. `renderStatusIndicator` projects an entity's current lifecycle state onto a semantic status token across the intent's `tone` (neutral|info|progress|positive|caution|critical), `shape` (badge|pill|dot|text), and `affordance` (display-only|actionable) dimensions. It owns the display, not the rules: tone maps to a theme token (never a bespoke hex), the label text carries the state (never colour-only). A state that just stands there is not announced; only a change is, by the live region of the Live Region Status intent. A state without moves is a Badge. Ships an element form and a string form (`statusIndicatorHTML`) for table/innerHTML contexts.",
           "x-webeverything": {
             "implementsIntent": "status-indicator",
             "webStandards": {
               "ariaStatusRegion": {
-                "usage": "Projects an entity’s lifecycle status as a labelled badge; status changes are surfaced through a `role=\"status\"` live region.",
+                "usage": "Projects an entity’s lifecycle status as a labelled badge; only a change of status is announced, through a `role=\"status\"` live region.",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Roles/status_role"
               }
             },
@@ -9364,54 +11819,269 @@
     },
     {
       "kind": "javascript-module",
-      "path": "@frontierui/blocks/stepper/StepperElement.ts",
+      "path": "@frontierui/blocks/status-line/index.ts",
+      "declarations": [
+        {
+          "kind": "class",
+          "name": "StatusLineElement",
+          "description": "A line of status that is seen on the page and said once, politely, when it changes: not at the first drawing, not again when the page is drawn anew, and on request not while the reader is busy. The page's rules LS-1 to LS-10 hold. It says its words through the shared region of the Live Region Status Intent.",
+          "customElement": true,
+          "tagName": "we-status-line",
+          "attributes": [
+            {
+              "name": "text",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words seen. Without it, the words inside the tag are the text."
+            },
+            {
+              "name": "say",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words for the voice. With it, only a change of these words is said; empty, nothing is said."
+            },
+            {
+              "name": "say-first",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The first words are said too."
+            },
+            {
+              "name": "key",
+              "type": {
+                "text": "string"
+              },
+              "description": "The same for a line that the page builds anew, so that it takes over what the last one had said."
+            },
+            {
+              "name": "wait",
+              "type": {
+                "text": "'idle'"
+              },
+              "description": "With idle, the words are said when the reader has rested for a second, and after 30 seconds all the same."
+            },
+            {
+              "name": "keep-room",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The line keeps its room while it has no text."
+            },
+            {
+              "name": "tone",
+              "type": {
+                "text": "string"
+              },
+              "description": "neutral, info, success, warning or error: the shared sign of that tone is drawn beside the words. Any other word gives no tone and one warning."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "text",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The words seen, as the attribute text."
+            },
+            {
+              "kind": "field",
+              "name": "say",
+              "privacy": "public",
+              "type": {
+                "text": "string | null"
+              },
+              "description": "The words for the voice; nothing: the text is said."
+            },
+            {
+              "kind": "field",
+              "name": "sayFirst",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute say-first."
+            },
+            {
+              "kind": "field",
+              "name": "key",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute key."
+            },
+            {
+              "kind": "field",
+              "name": "wait",
+              "privacy": "public",
+              "type": {
+                "text": "'' | 'idle'"
+              },
+              "description": "The attribute wait."
+            },
+            {
+              "kind": "field",
+              "name": "keepRoom",
+              "privacy": "public",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The attribute keep-room."
+            },
+            {
+              "kind": "field",
+              "name": "tone",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The attribute tone."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "Words that are seen without script, and that are the text when the attribute text is absent."
+            }
+          ],
+          "events": [
+            {
+              "name": "statuschange",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Sent when words are to be said, to the shared region of the Live Region Status intent: detail.kind is count, detail.message the words, detail.tag a name of the line's own, detail.lang the nearest lang of the line, where it has one. It bubbles and can be cancelled; a region that takes it cancels it."
+            }
+          ],
+          "x-webeverything": {
+            "implementsIntent": "live-region-status",
+            "composesIntents": [
+              "live-region-status"
+            ],
+            "webStandards": {
+              "statusMessages": {
+                "usage": "A status that is not given the focus is told to assistive technology, politely.",
+                "reference": "https://www.w3.org/TR/WCAG22/#status-messages"
+              }
+            },
+            "blockType": "Component",
+            "status": "draft"
+          }
+        }
+      ],
+      "exports": [
+        {
+          "kind": "js",
+          "name": "StatusLineElement",
+          "declaration": {
+            "name": "StatusLineElement",
+            "module": "@frontierui/blocks/status-line/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerStatusLine",
+          "declaration": {
+            "name": "registerStatusLine",
+            "module": "@frontierui/blocks/status-line/index.ts"
+          }
+        }
+      ]
+    },
+    {
+      "kind": "javascript-module",
+      "path": "@frontierui/blocks/stepper/index.ts",
       "declarations": [
         {
           "kind": "class",
           "name": "StepperElement",
-          "description": "Linear, locked-progression navigation — the Wizard / multi-step-form flow. Realizes the navigation intent's third structure value (`linear`, alongside `lateral`/Tabs and `hierarchical`/Router): a fixed sequence of steps where only the current step is shown, advancing replaces rather than stacks history, and leaving mid-flow can prompt to preserve progress. The block that exercises the navigation intent's `session` persistence value (a step that survives Back/Forward but isn't a fresh shareable link). Reference runtime: `StepperBehavior` (locked progression, `aria-current=\"step\"`, the Step N of M announcement, step-change / step-advance-blocked / flow-complete events); first consumer is the auto-insurance quote wizard (#318).",
+          "description": "The steps of a flow, one at a time, in the page's order. The page's own buttons move, each step is checked before it goes on, and the marks say where the reader is and what is done. This description is that of the `we-stepper` element; `StepperOptions` in `@webeverything/contracts/stepper`, with its live region and `stepLabel`, is a separate, earlier interface.",
+          "customElement": true,
+          "tagName": "we-stepper",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the group that the part is."
+            },
+            {
+              "name": "progression",
+              "type": {
+                "text": "'locked' | 'free'"
+              },
+              "description": "`locked`, the default: on from a step only when it is all right. `free`: any step at any time."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "step",
+              "privacy": "public",
+              "type": {
+                "text": "number"
+              },
+              "description": "Reads and sets the current step, counted from 1. Setting it follows the same rule as the buttons; a number that is no step does nothing and warns."
+            }
+          ],
+          "slots": [
+            {
+              "name": "",
+              "description": "The page's own steps (`data-step`), its buttons (`data-step-next`, `data-step-prev`, `data-step-show`) and its place element (`data-step-place`)."
+            }
+          ],
+          "events": [
+            {
+              "name": "step-request",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Asks the page before the part goes forward, once the fields are all right; `detail.from` and `detail.to`. The page can cancel it to say no. With `progression=\"locked\"` it comes before every move forward, once for a jump over several steps. With `free` it comes only for Next, or for `step` set to the following step; a mark and a jump send none. Going back, and Next on the last step, send none."
+            },
+            {
+              "name": "step-change",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Once, after the new step stands; `detail.from` and `detail.to`."
+            },
+            {
+              "name": "step-blocked",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The part goes no further; `detail.from`, `detail.to` and `detail.reason`, one of `fields`, `page` or `locked`."
+            },
+            {
+              "name": "flow-complete",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "Next on the last step, with the fields of every step all right; once for each press."
+            }
+          ],
+          "cssParts": [
+            {
+              "name": "state",
+              "description": "The part's own word on the mark of a step that is done."
+            }
+          ],
           "x-webeverything": {
             "implementsIntent": "navigation",
-            "traits": [
-              {
-                "name": "withFreeStepNavigation",
-                "description": "Relaxes locked progression so any step may be selected at any time (non-gated flows)",
-                "intentDimension": null
-              },
-              {
-                "name": "withResumableState",
-                "description": "Reflects the current step in the URL so the flow is deep-linkable / resumable",
-                "intentDimension": "persistence"
-              },
-              {
-                "name": "withStepValidation",
-                "description": "Gates advancing on the current step's validity — composes Form validation as the progression gate",
-                "intentDimension": null
-              },
-              {
-                "name": "withOptionalSteps",
-                "description": "Marks steps that may be skipped without blocking completion",
-                "intentDimension": null
-              }
-            ],
             "webStandards": {
               "ariaCurrentStep": {
-                "usage": "The current step's indicator carries aria-current=\"step\"; the step list is an ordered <ol>/<nav> so assistive tech reports position in the sequence",
+                "usage": "The mark of the current step carries aria-current=\"step\"",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-current"
               },
               "multiPageForms": {
-                "usage": "Follows the WAI tutorial for multi-page forms — a labelled step region, a visible progress indicator, and a status message announcing 'Step N of M' on each change",
+                "usage": "Each step is a group named by place and name, after the WAI tutorial for multi-page forms",
                 "reference": "https://www.w3.org/WAI/tutorials/forms/multi-page/"
-              },
-              "navigationAPI": {
-                "usage": "Step advance uses Navigation API navigate with history: 'replace' so the Back button exits the flow rather than walking step-by-step; the resumable variant writes the step index to History state (NavigationHistoryEntry.getState)",
-                "reference": "https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API",
-                "adoption": "Fallback to History API replaceState for Safari <17.2"
-              },
-              "invokerCommands": {
-                "usage": "Next/Back/Go-to-step controls use the commandfor/command pattern",
-                "command": "--step-next / --step-prev / --step-show",
-                "reference": "https://developer.mozilla.org/en-US/docs/Web/API/Invoker_Commands_API"
               }
             },
             "blockType": "Component",
@@ -9425,15 +12095,7 @@
           "name": "StepperElement",
           "declaration": {
             "name": "StepperElement",
-            "module": "@frontierui/blocks/stepper/StepperElement.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "StepperBehavior",
-          "declaration": {
-            "name": "StepperBehavior",
-            "module": "@frontierui/blocks/stepper/StepperElement.ts"
+            "module": "@frontierui/blocks/stepper/index.ts"
           }
         },
         {
@@ -9441,7 +12103,7 @@
           "name": "registerStepper",
           "declaration": {
             "name": "registerStepper",
-            "module": "@frontierui/blocks/stepper/StepperElement.ts"
+            "module": "@frontierui/blocks/stepper/index.ts"
           }
         }
       ]
@@ -9710,6 +12372,429 @@
             "blockType": "Component",
             "status": "draft"
           }
+        },
+        {
+          "kind": "class",
+          "name": "DatePickerElement",
+          "customElement": true,
+          "tagName": "we-date-picker",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen above or beside it."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "The value the field starts with, as the platform's text."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The field must be filled in."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "readonly",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's read-only: sent, can be read and copied."
+            },
+            {
+              "name": "min",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's earliest allowed day or time."
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's latest allowed day or time."
+            },
+            {
+              "name": "step",
+              "type": {
+                "text": "number"
+              },
+              "description": "The platform's distance between two allowed values."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's text for what the field holds, or an empty text. Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed what the field holds."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader's change is done."
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "TimePickerElement",
+          "customElement": true,
+          "tagName": "we-time-picker",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen above or beside it."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "The value the field starts with, as the platform's text."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The field must be filled in."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "readonly",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's read-only: sent, can be read and copied."
+            },
+            {
+              "name": "min",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's earliest allowed day or time."
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's latest allowed day or time."
+            },
+            {
+              "name": "step",
+              "type": {
+                "text": "number"
+              },
+              "description": "The platform's distance between two allowed values."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's text for what the field holds, or an empty text. Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed what the field holds."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader's change is done."
+            }
+          ]
+        },
+        {
+          "kind": "class",
+          "name": "DatetimePickerElement",
+          "customElement": true,
+          "tagName": "we-datetime-picker",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen above or beside it."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
+            {
+              "name": "name",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name a form sends the value under."
+            },
+            {
+              "name": "value",
+              "type": {
+                "text": "string"
+              },
+              "description": "The value the field starts with, as the platform's text."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The field must be filled in."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "readonly",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's read-only: sent, can be read and copied."
+            },
+            {
+              "name": "min",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's earliest allowed day or time."
+            },
+            {
+              "name": "max",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's latest allowed day or time."
+            },
+            {
+              "name": "step",
+              "type": {
+                "text": "number"
+              },
+              "description": "The platform's distance between two allowed values."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "value",
+              "privacy": "public",
+              "type": {
+                "text": "string"
+              },
+              "description": "The platform's text for what the field holds, or an empty text. Setting it sends no event."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
+              "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed what the field holds."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader's change is done."
+            }
+          ]
         }
       ],
       "exports": [

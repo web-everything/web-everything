@@ -1,0 +1,61 @@
+{
+  "id": "copy-button",
+  "tagName": [
+    { "tag": "we-copy-button", "class": "CopyButtonElement" }
+  ],
+  "attributes": [
+    { "name": "value", "type": "string", "description": "The text to copy. It wins over from." },
+    { "name": "from", "type": "string", "description": "The id of an element in the same tree whose text, or value, is copied at the press." },
+    { "name": "label", "type": "string", "description": "The name of the button; without it the part's own word for copying." },
+    { "name": "no-field", "type": "boolean", "description": "A refusal shows no field with the text. About the screen only; it is no protection." },
+    { "name": "copied-label", "type": "string", "description": "The words after a copy that worked." },
+    { "name": "failed-label", "type": "string", "description": "The words after a refusal." },
+    { "name": "empty-label", "type": "string", "description": "The words when there is nothing to copy." },
+    { "name": "field-label", "type": "string", "description": "The name of the field with the text." }
+  ],
+  "properties": [
+    { "name": "value", "type": "string | null", "description": "The text to copy. Setting it does not write the attribute." },
+    { "name": "from", "type": "string | null", "description": "The id of the element to copy from." },
+    { "name": "label", "type": "string | null", "description": "The name of the button." },
+    { "name": "noField", "type": "boolean", "description": "Whether a refusal shows no field." },
+    { "name": "copiedLabel", "type": "string | null", "description": "The words after a copy that worked." },
+    { "name": "failedLabel", "type": "string | null", "description": "The words after a refusal." },
+    { "name": "emptyLabel", "type": "string | null", "description": "The words when there is nothing to copy." },
+    { "name": "fieldLabel", "type": "string | null", "description": "The name of the field." }
+  ],
+  "slots": [],
+  "events": [
+    { "name": "copy-done", "class": "CustomEvent", "description": "After each attempt, with detail.ok. It bubbles, can't be cancelled and does not carry the text." }
+  ],
+  "cssParts": [
+    { "name": "button", "description": "The button." },
+    { "name": "status", "description": "The words beside the button." },
+    { "name": "field", "description": "The field with the text, when the clipboard can't take it." }
+  ],
+  "name": "Copy Button",
+  "implementedBy": "@frontierui/blocks/copy-button/index.ts",
+  "exports": [
+    "CopyButtonElement",
+    "registerCopyButton"
+  ],
+  "status": "draft",
+  "type": "Component",
+  "summary": "A button that copies a text, says in words whether it worked, and, where the browser has no clipboard or refuses, shows the text in a field to copy from. The page's rules CB-1 to CB-8 hold. It realizes the copy-out half of the Data Transfer intent.",
+  "implementsIntent": "data-transfer",
+  "composesIntents": [
+    "data-transfer",
+    "live-region-status"
+  ],
+  "designDecisions": [
+    "A tag of its own on the button's code, because it has words and a field of its own.",
+    "A refusal shows a field with the text selected, in every browser, and never a selection on the page. The exceptions are the page's no-field and a from that names a password field (CB-6): there only words come.",
+    "No clock takes the words away: they stay until the next press, until the focus leaves the button or until the reader presses elsewhere.",
+    "from is read as the value it holds now where it names a field, else as textContent, the same in every browser and without layout; a page that wants other words gives value."
+  ],
+  "webStandards": {
+    "clipboard": {
+      "usage": "navigator.clipboard.writeText. No older way of copying is tried before the field, because its yes is no proof.",
+      "reference": "https://www.w3.org/TR/clipboard-apis/"
+    }
+  }
+}

@@ -2,179 +2,129 @@
   "id": "pagination",
   "attributes": [
     {
-      "name": "page:nav",
-      "type": "boolean",
-      "description": "Behavior selector that attaches PaginationBehavior to the control container, rendering the nav landmark."
-    },
-    {
-      "name": "aria-label",
+      "name": "label",
       "type": "string",
-      "description": "Labels the pagination nav landmark (\"pagination\"); each landmark gets a unique label when more than one exists."
+      "description": "The name of the navigation landmark."
     },
     {
-      "name": "aria-current",
-      "type": "string",
-      "description": "Set to \"page\" on the active page link to mark the current page."
-    },
-    {
-      "name": "data-url-sync",
-      "type": "string",
-      "default": "none",
-      "fieldName": "urlSync",
-      "description": "Selects URL-state sync ('none' | 'query-param'); 'query-param' writes a self-canonical ?page=n via the History API."
-    },
-    {
-      "name": "data-page-mode",
-      "type": "string",
-      "default": "paged",
-      "fieldName": "mode",
-      "description": "Selects the page mode ('paged' | 'append'); append grows the list, paged replaces the slice."
-    },
-    {
-      "name": "data-advance",
-      "type": "string",
-      "default": "manual",
-      "fieldName": "advance",
-      "description": "Selects the advance trigger ('manual' | 'auto'); 'auto' wires an IntersectionObserver scroll sentinel."
-    }
-  ],
-  "properties": [
-    {
-      "name": "mode",
-      "type": "'paged' | 'append'",
-      "reflects": true,
-      "attribute": "data-page-mode",
-      "description": "Gets or sets the page mode — whether advancing replaces the slice (paged) or grows the list (append)."
-    },
-    {
-      "name": "advance",
-      "type": "'manual' | 'auto'",
-      "reflects": true,
-      "attribute": "data-advance",
-      "description": "Gets or sets the advance trigger — next slice requested by click (manual) or automatically at the scroll boundary (auto). Default 'manual'."
-    },
-    {
-      "name": "urlSync",
-      "type": "'none' | 'query-param'",
-      "reflects": true,
-      "attribute": "data-url-sync",
-      "description": "Gets or sets URL-state sync — 'query-param' writes a self-canonical ?page=n URL."
-    },
-    {
-      "name": "rangeLabel",
-      "type": "'none' | 'range'",
-      "description": "Gets or sets the result-range label mode — 'range' surfaces 'showing 21–40 of 500' and requires a known total (offset/page protocol only)."
-    },
-    {
-      "name": "pageIndex",
+      "name": "page",
       "type": "number",
-      "description": "Gets or sets the zero-based active page index in the page-state model."
+      "description": "The page shown, counted from 1."
     },
     {
-      "name": "pageSize",
+      "name": "page-size",
       "type": "number",
-      "description": "Gets or sets the number of items per slice (selector defaults pending #060)."
-    },
-    {
-      "name": "pageCount",
-      "type": "number",
-      "description": "Gets the total number of pages; absent under a cursor protocol (no total)."
+      "description": "The number of records on a page."
     },
     {
       "name": "total",
       "type": "number",
-      "description": "Gets the total item count; absent under a cursor protocol."
+      "description": "The number of records; left out when it is not known."
+    },
+    {
+      "name": "last",
+      "type": "boolean",
+      "description": "Without a total: this is the last page."
+    },
+    {
+      "name": "numbered",
+      "type": "boolean",
+      "description": "Page numbers between Previous and Next, when the total is known."
+    },
+    {
+      "name": "param",
+      "type": "string",
+      "description": "The query parameter for the page. With it the controls are links."
+    }
+  ],
+  "properties": [
+    {
+      "name": "page",
+      "type": "number",
+      "reflects": true,
+      "attribute": "page",
+      "description": "Reads and sets the page shown, counted from 1."
+    },
+    {
+      "name": "pageSize",
+      "type": "number",
+      "reflects": true,
+      "attribute": "page-size",
+      "description": "Reads and sets the number of records on a page."
+    },
+    {
+      "name": "total",
+      "type": "number | null",
+      "reflects": true,
+      "attribute": "total",
+      "description": "Reads and sets the number of records; null when it is not known."
+    },
+    {
+      "name": "last",
+      "type": "boolean",
+      "reflects": true,
+      "attribute": "last",
+      "description": "Reads and sets whether this is the last page, without a total."
     }
   ],
   "element": true,
   "name": "Pagination",
   "status": "active",
   "type": "Module",
-  "summary": "The blocks-layer home for the Collection Operations `page` stage. Renders paged controls inside a `<nav aria-label=\"pagination\">` landmark with `aria-current=\"page\"`, syncs the active page to a shareable self-canonical `?page=n` URL via the History API (Navigation API as enhancement; cross-document View Transitions for zero-JS server-rendered transitions), and wires `advance:auto` to an IntersectionObserver scroll sentinel. Numbered / prev-next / load-more presentations over the orthogonal `pageMode` × `advance` axes; infinite scroll = append + auto, never a peer mode. Ships a consumable `PaginationBehavior` (and a `<page-nav>` element) that mounts the verified renderer, delegates page / load-more clicks, clamps + advances the page state, and emits `pagination-change`; first consumer is the loan-origination pipeline (#317).",
+  "summary": "Previous and next with the range of the records shown, and page numbers with shortening when the total is known. The part changes nothing by itself: a press asks the host for a page with `page-change`, or, with `param`, the controls are links. The paged form of the Collection Operations `page` stage. This description is that of the `we-pagination` element; the Pagination renderer contract (`PaginationOptions`, its example cases and the Pagination Playground) is a separate, earlier interface.",
   "exports": [
-    "PaginationModule",
-    "PaginationBehavior",
+    "PaginationElement",
     "registerPagination"
   ],
   "implementsIntent": "collection-operations",
   "dependsOn": [
     "resource-loader"
   ],
-  "implementedBy": "@frontierui/blocks/renderers/pagination/index.ts",
+  "implementedBy": "@frontierui/blocks/pagination/index.ts",
   "webStandards": {
     "paginationNavLandmark": {
       "status": "W3C WAI-ARIA APG",
-      "pattern": "Pagination controls wrapped in a `<nav aria-label=\"pagination\">` landmark; the active page link marked `aria-current=\"page\"`",
-      "adoption": "PaginationBehavior renders the nav landmark and projects the active page as aria-current='page'; each landmark gets a unique label when more than one exists",
+      "pattern": "Pagination controls in a navigation landmark with a name of its own",
+      "adoption": "The part is a navigation landmark named by `label`",
       "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/landmark-regions/"
     },
     "ariaCurrent": {
       "status": "WAI-ARIA 1.1",
-      "pattern": "aria-current='page' marks the active page within the pagination nav",
-      "adoption": "Set on the active page link; the companion sortDirection->aria-sort projection on table headers is deferred to the grid block",
+      "pattern": "aria-current='page' marks the current page number",
+      "adoption": "Set on the current number when the part has numbers",
       "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-current"
-    },
-    "historyApi": {
-      "status": "Baseline 2020",
-      "pattern": "pushState/popstate/scrollRestoration sync ?page=n to a shareable, back-button-restorable URL",
-      "adoption": "The native-first baseline for urlSync='query-param'; the active page is a self-canonical ?page=n and restores on back/forward",
-      "reference": "https://developer.mozilla.org/en-US/docs/Web/API/History/pushState"
-    },
-    "navigationApi": {
-      "status": "Baseline 2026",
-      "pattern": "A single navigate event intercepts same-origin same-document navigations",
-      "adoption": "Progressive enhancement over the History API baseline — used when available, never required",
-      "reference": "https://developer.mozilla.org/en-US/docs/Web/API/Navigation_API"
-    },
-    "crossDocumentViewTransitions": {
-      "status": "Progressive enhancement",
-      "pattern": "@view-transition { navigation: auto; } animates full-page navigation between server-rendered ?page=n pages with zero JS",
-      "adoption": "The MPA/server-rendered branch opts in via the CSS rule on both pages; no script required",
-      "reference": "https://developer.chrome.com/docs/web-platform/view-transitions/cross-document"
-    },
-    "intersectionObserver": {
-      "status": "Baseline",
-      "pattern": "A scroll sentinel observed by IntersectionObserver requests the next slice at the scroll boundary",
-      "adoption": "Wires advance:auto (append + auto = infinite scroll); rendering delegates to Windowed Collection, lifecycle to Loader",
-      "reference": "https://developer.mozilla.org/en-US/docs/Web/API/IntersectionObserver"
     },
     "selfCanonicalUrls": {
       "status": "Google Search Central",
-      "pattern": "Each page is its own unique self-referencing canonical ?page=n; rel=next/prev is deprecated (2019) and never emitted as primary machinery",
-      "adoption": "Server-rendered <a href> page links are the indexable default; load-more/auto content provides a crawlable paginated path alongside the interactive UI",
+      "pattern": "Each page has its own address, which names itself as canonical",
+      "adoption": "With `param` the controls are links to the address of each page",
       "reference": "https://developers.google.com/search/docs/specialty/ecommerce/pagination-and-incremental-page-loading"
     }
   },
   "designDecisions": {
     "dedicatedBlockOverGrid": {
       "description": "A dedicated pagination block realizing the `page` dimension family, rather than folding it into a broad grid/data-table block",
-      "rationale": "Every concrete renderable in the gap is pagination (nav landmark, aria-current, page-size selector, range label, scroll sentinel). The filter/sort/group rendering home (and the sortDirection->aria-sort projection, a table-header concern) is a separate, larger block tracked independently. Keeps this contract bounded and demonstrable against the verified WAI-ARIA APG pattern."
+      "rationale": "Pagination is a navigation landmark, page controls and a range. The filter, sort and group rendering home (and the sortDirection->aria-sort projection, a table-header concern) is a separate, larger block tracked independently."
     },
-    "pageModeXAdvance": {
-      "description": "Two orthogonal axes — pageMode (paged | append) x advance (manual | auto) — not one coupled `mode` list",
-      "rationale": "Infinite scroll is a derived opt-in (append + auto), not a peer mode. paged + auto is undefined (you do not auto-replace a slice on scroll). Matches the Collection Operations intent vocabulary verbatim.",
-      "default": "paged + manual"
+    "hostSetsThePage": {
+      "description": "A press asks for a page; the host fetches it and sets `page`",
+      "rationale": "So the range never names records that are not there yet."
     },
-    "nativeFirstUrlState": {
-      "description": "History API is the baseline for urlSync; Navigation API and cross-document View Transitions are enhancements",
-      "rationale": "Native-first: the History API has been Baseline since 2020 and covers ?page=n + back/forward + scroll restoration with no library. The Navigation API (Baseline 2026) and zero-JS View Transitions layer on where supported."
-    },
-    "seoLoadBearing": {
-      "description": "urlSync is load-bearing for append modes, not optional polish",
-      "rationale": "Googlebot does not fire user-action JS, so load-more/auto content is not reliably crawlable; append modes are only advisable with query-param URL sync on, else the footer and back button break. Server-rendered self-canonical ?page=n links are the SEO-safe default; rel=next/prev is dead."
+    "linksByParam": {
+      "description": "With `param` the controls are links; without it they are buttons",
+      "rationale": "Following a link is the browser's or the router's, and works with a new tab and with Back."
     },
     "rangeLabelRequiresTotal": {
-      "description": "rangeLabel ('showing 21-40 of 500') and jump-to-page compose only over an offset/page resource protocol",
-      "rationale": "A cursor protocol has no total, so it structurally forces prev-next or load-more and forces rangeLabel off. This cross-layer constraint is inherited from the Custom Pagination resource, not re-modeled here.",
-      "openQuestion": "Recommended page-size options and defaults, and how the range label degrades with no total, are unverified — owned by backlog #060."
+      "description": "Page numbers and the total in the range need a known total",
+      "rationale": "A cursor protocol has no total: the part then shows Previous, Next and the range, and `last` says that there is no further page."
     },
     "contractsOnly": {
-      "description": "This block defines the contract (nav structure, observable events, URL-state and advance strategies); concrete strategy implementations live in Frontier UI",
-      "rationale": "Web Everything is the standard. The block names the registry/strategy seams; competing implementations (a custom URL-state provider, an alternate advance trigger) register against them without changing the contract."
+      "description": "This block defines the contract (tag, attributes, event and names for styling); concrete implementations live in Frontier UI",
+      "rationale": "Web Everything is the standard. Implementations follow the contract and are graded against its cases."
     },
     "focusAfterPageChange": {
-      "description": "Focus and screen-reader announcement after a page change are intentionally unresolved here",
-      "rationale": "The APG landmark + aria-current contract is verified; post-change focus/announcement is an open question tracked in backlog #059 and must not be guessed."
+      "description": "The focus stays on the control that was pressed, and the new place is said once, politely",
+      "rationale": "A reader can go on through the pages without finding the control again; the page decides whether to move the focus into the list."
     }
   },
   "frameworkComparison": {
@@ -183,48 +133,77 @@
         "TanStack Table pagination model (pageIndex/pageSize/pageCount)",
         "React Aria usePagination"
       ],
-      "notes": "TanStack models the page state; React Aria supplies the a11y wiring. We compose both into one declarative block over the intent."
+      "notes": "TanStack models the page state; React Aria supplies the accessibility wiring. Here one tag does both."
     },
     "vue": {
       "patterns": [
         "Vuetify v-pagination",
         "Quasar QPagination"
       ],
-      "notes": "Component-level numbered pagination with aria-current; no built-in cursor/offset protocol coupling."
+      "notes": "Component-level numbered pagination with aria-current."
     },
     "github": {
       "patterns": [
         "Primer Pagination"
       ],
-      "notes": "Server-rendered <a href> numbered links inside a nav landmark — closest to our SEO-safe default."
+      "notes": "Server-rendered <a href> numbered links inside a nav landmark, as the link form here."
     },
     "adobe": {
       "patterns": [
         "React Spectrum (range labels, page-size)"
       ],
-      "notes": "Prior art for the result-range label and page-size selector affordances (defaults pending #060)."
+      "notes": "Prior art for range labels; a choice of page size is not covered by the rules."
     }
   },
   "traits": [
     {
       "name": "withRangeLabel",
-      "description": "Surfaces the slice as a 'showing 21-40 of 500' result-range label. Requires a known total -> offset/page protocol only.",
+      "description": "The range of the records shown, such as '21-40 of 500'; without a total only '21-40' or 'from 41'.",
       "intentDimension": "rangeLabel"
     },
     {
-      "name": "withPageSizeSelect",
-      "description": "Adds a page-size selector (e.g. 10 / 25 / 50 / 100). Recommended options and persistence pending #060.",
+      "name": "withPageNumbers",
+      "description": "Page numbers with shortening, when the total is known (`numbered`).",
       "intentDimension": "page"
     },
     {
-      "name": "withAutoAdvance",
-      "description": "Turns append into infinite scroll by fetching the next slice at an IntersectionObserver scroll sentinel (advance:auto).",
-      "intentDimension": "advance"
+      "name": "withUrlSync",
+      "description": "With `param`, the controls are links to an address for each page.",
+      "intentDimension": "urlSync"
+    }
+  ],
+  "tagName": "we-pagination",
+  "cssParts": [
+    {
+      "name": "pagination",
+      "description": "The whole part (data-piece)."
     },
     {
-      "name": "withUrlSync",
-      "description": "Reflects the active page in a shareable, back-button-restorable ?page=n URL via the History API.",
-      "intentDimension": "urlSync"
+      "name": "range",
+      "description": "The words that say which records are shown."
+    },
+    {
+      "name": "previous",
+      "description": "Previous."
+    },
+    {
+      "name": "next",
+      "description": "Next."
+    },
+    {
+      "name": "page",
+      "description": "A page number."
+    },
+    {
+      "name": "gap",
+      "description": "The sign for numbers left out."
+    }
+  ],
+  "events": [
+    {
+      "name": "page-change",
+      "class": "CustomEvent",
+      "description": "A reader asked for a page by pressing a button; `detail.page` is the page asked for. It bubbles. Links send no event."
     }
   ]
 }

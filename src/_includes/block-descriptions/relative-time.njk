@@ -1,0 +1,66 @@
+<h2>Relative Time — a time that stays right</h2>
+<p>A <strong>relative time</strong> says how far a moment is from now, such as "4 min. ago" or "in 2 hr.", and changes its words by itself as time goes on. It can also give the length between the two alone, for the middle of a sentence. It learns from GitHub's <code>relative-time</code> element, which has the same basis: the words inside the tag for a reader without script, and the platform's own words in the reader's language.</p>
+
+<h3>What a reader always gets</h3>
+<p>Words that are right when they are read, in the page's language, and never "NaN", a dash or an empty place. The exact time is in a tip, and where the page asks for it, seen beside the words.</p>
+
+<h3>On the web</h3>
+<p>The part is <code>we-relative-time</code>. It draws the platform's <code>&lt;time&gt;</code> element with the moment in it. The words inside the tag are the time for a reader without script: the page puts them there.</p>
+
+<h3 id="relative-time-usage">Usage</h3>
+<p>A time in a row:</p>
+{% highlight "html" %}
+<tr><td>Backup</td><td><we-relative-time datetime="2026-12-30T17:41:00Z">12:41</we-relative-time></td></tr>
+{% endhighlight %}
+<p>Where the reader needs the exact time, which a tip does not give to a finger or a keyboard:</p>
+{% highlight "html" %}
+<we-relative-time datetime="2026-12-30T17:41:00Z" full>12:41</we-relative-time>
+{% endhighlight %}
+<p>A length in a sentence:</p>
+{% highlight "html" %}
+<p>This job has not moved for
+  <we-relative-time datetime="2026-12-27T09:00:00Z" length past>some days</we-relative-time>.</p>
+{% endhighlight %}
+<p>A page that shows how things were at an earlier time. The words count from <code>from</code> and stand still:</p>
+{% highlight "html" %}
+<p>As things were on 1 December. Last change:
+  <we-relative-time datetime="2026-11-30T18:00:00Z" from="2026-12-01T00:00:00Z">30 November</we-relative-time></p>
+{% endhighlight %}
+
+<h3 id="relative-time-rules">Rules</h3>
+<p>The rules are for <code>we-relative-time</code>.</p>
+<ul>
+  <li id="re-1"><strong>RE-1 The moment.</strong> <code>datetime</code> is a date and time with its zone (<code>Z</code> or an offset). A blank may stand for the <code>T</code>, and an offset may be written without its colon, as the platform's <code>&lt;time&gt;</code> takes them; small letters don't count. The part reads the text itself: without a zone, a day alone, a day or a time that does not exist (30 February, minute 60, an offset of 24 hours) or no date at all is no moment, also where the platform would take it. The part draws the platform's <code>&lt;time&gt;</code> element with the moment. Where <code>datetime</code> is no moment, the words inside the tag stay and the developer is told; with no words inside, the part says "not known" in the page's language, never a dash, an empty place or "NaN". Without the attribute it does the same, and nothing is told. A <code>datetime</code> that is set, changed or taken away counts.</li>
+  <li id="re-2"><strong>RE-2 The words.</strong> The platform's own (<code>Intl.RelativeTimeFormat</code>, short) in the nearest <code>lang</code>, with one unit, cut and never rounded up: 119 minutes are "1 hr. ago", and 119 minutes ahead are "in 1 hr.". Under a minute either way it is the platform's "now"; else there is always a number ("1 day ago", never "yesterday"). Minutes are used up to 60, hours up to 24, days up to 30. From 30 days on the words are the day itself, with the year when it is another one, in the zone of <a href="#re-5">RE-5</a>.</li>
+  <li id="re-3"><strong>RE-3 It stays right.</strong> While the page is seen, the words change by themselves within a second of the moment when they would be wrong. After a time in the background they are right as soon as the page is told that it is seen again, also a page that comes back by Back. After the computer slept, or its clock was set, they are right within 30 seconds. A new <code>datetime</code> counts at once. Many times on a page change together, 500 without a wait that a reader notices.</li>
+  <li id="re-4"><strong>RE-4 Quietly.</strong> A change of the words is never said by assistive technology, moves no focus, and ends no selection, neither elsewhere nor one that covers the time. The part is no stop for <kbd>Tab</kbd>. It may stand inside a link or a button.</li>
+  <li id="re-5"><strong>RE-5 The full time.</strong> The exact day and time, in the zone that <code>zone</code> names (an IANA name) or else the reader's, is the tip of the time element for a mouse. With a zone name that it does not know, the part uses the reader's zone and says both, as <a href="/blocks/record-table/#rv-12">RV-12</a> says; the note stands in brackets after the time. A tip reaches no finger and no keyboard, so where a reader needs the exact time the page sets <code>full</code>: then both are seen, "4 min. ago, 12:41", with the day when it is not today and the year when it is another one. Where the words are the day itself, it is written once, with the time.</li>
+  <li id="re-6"><strong>RE-6 What it counts from.</strong> <code>from</code> is a moment as in <a href="#re-1">RE-1</a>: the words, the day and the year are then counted from it, and nothing changes by itself. A <code>from</code> that is no moment counts as absent, and the developer is told. <code>past</code> says that the moment has been: a moment that lies ahead, as on a clock that is a little slow, shows "now", never "in 2 min."; one more than a minute ahead shows "now" too and the developer is told once.</li>
+  <li id="re-7"><strong>RE-7 Without script</strong> the words inside the tag are seen. A page that needs the time without script puts it there.</li>
+  <li id="re-8"><strong>RE-8 A length.</strong> With <code>length</code> the part gives the time between the moment and now (or <code>from</code>) alone, for the middle of a sentence: "not moved for 3 days". One unit, cut, in the platform's words for a number with its unit, written out, moving on by itself as <a href="#re-3">RE-3</a> says. Under a minute it is "under a minute" in the page's language. Days go on after 30; no date takes their place. With <code>past</code>, a moment that lies ahead is "under a minute". <code>full</code> adds nothing here, and the developer is told.</li>
+</ul>
+<p>Not covered: a length in two units, weeks, months and years as units, a choice of the longer or narrower words, a moment without a time of day, and an exact time for a finger or a keyboard other than <code>full</code>.</p>
+
+<h3>Web Standards Alignment</h3>
+<we-data-table>
+<table class="data-table">
+  <tr><th>Standard</th><th>Status</th><th>How We Adopt It</th></tr>
+  <tr>
+    <td><a href="https://html.spec.whatwg.org/multipage/text-level-semantics.html#the-time-element">HTML <code>time</code></a></td>
+    <td>HTML Living Standard</td>
+    <td>The moment is carried by the platform's element.</td>
+  </tr>
+  <tr>
+    <td><a href="https://tc39.es/ecma402/#relativetimeformat-objects">ECMA-402 <code>Intl.RelativeTimeFormat</code></a></td>
+    <td>ECMAScript Internationalization API</td>
+    <td>The words are the platform's own, in the reader's language.</td>
+  </tr>
+  <tr>
+    <td><a href="https://www.w3.org/TR/WCAG22/#timing-adjustable">WCAG 2.2</a></td>
+    <td>W3C Recommendation</td>
+    <td>A change of the words takes no focus and is not announced.</td>
+  </tr>
+</table>
+</we-data-table>
+
+<p class="text-sm text-gray-600"><em>Status: draft standard.</em></p>

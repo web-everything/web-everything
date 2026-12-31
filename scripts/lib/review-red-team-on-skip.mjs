@@ -22,12 +22,13 @@ import { fileURLToPath } from 'node:url';
 import { pidExistence, readDrainRedTeamEvidence, readRedTeamStatus, readRecoveryWitness, redTeamStatusDir, withRedTeamStatusClaim,
   readCarriedCheckUnpublished, createCarriedCheckPublisher } from './drain-red-team-evidence.mjs';
 import { latestRedTeamResultPosition, redTeamForHead, redTeamMarker, parseRedTeamComment, redTeamResultCommentForHead, redTeamHoldDecision, isPublishableRedTeamResult } from './red-team-gate.mjs';
-import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly } from './review-red-team-policy.mjs';
+import { NO_WAY_IN, redTeamOwedFor, redTeamCardOnly, finishedWholeRedTeamSeat, wholeRedTeamPass, rowsRecordBreak } from './review-red-team-policy.mjs';
 import { foreignStaleOwnerDead, localPidLive } from './red-team-foreign-host-stale.mjs';
 import { readRedTeamCarry } from './red-team-carry-machine.mjs';
 import { isRealHead, safeErrorText, settleRedTeamSkip, noWayInStillHolds, boundedNotOwedEvidence, isRedTeamNotOwedCauseCode } from './red-team-skip-outcome.mjs';
 import { PreStartDispatchRefusalError } from './main-staleness.mjs';
 import { runGhSync } from './gh-throttle.mjs';
+import { requestOwner, OWN_REQUESTS_ONLY } from './our-account.mjs';
 import { createPolicyClearPublisher, readRedTeamGateSource, readRedTeamRecoveryFact, resolveWeAppId,
   POLICY_CLEAR_HOLD_OWED } from './red-team-check-run.mjs';
 import { publishAttention } from '../operations/needs-you-feed.mjs';
@@ -145,8 +146,8 @@ export function trustedAcceptFailedSource(loopPayload, status, head) {
 const trustedAcceptRetryWitness = w => w?.ok !== false && Array.isArray(w?.seats)
   && w?.markers?.retry === false && Object.hasOwn(w.markers, 'redispatch') && w.markers.redispatch == null
   && trustedAcceptFailedSource(w.newest, w.rawWriter?.parsed, w.head)
-  && failedRedTeamRetry(w.rawWriter.parsed, { failedSeatCount: w.seats.filter(r => !completedRedTeamSeat(r)).length,
-    completedRecorded: w.seats.some(completedRedTeamSeat) });
+  && failedRedTeamRetry(w.rawWriter.parsed, { failedSeatCount: w.seats.filter(r => !finishedWholeRedTeamSeat(r)).length,
+    completedRecorded: Boolean(wholeRedTeamPass(w.seats)) });
 
 /** Called after writer CAS, under the status claim and before any write. */
 export function assertTrustedAcceptAdmission(fresh, captured, { acceptedAt, now, probe } = {}) {
@@ -297,9 +298,9 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
     return { rawWriter: w.rawWriter, executionPrior: raw, mode: 'fresh', payload, retry: true, ruledRerun: ruled.id,
       ruledResult: { id: ruled.id, at: ruled.at } };
   }
-  const completed = w.seats.some(completedRedTeamSeat);
+  const completed = Boolean(wholeRedTeamPass(w.seats));
   const resumable = ['ran', 'resumed'].includes(normalizeRedTeamResult(raw?.result).priorResult);
-  const failedSeatCount = w.seats.filter(r => !completedRedTeamSeat(r)).length;
+  const failedSeatCount = w.seats.filter(r => !finishedWholeRedTeamSeat(r)).length;
   if (active && dead) {
     // A running writer can crash after appending its failed seat, before finishing.
     // Queued state cannot establish that an existing seat belongs to this writer.
@@ -313,6 +314,7 @@ export function planRedTeamRecovery(w, { now, probe, deadlineMs, trustedAcceptHe
   const mode = completed ? 'resume' : 'fresh';
   if (mode === 'resume' && (executionPrior?.status !== 'finished' || !['ran', 'resumed'].includes(priorResult)
     || normalizeRedTeamResult(executionPrior.result).priorComment === 'posted')) return reject('prior result not resumable');
+  if (mode === 'fresh' && rowsRecordBreak(w.seats)) return reject('a stored row records a break with no ruling on it');
   if (mode === 'fresh' && (w.markers.retry && !retry ||w.seats.length && !retry
     || executionPrior && !retry && !redTeamStatusWithoutRun(executionPrior) && !redTeamSkipMayRestart(executionPrior))) return reject('prior pass cannot restart');
   if (mode === 'fresh' && !retry) executionPrior = null;
@@ -535,8 +537,8 @@ function clearedRetryWitness(w, head) {
   const raw = w?.rawWriter?.parsed;
   return Boolean(raw) && w.ok !== false && w.head === head && raw.head === head && raw.loopPayload?.operatorClearedHead === head
     && w.markers?.retry === false && w.markers.redispatch === null && Array.isArray(w.seats) && w.seats.length === 1
-    && failedRedTeamRetry(raw, { failedSeatCount: w.seats.filter(row => !completedRedTeamSeat(row)).length,
-      completedRecorded: w.seats.some(completedRedTeamSeat) })
+    && failedRedTeamRetry(raw, { failedSeatCount: w.seats.filter(row => !finishedWholeRedTeamSeat(row)).length,
+      completedRecorded: Boolean(wholeRedTeamPass(w.seats)) })
     && sealedFromStatus(raw, head) === null;
 }
 
@@ -554,7 +556,7 @@ function clearedUnfinishedWitness(w, head) {
   if (!raw || w.ok === false || w.head !== head || raw.head !== head) return false;
   // Only a completed seat makes recovery choose resume, so publication never starts a second run.
   return raw.staleAbandoned ? ['queued', 'running'].includes(raw.status)
-    : clearedUnpublished(raw, head) && Array.isArray(w.seats) && w.seats.some(completedRedTeamSeat);
+    : clearedUnpublished(raw, head) && Array.isArray(w.seats) && Boolean(wholeRedTeamPass(w.seats));
 }
 
 /** PURE. Null when an operator-cleared pass may start or be finished from this stored state. */
@@ -1294,6 +1296,30 @@ export function settlePendingFor({ provider, env = process.env } = {}) {
   };
 }
 
+/**
+ * Recovery settles, labels and dispatches, so it sees only our own requests. The owner is the reader's stamp on the
+ * row, else what the row's own facts say. Another request, or one whose owner was not read, is dropped from the rows
+ * and the refusals, with one line for a person; the next pass reads again. Nothing dropped: the inputs are returned as
+ * they are.
+ */
+export function ownRequestsOnly({ repo, plan, rawPrs, log = () => {} }) {
+  if (!Array.isArray(rawPrs)) return { plan, rawPrs };
+  const held = new Map();
+  for (const pr of rawPrs) {
+    const owner = pr?.requestOwner ?? requestOwner(pr);
+    if (owner !== 'ours') held.set(Number(pr?.number), { owner, pr });
+  }
+  if (!held.size) return { plan, rawPrs };
+  for (const [number, { owner, pr }] of held) {
+    const pending = (Array.isArray(pr?.labels) ? pr.labels : []).some(l => (typeof l === 'string' ? l : l?.name) === 'red-team:pending');
+    if (pending || (plan?.refusals ?? []).some(r => r?.kind === 'already-reviewed-head' && Number(r.prNumber) === number)) {
+      log(`review-daemon: ${repo}#${number} red-team recovery not run — ${owner === 'unknown' ? 'whose request this is could not be read' : OWN_REQUESTS_ONLY}`);
+    }
+  }
+  return { rawPrs: rawPrs.filter(pr => !held.has(Number(pr?.number))),
+    plan: plan && { ...plan, refusals: (plan.refusals ?? []).filter(r => !held.has(Number(r?.prNumber))) } };
+}
+
 const hasReviewCapacity = capacity => capacity?.lanes > 0
   && (!capacity.budget || capacity.budget.left > 0)
   && (capacity.remainingStarts == null || capacity.remainingStarts > 0);
@@ -1308,7 +1334,7 @@ export const carriedCheckPublisher = ({ repo, env = process.env, run = runGhSync
  * `capacity.remainingStarts` caps starts after ordinary dispatches; `capacity.take()` consumes one shared
  * host start on success or an unknown outcome. Both are optional for standalone callers.
  */
-export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log = () => {}, dryRun = false,
+export function runRedTeamOnSkip({ repo, plan: listedPlan, rawPrs: listedPrs, capacity, dispatch, log = () => {}, dryRun = false,
   env = process.env, setting,
   readEvidence = readDrainRedTeamEvidence, readStatus = readRedTeamStatus,
   readCarry = key => readRedTeamCarry({ ...key, env }),
@@ -1316,16 +1342,16 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
   readReviews, readCompleteReviews,
   // Test defaults use the supplied fixture without external IO. Race tests inject live readers.
   provider = isUnderTest() || isUnderTest(env) ? {
-    readPrState: (_repo, pr) => rawPrs?.find(raw => Number(raw.number) === Number(pr)),
+    readPrState: (_repo, pr) => listedPrs?.find(raw => Number(raw.number) === Number(pr)),
     setLabels: () => {}, ensureLabel: () => {},
   } : createGhProvider({ exec: (args, options) => runGhSync(args,
     { ...options, env, encoding: 'utf8', timeout: 60_000 }) }),
   readComments = ({ repo, pr }) => isUnderTest() || isUnderTest(env)
-    ? rawPrs?.find(raw => Number(raw.number) === Number(pr))?.comments
+    ? listedPrs?.find(raw => Number(raw.number) === Number(pr))?.comments
     : readCompletePrComments(Number(pr), { repo,
       exec: (_file, args, options) => runGhSync(args, { ...options, env }) }),
   readHeadFiles = key => isUnderTest() || isUnderTest(env)
-    ? rawPrs?.find(raw => Number(raw.number) === Number(key.number))?.netFiles
+    ? listedPrs?.find(raw => Number(raw.number) === Number(key.number))?.netFiles
     : readBacklogOnlyNetFiles(key),
   exec = execFileSync, cwd = process.cwd(), mainRef = 'origin/main',
   proveMove = move => proveCardOnlyHeadMove({ ...move, exec, cwd, mainRef }),
@@ -1389,6 +1415,7 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
   };
   const note = line => { try { log(safeLine(line)); } catch { /* diagnostic only */ } };
   try {
+    const { plan, rawPrs } = ownRequestsOnly({ repo, plan: listedPlan, rawPrs: listedPrs, log: note });
     const at = now();
     const resolved = setting ?? resolveReviewRedTeamOnSkip({ env, log: note }).value;
     const mergeCarry = mergeOnlyCarry ?? resolveMergeOnlyCarry({ env }), rebaseCarry = carryAcrossRebase ?? resolveCarryAcrossRebase({ env });

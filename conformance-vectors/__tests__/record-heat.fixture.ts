@@ -21,6 +21,8 @@ export const samples = [
   'gives the count of records left out no name', 'uses a name of its own without x-',
   'marks the missing reason on the words only', 'loses the focus of the region', 'goes back to the start of the scroll',
   'draws after each change', 'writes the key on the cell',
+  'squeezes every column into the space however many there are',
+  'gives every cell the darkest shade when no value is above zero',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -31,7 +33,10 @@ type Lists = {
 };
 type Step = { do: string; width?: number; attributes: Record<string, string>; properties: Lists };
 
-export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+/** How a right grid takes a space that is narrower than its text: it scrolls, or it wraps as far as it can first. */
+export type Way = 'scrolls' | 'wraps';
+
+export function runVector(vector: ConformanceVector, fault?: Sample, way: Way = 'scrolls'): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
   const step = steps[0];
   const set = steps.find((one) => one.do === 'set');
@@ -96,6 +101,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const rank = (c: (typeof cells)[number]) => {
     if (c.place === null && is('fills an empty cell as if it held the largest')) return scale.length;
     if (c.number === null) return 0;
+    if (largest === null && is('gives every cell the darkest shade when no value is above zero')) return 1;
     if (is('gives zero a fill') && values.includes(0)) return c.number === 0 ? 1 : scale.indexOf(c.number) + 2;
     return scale.indexOf(c.number) + 1;
   };
@@ -122,6 +128,15 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   });
   if (is('writes the key on the cell')) extras.push(...(p.keys ?? []).map(String));
   const everything = [seen, attributes.caption, ...extras].join(' ');
+
+  // The layout. A column takes its longest text on one line, or wrapped as far as it goes a few pixels.
+  const headings = [rowNames, ...columnNames.map((name, at) => [name, ...rows.map((row) => row[at].words ?? row[at].missing ?? '')])];
+  const onOneLine = headings.reduce((sum, texts) => sum + 7 * Math.max(0, ...texts.map((text) => text.length)) + 8, 0);
+  const wrapped = 10 * headings.length;
+  const room = step.width ?? 800;
+  const needed = way === 'wraps' ? wrapped : onOneLine;
+  const scrolls = needed > room && !is('lets the page scroll sideways')
+    && !is('squeezes every column into the space however many there are');
 
   const expected = vector.expect as Record<string, unknown>;
   const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
@@ -159,7 +174,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       || (!captionShown && is('takes the name away with the hidden caption')) ? '' : attributes.caption,
     captionShown,
     scrollsInside: !is('lets the page scroll sideways'),
-    regionReached: !is('scrolls a region the keyboard cannot reach'),
+    regionReached: scrolls ? !is('scrolls a region the keyboard cannot reach') : null,
+    regionStop: !is('scrolls a region the keyboard cannot reach'),
     places: cells.flatMap((c) => (c.place === null ? [] : [c.place + (is('counts the records from one') ? 1 : 0)])),
     piecesHeld: list('piecesHeld').filter((name) => pieces.includes(name)),
     foreignPieces: is('uses a name of its own without x-') ? ['legend'] : [],

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  clearHumanViaCli, R11_REASON, resolveDelegatedClearHumanMode, evaluateEligibility, runDelegatedClearHuman,
+  clearHumanViaCli, R11_REASON, resolveDelegatedClearHumanMode, evaluateEligibility, readPassPrs, runDelegatedClearHuman,
 } from '../delegated-clear-human.mjs';
 import { FALLBACK_REQUIRED_STATUS_CHECKS } from '../../lib/required-status-checks.mjs';
 
@@ -19,6 +19,14 @@ const deps = (over = {}) => ({
   redTeamClearAtHead: () => true,
   readLiveHead: () => HEAD,
   ...over,
+});
+
+describe('the runner snapshot', () => {
+  it.each([['bare rows', [{ number: 7 }]], ['rows with the incomplete mark', { prs: [{ number: 7 }], discoveryIncomplete: true }]])(
+    'reads %s', (_name, snapshot) => {
+      const prs = readPassPrs({ prsFile: 'x.json', repo: 'o/r', readFile: () => JSON.stringify(snapshot), listPrs: () => { throw new Error('no listing'); } });
+      expect([...prs].map((p) => p.number)).toEqual([7]);
+    });
 });
 
 describe('mode setting', () => {

@@ -19,7 +19,7 @@ async function scenario(sourceRoot = ROOT) {
     const { createRedTeamDispatchQueue, runWithRedTeamQueue } = await load('scripts/lib/red-team-dispatch-queue.mjs');
     const { planReconcile } = await load('scripts/conveyor/reconcile-core.mjs');
     const repo = CONSTELLATION_REPOS.we.slug, head = 'b'.repeat(40);
-    const pr = { number: 9, headRefOid: head, state: 'OPEN', isDraft: false, labels: ['red-team:pending'],
+    const pr = { number: 9, headRefOid: head, state: 'OPEN', isDraft: false, requestOwner: 'ours', labels: ['red-team:pending'],
       comments: [{ author: { login: 'web-everything' }, body: buildReviewedShaMarker(head), createdAt: '2026-11-24T10:00:00Z' }] };
     const queue = createRedTeamDispatchQueue({ file: join(mkdtempSync(join(tmpdir(), 'rt-feed-')), 'queue.json'),
       readLivePr: () => ({ state: 'OPEN', headRefOid: head, comments: pr.comments, labels: pr.labels }) });

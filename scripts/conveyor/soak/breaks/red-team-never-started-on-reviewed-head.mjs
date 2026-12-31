@@ -94,7 +94,7 @@ export default {
       let at = 2_000_000;
       const setting = { enabled: true, retryCooldownMin: 30 };
       const tick = phase => {
-        const rawPrs = cases.map(c => ({ number: c.number, headRefOid: head, state: 'OPEN',
+        const rawPrs = cases.map(c => ({ number: c.number, headRefOid: head, state: 'OPEN', requestOwner: 'ours',
           rowsComplete: true, rowsHead: head,
           headRefName: 'lane/soak-accepted', baseRefName: 'main', mergeStateStatus: 'CLEAN',
           statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'success' }],
@@ -137,7 +137,7 @@ export default {
         now: () => at, log: () => {},
         readRecords: () => [{ dispatchKind: 'review-seat', seat: 'red-team', status: 'ok',
           pr: card.number, repo, rev: head, callId: 'stored-card-call', provider: 'codex', model: 'soak',
-          findings: [], foldedVerdict: 'accept' }],
+          findings: [], findingsCount: 0, confirmedMissCount: 0, foldedVerdict: 'accept' }],
         listComments: () => recoveryComments,
         postComment: ({ body }) => recoveryComments.push({ body, author: { login: 'web-everything' } }),
         append: () => {},
@@ -184,7 +184,7 @@ export default {
       let status = null, calls = 0, gateCalls = 0, capReset = false, fetchReady = false, headAvailable = false, job;
       const capHistory = new Map();
       const io = {
-        liveHead: () => head, root: sourceRoot, now: () => at, newActorId: () => 'soak-cap',
+        liveHead: () => head, readRequestOwner: () => 'ours', root: sourceRoot, now: () => at, newActorId: () => 'soak-cap',
         readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: () => {},
         unclaim: () => {}, acquireLane: () => ({ lanePath: sourceRoot }), releaseLane: () => {}, log: () => {},
         readRedTeamOnlyPayload: () => ({ head, loopPayload: cappedPayload }),
@@ -211,7 +211,7 @@ export default {
       };
       const retryCap = () => recovery?.runRedTeamOnSkip({ repo,
         plan: { refusals: [{ kind: 'already-reviewed-head', prNumber: 5839, headSha: head }] },
-        rawPrs: [{ number: 5839, headRefOid: head, comments: [] }],
+        rawPrs: [{ number: 5839, headRefOid: head, comments: [], requestOwner: 'ours' }],
         readEvidence: () => ({ loopPayload: cappedPayload, recorded: false }), readStatus: () => status,
         setting, lastDispatch: capHistory, now: () => at, capacity: { lanes: 1 },
         dispatch: options => { job = runReviewJob(options, io); return { jobPid: 42 }; },

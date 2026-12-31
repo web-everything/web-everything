@@ -43,6 +43,7 @@ import {
 
 import { CONSTELLATION_REPOS, repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { readUnsupported } from '../conveyor/unsupported-repo.mjs';
+import { parsedGh, withListedCommentAccountsPerPr } from '../lib/comment-accounts.mjs';
 // Imports the LIGHTWEIGHT marker module directly, never `stuck-pr-watch-core.mjs` itself — that file pulls in
 // `reconcile-core.mjs`'s much heavier transitive graph (`rearm-review.mjs` → `review-set-label.mjs` →
 // `merge-ai-prs.mjs`), which broke this file's own mocked `node:child_process` test setup. See
@@ -690,6 +691,9 @@ export function main(args = process.argv.slice(2), { sleep = blockingSleep, poll
         prs = read([...listing, `${fields},comments`], Array.isArray);
         prs = prs.flatMap((pr) => Array.isArray(pr.comments) && pr.comments.length >= LIST_COMMENTS_PAGE_SIZE
           ? completePr(pr) : [pr]);
+        // A row with unreadable accounts gets its own complete read, which carries them, or is left out with an error.
+        prs = withListedCommentAccountsPerPr(prs, { gh: parsedGh(execFileSync) })
+          .flatMap(({ accountsUnreadable, ...pr }) => (accountsUnreadable ? completePr(pr) : [pr]));
       } catch (error) {
         if (permanentPrReadFailure(error)) throw error;
         prs = read([...listing, fields], Array.isArray);

@@ -62,6 +62,15 @@ export const samples = [
   'says no gap any more after an end that is a date alone', 'forgets the end of an entry without a start',
   'reads the label as markup', "reads a row's name as markup", 'reads a title as markup',
   'reads the words for empty as markup',
+  // More entries at the older end.
+  'draws entries added later after those shown', 'turns the entries added at once round',
+  'keeps the count of a cut that the page has changed', 'warns about entries added later',
+  'keeps the tone of an entry with a hidden title',
+  'says the tone of a hidden title to assistive technology',
+  'draws the shape of the tone of an entry with a hidden title',
+  'keeps the tone of a hidden title in a tooltip',
+  'drops the tone of an entry with a missing title',
+  'drops the tone of a state word beside a hidden title',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -78,6 +87,8 @@ interface Row {
 interface Step {
   do: string; width?: number; readerZone?: string; rows?: Row[]; of?: string[]; row?: string; at?: string; seconds?: number;
   attributes?: Record<string, string | null>;
+  /** On `add`: the row that the page then moves the focus to, the entry itself. */
+  focus?: string;
 }
 interface State {
   attributes: Record<string, string>;
@@ -87,6 +98,8 @@ interface State {
   readerZone: string;
   waited: number;
   focused: string | null;
+  entryFocused: string | null;
+  added: boolean;
   placeKept: boolean;
   announced: string[];
 }
@@ -273,7 +286,7 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
 
   // Cut.
   const cut = (name: 'before' | 'after') => {
-    const given = a[name];
+    const given = is('keeps the count of a cut that the page has changed') ? state.first[name] : a[name];
     if (given === undefined || is('says nothing of entries left out')) return undefined;
     const count = /^\d+$/.test(given) ? Number(given) : is('says none for a count it cannot read') ? 0 : 'unknown';
     const end = (name === 'before') !== is('swaps the two ends') ? 'older' : 'newer';
@@ -298,6 +311,7 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
   const narrow = state.width <= 320;
   const warnsOrder = anyAgainst && !is('does not warn about an entry against the order');
   const warned = is('warns about every part')
+    || (state.added && is('warns about entries added later'))
     || (!a.label && !is('does not warn without a label'))
     || warnsOrder
     || (unreadableOver && !is('does not warn about an unreadable gap-over'))
@@ -309,6 +323,9 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
   const ends: Record<string, string> = {};
   const who: Record<string, string> = {};
   const states: Record<string, string> = {};
+  const tonesMarked: Record<string, string> = {};
+  const toneSaid: Record<string, string> = {};
+  const looksToned: string[] = [];
   const goesOn: string[] = [];
   const timeFirst: string[] = [];
   const whoBeforeTitle: string[] = [];
@@ -389,6 +406,22 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
     if (hiddenTitle && is('keeps a hidden title in an attribute')) attributesWritten.push(at.title);
     const note = is('drops the note') ? '' : at.note ?? '';
     const notes = is('drops the extra note lines') ? [] : row.properties.notes ?? [];
+    // A hidden title takes the tone with it (RV-2), unless a state word of the page says the state (RL-4).
+    const given = ['neutral', 'info', 'success', 'warning', 'error'].includes(at.tone ?? '') ? at.tone : undefined;
+    const titleHidden = hides(row.properties.absence, fault);
+    const stateGiven = Boolean(at.state) && !is('drops the tone of a state word beside a hidden title');
+    let tone = titleHidden && !stateGiven && !is('keeps the tone of an entry with a hidden title') ? undefined : given;
+    if (!titleHidden && !at.title && is('drops the tone of an entry with a missing title')) tone = undefined;
+    const under = titleHidden && tone === undefined ? given : undefined;
+    const said = at.state ? undefined : tone ?? (is('says the tone of a hidden title to assistive technology') ? under : undefined);
+    if (tone !== undefined) tonesMarked[id] = tone;
+    if (said !== undefined) toneSaid[id] = said;
+    if (tone !== undefined || (under !== undefined && is('draws the shape of the tone of an entry with a hidden title'))) {
+      looksToned.push(id);
+    }
+    attributesWritten.push(...[tone, said, is('keeps the tone of a hidden title in a tooltip') ? under : undefined]
+      .filter((one): one is string => one !== undefined));
+
     let stateWord = is('leaves out the state word') ? '' : at.state ?? '';
     if (stateWord && at.tone && is('says the state by colour alone')) stateWord = '';
     if (stateWord) states[id] = stateWord;
@@ -476,6 +509,9 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
     who,
     whoBeforeTitle,
     states,
+    tonesMarked,
+    toneSaid,
+    looksToned,
     textInOrder: found,
     text: list('text').filter((part) => seen.includes(part)),
     noText: list('noText').filter((part) => !seen.includes(part)),
@@ -486,6 +522,7 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
     emptySaid,
     noElement: list('noElement').filter((tag) => !made.some((text) => text.includes(`<${tag}>`))),
     focused: state.focused,
+    entryFocused: state.entryFocused,
     placeKept: state.placeKept,
     announced: state.announced,
     pieces: {
@@ -505,8 +542,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const expected = vector.expect as Record<string, unknown>;
   const attributes = first.attributes as Record<string, string>;
   const state: State = {
-    attributes, rows: first.rows ?? [], first: { ...attributes }, width: first.width ?? 800,
-    readerZone: first.readerZone ?? 'UTC', waited: 0, focused: null, placeKept: true, announced: [],
+    attributes: { ...attributes }, rows: first.rows ?? [], first: { ...attributes }, width: first.width ?? 800,
+    readerZone: first.readerZone ?? 'UTC', waited: 0, focused: null, entryFocused: null, added: false, placeKept: true, announced: [],
   };
   const readings: Record<string, unknown>[] = [];
   let changed = false;
@@ -533,11 +570,20 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const after = draw(state, expected, fault);
       changed = changed || JSON.stringify(before) !== JSON.stringify(after);
     }
-    if (step.do === 'focus') state.focused = step.row ?? null;
+    if (step.do === 'focus') { state.focused = step.row ?? null; state.entryFocused = null; }
     if (step.do === 'add' && !is('does not draw entries added later')) {
       const rows = step.rows ?? [];
-      state.rows = step.at === 'start' ? [...rows, ...state.rows] : [...state.rows, ...rows];
-      if (is('draws anew and loses the focus')) state.focused = null;
+      const given = is('turns the entries added at once round') ? [...rows].reverse() : rows;
+      state.rows = step.at === 'start' && !is('draws entries added later after those shown')
+        ? [...given, ...state.rows] : [...state.rows, ...given];
+      state.added = true;
+      // What the page sets on the story, and where it moves the focus, in the same turn.
+      for (const [name, value] of Object.entries(step.attributes ?? {})) {
+        if (value === null) delete state.attributes[name];
+        else state.attributes[name] = value;
+      }
+      if (step.focus) { state.entryFocused = step.focus; state.focused = null; }
+      if (is('draws anew and loses the focus')) { state.focused = null; state.entryFocused = null; }
       // Entries added above the one that is read move it; a part that jumps to what is new moves it from either end.
       if (is('lets the page move under the reader')) state.placeKept = false;
       if (is('announces new entries')) state.announced = rows.map((r) => r.id);

@@ -6,11 +6,13 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { DECISION_WINDOW_MS, LIVE_OWNER_DEFAULTS, MAX_HOOK_GAPS, NOTIFY_MAX_WINDOW_MS, processLive } from './pr-live-owner-watch.mjs';
 import { handoffHome } from '../lib/handoff-path.mjs';
+import { withListedAuthorAccountsPerPr } from '../lib/comment-accounts.mjs';
 import { cascadePolicy, readPlatformPreferences } from '../lib/policy-cascade.mjs';
 import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { CONSTELLATION_REPOS, DEFAULT_REPO_KEY, repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 import { acquireLiveOwnerWatchLock } from './pr-live-owner-lock.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -99,6 +101,11 @@ export async function createLiveOwnerWatchIo({ env = process.env, now = Date.now
       timeout: Math.min(5000, deadline - Date.now()), maxBuffer: MAX_BYTES });
   };
   const readGh = args => JSON.parse(readGhText(args));
+  // The owner read goes through the same bounded reader, so it counts against this tick's calls and deadline.
+  const readOwner = adapters.readOwner ?? (o => defaultReadOwner()({ ...o,
+    exec: (cmd, args, opts) => cmd === 'gh' ? readGhText(args) : execFileSync(cmd, args, opts) }));
+  // The observed row carries no owner facts: read them, or the planner holds the request.
+  const owned = pr => pr.requestOwner !== undefined ? pr : { ...pr, requestOwner: readOwner({ pr: pr.number, repo: pr.repo }) };
   const probe = adapters.probePid ?? (row => {
     if (row?.host && row.host !== hostname()) return { alive: null };
     if (row?.pidNamespace && row.pidNamespace !== pid.pidNamespace()) return { alive: null };
@@ -276,7 +283,7 @@ export async function createLiveOwnerWatchIo({ env = process.env, now = Date.now
     readSweepHistory: () => sweep.readAuditHistory(sweep.stallSweepDir(env)),
     listPRs() {
       const read = () => readGh(['pr', 'list', '--repo', repo, '--state', 'open', '--limit', String(config.maxPrs + 1), '--json',
-        'number,headRefOid,headRefName,baseRefName,isDraft,labels,mergeable,mergeStateStatus,statusCheckRollup,createdAt,updatedAt,author,files']);
+        'number,headRefOid,headRefName,baseRefName,isDraft,labels,mergeable,mergeStateStatus,statusCheckRollup,createdAt,updatedAt,author,files,id']);
       // A single GitHub hiccup must not raise NEEDS-YOU: retry transient failures twice with backoff,
       // never past the tick budget. Auth/4xx/budget errors raise at once; 3 failures still fail closed.
       const sleep = adapters.sleepMs ?? (ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms));
@@ -293,7 +300,7 @@ export async function createLiveOwnerWatchIo({ env = process.env, now = Date.now
       }
       if (!Array.isArray(prs) || prs.some(p => !Array.isArray(p.labels) || !Array.isArray(p.statusCheckRollup)
         || !/^[a-f0-9]{40}$/i.test(p.headRefOid ?? ''))) throw Error('PR facts incomplete');
-      return prs.map(p => ({ ...p, repo }));
+      return withListedAuthorAccountsPerPr(prs, { gh: readGh, repo }).map(p => ({ ...p, repo }));
     },
     readEvidence,
     async checkAdmission(pr) {
@@ -344,7 +351,7 @@ export async function createLiveOwnerWatchIo({ env = process.env, now = Date.now
         }
         // Same planner, scope/capacity/claim gates and dispatcher as the daemon, restricted to ONE PR.
         const result = (adapters.reconcileFixDispatch ?? runReconcileFixDispatch)({ repo: repoKey, root,
-          readPrs: () => [{ ...pr, comments }], queueAdmission, dispatchThrottle, dryRun: false });
+          readPrs: () => [owned({ ...pr, comments })], queueAdmission, dispatchThrottle, dryRun: false });
         return { ok: result.dispatched?.some(d => Number(d.pr ?? d.prNumber) === pr.number) === true,
           reason: 'fix daemon planner refused or did not prove a dispatch' };
       }
@@ -380,7 +387,7 @@ export async function createLiveOwnerWatchIo({ env = process.env, now = Date.now
           agents = await readAgents();
           if (!Array.isArray(agents)) throw Error('review ownership unavailable');
           const plan = await (adapters.reconcileReview ?? runReconcilePass)({ repo: pr.repo, env, now,
-            readPrs: () => [{ ...pr, comments }], readAgents: () => agents,
+            readPrs: () => [owned({ ...pr, comments })], readAgents: () => agents,
           });
           if (!Array.isArray(plan?.dispatch) || !Array.isArray(plan?.refusals)
             || !plan.dispatch.some(d => d.kind === 'review' && Number(d.prNumber) === pr.number))

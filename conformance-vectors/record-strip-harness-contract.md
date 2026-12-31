@@ -12,6 +12,36 @@ or a page can observe, and for the `data-` names that the pages give. It never a
   except where a key says so. Give each build its own copy of the lists.
 - `set`: set `attributes` and `properties` of the strip, all in the same turn of the page's script, with the part in
   place. Then wait until it is drawn again.
+- `page`: put an element of the page beside the strip, in the same tree, with this `id`, `text` and `attributes`; with
+  `within`, inside a wrapper that has those attributes (an empty `within` still makes the wrapper). With `around`, the
+  element instead holds the strip, beside its own text. With `inside`, the element is instead a child of the strip's
+  tag. The element is a block of text (on the web a `div`). Where it has `runs` instead of `text`, its text is these runs
+  one after another with nothing added, each in an inline element of its own (on the web a `span`) with the run's
+  `attributes`. With `dialog`, it stands in the same dialog as the strip. With `box`, it is put into one of these:
+  - `fold`: a section that the reader can open and close, under a heading of other words, open or not as `open` says
+    (on the web `details` with a `summary`);
+  - `tabs` (web only): another part that shows the element in the first of its two tabs, through its own shadow root;
+    the element stays a child of that part's tag, and the tabs hide the panel inside the shadow root;
+  - `checkbox` (web only): a checkbox stands before the element, with the id `box`, checked as `checked` says, and a
+    style rule of the page hides the element while it is checked, such as `#box:checked ~ #words { display: none }`.
+
+  A `page` step MAY come before `render`; where the strip is already built, wait one second.
+- `change`: remove that element (`remove`), set its `text` or `attributes`, set the attributes of its wrapper
+  (`within`), or open or close its fold (`box` with `open`); then wait one second.
+- `tab`: the reader chooses the tab `number` of the tabbed part; then wait one second.
+- `press`: the reader presses the element with this `id`, once; then wait one second.
+- `style` (web only): add a style sheet to the document that hides the element with this `id` (`display: none`), with no
+  change on or around the element; then wait one second.
+- `fade`: the element with this `id` fades `out` or `in` (`to`) by a transition of `opacity` that lasts `seconds`,
+  to 0 or to 1. Do not wait.
+- `wait`: wait `seconds`.
+- `dialog`: close the dialog that the strip is in, and open it again as `as` says: `open` (not modal) or `modal`.
+  Then wait one second.
+- `read`: note now, for `readings`, the keys named in `of`.
+
+  A `render` step with `dialog` builds the strip inside a dialog that is open, `modal` or not (`open`); on the web a
+  `dialog` shown with `showModal()` or `show()`. A case whose setup a driver cannot make is reported as incomplete, naming
+  the step, never as passed.
 - `hover`: move the pointer over the drawn cell `cell`, counted from zero from the side where a line of text starts,
   without pressing, and wait until the part is drawn.
 
@@ -36,7 +66,7 @@ name" is the name that assistive technology gets for the image of the strip.
 | `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws; the attributes that the page itself set on the part do not count |
 | `text` | the expected texts that the visible words of the part contain |
 | `saysSomething` | whether the part shows any words |
-| `noElement` | the expected element names of which the part has no element made from a host text |
+| `noElement` | the expected element names of which the part has no element made from a host text, in the page or inside a drawing (SVG) |
 | `places` | for each drawn cell, its `data-record` as a number, or the word `other` |
 | `cellsDrawn` | how many drawn cells there are, with or without `data-record` |
 | `piecesHeld` | the expected `data-piece` names that the part carries |
@@ -58,6 +88,10 @@ name" is the name that assistive technology gets for the image of the strip.
 | `stops` | how many times the Tab key stops inside the part or on it |
 | `pressable` | how many things in the part a reader can press: a button, a link, or anything else that answers to a press |
 | `redraws` | how many times the part draws after the last `set`, counting every state that the page's script could see |
+| `wordsHeard` | whether the element of the `page` step is still seen and still reaches assistive technology |
+| `reach` | whom all the text of the element of the `page` step reaches, read from the page as it stands and never from what the part says: `both`, `seen` (a reader who sees it, not assistive technology), `heard` (the other way round) or `neither`. Only runs with a letter or a digit count; every such run must reach a reader for it to count. Text behind a modal dialog is seen and not heard; text at `opacity` 0 is heard and not seen; text in a closed section, on a tab that is not chosen, or hidden by a style is neither |
+| `shownAndTold` | the expected texts that the visible words of the part contain and that assistive technology also gets from the part, outside any image |
+| `readings` | for each `read` step in order, the values of the keys named in it, as they were then; `warned` there means up to then |
 | `toneShows` | for each drawn cell, whether it looks different from the same cell in a second build in which no record has a tone |
 | `sameWordsWithoutTones` | whether the name and every word, label, title and `data-` name of the part are the same as in a second build without the tones of these records: each that has an entry in `absences`, and each whose value is given and cannot be read |
 | `toneSaid` | for each record, in order: its tone when the words of the name for it say that tone (the tone word, or the implementation's wording for it), else `null` |
@@ -76,9 +110,42 @@ no line.
 |---|---|---|
 | draws the cells without one image | `name/the-label-then-each-cell` | `images` |
 | draws the cells without one image | `name/without-a-label` | `images` |
+| draws the cells without one image | `said-beside/without-the-attribute-the-picture-stays` | `images` |
+| draws the cells without one image | `said-beside/words-that-come-later` | `readings` |
+| draws the cells without one image | `said-beside/nothing-there` | `images` |
+| draws the cells without one image | `said-beside/an-element-with-another-id` | `images` |
+| draws the cells without one image | `said-beside/words-that-are-empty` | `images` |
+| draws the cells without one image | `said-beside/words-hidden-from-sight` | `images` |
+| draws the cells without one image | `said-beside/words-not-displayed` | `images` |
+| draws the cells without one image | `said-beside/words-inside-something-not-displayed` | `images` |
+| draws the cells without one image | `said-beside/words-hidden-from-assistive-technology` | `images` |
+| draws the cells without one image | `said-beside/words-inside-something-hidden-from-assistive-technology` | `images` |
+| draws the cells without one image | `said-beside/words-around-the-strip` | `images` |
+| draws the cells without one image | `said-beside/words-inside-the-strip` | `images` |
+| draws the cells without one image | `said-beside/words-that-go` | `images` |
+| draws the cells without one image | `said-beside/words-emptied` | `images` |
+| draws the cells without one image | `said-beside/words-hidden-from-sight-later` | `images` |
+| draws the cells without one image | `said-beside/words-hidden-from-assistive-technology-later` | `images` |
+| draws the cells without one image | `said-beside/words-hidden-around-later` | `images` |
 | leaves the label out of the name | `name/the-label-then-each-cell` | `nameStart` |
 | leaves the label out of the name | `name/a-summary-stands-for-the-list` | `nameStart` |
 | leaves the label out of the name | `text/host-text-is-never-markup` | `nameHas` |
+| leaves the label out of the name | `said-beside/without-the-attribute-the-picture-stays` | `nameStart` |
+| leaves the label out of the name | `said-beside/nothing-there` | `nameStart` |
+| leaves the label out of the name | `said-beside/an-element-with-another-id` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-that-are-empty` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-hidden-from-sight` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-not-displayed` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-inside-something-not-displayed` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-hidden-from-assistive-technology` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-inside-something-hidden-from-assistive-technology` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-around-the-strip` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-inside-the-strip` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-that-go` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-emptied` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-hidden-from-sight-later` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-hidden-from-assistive-technology-later` | `nameStart` |
+| leaves the label out of the name | `said-beside/words-hidden-around-later` | `nameStart` |
 | puts words of its own where there is no label | `name/without-a-label` | `nameStart` |
 | says each cell singly | `name/equal-neighbours-are-taken-together` | `nameItems` |
 | takes equal cells together across other cells | `name/equal-neighbours-are-taken-together` | `nameItems` |
@@ -140,6 +207,21 @@ no line.
 | draws the empty rest as a cell | `share/a-larger-whole-leaves-the-rest-empty` | `cellsDrawn` |
 | uses a whole smaller than the sum | `share/a-smaller-whole-is-not-used` | `tenths` |
 | does not warn the developer | `share/a-smaller-whole-is-not-used` | `warned` |
+| does not warn the developer | `said-beside/nothing-there` | `warned` |
+| does not warn the developer | `said-beside/an-element-with-another-id` | `warned` |
+| does not warn the developer | `said-beside/words-that-are-empty` | `warned` |
+| does not warn the developer | `said-beside/words-hidden-from-sight` | `warned` |
+| does not warn the developer | `said-beside/words-not-displayed` | `warned` |
+| does not warn the developer | `said-beside/words-inside-something-not-displayed` | `warned` |
+| does not warn the developer | `said-beside/words-hidden-from-assistive-technology` | `warned` |
+| does not warn the developer | `said-beside/words-inside-something-hidden-from-assistive-technology` | `warned` |
+| does not warn the developer | `said-beside/words-around-the-strip` | `warned` |
+| does not warn the developer | `said-beside/words-inside-the-strip` | `warned` |
+| does not warn the developer | `said-beside/words-that-go` | `warned` |
+| does not warn the developer | `said-beside/words-emptied` | `warned` |
+| does not warn the developer | `said-beside/words-hidden-from-sight-later` | `warned` |
+| does not warn the developer | `said-beside/words-hidden-from-assistive-technology-later` | `warned` |
+| does not warn the developer | `said-beside/words-hidden-around-later` | `warned` |
 | takes a whole that cannot be read as zero | `share/a-whole-that-cannot-be-read-counts-as-not-given` | `tenths` |
 | draws a tiny size too thin to see | `share/a-tiny-size-beside-a-large-one-is-seen` | `wideEnough` |
 | draws a tiny size too thin to see | `share/more-cells-than-the-place-can-hold` | `wideEnough` |
@@ -173,9 +255,11 @@ no line.
 | draws a strip with no cell | `empty/says-the-empty-text-and-draws-no-strip` | `images` |
 | draws a strip with no cell | `empty/says-that-there-is-nothing` | `images` |
 | ignores the empty text | `empty/says-the-empty-text-and-draws-no-strip` | `text` |
+| ignores the empty text | `said-beside/the-empty-text-is-still-told` | `shownAndTold` |
 | says nothing when there is no cell and no empty text | `empty/says-that-there-is-nothing` | `saysSomething` |
 | makes each cell a stop for the tab key | `reader/nothing-stops-the-tab-key-or-can-be-pressed` | `stops` |
 | makes a cell a button | `reader/nothing-stops-the-tab-key-or-can-be-pressed` | `pressable` |
+| reads a text as markup in the drawing | `text/host-text-is-never-markup` | `noElement` |
 | reads a label as markup | `text/host-text-is-never-markup` | `noElement` `nameHas` |
 | draws after each change | `redraw/lists-changed-in-one-turn-are-one-redraw` | `redraws` |
 | keeps the first lists after a change | `redraw/lists-changed-in-one-turn-are-one-redraw` | `nameItems` `places` |
@@ -191,11 +275,13 @@ no line.
 | ignores max-cells | `equal/shape-equal-set-by-the-page` | `places` `leftOutSaid` |
 | ignores max-cells | `equal/a-max-cells-of-zero-counts-as-not-given` | `places` `leftOutSaid` |
 | ignores max-cells | `equal/a-max-cells-below-zero-counts-as-not-given` | `places` `leftOutSaid` |
+| ignores max-cells | `said-beside/what-the-strip-shows-is-still-told` | `leftOutSaid` `shownAndTold` |
 | takes a max-cells that cannot be read as no limit | `equal/a-max-cells-of-zero-counts-as-not-given` | `places` `leftOutSaid` |
 | takes a max-cells that cannot be read as no limit | `equal/a-max-cells-below-zero-counts-as-not-given` | `places` `leftOutSaid` |
 | says the left-out count in the name only | `equal/shape-equal-set-by-the-page` | `leftOutSaid` |
 | says the left-out count in the name only | `equal/a-max-cells-of-zero-counts-as-not-given` | `leftOutSaid` |
 | says the left-out count in the name only | `equal/a-max-cells-below-zero-counts-as-not-given` | `leftOutSaid` |
+| says the left-out count in the name only | `said-beside/what-the-strip-shows-is-still-told` | `leftOutSaid` `shownAndTold` |
 | counts the records from the first one shown | `equal/shape-equal-set-by-the-page` | `places` |
 | counts the records from the first one shown | `equal/a-max-cells-of-zero-counts-as-not-given` | `places` |
 | counts the records from the first one shown | `equal/a-max-cells-below-zero-counts-as-not-given` | `places` |
@@ -222,12 +308,290 @@ no line.
 | ends the list after ten groups where there are more than twelve | `name/many-groups-are-all-accounted-for` | `firstItems` |
 | ends the list after ten groups where there are more than twelve | `share/more-cells-than-the-place-can-hold` | `firstItems` |
 | warns of a whole beside a hidden size | `share/a-hidden-size-beside-a-small-whole-gives-no-warning` | `warned` |
+| ignores said-beside | `said-beside/words-beside-hide-the-picture` | `images` `warned` |
+| ignores said-beside | `said-beside/words-that-come-later` | `images` |
+| ignores said-beside | `said-beside/words-that-go` | `readings` |
+| ignores said-beside | `said-beside/words-emptied` | `readings` |
+| ignores said-beside | `said-beside/words-hidden-from-sight-later` | `readings` |
+| ignores said-beside | `said-beside/words-hidden-from-assistive-technology-later` | `readings` |
+| ignores said-beside | `said-beside/words-hidden-around-later` | `readings` |
+| ignores said-beside | `said-beside/what-the-strip-shows-is-still-told` | `images` |
+| hides the words it was pointed at | `said-beside/words-beside-hide-the-picture` | `wordsHeard` |
+| hides the picture without looking | `said-beside/words-that-come-later` | `readings` |
+| hides the picture without looking | `said-beside/nothing-there` | `images` `warned` |
+| hides the picture without looking | `said-beside/an-element-with-another-id` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-that-are-empty` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-hidden-from-sight` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-not-displayed` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-inside-something-not-displayed` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-hidden-from-assistive-technology` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-inside-something-hidden-from-assistive-technology` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-around-the-strip` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-inside-the-strip` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-that-go` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-emptied` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-hidden-from-sight-later` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-hidden-from-assistive-technology-later` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-hidden-around-later` | `images` `warned` |
+| does not look again | `said-beside/words-that-come-later` | `images` |
+| does not look again | `said-beside/words-that-go` | `images` `warned` |
+| does not look again | `said-beside/words-emptied` | `images` `warned` |
+| does not look again | `said-beside/words-hidden-from-sight-later` | `images` `warned` |
+| does not look again | `said-beside/words-hidden-from-assistive-technology-later` | `images` `warned` |
+| does not look again | `said-beside/words-hidden-around-later` | `images` `warned` |
+| does not look whether the words are empty | `said-beside/words-that-are-empty` | `images` `warned` |
+| does not look whether the words are empty | `said-beside/words-emptied` | `images` `warned` |
+| does not look whether the words are hidden from assistive technology | `said-beside/words-hidden-from-assistive-technology` | `images` `warned` |
+| does not look whether the words are hidden from assistive technology | `said-beside/words-inside-something-hidden-from-assistive-technology` | `images` `warned` |
+| does not look whether the words are hidden from assistive technology | `said-beside/words-hidden-from-assistive-technology-later` | `images` `warned` |
+| does not look whether the words are hidden from assistive technology | `said-beside/words-hidden-around-later` | `images` `warned` |
+| looks at the element and not around it | `said-beside/words-inside-something-not-displayed` | `images` `warned` |
+| looks at the element and not around it | `said-beside/words-inside-something-hidden-from-assistive-technology` | `images` `warned` |
+| looks at the element and not around it | `said-beside/words-hidden-around-later` | `images` `warned` |
+| does not look whether the words are seen | `said-beside/words-hidden-from-sight` | `images` `warned` |
+| does not look whether the words are displayed | `said-beside/words-not-displayed` | `images` `warned` |
+| does not look whether the words are displayed | `said-beside/words-inside-something-not-displayed` | `images` `warned` |
+| does not look whether the words are displayed | `said-beside/words-hidden-from-sight-later` | `images` `warned` |
+| takes an element that holds the part | `said-beside/words-around-the-strip` | `images` `warned` |
+| takes an element inside the part | `said-beside/words-inside-the-strip` | `images` |
+| watches only the element for changes | `said-beside/words-hidden-around-later` | `images` `warned` |
+| takes an element with another id | `said-beside/an-element-with-another-id` | `images` `warned` |
+| does not warn of words that are not there | `said-beside/nothing-there` | `warned` |
+| does not warn of words that are not there | `said-beside/an-element-with-another-id` | `warned` |
+| does not warn of words that are not there | `said-beside/words-that-are-empty` | `warned` |
+| does not warn of words that are not there | `said-beside/words-hidden-from-sight` | `warned` |
+| does not warn of words that are not there | `said-beside/words-not-displayed` | `warned` |
+| does not warn of words that are not there | `said-beside/words-inside-something-not-displayed` | `warned` |
+| does not warn of words that are not there | `said-beside/words-hidden-from-assistive-technology` | `warned` |
+| does not warn of words that are not there | `said-beside/words-inside-something-hidden-from-assistive-technology` | `warned` |
+| does not warn of words that are not there | `said-beside/words-around-the-strip` | `warned` |
+| does not warn of words that are not there | `said-beside/words-inside-the-strip` | `warned` |
+| does not warn of words that are not there | `said-beside/words-that-go` | `warned` |
+| does not warn of words that are not there | `said-beside/words-emptied` | `warned` |
+| does not warn of words that are not there | `said-beside/words-hidden-from-sight-later` | `warned` |
+| does not warn of words that are not there | `said-beside/words-hidden-from-assistive-technology-later` | `warned` |
+| does not warn of words that are not there | `said-beside/words-hidden-around-later` | `warned` |
+| warns although the words are there | `said-beside/words-beside-hide-the-picture` | `warned` |
+| warns without said-beside | `share/a-hidden-size-beside-a-small-whole-gives-no-warning` | `warned` |
+| warns without said-beside | `said-beside/without-the-attribute-the-picture-stays` | `warned` |
+| drops the name of the picture that it keeps | `said-beside/nothing-there` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/an-element-with-another-id` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-that-are-empty` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-hidden-from-sight` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-not-displayed` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-inside-something-not-displayed` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-hidden-from-assistive-technology` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-inside-something-hidden-from-assistive-technology` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-around-the-strip` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-inside-the-strip` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-that-go` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-emptied` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-hidden-from-sight-later` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-hidden-from-assistive-technology-later` | `nameStart` |
+| drops the name of the picture that it keeps | `said-beside/words-hidden-around-later` | `nameStart` |
+| hides the whole part under said-beside | `said-beside/what-the-strip-shows-is-still-told` | `shownAndTold` |
+| hides the whole part under said-beside | `said-beside/the-empty-text-is-still-told` | `shownAndTold` |
+| draws no strip under said-beside | `said-beside/words-beside-hide-the-picture` | `cellsDrawn` |
+| draws no strip under said-beside | `said-beside/words-that-come-later` | `cellsDrawn` |
+| draws the cells without one image | `said-beside/words-in-a-closed-fold` | `images` |
+| draws the cells without one image | `said-beside/words-in-a-fold-closed-later` | `images` |
+| draws the cells without one image | `said-beside/words-in-a-fold-opened-later` | `readings` |
+| draws the cells without one image | `said-beside/words-hidden-until-found` | `images` |
+| draws the cells without one image | `said-beside/words-under-content-visibility-hidden` | `images` |
+| draws the cells without one image | `said-beside/words-that-fade-out` | `images` |
+| draws the cells without one image | `said-beside/words-that-fade-in` | `readings` |
+| draws the cells without one image | `said-beside/words-with-a-piece-hidden-from-at` | `images` |
+| draws the cells without one image | `said-beside/words-with-a-piece-made-invisible` | `images` |
+| draws the cells without one image | `said-beside/words-with-a-bare-number-hidden` | `images` |
+| draws the cells without one image | `said-beside/words-with-a-number-written-twice` | `images` |
+| draws the cells without one image | `said-beside/words-on-a-tab-that-is-left` | `images` |
+| draws the cells without one image | `said-beside/words-hidden-by-a-checked-box` | `images` |
+| draws the cells without one image | `said-beside/words-shown-by-an-unchecked-box` | `readings` |
+| draws the cells without one image | `said-beside/words-hidden-by-a-later-style-sheet` | `images` |
+| draws the cells without one image | `said-beside/words-behind-a-modal-dialog` | `images` |
+| draws the cells without one image | `said-beside/words-behind-a-dialog-made-modal` | `images` |
+| draws the cells without one image | `said-beside/words-after-the-modal-dialog-is-closed` | `readings` |
+| does not warn the developer | `said-beside/words-in-a-closed-fold` | `warned` |
+| does not warn the developer | `said-beside/words-hidden-until-found` | `warned` |
+| does not warn the developer | `said-beside/words-under-content-visibility-hidden` | `warned` |
+| does not warn the developer | `said-beside/words-with-a-piece-hidden-from-at` | `warned` |
+| does not warn the developer | `said-beside/words-with-a-piece-made-invisible` | `warned` |
+| does not warn the developer | `said-beside/words-with-a-bare-number-hidden` | `warned` |
+| does not warn the developer | `said-beside/words-with-a-number-written-twice` | `warned` |
+| does not warn the developer | `said-beside/words-behind-a-modal-dialog` | `warned` |
+| ignores said-beside | `said-beside/words-in-a-fold-closed-later` | `readings` |
+| ignores said-beside | `said-beside/words-in-a-fold-opened-later` | `images` |
+| ignores said-beside | `said-beside/words-under-content-visibility-auto` | `images` `warned` |
+| ignores said-beside | `said-beside/words-that-fade-out` | `readings` |
+| ignores said-beside | `said-beside/words-that-fade-in` | `images` |
+| ignores said-beside | `said-beside/words-with-hidden-signs-alone` | `images` `warned` |
+| ignores said-beside | `said-beside/words-on-a-tab-that-is-left` | `readings` |
+| ignores said-beside | `said-beside/words-hidden-by-a-checked-box` | `readings` |
+| ignores said-beside | `said-beside/words-shown-by-an-unchecked-box` | `images` |
+| ignores said-beside | `said-beside/words-hidden-by-a-later-style-sheet` | `readings` |
+| ignores said-beside | `said-beside/words-behind-a-dialog-made-modal` | `readings` |
+| ignores said-beside | `said-beside/words-after-the-modal-dialog-is-closed` | `images` |
+| ignores said-beside | `said-beside/words-and-part-in-one-modal-dialog` | `images` `warned` |
+| hides the words it was pointed at | `said-beside/words-in-a-fold-closed-later` | `readings` |
+| hides the words it was pointed at | `said-beside/words-in-a-fold-opened-later` | `reach` |
+| hides the words it was pointed at | `said-beside/words-under-content-visibility-auto` | `reach` |
+| hides the words it was pointed at | `said-beside/words-that-fade-out` | `readings` `reach` |
+| hides the words it was pointed at | `said-beside/words-that-fade-in` | `readings` `reach` |
+| hides the words it was pointed at | `said-beside/words-with-hidden-signs-alone` | `reach` |
+| hides the words it was pointed at | `said-beside/words-on-a-tab-that-is-left` | `readings` |
+| hides the words it was pointed at | `said-beside/words-hidden-by-a-checked-box` | `readings` |
+| hides the words it was pointed at | `said-beside/words-shown-by-an-unchecked-box` | `reach` |
+| hides the words it was pointed at | `said-beside/words-hidden-by-a-later-style-sheet` | `readings` |
+| hides the words it was pointed at | `said-beside/words-behind-a-dialog-made-modal` | `readings` |
+| hides the words it was pointed at | `said-beside/words-after-the-modal-dialog-is-closed` | `reach` |
+| hides the words it was pointed at | `said-beside/words-and-part-in-one-modal-dialog` | `reach` |
+| hides the picture without looking | `said-beside/words-in-a-closed-fold` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-in-a-fold-closed-later` | `images` |
+| hides the picture without looking | `said-beside/words-in-a-fold-opened-later` | `readings` |
+| hides the picture without looking | `said-beside/words-hidden-until-found` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-under-content-visibility-hidden` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-that-fade-out` | `images` |
+| hides the picture without looking | `said-beside/words-that-fade-in` | `readings` |
+| hides the picture without looking | `said-beside/words-with-a-piece-hidden-from-at` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-with-a-piece-made-invisible` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-with-a-bare-number-hidden` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-with-a-number-written-twice` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-on-a-tab-that-is-left` | `images` |
+| hides the picture without looking | `said-beside/words-hidden-by-a-checked-box` | `images` |
+| hides the picture without looking | `said-beside/words-shown-by-an-unchecked-box` | `readings` |
+| hides the picture without looking | `said-beside/words-hidden-by-a-later-style-sheet` | `images` |
+| hides the picture without looking | `said-beside/words-behind-a-modal-dialog` | `images` `warned` |
+| hides the picture without looking | `said-beside/words-behind-a-dialog-made-modal` | `images` |
+| hides the picture without looking | `said-beside/words-after-the-modal-dialog-is-closed` | `readings` |
+| does not look again | `said-beside/words-in-a-fold-closed-later` | `images` |
+| does not look again | `said-beside/words-in-a-fold-opened-later` | `images` |
+| does not look again | `said-beside/words-that-fade-out` | `images` |
+| does not look again | `said-beside/words-that-fade-in` | `images` |
+| does not look again | `said-beside/words-on-a-tab-that-is-left` | `images` |
+| does not look again | `said-beside/words-hidden-by-a-checked-box` | `images` |
+| does not look again | `said-beside/words-shown-by-an-unchecked-box` | `images` |
+| does not look again | `said-beside/words-hidden-by-a-later-style-sheet` | `images` |
+| does not look again | `said-beside/words-behind-a-dialog-made-modal` | `images` |
+| does not look again | `said-beside/words-after-the-modal-dialog-is-closed` | `images` |
+| does not look whether the words are hidden from assistive technology | `said-beside/words-with-a-piece-hidden-from-at` | `images` `warned` |
+| does not look whether the words are hidden from assistive technology | `said-beside/words-with-a-bare-number-hidden` | `images` `warned` |
+| looks at the element and not around it | `said-beside/words-in-a-closed-fold` | `images` `warned` |
+| looks at the element and not around it | `said-beside/words-in-a-fold-closed-later` | `images` |
+| looks at the element and not around it | `said-beside/words-in-a-fold-opened-later` | `readings` |
+| looks at the element and not around it | `said-beside/words-under-content-visibility-hidden` | `images` `warned` |
+| does not look whether the words are seen | `said-beside/words-that-fade-out` | `images` |
+| does not look whether the words are seen | `said-beside/words-that-fade-in` | `readings` |
+| does not look whether the words are displayed | `said-beside/words-hidden-by-a-checked-box` | `images` |
+| does not look whether the words are displayed | `said-beside/words-shown-by-an-unchecked-box` | `readings` |
+| does not look whether the words are displayed | `said-beside/words-hidden-by-a-later-style-sheet` | `images` |
+| watches only the element for changes | `said-beside/words-in-a-fold-closed-later` | `images` |
+| watches only the element for changes | `said-beside/words-in-a-fold-opened-later` | `images` |
+| watches only the element for changes | `said-beside/words-on-a-tab-that-is-left` | `images` |
+| watches only the element for changes | `said-beside/words-hidden-by-a-checked-box` | `images` |
+| watches only the element for changes | `said-beside/words-shown-by-an-unchecked-box` | `images` |
+| watches only the element for changes | `said-beside/words-hidden-by-a-later-style-sheet` | `images` |
+| watches only the element for changes | `said-beside/words-behind-a-dialog-made-modal` | `images` |
+| watches only the element for changes | `said-beside/words-after-the-modal-dialog-is-closed` | `images` |
+| does not warn of words that are not there | `said-beside/words-in-a-closed-fold` | `warned` |
+| does not warn of words that are not there | `said-beside/words-hidden-until-found` | `warned` |
+| does not warn of words that are not there | `said-beside/words-under-content-visibility-hidden` | `warned` |
+| does not warn of words that are not there | `said-beside/words-with-a-piece-hidden-from-at` | `warned` |
+| does not warn of words that are not there | `said-beside/words-with-a-piece-made-invisible` | `warned` |
+| does not warn of words that are not there | `said-beside/words-with-a-bare-number-hidden` | `warned` |
+| does not warn of words that are not there | `said-beside/words-with-a-number-written-twice` | `warned` |
+| does not warn of words that are not there | `said-beside/words-behind-a-modal-dialog` | `warned` |
+| warns although the words are there | `said-beside/words-under-content-visibility-auto` | `warned` |
+| warns although the words are there | `said-beside/words-with-hidden-signs-alone` | `warned` |
+| warns although the words are there | `said-beside/words-and-part-in-one-modal-dialog` | `warned` |
+| does not look into a closed fold | `said-beside/words-in-a-closed-fold` | `images` `warned` |
+| does not look into a closed fold | `said-beside/words-in-a-fold-closed-later` | `images` |
+| does not look into a closed fold | `said-beside/words-in-a-fold-opened-later` | `readings` |
+| takes words that are hidden until found | `said-beside/words-hidden-until-found` | `images` `warned` |
+| does not look at content-visibility | `said-beside/words-under-content-visibility-hidden` | `images` `warned` |
+| takes content-visibility auto as hidden | `said-beside/words-under-content-visibility-auto` | `images` `warned` |
+| does not look whether the words are faded out | `said-beside/words-that-fade-out` | `images` |
+| does not look whether the words are faded out | `said-beside/words-that-fade-in` | `readings` |
+| takes a fading element as gone at once | `said-beside/words-that-fade-out` | `readings` |
+| does not look at the end of a transition | `said-beside/words-that-fade-out` | `images` |
+| does not look at the end of a transition | `said-beside/words-that-fade-in` | `images` |
+| looks at the words as a whole and not at what is in them | `said-beside/words-with-a-piece-hidden-from-at` | `images` `warned` |
+| looks at the words as a whole and not at what is in them | `said-beside/words-with-a-piece-made-invisible` | `images` `warned` |
+| looks at the words as a whole and not at what is in them | `said-beside/words-with-a-bare-number-hidden` | `images` `warned` |
+| looks at the words as a whole and not at what is in them | `said-beside/words-with-a-number-written-twice` | `images` `warned` |
+| needs the signs too | `said-beside/words-with-hidden-signs-alone` | `images` `warned` |
+| takes only what has a letter as words | `said-beside/words-with-a-bare-number-hidden` | `images` `warned` |
+| takes only what has a digit as words | `said-beside/words-with-a-piece-hidden-from-at` | `images` `warned` |
+| takes only what has a digit as words | `said-beside/words-with-a-piece-made-invisible` | `images` `warned` |
+| takes either reader for both | `said-beside/words-hidden-from-sight` | `images` `warned` |
+| takes either reader for both | `said-beside/words-hidden-from-assistive-technology` | `images` `warned` |
+| takes either reader for both | `said-beside/words-inside-something-hidden-from-assistive-technology` | `images` `warned` |
+| takes either reader for both | `said-beside/words-hidden-from-assistive-technology-later` | `images` `warned` |
+| takes either reader for both | `said-beside/words-hidden-around-later` | `images` `warned` |
+| takes either reader for both | `said-beside/words-that-fade-out` | `images` |
+| takes either reader for both | `said-beside/words-that-fade-in` | `readings` |
+| takes either reader for both | `said-beside/words-with-a-piece-hidden-from-at` | `images` `warned` |
+| takes either reader for both | `said-beside/words-with-a-bare-number-hidden` | `images` `warned` |
+| takes either reader for both | `said-beside/words-with-a-number-written-twice` | `images` `warned` |
+| takes either reader for both | `said-beside/words-behind-a-modal-dialog` | `images` `warned` |
+| takes either reader for both | `said-beside/words-behind-a-dialog-made-modal` | `images` |
+| takes either reader for both | `said-beside/words-after-the-modal-dialog-is-closed` | `readings` |
+| does not look whether a piece is visible | `said-beside/words-with-a-piece-made-invisible` | `images` `warned` |
+| misses another tab in a shadow root | `said-beside/words-on-a-tab-that-is-left` | `images` |
+| misses a box that is checked | `said-beside/words-hidden-by-a-checked-box` | `images` |
+| misses a box that is checked | `said-beside/words-shown-by-an-unchecked-box` | `images` |
+| misses a style sheet added later | `said-beside/words-hidden-by-a-later-style-sheet` | `images` |
+| does not look behind a modal dialog | `said-beside/words-behind-a-modal-dialog` | `images` `warned` |
+| does not look behind a modal dialog | `said-beside/words-behind-a-dialog-made-modal` | `images` |
+| does not look behind a modal dialog | `said-beside/words-after-the-modal-dialog-is-closed` | `readings` |
+| takes any open dialog as modal | `said-beside/words-behind-a-dialog-made-modal` | `readings` |
+| takes any open dialog as modal | `said-beside/words-after-the-modal-dialog-is-closed` | `images` |
+| takes the words in its own dialog as behind it | `said-beside/words-and-part-in-one-modal-dialog` | `images` `warned` |
+| does not look again when a dialog changes | `said-beside/words-behind-a-dialog-made-modal` | `images` |
+| does not look again when a dialog changes | `said-beside/words-after-the-modal-dialog-is-closed` | `images` |
+| never goes silent again | `said-beside/words-that-come-later` | `images` |
+| never goes silent again | `said-beside/words-in-a-fold-opened-later` | `images` |
+| never goes silent again | `said-beside/words-that-fade-in` | `images` |
+| never goes silent again | `said-beside/words-shown-by-an-unchecked-box` | `images` |
+| never goes silent again | `said-beside/words-after-the-modal-dialog-is-closed` | `images` |
+| forces the words it was pointed at to be shown | `said-beside/words-that-are-empty` | `images` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-hidden-from-sight` | `images` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-not-displayed` | `images` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-inside-something-not-displayed` | `images` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-hidden-from-assistive-technology` | `images` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-inside-something-hidden-from-assistive-technology` | `images` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-around-the-strip` | `images` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-inside-the-strip` | `images` |
+| forces the words it was pointed at to be shown | `said-beside/words-emptied` | `images` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-hidden-from-sight-later` | `images` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-hidden-from-assistive-technology-later` | `images` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-hidden-around-later` | `images` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-in-a-closed-fold` | `images` `reach` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-in-a-fold-closed-later` | `images` `reach` |
+| forces the words it was pointed at to be shown | `said-beside/words-in-a-fold-opened-later` | `readings` |
+| forces the words it was pointed at to be shown | `said-beside/words-hidden-until-found` | `images` `reach` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-under-content-visibility-hidden` | `images` `reach` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-that-fade-out` | `images` `reach` |
+| forces the words it was pointed at to be shown | `said-beside/words-that-fade-in` | `readings` |
+| forces the words it was pointed at to be shown | `said-beside/words-with-a-piece-hidden-from-at` | `images` `reach` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-with-a-piece-made-invisible` | `images` `reach` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-with-a-bare-number-hidden` | `images` `reach` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-with-a-number-written-twice` | `images` `reach` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-on-a-tab-that-is-left` | `images` `reach` |
+| forces the words it was pointed at to be shown | `said-beside/words-hidden-by-a-checked-box` | `images` `reach` |
+| forces the words it was pointed at to be shown | `said-beside/words-shown-by-an-unchecked-box` | `readings` |
+| forces the words it was pointed at to be shown | `said-beside/words-hidden-by-a-later-style-sheet` | `images` `reach` |
+| forces the words it was pointed at to be shown | `said-beside/words-behind-a-modal-dialog` | `images` `reach` `warned` |
+| forces the words it was pointed at to be shown | `said-beside/words-behind-a-dialog-made-modal` | `images` `reach` |
+| forces the words it was pointed at to be shown | `said-beside/words-after-the-modal-dialog-is-closed` | `readings` |
 
 The case names are short for `record-strip/<name>`.
 
 ## Not graded
 
 Whether the words for a missing or unreadable value and for cells left out mean the right thing: a person reads them.
+For `said-beside`: whether the words of the element say all that the strip says (the page's duty), an element in a
+shadow root other than the strip's, ways to hide that no case uses, a change of width or zoom, and how soon within the
+one second a strip is right.
 Each rule below says what has no case.
 
 ## Running them against an implementation
@@ -241,7 +605,9 @@ report those cases as incomplete.
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| RP-1 | `name/*`, `share/more-cells-than-the-place-can-hold` | that a page with more groups gives `summary` |
+| RP-1 | `name/*`, `share/more-cells-than-the-place-can-hold`, `said-beside/*` | that a page with more groups gives `summary` |
+| MT-12 | `said-beside/words-beside-hide-the-picture`, `said-beside/words-inside-the-strip`, `said-beside/words-around-the-strip` | what the words say, which is the page's duty |
+| MT-13 | `said-beside/*` | an element in another document or shadow root; a change of width or zoom; ways to hide that no case uses |
 | RP-2 | `reader/nothing-stops-the-tab-key-or-can-be-pressed`, `name/the-words-on-a-cell-are-in-the-name` | what the page puts in the row's own detail |
 | RP-3 | `values/*`, `hidden/*`, `share/a-hidden-size-*`, `share/a-known-gap-is-a-cell-and-not-missing`, `share/what-is-not-known-keeps-its-width` | that missing, unreadable and hidden look different from each other, which the rule does not ask; what the page says beside the strip |
 | RP-4 | `tones/*`, `shade/darker-for-more-and-none-at-zero` | |

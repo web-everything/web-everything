@@ -1,257 +1,84 @@
-{% from "source-toggle.njk" import sourceToggle, jsxSource, endSource %}
+<h2>Autocomplete — a text field with suggestions</h2>
+<p>The <strong>autocomplete</strong> is a text field with a list of suggestions under it: the reader types what they like, or picks one. It belongs to the
+<a href="/blocks/droplist/">droplist family</a> as its editable member: the focus stays in the field (the focus host) while the list (the collection) is a surface of its own, with one suggestion marked
+(<a href="/intents/focus-delegation/">focus-delegation</a>, virtual). It realizes the <a href="/intents/selection/">selection</a> intent and mirrors the
+<a href="https://www.w3.org/WAI/ARIA/apg/patterns/combobox/">WAI-ARIA APG Combobox</a>. For a choice that must be one of a list, take the
+<a href="/blocks/input-family/#input-rules-select">select field</a> or the <a href="/blocks/dropdown/">dropdown</a>.</p>
 
-<h2>Autocomplete — the editable, filterable droplist</h2>
-<p>The <strong>autocomplete</strong> is the richest concrete member of the <a href="/blocks/droplist/">droplist family</a>: an editable <code>&lt;input role="combobox"&gt;</code> bound to a separate <code>role="listbox"</code> surface, where typing <em>narrows</em> the collection rather than seeking within it. It is the one member that splits the substrate across two elements — the input is the focus host, the listbox is the collection — which is exactly what authoring it pressure-tests. As a form-associated custom element (<code>&lt;auto-complete&gt;</code>) it participates in <code>&lt;form&gt;</code> submission, <code>FormData</code>, reset, and validity, and it mirrors the WAI-ARIA APG <a href="https://www.w3.org/WAI/ARIA/apg/patterns/combobox/">Combobox</a> (<code>aria-autocomplete="list"</code>) pattern.</p>
+<h3 id="autocomplete-rules">Rules</h3>
+<p><a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a> hold, on light and dark pages. The rules are for <code>we-autocomplete</code>.</p>
+<ul>
+  <li id="ac-1"><strong>AC-1 The same field.</strong> <code>we-autocomplete</code> is a <a href="/blocks/input-family/#input-rules">text field</a>: <a href="/blocks/input-family/#in-1">IN-1</a> to <a href="/blocks/input-family/#in-8">IN-8</a> hold word for word, with one exception to autofill in IN-1: the platform's own memory of earlier entries would lie over the list, so the input has <code>autocomplete="off"</code> unless the page names something. What the reader types is always allowed; <code>value</code> is the text in the field. With <code>readonly</code> there is no list.</li>
+  <li id="ac-2"><strong>AC-2 Suggestions come from the page.</strong> The property <code>suggestions</code>: <code>[{ id, label, note?, group?, disabled? }]</code>, in the page's order. The field doesn't filter or sort them. Words are text, never HTML (<a href="/blocks/record-table/#rv-10">RV-10</a>); <code>note</code> is a second line. Pieces of one <code>group</code> make one group with its heading, at the place of the first. Two with one <code>id</code>: the developer is warned, and the first counts.</li>
+  <li id="ac-3"><strong>AC-3 The list</strong> is seen while the focus is in the field and there are suggestions. It opens when the focus comes in, with typing and with an arrow key up or down, if there are suggestions. Picking, <kbd>Escape</kbd> and leaving the field close it, and suggestions set anew never open a list that was closed that way. The first <kbd>Escape</kbd> only closes the list: the text stays, also in a search field, where some browsers empty it, and nothing around the field (a dialog) hears it. Only a second <kbd>Escape</kbd> reaches the page. Without suggestions there is no empty box.</li>
+  <li id="ac-4"><strong>AC-4 Keys.</strong> The focus stays in the field. Arrow down and up mark the next suggestion and the one before, over the ends and past those that are off. <kbd>Enter</kbd> picks the marked one and doesn't send the form; with none marked it is the form's. With the list closed none is marked. All other keys are the text's (left, right, <kbd>Home</kbd>, <kbd>End</kbd>). While the reader is composing a word (Japanese, Chinese, an accent), <kbd>Enter</kbd> and the arrows belong to that. <kbd>Tab</kbd> leaves and picks nothing. The pointer over a suggestion doesn't mark it. A press on one takes no focus from the field, and a finger that scrolls the list picks nothing. With <code>mark-first</code> the first one that isn't off is marked as soon as there is a list, for a page that goes to what is found.</li>
+  <li id="ac-5"><strong>AC-5 Never an old one by accident.</strong> From the moment the reader changes the text until the page has set <code>suggestions</code> (the field <em>waits</em>), none is marked and arrows mark nothing. Without <code>mark-first</code> <kbd>Enter</kbd> is the form's, because a typed text is a right answer; with <code>mark-first</code> it does nothing. So a fast reader never gets a result of the text before. A press on a suggestion that is still in sight counts: the reader saw what they pressed. <strong>The page MUST set <code>suggestions</code> in answer to each <code>input</code></strong>, also when they stay the same. The field can't know which text a list answers, because the list doesn't say it, so any list ends the waiting. <strong>An answer that comes late, for a text that is no longer in the field, the page MUST drop</strong>, as the find box below does: only the page knows what it asked.</li>
+  <li id="ac-6"><strong>AC-6 Picking,</strong> by <kbd>Enter</kbd> or by a press: the text becomes the <code>label</code>, then <code>suggestion-pick</code> with <code>detail.id</code> and <code>detail.label</code> comes once; the text is already in the field when it comes, it bubbles and can't be cancelled. <code>input</code> isn't sent. <code>change</code> comes once, when the reader leaves, if the text differs from the one at the last <code>change</code> (or at the start); the part sees to it, because browsers differ after a text set by a program. What happens after a pick (going to a page, emptying the field) is the page's.</li>
+  <li id="ac-7"><strong>AC-7 Set anew.</strong> While the reader hasn't changed the text: the marked one stays marked if its <code>id</code> is still there and it isn't off, else the start of AC-4; the list stays where it was scrolled to, and moves only as far as it takes to keep the marked one in sight (<a href="#ac-9">AC-9</a>). After a change of the text the list starts at the top.</li>
+  <li id="ac-8"><strong>AC-8 Told.</strong> The field says that it has a list, whether it is open, and which one is marked, with its note and its group. How many there are is said politely once the reader pauses. With <code>status</code> the page's own words are seen under the list and said instead ("3 of 20 results", "Still reading"), also with no suggestions: then the words are seen, and the field says that its list is closed. Asking a source is the page's, and so is how it ends: when a request fails, the page MUST set <code>suggestions</code> (none, or the ones that still hold), so that the field no longer waits, and MUST say in <code>status</code> that it failed, in place of words such as "Still reading".</li>
+  <li id="ac-9"><strong>AC-9 Look.</strong> The list lies over the page, stays inside the window and scrolls inside; on a phone, "inside the window" is the part above the keyboard. The marked one is always in sight and isn't told by colour alone. Long words wrap. <a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a>.</li>
+</ul>
+<p>Not covered: a value that must be one of the list, several picked ones, asking a server, words marked in bold, a list drawn beside the field all the time. Also not in the rules yet: more suggestions that load at the end of a long list (for this family's <a href="/intents/collection-operations/">advance</a> dimension, the autocomplete's default is <code>auto</code>). Who loads more by itself MUST also offer a "Load more" for the same step, which the keyboard reaches and which is announced.</p>
 
-<h3>The one idea that unlocks it — focus host ≠ collection</h3>
-<p>In the <a href="/blocks/dropdown/">dropdown</a>, one element played two roles: the <code>&lt;ul role="listbox"&gt;</code> was <em>both</em> the focus host (it took <code>tabindex=0</code> and received keydown) <em>and</em> the collection holding the options. Autocomplete breaks that: DOM focus must stay on the <code>&lt;input&gt;</code> so typing is never interrupted — so the input is the <strong>focus host</strong> while the <code>&lt;ul&gt;</code> remains the <strong>collection</strong>. They are two different elements, and that single separation is the whole story of how autocomplete differs. Everything else follows from it:</p>
-<blockquote>
-  <p><strong>Input-side = text &amp; query</strong> (<code>filter</code>, <code>clearable</code>). <strong>Listbox-side = collection &amp; active item</strong> (<code>focus-delegation</code>, <code>selection</code>, <code>anchor</code>, <code>live-status</code>, <code>windowed</code>).</p>
-</blockquote>
-
-<h3>Trait selection at a glance</h3>
-<p>The autocomplete's identity is fixed by these trait selections. The two structural moves versus the dropdown are <strong>editable</strong> (the focus host becomes the input, via <code>focus-delegation</code>'s <code>controller</code>) and <strong>filter</strong> replacing <strong>type-ahead</strong> (mutually exclusive — both consume printable keys). Structural picks are <strong>local</strong> (an author cannot change them via props or ambient intent); behavioral picks are this component's <em>stance</em> and remain overridable by an ambient <code>droplistIntent</code>:</p>
-<we-data-table>
-<table class="data-table">
-  <thead>
-    <tr><th>Trait</th><th>Dimension</th><th>Value</th><th>Kind</th></tr>
-  </thead>
-  <tbody>
-    <tr><td><a href="/intents/selection/">Selection</a></td><td><code>model</code></td><td><code>single</code>, <code>selectionFollowsFocus=false</code> (arrow previews, Enter commits)</td><td><strong>structural</strong></td></tr>
-    <tr><td><a href="/intents/focus-delegation/">Focus Delegation</a></td><td><code>strategy</code> / <code>controller</code></td><td><code>virtual</code>, <code>controller=&lt;input&gt;</code> — host is the input, not the listbox</td><td><strong>structural</strong></td></tr>
-    <tr><td><a href="/intents/input/">Input</a></td><td><code>filter</code> + <code>clearable</code></td><td>typing narrows the list (replaces type-ahead); the X clears</td><td><strong>structural</strong></td></tr>
-    <tr><td><a href="/intents/loader/">Loader</a></td><td><code>filter</code> lifecycle</td><td><code>async</code> (debounce, de-stale, loading state) or <code>client</code></td><td>behavioral</td></tr>
-    <tr><td><a href="/intents/live-region-status/">Live Region Status</a></td><td>presence</td><td>on — announces result counts &amp; the active option</td><td>behavioral</td></tr>
-    <tr><td><a href="/intents/windowed-collection/">Windowed Collection</a></td><td>presence</td><td>optional — virtualize large result sets</td><td>behavioral</td></tr>
-    <tr><td><a href="/intents/anchor/">Anchor</a></td><td>placement / collision</td><td><code>bottom-start</code> / <code>flip,resize</code></td><td>behavioral</td></tr>
-  </tbody>
-</table>
-</we-data-table>
-<p style="font-size: 0.9rem; color: var(--color-text-muted);">Only <code>focus-delegation</code> (now with <code>controller</code>), <code>selection</code>, and <code>anchor</code> are built today; <code>filter</code>, <code>clearable</code>, <code>live-status</code>, and <code>windowed</code> are spec-<strong>proposed</strong> trait surfaces. This page defines them as contracts — exactly as the family already does for <code>anchor</code>'s positioning strategy — not as shipped implementations.</p>
-
-<h3>Altitude 1 — HTML, explicit behaviors (the substrate)</h3>
-<p>Two elements, split by role: an <code>&lt;input role="combobox"&gt;</code> that owns the text and the query, and a <code>&lt;ul role="listbox"&gt;</code> that owns the collection and the active item. The input's <code>aria-activedescendant</code> points <em>into</em> the listbox; the listbox's <code>focus-delegation</code> declares the input as its <code>controller</code>. The JSX mirror is near-identity — only the inline comments (<code>&lt;!-- --&gt;</code> → <code>{/* */}</code>) and the two-root wrapper (a <code>&lt;&gt;</code> fragment) differ:</p>
-{{ sourceToggle("autocomplete-substrate") }}
+<h3>A find box</h3>
+<p>The page answers each <code>input</code> and goes to what is picked. With <code>mark-first</code>, <kbd>Enter</kbd> goes to the first result, never to one of the text before. A search that fails is answered too: with no suggestions, and with words in <code>status</code> that are seen and said (<a href="#ac-8">AC-8</a>).</p>
 {% highlight "html" %}
-<!-- INPUT-SIDE: owns DOM focus, the text, and the query -->
-<input id="city-input" role="combobox"
-       aria-controls="city-list"
-       aria-autocomplete="list"
-       aria-expanded="false"
-       anchor="city-list"
-       filter="async"                          <!-- STRUCTURAL: replaces type-ahead -->
-       clearable>                              <!-- the "Clear" affordance -->
-
-<!-- LISTBOX-SIDE: owns the collection and the active item -->
-<ul id="city-list" role="listbox"
-    focus-delegation="strategy=virtual;controller=city-input"   <!-- host is the input -->
-    selection="model=single;selectionFollowsFocus=false"        <!-- STRUCTURAL: always local -->
-    anchored="placement=bottom-start;collision=flip,resize"
-    live-status                                <!-- "{n} results", "No results found" -->
-    windowed                                   <!-- optional: virtualize large result sets -->
-    popover>
-  <!-- options are injected by `filter`, not authored -->
-</ul>
+<we-autocomplete id="find" label="Find" type="search" mark-first></we-autocomplete>
+<script type="module">
+  const find = document.querySelector('#find');
+  let latest = 0;
+  find.addEventListener('input', async () => {
+    const asked = ++latest;
+    const words = find.value;
+    let suggestions = [];
+    let status = '';
+    try {
+      const results = await search(words); // the page's own function
+      suggestions = results.map((r) => ({ id: r.url, label: r.title, note: r.summary })); // a wrong answer throws here
+      if (!suggestions.length) status = 'Nothing found';
+    } catch {
+      status = 'The search failed. Try again.';
+    }
+    if (asked !== latest || words !== find.value) return; // a newer input has its own answer, and a pick needs none
+    find.suggestions = suggestions;
+    if (status) find.setAttribute('status', status);
+    else find.removeAttribute('status'); // the field says the count again
+  });
+  find.addEventListener('suggestion-pick', (event) => {
+    const to = new URL(event.detail.id, location.href);
+    if (to.origin === location.origin) location.assign(to); // only pages of this site
+  });
+</script>
 {% endhighlight %}
-{{ jsxSource("autocomplete-substrate") }}
-{% highlight "tsx" %}
-<>
-  {/* INPUT-SIDE: owns DOM focus, the text, and the query */}
-  <input id="city-input" role="combobox"
-         aria-controls="city-list"
-         aria-autocomplete="list"
-         aria-expanded="false"
-         anchor="city-list"
-         filter="async"                          {/* STRUCTURAL: replaces type-ahead */}
-         clearable />                            {/* the "Clear" affordance */}
 
-  {/* LISTBOX-SIDE: owns the collection and the active item */}
-  <ul id="city-list" role="listbox"
-      focus-delegation="strategy=virtual;controller=city-input"   {/* host is the input */}
-      selection="model=single;selectionFollowsFocus=false"        {/* STRUCTURAL: always local */}
-      anchored="placement=bottom-start;collision=flip,resize"
-      live-status                                {/* "{n} results", "No results found" */}
-      windowed                                   {/* optional: virtualize large result sets */}
-      popover>
-    {/* options are injected by `filter`, not authored */}
-  </ul>
-</>
+<h3>A fixed list</h3>
+<p>A list that never changes is still set again at each <code>input</code>: that is the answer that ends the wait of <a href="#ac-5">AC-5</a>. The page narrows it, if it wants to; the field never does.</p>
+{% highlight "html" %}
+<we-autocomplete id="city" label="Destination" name="city"></we-autocomplete>
+<script type="module">
+  const city = document.querySelector('#city');
+  const all = [{ id: 'par', label: 'Paris' }, { id: 'rom', label: 'Rome' }];
+  const answer = () => { city.suggestions = all; };
+  answer();
+  city.addEventListener('input', answer);
+</script>
 {% endhighlight %}
-{{ endSource() }}
-<p>Compared to the dropdown substrate, two attributes carry the entire delta: the listbox's <code>focus-delegation</code> gains <code>;controller=city-input</code> (its host is now the input), and the input's <code>filter</code> replaces the listbox's <code>type-ahead</code>. <code>selection</code> and <code>anchored</code> are otherwise the dropdown's, with <code>selectionFollowsFocus=false</code> so arrowing previews and Enter commits.</p>
 
-<h3>Altitude 1a — Inside <code>&lt;auto-complete&gt;</code>: the class</h3>
-<p>An autocomplete does not bake in <em>which</em> options or <em>whose</em> selection — it is generic. The component class bridges the public surface (the <code>name</code>/<code>src</code> attributes, <code>value</code>, the form, events) and the private two-element substrate. Two things are non-negotiable: it is a <strong>form-associated custom element</strong> (so <code>&lt;form&gt;</code> / <code>FormData</code> / reset / validity all just work — no hidden input), and the only autocomplete-specific glue is the commit handler: <em>on commit, write the label into the input, dismiss the surface, keep focus on the input.</em></p>
-<we-code-view><pre><code class="language-typescript">const { injectors } = window;
-
-class AutoComplete extends HTMLElement {
-  static formAssociated = true;                                  // → real form control
-  static observedAttributes = ['value', 'src', 'name', 'placeholder'];
-
-  #internals = this.attachInternals();
-  #injector  = injectors.ensureInjector(this);                   // private to this element
-  #input!: HTMLInputElement;                                     // the focus host
-  #selected: { value: string; label: string } | null = null;
-  static #counter = 0;
-
-  connectedCallback() {
-    // Public attributes → private contexts, scoped to this element's injector.
-    const surfaceId = `auto-complete-${++AutoComplete.#counter}`;
-    this.#injector.set('customContexts:surfaceId',   surfaceId);
-    this.#injector.set('customContexts:inputId',     `${surfaceId}-input`);
-    this.#injector.set('customContexts:placeholder', this.getAttribute('placeholder') ?? '');
-    // `filter` reads `src` to know where to fetch matches from (async mode).
-    this.#injector.set('customContexts:src',         this.getAttribute('src') ?? '');
-
-    this.value = this.getAttribute('value') ?? '';               // initial selection
-    // The inner `selection` trait commits the active option; we hear it once.
-    this.addEventListener('selection-change', this.#onCommit);
-  }
-
-  // ── Form-control surface (string value, like &lt;input&gt;) ───────────────
-  get value() { return this.#selected?.value ?? ''; }
-  set value(v: string) {
-    this.#selected = v ? { value: v, label: v } : null;          // label resolved on commit
-    this.#internals.setFormValue(this.value);
-  }
-  get selectedOption() { return this.#selected; }
-
-  formResetCallback() { this.value = this.getAttribute('value') ?? ''; }
-  formStateRestoreCallback(state: string) { this.value = state; }
-
-  // ── The only autocomplete-specific logic: glue on commit ──────────────
-  // `filter` injects the options and `focus-delegation`+`selection` drive the
-  // keyboard; the sole bespoke step is "on commit, set the input text + close".
-  #onCommit = (e: CustomEvent&lt;{ value: string; label: string }&gt;) =&gt; {
-    e.stopPropagation();
-    this.#selected = e.detail;
-    this.#input.value = e.detail.label;                          // write label into the input
-    this.#internals.setFormValue(this.value);
-    this.#input.setAttribute('aria-expanded', 'false');         // anchor dismisses the surface
-    this.#input.focus();                                        // focus stays on the input
-    this.dispatchEvent(new CustomEvent('change', { detail: this.#selected, bubbles: true }));
-  };
-}
-
-customElements.define('auto-complete', AutoComplete);</code></pre></we-code-view>
-
-<p>The locals the class set — <code>@surfaceId</code>, <code>@inputId</code>, <code>@src</code>, <code>@placeholder</code> — are the <em>only</em> contexts the template references. There is no hidden input; form participation lives on the element itself via <code>ElementInternals.setFormValue</code>. The template wires the two-element substrate, naming the input as the listbox's focus controller:</p>
-<we-code-view><pre><code class="language-html">&lt;input id="{{ '{{' }}@inputId}}" role="combobox"
-       aria-controls="{{ '{{' }}@surfaceId}}"
-       aria-autocomplete="list"
-       aria-expanded="false"
-       anchor="{{ '{{' }}@surfaceId}}"
-       placeholder="{{ '{{' }}@placeholder}}"
-       filter="async"
-       clearable&gt;
-
-&lt;ul id="{{ '{{' }}@surfaceId}}" role="listbox"
-    focus-delegation="strategy=virtual;controller={{ '{{' }}@inputId}}"
-    selection="model=single;selectionFollowsFocus=false"
-    anchored="placement=bottom-start;collision=flip,resize"
-    live-status
-    popover&gt;
-  &lt;!-- `filter` injects &lt;li role="option"&gt; from `src` matches; nothing authored here --&gt;
-&lt;/ul&gt;</code></pre></we-code-view>
-
-<h4>Reading the pair as trait language</h4>
-<ul>
-  <li><strong>Literal — structural identity.</strong> <code>filter</code> on the input, <code>focus-delegation="…;controller=…"</code> and <code>selection="model=single;selectionFollowsFocus=false"</code> on the listbox, <code>role="combobox"</code>, <code>role="listbox"</code>, <code>aria-autocomplete="list"</code>. These make this an editable, filterable autocomplete and not a dropdown or a menu; the trait language locks them. <code>filter</code> and <code>type-ahead</code> are mutually exclusive, so this member has no <code>type-ahead</code> at all.</li>
-  <li><strong>Literal — behavioral, ambient-overridable.</strong> <code>anchored="placement=…;collision=…"</code>, the loader mode behind <code>filter="async"</code>, and the presence of <code>live-status</code> / <code>windowed</code>. Hardcoded as this widget's stance; the ambient <code>droplistIntent</code> injector still wins on any dimension the author has not stated.</li>
-  <li><strong>Erased — focus host.</strong> No <code>tabindex</code> anywhere. The input is already focusable; <code>controller=@inputId</code> tells <code>focus-delegation</code> to attach keydown to the input and write <code>aria-activedescendant</code> onto it, while the listbox stays out of the tab order. The listbox is the collection, never the focus host.</li>
-  <li><strong>Erased — open state &amp; form participation.</strong> <code>commandfor</code>/<code>anchor</code> + the platform own surface visibility and <code>aria-expanded</code>; <code>static formAssociated = true</code> + <code>setFormValue</code> own <code>FormData</code>, reset, validity, bfcache restore, <code>&lt;label for&gt;</code>, and the native <code>autocomplete</code> attribute — no hidden input.</li>
-  <li><strong>Bound — options via <code>filter</code>, not authored.</strong> No <code>&lt;template for-each&gt;</code>: <code>filter</code> reads the input's text, runs the loader lifecycle against <code>@src</code> (debounce ~250ms, enter <code>filtering</code>, de-stale, inject <code>&lt;li role="option"&gt;</code>), and <code>live-status</code> announces the count on settle. The author never writes the options.</li>
-  <li><strong>Bound — failure channel, symmetric to the result channel.</strong> The <code>filter</code> request carries both a <code>respond(items)</code> and a <code>reject(message?)</code> callback. When the source rejects or the request errors, the consumer calls <code>reject</code>: <code>filter</code> clears <code>aria-busy</code> and emits a <code>filter-error</code> event, which <code>live-status</code> maps to its <code>error</code> announcement out of the box (the way it maps <code>filter-request</code> → loading and <code>filter-resolved</code> → count). The loading message and what follows it, the count or the error, MUST carry the same <code>tag</code>, the same one for every search (<a href="/intents/live-region-status/">Live Region Status</a>). A stale rejection — one a newer query already aborted — is dropped, exactly like a stale <code>respond</code>; the listbox never silently hangs on <code>aria-busy</code>.</li>
-  <li><strong>Bound — commit glue, scoped.</strong> The <code>selection</code> trait commits the active option and fires <code>selection-change</code>; the class's <code>#onCommit</code> catches it, calls <code>stopPropagation</code>, writes the label into the input, dismisses the surface, keeps focus on the input, and re-emits a public <code>change</code> event. That handful of lines is the only genuinely autocomplete-specific logic — everything else is composed traits.</li>
-</ul>
-
-<h3>Altitude 2 — Component (the consumer call site)</h3>
-<p>The element and its attributes <em>are</em> the trait selection. <code>editable</code>/<code>filter</code> are baked into this preset; the consumer points <code>src</code> at a query endpoint and reads the value.</p>
-<we-code-view><pre><code class="language-html">&lt;auto-complete name="city"
-               src="/api/cities?q="
-               placeholder="Search a city…"
-               on:change="setCity($event)"&gt;&lt;/auto-complete&gt;
-&lt;!-- `filter="async"` is baked into the preset; `src` is the query endpoint the
-     filter trait appends the typed text to. A `client`-mode autocomplete would
-     instead receive an inline option set and filter it in place. --&gt;</code></pre></we-code-view>
-
-<h3>Altitude 3 — TypeScript, explicit composition</h3>
-<p>A list of <code>with*</code> factories — structurally identical to the dropdown's, with the editable delta made explicit: <code>controller</code> on focus, <code>withFilter</code> in place of <code>withTypeAhead</code>, plus <code>clearable</code> and <code>live-status</code>:</p>
-<we-code-view><pre><code class="language-typescript">const city = composeDroplist(input, [
-  withAnchoredSurface({ placement: 'bottom-start', collision: ['flip', 'resize'] }),
-  withFocusDelegation({ strategy: 'virtual', controller: input }),  // host is the input
-  withSelection({ model: 'single', selectionFollowsFocus: false }), // arrow previews, Enter commits
-  withFilter({ mode: 'async', src: '/api/cities?q=' }),             // replaces withTypeAhead
-  withClearable(),                                                  // the X affordance
-  withLiveStatus(),                                                 // announce counts + active option
-]);
-// → returns a handle; city.cleanup() reverts every trait, in reverse.</code></pre></we-code-view>
-<p>Diff it against the dropdown's composition and the delta is exact: <code>controller</code> is added to focus, <code>withTypeAhead()</code> becomes <code>withFilter(...)</code>, and <code>withClearable()</code> + <code>withLiveStatus()</code> come along. <code>selection</code> and <code>anchor</code> are unchanged.</p>
-
-<h3>Example — a project's city autocomplete</h3>
-<p>A project consumes the generic <code>&lt;auto-complete&gt;</code> by pointing <code>src</code> at an endpoint and handling the commit; the component is otherwise untouched. The same element is reused for users, products, or tags by changing <code>src=</code> and the handler — never by editing the component.</p>
-<we-code-view><pre><code class="language-html">&lt;form on:submit="saveTrip($event)"&gt;
-  &lt;label for="city"&gt;Destination&lt;/label&gt;
-  &lt;auto-complete id="city"
-                 name="city"
-                 src="/api/cities?q="
-                 placeholder="Search a city…"
-                 on:change="setCity($event)"&gt;&lt;/auto-complete&gt;
-
-  &lt;!-- … other fields … --&gt;
-
-  &lt;button type="submit"&gt;Save&lt;/button&gt;
-&lt;/form&gt;</code></pre></we-code-view>
-<we-code-view><pre><code class="language-javascript">const { injectors } = window;
-
-// Provide the action handlers at the document root — any &lt;auto-complete&gt; in
-// the tree resolves them. The city list itself is fetched by `filter` from `src`.
-const root = injectors.getInjectorOf(document);
-root.set('customContexts:handlers', {
-  setCity: (e) =&gt; tripStore.setItem('city', e.detail.value),
-  saveTrip: (e) =&gt; {
-    e.preventDefault();
-    // POST tripStore state — city is the committed value string
-  },
-});
-
-window.attributes.upgrade(document.body);</code></pre></we-code-view>
-
-<h4>What the project owns vs. what the autocomplete owns</h4>
-<ul>
-  <li><strong>Project</strong>: the query endpoint (<code>src</code>), the persistent selection (<code>tripStore.city</code>), the submit handler. Nothing about <em>how an autocomplete works</em>.</li>
-  <li><strong><code>&lt;auto-complete&gt;</code></strong>: trait composition, the input↔listbox focus split, the filter/loader lifecycle, result announcements, single-selection commit semantics, and the public <code>change</code> event. Nothing about <em>what is in the list</em> or <em>where it comes from</em> beyond the <code>src</code> contract.</li>
-</ul>
-
-<h3>Trace — typing "par", arrow, enter</h3>
-<ol>
-  <li>Focus enters the input → <strong>anchor</strong> opens the surface, <code>aria-expanded="true"</code>.</li>
-  <li><strong>filter</strong> hears <code>input</code> events, debounces, enters loader <code>filtering</code>, calls <code>src</code>, de-stales, injects <code>&lt;li role="option"&gt;</code> into the listbox.</li>
-  <li><strong>focus-delegation</strong> re-reads the descendants (<code>aria-setsize</code>/<code>aria-posinset</code>); active stays unset — editable lists don't auto-highlight.</li>
-  <li><strong>live-status</strong> announces "7 results available."</li>
-  <li>User presses <strong>ArrowDown</strong> — keydown fires <em>on the input</em>; focus-delegation (listening on the controller) moves the active option and writes <code>aria-activedescendant</code> on the input. <code>selectionFollowsFocus=false</code>, so nothing commits — just a preview.</li>
-  <li>User presses <strong>Enter</strong> — <strong>selection</strong> reads the active item via the input's <code>aria-activedescendant</code>, commits it, fires <code>selection-change</code>.</li>
-  <li>The <code>&lt;auto-complete&gt;</code> glue (<code>#onCommit</code>) writes "Paris" into the input, <strong>anchor</strong> dismisses the surface, focus stays on the input, and <strong>clearable</strong> now shows the X (value non-empty).</li>
-</ol>
-
-<h3>Public API</h3>
+<h3>Web Standards Alignment</h3>
 <we-data-table>
 <table class="data-table">
-  <thead>
-    <tr><th>Surface</th><th>Shape</th><th>Notes</th></tr>
-  </thead>
-  <tbody>
-    <tr><td>Attribute <code>name</code></td><td>string</td><td>Form-control name; flows through to the enclosing <code>&lt;form&gt;</code>.</td></tr>
-    <tr><td>Attribute <code>src</code></td><td>URL prefix</td><td>Query endpoint the <code>filter</code> trait appends the typed text to (async mode); omit for a <code>client</code>-mode inline option set.</td></tr>
-    <tr><td>Attribute <code>value</code></td><td>string</td><td>Initial committed value; mirrored to the DOM property.</td></tr>
-    <tr><td>Attribute <code>placeholder</code></td><td>string</td><td>Input placeholder when empty.</td></tr>
-    <tr><td>Attribute <code>clearable</code></td><td>boolean</td><td>Show the clear (X) affordance once the value is non-empty.</td></tr>
-    <tr><td>Property <code>.value</code></td><td>string</td><td>Form-submittable surface (matches <code>&lt;input&gt;.value</code>).</td></tr>
-    <tr><td>Property <code>.selectedOption</code></td><td><code>{ value, label } | null</code></td><td>Rich, programmatic access to the committed option; not form-submittable.</td></tr>
-    <tr><td>Event <code>change</code></td><td><code>CustomEvent&lt;{ value, label }&gt;</code></td><td>Re-emitted on commit; consumers bind with <code>on:change="…"</code>.</td></tr>
-    <tr><td>Form participation</td><td><code>static formAssociated = true</code></td><td><code>FormData</code>, reset, bfcache restore, <code>setValidity()</code>, <code>&lt;label for&gt;</code>, <code>autocomplete</code> attribute.</td></tr>
-  </tbody>
+  <tr><th>Standard</th><th>Status</th><th>How We Adopt It</th></tr>
+  <tr>
+    <td><a href="https://www.w3.org/WAI/ARIA/apg/patterns/combobox/">WAI-ARIA APG Combobox</a></td>
+    <td>W3C WAI-ARIA APG</td>
+    <td>The roles and the virtual focus are the pattern's: the field is the combobox, the list a listbox, the focus never leaves the field.</td>
+  </tr>
+  <tr>
+    <td><a href="https://html.spec.whatwg.org/multipage/input.html#the-list-attribute">HTML <code>datalist</code></a></td>
+    <td>WHATWG HTML</td>
+    <td>Not used: it has no groups and no second line, and a reader can't tell it from the browser's own memory. A page that needs none of that can use it with a plain input.</td>
+  </tr>
 </table>
 </we-data-table>
 
-<p style="font-size: 0.9rem; color: var(--color-text-muted);">The non-editable siblings are the <a href="/blocks/dropdown/">dropdown</a> (single-select) and <a href="/blocks/multi-select-dropdown/">multi-select dropdown</a>; family-level rules (intent vs. trait, three altitudes, trait surface map) live on the <a href="/blocks/droplist/">droplist family page</a>. Design history: <code>reports/2026-06-02-dropdown-trait-composition.md</code> ("Autocomplete in detail" — focus host ≠ collection, the <code>controller</code> param, type-ahead → filter, the typing trace), <code>reports/2026-06-02-droplist-trait-language.md</code> ("Autocomplete — swap one trait, move the focus host").</p>
+<p class="text-sm text-gray-600"><em>Status: draft standard. Family-level rules live on the <a href="/blocks/droplist/">droplist family page</a>.</em></p>

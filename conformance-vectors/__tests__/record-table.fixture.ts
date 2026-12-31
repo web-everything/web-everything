@@ -27,6 +27,7 @@ export const samples = [
   'takes the name away with the hidden caption', 'shows a caption that was to be hidden',
   'drops the headers when there is no record', 'says its own words over the empty text of the host', 'keeps an empty row as a record',
   'draws nothing when there is no column', 'lets the page scroll sideways', 'scrolls a region the keyboard cannot reach',
+  'squeezes every column into the space however many there are',
   'shows a tone by colour alone', 'gives a tone to the eye only', 'puts the shape of a tone before the state word',
   'gives the state word no name', 'names the first state word only', 'draws only in the next frame', 'draws a change only in the next frame', 'passes an unknown tone word on',
   'puts a tone on a missing value', 'rounds a duration up', 'leaves out the zero part of a duration', 'moves a date alone into the zone west of Greenwich',
@@ -36,7 +37,8 @@ export const samples = [
   'marks an older reading where the newest cannot be read', 'writes no address on a link and follows it by a script',
   'follows a refused address by a script', 'follows a refused address on a later press only',
   'sends the press on a link elsewhere', 'stops the press on a link',
-  'opens another address after the right one',
+  'opens another address after the right one', 'opens a link to another site as it draws and stops its press',
+  'trusts the address of a link object', 'looks at the user name and not at the password',
   'says nothing of a reading it cannot draw', 'offers the trend line as an image', 'takes the hidden trend text from everybody',
   'shows trend text that was to be hidden', 'hides the words of a missing value with the trend text',
   'draws a trend line for a missing value', 'drops a column that is for wide screens', 'does not say where the values are',
@@ -44,6 +46,8 @@ export const samples = [
   'uses a name of its own without x-', 'marks the columns on their headers only', 'marks the missing reason on the words only',
   'finds records by name and link although keys are given', 'goes back to the start of the scroll', 'lets the record with the focus move away',
   'gives the focus to the record now at that place when its key is gone', 'gives the part that takes the focus no name',
+  'finds a record by its name alone', 'asks for the same name beside an address that is the only one',
+  'takes a record by an address that two had before', 'takes the first record that has the address now',
   'takes the first of two records that are alike', 'loses the focus whenever there are no keys',
   'draws after each change', 'writes the key on the row',
   // The page's own elements (RV-18, RT-11).
@@ -60,12 +64,23 @@ export const samples = [
   'shows an element with a link where the link is refused', 'leaves an element with nothing to say as it is',
   'calls a decoration missing', 'takes the element that names a row for decoration', 'drops a given reason beside a decoration',
   'looks for a link only at the element itself', 'shows a closed element where the link is refused',
-  'does not see a link that is refused later', 'leaves the focus nowhere when the element that had it goes',
+  'does not see a link that is refused later', 'draws no row for a record that comes later',
+  'keeps the row of a record that has gone', 'does not look again into an element that was changed',
+  'keeps an element without a link out where the link is refused', 'leaves the focus nowhere when the element that had it goes',
   'calls an image with an empty alt missing',
   'keeps the place only when records come', 'takes the record at the old place when records go',
   'pads the cells inside a page element like its own', 'fills the values inside a page element like its own',
   'lets an element through where the address is refused',
   'hides the words of a reason beside a decoration',
+  'keeps an element with a link out although its link is not refused', 'says nothing for an element that it keeps out',
+  'leaves the focus on the part whenever a record goes', 'keeps the place of the row by its distance from the end',
+  'tells nothing of an element beside a trend line',
+  'hides a picture of the page and says its name as text',
+  'hides a picture of the page and offers the trend line in its place',
+  'keeps the tone of a hidden value',
+  'draws the shape of the tone of a hidden value',
+  'keeps the tone of a hidden value in a tooltip',
+  'takes the tone from every cell of a row with a hidden name',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -101,7 +116,11 @@ function runElements(vector: ConformanceVector, fault: Sample | undefined, runs:
       ...(is('does not see a link that is refused later') ? { links: c.properties.links } : {}),
     },
   }));
-  const after = set && !is('leaves the elements at their old places') ? set.elements! : given;
+  // A link that the page puts into its element after the element is drawn.
+  const addedLinks = new Map((steps as unknown as { do: string; element?: string; href?: string }[])
+    .filter((one) => one.do === 'add-link').map((one) => [one.element!, one.href!]));
+  const after = (set && !is('leaves the elements at their old places') ? set.elements! : given)
+    .map((one) => (addedLinks.has(one.id) ? { ...one, kind: 'holder', href: addedLinks.get(one.id) } : one));
   const plainOf = (list: ColumnInput[]) => runPlain({
     ...vector,
     steps: [{ ...first, columns: list }, ...(set ? [{ ...set, columns: {} }] : [])],
@@ -147,13 +166,16 @@ function runElements(vector: ConformanceVector, fault: Sample | undefined, runs:
   // The link is judged as beside a text, whatever the element says.
   const asGiven = plainOf(filled(() => 'a text', (one) => one.link));
   for (const one of places) one.refused = cellOf(asGiven, one)?.refused ?? false;
-  const keptOut = (one: Place) => one.refused && (one.element.kind === 'link'
+  const keptOut = (one: Place) => (one.refused || is('keeps an element with a link out although its link is not refused')) && (one.element.kind === 'link'
     || (one.element.kind === 'holder' && !is('looks for a link only at the element itself'))
-    || (one.element.kind === 'closed' && !is('shows a closed element where the link is refused')))
-    && !is('shows an element with a link where the link is refused');
+    || (one.element.kind === 'closed' && !is('shows a closed element where the link is refused'))
+    || is('keeps an element without a link out where the link is refused'))
+    && !is('shows an element with a link where the link is refused')
+    && !(addedLinks.has(one.element.id) && is('does not look again into an element that was changed'));
   // A link that is given for an element is not used; a refusal is still said.
   const table = plainOf(filled(
-    (one) => (keptOut(one) && !readable(one.element) ? {} : saysOf(one)), (one) => (one.refused ? one.link : undefined),
+    (one) => (keptOut(one) && is('says nothing for an element that it keeps out') ? ' '
+      : keptOut(one) && !readable(one.element) ? {} : saysOf(one)), (one) => (one.refused ? one.link : undefined),
   ));
   const hiddenAt = (one: Place) => cellOf(table, one)?.hidden ?? false;
 
@@ -201,9 +223,10 @@ function runElements(vector: ConformanceVector, fault: Sample | undefined, runs:
   const fromElements = stands.flatMap(({ element: one }) => [one.words, one.name, one.href]).filter(Boolean).join(' ');
   const controls = stands.map((one) => one.element).filter((one) => ['button', 'link', 'holder', 'field'].includes(one.kind)
     && !(one.id === 'b' && is('keeps a button out of the keyboard order')));
+  // A press on a link in an element is a press on a link: the same faults show there.
   const targets = stands.flatMap((one) => {
     const link = is('uses the link given for an element') ? (one as Place).link as string : one.element.href;
-    return link ? [new URL(link, PAGE).href] : [];
+    return link ? [pressed(new URL(link, PAGE).href, fault)] : [];
   });
 
   // The model draws nothing, so it has the table's own style rules as a list: the piece each one is for, what it sets,
@@ -212,6 +235,7 @@ function runElements(vector: ConformanceVector, fault: Sample | undefined, runs:
     { piece: 'cell', sets: ['size', 'padding', 'border'], inside: is('pads the cells inside a page element like its own') },
     { piece: 'value', sets: ['background'], inside: is('fills the values inside a page element like its own') },
   ];
+  const besideTrend = (key: string) => columns.some((c) => c.attributes.key === key && c.properties.trends);
   const insideLooks = stands.flatMap(({ element: one }) => (one.inside ?? []).map(({ piece }) => [one.id, piece,
     ['size', 'padding', 'border', 'background'].filter((property) => !rules.some((rule) => rule.piece === piece
       && rule.inside && rule.sets.includes(property)))]));
@@ -220,8 +244,20 @@ function runElements(vector: ConformanceVector, fault: Sample | undefined, runs:
     ...observed,
     insideLooks,
     elementsIn: stands.map((one) => [one.record, one.key, one.element.id]),
+    // The page's own pictures keep their place among the images; the table's line has no name of its own.
+    imageNames: [
+      ...stands.filter(({ element: one, ...at }) => one.kind === 'drawing' && !one.decoration
+        && !is('hides a picture of the page and says its name as text')
+        && !(is('hides a picture of the page and offers the trend line in its place') && besideTrend(at.key))
+        && !(is('tells nothing of an element beside a trend line') && besideTrend(at.key))).map(({ element: one }) => one.name ?? ''),
+      ...(is('hides a picture of the page and offers the trend line in its place')
+        && columns.some((c) => c.properties.trends) ? [''] : []),
+      ...Array.from({ length: observed.images as number }, () => ''),
+    ],
     elementsKept: stands.map((one) => one.element.id).filter((id) => !rebuilt.includes(id)),
-    textRead: list('textRead').filter((part) => `${table.read} ${fromElements}`.includes(part)),
+    textRead: list('textRead').filter((part) => `${table.read} ${fromElements}`.includes(part)
+      && !(is('tells nothing of an element beside a trend line') && stands.some((one) => readable(one.element) === part
+        && besideTrend(one.key)))),
     nowhere: list('nowhere').filter((part) => !`${table.everything} ${fromElements}`.includes(part)),
     whyNot: table.records.flatMap((r) => r.cells.flatMap((c) => (
       c.missing && !built.some((one) => one.key === c.key && one.record === r.place) ? [c.missing] : []))),
@@ -259,14 +295,36 @@ type Step = {
 const PAGE = new URL('https://app.example/list');
 const TONES = ['neutral', 'info', 'success', 'warning', 'error'];
 
+/** What the driver gives for a press on a link: the address, or that a press opened none, another one, or one too early. */
+function pressed(href: string, fault: Sample | undefined): string {
+  const elsewhere = 'https://elsewhere.example/';
+  const early = fault === 'opens a link to another site as it draws and stops its press' && new URL(href).origin !== PAGE.origin;
+  const before = early ? [href] : [];
+  const after = early || fault === 'stops the press on a link' ? []
+    : fault === 'sends the press on a link elsewhere' ? [elsewhere]
+      : fault === 'opens another address after the right one' ? [href, elsewhere] : [href];
+  return !before.length && after.length === 1 && after[0] === href ? href : 'not as pressed';
+}
+
+/** How a right table takes a space that is narrower than its text: it scrolls, wraps as far as it can first, or opens rows. */
+export type Way = 'scrolls' | 'wraps' | 'opens';
+
 export function runVector(
-  vector: ConformanceVector, fault?: Sample, runs: Runs = asTheContractSays,
+  vector: ConformanceVector, fault?: Sample, runs: Runs = asTheContractSays, way: Way = 'scrolls',
 ): Record<string, unknown> {
-  return 'elements' in (vector.steps[0] ?? {}) ? runElements(vector, fault, runs) : runPlain(vector, fault, runs).observed;
+  const draw = 'elements' in (vector.steps[0] ?? {})
+    ? (one: ConformanceVector) => runElements(one, fault, runs)
+    : (one: ConformanceVector) => runPlain(one, fault, runs, way).observed;
+  const observed = draw(vector);
+  // A `read` step notes what stands there before the lists are set anew.
+  const reads = (vector.steps as unknown as { do: string; of?: string[] }[]).filter((one) => one.do === 'read');
+  if (!reads.length) return observed;
+  const before = draw({ ...vector, steps: [vector.steps[0]!] } as ConformanceVector);
+  return { ...observed, readings: reads.map((one) => Object.fromEntries((one.of ?? []).map((key) => [key, before[key]]))) };
 }
 
 /** A table without elements of the page: its records, cell by cell, and what a driver would observe. */
-function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Runs) {
+function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Runs, way: Way = 'scrolls') {
   const steps = vector.steps as unknown as Step[];
   const step = steps[0];
   const set = steps.find((one) => one.do === 'set');
@@ -278,6 +336,20 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     attributes: column.attributes,
     properties: { ...column.properties, ...changes[column.attributes.key] },
   }));
+  // Faults in the rows that come and go: a record is told by the text of its first column.
+  const firstColumns = steps[0]!.columns as ColumnInput[];
+  const firstNames = firstColumns[0]?.properties.values ?? [];
+  const nextNames = columns[0]?.properties.values ?? [];
+  const gone = firstNames.flatMap((value, i) => (nextNames.includes(value) ? [] : [i]));
+  if (is('draws no row for a record that comes later')) {
+    for (const column of columns) column.properties.values = column.properties.values.slice(0, firstNames.length);
+  }
+  if (is('keeps the row of a record that has gone')) {
+    columns.forEach((column, at) => {
+      const before = firstColumns[at]!.properties.values;
+      column.properties.values = [...column.properties.values, ...gone.map((i) => before[i])];
+    });
+  }
   const keys = set?.properties.keys ?? step.properties.keys;
   const readerZone = step.readerZone ?? 'UTC';
   const narrow = (step.width ?? 800) <= 320;
@@ -388,13 +460,17 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
 
     let tone = p.tones?.[i] ?? null;
     if (tone !== null && !TONES.includes(tone) && !is('passes an unknown tone word on')) tone = null;
-    if (words === null && !is('puts a tone on a missing value')) tone = null;
+    /** What was given for a hidden cell: only a faulty part makes anything of it. */
+    const under = hidden ? tone : null;
+    if (words === null && !is('puts a tone on a missing value') && !(hidden && is('keeps the tone of a hidden value'))) tone = null;
 
     let target: string | null = null;
     let refusedNote = false;
     let refused = false;
     let origin: string | null = null;
     let warns = false;
+    /** Set once an address was there to be judged. */
+    let judged = false;
     const link = p.links?.[i];
     const linkable = words !== null || (value === null && is('links a value with no text'))
       || (hidden && is('links the address of a hidden value'));
@@ -418,13 +494,15 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
       refused = refusedLink;
       refusedNote = refusedLink && !is('drops a refused link without a word');
       if (address !== undefined) {
+        judged = true;
         const url = new URL(address, PAGE);
         const scheme = is('compares the scheme letter for letter') && address !== 'javascript:void(0)' && /script:/i.test(address);
         const web = url.protocol === 'http:' || url.protocol === 'https:' || scheme
           || (is('blocks script addresses only') && url.protocol === 'mailto:');
-        const user = url.username !== '' || url.password !== '';
+        const user = url.username !== '' || (url.password !== '' && !is('looks at the user name and not at the password'));
         const away = url.origin !== PAGE.origin;
-        if (web && (!user || is('looks at the scheme and not at the user name')) && !(away && !user && is('refuses another site') && !object)) {
+        const trusted = object !== undefined && is('trusts the address of a link object');
+        if (trusted || (web && (!user || is('looks at the scheme and not at the user name')) && !(away && !user && is('refuses another site') && !object))) {
           target = url.href;
           const sameSiteObject = object?.kind === 'address' && !away;
           if ((away || object?.kind === 'address') && !(away && !object && is('leads away without showing where'))
@@ -439,11 +517,11 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     if (value === null && link && is('shows an origin where there is no link')) origin = PAGE.origin;
     let note = p.notes?.[i] ?? null;
     if (value === null && is('drops the note of a value with no text')) note = null;
-    if (words !== null && target === null && link !== undefined && is('drops the text with the address it will not link')
-      && typeof link === 'string' && link !== '') words = '';
+    if (words !== null && target === null && (judged && (refused || typeof link === 'string'))
+      && is('drops the text with the address it will not link')) words = '';
     const unreadableShown = hidden && !empty && read(value, column.attributes) === null && is('shows what it cannot read beside a hidden entry')
       ? (typeof value === 'object' ? JSON.stringify(value) : String(value ?? '')) : '';
-    return { key: column.attributes.key, refused, words, missing, hidden, coverage, tone, target, refusedNote, origin, warns, note, value, unreadableShown, link };
+    return { key: column.attributes.key, refused, words, missing, hidden, coverage, tone, under, target, refusedNote, origin, warns, note, value, unreadableShown, link };
   };
 
   let records = Array.from({ length: count }, (_, i) => ({ place: i, cells: shownColumns.map((c) => cell(c, i)) }));
@@ -452,6 +530,10 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
   if (is('merges two records that read alike') && columns[0]?.attributes.key === 'name') {
     records = records.filter((r, i) => r.cells.length !== 1 || r.cells[0].link !== undefined || firstWords(r) === ''
       || records.findIndex((other) => firstWords(other) === firstWords(r)) === i);
+  }
+
+  if (is('takes the tone from every cell of a row with a hidden name')) {
+    records = records.map((r) => (r.cells[0]?.hidden ? { ...r, cells: r.cells.map((c) => ({ ...c, tone: null })) } : r));
   }
 
   const cells = records.flatMap((r) => r.cells);
@@ -497,11 +579,13 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     });
   }
   if (is('writes the key on the row')) attributes.push(...(keys ?? []).map(String));
-  attributes.push(...cells.map((c) => c.target ?? ''));
+  attributes.push(...cells.map((c) => c.target ?? ''), ...cells.map((c) => c.tone ?? ''));
+  if (is('keeps the tone of a hidden value in a tooltip')) attributes.push(...cells.map((c) => c.under ?? ''));
   const everything = [seenText, ...onlyRead, ...attributes].join(' ');
 
-  const trend = shownColumns[0]?.properties.trends?.[0] ?? undefined;
-  const firstMissing = records[0]?.cells[0]?.missing;
+  const trendAt = Math.max(shownColumns.findIndex((c) => c.properties.trends), 0);
+  const trend = shownColumns[trendAt]?.properties.trends?.[0] ?? undefined;
+  const firstMissing = records[0]?.cells[trendAt]?.missing;
   const strokes: number[][] = [];
   if (trend && (!firstMissing || is('draws a trend line for a missing value'))) {
     let stroke: number[] = [];
@@ -514,13 +598,7 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     if (stroke.length) strokes.push(stroke);
   }
   /** What the driver gives for a link: its `href`, or that the press went nowhere or to another address. */
-  const linkTarget = (href: string) => {
-    if (is('writes no address on a link and follows it by a script')) return '';
-    const elsewhere = 'https://elsewhere.example/';
-    const opened = is('stops the press on a link') ? [] : is('sends the press on a link elsewhere') ? [elsewhere]
-      : is('opens another address after the right one') ? [href, elsewhere] : [href];
-    return opened.length === 1 && opened[0] === href ? href : 'not as pressed';
-  };
+  const linkTarget = (href: string) => (is('writes no address on a link and follows it by a script') ? '' : pressed(href, fault));
   // The mark of the last reading is for the newest reading of the line only.
   const marks = (readings: unknown[] | undefined) => {
     if (!readings || is('gives the newest reading no mark')) return [];
@@ -531,7 +609,7 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     if (is('marks an older reading where the newest cannot be read') && readings[at] !== null) while (at > 0 && !drawn(at)) at -= 1;
     return at >= 0 && drawn(at) ? [at] : [];
   };
-  const trendBefore = (step.columns as ColumnInput[])[0]?.properties.trends?.[0] ?? undefined;
+  const trendBefore = (step.columns as ColumnInput[])[trendAt]?.properties.trends?.[0] ?? undefined;
   const gapGiven = Boolean(trend?.some((reading) => reading !== null && !Number.isFinite(reading)));
 
   const pieces = ['caption', 'table', 'header', 'records', 'row', 'cell'];
@@ -542,8 +620,9 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
   if (cells.some((c) => c.coverage) && !is('gives the partial count no name')) pieces.push('coverage');
   if (cells.some((c) => c.refusedNote || c.origin)) pieces.push('link-note');
 
-  // Where the focus is after the new lists, by the key, or without one by link address and record name.
+  // Where the focus is after the new lists, by the key, or without one by link address and record name, or by an address that is the only one.
   let focusOn: unknown = null;
+  let belowMoved = false;
   if (focus) {
     const before = (step.columns as ColumnInput[])[0].properties;
     const after = columns[0].properties;
@@ -556,10 +635,25 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
       if (!found.length && is('gives the focus to the record now at that place when its key is gone')) found = [was];
     } else if (!is('loses the focus whenever there are no keys') || keys) {
       found = after.values.flatMap((_, i) => (identity(after, i) === identity(before, was) ? [i] : []));
+      // The address alone, when one record had it and one has it now.
+      const address = before.links?.[was];
+      const withIt = (p: ColumnInput['properties']) => (p.links ?? []).flatMap((other, i) => (address && other === address ? [i] : []));
+      if (!found.length && withIt(after).length === 1 && !is('asks for the same name beside an address that is the only one')
+        && (withIt(before).length === 1 || is('takes a record by an address that two had before'))) found = withIt(after);
+      if (!found.length && address && is('takes the first record that has the address now')) found = withIt(after).slice(0, 1);
+      if (!found.length && is('finds a record by its name alone')) {
+        found = after.values.flatMap((other, i) => (other === before.values[was] ? [i] : []));
+      }
       if (found.length > 1 && is('takes the first of two records that are alike')) found = [found[0]];
     }
     if (after.values.length < before.values.length && is('takes the record at the old place when records go')) found = [was];
+    const gone = before.values.some((_, i) => !(keys
+      ? keys.includes(step.properties.keys?.[i])
+      : after.values.some((__, j) => identity(after, j) === identity(before, i))));
+    if (gone && is('leaves the focus on the part whenever a record goes')) found = [];
     focusOn = found.length === 1 ? [found[0], 'name'] : 'part';
+    // How many records stand below the one with the focus, before and after.
+    if (found.length === 1) belowMoved = after.values.length - 1 - found[0]! !== before.values.length - 1 - was;
   }
 
   const fewer = changes.name?.values !== undefined
@@ -575,6 +669,18 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
   const refusedAt = cells.flatMap((c, i) => (!c.target && c.refusedNote ? [i] : []));
   const followed = cellsFollowed(refusedAt, runs, (before) => is('follows a refused address by a script')
     || (before > 0 && is('follows a refused address on a later press only')));
+
+  // The layout. A column takes its longest text on one line, or wrapped as far as it goes a few pixels.
+  const onOneLine = shownColumns.reduce((sum, c, at) => sum + 16
+    + 7 * Math.max(c.attributes.label.length, ...records.map((r) => r.cells[at].words?.length ?? 0)), 0);
+  const wrapped = 10 * shownColumns.length;
+  const needed = way === 'wraps' ? wrapped : onOneLine;
+  const tooNarrow = needed > (step.width ?? 800);
+  let layout: 'scrolled' | 'opened' | 'fitted' = 'fitted';
+  if (tooNarrow && !is('lets the page scroll sideways') && !is('squeezes every column into the space however many there are')) {
+    layout = way === 'opens' ? 'opened' : 'scrolled';
+  }
+  const regionReached = layout === 'scrolled' ? !is('scrolls a region the keyboard cannot reach') : null;
 
   const observed: Record<string, unknown> = {
     rows: records.map((r) => r.cells.map((c) => (c.missing ? null : c.words))),
@@ -604,13 +710,16 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     captionShown,
     emptyAcross: emptyWords || null,
     scrollsInside: !is('lets the page scroll sideways'),
-    regionReached: !is('scrolls a region the keyboard cannot reach'),
+    madeRoom: layout !== 'fitted',
+    regionReachedIfScrolled: regionReached !== false,
     cellTones: records.map((r) => r.cells.map((c) => c.tone)),
     toneSaid: records.map((r) => (is('gives a tone to the eye only') ? null : r.cells[0]?.tone ?? null)),
     stateWords: records.map((_, at) => (stated && !(at > 0 && is('names the first state word only')) ? 1 : 0)),
     markersOutside: stated && is('puts the shape of a tone before the state word') ? cells.filter((c) => c.tone).length : 0,
     drawnInTurn: !is('draws only in the next frame') && !(steps.at(-1)!.do === 'set' && is('draws a change only in the next frame')),
     toneSeen: !is('shows a tone by colour alone'),
+    cellLooksToned: records.map((r) => r.cells.map((c) => c.tone !== null
+      || (c.under !== null && is('draws the shape of the tone of a hidden value')))),
     times: dates,
     saysUnknownZone: !zoneKnown && !is('says nothing of a zone name it does not know'),
     saysReaderZone: !zoneKnown && !is('does not say whose zone the times are in'),
@@ -637,7 +746,8 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     missingOn: cells.flatMap((c) => (c.missing ? [[c.missing, is('marks the missing reason on the words only') ? null : c.missing]] : [])),
     focusOn,
     focusName: focusOn === 'part' && is('gives the part that takes the focus no name') ? '' : caption,
-    rowStays: !is('lets the record with the focus move away') && !(fewer && is('keeps the place only when records come')),
+    rowStays: !is('lets the record with the focus move away') && !(fewer && is('keeps the place only when records come'))
+      && !(belowMoved && is('keeps the place of the row by its distance from the end')),
     scrollKept: !is('goes back to the start of the scroll'),
     redraws: is('draws after each change') ? Object.keys(changes).length : 1,
   };

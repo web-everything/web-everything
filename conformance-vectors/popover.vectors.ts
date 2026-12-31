@@ -12,7 +12,7 @@ type Item = {
   opens?: 'new-tab' | 'menu' | 'dialog'; takesFocus?: boolean; cancels?: boolean;
 };
 type Page = {
-  window?: number; main?: false; raised?: true; inside?: 'dialog'; at?: 'edge' | 'clipped'; textSize?: 'large';
+  window?: number; main?: false; raised?: true; inside?: 'dialog'; at?: 'edge' | 'clipped' | 'bar'; textSize?: 'large';
   motion?: 'reduced'; script?: 'off';
 };
 
@@ -160,6 +160,12 @@ export const popoverSuite: ConformanceVectorSuite = {
     }),
     one('it-stays-in-the-window', [panel([note], { at: 'edge' }), button], {
       shown: true, inWindow: true, byButton: true,
+    }),
+    one('above-a-button-in-a-bar-with-narrow-below-0', [
+      panel([note], { window: 320, at: 'bar' }, { label: 'Your settings', 'narrow-below': '0' }), button,
+    ], {
+      shown: true, form: 'beside', role: 'group', above: true, inWindow: true, byButton: true, pointerReaches: both,
+      reachable: ['note'],
     }),
     one('long-content-scrolls-inside-the-panel', [panel([text, note]), button], {
       reachable: ['text', 'note'], inWindow: true,

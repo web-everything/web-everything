@@ -269,7 +269,8 @@ else if (a[0] === 'pr' && a[1] === 'comment') {
 } else if (a[0] === 'api' && a[1] === 'graphql' && a[3].includes('nodes(ids')) {
  const known = {chalbert:{__typename:'User', databaseId:760299}, 'web-everything':{__typename:'Bot', databaseId:332649731}};
  const account = id => known[s.comments.find(c => c.id === id)?.author?.login] ?? null;
- console.log(JSON.stringify({data:{nodes:a.filter(x => x.startsWith('ids[]=')).map(x => ({id:x.slice(6), author:account(x.slice(6))}))}}));
+ const field = k => a.find(x => x.startsWith(k + '='))?.slice(k.length + 1);
+ console.log(JSON.stringify({data:{repository:{nameWithOwner:field('owner') + '/' + field('name')}, nodes:a.filter(x => x.startsWith('ids[]=')).map(x => ({id:x.slice(6), author:account(x.slice(6))}))}}));
 } else { console.error('unexpected gh call', a); process.exit(1); }
 fs.writeFileSync('state.json', JSON.stringify(s));
 `);
@@ -441,7 +442,8 @@ if (a[0] === 'pr' && a[1] === 'view') {
 } else if (a[0] === 'api' && a[1] === 'graphql' && a[3].includes('nodes(ids')) {
  const known = {chalbert:{__typename:'User', databaseId:760299}, 'web-everything':{__typename:'Bot', databaseId:332649731}};
  const account = id => known[s.comments.find(c => c.id === id)?.author?.login] ?? null;
- console.log(JSON.stringify({data:{nodes:a.filter(x => x.startsWith('ids[]=')).map(x => ({id:x.slice(6), author:account(x.slice(6))}))}}));
+ const field = k => a.find(x => x.startsWith(k + '='))?.slice(k.length + 1);
+ console.log(JSON.stringify({data:{repository:{nameWithOwner:field('owner') + '/' + field('name')}, nodes:a.filter(x => x.startsWith('ids[]=')).map(x => ({id:x.slice(6), author:account(x.slice(6))}))}}));
 } else { console.error('unexpected gh call', a); process.exit(1); }
 fs.writeFileSync('state.json', JSON.stringify(s));
 `);

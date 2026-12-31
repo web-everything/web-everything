@@ -21,7 +21,7 @@ export default {
       fs.writeFileSync(path, JSON.stringify({ repo, pr, head, status: 'running', result: null }));
       const io = {
         root, now: () => now, newActorId: () => 'fixture', readPrevCompletion: () => null,
-        report: () => {}, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
+        readRequestOwner: () => 'ours', report: () => {}, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
         prepareLane: () => ({ head }), acquireLane: () => ({ lanePath: join(root, 'lane-fixture') }), releaseLane: () => {}, log: () => {},
         speculativeRedTeamSetting: () => ({ enabled: true }),
         startSpeculativeRedTeam: () => ({ pid: 12345, startedAt: now, readSink: join(root, 'read.json') }),

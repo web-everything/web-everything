@@ -2,6 +2,8 @@
 import { openSync, fstatSync, readSync, closeSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { withHooksDisabled } from '../lib/git-hook-surface.mjs';
+import { launcherPushRefusal } from '../lib/launcher-push-guard.mjs';
 
 export const CI_HEAL_SALVAGE_ENV = 'WE_CIHEAL_SALVAGE';
 export const SALVAGE_REFLOG_TAIL_BYTES_ENV = 'WE_CIHEAL_SALVAGE_REFLOG_BYTES';
@@ -55,7 +57,8 @@ function readReflogTail(laneDir) {
 }
 
 function runGit(dir, args) {
-  return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 60000 });
+  // The launcher's own git calls run without the lane's hooks.
+  return spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', timeout: 60000, env: withHooksDisabled(process.env) });
 }
 
 export function findSalvageCommit({ pr, headRefOid, laneDirs, readTail = readReflogTail, git = runGit } = {}) {
@@ -79,6 +82,8 @@ export function findSalvageCommit({ pr, headRefOid, laneDirs, readTail = readRef
 
 export function pushSalvage({ sha, laneDir, headRefName, git = runGit }) {
   try {
+    const refusal = launcherPushRefusal({ laneDir, branch: headRefName, sha });
+    if (refusal) return { ok: false, detail: refusal };
     const result = git(laneDir, ['push', 'origin', `${sha}:refs/heads/${headRefName}`]);
     return { ok: result.status === 0,
       detail: String(result.stderr || result.stdout || result.error?.message || `git push exited ${result.status}`).trim() };

@@ -33,7 +33,14 @@ const lines = section('## Faulty samples')
 describe('notification on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(notificationSuite)).not.toThrow();
-    expect(cases).toHaveLength(33);
+    expect(cases).toHaveLength(35);
+  });
+
+  it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {
+    const before = JSON.stringify(v);
+    const first = runVector(v);
+    expect(runVector(v)).toEqual(first);
+    expect(JSON.stringify(v)).toBe(before);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
@@ -55,17 +62,19 @@ describe('notification on the model', () => {
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {
-    expect(lines.map((line) => line.words).sort()).toEqual([...samples].sort());
+    expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
   });
 
-  it.each(lines.map((line) => [line.words, line] as const))('%s fails its own case and no other', (words, line) => {
+  it.each(samples)('fails the cases of its lines and no other: %s', (words) => {
+    const named = lines.filter((line) => line.words === words).flatMap((line) => line.where);
+    expect(cases.filter((v) => broken(v, runVector(v, words)).length > 0).map((v) => short(v.id)).sort()).toEqual([...named].sort());
+  });
+
+  it.each(lines.map((line) => [line.words, line.where.join(' '), line] as const))('%s breaks every key of its line in %s', (words, _, line) => {
     expect(line.where).toHaveLength(1);
-    const wrong = cases.flatMap((v) => {
-      const keys = broken(v, runVector(v, words));
-      return keys.length ? [{ name: short(v.id), keys }] : [];
-    });
-    expect(wrong.map((w) => w.name)).toEqual(line.where);
-    expect(line.keys.filter((key) => !wrong[0].keys.includes(key))).toEqual([]);
+    const v = cases.find((one) => short(one.id) === line.where[0])!;
+    const wrong = broken(v, runVector(v, words));
+    expect(line.keys.filter((key) => !wrong.includes(key))).toEqual([]);
   });
 
   it('every case has a sample of its own', () => {

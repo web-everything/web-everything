@@ -1,0 +1,85 @@
+<h2>Colour Key</h2>
+<h3 id="color-key-promise">What a reader always gets</h3>
+<ul>
+  <li>The key's name, and for each entry its sign beside its words.</li>
+  <li>Nothing said by colour alone.</li>
+  <li>The words in words, also for assistive technology. The sign itself is told to nobody.</li>
+  <li>A figure beside an entry that is missing is said, never written as 0: <a href="/blocks/record-table/#rv-1">RV-1</a> and <a href="/blocks/record-table/#rv-3">RV-3</a>.</li>
+</ul>
+<h3 id="color-key-web">On the web</h3>
+<p>The rest of this page is written for the web; <a href="/blocks/badge/#pp-6">PP-6</a> says which of it holds on every platform. <a href="/blocks/badge/#pp-3">PP-3</a> (never hidden), <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) apply. So do the <a href="/blocks/record-table/#record-values">Record values</a> rules.</p>
+<p>The part is <code>we-color-key</code>. It says which sign in the picture beside it means what, for a picture that has no key of its own, such as one that the page draws itself. A <a href="/blocks/record-chart/">Record Chart</a> has its own key: don't put this one beside it, because two keys can disagree. A single state is a <a href="/blocks/badge/">Badge</a>.</p>
+
+<h3 id="color-key-rules">Rules</h3>
+<ul>
+  <li id="ck-1"><strong>CK-1 What it is.</strong> A list named by <code>label</code>, for example <em>What the colours mean</em>, written where every reader sees it, or else by reference (below), with one entry for each record of <code>labels</code>, in that order, read as sign and then words. It takes <code>labels</code>, <code>marks</code>, <code>tones</code>, <code>series</code>, <code>values</code>, <code>texts</code>, <code>absences</code>, <code>labelAbsences</code>, <code>coverage</code>, <code>links</code>, optional <code>keys</code> and optional <code>signs</code> (<a href="#ck-3">CK-3</a>), matched by position. A missing label is said to be missing, with its reason (<a href="/blocks/record-table/#rv-1">RV-1</a>); text is written as text (<a href="/blocks/record-table/#rv-10">RV-10</a>). A label that <code>labelAbsences</code> calls hidden, by <code>reason: "hidden"</code> or <code>hidden: true</code>, is neither seen nor told, also when one was given (<a href="/blocks/record-table/#rv-1">RV-1</a>), and its link stands nowhere (<a href="/blocks/record-table/#rv-8">RV-8</a>). Without <code>label</code>, an <code>aria-labelledby</code> on the part that names an element with words gives the name, and the developer is not warned. The element is looked for in the part's own tree (document or shadow root), as the platform does; where it lists several ids, the words of all that are found count, in the order listed. With both, <code>label</code> is shown and is the name. When no such element is there, or it has no words, it is as without a label. The reference is read when the changes of the turn are done, so a heading that comes in the same turn counts, and again when the attribute changes; the part need not follow a heading whose words change later. Without <code>label</code> and such a reference the part makes up no name, and the developer is warned. With no record the list has no entry. A line such as <em>Blank: nothing seen</em> has no sign: it is a sentence of the page and no entry.</li>
+  <li id="ck-2"><strong>CK-2 The sign.</strong> Each entry MUST show the very sign that the picture uses. <code>marks</code> gives its shape: <code>fill</code> (default), <code>line</code>, <code>dashed</code>, <code>dotted</code>, <code>band</code>, <code>point</code>, <code>glyph</code> or <code>gap</code> (<a href="#ck-4">CK-4</a>). <code>line</code>, <code>dashed</code> and <code>dotted</code> lie flat in the key also where the picture has them upright: an upright line in a picture is the page's own drawing, with the colour names and the kind of line of the entry. <code>glyph</code> is the shared shape of its tone (<a href="/blocks/record-table/#rv-5">RV-5</a>), for keys of states. The colour comes from the tone word in <code>tones</code>, else from <code>series</code>, a whole number from 1, else from the entry's place. A tone wins over a series. <code>series</code> counts from 1 and <code>data-series</code> from 0: <code>series</code> 1 is <code>data-series="0"</code>. Above 6 the colours start again. The colours are <code>--tone-*</code> and <code>--series-1</code> to <code>--series-6</code>, and the page's drawing takes its colours from the same names, so that both change together. An entry whose label is hidden shows the sign of an entry without a tone, as the picture does (<a href="/blocks/record-table/#rv-2">RV-2</a>). Its own sign (<a href="#ck-3">CK-3</a>) stands nowhere, neither seen nor in <code>data-own-sign</code> (RV-2): the entry keeps its pattern or number, as an entry without <code>signs</code> does, nobody is warned, since it is no fault of the page, and that sign is no duplicate of another entry's. This holds also when the label is hidden later: the own sign goes in that same turn (<a href="/blocks/record-table/#rv-16">RV-16</a>). A chart brings its own list or key and needs no colour key; a page that still puts one beside a chart in parts gives <code>series</code>, with the chart's numbers, since that chart counts only the parts without a tone (<a href="/blocks/record-chart/#rc-9">RC-9</a>).</li>
+  <li id="ck-3"><strong>CK-3 No colour alone.</strong> Two entries never differ by colour only (WCAG 2.2 1.4.1). On <code>fill</code> and <code>band</code> the second sign is a pattern, chosen by the entry's place, counted from zero; from the ninth entry on it is a number, the place counted from one. Lines, dashed and dotted ones and points cannot show a pattern: where two entries or more have the same one of these shapes, each shows that number. A <code>glyph</code> needs no second sign; two states of one tone have one sign. A shape or tone word that the part does not know, a <code>series</code> that is not a whole number from 1, and a <code>glyph</code> without a tone give no sign and no guess: the entry says its words alone, and the developer is warned once for that entry. A <code>glyph</code> and a <code>gap</code> do not read <code>series</code>, and a <code>gap</code> does not read <code>tones</code>. A page draws bands that must be told apart high enough to show one whole repeat of the pattern; where it can't, it writes the words into the picture, and never puts a number in place of the pattern that the key shows. <code>signs</code> gives an entry of <code>fill</code> or <code>band</code> a sign of the page's own: one or two characters as a reader sees them (grapheme clusters, so an accent or a variation selector does not count), such as a check mark. It stands on the entry's sign in place of the pattern or the number. The picture shows the same sign on or beside its own mark. It is told to nobody, as every sign. It counts as text for contrast: at least 4.5:1 with the fill it stands on (<a href="#ck-10">CK-10</a>), also in forced colours. Two entries with the same own sign both keep their patterns or numbers, and the developer is warned. An own sign that is the number another entry shows on its sign (on a fill, a band, a line, a dashed or dotted one or a point) counts as the same sign: the entry with the own sign keeps its pattern or number and the developer is warned, and the other entry is unchanged. This holds also for a number that an entry shows only because its own sign is not used. An own sign that is empty, only blanks, or longer than two characters is not used: the entry keeps its pattern or number, and the developer is warned once for that entry. No value (<code>null</code>, or a shorter list) is no fault: the entry has its pattern, and nobody is warned. On <code>line</code>, <code>dashed</code>, <code>dotted</code>, <code>point</code>, <code>glyph</code> and <code>gap</code> an own sign is ignored, and the developer is warned once for that entry. Where a part of the picture is too narrow for its sign, the picture still says without colour which part is which, for instance by the count with its sign beside the bar: that is the page's duty. The pattern or number of the other entries does not change: it still goes by the entry's place.</li>
+  <li id="ck-4"><strong>CK-4 The sign of a gap.</strong> An entry with the mark <code>gap</code> shows what stands in the picture where nothing could be drawn. Its sign is chosen by the reason in its entry of <code>absences</code>: hidden, not known or no value (<a href="/blocks/record-table/#rv-1">RV-1</a>), or <code>reason: "unreadable"</code> for a picture that marks unreadable values, or <code>reason: "unread"</code> for what was not read (<a href="/blocks/data-state/#ds-1">DS-1</a>). These five signs differ from each other and from every pattern, and the same reason always has the same sign, never chosen by place. An entry that says hidden wins over another reason. With no entry of <code>absences</code> to read, the entry says its words alone, and the developer is warned.</li>
+  <li id="ck-5"><strong>CK-5 One name for both.</strong> Each entry with a sign carries the names by which the page draws the same sign on its own mark: <code>data-mark</code> (the shape), <code>data-tone</code> (a tone word), <code>data-series</code> (counted from zero; on every entry that takes no colour from a tone, else only when <code>series</code> was given), <code>data-pattern</code> (0 to 7, the pattern, on <code>fill</code> and <code>band</code> only), <code>data-sign</code> (the number that is shown, counted from one, so the ninth entry has 9: on fills and bands from the ninth entry on, and on lines and points that need one; never beside <code>data-pattern</code>) and <code>data-missing</code> (the reason of a gap). An entry with a sign of the page's own (<a href="#ck-3">CK-3</a>) carries <code>data-own-sign</code> with the sign's text, and neither <code>data-pattern</code> nor <code>data-sign</code>. What else a mark of the page's own needs (a class, a style sheet), the implementation names in its documentation. A <code>glyph</code> carries its shape and tone, a <code>gap</code> its shape and reason. On an entry <code>data-missing</code> says only the reason of its sign; a figure that is missing carries it on the piece that says so. A picture in SVG can take the colours and the shapes of the tones, but no pattern and no sign of a gap: there the page draws its own like it, or writes the words into the picture.</li>
+  <li id="ck-6"><strong>CK-6 A figure in it.</strong> With <code>values</code>, each entry writes its figure after the words, as a tile does: a number or the host's own text, with <code>texts</code>, <code>absences</code> and <code>coverage</code>. Missing is not zero (<a href="/blocks/record-table/#rv-1">RV-1</a>), a figure that cannot be read is said so (<a href="/blocks/record-table/#rv-3">RV-3</a>), a partial figure says how many of how many, and a hidden one shows neither figure nor count (<a href="/blocks/record-table/#rv-4">RV-4</a>). Where the figure of a <code>gap</code> is not given, it says the reason of its sign (<a href="#ck-4">CK-4</a>): not read for <code>unread</code>, can't be read for <code>unreadable</code>, and hidden, not known or no value as <a href="/blocks/record-table/#rv-1">RV-1</a> says. Every other entry keeps to RV-1.</li>
+  <li id="ck-7"><strong>CK-7 An entry that opens.</strong> <code>links</code> leads from the words, never from the sign or the figure, as the title's link does on a row (<a href="/blocks/record-list/#rl-2">RL-2</a>). <a href="/blocks/record-table/#rv-6">RV-6</a> to <a href="/blocks/record-table/#rv-8">RV-8</a> hold. A missing label gets no link. A link is at least 24 by 24 CSS pixels (<a href="/blocks/badge/#pp-4">PP-4</a>), and the keyboard stops at the links of the key and at nothing else in it.</li>
+  <li id="ck-8"><strong>CK-8 What isn't in the picture.</strong> An entry whose sign is nowhere in the picture now, because its figure is 0 or missing, stays in the key; the page need not leave it out. Whether it says so is up to <code>values</code>.</li>
+  <li id="ck-9"><strong>CK-9 For whom.</strong> The key MUST always be told to assistive technology, as a list with its name and every entry's words. The sign itself is told to nobody. What the picture alone shows, the page says in the picture's own text.</li>
+  <li id="ck-10"><strong>CK-10 Room.</strong> Entries stand beside each other and wrap. One entry never breaks between its sign and its first word, a long word is broken or wraps so that it is seen whole, and nothing scrolls sideways. In forced colours, light or dark, every sign is still seen, each number and each sign of the page's own on a sign has a contrast of at least 4.5:1 with what it stands on, and the signs stay apart by shape, pattern, number or own sign.</li>
+  <li id="ck-11"><strong>CK-11 Set anew.</strong> A list set anew is drawn in place, and several changes in one turn are one redraw (<a href="/blocks/record-table/#rv-16">RV-16</a>): nothing is drawn for one of them and then drawn anew for the next. A link that had the focus keeps it on the same record, found as RV-16 finds it: by its key, else by its link and words, or by its link alone when only one record had it and has it. When that record is gone, or has no link now, the focus goes to the part.</li>
+</ul>
+<p>Names for styling: the key is <code>data-piece="key"</code>, each entry <code>row</code> with <code>data-record</code>, the sign <code>marker</code>, the words <code>name</code>, the figure <code>value</code>, and <code>link</code>, <code>absence</code>, <code>coverage</code> and <code>link-note</code> as in <a href="/blocks/record-table/#rs-1">RS-1</a>.</p>
+
+<h3 id="color-key-examples">Examples</h3>
+<p>A key beside a picture that the page draws. Each region of the picture takes the colour and the pattern that the key shows for it:</p>
+{% highlight "html" %}
+<we-color-key id="stock-key" label="What the colours mean"></we-color-key>
+<script type="module">
+  const key = document.getElementById('stock-key');
+  key.labels = ['In stock', 'On order', 'Held back'];
+  key.series = [1, 2, 3];
+  // The entries carry data-series and data-pattern: 0, 1 and 2. The page puts the same on its regions.
+</script>
+{% endhighlight %}
+<p>A key of states with figures. Missing is said, and is not 0:</p>
+{% highlight "js" %}
+key.labels = ['Passed', 'Failed', 'Waiting'];
+key.marks = ['glyph', 'glyph', 'glyph'];
+key.tones = ['success', 'error', 'warning'];
+key.values = [41, 0, null];
+{% endhighlight %}
+<p>A key with signs of its own, named by the heading above it, beside a picture whose parts carry the same signs. A part may be too narrow for its sign, so the count with its sign also stands below the bar:</p>
+{% highlight "html" %}
+<h4 id="checks-title">Checks today</h4>
+<div id="checks-bar" aria-hidden="true" style="display: flex; height: 1.5rem"></div>
+<p id="checks-counts"></p>
+<we-color-key id="checks-key" aria-labelledby="checks-title"></we-color-key>
+<script type="module">
+  const checks = [
+    { words: 'Passed', tone: 'success', sign: '✓', count: 41 },
+    { words: 'Failed', tone: 'error', sign: '✗', count: 3 },
+  ];
+  const key = document.getElementById('checks-key');
+  key.labels = checks.map((c) => c.words);
+  key.tones = checks.map((c) => c.tone);
+  key.signs = checks.map((c) => c.sign);
+  for (const c of checks) {
+    const part = document.createElement('div');
+    part.style.cssText = 'min-width: 0; overflow: hidden; text-align: center; border: 1px solid CanvasText';
+    part.style.flexGrow = c.count;
+    part.style.background = `var(--tone-${c.tone})`;
+    /* The sign stands on a plain patch, so that its contrast does not depend on the colour. */
+    const sign = document.createElement('span');
+    sign.style.cssText = 'background: Canvas; color: CanvasText';
+    sign.textContent = c.sign;
+    part.append(sign);
+    document.getElementById('checks-bar').append(part);
+  }
+  document.getElementById('checks-counts').textContent =
+    checks.map((c) => `${c.sign} ${c.words}: ${c.count}`).join(', ');
+</script>
+{% endhighlight %}
+<p>A key for a line with gaps in it. The last entry has the sign of the gap itself:</p>
+{% highlight "js" %}
+key.labels = ['Measured', 'Plan', 'Not known'];
+key.marks = ['line', 'line', 'gap'];
+key.absences = [null, null, { reason: 'unknown' }];
+// Two entries are lines, so they show the numbers 1 and 2. The page reads each number
+// from data-sign and writes it beside its own line.
+{% endhighlight %}

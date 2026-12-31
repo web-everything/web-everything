@@ -51,6 +51,7 @@ import { planAdvisoryLabels, ADVISORY_LABELS } from '../lib/advisory-labels.mjs'
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { withCommentAccounts } from '../lib/comment-accounts.mjs';
 import { judgeSpawn } from '../lib/judge-spawn.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
 import { resolveNetDiffBasis } from '../merge-ai-prs.mjs';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
 import { writeAllSync, writeLineSync } from '../lib/write-all-sync.mjs';
@@ -483,8 +484,12 @@ function labelsUntouchedSinceNote({ noteAt, wanted, repo, prNumber, readLabelEve
 export async function dispatchConvertAdvisory(d, {
   repo, provider = createGhProvider(), runJudge = runTargetedCheck, fetchEvidence = fetchTestGamingDiffEvidence,
   readLabelEvents = readAdvisoryLabelEvents, dryRun = false, force = false, comments = null, labels = null,
+  readOwner = defaultReadOwner(),
 } = {}) {
   const prNumber = Number(d?.prNumber);
+  // Asked again at the start, before any read of the thread or any AI seat.
+  const owner = readOwner({ pr: prNumber, repo });
+  if (owner !== 'ours') return { prNumber, headSha: d?.headSha, skipped: owner === 'unknown' ? 'owner-unread' : 'not-our-request' };
   // A caller that already read this tick's PR state (the daemon's own #4133 shared-read) hands it in; only a
   // caller with neither fetches fresh — mirrors `review-hold-reconcile.mjs`'s own lazy-fetch discipline.
   let state = null;

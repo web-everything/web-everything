@@ -25,6 +25,7 @@ export default {
         pendingResume: { kind: 'previous-ci', delivered: true, deliveredAt: new Date(NOW).toISOString() } };
       const store = new Map([[record.sessionId, record]]);
       const io = {
+        readOwner: () => 'ours',
         fixTimingPolicy: () => ({ pushAfterCi: true }),
         pushPolicy: () => ({ pushBeforeGate: false }),
         retryPolicy: () => ({}),

@@ -7,8 +7,8 @@ The rules are on the [Live Region Status](/intents/live-region-status/) page. Th
 
 | Step | What the harness does |
 | --- | --- |
-| `mount` | Puts one announcer and its region on the page, with `pauseMs` as the pause, at time 0. Where `lostAfter` is given, the announcer is set to it: the number of commits or moves after which a lost text goes next. |
-| `send` | At `atMs` on a clock that the harness controls, dispatches `statuschange` with `kind`, `message` and `tag`. |
+| `mount` | Puts one announcer on the page, with `pauseMs` as the pause, at time 0; the announcer makes its region. With `pageRegion`, the page first has an empty status region of its own and names it to the announcer. Where `lostAfter` is given, the announcer is set to it: the number of commits or moves after which a lost text goes next. |
+| `send` | At `atMs` on a clock that the harness controls, dispatches `statuschange` with `kind`, `message`, `tag` and, where the step has one, `lang`. The event can be cancelled, unless the step has `cancelable: false`. Neither the page nor anything round the region names a language. With `from`, the event is sent by that source: each name is a part of the page of its own, inside what the announcer listens on. |
 
 Steps with the same `atMs` are sent in their order, in one task. After the last
 step the harness lets the clock run to `untilMs` (on `mount`) and no further, and
@@ -17,15 +17,27 @@ times (on `mount`) fails the case. A harness that cannot set `lostAfter`, or can
 hold to `untilMs` or `maxWrites`, reports the case as incomplete and names that key.
 
 The cases that need a certain `lostAfter` set it. Where it is left out, the harness sets nothing: the announcer
-uses its own number, and `commit/lost-text-has-its-turn-with-nothing-set` allows any up to ten.
+uses its own number, and `commit/lost-text-has-its-turn-with-nothing-set` and
+`move/lost-text-has-its-turn-with-nothing-set` allow any up to ten.
 
 ## Keys
 
 | Key | What is read |
 | --- | --- |
-| `said` | Every text written into the region, in order. |
+| `said` | Every text written into the region, in order, as it reads there: words that look like markup are words. |
 | `late` | The messages of `notAfter` (on `mount`) that are written later than their time, or never. |
 | `early` | The messages of `notBefore` (on `mount`) that are written sooner than their time. |
+| `commitsSaid` | Of the texts written into the region, in order, those that are the message of a `send` of kind `commit`. |
+| `madeElements` | The names of the elements made from the text of a message, from the start of the case on, in the order in which they were made: also ones taken away again before the write ends, and ones never put into the page; empty: none. The driver watches from before the announcer starts and does not ask it (web: a mutation observer over the whole page, which also reports what was taken away, the platform's ways of turning a text into nodes, and requests for an address that stands in a message). |
+| `saidIn` | For each text of `said`, in order, the language that assistive technology is given for it: the nearest `lang` of where it stands in the region; `null`: none. |
+| `cancelled` | For each `send`, in order, whether its event is marked as cancelled once its dispatch has returned. |
+| `toldAs` | For each text of `said`, in order, how assistive technology is told of it: `polite` (said when the reader is idle) or `assertive` (it interrupts). |
+| `focusMoved` | Whether the focus moved, from the start of the case, although the harness moved it nowhere. |
+| `regions` | How many live regions the page has at the end that the announcer made or wrote into. |
+| `intoPageRegion` | Whether every text of `said` was written into the region that the page gave. |
+
+A case with a key that a harness cannot read is reported as incomplete, with the name of each such key, and never as
+passed.
 
 Times are in milliseconds and take a settle window of 150 ms. A harness allows the same small slack on each.
 
@@ -122,7 +134,76 @@ other cases too.
 | keeps only the latest error | `error/waiting-errors-a-window-apart` | `said`, `late`, `early` |
 | says a message with no settle window | `error/waiting-errors-a-window-apart` | `early` |
 | says the commit with no time after an error | `error/waiting-errors-a-window-apart` | `early` |
+| says the newest commit first | `commit/lost-text-has-its-turn-with-nothing-set` | `commitsSaid` |
+| holds no more than ten waiting commits | `commit/lost-text-has-its-turn-with-nothing-set` | `commitsSaid` |
+| drops a count or loading message that is passed | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
+| lets a lost text wait for ever | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
+| counts only commits toward the turn of a lost text | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
+| counts only commits toward the turn of a lost text when no number is set | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
+| has no number for a lost text when none is set | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
+| lets eleven go ahead of a lost text when no number is set | `move/lost-text-has-its-turn-with-nothing-set` | `late` |
+
+
+| does not mark a message that has a language | `language/marked-and-not-left-on-the-next` | `saidIn` |
+| does not mark a message that has a language | `language/a-waiting-message-keeps-its-own` | `saidIn` |
+| leaves the mark on the next message | `language/marked-and-not-left-on-the-next` | `saidIn` |
+| gives a waiting message the language of the latest one | `language/a-waiting-message-keeps-its-own` | `saidIn` |
+| drops a message that names a language | `language/marked-and-not-left-on-the-next` | `said`, `saidIn` |
+| drops a message that names a language | `language/a-waiting-message-keeps-its-own` | `said`, `saidIn` |
+| says a message with no settle window | `take/each-event-is-cancelled` | `said` |
+| says a count or loading text that was taken back | `take/each-event-is-cancelled` | `said` |
+| takes an event and does not cancel it | `take/each-event-is-cancelled` | `cancelled` |
+| takes an event and does not cancel it | `take/an-event-that-cannot-be-cancelled` | `cancelled` |
+| does not cancel an event with an empty message | `take/each-event-is-cancelled` | `cancelled` |
+| does not cancel an event that replaces a waiting one | `take/each-event-is-cancelled` | `cancelled` |
+| cancels only the first event it takes | `take/each-event-is-cancelled` | `cancelled` |
+| cancels only the first event it takes | `take/an-event-that-cannot-be-cancelled` | `cancelled` |
+| takes only an event that can be cancelled | `take/an-event-that-cannot-be-cancelled` | `said` |
+| gives a newer text the language of the one it replaces | `language/a-newer-text-keeps-its-own-mark` | `saidIn` |
+| does not mark a message that has a language | `language/a-newer-text-keeps-its-own-mark` | `saidIn` |
+| leaves the mark on the next message | `language/a-newer-text-keeps-its-own-mark` | `saidIn` |
+| gives a waiting message the language of the latest one | `language/a-newer-text-keeps-its-own-mark` | `saidIn` |
+| drops a message that names a language | `language/a-newer-text-keeps-its-own-mark` | `said`, `saidIn` |
+| cancels only the events of counts | `take/an-event-of-each-kind-is-cancelled` | `cancelled` |
+| takes an event and does not cancel it | `take/an-event-of-each-kind-is-cancelled` | `cancelled` |
+| cancels only the first event it takes | `take/an-event-of-each-kind-is-cancelled` | `cancelled` |
+| reads a message as markup | `text/markup-is-said-as-words` | `said`, `madeElements` |
+| reads a message as markup and then puts the plain text back | `text/markup-is-said-as-words` | `madeElements` |
+| drops a count or loading message that is passed | `region/errors-stay-polite-and-focus-stays` | `toldAs` |
+| drops a count or loading message that is passed | `commit/errors-do-not-count-toward-a-lost-text` | `said` |
+| drops a count or loading message that is passed | `text/loading-goes-before-a-count-sent-first` | `said` |
+| says the newest commit first | `commit/errors-do-not-count-toward-a-lost-text` | `said` |
+| drops a waiting commit when it says an error | `commit/errors-do-not-count-toward-a-lost-text` | `said` |
+| lets a lost text wait for ever | `commit/errors-do-not-count-toward-a-lost-text` | `said` |
+| always lets three commits or moves go ahead of a lost text | `commit/errors-do-not-count-toward-a-lost-text` | `said` |
+| says an error assertively | `region/errors-stay-polite-and-focus-stays` | `toldAs` |
+| moves the focus to the region | `region/errors-stay-polite-and-focus-stays` | `focusMoved` |
+| gives each source a region of its own | `region/two-sources-share-one` | `regions` |
+| makes a region of its own beside the one the page gives | `region/the-page-gives-the-region` | `regions`, `intoPageRegion` |
+| counts errors toward the turn of a lost text | `commit/errors-do-not-count-toward-a-lost-text` | `said` |
+| says a count before a loading message | `move/passed-by-a-count-once` | `said`, `late` |
+| says a count before a loading message | `text/empty-with-no-tag-does-nothing` | `said` |
+| says a count before a loading message | `commit/lost-text-has-its-turn` | `said` |
+| says a count before a loading message | `move/counts-toward-the-turn-of-a-lost-text` | `said` |
+| says a count before a loading message | `commit/lost-text-turn-as-set` | `said` |
+| says a count before a loading message | `text/loading-goes-before-a-count-sent-first` | `said` |
+| takes the messages of one source only | `region/two-sources-share-one` | `said` |
+| says nothing where the page gives a region | `region/the-page-gives-the-region` | `said` |
 
 ## Running them
 
 `__tests__/live-region-status.vectors.test.ts` runs the cases on a small model and on each faulty sample.
+
+## Rules, their cases and what is not graded
+
+The page has no rule numbers; these lines cover the cases named `region/`, one `commit/` case and two `text/`
+cases, and what stays open beside them.
+
+| Rule | Cases | Not graded |
+|---|---|---|
+| Errors stay polite; focus is not moved to the region | `region/errors-stay-polite-and-focus-stays` | the role and the atomic setting of the region |
+| One region, which sources share; the page's own is taken first | `region/two-sources-share-one` `region/the-page-gives-the-region` | two announcers on one page; a region that the page gives later; that a made region exists before the first text |
+| Errors do not count toward the turn of a lost text | `commit/errors-do-not-count-toward-a-lost-text` | |
+| Precedence of loading over count | `text/loading-goes-before-a-count-sent-first` | |
+| A message is words: it never makes an element, also none that is gone again | `text/markup-is-said-as-words` | |
+| What a source has to do, such as one tag for a load and what follows it | none: it is asked of the source, not of the announcer | |

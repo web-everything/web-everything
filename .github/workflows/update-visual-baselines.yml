@@ -26,12 +26,12 @@ name: Update visual baselines (linux)
 # be committed; this workflow (or an equivalent local run of the pinned container image below) is the
 # only supported way to refresh them.
 #
-# Runs inside the same version-locked `mcr.microsoft.com/playwright:vX.Y.Z-jammy` container as the
+# Screenshots run in the same version-locked `mcr.microsoft.com/playwright:vX.Y.Z-jammy` image as the
 # ci.yml `visual` job (#2234) — the refresh MUST render on the exact same pinned image the check compares
 # against, or a baseline regenerated here could still fail `check:visual` in CI. Bump procedure: bump
 # `@playwright/test` in package.json → `npm install` → get the new tag's digest from the registry (the request
 # stands above IMAGE_DIGESTS in scripts/__tests__/deploy-security.test.mjs) → write the new
-# `vX.Y.Z-jammy@sha256:<digest>` in all three `image:` lines (this one and two in ci.yml) and in IMAGE_DIGESTS →
+# `vX.Y.Z-jammy@sha256:<digest>` in all three places (PLAYWRIGHT_IMAGE here, two `image:` lines in ci.yml) and in IMAGE_DIGESTS →
 # run `npm run check:standards` (it reads the tags only) and
 # `npx vitest run scripts/__tests__/deploy-security.test.mjs` (the digests). The digest decides what runs.
 
@@ -50,10 +50,6 @@ permissions:
 jobs:
   update-baselines:
     runs-on: ubuntu-latest
-    # Version-locked Playwright container (#2234) — same pin as the ci.yml `visual` job so refreshed
-    # baselines are generated on the exact image `check:visual` will later compare against.
-    container:
-      image: mcr.microsoft.com/playwright:v1.58.1-jammy@sha256:1b52a0833ae13c3bb16f728eec5f9216db29f3cd5eec21a9cbd33e7623723c0e
     steps:
       # Check out the base branch so the diff (and the PR) is against it.
       - name: Checkout WE
@@ -74,54 +70,32 @@ jobs:
           persist-credentials: false
           path: frontierui
 
+      # The programs this job runs on the runner itself come from the default branch. The branch named at the start is
+      # only what the container builds and photographs.
+      - name: Checkout the helpers (default branch)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: trusted
+          persist-credentials: false
+
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: |
-            web-everything/package-lock.json
-            frontierui/package-lock.json
 
-      # FUI tools first (ratified #1946/#2016 ordering).
-      - name: Install + build FUI tools
-        working-directory: frontierui
-        run: |
-          npm ci
-          npm run build:tools
-
-      - name: Install WE
-        working-directory: web-everything
-        run: npm ci
-
-      - name: Build WE docs
-        working-directory: web-everything
-        run: npm run build:docs
-
-      # No "Install Playwright chromium" step here: the pinned container image already ships chromium
-      # pre-built at the exact `@playwright/test` version (see the `container:` pin above).
-
-      - name: Serve built site
-        working-directory: web-everything
-        run: npx serve _site --listen 8080 --single &
-        shell: bash
-
-      - name: Wait for site
-        run: |
-          for i in $(seq 1 30); do
-            curl -sf http://localhost:8080/ && break
-            sleep 1
-          done
-
+      # Install, page build and screenshots run in containers without keys, and only the package fetch has the network.
+      # Their output is not shown in this log. The screenshots use the version-locked Playwright
+      # image (#2234), the same pin as the ci.yml `visual` job, which ships chromium at the `@playwright/test` version.
       # --update-snapshots regenerates (or creates for the first time) the -chromium-linux PNGs.
-      - name: Regenerate linux baselines
-        working-directory: web-everything
-        run: npm run check:visual:update
+      - name: Build and screenshot in a locked container
+        run: node trusted/scripts/ci/locked-build.mjs visual web-everything frontierui locked-out
         env:
-          WE_ELEVENTY_PORT: "8080"
-          # Site is pre-built + served on :8080 above, so skip Playwright's :3000 dev-server boot — it's
-          # unused and times out in CI (same fix as the ci.yml visual job, #2221). Without this the
-          # baseline refresh hangs on webServer, which is why the -linux baselines were never seeded.
-          WE_PREBUILT_SITE: "1"
+          PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.58.1-jammy@sha256:1b52a0833ae13c3bb16f728eec5f9216db29f3cd5eec21a9cbd33e7623723c0e
+
+      # Whole PNG files of the pages in the default branch's tests/visual/pages.json only (a new page gets its first
+      # baseline once it is listed there). The checkout itself was never mounted into a container.
+      - name: Copy the new baselines
+        run: node trusted/scripts/ci/copy-build-output.mjs images locked-out web-everything/tests/visual/rendered-site-visual.spec.ts-snapshots
 
       # Push the refreshed baselines to a dedicated branch and open (or update, on re-dispatch) a PR
       # against the base branch — the PR's rendered image diff is the review surface (#2238). Scoped to
@@ -143,7 +117,7 @@ jobs:
           node --input-type=module <<'JS'
           import { execFileSync } from 'node:child_process';
           import { appendFileSync } from 'node:fs';
-          import { visualBaselineTitle } from './scripts/operations/machine-pr-title.mjs';
+          import { visualBaselineTitle } from '../trusted/scripts/operations/machine-pr-title.mjs';
           const paths = execFileSync('git', ['ls-files', '--modified', '--deleted', '--others', '--exclude-standard', '-z', '--', 'tests/visual/rendered-site-visual.spec.ts-snapshots/'], { encoding: 'utf8' }).split('\0').filter(Boolean);
           appendFileSync(process.env.GITHUB_OUTPUT, `title=${visualBaselineTitle(paths) ?? ''}\n`);
           JS

@@ -2,23 +2,22 @@
   "id": "drawer",
   "attributes": [
     {
+      "name": "label",
+      "type": "string",
+      "description": "The title of the drawer, seen at its top, and its name."
+    },
+    {
       "name": "open",
       "type": "boolean",
       "default": false,
       "fieldName": "open",
-      "description": "Whether the drawer is shown; inherits the dialog family top-layer + focus model."
+      "description": "Whether the drawer is shown."
     },
     {
-      "name": "placement",
-      "type": "'start' | 'end'",
+      "name": "side",
+      "type": "'start' | 'end' | 'bottom'",
       "default": "start",
-      "description": "Which viewport edge the panel slides in from (RTL-aware) — the Modal Intent `placement=start|end`."
-    },
-    {
-      "name": "dismissible",
-      "type": "boolean",
-      "default": true,
-      "description": "Whether backdrop/outside-click and swipe-to-dismiss close the drawer (on top of the inherited Escape dismissal)."
+      "description": "The edge of the window the drawer stands at. `start` and `end` follow the direction of writing. Another word counts as `start`, and the developer is warned (DW-2)."
     }
   ],
   "properties": [
@@ -27,34 +26,95 @@
       "type": "boolean",
       "reflects": true,
       "attribute": "open",
-      "description": "Gets or sets the shown state; while open as a modal the rest of the page is `inert`."
+      "description": "Reads and sets whether the drawer is shown. Opening moves the focus into it; after closing, the focus returns to where it was before, or to the control pressed last where the browser gives a pressed button no focus; is that gone, to the dialog below, else the page's main content, else the start of the page (DG-6)."
+    },
+    {
+      "name": "returnValue",
+      "type": "string",
+      "description": "The value of the button that closed the drawer through a form with `method=\"dialog\"`; empty again at each opening."
+    },
+    {
+      "name": "side",
+      "type": "'start' | 'end' | 'bottom'",
+      "reflects": true,
+      "attribute": "side",
+      "description": "Reads and sets the edge the drawer stands at. It can change while the drawer is open (DW-2)."
     }
   ],
   "slots": [
     {
       "name": "",
-      "description": "The drawer content (default slot)."
+      "description": "The content of the drawer (default slot)."
+    },
+    {
+      "name": "actions",
+      "description": "The buttons at the end."
+    }
+  ],
+  "cssParts": [
+    {
+      "name": "panel",
+      "description": "The surface container that holds the content."
+    },
+    {
+      "name": "title",
+      "description": "The title at the top."
+    },
+    {
+      "name": "close",
+      "description": "The control named Close."
+    },
+    {
+      "name": "content",
+      "description": "The place of the content."
+    },
+    {
+      "name": "actions",
+      "description": "The place of the buttons at the end."
     }
   ],
   "name": "Drawer",
+  "implementedBy": "@frontierui/blocks/drawer/index.ts",
+  "exports": [
+    "DrawerElement",
+    "registerDrawer"
+  ],
   "status": "draft",
   "type": "Component",
-  "summary": "The edge-anchored, sliding concrete member of the dialog family — a panel that enters from a viewport edge (a navigation drawer, a filter panel, a detail pane). It does NOT re-implement the modal-surface machinery: it extends the abstract dialog block (focus containment, escape/outside/backdrop dismissal, scroll-lock, modal/non-modal mode, top-layer mount are all inherited) and fixes the configuration to an edge — the Modal Intent's placement=start|end (RTL-aware), with a slide-in/out motion and swipe-to-dismiss added on top of the inherited dismissal. Relationship to the dialog family mirrors dropdown to droplist: a concrete member, not a standalone widget and not a flag on one widget. Its siblings are the centered modal (placement=center) and the bottom sheet (placement=bottom).",
+  "summary": "A dialog at an edge of the window: navigation, filters, the details of one thing. The tag `we-drawer` follows the rules of the dialog (DG-1 to DG-11) with the same attributes, slots, events and part names, and adds the edge (`side`: `start`, `end` or `bottom`), the room it leaves, closing when a link inside is followed, and movement (DW-1 to DW-5). It is not closed by a swipe. At the lower edge it is often called a sheet; that is a drawer too.",
   "implementsIntent": "modal",
   "composesIntents": [
     "modal",
     "surface",
     "motion"
   ],
+  "events": [
+    {
+      "name": "dialog-opened",
+      "class": "CustomEvent",
+      "description": "The drawer has opened. Does not bubble."
+    },
+    {
+      "name": "dialog-closed",
+      "class": "CustomEvent",
+      "description": "The drawer has closed; `detail.reason` is `escape`, `outside`, `explicit` or `link`. Does not bubble."
+    },
+    {
+      "name": "dialog-cancel",
+      "class": "CustomEvent",
+      "description": "Sent before the reader closes the drawer by Close, Escape, a press beside or the system's way back, with the same `detail.reason` as `dialog-closed`; the page can stop it. Not sent for a link. Does not bubble."
+    }
+  ],
   "designDecisions": [
-    "Extends the dialog substrate — inherits the machinery, adds nothing it can avoid. Focus containment, escape/outside/backdrop dismissal, scroll-lock, modal/non-modal mode, and the native-first top-layer mount all come from the abstract dialog block; the drawer re-implements none of them. This is the whole point of the family substrate (droplist:dropdown :: dialog:drawer) — the drawer's spec is small because it only describes what it fixes, not how a dialog works.",
-    "A drawer IS Modal placement=start|end, RTL-aware. The edge is the Modal Intent's placement dimension fixed to a viewport inline edge (start/end, which mirror under RTL), distinguishing it from the centered modal (center) and bottom sheet (bottom) siblings. The drawer adds a slide-in/out motion (the Motion Intent) along that edge — the visual signature of a drawer over a fade-in modal.",
-    "Swipe-to-dismiss layered on inherited dismissal, never replacing it. Because a drawer is touch-prominent (mobile navigation, filter panels), it adds an edge-swipe gesture to dismiss, on top of — not instead of — the dialog substrate's escape/outside/backdrop dismissal. The gesture is an enhancement; the keyboard/pointer dismissal it inherits remains the accessible baseline.",
-    "Member, not widget-with-a-flag — distinct block from modal and sheet. Drawer, centered modal, and bottom sheet are separate concrete members (distinct placements over the shared substrate), following the dialog family's family-vs-members ruling and droplist's precedent (Dropdown, Multi-dropdown, Autocomplete are separate blocks). A `side` is the drawer's own small axis (which edge); the cross-member differences live in the placement that defines each member."
+    "A drawer is a dialog at an edge. The rules of the dialog hold word for word, with the same attributes, slots, events and part names; the drawer only says what the edge adds. A drawer also has to pass the dialog's cases.",
+    "One tag for three edges. `side` is `start`, `end` or `bottom`, so a sheet at the lower edge is a drawer and not a member of its own. `we-dialog` stays without a side.",
+    "No swipe. Close, Escape, a press beside and the system's way back close the drawer, and a swipe fights with scrolling.",
+    "Only the drawer closes when a link is followed. A drawer often holds navigation; a dialog holds text whose links often lead elsewhere.",
+    "A distinct member, not a flag on the dialog. The family rules so, as droplist does for Dropdown and Autocomplete."
   ],
   "webStandards": {
     "dialog": {
-      "usage": "The edge-anchored member of the dialog family: the same native `<dialog>` top-layer + focus model, sliding in from a viewport edge.",
+      "usage": "A modal `<dialog>` at an edge of the window: the same top layer and focus model as the dialog.",
       "reference": "https://developer.mozilla.org/en-US/docs/Web/API/HTMLDialogElement"
     },
     "inertAttribute": {
@@ -62,5 +122,11 @@
       "reference": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Global_attributes/inert"
     }
   },
-  "isConcept": true
+  "isConcept": true,
+  "tagName": [
+    {
+      "tag": "we-drawer",
+      "class": "DrawerElement"
+    }
+  ]
 }

@@ -13,14 +13,14 @@
 
 ## Plugs vs Blocks
 
-**Ownership (ruling [#606](../../backlog/606-where-does-the-plugs-platform-layer-runtime-live-web-everyth.md)):** the plugs/blocks **runtime is implementation owned by Frontier UI** (`@frontierui/plugs`, `@frontierui/blocks`). **WE owns the *contracts*** — the plug list (`src/_data/plugs.json`), block protocols, intents, and protocols — and consumes the FUI runtime as a client in its demos. This repo no longer has a `plugs/` tree, and what is left under `blocks/` is listed under [File organization](#file-organization) (the move off the old copies was [#170](../../backlog/170-plugs-duplicated-across-webeverything-frontierui.md)).
+**Ownership (ruling [#606](../../backlog/606-where-does-the-plugs-platform-layer-runtime-live-web-everyth.md)):** the plugs/blocks **runtime is implementation owned by Frontier UI** (`@frontierui/plugs`, `@frontierui/blocks`). **WE owns the *contracts*** — the plug list (one file for each plug in `src/_data/plugs/`), block protocols, intents, and protocols — and consumes the FUI runtime as a client in its demos. This repo no longer has a `plugs/` tree, and what is left under `blocks/` is listed under [File organization](#file-organization) (the move off the old copies was [#170](../../backlog/170-plugs-duplicated-across-webeverything-frontierui.md)).
 
 | Layer | Purpose | Canonical home | Window global | Examples |
 |-------|---------|----------------|---------------|----------|
 | **plugs** | Core primitives, patches, registries (implementation) | `@frontierui/plugs` | Yes (via bootstrap) | CustomStore, CustomAttribute, InjectorRoot |
 | **blocks** | Reusable implementations | `@frontierui/blocks` | No (import directly) | SimpleStore, OnEventAttribute, CallParser |
-| **plug / block contracts** | The standard's plug list + block protocols (what WE owns) | `src/_data/plugs.json`, `src/_data/blocks.json` + `block-descriptions/*` | No (no runnable code) | CustomPositioner, CustomEditorEngine |
-| **protocols** | Conformance contracts owned by a Project (interfaces, registry shapes, observable states/events) | `src/_data/protocols.json` + body in `project-*.njk` | No (no runnable code) | Validation, Error Recovery, Anchor Positioning |
+| **plug / block contracts** | The standard's plug list + block protocols (what WE owns) | `src/_data/plugs/*.json`, `src/_data/blocks/*.json` + `src/_includes/{plug,block}-descriptions/*` | No (no runnable code) | CustomPositioner, CustomEditorEngine |
+| **protocols** | Conformance contracts owned by a Project (interfaces, registry shapes, observable states/events) | `src/_data/protocols/*.json` + body in `project-*.njk` | No (no runnable code) | Validation, Error Recovery, Anchor Positioning |
 | **design systems** | Named theme+intents bundles ([#747](../../backlog/747-design-system-equals-theme-plus-intents-bundle-manifest-catalog.md) Fork-3-A) — a thin rendering index pointing at manifests | `src/_data/designSystems.json` (index) + `design-systems/*.designsystem.json` (manifests) + DTCG `*.tokens.json` | No (config, consumed by the #749 switcher) | Material-like, Acme Brand |
 
 - **Plugged mode**: bootstrap applies patches, exposes globals on `window`.
@@ -58,7 +58,7 @@ demos/      declarative-spa.html and variants
 
 ## Common tasks
 - **New store**: `blocks/stores/{name}/{Name}Store.ts` extends `CustomStore` → `index.ts` → register in `blocks/stores/index.ts` → document (see [design-first.md](./design-first.md)) → tests.
-- **New parser**: implement `parse(input, context)` → `ParseResult`; include `evaluate(resolved)`; register in `fui:plugs/bootstrap.ts`; document.
+- **New parser**: extend `CustomExpressionParser` and implement `tryParse(input, context)`, which returns the parsed expression and the remaining text, or `null` when the input does not match; give the parsed expression an `evaluate()`; register in `fui:plugs/bootstrap.ts`; document.
 - **New event attribute**: use `createOnEventAttribute()`; register `attributes.define('on:eventname', AttributeClass)`; common events go in `registerEventAttributes()`.
 - **Modify the demo**: `demos/declarative-spa.html` has a `text/plain#demo-js-source` (shown in viewer) and a `type="module"` (running) section — **keep both in sync**.
 

@@ -37,6 +37,7 @@ export async function replay(root = REPO_ROOT) {
   const base = { v: 1, sessionId: '0c5f3830-1522-49ab-8f20-e4108ccc926b', who: 'fix-4115', repo: CONSTELLATION_REPOS.we.slug,
     pr: 4115, lane: '/lanes/lane-5', ref: 'lane/item-68b', kind: 'fix' };
   const io = {
+    readOwner: () => 'ours',
     listRecords: () => [...store.entries()].map(([key, record]) => ({ key, record })),
     writeRecord: (r) => { store.set(r.sessionId, r); return { ok: true }; },
     clearRecord: (key) => { store.delete(key); },

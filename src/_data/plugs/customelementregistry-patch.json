@@ -1,7 +1,7 @@
 {
   "id": "customelementregistry-patch",
   "name": "CustomElementRegistry",
-  "status": "active",
+  "status": "experimental",
   "type": "Patch",
   "summary": "Replaces native window.customElements with an extended version supporting scoped registries and inheritance.",
   "projects": [

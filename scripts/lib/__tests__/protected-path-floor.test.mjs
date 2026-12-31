@@ -35,7 +35,7 @@ function dataOnly(source) {
 }
 
 describe('shared protected-path floor', () => {
-  it.each(['scripts/ci/mq-result-reuse.mjs', 'scripts/ci-card-only.mjs', 'scripts/conveyor/soak/soak-scope.mjs'])(
+  it.each(['scripts/ci/mq-result-reuse.mjs', 'scripts/ci-card-only.mjs', 'scripts/conveyor/soak/soak-scope.mjs', 'scripts/ci/spec-tests.mjs'])(
     'protects the independently pinned CI skip-verdict producer %s', path => {
       const workflow = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../../.github/workflows/ci.yml'), 'utf8');
       expect(workflow).toContain(`node ${path}`);

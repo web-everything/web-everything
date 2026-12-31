@@ -620,7 +620,8 @@ function handleApi(store, rest) {
         state: pr.state === 'MERGED' ? 'closed' : pr.state.toLowerCase(),
         merged: pr.state === 'MERGED', draft: pr.isDraft, user: restUser(pr.author),
         created_at: pr.createdAt, updated_at: pr.updatedAt, closed_at: pr.closedAt, merged_at: pr.mergedAt,
-        base: { ref: pr.baseRefName }, head: { ref: pr.headRefName, sha: headOid },
+        // no fork model: head and base are the same repository
+        base: { ref: pr.baseRefName, repo: { full_name: slug } }, head: { ref: pr.headRefName, sha: headOid, repo: { full_name: slug } },
       }, jq);
     }
     // #3383 (scenario B, I-07) — a trailing `?per_page=100` query string is real usage

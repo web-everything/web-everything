@@ -359,6 +359,44 @@ test('a guard that answers with a refused address counts as a no', async ({ page
   expect(errors.get(page)!.join()).not.toContain('secret');
 });
 
+test('an address with a login is not followed, and an address with another @ is', async ({ page }) => {
+  await open(page, '/app/leave');
+  await shows(page, 'leave');
+  await page.evaluate(() => { (window as any).before = document.querySelector('h1'); });
+  const logins = [
+    'https://secret@example.org/', 'HTTP://secret:word@example.org', '//secret@example.org/', 'https:secret@example.org',
+    'https:/\\secret@example.org', '\\\\secret@example.org/', '/\t/secret@example.org/', 'https://@example.org/secret',
+  ];
+  for (const how of ['navigate', 'prefetch']) for (const address of logins) {
+    const before = errors.get(page)!.length;
+    await page.evaluate(([name, to]) => { (document.querySelector('route-view') as any)[name](to); }, [how, address]);
+    await poll(() => errors.get(page)!.length, `${how} ${address}`).toBe(before + 1);
+  }
+  // Refused, so the person is where they were, and the view was not drawn again.
+  expect(await page.evaluate(() => [location.pathname, (window as any).before === document.querySelector('h1')])).toEqual(['/app/leave', true]);
+  await set(page, 'leave', '() => "//secret@example.org/"');
+  await go(page, '/app/a');
+  await set(page, 'leave', '() => true');
+  await set(page, 'answer', '() => "//secret@example.org/"');
+  await start(page, '/app/asked');
+  await poll(() => errors.get(page)!.length).toBe(2 * logins.length + 2);
+  await poll(() => path(page)).toBe('/app/leave');
+  await shows(page, 'leave');
+  expect(errors.get(page)!.join()).not.toContain('secret');
+  const others = [
+    '/u/sam@example.org', '/sam@example.org', 'sam@example.org', '?mail=sam@example.org', 'https://example.org/@sam', 'mailto:sam@example.org',
+    'https://example.org?m=@sam', 'https://example.org#@sam', 'https://example.org\\@sam', '//example.org/@sam',
+  ];
+  expect(await page.evaluate((addresses) => { // here nothing opens them
+    const { navigation } = window as any;
+    const went: string[] = [];
+    navigation.navigate = (to: string) => { went.push(to); };
+    for (const to of addresses) (document.querySelector('route-view') as any).navigate(to);
+    delete navigation.navigate;
+    return went;
+  }, others)).toEqual(others);
+});
+
 test('no message shows a query or a login', async ({ page }) => {
   await open(page);
   await page.evaluate(() => {
@@ -367,15 +405,18 @@ test('no message shows a query or a login', async ({ page }) => {
     t.answer = ({ query }: any) => {
       if (query.has('plain')) return 'mailto:secret@example.com';
       if (query.has('same')) return location.href.replace('//', '//secret@');
+      if (query.has('login')) return `http://secret:secret@${location.host}/app/b`;
       t.count += 1;
-      return `http://secret:secret@${location.host}/app/asked?secret=${t.count}`;
+      return `/app/asked?secret=${t.count}`;
     };
   });
-  for (const query of ['plain&secret', 'same&secret']) await go(page, `/app/asked?${query}`);
+  for (const query of ['plain&secret', 'same&secret', 'login&secret']) await go(page, `/app/asked?${query}`);
+  expect(errors.get(page)!.length).toBeGreaterThan(2);
+  const before = errors.get(page)!.length;
   await start(page, '/app/asked?secret');
-  // For an address with a login Chromium loads a new document; in WebKit the router goes on, up to the limit.
-  await page.waitForFunction((limit) => { const { t } = window as any; return document.readyState === 'complete' && (t?.asked[0]?.[1] === null || t?.count > limit); }, inARow);
-  expect(errors.get(page)!.length).toBeGreaterThan(1);
+  await poll(() => read(page, 'count')).toBeGreaterThan(inARow); // up to the limit in a row, and then its own report
+  await poll(() => errors.get(page)!.slice(before).some((report) => (
+    adapter.reports.tooManyRedirects(report, '/app/asked', '/app/asked')))).toBe(true);
   expect(errors.get(page)!.join()).not.toContain('secret');
 });
 
@@ -397,6 +438,18 @@ test.describe('enter guards', () => {
     }
   });
 
+  test('a refusal brings one route-change, for the page that is shown again', async ({ page }) => {
+    await open(page);
+    await go(page, '/app/b?q=1', { state: { n: 1 } });
+    await shows(page, 'b');
+    const before = await page.evaluate(() => (window as any).t.states.length as number);
+    await set(page, 'answer', '() => false');
+    await go(page, '/app/asked');
+    await settled(page);
+    await poll(() => path(page)).toBe('/app/b?q=1');
+    expect(await page.evaluate((from) => (window as any).t.states.slice(from), before)).toEqual([{ n: 1 }]);
+  });
+
   test('false goes back once, with query, hash and state, and is not reported', async ({ page }) => {
     await open(page);
     await go(page, '/app/b?q=1#x', { state: { n: 1 } });
@@ -407,6 +460,21 @@ test.describe('enter guards', () => {
     await poll(() => state(page)).toEqual({ n: 1 });
     await shows(page, 'b');
     expect(await place(page)).toBe(700);
+    expect(errors.get(page)).toEqual([]);
+  });
+
+  test('a refusal goes back to the same page, whatever its path looks like', async ({ page }) => {
+    await open(page);
+    await add(page, '<template route="*"><h1>any</h1></template>');
+    const here = await page.evaluate(() => `${location.origin}//app.example/b?q=1#x`);
+    await go(page, here);
+    await shows(page, 'any');
+    await set(page, 'answer', '() => false');
+    await go(page, '/app/asked');
+    await poll(async () => (await read(page, 'asked')).length).toBeGreaterThan(0);
+    await settled(page);
+    await poll(() => page.evaluate(() => location.href)).toBe(here);
+    await shows(page, 'any');
     expect(errors.get(page)).toEqual([]);
   });
 
@@ -3286,12 +3354,23 @@ test.describe('a change of account in place', () => {
     await set(page, 'load', 't.wait');
     await change(page, 'ben');
     await waiting(page, 2);
+    // The loaders of the account that is left, which run at the next change.
+    const old = await page.evaluate(() => (window as any).t.open.flatMap((one: any, index: number) => (one.ended || one.signal.aborted ? [] : [index])) as number[]);
+    expect(old.length).toBe(2);
     const before = await opened(page);
     await change(page, 'cat');
     const last = await running(page, 2, 6, before);
+    expect(await page.evaluate((at) => at.map((index) => (window as any).t.open[index].signal.aborted), old), 'the loaders of before are stopped').toEqual([true, true]);
+    // They answer late, with data of their own.
+    for (const index of old) await answer(page, index, 'of ben');
+    await settled(page);
+    const held = () => page.evaluate(() => (window as any).t.routers.map((view: any) => view.route?.data ?? null));
+    expect(await held()).not.toContain('of ben');
+    expect(await screen(page)).toEqual(['hidden', 'hidden']);
     expect(await hidden(page)).toEqual(['', '', '']);
     for (const index of last) await answer(page, index, 'of cat');
     await poll(() => hidden(page)).toEqual(['', 'until-found', null]);
+    await poll(held).toEqual(['of cat', 'of cat']);
   });
 
   test('4. a page that was being drawn at the change does not count: its router stays hidden, and no draft is saved from it', async ({ page }) => {
@@ -3323,22 +3402,30 @@ test.describe('a change of account in place', () => {
     expect(await screen(page)).toEqual(['loaded: data', 'hidden']);
   });
 
-  test('5. a whole new document is loaded when a step to another document overtakes the reload and brings none', async ({ page }) => {
-    const none = '**/app/export';
-    await page.route(none, (route) => route.fulfill({ status: 204 }));
-    try {
-      await inPlace(page);
-      await set(page, 'load', 't.wait');
-      await page.evaluate(() => { (window as any).place.app.limit = 100; });
-      await change(page, 'ben');
-      await waiting(page, 2);
-      await start(page, '/app/export');
-      await page.waitForFunction(() => !('old' in window) && 't' in window);
-      await shows(page, 'home');
-    } finally {
-      await page.unroute(none);
-    }
-  });
+  // With a real timer and a short limit, for both ways to leave: as a link does it, and by the Navigation API.
+  for (const [by, leave] of [
+    ['', (page: Page) => page.evaluate(() => { location.href = '/app/export'; })],
+    [', and the step is navigation.navigate()', (page: Page) => start(page, '/app/export')],
+  ] as const) {
+    test(`5. a whole new document is loaded when a step to another document overtakes the reload and brings none${by}`, async ({ page, browser, browserName }) => {
+      // Not repaired: after navigation.navigate() to an answer without a document, WebKit 26.0 runs no timer of the page.
+      test.skip(by !== '' && browserName === 'webkit' && /^26\.0(\.|$)/.test(browser.version()), 'the time limit never comes in WebKit 26.0');
+      const none = '**/app/export';
+      await page.route(none, (route) => route.fulfill({ status: 204 }));
+      try {
+        await inPlace(page);
+        await set(page, 'load', 't.wait');
+        await page.evaluate(() => { (window as any).place.app.limit = 100; });
+        await change(page, 'ben');
+        await waiting(page, 2);
+        await leave(page);
+        await page.waitForFunction(() => !('old' in window) && 't' in window);
+        await shows(page, 'home');
+      } finally {
+        await page.unroute(none);
+      }
+    });
+  }
 
   test('5. a page that every router has drawn by then stays, though the step that overtook the reload brought no document', async ({ page }) => {
     const none = '**/app/export';
@@ -3927,6 +4014,23 @@ test.describe('a view that is taken out of the document', () => {
       expect([await views(page), await path(page)]).toEqual([[says === 'true' ? 'b' : 'leave'], '/app/b']);
     });
   }
+
+  test('a leave guard moves the view after a visit that has failed, and a later listener cancels its step: the visit does not start again', async ({ page }) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await page.evaluate(() => { document.querySelector('route-view h1')!.insertAdjacentHTML('beforeend', '<b id="typed"></b>'); });
+    await set(page, 'answer', '() => { t.tries = (t.tries ?? 0) + 1; throw new Error("broken"); }');
+    expect(await go(page, '/app/asked')).toContain('broken');
+    await set(page, 'leave', `() => {
+      document.body.append(document.querySelector('route-view'));
+      navigation.addEventListener('navigate', (event) => event.preventDefault(), { once: true });
+      navigation.navigate('/app/b').committed.catch(() => {});
+      return true;
+    }`);
+    await start(page, '/app/a');
+    await settled(page);
+    expect([await views(page), await path(page), await page.locator('#typed').count(), await read(page, 'tries')]).toEqual([['leave'], '/app/asked', 1, 1]);
+  });
 
   test('a leave guard takes the view out after a visit that has failed, writes the address of the page shown and puts it back: the page stays', async ({ page }) => {
     await open(page, '/app/leave');

@@ -1,7 +1,7 @@
 {
   "id": "customattributeparserregistry",
   "name": "CustomAttributeParserRegistry",
-  "status": "active",
+  "status": "experimental",
   "type": "Global",
   "summary": "Allows defining parsing logic for attribute values, enabling custom syntax and transformations.",
   "projects": [

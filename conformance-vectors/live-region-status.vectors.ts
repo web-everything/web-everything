@@ -6,12 +6,18 @@ import type { ConformanceVectorSuite } from './schema.js';
 
 const contract = '@webeverything/live-region-status';
 
-type Send = { do: 'send'; atMs: number; kind: string; message: string; tag?: string };
+type Send = {
+  do: 'send'; atMs: number; kind: string; message: string; tag?: string; lang?: string; cancelable?: false;
+  from?: string;
+};
 
 const send = (atMs: number, kind: string, message: string, tag?: string): Send =>
   ({ do: 'send', atMs, kind, message, ...(tag ? { tag } : {}) });
 
+const inLanguage = (lang: string, one: Send): Send => ({ ...one, lang });
 const count = (atMs: number, message = '3 results') => send(atMs, 'count', message);
+const notCancelable = (one: Send): Send => ({ ...one, cancelable: false });
+const fromSource = (from: string, one: Send): Send => ({ ...one, from });
 const move = (atMs: number, message: string) => send(atMs, 'move', message, 'grab');
 const commit = (atMs: number, message: string, tag: string) => send(atMs, 'commit', message, tag);
 
@@ -23,15 +29,32 @@ const spoken = (
   id: string,
   sends: Send[],
   said: string[] | undefined,
-  { notAfter, notBefore, pauseMs = 1000, lostAfter }:
-    { notAfter?: Record<string, number>; notBefore?: Record<string, number>; pauseMs?: number; lostAfter?: number } = {},
+  { notAfter, notBefore, pauseMs = 1000, lostAfter, commitsSaid, saidIn, cancelled, pageRegion, region }: {
+    /** The page has an empty region of its own, which it names to the announcer. */
+    pageRegion?: true;
+    /** What is read of the regions, besides what is written. */
+    region?: {
+      regions?: number; intoPageRegion?: boolean; toldAs?: string[]; focusMoved?: boolean; madeElements?: string[];
+    };
+    /** For each send, whether its event is cancelled. */
+    cancelled?: boolean[];
+    notAfter?: Record<string, number>; notBefore?: Record<string, number>; pauseMs?: number; lostAfter?: number;
+    /** The commits as they are written, among whatever else is written. */
+    commitsSaid?: string[];
+    /** The language of each text written; `null`: none. */
+    saidIn?: (string | null)[];
+  } = {},
 ) => {
-  const expect = { ...(said ? { said } : {}), ...(notAfter ? { late: [] } : {}), ...(notBefore ? { early: [] } : {}) };
+  const expect = {
+    ...(said ? { said } : {}), ...(notAfter ? { late: [] } : {}), ...(notBefore ? { early: [] } : {}),
+    ...(commitsSaid ? { commitsSaid } : {}), ...(saidIn ? { saidIn } : {}), ...(cancelled ? { cancelled } : {}),
+    ...region,
+  };
   return {
     id: `live-region-status/${id}`,
     contract,
     steps: [{
-      do: 'mount', pauseMs, ...(lostAfter ? { lostAfter } : {}),
+      do: 'mount', pauseMs, ...(lostAfter ? { lostAfter } : {}), ...(pageRegion ? { pageRegion } : {}),
       untilMs: Math.max(...sends.map((one) => one.atMs)) + 20000, maxWrites: sends.length,
       ...(notAfter ? { notAfter } : {}), ...(notBefore ? { notBefore } : {}),
     }, ...sends],
@@ -118,6 +141,10 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
     spoken('error/window-held',
       [send(0, 'error', 'Not saved', 'save'), count(100), send(100, 'error', 'Offline', 'net')],
       ['Not saved', 'Offline', '3 results'], { notAfter: { 'Not saved': 150, '3 results': 1300 } }),
+    // A name that somebody typed is said as it stands; it never becomes an element.
+    spoken('text/markup-is-said-as-words', [
+      count(0, '3 results for <b>milk</b> &amp; <i>'), commit(0, '<img src="x"> dropped', 'a'), send(1500, 'error', '<p>Not saved'),
+    ], ['3 results for <b>milk</b> &amp; <i>', '<img src="x"> dropped', '<p>Not saved'], { region: { madeElements: [] } }),
     spoken('text/empty-with-no-tag-does-nothing',
       [count(0), send(0, 'move', 'Milk at 2'), count(500, '5 results'), send(700, 'move', ''), send(700, 'count', '')],
       ['3 results', 'Milk at 2', '5 results']),
@@ -172,6 +199,48 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
     spoken('commit/lost-text-has-its-turn-with-nothing-set', [
       send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
       ...Array.from({ length: 15 }, (_, i) => commit(0, `Row ${i + 1} dropped`, `row-${i + 1}`)),
+    ], undefined, {
+      notAfter: { '9 items': 11150 }, commitsSaid: Array.from({ length: 15 }, (_, i) => `Row ${i + 1} dropped`),
+    }),
+    // Moves count toward the turn too, also where nothing is set.
+    spoken('move/lost-text-has-its-turn-with-nothing-set', [
+      send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
+      ...Array.from({ length: 15 }, (_, i) => send(0, 'move', `Row ${i + 1} at 2`, `row-${i + 1}`)),
     ], undefined, { notAfter: { '9 items': 11150 } }),
+    spoken('language/marked-and-not-left-on-the-next',
+      [inLanguage('de', count(0, 'Gespeichert')), count(1500, 'Saved')], ['Gespeichert', 'Saved'], { saidIn: ['de', null] }),
+    spoken('language/a-waiting-message-keeps-its-own', [
+      inLanguage('de', commit(0, 'Abgelegt', 'a')), count(0), inLanguage('fr', count(500, '5 résultats')),
+    ], ['3 results', 'Abgelegt', '5 résultats'], { saidIn: [null, 'de', 'fr'] }),
+    // In order: a text, one that replaces it while it waits, another, and its take-back.
+    spoken('take/each-event-is-cancelled', [
+      send(0, 'count', '3 results', 'files'), send(50, 'count', '5 results', 'files'), send(60, 'count', '9 items', 'cart'),
+      send(70, 'count', '', 'cart'),
+    ], ['5 results'], { cancelled: [true, true, true, true] }),
+    spoken('take/an-event-that-cannot-be-cancelled',
+      [notCancelable(count(0)), count(1500, '5 results')], ['3 results', '5 results'], { cancelled: [false, true] }),
+    // A newer text of a tag has its own language, or none; not that of the text it replaces.
+    spoken('language/a-newer-text-keeps-its-own-mark', [
+      inLanguage('de', send(0, 'count', '3 Treffer', 'files')), send(50, 'count', '4 results', 'files'),
+      send(60, 'count', '9 items', 'cart'), inLanguage('fr', send(70, 'count', '9 articles', 'cart')),
+    ], ['9 articles', '4 results'], { saidIn: ['fr', null] }),
+    spoken('take/an-event-of-each-kind-is-cancelled', [
+      send(0, 'error', 'Not saved', 'save'), send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
+      commit(0, 'A dropped', 'a'), move(0, 'B at 2'),
+    ], undefined, { cancelled: [true, true, true, true, true] }),
+    // Errors take their place by precedence, not by interrupting; the region never takes the focus.
+    spoken('region/errors-stay-polite-and-focus-stays', [send(0, 'error', 'Not saved', 'save'), count(0)],
+      undefined, { region: { toldAs: ['polite', 'polite'], focusMoved: false } }),
+    spoken('region/two-sources-share-one', [
+      fromSource('first', send(0, 'count', '3 results', 'files')), fromSource('second', send(1500, 'count', '9 items', 'cart')),
+    ], ['3 results', '9 items'], { region: { regions: 1 } }),
+    spoken('region/the-page-gives-the-region', [count(0)], ['3 results'],
+      { pageRegion: true, region: { regions: 1, intoPageRegion: true } }),
+    spoken('commit/errors-do-not-count-toward-a-lost-text', [
+      send(0, 'error', 'Not saved', 'save'), send(0, 'count', '9 items', 'cart'),
+      commit(0, 'A dropped', 'a'), commit(0, 'B dropped', 'b'), commit(0, 'C dropped', 'c'),
+    ], ['Not saved', 'A dropped', 'B dropped', '9 items', 'C dropped'], { lostAfter: 2 }),
+    spoken('text/loading-goes-before-a-count-sent-first',
+      [send(0, 'count', '9 items', 'cart'), send(0, 'loading', 'Loading', 'search')], ['Loading', '9 items']),
   ],
 };

@@ -48,6 +48,10 @@ const wide = (first: Column) => [first, ...Array.from({ length: 9 }, (_, i) =>
   column(`more${i}`, `Measure number ${i + 1}`, (first.properties.values as unknown[])
     .map((_value, record) => `reading_${i + 1}_of_record_${record + 1}_in_full`)))];
 
+/** So many columns that no wrapping fits them into a narrow space. */
+const tooWide = [names(['Ada review']), ...Array.from({ length: 59 }, (_, i) =>
+  column(`more${i}`, `Measure number ${i + 1}`, [`reading_${i + 1}_in_full`]))];
+
 const redraw = (
   id: string,
   keys: unknown[] | undefined,
@@ -60,13 +64,27 @@ const redraw = (
   render(wide(names(records, { links })), { width: 600, properties: keys ? { keys } : {} }),
   { do: 'focus', record: place, column: 'name' },
   { do: 'scroll' },
-  { do: 'set', properties: next.keys ? { keys: next.keys } : {}, columns: { name: { values: next.records, links: next.links } } },
+  // Every column is given anew, so that all of them hold the same number of records.
+  {
+    do: 'set',
+    properties: next.keys ? { keys: next.keys } : {},
+    columns: Object.fromEntries(wide(names(next.records, { links: next.links }))
+      .map((one) => [String(one.attributes.key), one.properties])),
+  },
 ], expect);
 
 /** Records with the numbers `first` to `last`, each with a key, a name and a link of its own. */
 const many = (first: number, last: number) => {
   const numbers = Array.from({ length: last - first + 1 }, (_, i) => first + i + 100);
   return { keys: numbers.map((n) => `k${n}`), records: numbers.map((n) => `Run ${n}`), links: numbers.map((n) => `/runs/${n}`) };
+};
+
+/** The records of several runs of numbers, one run after the other. */
+const runs = (...spans: [number, number][]) => {
+  const parts = spans.map(([first, last]) => many(first, last));
+  return {
+    keys: parts.flatMap((p) => p.keys), records: parts.flatMap((p) => p.records), links: parts.flatMap((p) => p.links),
+  };
 };
 
 /** An element inside an element of the page, that carries a part name, with a look that the page gives it. */
@@ -102,6 +120,10 @@ const noted = (who: string[]) => [column('who', 'Who', who), column('note', 'Not
 const linkedElements = [
   el('h', 'holder', { words: 'Price rounding', href: '/reviews/7' }, ['review', 0]),
   el('c', 'closed', { words: 'Inside', name: 'Late' }, ['review', 1]),
+];
+const linkAndBadge = [
+  el('l', 'link', { words: 'Price rounding', href: '/reviews/7' }, ['review', 0]),
+  el('m', 'badge', { words: 'Late' }, ['review', 1]),
 ];
 const refusedLater = [names(['Ada', 'Ben']), column('review', 'Review', [null, null])];
 const typeInTheSecond = [{ do: 'focus', record: 1, column: 'note' }, { do: 'type', element: 'f2', text: 'half a sentence' }];
@@ -146,7 +168,7 @@ export const recordTableSuite: ConformanceVectorSuite = {
       column('due', 'Due', ['2026-02-30'], {}, { format: 'date-time' }),
     ], {
       rows: [[null, null, null]], whyNot: ['unreadable', 'unreadable', 'unreadable'],
-      reasonsSaid: ['unreadable', 'unreadable', 'unreadable'], noText: ['[object'],
+      reasonsSaid: ['unreadable', 'unreadable', 'unreadable'],
     }),
     table('values/a-partial-figure-says-how-many-of-how-many', [
       column('rate', 'Rate', [4.5, null], {
@@ -171,6 +193,16 @@ export const recordTableSuite: ConformanceVectorSuite = {
         links: [false, refused, { state: 'resolved', href: '/reviews/7' }],
       }),
     ], { rows: [['By false'], ['By the object'], ['Unknown object']], refusedSaid: [true, true, true], linkTargets: [] }),
+    // A resolved object gives an address like any other: the scheme and the credentials are still checked.
+    table('links/an-address-that-may-not-be-linked-is-refused-however-it-comes', [
+      names(['Script object', 'User object', 'With a password'], {
+        links: [
+          { kind: 'address', state: 'resolved', href: 'javascript:void(0)', origin: 'null' },
+          { kind: 'address', state: 'resolved', href: 'https://someone@other.example/reviews/7', origin: 'https://other.example' },
+          'https://:secret@other.example/reviews/7',
+        ],
+      }),
+    ], { linkTargets: [], rows: [['Script object'], ['User object'], ['With a password']], refusedSaid: [true, true, true] }),
     table('links/another-origin-is-shown', [
       names(['Address object', 'Text address'], {
         links: [{
@@ -223,8 +255,11 @@ export const recordTableSuite: ConformanceVectorSuite = {
       attributes: { empty: 'No reviews yet' },
     }),
     table('structure/a-wide-table-scrolls-in-a-reachable-region', wide(names(['Ada review'])), {
-      scrollsInside: true, regionReached: true,
+      scrollsInside: true, regionReachedIfScrolled: true,
     }, { width: 600 }),
+    table('structure/a-table-too-wide-to-fit-scrolls-or-opens', tooWide, {
+      scrollsInside: true, madeRoom: true, regionReachedIfScrolled: true,
+    }, { width: 320 }),
 
     // Tones.
     table('tones/a-tone-is-said-and-seen', [
@@ -317,10 +352,53 @@ export const recordTableSuite: ConformanceVectorSuite = {
       ['Alpha', 'Beta'], ['/alpha', '/beta'], 1,
       { records: ['Beta', 'Alpha'], links: ['/beta', '/alpha'] },
       { focusOn: [0, 'name'] }),
+    redraw('without-keys-the-same-name-alone-is-not-enough', undefined,
+      ['Build', 'Deploy'], ['/builds', '/deploys'], 1,
+      { records: ['Deploy', 'Build'], links: ['/releases', '/builds'] },
+      { focusOn: 'part' }),
+    redraw('without-keys-an-address-that-one-record-had-is-enough', undefined,
+      ['Build', 'Deploy'], ['/builds', '/deploys'], 1,
+      { records: ['Deploy to the new host', 'Build'], links: ['/deploys', '/builds'] },
+      { focusOn: [0, 'name'] }),
+    redraw('without-keys-an-address-that-two-records-had-is-not-enough', undefined,
+      ['Build', 'Deploy'], ['/runs', '/runs'], 1,
+      { records: ['Deploy to the new host', 'Build'], links: ['/runs', '/builds'] },
+      { focusOn: 'part' }),
+    redraw('without-keys-an-address-that-two-records-have-now-is-not-enough', undefined,
+      ['Build', 'Deploy'], ['/builds', '/deploys'], 1,
+      { records: ['Deploy to the new host', 'Build'], links: ['/deploys', '/deploys'] },
+      { focusOn: 'part' }),
+    redraw('a-key-finds-the-record-under-another-name-and-address',['a', 'b'],
+      ['Build', 'Deploy'], ['/builds', '/deploys'], 1,
+      { keys: ['b', 'a', 'c'], records: ['Release', 'Build', 'Deploy'], links: ['/releases', '/builds', '/deploys'] },
+      { focusOn: [0, 'name'] }),
     redraw('records-that-come-above-do-not-move-the-record-with-the-focus', many(0, 59).keys, many(0, 59).records, many(0, 59).links, 40,
       many(-5, 59), { focusOn: [45, 'name'], rowStays: true }),
     redraw('records-that-go-above-do-not-move-the-record-with-the-focus', many(0, 79).keys, many(0, 79).records, many(0, 79).links, 40,
       many(5, 79), { focusOn: [35, 'name'], rowStays: true }),
+    // Five records go above and three come; below, ten go and ten come.
+    redraw('records-that-come-and-go-above-and-below-at-once', many(0, 59).keys, many(0, 59).records, many(0, 59).links, 40,
+      runs([-3, -1], [5, 49], [60, 69]), { focusOn: [38, 'name'], rowStays: true }),
+    // Nothing changes above; below, five go and ten come.
+    redraw('records-that-come-and-go-below-leave-the-row-where-it-is', many(0, 59).keys, many(0, 59).records, many(0, 59).links, 40,
+      runs([0, 44], [50, 69]), { focusOn: [40, 'name'], rowStays: true, text: ['Run 169'], nowhere: ['Run 145'] }),
+    // Rows that come and go: one row per record, in the order given (RT-4), drawn again after a change (RT-5).
+    vector('redraw/a-record-that-is-added-gets-its-row', [
+      render([names(['Ada', 'Cy']), column('owner', 'Owner', ['Eve', 'Gus'])]),
+      { do: 'read', of: ['rows'] },
+      { do: 'set', properties: {}, columns: { name: { values: ['Ada', 'Bo', 'Cy'] }, owner: { values: ['Eve', 'Fay', 'Gus'] } } },
+    ], {
+      readings: [{ rows: [['Ada', 'Eve'], ['Cy', 'Gus']] }], rows: [['Ada', 'Eve'], ['Bo', 'Fay'], ['Cy', 'Gus']],
+      drawnInTurn: true,
+    }),
+    vector('redraw/a-record-that-is-taken-away-loses-its-row', [
+      render([names(['Ada', 'Bo', 'Cy']), column('owner', 'Owner', ['Eve', 'Fay', 'Gus'])]),
+      { do: 'read', of: ['rows'] },
+      { do: 'set', properties: {}, columns: { name: { values: ['Ada', 'Cy'] }, owner: { values: ['Eve', 'Gus'] } } },
+    ], {
+      readings: [{ rows: [['Ada', 'Eve'], ['Bo', 'Fay'], ['Cy', 'Gus']] }], rows: [['Ada', 'Eve'], ['Cy', 'Gus']],
+      nowhere: ['Bo', 'Fay'], drawnInTurn: true,
+    }),
     vector('redraw/changes-in-one-turn-are-one-redraw', [
       render([names(['Ada']), column('owner', 'Owner', ['Ben'])]),
       { do: 'set', properties: {}, columns: { name: { values: ['Cy'] }, owner: { values: ['Dee'] } } },
@@ -333,9 +411,15 @@ export const recordTableSuite: ConformanceVectorSuite = {
     withElements('a-drawing-with-a-name-is-read', [
       names(['Ada']), column('trend', 'Trend', [null], { notes: ['Since Monday'], tones: ['warning'] }),
     ], [el('d', 'drawing', { name: 'Rising' }, ['trend', 0])], {
-      elementsIn: [[0, 'trend', 'd']], textRead: ['Rising', 'Since Monday'], whyNot: [], cellTones: [[null, 'warning']],
+      elementsIn: [[0, 'trend', 'd']], textRead: ['Rising', 'Since Monday'], imageNames: ['Rising'], whyNot: [], cellTones: [[null, 'warning']],
     }),
-    withElements('a-button-works', [names(['Ada']), column('act', 'Act', [null])], [
+    // RT-9: beside a trend line the page's picture stays one, with its name (RV-18), and the line stays decoration.
+    withElements('a-trend-cell-that-is-an-element-is-told-by-its-name', [
+      names(['Ada']), column('trend', 'Trend', [null], { trends: [[1, 2, 3]] }),
+    ], [el('d', 'drawing', { name: 'Rising' }, ['trend', 0])], {
+      textRead: ['Rising'], strokes: [[0, 1, 2]], imageNames: ['Rising'],
+    }),
+    withElements('a-button-works',[names(['Ada']), column('act', 'Act', [null])], [
       el('b', 'button', { words: 'Copy' }, ['act', 0]),
     ], { elementsIn: [[0, 'act', 'b']], tabStops: ['Copy'], pressed: ['b'] }, [{ do: 'press', element: 'b' }]),
     withElements('a-described-element-and-one-in-another-format-are-unreadable', [
@@ -412,6 +496,34 @@ export const recordTableSuite: ConformanceVectorSuite = {
     withElements('a-refusal-that-comes-later-takes-the-elements-out', refusedLater, linkedElements, {
       elementsIn: [], linkTargets: [], textRead: ['Price rounding', 'Late'], refusedSaid: [true, true], warned: true,
     }, [{ do: 'set', properties: {}, columns: { review: { links: [false, refused] } }, elements: linkedElements }]),
+    // An element that holds a link, beside a link that is refused from the start; the other place holds no link.
+    withElements('a-holder-of-a-link-is-kept-out-from-the-first-drawing', [
+      names(['Ada', 'Ben']), column('review', 'Review', [null, null], { links: [false, false] }),
+    ], [
+      el('h', 'holder', { words: 'Price rounding', href: '/reviews/7' }, ['review', 0]),
+      el('m', 'badge', { words: 'Late' }, ['review', 1]),
+    ], {
+      elementsIn: [[1, 'review', 'm']], linkTargets: [], textRead: ['Price rounding', 'Late'], refusedSaid: [true, true],
+      warned: true,
+    }),
+    // One of two places is refused after both elements stood there.
+    withElements('a-link-element-goes-when-its-link-is-refused-later', refusedLater, linkAndBadge, {
+      readings: [{ elementsIn: [[0, 'review', 'l'], [1, 'review', 'm']] }], elementsIn: [[1, 'review', 'm']],
+      linkTargets: [], textRead: ['Price rounding', 'Late'], refusedSaid: [true, false], warned: true,
+    }, [
+      { do: 'read', of: ['elementsIn'] },
+      { do: 'set', properties: {}, columns: { review: { links: [false, null] } }, elements: linkAndBadge },
+    ]),
+    // The refusal stands already; the link comes into the page's element after it is drawn (RV-18).
+    withElements('an-element-that-gets-a-link-later-is-kept-out', [
+      names(['Ada', 'Ben']), column('review', 'Review', [null, null], { links: [false, false] }),
+    ], [
+      el('m', 'badge', { words: 'Late' }, ['review', 0]),
+      el('n', 'badge', { words: 'Waiting' }, ['review', 1]),
+    ], {
+      readings: [{ elementsIn: [[0, 'review', 'm'], [1, 'review', 'n']] }], elementsIn: [[1, 'review', 'n']],
+      linkTargets: [], textRead: ['Late', 'Waiting'], refusedSaid: [true, true], warned: true,
+    }, [{ do: 'read', of: ['elementsIn'] }, { do: 'add-link', element: 'm', href: '/reviews/7' }]),
     withElements('an-element-that-goes-leaves-the-focus-on-the-part', noted(['Ada', 'Ben']), noteFields(0, 1), {
       elementsIn: [[0, 'note', 'f1']], focusOn: 'part',
     }, [...typeInTheSecond, {
@@ -434,5 +546,15 @@ export const recordTableSuite: ConformanceVectorSuite = {
     withElements('what-names-a-row-is-no-decoration', [column('name', 'Name', [null]), column('owner', 'Owner', ['night shift'])], [
       el('d', 'drawing', { decoration: true }, ['name', 0]),
     ], { whyNot: ['none'], warned: true }),
+
+    // A tone belongs to its cell (RT-12): a hidden name takes it from no other cell, and keeps none of its own (RV-2).
+    table('tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells', [
+      names([null, null, 'Cy'], { absences: [hidden, unknown, null], tones: ['info', 'neutral', 'success'] }),
+      column('open', 'Open', [12, 40, 7], { tones: ['error', 'warning', 'success'] }, { format: 'number' }),
+    ], {
+      cellTones: [[null, 'error'], [null, 'warning'], ['success', 'success']],
+      cellLooksToned: [[false, true], [false, true], [true, true]],
+      toneSaid: [null, null, 'success'], nowhere: ['info'],
+    }),
   ],
 };

@@ -171,6 +171,8 @@ export { assertMainNotStale } from '../lib/main-staleness.mjs';
 import { writeAllSync, writeLineSync } from '../lib/write-all-sync.mjs';
 import { reviewCareFloor, completeThreadReader } from '../lib/fix-review-floor.mjs';
 import { isUnderTest } from '../lib/under-test.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
+import { isSmokeSentinelPr } from '../lib/smoke-real-worker.mjs';
 import { reviewSessionSlug } from '../conveyor/review-session-slug.mjs';
 // #4194 — the added non-Claude review seats' routing (see `reviewSeatRoutes`).
 import { ADVISORY_LENSES, MANDATE_LENSES } from '../lib/jury-core.mjs';
@@ -652,10 +654,18 @@ export function dispatchReview({
   wrapReview = workerWrapperEnabledFor('review'),
   launchWrapped = launchWrappedClaudeWorker,
   resolveRoute = resolveOperationRoute,
+  readOwner = defaultReadOwner(),
 } = {}) {
   const planned = planReviewDispatch({ pr, repo, checkoutExists, home });
   const refusal = expectedHeadRefusal(expectedHead, { pr: planned.pr, repo: planned.repo }, io, { required: true });
   if (refusal) return { pr: planned.pr, repo: planned.repo, ...refusal };
+  // Asked again at the start, before the session.
+  // An older daemon's smoke script passes no `readOwner`; its sentinel has no request to read. Only with the smoke
+  // marker set AND the launcher this call will really use (wrapper or spawner) stubbed.
+  const smokeStub = (wrapReview ? launchWrapped !== launchWrappedClaudeWorker : spawnAgent !== defaultSpawnAgent)
+    && process.env.WE_SMOKE_DRYRUN_ONLY !== undefined && isSmokeSentinelPr(planned.pr);
+  const owner = smokeStub ? 'ours' : readOwner({ pr: planned.pr, repo: planned.repo, cwd: root });
+  if (owner !== 'ours') return { pr: planned.pr, repo: planned.repo, skipped: owner === 'unknown' ? 'owner-unread' : 'not-our-request' };
   assertNotALaneCheckout(root);
   // #3439 — refuse (not silently spawn) when this checkout is behind origin/main: see `assertMainNotStale`.
   // `checkStaleness` undefined here falls straight through to that function's own default — no need to

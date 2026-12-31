@@ -910,19 +910,24 @@ describe('merge-gate CI-heal admission annotation', () => {
     const reviewed = [{ author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${sha} -->` }];
     for (const protectedEdit of [false, true]) for (const [labels, comments] of [[['review:pending'], []], [['review:pending', 'ready-to-merge'], []],
       [['review:pending', 'ready-to-merge'], reviewed], [['review:accepted', 'ready-to-merge'], []]]) {
-      for (const status of ['hold', 'fail-closed']) for (const ids of sets) {
+      for (const waitingForRedTeam of [false, true]) for (const status of ['hold', 'fail-closed']) for (const ids of sets) {
         if (protectedEdit && !ids.includes('review-acceptance')) continue;
         // Only the last gate of a set may be unreadable, so that readable neighbours cannot hide it.
-        const holds = ids.map((id, i) => hold(id, i === ids.length - 1 ? status : 'hold', id === 'review-acceptance' && protectedEdit ? workflow : reason[id] ?? 'fixture hold'));
+        const holds = ids.map((id, i) => hold(id, i === ids.length - 1 ? status : 'hold',
+          id === 'red-team' && waitingForRedTeam ? 'waiting for the red team: no result yet' : id === 'review-acceptance' && protectedEdit ? workflow : reason[id] ?? 'fixture hold'));
         if (protectedEdit && holds.find(h => h.id === 'review-acceptance').status !== 'hold') continue;
         const verdict = proof(results(...holds), protectedEdit ? { workflowEditProtection: true } : {});
         const [pr] = annotate(excusePrMergeGateHolds([sourcePr({ labels, comments })], { mergeGateSetting: 'on', readMergeGateVerdict: () => verdict,
           readFreeze: () => ({ frozen: true }) }), verdict);
         const gate = pr.statusCheckRollup.find(r => r.name === 'merge-gate');
         if (gate.mergeGateHoldExcused) continue;
-        const name = `${ids.join('+')} last=${status} workflow=${protectedEdit} ${labels} comments=${comments.length}`;
+        const name = `${ids.join('+')} last=${status} workflow=${protectedEdit} waiting=${waitingForRedTeam} ${labels} comments=${comments.length}`;
         expect(gate.conclusion, name).toBe('FAILURE');
         expect(gate.mergeGateAdmission.class === 'review', name).toBe(Boolean(gate.mergeGateReviewHold));
+        if (waitingForRedTeam && labels.includes('ready-to-merge') && ids.includes('red-team')
+          && ids.some(id => ['codeql', 'mergeable', 'manifest-baseline'].includes(id))) {
+          expect(gate, name).not.toHaveProperty('mergeGateReviewHold');
+        }
         if (gate.mergeGateReviewHold) held++;
       }
     }
@@ -945,6 +950,29 @@ describe('merge-gate CI-heal admission annotation', () => {
       defaultBranch: 'main', blockOnCodeQL: true });
     expect(drain(marked)).toEqual(drain(input));
     expect(drain(marked).decision).not.toBe('merge');
+  });
+  it('a red-team row that only waits for a result is never a repair, on a candidate too; an open break still is', () => {
+    const run = reason => {
+      const verdict = proof(results(hold('red-team', 'hold', reason)));
+      const [pr] = annotate(excusePrMergeGateHolds([sourcePr({ labels: ['review:accepted', 'ready-to-merge'], comments: [] })],
+        { mergeGateSetting: 'on', readMergeGateVerdict: () => verdict }), verdict);
+      return pr.statusCheckRollup.find(r => r.name === 'merge-gate');
+    };
+    const waiting = run('waiting for the red team: no result yet');
+    expect(waiting).toMatchObject({ conclusion: 'FAILURE', mergeGateAdmission: { class: 'review' },
+      mergeGateReviewHold: { holds: ['red-team'] } });
+    const broken = run('post-accept red team confirmed a break requiring send-back');
+    expect(broken).toMatchObject({ mergeGateAdmission: { class: 'real' } });
+    expect(broken).not.toHaveProperty('mergeGateReviewHold');
+  });
+  it('the planner reads an accepted request that only waits for its red team as held, not broken', () => {
+    const gatesOnly = reason => {
+      const [pr] = excusePrMergeGateHolds([sourcePr({ labels: ['review:accepted', 'ready-to-merge'], comments: [] })],
+        { mergeGateSetting: 'on', readMergeGateVerdict: () => proof(results(hold('red-team', 'hold', reason))) });
+      return reviewHoldGatesOnlyRed(pr.statusCheckRollup, ['test', 'merge-gate']);
+    };
+    expect(gatesOnly('waiting for the red team: no result yet')).toBe(true);
+    expect(gatesOnly('post-accept red team confirmed a break requiring send-back')).toBe(false);
   });
   it('annotation never changes conclusion: merge-path predicates are identical with and without the annotation', () => {
     const strip = value => JSON.parse(JSON.stringify(value, (key, v) => key === 'mergeGateAdmission' ? undefined : v));

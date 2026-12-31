@@ -13,7 +13,7 @@ import { newRunRecord, writeRun } from '../run-store.mjs';
 import { redTeamOwedOnHead } from '../../lib/review-red-team-policy.mjs';
 import { planRedTeamStatusLabels } from '../../lib/red-team-status-labels.mjs';
 import { redTeamMarker } from '../../lib/red-team-gate.mjs';
-import { speculateRedTeam, runRedTeam, renderRedTeamComment } from '../review-extra-seats.mjs';
+import { speculateRedTeam, runRedTeam, renderRedTeamComment, runExtraSeatsCli } from '../review-extra-seats.mjs';
 
 const repo = 'web-everything/web-everything', pr = 5872, head = 'a'.repeat(40);
 const skipped = { status: 'skipped', policy: 'card-only', reason: 'red team skipped: card-only' };
@@ -84,7 +84,7 @@ function fixture(redTeam = skipped) {
   const lanePath = join(tmpdir(), 'review-job-red-team-skip-lane');
   const io = {
     root: process.cwd(), now: () => 1_000, newActorId: () => 'actor',
-    readPrevCompletion: () => null, claim: () => ({ ok: true }), updateRecord: vi.fn(), unclaim: vi.fn(),
+    readRequestOwner: () => 'ours', readPrevCompletion: () => null, claim:() => ({ ok: true }), updateRecord: vi.fn(), unclaim: vi.fn(),
     acquireLane: () => ({ lanePath }), releaseLane: vi.fn(), prepareLane: () => ({ head }),
     report: vi.fn(), log: vi.fn(),
     runLoop: vi.fn(() => ({ status: 0, stdout: JSON.stringify(loopPayload), stderr: '' })),
@@ -97,6 +97,59 @@ function fixture(redTeam = skipped) {
   };
   return { io, events, loopPayload };
 }
+
+describe('a seat worker that could not read whose request this is', () => {
+  // The real worker entry, as the job's own child would run it: its one printed line is the job's answer.
+  const worker = (sub) => {
+    const out = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
+    const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      runExtraSeatsCli([sub, `--pr=${pr}`, `--repo=${repo}`, '--lane=/unused', '--loop-json=/unused', '--pass=/unused'],
+        { readOwner: () => 'unknown' });
+      return JSON.parse(out.mock.calls.map(([line]) => String(line)).join(''));
+    } finally { out.mockRestore(); err.mockRestore(); }
+  };
+
+  it.each(['red-team', 'red-team-finish'])('%s: the queued pass is put back and the next pass dispatches again', (sub) => {
+    const root = mkdtempSync(join(tmpdir(), 'seat-unread-'));
+    const env = { WE_SHARED_RUNS_DIR: join(root, 'runs'), CONVEYOR_STATE_ROOT: root, WE_RED_TEAM_STATUS_LABELS: '0',
+      WE_REVIEW_RED_TEAM: '1', WE_RED_TEAM_SKIP_NO_WAY_IN: '0' };
+    const key = { repo, pr, head, env };
+    const f = fixture();
+    Object.assign(f.loopPayload.verdict, { lenses: ['correctness', 'security'], deferredAdvisory: [], referrals: [], securityRaised: false });
+    Object.assign(f.loopPayload.findings.read, { repo, degraded: false, diffScored: true, hasReferralRecord: false, hadSecurityFinding: false,
+      diffText: 'diff --git a/blocks/button/button.ts b/blocks/button/button.ts\n+x\n', netChangedFiles: ['blocks/button/button.ts'],
+      netBasis: { rev: head, scored: true } });
+    const readWitness = () => readRecoveryWitness({ ...key, readScorecards: () => [] });
+    const production = createReviewJobIo({ env, readWitness, readSeatRecords: () => [] });
+    f.io.redTeamStatus = vi.fn(production.redTeamStatus);
+    f.io.clearRedTeamQueued = vi.fn(production.clearRedTeamQueued);
+    f.io.settleRedTeamSkip = vi.fn(() => ({ outcome: 'deferred' }));
+    if (sub === 'red-team-finish') {
+      Object.assign(f.io, { speculativeRedTeamSetting: () => ({ enabled: true, value: 'on', source: 'test' }),
+        startSpeculativeRedTeam: () => ({ pid: 1, startedAt: Date.now() }),
+        awaitSpeculativeRedTeam: () => ({ spec: { status: 'speculated', rev: head } }),
+        finishSpeculativeRedTeam: () => worker(sub), runRedTeam: vi.fn() });
+    } else f.io.runRedTeam = vi.fn(() => worker(sub));
+    try {
+      mkdirSync(join(root, '.conveyor'));
+      writeFileSync(join(root, '.conveyor', 'run-scorecards.json'), '{"version":1,"records":[]}');
+      writeRun({ ...newRunRecord({ id: f.loopPayload.runId, op: 'review-pr', input: { repo, pr } }), ...f.loopPayload }, env.WE_SHARED_RUNS_DIR);
+      const job = runReviewJob({ repo, pr }, f.io);
+      expect(job.redTeam).toMatchObject({ status: 'skipped', deferredByGuard: true, reason: expect.stringContaining('owner-unread') });
+      if (sub === 'red-team-finish') expect(f.io.runRedTeam).not.toHaveBeenCalled();
+      expect(f.io.redTeamStatus.mock.calls.map(([call]) => call.status)).toEqual(['queued']);
+      expect(f.io.clearRedTeamQueued).toHaveBeenCalledWith({ repo, pr, head });
+      expect(readRedTeamStatus(key)).toBeNull();
+      const [plan] = planRedTeamOnSkip({ repo, env, refusals: [{ kind: 'already-reviewed-head', prNumber: pr, headSha: head }],
+        rawPrs: [{ number: pr, headRefOid: head, comments: [] }], readWitness,
+        readEvidence: () => readDrainRedTeamEvidence({ ...key, runsDir: env.WE_SHARED_RUNS_DIR, readScorecards: () => [] }),
+        readStatus: () => readRedTeamStatus(key),
+        setting: { enabled: true, retryCooldownMin: 0 }, lastDispatch: new Map() });
+      expect(plan, JSON.stringify(plan)).toMatchObject({ action: 'dispatch' });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
 
 describe('review-job red-team skip settlement', () => {
   it.each(['confirmed break', 'unmarked review'])('settle, plan and producer start the owed pass after a live-thread %s', async kind => {

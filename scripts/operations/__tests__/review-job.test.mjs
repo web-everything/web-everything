@@ -198,6 +198,7 @@ function fakeIo(over = {}) {
     newActorId: () => 'actor-fresh-uuid',
     readPrevCompletion: () => null,
     report: (flags) => calls.push(['report', flags.status, flags]),
+    readRequestOwner: () => 'ours',
     claim: (slug, rec) => { calls.push(['claim', slug, rec.pid]); return { ok: true }; },
     updateRecord: (rec) => calls.push(['update', rec.cwd, rec.actorId]),
     unclaim: (slug, pid) => calls.push(['unclaim', slug, pid]),

@@ -1,0 +1,662 @@
+// "No" counts only if a complete answer in one fixed form says it for every finding.
+import { describe, expect, it, vi } from 'vitest';
+import { gqlAccount } from '../../lib/__tests__/helpers/our-account-facts.mjs';
+import { applyRecheck, parseSeatAnswer, priorRedTeamRow, RED_TEAM_SEAT, renderRedTeamComment, runRedTeam } from '../review-extra-seats.mjs';
+import { redTeamBrokePr } from '../../lib/review-red-team-policy.mjs';
+import { hadSecurityFinding } from '../../lib/review-security-history.mjs';
+import { isRedTeamSubLine, isWholeRedTeamComment, isWriterRedTeamComment, parseRedTeamComment, redTeamHoldDecision,
+  redTeamMarker } from '../../lib/red-team-gate.mjs';
+import { isKnownMachineBody } from '../../lib/accept-carry-forward.mjs';
+import { informationalProvenance } from '../../lib/carried-provenance.mjs';
+import { planRedTeamRecovery } from '../../lib/review-red-team-on-skip.mjs';
+import { REVIEW_SEAT_DISPATCH_KIND } from '../../lib/provider-routing.mjs';
+import { publishStoredRedTeamResult } from '../../lib/red-team-withheld-publish.mjs';
+
+const REPO = 'web-everything/web-everything', PR = 5, REV = 'a'.repeat(40);
+const found = { summary: 'the loop is wrong', category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', failure_scenario: 'x',
+  findingClass: 'live-reproduced', classBasis: 'read' };
+const check = (index = 0) => ({ index, confirmed: false, unverifiable: false, reason: 'relevant code refutes claim', filesRead: ['a.ts'],
+  findingClass: 'live-reproduced', classBasis: 'read' });
+const stored = { summary: 'the loop is wrong', category: 'edge-case', file: 'a.ts', line: 1, impactIfUnfixed: 'cosmetic', couldBeSecurity: false,
+  confirmedByRecheck: false, recheckOutcome: 'not confirmed', filesRead: ['a.ts'] };
+const rendered = { ...stored, findingClass: 'live-reproduced', classBasis: 'read', failure_scenario: 'x', recheckReason: 'relevant code refutes claim' };
+const row = (over = {}) => ({ dispatchKind: REVIEW_SEAT_DISPATCH_KIND, seat: RED_TEAM_SEAT.seat, status: 'ok', provider: 'codex', model: 'm',
+  callId: 'c', rev: REV, pr: PR, repo: REPO, recheckStatus: 'ok', confirmedMissCount: 0, foldedVerdict: 'accept', findingsCount: 1, findings: [stored], ...over });
+const trusted = { author: { login: 'web-everything[bot]', ...gqlAccount('web-everything[bot]') } };
+const comment = () => renderRedTeamComment({ pr: PR, rev: REV, provider: 'codex', model: 'm', recheckStatus: 'ok', foldedVerdict: 'accept',
+  findings: [rendered] });
+const clean = () => renderRedTeamComment({ pr: PR, rev: REV, provider: 'codex', model: 'm', findings: [], recheckStatus: 'not-needed', foldedVerdict: 'accept' });
+const answerNo = value => applyRecheck([found], value)[0].couldBeSecurity === undefined;
+const seatNo = finding => {
+  const out = parseSeatAnswer(JSON.stringify({ lenses: { 'red-team': { verdict: 'changes', findings: [finding] } } }), [RED_TEAM_SEAT])['red-team'];
+  return out.ok && out.findings[0].couldBeSecurity === undefined;
+};
+const rowNo = r => !redTeamBrokePr([r], PR, REPO);
+const commentNo = body => !hadSecurityFinding([{ ...trusted, body }]);
+const without = (object, key) => Object.fromEntries(Object.entries(object).filter(([k]) => k !== key));
+
+describe('a complete "no" gives the skip its answer', () => {
+  it('from the re-check, the seat, the stored row and the comment', () => {
+    expect(answerNo({ checks: [check()] })).toBe(true);
+    expect(seatNo(found)).toBe(true);
+    expect(rowNo(row())).toBe(true);
+    expect(rowNo(row({ findings: [], findingsCount: 0, recheckStatus: 'not-needed' }))).toBe(true);
+    expect(commentNo(comment())).toBe(true);
+    expect(commentNo(clean())).toBe(true);
+  });
+});
+
+describe('one change to a complete "no" gives no skip', () => {
+  it.each([
+    ['an extra field in the check', { checks: [{ ...check(), category: 'note' }] }],
+    ['an extra field beside the checks', { checks: [check()], note: 'x' }],
+    ['a missing field', { checks: [without(check(), 'unverifiable')] }],
+    ['a missing check', { checks: [] }],
+    ['a second entry', { checks: [check(), check(1)] }],
+    ['a string instead of false', { checks: [{ ...check(), confirmed: 'false' }] }],
+    ['null', { checks: [{ ...check(), unverifiable: null }] }],
+    ['an unknown class', { checks: [{ ...check(), findingClass: 'other' }] }],
+    ['an index out of range', { checks: [check(1)] }],
+    ['an index as text', { checks: [{ ...check(), index: '0' }] }],
+    ['an entry that is a list', { checks: [[check()]] }],
+  ])('re-check: %s', (_name, value) => expect(answerNo(value)).toBe(false));
+
+  it('re-check: an index twice', () => {
+    expect(applyRecheck([found, found], { checks: [check(0), check(0)] }).map(f => f.couldBeSecurity)).toEqual([true, true]);
+  });
+
+  it.each([
+    ['an extra field', { ...found, note: 'x' }], ['a missing field', without(found, 'file')],
+    ['an unknown class', { ...found, findingClass: 'other' }], ['null for text', { ...found, category: null }],
+  ])('seat finding: %s', (_name, finding) => expect(seatNo(finding)).toBe(false));
+
+  it.each([
+    ['an extra field', { findings: [{ ...stored, note: 'x' }] }],
+    ['a missing answer', { findings: [without(stored, 'couldBeSecurity')] }],
+    ['a second entry', { findings: [stored, stored] }],
+    ['a string instead of false', { findings: [{ ...stored, couldBeSecurity: 'false' }] }],
+    ['null', { findings: [{ ...stored, couldBeSecurity: null }] }],
+    ['a count one too high', { findingsCount: 2 }],
+    ['a count one too low', { findingsCount: 0 }],
+    ['a dropped finding', { droppedFindings: 1 }],
+  ])('stored row: %s', (_name, over) => expect(rowNo(row(over))).toBe(false));
+
+  const lines = body => body.split('\n');
+  const at = (body, start) => lines(body).findIndex(l => l.startsWith(start));
+  const splice = (body, index, remove, ...add) => { const out = lines(body); out.splice(index, remove, ...add); return out.join('\n'); };
+  it.each([
+    ['a line before the first finding', b => splice(b, at(b, '1. '), 0, '   - Security: none')],
+    ['a line twice', b => splice(b, at(b, '   - Re-check'), 0, lines(b)[at(b, '   - Re-check')])],
+    ['a line in the wrong place', b => { const s = at(b, '   - Security'), out = lines(b); [out[s], out[s + 1]] = [out[s + 1], out[s]]; return out.join('\n'); }],
+    ['an unknown line', b => splice(b, at(b, '1. ') + 1, 0, 'see also')],
+    ['shortened text', b => b.slice(0, b.lastIndexOf('\n'))],
+    ['shortened head line', b => splice(b, 3, 1, lines(b)[3].slice(0, -10))],
+    ['a count off by one', b => b.replace('1 possible break(s)', '2 possible break(s)')],
+    ['an index off by one', b => b.replace('\n1. ', '\n2. ')],
+    ['a missing answer line', b => splice(b, at(b, '   - Security'), 1)],
+  ])('comment: %s', (_name, change) => {
+    const body = change(comment());
+    expect(body).not.toBe(comment());
+    expect(commentNo(body)).toBe(false);
+  });
+});
+
+describe('the four places', () => {
+  it('a re-check answer for no finding is a yes, whatever its category says', () => {
+    expect(answerNo({ checks: [check(), { index: 7, category: 'security' }] })).toBe(false);
+  });
+
+  it('a security field beside harmless checks is a yes', () => {
+    expect(answerNo({ checks: [check()], securityReachableToday: true })).toBe(false);
+  });
+
+  it('a row with a dropped finding and an empty list is not published as "reported nothing"; the pass runs again, once', async () => {
+    const bad = row({ findings: [], findingsCount: 1, recheckStatus: 'not-needed' });
+    expect(priorRedTeamRow([bad], PR, REV, REPO)).toBeNull();
+    const posted = [];
+    const io = { env: {}, now: () => 1_000, log: vi.fn(), readRecords: () => [bad], listComments: () => [],
+      postComment: ({ body }) => posted.push(body), cliAvailable: () => { throw Error('provider reached'); } };
+    const read = { repo: REPO, title: 't', body: '', diffText: 'diff --git a/x b/x\n+x\n', netChangedFiles: ['worker.js'], netRenameSources: [], netBasis: { rev: REV } };
+    const out = await runRedTeam({ pr: PR, repo: REPO, lanePath: '/lane', env: {}, loopPayload: { verdict: { verdict: 'accept' }, findings: { read } } }, io);
+    expect(out).toEqual({ status: 'error', reason: 'provider reached' });
+    expect(posted).toEqual([]);
+    // The row the new pass writes is whole, so the next run resumes it.
+    const whole = row({ findings: [], findingsCount: 0, recheckStatus: 'not-needed', callId: 'd' });
+    expect(priorRedTeamRow([bad, whole], PR, REV, REPO)).toBe(whole);
+    // The newest decides: an older clean row never stands in for one that cannot be read.
+    expect(priorRedTeamRow([whole, bad], PR, REV, REPO)).toBeNull();
+  });
+
+  it.each([
+    ['a ruled rerun with a wrong count', { findings: [], findingsCount: 1, recheckStatus: 'not-needed', ruledResult: { id: 7, at: '2026-12-30T00:00:00Z' } }, 'not-owed'],
+    ['a finding that is no object', { findings: [null], findingsCount: 1 }, 'error'],
+  ])('%s: nothing is published and nothing runs again', async (_name, fields, status) => {
+    const bad = row(fields);
+    expect(priorRedTeamRow([bad], PR, REV, REPO)).toBe(bad);
+    const posted = [], asked = vi.fn(() => { throw Error('provider reached'); });
+    const io = { env: {}, now: () => 1_000, log: vi.fn(), readRecords: () => [bad], listComments: () => [],
+      postComment: ({ body }) => posted.push(body), cliAvailable: asked };
+    const read = { repo: REPO, title: 't', body: '', diffText: 'diff --git a/x b/x\n+x\n', netChangedFiles: ['worker.js'], netRenameSources: [], netBasis: { rev: REV } };
+    const out = await runRedTeam({ pr: PR, repo: REPO, lanePath: '/lane', env: {}, loopPayload: { verdict: { verdict: 'accept' }, findings: { read } } }, io);
+    expect(out.status, out.reason).toBe(status);
+    expect(asked).not.toHaveBeenCalled();
+    expect(posted).toEqual([]);
+  });
+
+  it('a row with a recorded break is still published', () => {
+    const broke = row({ findingsCount: 2, confirmedMissCount: 1, findings: [{ ...stored, confirmedByRecheck: true }] });
+    expect(priorRedTeamRow([broke], PR, REV, REPO)).toBe(broke);
+  });
+
+  it('a row with a non-empty list whose count does not match is not published', () => {
+    expect(priorRedTeamRow([row({ findingsCount: 2 })], PR, REV, REPO)).toBeNull();
+    expect(rowNo(row({ findingsCount: 2 }))).toBe(false);
+  });
+
+  it('a Security line with no finding of its own is no "no" for the history or the carry readers', () => {
+    const body = comment().replace('\n1. ', '\n   - Security: possible\n1. ');
+    expect(commentNo(body)).toBe(false);
+    expect(isKnownMachineBody(body, trusted)).toBe(false);
+    expect(informationalProvenance(body, REV, PR)).toBe(false);
+    expect(isKnownMachineBody(comment(), trusted)).toBe(true);
+    expect(informationalProvenance(comment(), REV, PR)).toBe(true);
+  });
+});
+
+const lineNames = comment().split('\n').map((line, index) => [index, line.slice(0, 40)]).slice(1);
+const without_ = (body, index) => body.split('\n').filter((_, i) => i !== index).join('\n');
+
+describe('only the whole comment is a "no"', () => {
+  it.each([
+    ['missing', b => b.replace('\n   - Files read: a.ts', '')],
+    ['empty', b => b.replace('Files read: a.ts', 'Files read: ')],
+    ['none', b => b.replace('Files read: a.ts', 'Files read: none')],
+  ])('a not-confirmed finding with %s file-read evidence is rejected by every reader', async (_name, change) => {
+    const body = change(comment());
+    expect(isWriterRedTeamComment(body)).toBe(false);
+    expect(commentNo(body)).toBe(false);
+    expect(isKnownMachineBody(body, trusted)).toBe(false);
+    expect(informationalProvenance(body, REV, PR)).toBe(false);
+    const read = { ...sensitive, netChangedFiles: ['blocks/button/button.ts'], degraded: false,
+      hasReferralRecord: false, hadSecurityFinding: hadSecurityFinding([{ ...trusted, body }]),
+      diffScored: true, netBasis: { rev: REV, scored: true } };
+    const loopPayload = { verdict: { verdict: 'accept', lenses: ['correctness', 'security'], findings: [],
+      deferredAdvisory: [], referrals: [], securityRaised: false }, findings: { read } };
+    const io = { now: () => 1_000, log: () => {}, readRecords: () => [],
+      cliAvailable: () => { throw Error('provider reached'); } };
+    const run = () => runRedTeam({ pr: PR, repo: REPO, loopPayload,
+      env: { WE_REVIEW_RED_TEAM: '1', WE_REVIEW_EXTRA_SEATS: '1', WE_RED_TEAM_SKIP_NO_WAY_IN: '1' } }, io);
+    expect(await run()).toEqual({ status: 'error', reason: 'provider reached' });
+    expect(isWriterRedTeamComment(comment())).toBe(true);
+    read.hadSecurityFinding = hadSecurityFinding([{ ...trusted, body: comment() }]);
+    expect(await run()).toMatchObject({ status: 'skipped', policy: 'no-way-in' });
+  });
+
+  it.each([0, 1])('requires file-read evidence on finding %i even when another finding has it', index => {
+    const body = renderRedTeamComment({ pr: PR, rev: REV, provider: 'codex', model: 'm', recheckStatus: 'ok',
+      foldedVerdict: 'accept', findings: [rendered, rendered] });
+    const lines = body.split('\n');
+    const files = lines.flatMap((line, i) => line.startsWith('   - Files read:') ? [i] : []);
+    lines.splice(files[index], 1);
+    expect(isWriterRedTeamComment(body)).toBe(true);
+    expect(isWriterRedTeamComment(lines.join('\n'))).toBe(false);
+    expect(commentNo(lines.join('\n'))).toBe(false);
+  });
+
+  it.each([
+    { confirmedByRecheck: true, recheckOutcome: 'confirmed' },
+    { confirmedByRecheck: false, recheckOutcome: 'unverifiable' },
+  ])('keeps writer comments whose tag permits missing file-read evidence: %j', over => {
+    const body = renderRedTeamComment({ pr: PR, rev: REV, provider: 'codex', model: 'm', recheckStatus: 'ok',
+      foldedVerdict: 'changes', findings: [{ ...rendered, ...over, filesRead: undefined }] });
+    expect(isWriterRedTeamComment(body)).toBe(true);
+    expect(commentNo(body)).toBe(false);
+  });
+
+  it.each(lineNames)('without line %i (%s)', (index) => {
+    expect(commentNo(without_(comment(), index))).toBe(false);
+  });
+
+  it.each([
+    ['no file read', b => b.replace('Files read: a.ts', 'Files read: none')],
+    ['a failed second check', b => b.replace('re-check ok', 're-check error')],
+    ['a pending second check', b => b.replace('re-check ok', 're-check pending')],
+    ['a changes verdict with nothing confirmed', b => b.replace('verdict `accept`', 'verdict `changes`')],
+    ['a needs-human verdict with nothing confirmed', b => b.replace('verdict `accept`', 'verdict `needs-human`')],
+    ['another head in the head line', b => b.replace(`Head \`${'a'.repeat(12)}\``, `Head \`${'b'.repeat(12)}\``)],
+    ['words after the model', b => b.replace('codex/m ·', 'codex/m (partial) ·')],
+    ['another second-check reason', b => b.replace('relevant code refutes claim', 'demonstrated break')],
+    ['no basis for the class', b => b.replace(' (basis: read)', '')],
+  ])('%s', (_name, change) => {
+    const body = change(comment());
+    expect(body).not.toBe(comment());
+    expect(commentNo(body)).toBe(false);
+  });
+
+  it('a clean comment with a changes verdict', () => {
+    expect(commentNo(clean().replace('verdict `accept`', 'verdict `changes`'))).toBe(false);
+  });
+});
+
+describe('an answer that contradicts itself is no "no"', () => {
+  it('"changes" with no finding: the fresh answer publishes nothing', async () => {
+    const w = world({ records: [], verdict: 'changes' });
+    const out = await w.run();
+    expect(out.status, out.reason).toBe('failed');
+    expect(rowNo(w.records[0])).toBe(false);
+    expect(w.posted).toEqual([]);
+  });
+
+  it('"changes" with no finding: the stored row', () => {
+    const bad = row({ findings: [], findingsCount: 0, recheckStatus: 'not-needed', seatVerdict: 'changes', confirmedMissCount: 0 });
+    expect(rowNo(bad)).toBe(false);
+    expect(priorRedTeamRow([bad], PR, REV, REPO)).toBeNull();
+  });
+
+  it.each(['demonstrated break', 'insufficient evidence'])('not confirmed with "%s": the second check and the stored row', reason => {
+    expect(answerNo({ checks: [{ ...check(), reason }] })).toBe(false);
+    expect(rowNo(row({ findings: [{ ...stored, recheckReason: reason }] }))).toBe(false);
+  });
+});
+
+// The real planner, guard and writer; only the outside world is made up.
+const sensitive = { repo: REPO, title: 't', body: '', diffText: 'diff --git a/x b/x\n+x\n', netChangedFiles: ['.github/workflows/ci.yml'],
+  netRenameSources: [], netBasis: { rev: REV } };
+const payload = { verdict: { verdict: 'accept' }, findings: { read: sensitive } };
+const world = ({ records, verdict = 'accept', findings = [] }) => {
+  let status = { repo: REPO, pr: PR, head: REV, status: 'finished', result: 'ran' };
+  const posted = [];
+  const asked = vi.fn(async () => ({ report: { lastMessage: JSON.stringify({ lenses: { 'red-team': { verdict, findings } } }) } }));
+  const io = { env: {}, now: () => Date.parse('2026-12-30T12:00:00Z'), log: () => {},
+    readRecords: () => [...records], append: r => records.push(r),
+    readRedTeamStatus: () => status, readRecoveryComments: () => [], listComments: () => [],
+    redTeamStatus: next => { status = { ...status, ...next, head: REV }; },
+    postComment: ({ body }) => posted.push(body), cliAvailable: () => true,
+    reserveCalls: () => ({ callIds: [`call-${records.length}`], used: 0 }),
+    makeScratch: () => '/nowhere/scratch', writeFile: () => {}, removeScratch: () => {}, readHeadMessage: () => '',
+    writeRawAnswer: () => '/nowhere/raw', runSeat: asked, logTrial: () => true,
+    runRecheck: async () => ({ checks: findings.map((_, i) => check(i)) }) };
+  const run = extra => runRedTeam({ pr: PR, repo: REPO, lanePath: '/lane', env: {}, loopPayload: payload, ...extra }, io);
+  const plan = () => planRedTeamRecovery({ repo: REPO, pr: PR, head: REV, rawWriter: { parsed: status, sha256: 'a'.repeat(64) },
+    newest: payload, evidenceSha256: 'b'.repeat(64), seats: [...records], markers: { retry: false, redispatch: null } },
+  { now: io.now(), env: {}, probe: {}, comments: [], setting: { retryCooldownMin: 30 } });
+  return { io, run, plan, posted, asked, records, status: () => status };
+};
+const stuck = () => row({ findings: [], findingsCount: 1, recheckStatus: 'not-needed', confirmedMissCount: 0 });
+
+describe('an unfinished pass gets one more pass', () => {
+  it.each([
+    ['empty list', stuck],
+    ['nonempty list', () => row({ findingsCount: 2 })],
+    ['contradictory verdict', () => row({ findings: [], findingsCount: 0, recheckStatus: 'not-needed', seatVerdict: 'changes' })],
+  ])('recovery of an unfinished %s permits the planned fresh call', async (_name, makeRow) => {
+    const w = world({ records: [makeRow()] });
+    const plan = w.plan();
+    expect(plan).toMatchObject({ mode: 'fresh', retry: true });
+    expect(await w.run({ redTeamMode: plan.mode })).toMatchObject({ status: 'ran' });
+    expect(w.asked).toHaveBeenCalledTimes(1);
+    expect(w.posted).toHaveLength(1);
+    expect(w.plan().mode).not.toBe('fresh');
+    await w.run({ redTeamMode: 'fresh' });
+    expect(w.asked).toHaveBeenCalledTimes(1);
+  });
+
+  it('through the planner and the guard; the written row then starts nothing', async () => {
+    const w = world({ records: [stuck()] });
+    expect(w.plan()).toMatchObject({ mode: 'fresh', retry: true });
+    const out = await w.run({ redTeamMode: 'fresh' });
+    expect(out.status, out.reason).toBe('ran');
+    expect(w.asked).toHaveBeenCalledTimes(1);
+    expect(w.records).toHaveLength(2);
+    expect(priorRedTeamRow(w.records, PR, REV, REPO)).toBe(w.records[1]);
+    await w.run();
+    await w.run({ redTeamMode: 'fresh' });
+    w.plan();
+    expect(w.asked).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([['through the recovery path', { redTeamMode: 'fresh' }], ['through a normal review', {}]])(
+    'and not a third one when that comes out unfinished too, %s', async (_name, extra) => {
+      const w = world({ records: [stuck()], verdict: 'changes' });
+      const first = await w.run(extra);
+      expect(first.status, first.reason).toBe('failed');
+      await w.run(extra);
+      await w.run();
+      expect(w.asked).toHaveBeenCalledTimes(1);
+      expect(w.plan().mode).toBe('skip');
+      expect(w.posted).toEqual([]);
+    });
+
+  it.each([['a refuted finding', 'changes', [{ ...found, findingClass: 'live-reproduced', classBasis: 'read' }]], ['nothing found', 'accept', []]])(
+    'the real writer and reader keep a genuine "no": %s', async (_name, verdict, findings) => {
+      const w = world({ records: [], verdict, findings });
+      const out = await w.run();
+      expect(out.status, out.reason).toBe('ran');
+      expect(rowNo(w.records[0])).toBe(true);
+      expect(w.posted).toHaveLength(1);
+      expect(commentNo(w.posted[0])).toBe(true);
+      expect(priorRedTeamRow(w.records, PR, REV, REPO)).toBe(w.records[0]);
+    });
+});
+
+// Resume publishes a fixed list of fields; a row it would drop or rewrite something from is no finished pass.
+const one = finding => () => row({ findings: [finding] });
+const malformed = [
+  ['an extra field', one({ ...stored, note: 'a security concern that was not checked' })],
+  ['"unverifiable" beside "not confirmed"', one({ ...stored, unverifiable: true })],
+  ['a re-check flag as text', one({ ...stored, confirmedByRecheck: 'true' })],
+  ['a "no" without the re-check flag', one(without(stored, 'confirmedByRecheck'))],
+  ['an unknown outcome', one({ ...stored, recheckOutcome: 'maybe' })],
+  ['"confirmed" outcome without the flag', one({ ...stored, recheckOutcome: 'confirmed' })],
+  ['one bad path among good ones', one({ ...stored, filesRead: ['a.ts', '../x'] })],
+  ['an unknown extra class', one({ ...stored, findingClass: 'live-reproduced', alsoClasses: ['open-door'] })],
+  ['an extra class without a class', one({ ...stored, alsoClasses: ['live-reproduced'] })],
+  ['a security flag as text', one({ ...stored, securityReachableToday: 'yes' })],
+  ['a reported security class beside "no"', one({ ...stored, reportedSecurityClass: 'security-reachable-today' })],
+  ['a line as text', one({ ...stored, line: '1' })],
+  ['a basis that is no text', one({ ...stored, classBasis: { note: 'x' } })],
+  ['text longer than the writer stores', one({ ...stored, failure_scenario: 'x'.repeat(601) })],
+  ['no category beside "no"', one(without(stored, 'category'))],
+  ['a null second check', () => row({ recheckStatus: null })],
+  ['no miss count beside a published "no"', () => without(row({ findings: [rendered] }), 'confirmedMissCount')],
+  ['an unknown field that is null', one({ ...stored, note: null })],
+  ...['securityReachableToday', 'confirmed', 'unverifiable', 'alsoClasses', 'recheckOutcome', 'couldBeSecurity']
+    .map(key => [`a null ${key}`, one({ ...stored, [key]: null })]),
+  ['a null reported security class', one({ ...stored, reportedSecurityClass: null })],
+  ['an empty reported security class', one({ ...stored, reportedSecurityClass: '' })],
+  ['a dropped finding beside "no"', () => row({ droppedFindings: 1, findings: [rendered] })],
+  ['a security word only in the files read', one({ ...stored, filesRead: ['scripts/lib/auth.mjs'] })],
+];
+
+describe('a malformed nonempty row is no finished pass', () => {
+  it.each(malformed)('%s: nothing is published and one fresh pass runs', async (_name, makeRow) => {
+    const w = world({ records: [makeRow()] });
+    expect(priorRedTeamRow(w.records, PR, REV, REPO)).toBeNull();
+    expect(w.plan()).toMatchObject({ mode: 'fresh', retry: true });
+    expect(w.posted).toEqual([]);
+    // The second publisher reads the row through the same question.
+    const published = vi.fn();
+    publishStoredRedTeamResult({ status: { repo: REPO, pr: PR, head: REV }, statusDir: '/nowhere',
+      withLock: (_path, run) => run(), readStatus: () => ({ repo: REPO, pr: PR, head: REV, status: 'finished', result: 'ran' }),
+      writeStatus: () => {}, publishNeedsYou: () => {}, listComments: () => [], postComment: published,
+      readSeatRow: () => priorRedTeamRow(w.records, PR, REV, REPO) });
+    expect(published).not.toHaveBeenCalled();
+    expect(await w.run({ redTeamMode: 'fresh' })).toMatchObject({ status: 'ran' });
+    expect(w.asked).toHaveBeenCalledTimes(1);
+  });
+
+  it('a list holding something that is no finding is not published', async () => {
+    const w = world({ records: [row({ findings: ['x'] })] });
+    expect((await w.run()).status).toBe('error');
+    expect(w.asked).not.toHaveBeenCalled();
+    expect(w.posted).toEqual([]);
+  });
+});
+
+// The seal counts either confirmation flag, so a row whose flags disagree is held: no pass, no comment, no new pass.
+describe('a row with conflicting confirmation flags is held', () => {
+  const conflicting = () => row({ findings: [{ ...stored, confirmed: true }] });
+  const publish = (over) => {
+    const posted = vi.fn(), written = [];
+    const out = publishStoredRedTeamResult({ status: { repo: REPO, pr: PR, head: REV }, statusDir: '/nowhere',
+      withLock: (_path, run) => run(), writeStatus: next => written.push(next), publishNeedsYou: () => {},
+      listComments: () => [], postComment: posted, readStatus: () => ({ repo: REPO, pr: PR, head: REV, status: 'finished', result: 'ran' }),
+      ...over });
+    return { out, posted, written };
+  };
+
+  it.each([['the normal way', {}], ['the recovery way', { redTeamMode: 'fresh' }], ['a resume', { redTeamMode: 'resume' }]])(
+    'no new pass and no comment, %s', async (_name, extra) => {
+      const w = world({ records: [conflicting()] });
+      expect(w.plan().mode).not.toBe('fresh');
+      expect((await w.run(extra)).status).not.toMatch(/^(ran|resumed)$/);
+      expect(w.asked).not.toHaveBeenCalled();
+      expect(w.posted).toEqual([]);
+      expect(w.records).toHaveLength(1);
+    });
+
+  it('the publisher holds it', () => {
+    const { out, posted } = publish({ readSeatRow: () => priorRedTeamRow([conflicting()], PR, REV, REPO) });
+    expect(out).toEqual({ status: 'held' });
+    expect(posted).not.toHaveBeenCalled();
+  });
+
+  it.each([['a string', 'x'], ['null', null], ['a list', []]])('the publisher holds a row listing %s', (_name, entry) => {
+    const { out, posted, written } = publish({ readSeatRow: () => row({ findings: [entry] }) });
+    expect(out).toEqual({ status: 'held' });
+    expect(posted).not.toHaveBeenCalled();
+    expect(written.some(next => Array.isArray(next.sealedBreaks))).toBe(false);
+  });
+
+  it('a stored result listing a non-object is sealed as unreadable and not posted', () => {
+    const { out, posted, written } = publish({ readStatus: () => ({ repo: REPO, pr: PR, head: REV, status: 'finished',
+      result: { status: 'ran', comment: 'withheld', findings: ['x'] } }) });
+    expect(out).toEqual({ status: 'retry' });
+    expect(posted).not.toHaveBeenCalled();
+    expect(written.at(-1).sealedBreaks).toBe('unreadable');
+  });
+
+  it('the hold decision reads such a list as unreadable', () => {
+    expect(redTeamHoldDecision({ comments: [], pr: PR, head: REV, sealed: { findings: ['x'] } }).held).toBe(true);
+    expect(redTeamHoldDecision({ comments: [], pr: PR, head: REV, sealed: { findings: [] } }).held).toBe(false);
+  });
+});
+
+describe('a reviewer\'s "no" carries its class and basis', () => {
+  it.each(['findingClass', 'classBasis'])('without %s it is no "no"', key => expect(seatNo(without(found, key))).toBe(false));
+  it('a blank basis is no basis', () => expect(seatNo({ ...found, classBasis: ' ' })).toBe(false));
+});
+
+describe('the comment a "no" is read from', () => {
+  it('names only known extra classes', () => {
+    const also = word => comment().replace('\n   - Security: none', `\n   - Also class: ${word}\n   - Security: none`);
+    expect(commentNo(also('coverage-or-style'))).toBe(true);
+    expect(commentNo(also('open-door'))).toBe(false);
+    expect(commentNo(also('coverage-or-style, open-door'))).toBe(false);
+  });
+
+  it.each(['/etc/hosts', '../x.ts', 'a/../b.ts', '.git/config', 'a//b.ts'])('names repository files only: %s', path => {
+    const body = comment().replace('Files read: a.ts', `Files read: a.ts, ${path}`);
+    expect(isWriterRedTeamComment(body)).toBe(false);
+    expect(commentNo(body)).toBe(false);
+  });
+
+  it('asks the files read for security words', () => {
+    const body = comment().replace('Files read: a.ts', 'Files read: scripts/lib/auth.mjs');
+    expect(isWriterRedTeamComment(body)).toBe(true);
+    expect(commentNo(body)).toBe(false);
+  });
+
+  const quick = (run) => {
+    const start = performance.now();
+    const out = run();
+    expect(performance.now() - start).toBeLessThan(500);
+    return out;
+  };
+  const long = 'a'.repeat(30_000);
+  it('is read quickly with two long fields', () => {
+    const body = comment().replace('(basis: read)', `(basis: ${long})`).replace('Scenario: x', `Scenario: ${long}`);
+    expect(quick(() => isWholeRedTeamComment(body))).toBe(true);
+    expect(quick(() => isWholeRedTeamComment(body.replace('relevant code refutes claim', 'demonstrated break')))).toBe(false);
+  });
+
+  it('is not whole when longer than GitHub allows', () => {
+    const body = comment().replace('Scenario: x', `Scenario: ${'a'.repeat(66_000)}`);
+    expect(isWholeRedTeamComment(body)).toBe(false);
+  });
+
+  it('a long head line is read quickly', () => {
+    const lines = comment().split('\n');
+    expect(lines[3]).toContain('codex/m');
+    lines[3] = lines[3].replace('codex/m', `${'/'.repeat(60_000)} x`);
+    expect(quick(() => isWholeRedTeamComment(lines.join('\n')))).toBe(false);
+  });
+
+  // Long enough that trying the basis again after every arrow takes seconds.
+  const classLine = `   - Class: ${' → fix-now (basis: '.repeat(20_000)}x`;
+  it('a long class line is read quickly by the parser', () => {
+    const parsed = quick(() => parseRedTeamComment(`${redTeamMarker(PR, REV)}\n1. [not confirmed] (a, b) — s\n${classLine}`));
+    expect(parsed.findings).toHaveLength(1);
+  });
+  it('a long class line is read quickly by the sub-line check', () => {
+    expect(quick(() => isRedTeamSubLine(classLine))).toBe(false);
+  });
+
+  it.each([
+    ['a finding-shaped line', `1. [${' '.repeat(60_000)}x`],
+    ['a policy line', `Red team not required on this head: ${'a'.repeat(60_000)}\u0001`],
+    ['blank lines', `${'\n'.repeat(60_000)}x`],
+  ])('%s is read quickly', (_name, text) => {
+    const body = `${redTeamMarker(PR, REV)}\n${text}`;
+    quick(() => [parseRedTeamComment(body), isWholeRedTeamComment(body), isRedTeamSubLine(text.split('\n').at(-1))]);
+  });
+});
+
+// Every row of the head is looked at before a new pass, not only the newest.
+describe('a head with a row that records a break starts no new pass', () => {
+  const flags = [
+    ['the second check\'s flag', () => row({ findings: [{ ...stored, confirmedByRecheck: true }], confirmedMissCount: 1, foldedVerdict: 'changes' })],
+    ['the other flag', () => row({ findings: [{ ...stored, confirmed: true }] })],
+  ];
+  const ways = [['the normal way', {}], ['the recovery way', { redTeamMode: 'fresh' }]];
+
+  describe.each(flags)('by %s', (_flag, broke) => {
+    it('the planner plans none when a newer row is unfinished', () => {
+      expect(world({ records: [broke(), stuck()] }).plan().mode).toBe('skip');
+    });
+
+    it.each(ways)('nothing runs or is posted when a newer row is unfinished, %s', async (_name, extra) => {
+      const w = world({ records: [broke(), stuck()] });
+      expect((await w.run(extra)).status).not.toBe('ran');
+      expect(w.asked).not.toHaveBeenCalled();
+      expect(w.posted).toEqual([]);
+      expect(w.records).toHaveLength(2);
+      // The retry is not spent on a pass that will not start.
+      expect(w.status().retryCount).toBeUndefined();
+    });
+
+    it.each(ways)('no new pass with the rows in the other order, %s', async (_name, extra) => {
+      const w = world({ records: [stuck(), broke()] });
+      expect(w.plan().mode).not.toBe('fresh');
+      await w.run(extra);
+      expect(w.asked).not.toHaveBeenCalled();
+      expect(w.posted.filter(body => body.includes('no break found'))).toEqual([]);
+    });
+  });
+
+  it.each(ways)('one unfinished row alone still gets one fresh pass, %s', async (_name, extra) => {
+    const w = world({ records: [stuck()] });
+    await w.run(extra);
+    await w.run(extra);
+    expect(w.asked).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a stored row and a stored result pass the same check before they are published', () => {
+  const broke = { ...rendered, confirmedByRecheck: true, recheckOutcome: 'confirmed', recheckReason: 'demonstrated break' };
+  const evidence = finding => (finding.confirmedByRecheck === true || finding.confirmed === true
+    ? { findings: [finding], confirmedMissCount: 1, foldedVerdict: 'changes' }
+    : { findings: [finding], confirmedMissCount: 0, foldedVerdict: 'accept' });
+  const publish = (status, readSeatRow) => {
+    let current = { repo: REPO, pr: PR, head: REV, status: 'finished', ...status };
+    const posted = vi.fn(), sealed = [];
+    const run = () => publishStoredRedTeamResult({ status: { repo: REPO, pr: PR, head: REV }, statusDir: '/nowhere',
+      withLock: (_path, fn) => fn(), readStatus: () => current, publishNeedsYou: () => {}, listComments: () => [],
+      writeStatus: next => { current = next; sealed.push(next.sealedBreaks); }, postComment: posted, readSeatRow });
+    return { run, posted, sealed, status: () => current };
+  };
+  const ways = {
+    'a row': finding => publish({ result: 'ran' }, () => row(evidence(finding))),
+    'a status result': finding => publish({ result: { status: 'ran', comment: 'withheld', ...evidence(finding) } }),
+  };
+
+  describe.each(Object.entries(ways))('%s', (_way, make) => {
+    it.each([
+      ['conflicting flags', { ...broke, confirmed: false }],
+      ['the other conflicting flags', { ...rendered, confirmed: true }],
+      ['an unknown field', { ...rendered, note: 'security concern' }],
+      ['an unknown field on a break', { ...broke, note: 'security concern' }],
+      ['an older name on a finding that records no break', { ...rendered, scenario: 'security concern' }],
+    ])('with %s is not published, not sealed as a list and not thrown away', (_name, finding) => {
+      const w = make(finding);
+      const before = JSON.stringify(w.status().result);
+      expect(w.run().status).not.toBe('posted');
+      expect(w.run().status).not.toBe('posted');
+      expect(w.posted).not.toHaveBeenCalled();
+      expect(w.sealed.filter(Array.isArray)).toEqual([]);
+      expect(JSON.stringify(w.status().result)).toBe(before);
+    });
+
+    it.each([['a clean finding', rendered], ['a confirmed break', broke]])('with %s is published once', (_name, finding) => {
+      const w = make(finding);
+      expect(w.run()).toEqual({ status: 'posted' });
+      w.run();
+      expect(w.posted).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // The forms our own writers make, older ones included, still go through.
+  it('the real writer\'s row with a confirmed break and a refuted finding is published', async () => {
+    const two = [{ ...found, findingClass: 'live-reproduced', classBasis: 'read' }, { ...found, summary: 'another', classBasis: 'read' }];
+    const w = world({ records: [], verdict: 'changes', findings: two });
+    w.io.runRecheck = async () => ({ checks: [{ ...check(0), confirmed: true, reason: 'demonstrated break' }, check(1)] });
+    const out = await w.run();
+    expect(out.status, out.reason).toBe('ran');
+    const fromRow = publish({ result: 'ran' }, () => w.records[0]);
+    expect(fromRow.run()).toEqual({ status: 'posted' });
+    const fromResult = publish({ result: { status: 'ran', comment: 'withheld', foldedVerdict: out.foldedVerdict,
+      confirmedMissCount: out.confirmedMissCount, findings: out.findings } });
+    expect(fromResult.run()).toEqual({ status: 'posted' });
+  });
+
+  it.each([
+    ['the printed summary\'s short findings', { summary: 's', file: null, line: null, category: 'edge-case', confirmed: true }],
+    ['an older finding with few fields', { summary: 's', confirmedByRecheck: true }],
+  ])('%s are published', (_name, finding) => {
+    expect(ways['a status result'](finding).run()).toEqual({ status: 'posted' });
+  });
+});
+
+describe('the second check and a stored finding ask the same of a basis and the files read', () => {
+  it.each(['', ' ', 7])('the basis %j is a "no" in neither', classBasis => {
+    expect(answerNo({ checks: [{ ...check(), classBasis }] })).toBe(false);
+    expect(seatNo({ ...found, classBasis })).toBe(false);
+  });
+  it.each([[[]], [['a.ts', '../x.ts']], [['a.ts', '.git/config']], [['/etc/hosts']], [['a.ts', '../.env']]])(
+    'the files read %j are a "no" in neither', filesRead => {
+      expect(answerNo({ checks: [{ ...check(), filesRead }] })).toBe(false);
+      expect(rowNo(row({ findings: [{ ...stored, filesRead }] }))).toBe(false);
+    });
+  it('a named basis and repository paths are a "no" in both', () => {
+    expect(answerNo({ checks: [{ ...check(), filesRead: ['a.ts', 'src/b.ts'] }] })).toBe(true);
+    expect(rowNo(row({ findings: [{ ...stored, filesRead: ['a.ts', 'src/b.ts'] }] }))).toBe(true);
+  });
+});
+
+describe('an honest row that does not say "no" is still published, never rerun', () => {
+  it.each([
+    ['possible security', one({ ...stored, couldBeSecurity: true })],
+    ['unverifiable with no file read', one({ ...stored, recheckOutcome: 'unverifiable', filesRead: [] })],
+    ['a failed second check', () => row({ recheckStatus: 'error', findings: [{ ...stored, couldBeSecurity: true, recheckOutcome: 'unverifiable', filesRead: [] }] })],
+    ['dropped findings', () => row({ droppedFindings: 1, findings: [{ ...stored, couldBeSecurity: true }] })],
+    ['a legacy finding with no security answer', one({ summary: 's', filesRead: ['a.ts'] })],
+  ])('%s', async (_name, makeRow) => {
+    const w = world({ records: [makeRow()] });
+    expect(await w.run()).toMatchObject({ status: 'resumed' });
+    expect(w.asked).not.toHaveBeenCalled();
+    expect(commentNo(w.posted[0])).toBe(false);
+  });
+
+  it.each([
+    ['a security finding', [{ ...found, summary: 'an auth bypass', findingClass: 'live-reproduced', classBasis: 'read' }], 'changes'],
+    ['a finding with an extra class', [{ ...found, findingClass: 'live-reproduced', classBasis: 'read' }], 'changes'],
+    ['an unclassified finding', [{ ...found, findingClass: 'live-reproduced', classBasis: '' }], 'changes'],
+    ['a refuted finding its reviewer called "uncategorised"',
+      [{ ...found, category: 'uncategorised', findingClass: 'live-reproduced', classBasis: 'read' }], 'changes'],
+  ])('the real writer\'s row for %s is finished', async (_name, findings, verdict) => {
+    const w = world({ records: [], verdict, findings });
+    expect((await w.run()).status).toBe('ran');
+    expect(priorRedTeamRow(JSON.parse(JSON.stringify(w.records)), PR, REV, REPO)).not.toBeNull();
+    expect(priorRedTeamRow(w.records, PR, REV, REPO)).toBe(w.records[0]);
+  });
+});

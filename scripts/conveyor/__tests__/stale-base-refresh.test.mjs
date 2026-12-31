@@ -236,11 +236,34 @@ describe('stale base fact reader', () => {
     expect(readStaleBaseFacts(d.input).decision.why).toMatch(/unreadable/);
     expect(d.exec).toHaveBeenCalledTimes(2); expect(d.readMainRuns).not.toHaveBeenCalled();
   });
+  it('holds refresh when comment-account lookup fails', () => {
+    const d = fixture({ comments: [{ id: 'IC_unread_account', body: 'note', author: { login: 'web-everything' } }] });
+    const original = d.exec.getMockImplementation();
+    d.exec.mockImplementation((cmd, args, opts) => {
+      if (args[1] === 'graphql') throw new Error('gh down');
+      return original(cmd, args, opts);
+    });
+    const result = readStaleBaseFacts(d.input);
+    expect(result.facts.budgetSpent).toBeNull();
+    expect(result.decision.owed).toBe(false);
+    expect(d.readMainRuns).not.toHaveBeenCalled();
+  });
   it('stops before main reads when a trusted onto marker spends the budget', () => {
     const body = buildStaleBaseComment({ head: sha, mergeBase: 'd'.repeat(40), onto: sha, via: 'main-green', outcome: 'error' });
     const d = fixture({ comments: [{ body, viewerDidAuthor: true, author: { login: 'web-everything', ...gqlAccount('web-everything') } }] });
     expect(readStaleBaseFacts(d.input).decision.why).toMatch(/already refreshed once/);
     expect(d.exec).toHaveBeenCalledTimes(4); expect(d.readMainRuns).not.toHaveBeenCalled();
+  });
+  it('does not spend the refresh budget on a foreign account under our listed login', () => {
+    const id = 'IC_stale_foreign';
+    const body = buildStaleBaseComment({ head: sha, mergeBase: 'd'.repeat(40), onto: sha, via: 'main-green', outcome: 'error' });
+    const d = fixture({ comments: [{ id, body, author: { login: 'web-everything' } }] });
+    const original = d.exec.getMockImplementation();
+    d.exec.mockImplementation((cmd, args, opts) => args[1] === 'graphql'
+      ? JSON.stringify({ data: { nodes: [{ id, author: { __typename: 'Bot', databaseId: 1 } }] } })
+      : original(cmd, args, opts));
+    expect(readStaleBaseFacts(d.input).facts.budgetSpent).toBe(false);
+    expect(d.readMainRuns).toHaveBeenCalled();
   });
   it('uses the newest green SHA when checks completed at different commits', () => {
     const d = fixture();

@@ -9,6 +9,8 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
 import { judgeSpawn } from '../lib/judge-spawn.mjs';
+import { withAuthorAccounts } from '../lib/comment-accounts.mjs';
+import { readRequestOwner } from '../lib/request-owner-io.mjs';
 import { isSafeRepoRelativePath } from './prepare-outcome.mjs';
 import {
   PREP_REVIEW_EFFORT, PREP_REVIEW_BUDGET_USD, readPrepReviewModel, resolvePrepReviewMode,
@@ -45,13 +47,15 @@ export function makePrepReviewDeps({ root, env = process.env, exec = execFileSyn
         { encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })));
       return (Array.isArray(row?.files) ? row.files : []).map((f) => f?.path).filter((p) => typeof p === 'string');
     },
+    readOwner: ({ pr, repo }) => readRequestOwner({ pr, repo, exec }),
     readPrAuthor: (pr, repo) => {
       const n = pr?.number;
       if (!Number.isSafeInteger(n) || n <= 0 || !/^\w[\w.-]*\/\w[\w.-]*$/.test(String(repo))) throw new Error('prep-review: refusing an unsafe PR ref');
       const key = `${repo}#${n}`;
       if (authorCache.has(key)) return authorCache.get(key);
-      const row = JSON.parse(String(exec('gh', ['pr', 'view', String(n), '--repo', repo, '--json', 'author,isCrossRepository'],
+      const gh = (args) => JSON.parse(String(exec('gh', args,
         { encoding: 'utf8', timeout: GH_TIMEOUT_MS, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })));
+      const [row] = withAuthorAccounts([gh(['pr', 'view', String(n), '--repo', repo, '--json', 'author,isCrossRepository,id'])], { gh, repo });
       const who = { author: row?.author ?? null, isCrossRepository: row?.isCrossRepository };
       if (authorCache.size >= AUTHOR_CACHE_MAX) authorCache.clear();
       authorCache.set(key, who);

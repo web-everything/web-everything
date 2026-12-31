@@ -48,6 +48,8 @@ import { seatTiming, withSeatTiming } from './review-seat-timing-core.mjs';
 
 import { resolveOperationRoute } from '../lib/dispatch-routing-policy-io.mjs';
 import { redactSpawnText } from '../lib/describe-spawn-failure.mjs';
+import { readRequestOwner } from '../lib/request-owner-io.mjs';
+import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
 import { pickAgyEvidence } from '../lib/antigravity-run-evidence.mjs';
 import { describeSubmit, extractSubmitResult } from './open-pr.mjs';
 import { advance, runStatus, startRun } from './engine.mjs';
@@ -1469,8 +1471,17 @@ export async function driveRun({
  * @param {() => string} o.newRunId
  * @returns {Promise<{code: number, lines: string[], run: (object|null), stopped: string}>}
  */
-export async function runOperationCli({ declaration, argv, registry, store, sinks, judge, makeJudge, newRunId, callLog } = {}) {
+export async function runOperationCli({ declaration, argv, registry, store, sinks, judge, makeJudge, newRunId, callLog, readOwner = readRequestOwner } = {}) {
   const spec = buildCliSpec(declaration);
+  // A review starts only for our own requests: asked about the input that will run, before anything is written.
+  const notOurReview = (input, resumed) => {
+    if (declaration.name !== 'review-pr') return null;
+    const given = input?.pr !== undefined && input.pr !== null && input.pr !== '';
+    if (!given && !resumed) return null;
+    const owner = given ? readOwner({ pr: input.pr, repo: input.repo || null, cwd: parsed.control.cwd || undefined }) : 'unknown';
+    if (owner === 'ours') return null;
+    return { code: 2, lines: [`error: review-pr not started (${owner === 'unknown' ? 'owner-unread' : 'not-our-request'}). ${OWN_REQUESTS_ONLY}`], run: null, stopped: 'refused' };
+  };
   const parsed = parseOperationArgv(declaration, argv);
 
   if (parsed.control.help) return { code: 0, lines: [spec.usage], run: null, stopped: 'help' };
@@ -1492,7 +1503,11 @@ export async function runOperationCli({ declaration, argv, registry, store, sink
     if (run.op !== declaration.name) {
       return { code: 2, lines: [`error: run ${run.id} is a \`${run.op}\` run, not \`${declaration.name}\``], run: null, stopped: 'refused' };
     }
+    const refused = notOurReview(run.input, true);
+    if (refused) return refused;
   } else {
+    const refused = notOurReview(parsed.input, false);
+    if (refused) return refused;
     run = startRun({ op: declaration.name, id: parsed.control.runId || newRunId(), input: parsed.input, registry });
     store.write(run);
   }

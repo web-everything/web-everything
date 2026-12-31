@@ -11,12 +11,18 @@ import soakConfig from '../../../vitest.soak.config.ts';
 import { shardFiles } from '../../conveyor/soak/shard-files.mjs';
 import { fixture } from '../../conveyor/soak/__tests__/scope-fixtures.mjs';
 import { soakScopeRun } from '../../conveyor/soak/soak-scope.mjs';
+import { SOAK_GROUPS } from '../mq-result-reuse.mjs';
 
 const { jobs } = yaml.load(readFileSync(new URL('../../../.github/workflows/ci.yml', import.meta.url), 'utf8'));
 
 describe('ci.yml soak runs in the merge queue only (R1068)', () => {
   it('soak-shard is excluded on pull_request', () => {
     expect(jobs['soak-shard'].if).toMatch(/github\.event_name != 'pull_request'/);
+  });
+
+  it('soak-shard is excluded for the standards tier, whose soak runs on main after landing', () => {
+    expect(jobs['soak-shard'].if).toMatch(/&& needs\.changes\.outputs\.tier != 'standards'/);
+    expect([jobs['soak-shard'].needs].flat()).toContain('changes');
   });
 
   it('daemon-soak keeps its name, still needs the shards, and still fires on merge_group', () => {
@@ -45,16 +51,16 @@ describe('slow real-git matrices retain merge-queue coverage', () => {
       expect(readFileSync(new URL(`../../../${entry}`, import.meta.url), 'utf8'))
         .toContain(`import '../../../__tests__/${name}.test.mjs';`);
       // The matrix is now a scope expression. These source paths select the full
-      // eight-shard run; producer behaviour is exercised in soak-scope.test.mjs.
+      // full-group run; producer behaviour is exercised in soak-scope.test.mjs.
       expect(jobs['soak-shard'].strategy.matrix.shard)
         .toBe('${{ fromJSON(needs.daemon-soak-scope.outputs.shards) }}');
-      const fullSoakShards = [1, 2, 3, 4, 5, 6, 7, 8];
+      const fullSoakShards = Array.from({ length: SOAK_GROUPS }, (_, i) => i + 1);
       const assignments = fullSoakShards.flatMap(shard =>
         shardFiles({ shard, total: fullSoakShards.length }));
       expect(assignments.filter(file => file === entry)).toEqual([entry]);
       expect(jobs['soak-shard'].if).toMatch(/github\.event_name != 'pull_request'/);
       const command = jobs['soak-shard'].steps.find(step => step.run?.includes('npm run test:soak:shard'))?.run;
-      expect(command).toContain('npm run test:soak:shard -- --shard=${{ matrix.shard }}/8');
+      expect(command).toContain(`npm run test:soak:shard -- --shard=\${{ matrix.shard }}/${SOAK_GROUPS}`);
       expect(jobs['daemon-soak'].needs).toContain('soak-shard');
       expect(jobs['daemon-soak'].if).toMatch(/merge_group/);
     },

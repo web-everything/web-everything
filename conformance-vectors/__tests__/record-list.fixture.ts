@@ -4,6 +4,7 @@
  * driver.
  */
 import type { ConformanceVector } from '../schema.js';
+import { hides, type Absence } from './absence.js';
 
 /** A browser's measures are not exact, so a length is rounded before it meets a limit. */
 const toHundredth = (pixels: number) => Math.round(pixels * 100) / 100;
@@ -46,7 +47,7 @@ export const samples = [
   'names the action after a title that is hidden',
   'drops the action with a hidden title', 'takes away what is refused or hidden only with the redraw',
   'keeps the link of a hidden title until the redraw', 'shows the title without its link',
-  // The page's own elements (RL-14, RV-18). Each of these fails one case and no other.
+  // The page's own elements (RL-14, RV-18).
   'copies a badge into its place', 'shows the text beside the element', 'places the elements as the page added them',
   'shows only the first element of a place', 'reads a text of the page as markup', 'puts its link around the element',
   'drops the link beside an element without a warning', 'reaches the elements after the action',
@@ -63,14 +64,102 @@ export const samples = [
   'calls a decoration missing', 'takes out a decoration', 'takes a title for decoration',
   'keeps quiet when the mark of decoration goes', 'says only of a title that it is missing',
   'looks for a link only at the element itself', 'shows a closed element where the link is refused',
-  'takes null for a refused link', 'does not take false for a refused link beside an element',
+  'does not look again into an element that was changed', 'takes null for a refused link',
+  'keeps an element without a link out where the link is refused', 'does not take false for a refused link beside an element',
+  'hides a title only where the reason is the word hidden',
+  'hides the value of a tile only where the reason is the word hidden',
   'does not take a refused link object beside an element', 'takes one mark of decoration for the whole place',
   'calls an image with an empty alt missing',
+  'keeps the keyboard off a field', 'loses the focus when the row draws again',
+  'drops the word of an address it will not link', 'links an address with a user name',
+  'links an address with a password alone',
+  'shows no origin for an address object on the same site',
+  // A tile that opens, and the page's element in its note (RL-15, RL-16).
+  'makes no link in a tile', 'names the link of a tile by its value alone', 'names the link of a tile by its label alone',
+  'takes the partial count and the note into the name of the link', 'leaves the tone word out of the name of the link',
+  'puts the tone word before the label', 'leaves a missing label out of the name of the link',
+  'links a missing value', 'links a hidden value', 'takes a zero for a missing value', 'does not say that a tile lacks something',
+  'takes href over link in a tile', 'takes link-refused over link in a tile', 'takes an absent link for href',
+  'follows the link of a tile from a script', 'follows another tile from a press on a tile',
+  'does not follow a press on the value', 'makes a small link in a tile', 'marks a tile that opens by colour alone',
+  'marks every tile alike, or none of them', 'marks every tile once one of the set opens',
+  "lays the tile's link over a button that draws no box of its own", 'opens the tile from a press on a button of the page',
+  "moves the focus into the note when the tile's link goes", 'loses the focus on a redraw inside a shadow root of the page',
+  "removes an element that the page takes out of the note's place", 'keeps the note text away once the element has left',
+  "keeps showing an element that the page took out of the note's place", 'puts the link around the whole tile',
+  "covers the page's link with the tile's link", "reaches the note's controls before the value's link",
+  'hides the note element with a hidden value', 'keeps a link in the note out where the value is refused',
+  'warns about a link in the note where the value is refused', 'moves the focus to another link when the link goes',
+  'loses the focus to the top of the page when the link goes', 'loses the focus when a tile draws again',
+  'moves the focus to the first link when a tile draws again', 'does not warn that a tile link names another address',
+  'says where a tile leads to the eye only', 'shows the partial count after the note',
+  'says a link is refused where it is not', 'takes the value away where a tile does not open', 'shows a hidden value',
+  'leaves the place of a hidden value blank', 'links a zero that has no address', 'leaves out the element in the note',
+  'warns about an element beside a hidden value', 'keeps a link in the note out where the value has no link',
+  'puts a link around the tile to where its note leads',
+  'trusts the address of a resolved link object', 'gives the partial count of a hidden figure',
+  'draws no partial count on a tile',
+  'copies a link or a button of the note into its place',
+  'builds the links and buttons of the note anew when a tile draws again',
+  // The row that is open (RL-17).
+  'does not read current', 'does not follow a current that comes later', 'keeps the mark when current is taken away',
+  'marks every row as current', 'marks only the first of two current rows', "marks the row instead of the title's link",
+  "marks the row beside the title's link", "marks the action's link too",
+  'marks the action where the title has no link', 'marks nothing where the title has no link',
+  "puts the mark on the page's title element", 'decides where the mark goes by the address it was given',
+  'leaves the mark where it first stood', 'keeps the row marked beside a link that comes later',
+  'calls the current row the current page', 'calls the current row selected',
+  'marks the current row by colour alone', 'gives the current row no sign that is seen',
+  'does not tell of two current rows', 'tells of every current row', 'tells of two rows while the current one moves',
+  'does not see a second current row that comes later', 'moves the focus to the current row',
+  'scrolls to the current row', 'says that a row is current', 'sends an event when current changes',
+  'draws a row anew when current changes', 'draws the title link of a changed row anew where it has not the focus',
+  'marks the first row while none is current',
+  "takes the page's title element out of the current row",
+  'takes a current of false for current', 'takes only an empty current for current',
+  'takes only an empty current or true for current', 'counts a current of false among the current rows',
+  'has no current property', 'does not write over a current of false when the property is set to true',
+  'marks from the property and writes no attribute', 'keeps the mark when the property is set to false',
+  'leaves a current of false when the property is set to false',
+  'reads the current property as true wherever the attribute is there',
+  'reads the current property only from what a script set',
+  // RL-13: where `end` stands
+  'puts the end under the note on a narrow screen', 'puts the end under the note at every width',
+  'puts the end under the note where the page reads from right to left',
+  'keeps the end beside the title and cuts it where it does not fit',
+  'keeps the end beside the title and lets the row scroll sideways where it does not fit',
+  'keeps the note on one line to keep the end in its place', 'reads the end before the note',
+  // RL-13: the state word on the title's line
+  'puts the end under the note whenever there is a state',
+  'draws the state word under the title instead of on its line',
+  "measures the title's line without the state",
+  "measures the title's line without the page's state element",
+  'cuts the state word to keep the end beside the title',
+  'cuts the end short wherever there is a state', 'cuts the state word short wherever there is an end',
+  'lets the row scroll sideways wherever there is a state',
+  'leaves out the state to keep the end beside the title',
+  // RL-17: no word moves
+  "moves the open row's words to make room for the edge", 'moves the words of every row once one is open',
+  'lets a cutting list cut off part of the edge', 'draws the edge beside a row although it has padding',
+  'makes words give way wherever a row has no padding', 'makes words give way wherever the list cuts off',
+  'tells of words that give way each time another row is opened', 'moves the words of the open row and tells nobody',
+  'leaves the words moved once the row is no longer open',
+  // RL-17: the open row is not lifted
+  'lifts the open row above what the page lays over it',
+  "lets the open row's press area reach over what the page lays over it",
+  "draws the open row's edge over what the page lays over it",
+  'keeps the tone of a row with a hidden title',
+  'says the tone of a hidden title to assistive technology',
+  'draws the shape of the tone of a row with a hidden title',
+  'keeps the tone of a hidden title in a tooltip',
+  'drops the tone of a row with a missing title',
+  'drops the tone of state words beside a hidden title',
+  "drops the tone beside the page's state element where the title is hidden",
+  'takes a silent state element for state words', 'says no tone beside a silent state element',
+  'does not take the name of a state element for state words',
+  "keeps a hidden title's tone beside any words of the page",
 ] as const;
 export type Sample = (typeof samples)[number];
-
-/** The samples of the cases with the page's own elements: those from this one on. */
-export const elementSamples = samples.slice(samples.indexOf('copies a badge into its place'));
 
 type Element = {
   id: string; slot: 'title' | 'note' | 'state' | 'end'; kind: string; words?: string; name?: string; href?: string;
@@ -88,7 +177,7 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   const marked = (one: Element) => one.decoration === true || (one.kind === 'image' && fault !== 'calls an image with an empty alt missing');
   const [drawn, ...later] = vector.steps as unknown as Array<{
     do: string; element?: string; words?: string; attributes: Record<string, string>;
-    properties: { absence?: { reason?: string }; link?: false | null | { state?: string } }; elements: Element[];
+    properties: { absence?: Absence; link?: false | null | { state?: string } }; elements: Element[];
   }>;
   const is = (sample: Sample) => fault === sample;
   // What is set later is added to what was given first, as in the ordinary row.
@@ -101,17 +190,24 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   let given = first.elements.map((one) => ({ ...one }));
   const firstRead = Object.fromEntries(first.elements.map((one) => [one.id, one.words]));
   let takenOut = false;
+  /** The elements that the page has put a link into after the row was drawn. */
+  const addedLinks = new Set<string>();
   for (const step of later) {
     if (step.do === 'reword') given = given.map((one) => (one.id === step.element ? { ...one, words: step.words } : one));
     if (step.do === 'unmark' && !is('keeps quiet when the mark of decoration goes')) {
       given = given.map((one) => (one.id === step.element ? { ...one, decoration: false } : one));
+    }
+    if (step.do === 'add-link') {
+      const { href } = step as { href?: string };
+      given = given.map((one) => (one.id === step.element ? { ...one, kind: 'holder', href } : one));
+      addedLinks.add(step.element!);
     }
     if (step.do === 'take-out' && !is('does not see that an element was taken out')) {
       given = given.filter((one) => one.id !== step.element);
       takenOut = true;
     }
   }
-  const hidden = first.properties.absence?.reason === 'hidden';
+  const hidden = hides(first.properties.absence, is('hides a title only where the reason is the word hidden'));
   const order = ['title', 'note', 'state', 'end'] as const;
   let placed = is('places the elements as the page added them')
     ? given : order.flatMap((slot) => given.filter((one) => one.slot === slot));
@@ -126,14 +222,17 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
         : titleLink.state === 'refused' && !is('does not take a refused link object beside an element');
   const keptOut = (one: Element) => refused && one.slot === 'title' && (one.kind === 'link'
     || (one.kind === 'holder' && !is('looks for a link only at the element itself'))
-    || (one.kind === 'closed' && !is('shows a closed element where the link is refused')))
-    && !is('shows an element with a link where the link is refused');
+    || (one.kind === 'closed' && !is('shows a closed element where the link is refused'))
+    || is('keeps an element without a link out where the link is refused'))
+    && !is('shows an element with a link where the link is refused')
+    && !(addedLinks.has(one.id) && is('does not look again into an element that was changed'));
   const beside = is('shows an element beside a hidden entry');
   const shown = placed.filter((one) => !keptOut(one) && !(hidden && one.slot === 'title' && !beside)
     && !(one.kind === 'closed' && is('takes out an element it cannot read'))
     && !(marked(one) && is('takes out a decoration')));
   /** The order in which the row is seen and told. */
-  const reading = is('places the elements as the page added them') ? [...order].reverse() : order;
+  const reading = is('places the elements as the page added them') ? [...order].reverse()
+    : is('reads the end before the note') ? (['title', 'end', 'note', 'state'] as const) : order;
   const visible = (one: Element) => (is('keeps the words it first read') ? firstRead[one.id] : one.words) ?? '';
 
   const titles = given.filter((one) => one.slot === 'title');
@@ -209,7 +308,8 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   const told = inRow(true);
 
   const around = is('puts its link around the element') && a.href !== undefined && titles.length > 0;
-  const controls = shown.filter((one) => ['link', 'holder', 'button', 'field'].includes(one.kind)).map((one) => says(one) as string);
+  const controls = shown.filter((one) => ['link', 'holder', 'button', 'field'].includes(one.kind)
+    && !(one.kind === 'field' && is('keeps the keyboard off a field'))).map((one) => says(one) as string);
   const [ownLink, actionStop] = [plain.titleStop, plain.actionStop];
   let tabStops = [...ownLink, ...controls, ...actionStop];
   if (is('reaches the elements after the action')) tabStops = [...ownLink, ...actionStop, ...controls];
@@ -236,8 +336,18 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
   };
   const link = shown.find((one) => one.kind === 'link' || one.kind === 'holder');
 
+  const endWords = given.filter((one) => one.slot === 'end').map((one) => one.words ?? '').join(' ') || a.end;
+  const stateElements = given.filter((one) => one.slot === 'state');
+  const stateText = stateElements.length ? stateElements.map((one) => one.words ?? '').join(' ') : a.state ?? '';
+  const { scrolls, ...endStands } = endFacts(
+    drawn as unknown as { width: number; direction?: string }, attributes.title ?? '', endWords, a.note ?? '', fault,
+    stateText, stateElements.length > 0,
+  );
+
   return {
     ...plain.observed,
+    ...endStands,
+    sideScroll: plain.observed.sideScroll === true || scrolls,
     elementsShown: shown.map((one) => one.id),
     elementsKept: shown.filter((one) => !(is('copies a badge into its place') && one.kind === 'badge')).map((one) => one.id),
     text: list('text').filter((part) => seen.includes(part)),
@@ -254,11 +364,16 @@ function runElements(vector: ConformanceVector, fault?: Sample, kind?: RightKind
     warned,
     saysMissing: missing,
     saysHidden: hidden && place('title', false).some(Boolean),
+    focusKept: !is('loses the focus when the row draws again'),
   };
 }
 
 /** A right part that is built another way. It must pass every case too. */
-export const rightKinds = ['a rounded action under a stretched title link', 'a compact row that ends in its action'] as const;
+export const rightKinds = [
+  'a rounded action under a stretched title link', 'a compact row that ends in its action',
+  'a tile whose name sets the tone word off by a blank alone', 'a tile that says a missing label in other words in the name',
+  'a driver that reads a followed address in full',
+] as const;
 export type RightKind = (typeof rightKinds)[number];
 
 /** What a right list, or one with a named fault, says when it holds no record (RL-5). */
@@ -295,42 +410,693 @@ const SCHEME_FAULT_ADDRESSES = new Set([
   'mailto:review@example.invalid', 'data:text/plain,review',
 ]);
 
-/** What the contract has a driver read in the turn of a refusal or a hidden entry, without waiting. */
-const AT_ONCE = ['noText', 'notTold', 'pressTitle', 'pressAction', 'followed'];
+/** What an address, read against the page, lets a part do with it (RV-6, RV-7). */
+function addressFacts(address: string, asObject: boolean, fault?: Sample) {
+  const is = (sample: Sample) => fault === sample;
+  const page = new URL('https://app.example/list');
+  const resolved = new URL(address, page);
+  const web = resolved.protocol === 'http:' || resolved.protocol === 'https:';
+  // An address object says where it leads, also on the page's own site (RV-7).
+  const away = web && (resolved.origin !== page.origin
+    || (asObject && !is('shows no origin for an address object on the same site')));
+  const user = web && (resolved.username !== '' || resolved.password !== '');
+  const linkable = (web || is('links a script address')
+    || (is('blocks script addresses only') && SCHEME_FAULT_ADDRESSES.has(address)))
+    && (!user || is('links an address with a user name')
+      || (resolved.username === '' && is('links an address with a password alone'))) && !(away && is('refuses another site'));
+  return { web, user, away, linkable, origin: web ? resolved.origin : '' };
+}
 
-/** Whether a step refuses a link or hides an entry. */
-function takesAway(step: unknown) {
-  const { do: what, attributes = {}, properties = {} } = step as {
-    do: string; attributes?: Record<string, string>;
-    properties?: { actionLink?: false | { state?: string }; link?: false | { state?: string }; absence?: { reason?: string } };
+type TileLink = false | null | string | { kind?: string; state: string; href?: string; flag?: string };
+interface TileStep {
+  do: string;
+  attributes: Record<string, string | null>;
+  properties: { link?: TileLink; absence?: Absence; coverage?: { used: number; of: number; missing: number } };
+  elements: Element[];
+  ahead: Record<string, string>[];
+  behind: Record<string, string>[];
+}
+
+/** One tile as a right part, or a part with one named fault, draws it. */
+function drawTile(
+  attributes: Record<string, string>, properties: TileStep['properties'], elements: Element[], fault?: Sample,
+  kind?: RightKind,
+) {
+  const is = (sample: Sample) => fault === sample;
+  const a = attributes;
+  const markup = (text: string) => (is('reads a text of the page as markup') ? withoutTags(text) : text);
+
+  let given = properties.link ?? undefined;
+  if (is('takes href over link in a tile') && a.href !== undefined) given = undefined;
+  if (is('takes link-refused over link in a tile') && 'link-refused' in a) given = false;
+  if (given === false && is('takes false for no link given')) given = undefined;
+
+  let refused = false;
+  let address: string | undefined;
+  let object = false;
+  let flag = false;
+  if (given === false) refused = true;
+  else if (given === undefined) {
+    if ('link-refused' in a && !is('does not know the attribute that refuses')
+      && !(is('shows no refusal where there is no address') && a.href === undefined)) refused = true;
+    else address = a.href;
+  } else if (typeof given === 'string') address = given;
+  else if (given.state === 'refused') refused = true;
+  else if (given.state === 'absent') address = is('takes an absent link for href') ? a.href : undefined;
+  else {
+    address = given.href;
+    object = given.kind === 'address';
+    flag = given.flag === 'text-names-another-address';
+  }
+  const noteLink = elements.find((one) => one.kind === 'link');
+  const fromNote = is('puts a link around the tile to where its note leads') && address === undefined && !refused && noteLink;
+  if (fromNote) address = noteLink.href;
+  if (is('links a zero that has no address') && a.value === '0' && address === undefined) address = '/tasks/open';
+  // A refused link comes without its address; the stand-in is what a part that links it anyway would use.
+  const fallsBack = refused && is('falls back to the other address when one is refused') && a.href !== undefined;
+  if (refused && (is('links a refused address') || fallsBack || is('leaves a refused address clickable'))) {
+    address = a.href ?? '/tasks/open';
+  }
+
+  const hidden = hides(properties.absence, is('hides the value of a tile only where the reason is the word hidden'));
+  const zeroLost = is('takes a zero for a missing value') && a.value === '0';
+  const missing = !hidden && (a.value === undefined || a.value === '' || zeroLost);
+  const hasValue = !hidden && !missing;
+  const missingWords = is('does not say that a tile lacks something') ? '' : 'No value';
+  const hiddenWords = is('leaves the place of a hidden value blank') ? '' : 'Hidden';
+  let value = hidden ? (is('shows a hidden value') ? a.value ?? '' : hiddenWords) : missing ? missingWords : markup(a.value ?? '');
+  const label = a.label === undefined ? missingWords : markup(a.label);
+
+  const facts = address === undefined ? undefined : addressFacts(address, object, fault);
+  const barred = refused && !is('links a refused address') && !fallsBack;
+  const valueAllows = hasValue || (hidden && is('links a hidden value')) || (missing && !zeroLost && is('links a missing value'));
+  const trusted = typeof given === 'object' && given.state === 'resolved' && is('trusts the address of a resolved link object');
+  const linked = (Boolean(facts?.linkable) || trusted) && !barred && valueAllows;
+  // A text address that may not be linked is a refused one (RV-8).
+  const unfit = !refused && !trusted && facts !== undefined && !facts.linkable;
+  const refusedSaid = hasValue && ((barred && !is('drops a refused action without a word')) || unfit);
+  if (!linked && is('takes the value away where a tile does not open')) value = '';
+  const origin = linked && facts!.away && !is('leads away without showing where') ? facts!.origin : '';
+  const warning = linked && flag && !is('does not warn that a tile link names another address');
+
+  const tone = ['neutral', 'info', 'success', 'warning', 'error'].includes(a.tone ?? '') ? a.tone ?? '' : '';
+  const count = properties.coverage;
+  const partial = count && count.missing > 0 && !is('draws no partial count on a tile')
+    && (!hidden || is('gives the partial count of a hidden figure'))
+    ? `${count.used} of ${count.of}` : '';
+
+  const keptOut = (one: Element) => refused && one.kind === 'link' && is('keeps a link in the note out where the value is refused');
+  let shown = elements.filter((one) => !keptOut(one) && !(hidden && is('hides the note element with a hidden value'))
+    && !is('leaves out the element in the note')
+    && !(one.kind === 'link' && !linked && is('keeps a link in the note out where the value has no link')));
+  if (is('shows only the first element of a place')) shown = shown.slice(0, 1);
+  const elementWords = shown.map((one) => one.words ?? one.name ?? '');
+  const note = elements.length && !is('leaves out the element in the note')
+    ? [...(is('shows the text beside the element') && a.note ? [a.note] : []), ...elementWords]
+    : [a.note ?? ''];
+  const silent = elements.length > 0 && elements.every((one) => !one.words && !one.name)
+    && !is('leaves an element with nothing to say as it is') && !is('says only of a title that it is missing');
+
+  const otherWords = a.label === undefined && label !== '' && kind === 'a tile that says a missing label in other words in the name';
+  const whole = `${otherWords ? 'Missing label' : label}: ${value}`;
+  const before = kind === 'a tile whose name sets the tone word off by a blank alone' ? ' ' : ', ';
+  let name = tone && !is('leaves the tone word out of the name of the link') ? `${whole}${before}${tone}` : whole;
+  if (tone && is('puts the tone word before the label')) name = `${tone} ${whole}`;
+  if (is('names the link of a tile by its value alone')) name = value;
+  if (is('names the link of a tile by its label alone')) name = label;
+  if (a.label === undefined && is('leaves a missing label out of the name of the link')) name = value;
+  if (is('takes the partial count and the note into the name of the link') || is('puts the link around the whole tile')) {
+    name = [name, partial, ...note].filter(Boolean).join(' ');
+  }
+
+  const saidRefused = refusedSaid || (is('says a link is refused where it is not') && !refused && !unfit && hasValue);
+  const beside = [origin, warning ? 'names another address' : '', saidRefused ? 'link not allowed' : ''];
+  const after = is('shows the partial count after the note') ? [...note, partial] : [partial, ...note];
+  const seen = [label, value, ...beside, ...after].filter(Boolean).join(' ');
+  const told = [label, value, ...beside.filter((one) => !(one === origin && is('says where a tile leads to the eye only'))), ...after]
+    .filter(Boolean).join(' ');
+
+  const stop = linked && !is('makes no link in a tile') ? [name] : [];
+  const controls = shown.filter((one) => ['link', 'button', 'boxless'].includes(one.kind)).map((one) => one.words as string);
+  return {
+    linked: stop.length > 0, stop, controls, address, barred, unfit, hidden, missing, name, label, value, seen, told,
+    refusedSaid: saidRefused, warning, shown, silent, around: Boolean(fromNote) && linked,
+    missingSaid: missingWords !== '' && (missing || a.label === undefined),
   };
+}
+
+/** What a right tile, or one with a named fault, lets a driver observe (RL-15, RL-16). */
+function runTile(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
+  const is = (sample: Sample) => fault === sample;
+  const [first, ...later] = vector.steps as unknown as [TileStep, ...TileStep[]];
+  const sets = later.filter((one) => one.do === 'set');
+  const merged = (changes: TileStep[]) => changes.reduce((all: TileStep, one: TileStep): TileStep => {
+    const attributes: Record<string, string | null> = { ...all.attributes, ...one.attributes };
+    for (const [key, value] of Object.entries(one.attributes)) if (value === null) delete attributes[key];
+    return { ...all, attributes, properties: { ...all.properties, ...one.properties } };
+  }, first);
+  const state = merged(is('keeps its first drawing when something is set later') ? [] : sets);
+  const unslotted = later.flatMap((one) => (one.do === 'unslot' ? [(one as { element?: string }).element] : []));
+  const elements = first.elements;
+  const draw = (step: TileStep, inNote = elements) => {
+    const drawn = drawTile(step.attributes as Record<string, string>, step.properties, inNote, fault, kind);
+    // A part that draws a button wherever it draws no link.
+    return is('draws a button that leads nowhere') && !drawn.linked ? { ...drawn, stop: [drawn.name] } : drawn;
+  };
+  const before = draw(first);
+  const left = draw(state, elements.filter((one) => !unslotted.includes(one.id)));
+  // A part that does not notice that the element has left keeps the note text away.
+  const tile = unslotted.length && is('keeps the note text away once the element has left')
+    ? { ...left, seen: left.seen.replace('Note text', '') }
+    : unslotted.length && is("keeps showing an element that the page took out of the note's place")
+      ? { ...left, shown: before.shown } : left;
+  const others = (list: Record<string, string>[]) => list.map((one) => drawTile(one, {}, [], fault));
+  const ahead = others(first.ahead);
+  const behind = others(first.behind);
+
+  const own = (one: typeof tile) => (is("reaches the note's controls before the value's link")
+    ? [...one.controls, ...one.stop] : [...one.stop, ...one.controls]);
+  const stops = (one: typeof tile) => [...ahead.flatMap((o) => o.stop), ...own(one), ...behind.flatMap((o) => o.stop)];
+  const tabStops = stops(tile);
+
+  const around = tile.around || (is('puts the link around the whole tile') && tile.linked && tile.controls.length > 0);
+  const covered = is("covers the page's link with the tile's link") && tile.linked;
+  const overButton = is("lays the tile's link over a button that draws no box of its own") && tile.linked
+    && tile.shown.some((one) => one.kind === 'boxless');
+  const pageLink = tile.shown.find((one) => one.kind === 'link');
+  const followed = covered ? tile.address : pageLink?.href ?? null;
+  const heard = tile.linked && !is('does not follow a press on the value') ? tile.address
+    : is('leaves a refused address clickable') && (tile.barred || tile.unfit) && tile.address !== undefined
+      ? tile.address : null;
+  // An address is compared by where it leads from the page, not by how it is written.
+  const full = (address: string) => new URL(address, 'https://app.example/').href;
+  const followedValue = heard && kind === 'a driver that reads a followed address in full' ? full(heard) : heard;
+  const wanted = (vector.expect as { pressValue?: string | null }).pressValue;
+  const pressValue = followedValue && wanted && full(followedValue) === full(wanted) ? wanted : followedValue;
+
+  const place = ahead.length;
+  const inNoteControl = tile.controls.length > 0;
+  const focusOn = !tile.linked
+    ? is("moves the focus into the note when the tile's link goes") && inNoteControl ? 'note'
+    : is('moves the focus to another link when the link goes') ? ['link', 0]
+      : is('loses the focus to the top of the page when the link goes') ? 'page' : 'part'
+    : sets.length && (is('loses the focus when a tile draws again')
+      || ((first as { shadow?: boolean }).shadow && is('loses the focus on a redraw inside a shadow root of the page'))) ? 'page'
+      : sets.length && is('moves the focus to the first link when a tile draws again') ? ['link', 0] : ['link', place];
+
+  const lead = tile.name.includes(': ') ? tile.name.slice(0, tile.name.indexOf(': ')) : tile.name;
+  const nameLead = !tile.name.includes(': ') ? 'other'
+    : state.attributes.label === undefined && (lead === tile.label || lead === 'Missing label') ? (lead ? 'none' : 'other')
+      : lead === state.attributes.label ? 'label' : 'other';
+  /** A name cut in two at its last word: what stands before, without the marks that set the word off, and the word. */
+  const cutAtLastWord = (one: string) => {
+    const marks = /[\s,;:.()\u2013\u2014-]+$/u;
+    const trimmed = one.replace(marks, '');
+    const word = /[\p{L}\p{N}]+$/u.exec(trimmed)?.[0] ?? '';
+    return [trimmed.slice(0, trimmed.length - word.length).replace(marks, ''), word];
+  };
+  const interactive = (one: Element) => ['link', 'button', 'boxless'].includes(one.kind);
+
+  const expected = vector.expect as Record<string, unknown>;
+  const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
+  const inOrder = (text: string, key: string) => {
+    let from = 0;
+    const found: string[] = [];
+    for (const part of list(key)) {
+      const at = text.indexOf(part, from);
+      if (at < 0) break;
+      found.push(part);
+      from = at + part.length;
+    }
+    return found;
+  };
+  // Each tile of the set beside the very same tile with no link: whether an underline, a mark or a shape differs.
+  const looks = (subject: typeof tile) => {
+    const set = [...ahead, subject, ...behind].map((one) => one.linked);
+    if (is('marks every tile alike, or none of them')) return set.map(() => false);
+    if (is('marks every tile once one of the set opens')) return set.map(() => set.some(Boolean));
+    return set;
+  };
+
+  return {
+    tabStops,
+    nameWithTone: tabStops.map(cutAtLastWord),
+    textBefore: list('textBefore').filter((part) => before.seen.includes(part)),
+    tabStopsBefore: stops(before),
+    pressValue,
+    linkBigEnough: limits.pressAreaBigEnough(24, is('makes a small link in a tile') ? 16 : 24),
+    tilePressIsLink: !is('follows the link of a tile from a script'),
+    pressTileSafe: !(is('follows another tile from a press on a tile') && tile.linked),
+    saysRefused: tile.refusedSaid,
+    saysWarning: tile.warning,
+    saysMissing: tile.missingSaid || tile.silent,
+    saysHidden: tile.hidden && tile.value !== '',
+    warned: tile.silent || (is('warns about an element beside a hidden value') && tile.hidden && elements.length > 0)
+      || (is('warns about a link in the note where the value is refused') && tile.barred && elements.length > 0),
+    text: list('text').filter((part) => tile.seen.includes(part)),
+    textInOrder: inOrder(tile.seen, 'textInOrder'),
+    toldInOrder: inOrder(tile.told, 'toldInOrder'),
+    noText: list('noText').filter((part) => !tile.seen.includes(part)),
+    notTold: list('notTold').filter((part) => ![tile.told, ...tabStops].some((one) => String(one).includes(part))),
+    noElement: list('noElement').filter(() => !is('reads a text of the page as markup')),
+    nameLead,
+    nameTail: tile.name.includes(': ') ? tile.name.slice(lead.length) : '',
+    nested: around,
+    followed,
+    elementsClear: !covered && !overButton,
+    buttonPressed: !overButton,
+    pressButtonFollows: overButton || (is('opens the tile from a press on a button of the page') && tile.linked)
+      ? true : false,
+    elementsShownBefore: before.shown.map((one) => one.id),
+    elementsStay: elements.filter((one) => !(unslotted.includes(one.id)
+      && is("removes an element that the page takes out of the note's place"))).map((one) => one.id),
+    elementsShown: tile.shown.map((one) => one.id),
+    elementsKept: tile.shown.filter((one) => !(is('copies a badge into its place') && one.kind === 'badge')
+      && !(interactive(one) && (is('copies a link or a button of the note into its place')
+        || (sets.length > 0 && is('builds the links and buttons of the note anew when a tile draws again')))))
+      .map((one) => one.id),
+    looksOpen: looks(tile),
+    looksOpenBefore: looks(before),
+    looksOpenUncoloured: is('marks a tile that opens by colour alone') ? looks(tile).map(() => false) : looks(tile),
+    focusBefore: before.linked ? ['link', place] : 'page',
+    focusOn,
+  };
+}
+
+/** What the contract has a driver read in the turn of a refusal or a hidden entry, without waiting. */
+const AT_ONCE = ['noText', 'notTold', 'pressTitle', 'pressAction', 'pressValue', 'followed'];
+
+/** Whether a step refuses a link or hides an entry; with `hiddenOnly`, whether a `set-rows` hides one. */
+function takesAway(step: unknown, hiddenOnly = false): boolean {
+  const { do: what, attributes = {}, properties = {}, changes = [] } = step as {
+    do: string; attributes?: Record<string, string>; changes?: object[];
+    properties?: { actionLink?: false | { state?: string }; link?: false | { state?: string }; absence?: Absence };
+  };
+  if (what === 'set-rows') return changes.some((change) => takesAway({ ...change, do: 'set' }, hiddenOnly));
   const refused = (link?: false | { state?: string } | null) => link === false || link?.state === 'refused';
-  return what === 'set' && ('action-refused' in attributes || 'link-refused' in attributes
-    || refused(properties.actionLink) || refused(properties.link) || properties.absence?.reason === 'hidden');
+  if (what !== 'set') return false;
+  if (hiddenOnly) return hides(properties.absence);
+  return 'action-refused' in attributes || 'link-refused' in attributes
+    || refused(properties.actionLink) || refused(properties.link) || hides(properties.absence);
 }
 
 export function runVector(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const observed = runSteps(vector, fault, kind);
   const late = fault === 'takes away what is refused or hidden only with the redraw' ? AT_ONCE
     : fault === 'keeps the link of a hidden title until the redraw' ? ['pressTitle'] : [];
-  if (!late.length || !vector.steps.some(takesAway)) return observed;
+  // The part that is late for a hidden title alone is not late for a row's refused link.
+  const taken = (step: unknown) => takesAway(step, fault === 'keeps the link of a hidden title until the redraw'
+    && (step as { do: string }).do === 'set-rows');
+  if (!late.length || !vector.steps.some(taken)) return observed;
   // At once such a part still has what it drew before.
-  const before = runSteps({ ...vector, steps: vector.steps.filter((step) => !takesAway(step)) }, fault, kind);
+  const before = runSteps({ ...vector, steps: vector.steps.filter((step) => !taken(step)) }, fault, kind);
   const stale = late.filter((key) => JSON.stringify(before[key]) !== JSON.stringify(observed[key]));
   return { ...observed, ...Object.fromEntries(stale.map((key) => [key, before[key]])) };
 }
 
-function runSteps(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
+type RowGiven = {
+  attributes: Record<string, string>;
+  properties?: { absence?: Absence };
+  elements?: Element[];
+};
+type RowChange = { row: number; attributes: Record<string, string | null>; properties: { absence?: Absence } };
+type RowStep = {
+  do: string; room?: string; padding?: 'some' | 'none'; cuts?: boolean; rows?: RowGiven[]; row?: number;
+  changes?: RowChange[];
+};
+
+/** One row as it now stands, with the faults of a single row: what it draws of its title, its action and its elements. */
+function rowFacts(vector: ConformanceVector, row: RowGiven, fault?: Sample, kind?: RightKind) {
+  const is = (sample: Sample) => fault === sample;
+  const alone = {
+    ...vector,
+    steps: [{
+      do: 'render', width: 800, attributes: row.attributes, properties: row.properties ?? {},
+      ...(row.elements ? { elements: row.elements } : {}),
+    }],
+  } as unknown as ConformanceVector;
+  const elements = row.elements ? runElements(alone, fault, kind) : null;
+  const titles = (row.elements ?? []).filter((one) => one.slot === 'title');
+  const { title: _, href, ...rest } = row.attributes;
+  const plain = runRow({
+    ...alone,
+    steps: [{
+      do: 'render', width: 800, properties: row.properties ?? {},
+      attributes: titles.length ? { ...rest, title: titles[0]?.words ?? '' } : row.attributes,
+    }],
+  } as unknown as ConformanceVector, fault, kind);
+  const refused = 'link-refused' in row.attributes && !is('does not know the attribute that refuses');
+  const linked = titles.length
+    ? is('puts its link around the element') && href !== undefined
+    : plain.titleStop.length > 0 && !refused && href !== undefined && addressFacts(href, false, fault).linkable;
+  const shown = (elements?.elementsShown ?? []) as string[];
+  return {
+    linked,
+    action: plain.actionStop.length > 0,
+    titleElement: titles.find((one) => shown.includes(one.id))?.id,
+    shown,
+    kept: (elements?.elementsKept ?? []) as string[],
+    hidden: elements ? elements.saysHidden === true : plain.hiddenWord !== '',
+    warned: elements?.warned === true,
+  };
+}
+
+/** What one row shows and tells of the tone that it was given (RV-2, RL-4). */
+function rowTone(row: RowGiven, fault?: Sample) {
+  const is = (sample: Sample) => fault === sample;
+  const a = row.attributes;
+  const given = ['neutral', 'info', 'success', 'warning', 'error'].includes(a.tone ?? '') ? a.tone ?? null : null;
+  const hidden = hides(row.properties?.absence, is('hides a title only where the reason is the word hidden'));
+  // Only an element that says something gives state words; into a closed one nobody can look, so there its name counts.
+  const speaks = (one: Element) => (Boolean(one.name) && !is('does not take the name of a state element for state words'))
+    || (Boolean(one.words) && one.kind !== 'closed');
+  const inState = (row.elements ?? []).filter((one) => one.slot === 'state');
+  const element = inState.some((one) => speaks(one) || is('takes a silent state element for state words'));
+  const unsaid = inState.length > 0 && is('says no tone beside a silent state element');
+  const stateShown = (Boolean(a.state) && !is('drops the tone of state words beside a hidden title'))
+    || (element && !is("drops the tone beside the page's state element where the title is hidden"))
+    || (Boolean(a.note || a.end) && is("keeps a hidden title's tone beside any words of the page"));
+  let tone = hidden && !stateShown && !is('keeps the tone of a row with a hidden title') ? null : given;
+  if (!hidden && !a.title && is('drops the tone of a row with a missing title')) tone = null;
+  const under = hidden && tone === null ? given : null;
+  return {
+    marked: tone,
+    // Where a state word stands beside the title, the tone needs no words of its own (RV-5).
+    said: a.state || element || unsaid ? null : tone ?? (is('says the tone of a hidden title to assistive technology') ? under : null),
+    looks: tone !== null || (under !== null && is('draws the shape of the tone of a row with a hidden title')),
+    tooltip: is('keeps the tone of a hidden title in a tooltip') ? under : null,
+  };
+}
+
+/** A record list with the row that is open, as a right part or a part with one named fault has it. */
+function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
+  const is = (sample: Sample) => fault === sample;
+  const [first, ...later] = vector.steps as unknown as [RowStep, ...RowStep[]];
+  const rows: RowGiven[] = (first.rows ?? []).map((one) => ({ ...one, attributes: { ...one.attributes } }));
+  const short = first.room === 'short';
+  /** Whether the part reads a row's `current`, by its text, as current: `false` is the one text that does not. */
+  const reads = (one: RowGiven): boolean => {
+    const text = one.attributes.current;
+    if (text === undefined) return false;
+    if (is('takes a current of false for current')) return true;
+    if (is('takes only an empty current for current')) return text === '';
+    if (is('takes only an empty current or true for current')) return text === '' || text === 'true';
+    return text !== 'false';
+  };
+  /** What a script set on the property of each row, and the rows that a property alone marks. */
+  const scripted: (boolean | undefined)[] = [];
+  const marksByProperty: (boolean | undefined)[] = [];
+  const had = rows.map(reads);
+  const ever = [...had];
+  /** Whether the part takes the row for the current one. */
+  const isCurrent = (n: number): boolean => {
+    const has = marksByProperty[n] === true || reads(rows[n] as RowGiven);
+    if (is('does not read current')) return false;
+    if (is('does not follow a current that comes later')) return has && had[n] === true;
+    if (is('keeps the mark when current is taken away')) return ever[n] === true;
+    if (is('marks every row as current')) return rows.some(reads);
+    if (is('marks the first row while none is current') && n === 0) return has || !rows.some(reads);
+    if (is('marks only the first of two current rows')) return has && !rows.slice(0, n).some(reads);
+    return has;
+  };
+  const facts = () => rows.map((one) => rowFacts(vector, one, fault, kind));
+  /** Whether a row drew a link on its title when it was first marked. */
+  const stood: (boolean | undefined)[] = [];
+  const placesOf = (all: ReturnType<typeof facts>) => all.map((one, n): string[] => {
+    if (!isCurrent(n)) return [];
+    stood[n] ??= one.linked;
+    if (is('leaves the mark where it first stood')) return stood[n] ? (one.linked ? ['title'] : []) : ['row'];
+    if (is('decides where the mark goes by the address it was given')) {
+      return 'href' in (rows[n] as RowGiven).attributes ? (one.linked ? ['title'] : []) : ['row'];
+    }
+    let places = one.linked ? ['title'] : ['row'];
+    if (is("marks the row instead of the title's link")) places = ['row'];
+    if (one.linked && is("marks the row beside the title's link")) places = ['row', 'title'];
+    if (one.linked && !stood[n] && is('keeps the row marked beside a link that comes later')) places = ['row', 'title'];
+    if (!one.linked && is('marks nothing where the title has no link')) places = [];
+    if (!one.linked && one.action && is('marks the action where the title has no link')) places = ['action'];
+    if (one.action && is("marks the action's link too")) places = [...places, 'action'];
+    if (one.titleElement && !one.linked && is("puts the mark on the page's title element")) places = ['element'];
+    return places;
+  });
+
+  let warned = false;
+  let scrolled = false;
+  let focus: unknown = 'page';
+  const said: string[] = [];
+  const events: string[] = [];
+  let nodesKept = true;
+  let before: string[][] = [];
+  const count = () => rows.filter((one, n) => marksByProperty[n] === true || reads(one)
+    || (is('counts a current of false among the current rows') && one.attributes.current !== undefined)).length;
+  /** The property is set: a right row writes or takes away the attribute, so that the two never differ. */
+  const setProperty = (n: number, to: boolean, attributes: Record<string, string | null>) => {
+    scripted[n] = to;
+    if (is('has no current property')) return;
+    if (to) {
+      if (is('marks from the property and writes no attribute')) marksByProperty[n] = true;
+      else if (!(attributes.current === 'false' && is('does not write over a current of false when the property is set to true'))) {
+        attributes.current = '';
+      }
+      return;
+    }
+    marksByProperty[n] = false;
+    if (is('keeps the mark when the property is set to false')) return;
+    if (is('leaves a current of false when the property is set to false')) attributes.current = 'false';
+    else delete attributes.current;
+  };
+  /** What a turn leaves behind: a warning, and what a faulty part does with the rows whose mark changed. */
+  const turn = (was: boolean[], started: boolean) => {
+    const now = rows.map((_, n) => isCurrent(n));
+    const changed = now.flatMap((is_, n) => (is_ !== was[n] ? [n] : []));
+    const two = count() > 1;
+    if (two && !is('does not tell of two current rows')
+      && !(started && is('does not see a second current row that comes later'))) warned = true;
+    if (now.some(Boolean) && is('tells of every current row')) warned = true;
+    for (const n of changed) {
+      if (now[n] && is('says that a row is current')) said.push(`${(rows[n] as RowGiven).attributes.title}, current`);
+      if (is('sends an event when current changes')) events.push('record-current');
+      if (now[n] && short && n >= 2 && is('scrolls to the current row')) scrolled = true;
+      if (now[n] && started && is('moves the focus to the current row')) focus = ['link', n];
+      if (started && is('draws a row anew when current changes')) {
+        nodesKept = false;
+        if (JSON.stringify(focus) === JSON.stringify(['link', n])) focus = 'page';
+      }
+      if (started && is('draws the title link of a changed row anew where it has not the focus')
+        && JSON.stringify(focus) !== JSON.stringify(['link', n])) nodesKept = false;
+    }
+  };
+
+  /* Whose words stand elsewhere than in a row that is not open: the open row's, where nothing else holds the edge. */
+  const padded = first.padding !== 'none';
+  const cutting = first.cuts === true || short;
+  const stuck: boolean[] = [];
+  const shifted = (): boolean[] => {
+    const open = rows.map((_, n) => isCurrent(n));
+    return open.map((here, n) => {
+      if (is("moves the open row's words to make room for the edge")) return here;
+      if (is('moves the words of every row once one is open')) return open.some(Boolean);
+      if (is('makes words give way wherever a row has no padding')) return here && !padded;
+      if (is('makes words give way wherever the list cuts off')) return here && cutting;
+      if (is('lets a cutting list cut off part of the edge')) return false;
+      if (is('draws the edge beside a row although it has padding')) return false;
+      const gives = here && !padded && cutting;
+      if (gives) stuck[n] = true;
+      return is('leaves the words moved once the row is no longer open') ? stuck[n] === true : gives;
+    });
+  };
+  const quietShift = is("moves the open row's words to make room for the edge")
+    || is('moves the words of every row once one is open') || is('moves the words of the open row and tells nobody');
+  let givenWay = 0; // how often the developer is told that words give way
+  let moved = rows.map(() => false);
+  const tellOfShift = () => {
+    const now = shifted();
+    const newly = now.filter((one, n) => one && !moved[n]).length;
+    moved = now;
+    if (quietShift || !newly) return;
+    if (is('tells of words that give way each time another row is opened')) givenWay += newly;
+    else givenWay = 1;
+  };
+  let over: number | null = null;
+
+  turn(rows.map(() => false), false);
+  placesOf(facts());
+  tellOfShift();
+  /** The words as they stood before the first `set-rows`; a case is measured against them. */
+  const start = shifted();
+  const movedNow = () => shifted().map((one, n) => one !== start[n]);
+  let movedBefore = movedNow();
+  for (const step of later) {
+    if (step.do === 'focus-row') {
+      focus = ['link', step.row];
+      continue;
+    }
+    if (step.do === 'lay-over') {
+      over = step.row ?? null;
+      continue;
+    }
+    before = placesOf(facts());
+    movedBefore = movedNow();
+    if (is('keeps its first drawing when something is set later')) continue;
+    const was = rows.map((_, n) => isCurrent(n));
+    for (const change of step.changes ?? []) {
+      const old = rows[change.row] as RowGiven;
+      const attributes: Record<string, string | null> = { ...old.attributes, ...change.attributes };
+      for (const [name, value] of Object.entries(change.attributes)) if (value === null) delete attributes[name];
+      const { current } = change.properties as { current?: boolean };
+      if (current !== undefined) setProperty(change.row, current, attributes);
+      rows[change.row] = {
+        ...old, attributes: attributes as Record<string, string>, properties: { ...old.properties, ...change.properties },
+      };
+      if (reads(rows[change.row] as RowGiven)) ever[change.row] = true;
+      if (count() > 1 && is('tells of two rows while the current one moves')) warned = true;
+      if (JSON.stringify(focus) === JSON.stringify(['link', change.row])
+        && is('loses the focus when the row draws again')) focus = 'page';
+    }
+    turn(was, true);
+    tellOfShift();
+  }
+
+  const all = facts().map((one, n) => (
+    is("takes the page's title element out of the current row") && isCurrent(n)
+      ? { ...one, shown: one.shown.filter((id) => id !== one.titleElement), kept: one.kept.filter((id) => id !== one.titleElement) }
+      : one));
+  const places = placesOf(all);
+  const looks = rows.map((_, n) => isCurrent(n) && !is('gives the current row no sign that is seen'));
+  /** What each row's property reads: the answer a driver gets, to be set beside the mark that is drawn. */
+  const property = rows.map((one, n) => {
+    if (is('has no current property')) return scripted[n] ?? null;
+    if (is('reads the current property only from what a script set')) return scripted[n] ?? false;
+    if (is('reads the current property as true wherever the attribute is there')) return one.attributes.current !== undefined;
+    return marksByProperty[n] === true || reads(one);
+  });
+  const cutPart = cutting && ((is('lets a cutting list cut off part of the edge') && !padded)
+    || is('draws the edge beside a row although it has padding'));
+  const onTop = over !== null && isCurrent(over);
+  const lifted = onTop && is('lifts the open row above what the page lays over it');
+  const otherWarnings = warned || all.some((one) => one.warned);
+  const tones = rows.map((one) => rowTone(one, fault));
+  // A hidden title is written nowhere, also where a part leaves its place blank.
+  const titleWritten = (one: RowGiven) => !hides(one.properties?.absence, is('hides a title only where the reason is the word hidden'))
+    || is('shows a hidden title');
+  const toneWritten = JSON.stringify([tones, rows.map((one) => (titleWritten(one) ? one.attributes.title ?? '' : ''))]);
+  const takenRow = later.flatMap((step) => step.changes ?? [])
+    .find((change) => takesAway({ ...change, do: 'set' }))?.row ?? 0;
+  const withheld = (key: string) => (((vector.expect as Record<string, unknown>)[key] as string[] | undefined) ?? [])
+    .filter((text) => !(titleWritten(rows[takenRow] as RowGiven) && (rows[takenRow] as RowGiven).attributes.title === text));
+  return {
+    tonesMarked: tones.map((one) => one.marked),
+    toneSaid: tones.map((one) => one.said),
+    looksToned: tones.map((one) => one.looks),
+    nowhere: (((vector.expect as Record<string, unknown>).nowhere as string[] | undefined) ?? [])
+      .filter((text) => !toneWritten.includes(text)),
+    // Of the row that a `set-rows` refuses or hides.
+    noText: withheld('noText'),
+    notTold: withheld('notTold'),
+    pressTitle: all[takenRow]?.linked ? (rows[takenRow] as RowGiven).attributes.href ?? null : null,
+    wordsMoved: movedNow(),
+    wordsMovedBefore: movedBefore,
+    signWhole: looks.map((one, n) => (isCurrent(n) ? one && !cutPart : null)),
+    warnedTimes: (otherWarnings ? 1 : 0) + givenWay,
+    overSeenWhole: !(lifted || (onTop && is("draws the open row's edge over what the page lays over it"))),
+    overTakesPress: !(lifted || (onTop && is("lets the open row's press area reach over what the page lays over it"))),
+    currentProperty: property,
+    currentAttribute: rows.map((one) => one.attributes.current !== undefined),
+    currentAt: places,
+    currentAtBefore: before,
+    currentValues: places.flat().map(() => (is('calls the current row the current page') ? 'page' : 'true')),
+    looksCurrent: looks,
+    looksCurrentUncoloured: looks.map((one) => one && !is('marks the current row by colour alone')),
+    saysSelected: is('calls the current row selected') && places.some((one) => one.length > 0),
+    said,
+    events,
+    focusOn: focus,
+    scrolled,
+    nodesKept,
+    warned: otherWarnings || givenWay > 0,
+    saysHidden: all.some((one) => one.hidden),
+    elementsShown: all.flatMap((one) => one.shown),
+    elementsKept: all.flatMap((one, n) => one.kept.filter((id) => !(places[n]?.includes('element') && id === one.titleElement))),
+  };
+}
+
+/**
+ * A case that says what the title's line has room for gets a width of that many characters: all of title, state and
+ * `end`, or title and `end` alone. Every fault then meets it as it meets any other width.
+ */
+function widened(vector: ConformanceVector, fault?: Sample): ConformanceVector {
+  const [first, ...later] = vector.steps as unknown as Array<{
+    line?: 'title-state-end' | 'title-end'; attributes?: Record<string, string>; elements?: Element[];
+  }>;
+  if (!first?.line) return vector;
+  const a = first.attributes ?? {};
+  const state = first.elements?.find((one) => one.slot === 'state')?.words ?? a.state ?? '';
+  const characters = (a.title ?? '').length + (a.end ?? '').length + (first.line === 'title-end' ? 0 : state.length);
+  const width = characters * 8 + 8;
+  /** A part that makes room for `end` by leaving the state out, where the line holds no room for all three. */
+  const drops = fault === 'leaves out the state to keep the end beside the title'
+    && ((a.title ?? '').length + (a.end ?? '').length + state.length) * 8 > width;
+  const { state: _, ...without } = a;
+  const drawn = drops
+    ? { ...first, width, attributes: without, ...(first.elements
+      ? { elements: first.elements.filter((one) => one.slot !== 'state') } : {}) }
+    : { ...first, width };
+  return { ...vector, steps: [drawn, ...later] } as unknown as ConformanceVector;
+}
+
+function runSteps(given: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
+  const vector = widened(given, fault);
+  if (vector.steps[0]?.do === 'render-rows') return runCurrent(vector, fault, kind);
   if (vector.steps[0].do === 'render-list') return runList(vector, fault);
-  return 'elements' in vector.steps[0] ? runElements(vector, fault, kind) : runRow(vector, fault, kind).observed;
+  if (vector.steps[0]?.do === 'render-tile') return runTile(vector, fault, kind);
+  if (!('elements' in vector.steps[0])) return runRow(vector, fault, kind).observed;
+  const observed = runElements(vector, fault, kind);
+  // A `read` step notes what stands there before anything is changed.
+  const reads = (vector.steps as unknown as { do: string; of?: string[] }[]).filter((one) => one.do === 'read');
+  if (!reads.length) return observed;
+  const before = runElements({ ...vector, steps: [vector.steps[0]!] } as ConformanceVector, fault, kind);
+  return { ...observed, readings: reads.map((one) => Object.fromEntries((one.of ?? []).map((key) => [key, before[key]]))) };
+}
+
+/** Where `end` stands (RL-13). A character is taken to be 8 pixels wide; a driver measures. */
+function endFacts(
+  step: { width: number; direction?: string }, title: string, end: string | undefined, note: string, fault?: Sample,
+  state = '', stateIsElement = false,
+) {
+  const is = (sample: Sample) => fault === sample;
+  const has = end !== undefined && end !== '';
+  const whole = !has || (title.length + state.length + end.length) * 8 <= step.width;
+  const uncounted = is("measures the title's line without the state")
+    || (stateIsElement && is("measures the title's line without the page's state element"));
+  /** What the part takes to fit; a part that leaves the state out of its measure can be wrong about it. */
+  const fits = !has || (title.length + (uncounted ? 0 : state.length) + end.length) * 8 <= step.width;
+  const cut = !fits && is('keeps the end beside the title and cuts it where it does not fit');
+  const cutState = !fits && state !== '' && is('cuts the state word to keep the end beside the title');
+  const scrolls = (fits && !whole)
+    || (state !== '' && is('lets the row scroll sideways wherever there is a state'))
+    ||(!fits && is('keeps the end beside the title and lets the row scroll sideways where it does not fit'));
+  const under = is('puts the end under the note at every width')
+    || (state !== '' && is('puts the end under the note whenever there is a state'))
+    || (step.width <= 390 && is('puts the end under the note on a narrow screen'))
+    || (step.direction === 'rtl' && is('puts the end under the note where the page reads from right to left'));
+  return {
+    endOnTitleLine: has ? (fits && !under) || cut || cutState
+      || (!fits && is('keeps the end beside the title and lets the row scroll sideways where it does not fit')) : null,
+    endShownWhole: has ? !cut && !(state !== '' && is('cuts the end short wherever there is a state')) : null,
+    stateBetween: state === '' ? null : !is('draws the state word under the title instead of on its line'),
+    titleStateShownWhole: !cutState && !(has && state !== '' && is('cuts the state word short wherever there is an end')),
+    noteWraps: note.length * 8 > step.width && !is('keeps the note on one line to keep the end in its place'),
+    scrolls,
+  };
 }
 
 /** A row without elements of the page: what a driver would observe, and the parts that it is made of. */
 function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   interface Step {
     width: number;
+    direction?: string;
     attributes: Record<string, string>;
-    properties: { notes?: unknown[]; actionLink?: false | { state: string; href?: string }; absence?: { reason?: string } };
+    properties: { notes?: unknown[]; actionLink?: false | { state: string; href?: string }; absence?: Absence };
   }
   const is = (sample: Sample) => fault === sample;
   const [first, ...later] = vector.steps as unknown as Step[];
@@ -348,7 +1114,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const actionLink = given === false || refusedBy
     ? (given === false && is('takes false for no link given') ? undefined : { state: 'refused', href: undefined })
     : given;
-  const titleHidden = step.properties.absence?.reason === 'hidden';
+  const titleHidden = hides(step.properties.absence, is('hides a title only where the reason is the word hidden'));
   const hiddenWord = titleHidden && !is('leaves the place of a hidden title blank') ? 'Hidden' : '';
   const titleShown = titleHidden && !is('shows a hidden title') ? hiddenWord : a.title;
   const p = { notes: step.properties.notes, actionLink };
@@ -382,15 +1148,11 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const fallsBack = refused && is('falls back to the other address when one is refused');
   let address = p.actionLink && !fallsBack ? fromObject : a['action-href'];
   if (p.actionLink && is('takes action-href over actionLink')) address = a['action-href'] ?? address;
-  const page = new URL('https://app.example/list');
-  const resolved = address === undefined ? undefined : new URL(address, page);
-  const web = resolved !== undefined && (resolved.protocol === 'http:' || resolved.protocol === 'https:');
-  const away = web && resolved.origin !== page.origin;
-  const linked = word !== '' && address !== undefined && (!refused || fallsBack)
-    && (web || is('links a script address')
-      || (is('blocks script addresses only') && SCHEME_FAULT_ADDRESSES.has(address)))
-    && !(p.actionLink?.state === 'resolved' && is('makes no link from a link object'))
-    && !(away && is('refuses another site'));
+  const facts = address === undefined ? undefined
+    : addressFacts(address, (p.actionLink as { kind?: string } | undefined)?.kind === 'address', fault);
+  const { web = false, user = false, away = false } = facts ?? {};
+  const linked = word !== '' && address !== undefined && (!refused || fallsBack) && facts!.linkable
+    && !(p.actionLink?.state === 'resolved' && is('makes no link from a link object'));
   const dead = !linked && ((is('draws a button that leads nowhere') && (word !== '' || address !== undefined))
     || (refused && is('draws a button for a refused action')));
   const hidden = narrow && is('hides the action on a narrow screen');
@@ -399,7 +1161,10 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   const stop = is('names the action by its word alone') ? word : `${word}: ${a['action-of'] ?? named}`;
   const shown = is('shows the long name instead of the word') ? stop : word;
   const droppedRefusal = refused && is('drops a refused action without a word');
-  const wordShown = linked || (refused && !droppedRefusal) || (word !== '' && is('shows the word without an address'));
+  // A text address that may not be linked is a refused one (RV-8).
+  const barred = !p.actionLink && word !== '' && address !== undefined && !linked && (!web || user);
+  const barredSaid = barred && !is('drops the word of an address it will not link');
+  const wordShown = linked || barredSaid || (refused && !droppedRefusal) || (word !== '' && is('shows the word without an address'));
 
   const titleStop = a.href && !is('shows the title without its link') && (!titleHidden || is('keeps the link of a hidden title')) ? [titleShown] : [];
   const actionStop = (linked && !hidden) || dead ? [stop] : [];
@@ -407,10 +1172,11 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
   if (is("reaches the action before the title's link")) tabStops = [...tabStops].reverse();
 
   const parts = [titleShown, ...lines, a.state ?? '', a.end ?? '', wordShown && !hidden ? shown : ''];
+  if (is('reads the end before the note')) parts.splice(1, 0, ...parts.splice(parts.length - 2, 1));
   if (is('puts the action before the title')) parts.unshift(parts.pop() as string);
   if (is('puts the action before the state word')) parts.splice(1, 0, parts.pop() as string);
-  const refusedNote = refused && !fallsBack && !droppedRefusal ? 'link not allowed' : '';
-  const origin = away && linked && !is('leads away without showing where') ? resolved!.origin : '';
+  const refusedNote = (refused && !fallsBack && !droppedRefusal) || barredSaid ? 'link not allowed' : '';
+  const origin = away && linked && !is('leads away without showing where') ? facts!.origin : '';
   const text = [...parts, refusedNote, origin].filter(Boolean).join(' ');
 
   const expected = vector.expect as Record<string, unknown>;
@@ -438,7 +1204,9 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
     // With no room around the row, its corners at the end lie on the action.
     ...(kind === 'a compact row that ends in its action' ? [{ inActionBox: true, followsAction: true }] : []),
   ];
+  const { scrolls, ...endStands } = endFacts(step, titleShown ?? '', a.end, a.note ?? '', fault, a.state ?? '');
   const observed: Record<string, unknown> = {
+    ...endStands,
     lines,
     lineCount: lines.filter(Boolean).length,
     unreadableLines: lines.filter((line) => line === 'Not readable').length,
@@ -463,7 +1231,7 @@ function runRow(vector: ConformanceVector, fault?: Sample, kind?: RightKind) {
     saysRefused: refusedNote !== '',
     saysHidden: hiddenWord !== '',
     actionShown: wordShown && !hidden,
-    sideScroll: narrow && is('keeps one line on a narrow screen'),
+    sideScroll: (narrow && is('keeps one line on a narrow screen')) || scrolls,
   };
   return { observed, lines, hiddenWord, titleStop, actionStop, refusedNote, origin, actionWord: wordShown && !hidden ? shown : '' };
 }

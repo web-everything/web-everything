@@ -1,5 +1,6 @@
 /**
- * Behavioral conformance vectors for the split bars and columns of Record Chart (RC-12 to RC-19). Steps and keys:
+ * Behavioral conformance vectors for the split bars and columns of Record Chart (RC-12 to RC-19) and for a record that
+ * opens (RC-20). Steps and keys:
  * `record-chart-harness-contract.md`.
  */
 import type { ConformanceVectorSuite } from './schema.js';
@@ -51,6 +52,211 @@ const plain = [8, 4, 6];
 const plainRows = [['Mon', 8], ['Tue', 4], ['Wed', 6]];
 // A host wording for the total that would give the hidden 777 away.
 const hostTotal = [null, ['4', '777', '781'], null];
+
+type Form = 'bars' | 'columns' | 'line' | 'parts';
+type Step = { do: 'focus'; record: number } | { do: 'set'; properties: Record<string, unknown> };
+
+const linkDays = ['/days/mon', '/days/tue', '/days/wed'];
+const origin = 'https://app.example';
+const toDays = { 0: `${origin}/days/mon`, 1: `${origin}/days/tue`, 2: `${origin}/days/wed` };
+const allNames = { 0: 'Mon', 1: 'Tue', 2: 'Wed' };
+const outerNames = { 0: 'Mon', 2: 'Wed' };
+const outerTargets = { 0: toDays[0], 2: toDays[2] };
+const oneEach = { 0: 1, 1: 1, 2: 1 };
+/** An address that names one record, to search the chart for it. */
+const secret = ['/days/mon', '/pay/zed-5521', '/days/wed'];
+
+/** A record that opens (RC-20). `form` stands in the name of the case. */
+const link = (
+  id: string,
+  form: Form,
+  properties: Record<string, unknown>,
+  expect: Record<string, unknown>,
+  after: Step[] = [],
+  beside?: Record<string, unknown>,
+  room?: 'short',
+) => {
+  const deep = Object.keys(expect).filter((key) => expect[key] !== null && typeof expect[key] === 'object');
+  return {
+    id: `record-chart/link/${id}-${form}`,
+    contract,
+    steps: [
+      {
+        do: 'render',
+        ...(room ? { room } : {}),
+        attributes: { label: 'Reviews', form },
+        properties: structuredClone({ labels: days, values: plain, links: linkDays, partLabels: [], ...properties }),
+        ...(beside ? { beside: structuredClone(beside) } : {}),
+      },
+      ...structuredClone(after),
+    ],
+    expect: { ...Object.fromEntries(Object.entries(expect).map(([key, due]) => [key, structuredClone(due)])), matchers: Object.fromEntries(deep.map((key) => [key, 'deep-equal' as const])) },
+    observeVia: Object.keys(expect),
+  };
+};
+
+const every: Form[] = ['bars', 'parts', 'columns', 'line'];
+/** Bars list their records and columns have a table: the two places where a link stands. */
+const both: Form[] = ['bars', 'columns'];
+const inList = (form: Form) => form === 'bars' || form === 'parts';
+const put = (properties: Record<string, unknown>): Step => ({ do: 'set', properties });
+const focusOn = (record: number): Step => ({ do: 'focus', record });
+
+/** A second chart on the same page, with the same lists and these links. */
+const linkedBeside = { links: linkDays };
+const newer = ['New', 'Later', 'Soon', 'Next'];
+/** The same three records, with four more before them. */
+const grown = {
+  labels: [...newer, ...days], values: [1, 2, 3, 5, ...plain], links: [...newer.map((name) => `/days/${name}`), ...linkDays],
+  keys: ['d', 'e', 'f', 'g', 'a', 'b', 'c'],
+};
+const eight = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+const eightLinks = eight.map((name) => `/teams/${name}`);
+const long = { labels: eight, values: [9, 8, 7, 6, 5, 4, 3, 2], links: eightLinks };
+const all8 = [0, 1, 2, 3, 4, 5, 6, 7];
+const object = [
+  { kind: 'record', state: 'resolved', href: '/days/mon', standard: 'day', id: 'mon' },
+  { kind: 'address', state: 'resolved', href: '/days/tue', origin },
+];
+const flagged = {
+  kind: 'address', state: 'resolved', href: 'https://other.example/days/mon', origin: 'https://other.example',
+  flag: 'text-names-another-address',
+};
+const moved = { labels: ['Tue', 'Wed', 'Mon'], values: [4, 6, 8], links: [linkDays[1], linkDays[2], linkDays[0]], keys: ['b', 'c', 'a'] };
+const alike = { labels: ['Mon', 'Mon'], values: [8, 4], links: ['/days/mon', '/days/mon'], keys: ['a', 'b'] };
+
+const linkVectors = [
+  // Where the link stands.
+  ...every.map((form) => link('the-name-is-the-link', form, {}, {
+    linkNames: allNames, linkTargets: toDays, linksReached: [0, 1, 2], valueRead: [0, 1, 2],
+    ...(inList(form) ? { listLinks: [0, 1, 2] } : { tableLinks: [0, 1, 2] }),
+    marksDrawn: 3, markPressSafe: true, drawingStops: 0, drawingTold: false,
+  })),
+  link('a-note-gives-a-table-too', 'parts', { notes: ['first day', null, null] }, {
+    listLinks: [0, 1, 2], tableLinks: [0, 1, 2],
+  }),
+  link('a-partial-count-gives-a-table-too', 'parts', { coverage: [{ used: 9, of: 12, missing: 3 }, null, null] }, {
+    listLinks: [0, 1, 2], tableLinks: [0, 1, 2], saysOpens: true,
+  }),
+  link('a-record-in-the-rest-is-linked-in-the-table', 'parts', long, {
+    tableLinks: all8, unlinked: [], otherLinked: false, markPressSafe: true,
+  }),
+  ...both.map((form) => link('a-link-object-opens', form, { links: object }, {
+    linkNames: { 0: 'Mon', 1: 'Tue' }, linkTargets: { 0: toDays[0], 1: toDays[1] }, rowOrigins: { 1: origin },
+  })),
+  ...both.map((form) => link('fewer-addresses-than-records', form, { links: ['/days/mon'] }, {
+    linkNames: { 0: 'Mon' }, markPressSafe: true,
+  })),
+  ...both.map((form) => link('more-addresses-than-records', form, { links: [...linkDays, '/days/extra'] }, {
+    linkNames: allNames, nowhere: ['/days/extra'],
+  })),
+
+  // Addresses (RV-6 to RV-8).
+  ...both.map((form) => link('refused-absent-and-another-origin', form, {
+    links: [false, { kind: 'address', state: 'absent' }, '//other.example/days/wed'],
+  }, {
+    linkNames: { 2: 'Wed' }, rowRefused: [0], rowOrigins: { 2: 'https://other.example' }, markPressSafe: true,
+  })),
+  ...both.map((form) => link('addresses-that-may-not-be-linked', form, {
+    links: ['javascript:void(0)', 'mailto:review@example.invalid', 'https://someone@other.example/x'],
+  }, { linkNames: {}, rowRefused: [0, 1, 2], markPressSafe: true })),
+  ...both.map((form) => link('a-flagged-link-says-so', form, { links: [flagged] }, {
+    linkNames: { 0: 'Mon' }, rowOrigins: { 0: 'https://other.example' }, rowWarnings: [0],
+  })),
+
+  // What is not there (RV-1, RV-3).
+  ...both.map((form) => link('a-missing-or-unreadable-value-keeps-the-link', form, { values: [8, null, 'many'] }, {
+    linkNames: allNames, linkTargets: toDays, rows: [['Mon', 8], ['Tue', null], ['Wed', null]],
+  })),
+  ...every.map((form) => link('a-hidden-value-has-no-link', form, {
+    values: [8, 73519, 6], absences: [null, { reason: 'hidden' }, null], links: secret,
+  }, { linkNames: outerNames, linkTargets: outerTargets, nowhere: ['73519', 'zed-5521'], markPressSafe: true })),
+  ...both.map((form) => link('a-hidden-name-has-no-link', form, {
+    labelAbsences: [null, { reason: 'hidden' }, null], links: secret,
+  }, { linkNames: outerNames, linkTargets: outerTargets, nowhere: ['Tue', 'zed-5521'], markPressSafe: true })),
+  ...both.map((form) => link('a-missing-name-has-no-link', form, { labels: ['Mon', null, 'Wed'] }, {
+    linkNames: outerNames, linkTargets: outerTargets, markPressSafe: true,
+  })),
+  link('a-tone-word-is-no-part-of-the-record-name', 'bars', { tones: ['warning', null, null] }, {
+    linkNames: allNames, linkTargets: toDays,
+  }),
+  ...both.map((form) => link('markup-in-a-name-stays-text', form, { labels: ['<b>Mon</b>', '<img src=x>', 'Wed'] }, {
+    linkNames: { 0: '<b>Mon</b>', 1: '<img src=x>', 2: 'Wed' }, noElement: ['b', 'img'],
+  })),
+
+  // What the control of the table says.
+  ...(['columns', 'line'] as Form[]).map((form) => link('the-control-says-that-records-open', form, {}, { saysOpens: true })),
+  link('the-control-says-that-records-open', 'parts', long, { saysOpens: true }),
+  ...(['columns', 'line'] as Form[]).map((form) => link('without-links-the-control-keeps-its-words', form, { links: [] }, {
+    saysOpens: false, saysOpensBeside: true,
+  }, [], linkedBeside)),
+  link('with-only-refused-links-the-control-keeps-its-words', 'columns', { links: [false, false, false] }, {
+    saysOpens: false, saysOpensBeside: true,
+  }, [], linkedBeside),
+  link('a-link-of-a-hidden-value-changes-no-control', 'columns', {
+    values: [8, 73519, 6], absences: [null, { reason: 'hidden' }, null], links: [null, '/pay/zed-5521', null],
+  }, { saysOpens: false, saysOpensBeside: true }, [], linkedBeside),
+  link('links-taken-away-later', 'columns', {}, {
+    saysOpensBefore: true, saysOpens: false, saysOpensBeside: true, linkNamesBefore: allNames, linkNames: {},
+  }, [put({ links: [] })], linkedBeside),
+
+  // Set later, refused later, the focus (RV-16).
+  link('links-set-later', 'bars', { links: [] }, { linkNamesBefore: {}, linkNames: allNames, linkTargets: toDays },
+    [put({ links: linkDays })]),
+  link('links-set-later', 'columns', { links: [] }, {
+    linkNamesBefore: {}, linkNames: allNames, linkTargets: toDays, saysOpensBefore: false, saysOpens: true,
+    saysOpensBeside: true,
+  }, [put({ links: linkDays })], linkedBeside),
+  ...both.map((form) => link('a-link-refused-later', form, {}, {
+    linkNamesBefore: allNames, linkNames: outerNames, rowRefused: [1], markPressSafe: true,
+  }, [put({ links: [linkDays[0], false, linkDays[2]] })])),
+  ...both.map((form) => link('the-focus-stays-on-the-record-when-the-order-changes', form, { keys: ['a', 'b', 'c'] }, {
+    focusBefore: ['link', 1], focusOn: ['link', 0], linkNames: { 0: 'Tue', 1: 'Wed', 2: 'Mon' },
+  }, [focusOn(1), put(moved)])),
+  ...both.map((form) => link('two-alike-records-are-told-apart-by-their-keys', form, alike, {
+    focusBefore: ['link', 1], focusOn: ['link', 0], rows: [['Mon', 4], ['Mon', 8]],
+  }, [focusOn(1), put({ values: [4, 8], keys: ['b', 'a'] })])),
+  // Without keys a record is told by its address and its name, never by its place.
+  ...both.map((form) => link('the-focus-stays-on-the-record-without-keys', form, {}, {
+    focusBefore: ['link', 1], focusOn: ['link', 0], linkNames: { 0: 'Tue', 1: 'Wed', 2: 'Mon' },
+  }, [focusOn(1), put({ labels: moved.labels, values: moved.values, links: moved.links })])),
+  ...both.map((form) => link('two-records-of-one-name-are-told-apart-by-their-addresses', form, {
+    labels: ['Mon', 'Mon'], values: [8, 4], links: ['/days/a', '/days/b'],
+  }, {
+    focusBefore: ['link', 0], focusOn: ['link', 1], linkTargets: { 0: `${origin}/days/b`, 1: `${origin}/days/a` },
+  }, [focusOn(0), put({ values: [4, 8], links: ['/days/b', '/days/a'] })])),
+  ...both.map((form) => link('two-records-of-one-address-are-told-apart-by-their-names', form, {
+    labels: ['Mon', 'Tue'], values: [8, 4], links: ['/days/week', '/days/week'],
+  }, {
+    focusBefore: ['link', 0], focusOn: ['link', 1], linkNames: { 0: 'Tue', 1: 'Mon' },
+  }, [focusOn(0), put({ labels: ['Tue', 'Mon'], values: [4, 8] })])),
+  ...both.map((form) => link('the-focus-leaves-a-link-that-goes', form, {}, {
+    focusBefore: ['link', 1], focusOn: 'part', linkNames: outerNames,
+  }, [focusOn(1), put({ links: [linkDays[0], false, linkDays[2]] })])),
+  link('the-focused-link-stays-in-sight-when-records-come-in-above', 'bars', { keys: ['a', 'b', 'c'] }, {
+    focusBefore: ['link', 1], focusOn: ['link', 5], focusInSight: true,
+  }, [focusOn(1), put(grown)], undefined, 'short'),
+
+  // Split bars and columns: the link is the whole record's.
+  ...both.map((form) => link('a-split-record-has-one-link', form, { partLabels: names, values: whole }, {
+    linkNames: allNames, linkTargets: toDays, linksInItem: oneEach, marksDrawn: 5, markPressSafe: true,
+  })),
+  ...both.map((form) => link('a-split-record-with-a-missing-part-keeps-the-link', form, { partLabels: names, values: gap }, {
+    linkNames: allNames, linksInItem: oneEach,
+  })),
+  ...both.map((form) => link('a-split-record-hidden-as-a-whole-has-no-link', form, {
+    partLabels: names, values: whole, absences: [null, { hidden: true }, null], links: secret,
+  }, { linkNames: outerNames, linkTargets: outerTargets, nowhere: ['zed-5521'], markPressSafe: true })),
+  ...both.map((form) => link('a-split-record-with-one-hidden-part-keeps-the-link', form, {
+    partLabels: names, values: whole, absences: [null, [null, { reason: 'hidden' }], null], links: secret,
+  }, {
+    linkNames: allNames, linkTargets: { ...outerTargets, 1: `${origin}/pay/zed-5521` }, linksInItem: oneEach,
+    markPressSafe: true,
+  })),
+  ...both.map((form) => link('a-split-record-with-all-parts-hidden-has-no-link', form, {
+    partLabels: names, values: whole, absences: [null, [{ hidden: true }, { reason: 'hidden' }], null], links: secret,
+  }, { linkNames: outerNames, linkTargets: outerTargets, nowhere: ['zed-5521'], markPressSafe: true })),
+];
 
 export const recordChartSuite: ConformanceVectorSuite = {
   standard: 'record-chart',
@@ -245,10 +451,10 @@ export const recordChartSuite: ConformanceVectorSuite = {
       markTones: [null, null], toneSaid: [null, null],
     }),
     split('markup-in-host-text-is-text', 'bars', {
-      partLabels: ['<b>Passed</b>', '<img src=x>'], values: whole, texts: [['<i>8</i>', '3'], null, null],
+      partLabels: ['<b>Passed</b>', '<img src=x>'], values: whole, texts: [['<i>8</i><ellipse></ellipse>', '3'], null, null],
     }, {
       key: ['<b>Passed</b>', '<img src=x>'], partOrder: ['<b>Passed</b>', '<img src=x>'],
-      rows: [['Mon', '<i>8</i>', 3], ['Tue', 4, 1], ['Wed', 6, 0]], noElement: ['b', 'i', 'img'],
+      rows: [['Mon', '<i>8</i><ellipse></ellipse>', 3], ['Tue', 4, 1], ['Wed', 6, 0]], noElement: ['b', 'i', 'img', 'ellipse'],
     }),
     split('a-hidden-record-shows-no-count', 'bars', {
       values: whole, absences: [null, { hidden: true }, null],
@@ -330,5 +536,15 @@ export const recordChartSuite: ConformanceVectorSuite = {
     split('a-list-of-wordings-is-none-on-a-line', 'line', { values: plain, texts: [['999', '998'], null, null] }, {
       rows: plainRows, nowhere: ['999', '998'],
     }),
+    ...linkVectors,
+
+    // A record whose name is hidden counts as one without a tone (RV-2, RC-7).
+    ...every.map((form) => split(`only-a-hidden-name-takes-the-record-tone-${form}`, form, {
+      partLabels: [], values: plain, labels: ['Zed clinic', null, 'Wed'],
+      labelAbsences: [{ reason: 'hidden' }, { reason: 'unknown' }, null], tones: ['error', 'warning', 'success'],
+    }, {
+      recordTonesMarked: [[null, null], ['warning', 'warning'], ['success', 'success']],
+      recordToneSaid: [null, 'warning', 'success'], recordLooksToned: [false, true, true], nowhere: ['error', 'Zed clinic'],
+    })),
   ],
 };

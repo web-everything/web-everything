@@ -42,6 +42,14 @@ function fixture() {
 }
 
 describe('readSnapshot', () => {
+  it('passes a comment writer’s account type and number on', async () => {
+    const f = fixture();
+    f.pullRequest.comments.nodes[0].author = { login: 'reviewer', __typename: 'Bot', databaseId: 7 };
+    const snapshot = await readSnapshot(f.input);
+    expect(snapshot.comments[1].authorAccount).toEqual({ __typename: 'Bot', databaseId: 7 });
+    expect(snapshot.comments[0]).not.toHaveProperty('authorAccount');
+  });
+
   it('returns the complete frozen snapshot from one GraphQL read', async () => {
     const f = fixture();
     const snapshot = await readSnapshot(f.input);

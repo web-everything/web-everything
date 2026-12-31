@@ -33,7 +33,8 @@
     { "name": "coverage", "type": "readonly unknown[]", "description": "The used, of and missing counts of a figure." },
     { "name": "absences", "type": "readonly unknown[]", "description": "Why a value is missing." },
     { "name": "labelAbsences", "type": "readonly unknown[]", "description": "Why a label is missing." },
-    { "name": "keys", "type": "readonly unknown[]", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." }
+    { "name": "keys", "type": "readonly unknown[]", "description": "Optional. The host's key of each record, to find it again after a redraw. Never shown." },
+    { "name": "links", "type": "readonly (object | string | false | null)[]", "description": "One link per record, at the same places: a view link object, an address, null or false." }
   ],
   "webStandards": {
     "nonTextContent": {

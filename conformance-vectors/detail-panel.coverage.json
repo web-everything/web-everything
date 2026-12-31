@@ -250,6 +250,18 @@
         "accessibility/roles-names-current-row/current-row-after-back", "accessibility/roles-names-current-row/current-row-on-a-shared-address",
         "accessibility/roles-names-current-row/no-current-row-after-closing", "api/binding-and-reflected-state/list-in-the-same-tree",
         "api/methods-and-row-refresh/mark-row"] },
+      { "text": "A record row is the exception: the link of its title has it instead, and the row itself only where the part draws no link of its own there.", "notGraded": "DP-10", "cases": [
+        "accessibility/roles-names-current-row/two-panels-mark-their-own", "accessibility/roles-names-current-row/one-of-two-panels-closes",
+        "accessibility/roles-names-current-row/one-of-two-panels-moves-on", "accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes"] },
+      { "text": "A record's row is the row whose title links to it: a link to the record in a row's note, its action or anywhere else but the title is never taken for its row, and a record that no row's title links to marks none.", "notGraded": "DP-10", "cases": [
+        "accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row", "accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row",
+        "accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark"] },
+      { "text": "A panel takes the mark only from a row it marked itself: of two panels on one list each marks its own, one that closes or shows another record leaves the other's mark, and a row whose record two panels show stays marked while either of them shows it.", "cases": [
+        "accessibility/roles-names-current-row/two-panels-mark-their-own", "accessibility/roles-names-current-row/one-of-two-panels-closes",
+        "accessibility/roles-names-current-row/one-of-two-panels-moves-on", "accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes",
+        "accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-closes",
+        "accessibility/roles-names-current-row/two-panels-on-one-record-and-the-first-moves-on"] },
+      { "text": "With two panels, then, two rows can be marked: what RL-17 says of that holds.", "notTested": "These cases do not read the list's warning; RL-17's own cases on the record list grade what a list does with two current rows." },
       { "text": "The Close control is named in words.", "notGraded": "DP-10", "cases": ["accessibility/roles-names-current-row/close-named-in-a-pane"] }
     ] },
     { "block": "dp-11", "promises": [

@@ -31,6 +31,7 @@ export const samples = [
   'leaves a tab chosen by the page out of view', 'scrolls the page to show the tab chosen by the page',
   'leaves the tab with the focus out of view',
   'leaves the tab that starts out of view', 'scrolls the page to show the tab that starts',
+  'takes no notice of a cancel when a tab is pressed',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -126,7 +127,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (!usable(tab) && !is('lets a press choose a disabled tab')) return;
     if (added.includes(name) && is('does not know a tab added later')) return;
     focused = `tab:${name}`;
-    choose(g, name, is('sends an event for the chosen tab pressed again') && g.chosen === name);
+    if (choose(g, name, is('sends an event for the chosen tab pressed again') && g.chosen === name)) return;
+    if (is('takes no notice of a cancel when a tab is pressed')) g.chosen = name;
+    // Cancelled: in automatic the focus goes back to the chosen tab, in manual it stays (TB-9).
+    else if (attributes.activation !== 'manual') {
+      if (!is('leaves the focus on the other tab after a cancel')) focused = `tab:${g.chosen}`;
+    } else if (is('takes the focus back after a cancel in manual')) focused = `tab:${g.chosen}`;
   };
 
   const onKey = (step: Step) => {

@@ -24,7 +24,7 @@ import { prepareItemFromRef } from '../operations/prepare-pr.mjs';
 import { scopeIsDefective, bareScopePath } from './prepare-outcome.mjs';
 import { EDGE_CASE_CLASSES, unansweredEdgeCaseClasses, untilNextHeading, indexOfUnfencedLine } from '../backlog/edge-case-classes.mjs';
 import { WORKER_RESULT_SCHEMA, validateWorkerResult } from '../operations/worker-result.mjs';
-import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
+import { carriesAccount, isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import yaml from 'js-yaml';
 
 export const PREP_REVIEW_MODES = Object.freeze(['off', 'advise', 'block']);
@@ -385,6 +385,9 @@ export async function reviewPreparePr(pr, deps) {
   if (prior.some((p) => p.head === head) && names.some((n) => n.startsWith('review:')) && !staleBlockHold({ names, prior, head }) && !lostBlockHold({ mode, names, prior, head })) return { skipped: 'already-reviewed' };
   // Only a PR the repo's own automation or operator opened, from this repo's own branch, earns a model call and a trusted note.
   if (!(await trustedPrAuthor(pr, deps.readPrAuthor, repo))) return { skipped: 'untrusted-author' };
+  // Asked again by number and type: the listing above carries only the name.
+  const owner = typeof deps.readOwner === 'function' ? deps.readOwner({ pr: pr.number, repo }) : 'unknown';
+  if (owner !== 'ours') return { skipped: owner === 'unknown' ? 'owner-unread' : 'not-our-request' };
   // Lift the hold the stage applied for an older head BEFORE anything is recorded: the lift is judged by the `blocked=1` note
   // being the NEWEST one, so the round-two note (which releases the hold) may only land once the label is really gone. A
   // lift that fails here throws with no note and no model spend, and the next tick still reads the hold as the stage's own.
@@ -437,14 +440,12 @@ export async function reviewPreparePr(pr, deps) {
  */
 async function trustedPrAuthor(pr, readPrAuthor, repo) {
   let who = { author: pr?.author, isCrossRepository: pr?.isCrossRepository };
-  if (who.author === undefined || typeof who.isCrossRepository !== 'boolean') {
+  // A listed row names the author by login only, so the account is read before anything is decided on it.
+  if (!carriesAccount(who) || typeof who.isCrossRepository !== 'boolean') {
     if (typeof readPrAuthor !== 'function') return false;
     try { who = (await readPrAuthor(pr, repo)) ?? {}; } catch { return false; }
   }
-  // `gh pr view --json author` names a GitHub App as `app/<slug>` (live: this repo's own automation reads `app/web-everything`),
-  // while comment authors read the bare slug the trust list holds; compare the slug.
-  const login = typeof who.author?.login === 'string' ? who.author.login.replace(/^app\//i, '') : undefined;
-  return who.isCrossRepository === false && isTrustedMarkerAuthor({ author: login === undefined ? null : { login } });
+  return who.isCrossRepository === false && carriesAccount(who) && isTrustedMarkerAuthor({ author: who.author });
 }
 
 // ---- one daemon tick ----------------------------------------------------------------------------------------------

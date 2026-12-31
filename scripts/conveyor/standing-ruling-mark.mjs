@@ -30,7 +30,7 @@ const SLUG_RE = /^[^/\s]+\/[^/\s]+$/;
 // A ruling issue opens work, so its writer counts only by the account GitHub names (type and number), never by login.
 const isPersonIn = (actor, logins) => {
   const ours = ourAccount(accountFacts({ author: actor }));
-  return ours?.type === 'User' && logins.includes(ours.login);
+  return typeof actor?.login === 'string' && ours?.type === 'User' && logins.includes(ours.login);
 };
 const isOperator = (actor) => isPersonIn(actor, OPERATOR_LOGINS);
 const isSourceOperator = (actor) => isPersonIn(actor, SOURCE_OPERATOR_LOGINS);

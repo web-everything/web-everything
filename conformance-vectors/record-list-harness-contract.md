@@ -1,17 +1,21 @@
-# Record List, note lines and the action of a row: how to grade an implementation
+# Record List, a row's note lines and action, and a tile that opens: how to grade an implementation
 
-Suite: `record-list.vectors.ts`, rules RL-5 and RL-10 to RL-14 of the Record List page, and of the Record Table page RV-16 for what
-is set on a row after it is drawn and RV-18 for the page's own elements. It does not grade the other rules of the
+Suite: `record-list.vectors.ts`, rules RL-5 and RL-10 to RL-17 of the Record List page, and of the Record Table page RV-16 for what
+is set on a row or tile after it is drawn and RV-18 for the page's own elements. It does not grade the other rules of the
 page. A case asks only for what a reader or a page can observe, and for the `data-piece` names that the pages give. It
 never asks for class names or a markup shape.
 
 ## Steps
 
 - `render`: build one row (`we-record-row`) inside a record list, with `attributes` (attribute name to text) and
-  `properties`, all set before the element is connected, and wait until it is drawn. The page's language is `en`, and
-  the page is served over `https`; an address that starts with one `/` is on the page's own origin. `width` is the width of the list in CSS pixels. Add no styles of your own.
+  `properties`, all set before the element is connected, and wait until it is drawn. The page's language is `en`. The
+  page is served over `https` from `https://app.example/list`, and no request has to reach another site; an address
+  that starts with one `/` is on the page's own origin. `width` is the width of the list in CSS pixels. Add no styles of
+  your own.
   A value written NaN or Infinity in a case is that JavaScript number, also when the cases are passed on as JSON, which
-  cannot hold it.
+  cannot hold it. With `direction: "rtl"` the page reads from right to left (on the web `dir="rtl"` on the root element,
+  before the row is built); the driver checks that the title's words start at the right of the row, else the case has not
+  been run.
 - `set`: on the same row, still in the page, set these `attributes` and `properties` in one turn of the script. After a
   refusal or a hidden entry, first read in that same turn, without waiting, what must be gone: `noText`, `notTold`,
   `pressTitle`, `pressAction` and `followed`. Then wait until the row is drawn and read every key, these five again; a key that was
@@ -20,7 +24,11 @@ never asks for class names or a markup shape.
   (on the web a child of the row with that `slot`), in the order of the list, before the row is connected. Its `id` is
   only how a case and a driver name it. A press on a link of the page is followed as on any page.
 - `reword`: the page sets the `words` of the element `element` to these, and waits until the row is drawn.
+- `add-link`: the page puts the words of the element `element` into a link to `href`, inside that element, and waits
+  until the row is drawn. The element is the same one as before.
+- `read`: note now, for `readings`, the keys named in `of`.
 - `unmark`: the page takes every mark of decoration off the element `element`, and waits until the row is drawn.
+- `focus`: put the keyboard focus on the link of the row's title.
 - `render-list`: build one `list` with `attributes`, holding this many `records` before it is connected, and wait until it is
   drawn: `list` (`we-record-list`), `tiles` (`we-record-tiles`), `group` (`we-record-group`) or `items` (`we-record-items`).
   A record is a row with a title, or in `tiles` a tile with a label and a value, or in `items` a text. The language and the
@@ -28,6 +36,50 @@ never asks for class names or a markup shape.
 - `records`: the page takes records away from the end, or adds new ones there, until the list holds this many, and waits
   until it is drawn. It calls nothing of the list. In `items` it sets `items` anew.
 - `take-out`: the page takes the element `element` out of the row again, and waits until it is drawn.
+- `render-tile`: build one tile set (`we-record-tiles`) with the label `Work`, holding in this order one tile for each
+  entry of `ahead`, then the tile of the case, then one for each entry of `behind`, with all attributes, properties and
+  elements set before it is connected, and wait until it is drawn. With `shadow`, the page puts the tile set inside a shadow root of its own. An entry
+  of `ahead` or `behind` is the attributes
+  of a tile. `elements` are those of the tile of the case, given as in `render`. The language and the styles are as for
+  `render`.
+- `unslot`: the page takes the element `element` out of the note's place (on the web, it removes its `slot`
+  attribute), and waits until it is drawn.
+- In a tile case `focus` puts the keyboard focus on the link of the tile of the case, and `set` sets on that tile; an
+  attribute whose value is `null` is taken off. After a step that refuses a link or hides an entry, `pressValue` is read
+  at once too.
+
+- `render-rows`: build one record list holding the rows of `rows`, in order, each with its `attributes`, `properties`
+  and `elements` as in `render`, and wait until it is drawn. The language and the styles are as for `render`. With
+  `room: "short"` the list stands in a place of its own that shows its first two rows only and scrolls.
+- `set-rows`: the page makes each of the `changes`, in order, in one turn of the script: on the row at `row`, counted
+  from zero, it sets the `attributes` (`null` takes one off) and `properties`. A property `current` is `true` or `false`
+  and is set on the row itself. After a change that refuses a row's link or hides its title, first read in that same
+  turn, without waiting, `noText`, `notTold`, `pressTitle`, `pressAction` and `followed` of that row, those that the case
+  asks. Then wait until the list is drawn and read every key, these again; a key that was read twice holds only if both
+  readings do. After anything else wait until it is drawn. In a `render-rows` case these five keys are of the one row
+  that a change refuses or hides.
+- `focus-row`: put the keyboard focus on the link of the title of the row at `row`, counted from zero. The driver scrolls
+  nothing.
+- A `render` with `line` has no `width`; the driver sets the width of the list by what is drawn. `"title-state-end"`:
+  the widths of title, state and `end`, each measured whole on one line by itself, and the spaces between them add up to
+  less than the row has, with room to spare. The driver does not ask where the part has put the three for this: that is
+  what the keys of the case grade. `"title-end"`: the same row without its state has `end`
+  on the title's line, and there is no room for the state between them: the widths of title, state and `end` and the
+  space between them add up to more than the row has. A driver that cannot make sure of this reports the case as
+  incomplete, naming `line`.
+- In `render-rows`, `padding: "some"`: the page gives the rows space between their edges and their words, wider than any
+  edge of the open row (on the web `--record-padding: 1em` on the list). `padding: "none"`: the page takes that space
+  away, so that the words of a row start at its edge (on the web `--record-padding: 0`). Without `padding` the rows are
+  left as they come. `cuts: true`: the list cuts off whatever is drawn outside its own box, on every side (on the web
+  `overflow: hidden` on the list element). A driver checks that the padding and the cutting are so, else the case has not
+  been run.
+- `lay-over`: the page lays something of its own over the row at `row`, counted from zero, in one level above the content
+  around it, the least there is (on the web `z-index: 1`). `what: "menu"`: a box of the page's that is given to the row
+  before as its note element and hangs out of that row, over the whole height of the row at `row`. `what: "heading"`: a
+  heading of the page that stands before the list in the place that scrolls and stays at the top of that place; the page
+  then scrolls until the row at `row` lies under the heading. The box or heading holds a button of the page that lies
+  over the row, also over its sign or edge and the link of its title. The driver checks that it does, else the case has
+  not been run.
 
 An element's `kind` says what the driver builds:
 
@@ -40,14 +92,18 @@ An element's `kind` says what the driver builds:
 | `field` | a text field for one line, whose label for assistive technology is `name` |
 | `drawing` | a picture with no text in it, with `name`, where given, as its name for assistive technology; by itself it carries no mark of decoration (on the web no `aria-hidden` and no empty `alt`) |
 | `image` | an image with an empty text alternative (on the web `alt=""`), which the page thereby calls decoration |
+| `boxless` | a plain element that draws no box of its own (on the web `display: contents` on it), with a button inside it that shows `words` |
 | `closed` | an element that shows `words` but lets no code outside it read them (on the web, inside a shadow root of its own), with `name`, where given, as its name for assistive technology |
 
 With `decoration`, the page marks the element as decoration (on the web `aria-hidden="true"` on that element).
 
+An attribute `tone` of a row in `render-rows` is the row's tone.
+
 ## What a driver returns
 
 Each name in `observeVia` is a key of `expect`. The driver returns one value for it, read from the built row, never
-taken from `expect`. Prove the driver first: for each key, one sample that breaks that key MUST fail.
+taken from `expect`. Prove the driver first: for each key, one sample that breaks that key MUST fail. In a tile case,
+read "row" in the table below as the tile of the case, and "title" as its value.
 
 A browser's measures are not exact. A length in CSS pixels is rounded to a hundredth of a pixel before a limit of this
 table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a right side of 24 pixels as 23.991.
@@ -61,7 +117,7 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `textInOrder` | the expected texts that it contains in this order (stop at the first that does not) |
 | `noText` | the expected texts that it does not contain |
 | `noElement` | the expected tag names that the row holds no element of |
-| `tabStops` | the names of what the keyboard stops on in the row, in order |
+| `tabStops` | the names of what the keyboard stops on in the row, in order; in a tile case, in the whole tile set |
 | `actionWords` | the visible text of the `action` piece |
 | `actionPieces` | the `data-piece` names on the action's link |
 | `pressTitle` | the one path followed when the middle of the title's words is pressed, or of the words in its place where it is hidden; `null` when the press follows nothing. The address of a link or a script under the press counts as the path, also when the browser goes nowhere with it. Where the words are gone and nothing stands in their place yet, `null` only if the row holds no link to that address |
@@ -71,108 +127,322 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `nested` | whether a link or a button stands inside another |
 | `actionClear` | whether every point inside the action's visible shape leads to the action; the corners that a rounded shape leaves out do not count |
 | `actionBigEnough` | whether the action's press area is at least 24 by 24 CSS pixels |
-| `saysRefused` | whether the row shows words beyond the title and the action word |
+| `saysRefused` | whether the row says in words that the link isn't allowed; an origin shown beside a link isn't that |
 | `saysHidden` | whether the row shows words where its title would stand |
+| `tonesMarked` | per row, in order, the tone word that the row carries as a name for styling (`data-tone`), `null` where it carries none |
+| `toneSaid` | per row, the tone when assistive technology gets words of the part that say it with that row, as a name, a description or an announcement (the tone word, or the implementation's wording for it), else `null`; a row whose state word says its state needs none |
+| `looksToned` | per row, whether what a sighted reader gets of the row differs from what a second build of the case gives, in which no record is given a tone: in colour, shape, pattern, outline or a word |
+| `nowhere` | the expected texts found nowhere in the list: not in its words, its names, its descriptions or announcements, a tooltip, or a `data-` name or other attribute of what it draws |
 | `actionShown` | whether the action is visible |
 | `sideScroll` | whether the row or the page needs sideways scrolling |
+| `endOnTitleLine` | whether what is drawn for `end` (its words, or the page's element in its place) shares some of the height of the first line of the title's words and lies beside those words, no part of it over them; `null` in a row without `end` |
+| `endShownWhole` | whether all of what is drawn for `end` is in sight inside the row, no part cut off, covered or replaced by a mark of omission; `null` in a row without `end` |
+| `stateBetween` | whether what is drawn for the state (its words, or the page's element in its place) shares some of the height of the first line of the title's words and lies after those words and, where `end` stands on that line too, before what is drawn for `end`, in the direction of reading, over neither; `null` in a row without state |
+| `titleStateShownWhole` | whether all of the title's words and all of what is drawn for the state are in sight inside the row, no part cut off, covered or replaced by a mark of omission |
+| `noteWraps` | whether the words of the note are drawn on more than one line, all of them in sight |
 | `elementsShown` | the `id` of each element of the case that a reader sees in the row, in the order shown |
+| `readings` | what the `read` steps noted, in order: for each one its keys and their values |
 | `elementsKept` | of those, the `id` of each that is the very element the page gave, not a copy or a rebuilt one, unchanged by the row, and still a direct child of it |
 | `toldInOrder` | the expected texts that assistive technology gets from the row in this order (stop at the first that it does not) |
 | `notTold` | the expected texts that assistive technology does not get from the row, neither in its text nor in the name of anything in it |
-| `followed` | the one address followed when the middle of the page's own link is pressed; `null` when the press follows nothing |
+| `followed` | the one address followed when the middle of the page's own link is pressed; `null` when the press follows nothing, or no link of the page is shown |
 | `elementsClear` | whether every point inside each of the page's links, buttons and fields leads to that element |
-| `warned` | whether the developer was given a warning about this row |
-| `saysMissing` | whether visible words say, in the place of an element of the page, that a value is missing there |
+| `warned` | whether the developer was given a warning about this row; in a case with `render-rows`, about the list or one of its rows |
+| `saysMissing` | whether visible words say, in the place of an element of the page, that a value is missing there; in a tile case also in the place of the label or value of the tile |
+| `focusKept` | whether the keyboard focus is on the link of the row's title after the last `set` |
 | `emptyTimes` | how many times the text of `empty` is in sight in the list |
 | `saysNothingThere` | whether the list shows words of its own or of `empty` beside its name and its records |
 | `toldAs` | `list` or `group`: as what assistive technology gets the list or the tile set |
 | `toldName` | the name it gets for it |
+| `tabStopsBefore` | `tabStops` as read before the last `set` |
+| `pressValue` | the one path followed, and nothing else, when the middle of the value's words is pressed, or of the words in its place; `null` when the press follows nothing. Addresses are compared by where they lead: the driver resolves the expected text and the address followed against the page's address (RV-6), and where the two are then the same in every part (scheme, user name, password, host, port, path, query and fragment) it returns the expected text, else the address followed |
+| `linkBigEnough` | whether the press area of the value's link is at least 24 by 24 CSS pixels |
+| `pressTileSafe` | whether a press on each of these, one after another, follows the address of the tile's link or nothing: the middle of the label's words, the middle of each other piece outside the value's words, the middle of each gap between pieces, and just inside each of the four corners of the tile (top left, top right, bottom right, bottom left), all outside the page's own links and buttons |
+| `tilePressIsLink` | whether, wherever such a press follows the tile's link, what lies under it is that link, so that it opens in a new tab too |
+| `saysWarning` | whether visible words beside the value say that the link's text names another address |
+| `nameLead` | what stands before the first colon followed by a blank in the name of the tile's link: `label` when it is the label, `none` when it says that the label is missing (the very words that the tile shows in the label's place, or other words that somebody who reads the page's language confirms say the same; without that reader, a case with other words is incomplete), else `other` (also when there is no such colon) |
+| `nameTail` | the rest of that name, from that colon on; empty when the name has no such colon |
+| `nameWithTone` | for each thing that the keyboard stops on in the tile set, in order, its name cut in two at its last word: first what stands before that word, without the blanks and punctuation marks `, ; : . - ( )` and dashes next to it, then the word, a run of letters and digits; such marks after the word are left out |
+| `looksOpen` | for each tile of the set, in order, whether, with no pointer over the set and no focus in it, the tile's value is drawn with a cue that it opens: what is drawn of the value, and any mark, line, edge or fill drawn for it, differs from what is drawn for the value of the very same tile with no link, in a second build of the set where no tile has one. The size of a tile, the space inside and around it and where things stand are not compared |
+| `looksOpenUncoloured` | the same with every colour set to one text colour on one background colour |
+| `looksOpenBefore` | `looksOpen` as read before the last `set` |
+| `buttonPressed` | whether the button of the page gets the press when its middle is pressed |
+| `pressButtonFollows` | whether that press also follows an address |
+| `elementsShownBefore` | `elementsShown` as read before the last step |
+| `elementsStay` | the `id` of each element of the case that is still in the document after the last step, as the very element the page gave |
+| `focusBefore` | `focusOn` as read after `focus` and before the next step |
+| `focusOn` | where the keyboard focus is after the last step: `["link", n]` on the link of the tile at place n of the set, counted from zero; `"part"` on the tile of the case or on the tile set, which then has its name; `"note"` on a link or a button of the page in the note; `"page"` on neither, such as the top of the page. In a case with `render-rows`, `["link", n]` is the link of the title of the row at place n |
+| `currentAt` | for each row, in order, a list of the places in it of which assistive technology is told that it is the current one (on the web an `aria-current` that is neither empty nor `false`), in reading order: `row` the row itself, `title` the link that the part drew on the title, `action` the action's link, `element` an element of the page or something in it; an empty list: none |
+| `currentValues` | for each place in `currentAt`, in the same order, row after row, what it is told as (on the web the text of `aria-current`; elsewhere `true` where it is told as the current one and nothing more) |
+| `currentAtBefore` | `currentAt` as read before the last `set-rows` |
+| `currentAttribute` | for each row, in order, whether the row has the attribute `current`, whatever its text |
+| `currentProperty` | for each row, in order, what reading the row's property `current` gives; `null` when the row has no such property. It is what the row says of itself, so a case reads it beside what is told and drawn |
+| `looksCurrent` | for each row, in order, whether, with no pointer over the list and no focus in it, it is drawn differently from the very same row that is not current |
+| `looksCurrentUncoloured` | the same with every colour set to one text colour on one background colour. On the web that takes in the colour of a shadow: a sharp one in the text colour is seen as an edge is, a blurred one or a tint does not count |
+| `wordsMoved` | for each row, in order, whether any of its words is drawn at another place, seen from the top corner of the list at which reading starts, than the same word of the same row was drawn before the first `set-rows` of the case |
+| `wordsMovedBefore` | `wordsMoved` as read before the last `set-rows` |
+| `signWhole` | for each row that is told as current, whether all of the sign or edge by which it differs is in sight: everything that is drawn differently for it where nothing is cut off, a shadow too, is also drawn here; `false` where nothing is drawn differently; `null` for a row that is not current |
+| `warnedTimes` | how many times the developer was given a warning about the list or one of its rows, from the start of the case |
+| `overSeenWhole` | whether every point of what the page laid over a row is drawn as it is where no row is current: nothing of the list is drawn over it |
+| `overTakesPress` | whether a press on each point of the page's button in what was laid over a row reaches that button, and follows no address |
+| `saysSelected` | whether assistive technology is told of a row, or of anything in one, that it is selected, checked or pressed |
+| `said` | each text written into a live region, from the start of the case, in order |
+| `events` | the name of each event that the list or anything in it sends of its own, from the start of the case, in order; what the platform sends by itself for drawing, focus and input does not count |
+| `scrolled` | whether the place that the list stands in, or the page, is no longer at its start; the driver scrolls nothing |
+| `nodesKept` | whether each row, and each link that the part drew in it, is the very one that stood there before the last `set-rows`; a link that the change itself adds or takes away does not count |
+| `textBefore` | `text` as read before the last `set`: the expected texts that the visible text of the tile contained then |
 
-**Web only:** `lines`, `lineCount`, `unreadableLines`, `noElement`, `actionWords`, `actionPieces`, `nested`, `elementsKept`. A case with a key that a driver on another
+**Web only:** `lines`, `lineCount`, `unreadableLines`, `noElement`, `actionWords`, `actionPieces`, `nested`, `elementsKept`, `currentAttribute`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
 
-Each sample MUST fail the keys of its line that the case asks, in every case of its line. A link that a script puts
-inside another link still follows its own address, so the sample "puts the action inside the title's link" puts there
+A sample that fails several cases has a line for each. It MUST fail every key of a line in the case of that line, and MUST
+pass every case for which it has no line. A link that a script puts inside another link still follows its own address, so the sample "puts the action inside the title's link" puts there
 a button that leads nowhere.
 
-| Faulty sample | Cases | Keys |
+| Faulty sample | Case | Keys |
 |---|---|---|
-| says nothing of a list with no record | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/empty-without-words` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` `list/a-group-empty-from-the-start` `list/a-group-emptied-later` `list/texts-empty-from-the-start` `list/texts-emptied-later` | `emptyTimes` `saysNothingThere` |
-| says nothing once the last record goes | `list/emptied-later` `list/emptied-twice` `list/tiles-emptied-later` `list/a-group-emptied-later` `list/texts-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/empty-from-the-start` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/emptied-twice` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/empty-without-words` | `saysNothingThere` |
+| says nothing of a list with no record | `list/tiles-empty-from-the-start` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/tiles-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/a-group-empty-from-the-start` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/a-group-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/texts-empty-from-the-start` | `emptyTimes` `saysNothingThere` |
+| says nothing of a list with no record | `list/texts-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing once the last record goes | `list/emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing once the last record goes | `list/emptied-twice` | `emptyTimes` `saysNothingThere` |
+| says nothing once the last record goes | `list/tiles-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing once the last record goes | `list/a-group-emptied-later` | `emptyTimes` `saysNothingThere` |
+| says nothing once the last record goes | `list/texts-emptied-later` | `emptyTimes` `saysNothingThere` |
 | keeps the words for nothing beside a record | `list/filled-again` | `emptyTimes` `saysNothingThere` |
 | says the words for nothing once more each time | `list/emptied-twice` | `emptyTimes` |
-| says words of its own although the page gives some | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` `list/a-group-empty-from-the-start` `list/a-group-emptied-later` `list/texts-empty-from-the-start` `list/texts-emptied-later` | `emptyTimes` |
-| calls a list with no record a list | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/empty-without-words` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` | `toldAs` |
-| stays a list once the last record goes | `list/emptied-later` `list/emptied-twice` `list/tiles-emptied-later` | `toldAs` |
+| says words of its own although the page gives some | `list/empty-from-the-start` | `emptyTimes` |
+| says words of its own although the page gives some | `list/emptied-later` | `emptyTimes` |
+| says words of its own although the page gives some | `list/emptied-twice` | `emptyTimes` |
+| says words of its own although the page gives some | `list/tiles-empty-from-the-start` | `emptyTimes` |
+| says words of its own although the page gives some | `list/tiles-emptied-later` | `emptyTimes` |
+| says words of its own although the page gives some | `list/a-group-empty-from-the-start` | `emptyTimes` |
+| says words of its own although the page gives some | `list/a-group-emptied-later` | `emptyTimes` |
+| says words of its own although the page gives some | `list/texts-empty-from-the-start` | `emptyTimes` |
+| says words of its own although the page gives some | `list/texts-emptied-later` | `emptyTimes` |
+| calls a list with no record a list | `list/empty-from-the-start` | `toldAs` |
+| calls a list with no record a list | `list/emptied-later` | `toldAs` |
+| calls a list with no record a list | `list/emptied-twice` | `toldAs` |
+| calls a list with no record a list | `list/empty-without-words` | `toldAs` |
+| calls a list with no record a list | `list/tiles-empty-from-the-start` | `toldAs` |
+| calls a list with no record a list | `list/tiles-emptied-later` | `toldAs` |
+| stays a list once the last record goes | `list/emptied-later` | `toldAs` |
+| stays a list once the last record goes | `list/emptied-twice` | `toldAs` |
+| stays a list once the last record goes | `list/tiles-emptied-later` | `toldAs` |
 | is no list again once a record comes | `list/filled-again` | `toldAs` |
-| leaves a list with no record without its name | `list/empty-from-the-start` `list/emptied-later` `list/emptied-twice` `list/empty-without-words` `list/tiles-empty-from-the-start` `list/tiles-emptied-later` | `toldName` |
+| leaves a list with no record without its name | `list/empty-from-the-start` | `toldName` |
+| leaves a list with no record without its name | `list/emptied-later` | `toldName` |
+| leaves a list with no record without its name | `list/emptied-twice` | `toldName` |
+| leaves a list with no record without its name | `list/empty-without-words` | `toldName` |
+| leaves a list with no record without its name | `list/tiles-empty-from-the-start` | `toldName` |
+| leaves a list with no record without its name | `list/tiles-emptied-later` | `toldName` |
 | joins the note lines into one | `more-note-lines-in-order` | `lines` |
+| joins the note lines into one | `unreadable-note-line-is-said` | `lineCount` `unreadableLines` |
+| joins the note lines into one | `a-number-that-is-not-finite-is-said` | `lineCount` `unreadableLines` |
+| joins the note lines into one | `yes-no-and-zero-note-lines` | `lines` |
 | draws the note lines last first | `more-note-lines-in-order` | `lines` `textInOrder` |
+| draws the note lines last first | `yes-no-and-zero-note-lines` | `lines` |
 | draws a line for an empty entry | `empty-note-lines-draw-nothing` | `lines` |
-| drops the line it cannot read | `unreadable-note-line-is-said` `a-number-that-is-not-finite-is-said` | `lineCount` `unreadableLines` |
-| writes an object as it comes | `unreadable-note-line-is-said` | `noText` `unreadableLines` |
+| drops the line it cannot read | `unreadable-note-line-is-said` | `lineCount` `unreadableLines` |
+| drops the line it cannot read | `a-number-that-is-not-finite-is-said` | `lineCount` `unreadableLines` |
+| writes an object as it comes | `unreadable-note-line-is-said` | `unreadableLines` `noText` |
 | writes a number that is not finite as it comes | `a-number-that-is-not-finite-is-said` | `unreadableLines` |
 | reads a note line as markup | `note-line-written-as-text` | `lines` `noElement` |
-| names the action by its word alone | `action-named-after-the-record` `action-with-its-own-subject` `title-link-and-action` `the-keyboard-reaches-the-pages-controls` `the-action-takes-the-elements-words-once` `an-element-named-for-assistive-technology-is-not-missing` `a-closed-element-with-a-name-is-not-missing` `words-that-change-are-followed` `an-element-taken-out-gives-the-text-back` | `tabStops` |
-| shows the long name instead of the word | `action-named-after-the-record` `action-with-its-own-subject` | `actionWords` |
-| puts the action before the title | `action-named-after-the-record` `title-link-and-action` `narrow-screen-keeps-the-action` `words-that-change-are-followed` | `textInOrder` |
-| reaches the action before the title's link | `title-link-and-action` `narrow-screen-keeps-the-action` `the-keyboard-reaches-the-pages-controls` | `tabStops` |
+| names the action by its word alone | `action-named-after-the-record` | `tabStops` |
+| names the action by its word alone | `action-with-its-own-subject` | `tabStops` |
+| names the action by its word alone | `title-link-and-action` | `tabStops` |
+| names the action by its word alone | `address-set-later` | `tabStops` |
+| names the action by its word alone | `action-link-wins-over-action-href` | `tabStops` |
+| names the action by its word alone | `an-address-object-shows-its-origin-on-the-same-site` | `tabStops` |
+| names the action by its word alone | `another-site-shows-its-origin` | `tabStops` |
+| names the action by its word alone | `narrow-screen-keeps-the-action` | `tabStops` |
+| names the action by its word alone | `the-keyboard-reaches-the-pages-controls` | `tabStops` |
+| names the action by its word alone | `the-action-takes-the-elements-words-once` | `tabStops` |
+| names the action by its word alone | `the-keyboard-reaches-a-field` | `tabStops` |
+| names the action by its word alone | `an-element-named-for-assistive-technology-is-not-missing` | `tabStops` |
+| names the action by its word alone | `a-closed-element-with-a-name-is-not-missing` | `tabStops` |
+| names the action by its word alone | `words-that-change-are-followed` | `tabStops` |
+| names the action by its word alone | `an-element-taken-out-gives-the-text-back` | `tabStops` |
+| shows the long name instead of the word | `action-named-after-the-record` | `actionWords` |
+| shows the long name instead of the word | `action-with-its-own-subject` | `actionWords` |
+| puts the action before the title | `action-named-after-the-record` | `textInOrder` |
+| puts the action before the title | `title-link-and-action` | `textInOrder` |
+| puts the action before the title | `narrow-screen-keeps-the-action` | `textInOrder` |
+| puts the action before the title | `words-that-change-are-followed` | `textInOrder` |
+| reaches the action before the title's link | `title-link-and-action` | `tabStops` |
+| reaches the action before the title's link | `narrow-screen-keeps-the-action` | `tabStops` |
+| reaches the action before the title's link | `the-keyboard-reaches-the-pages-controls` | `tabStops` |
+| reaches the action before the title's link | `the-keyboard-reaches-a-field` | `tabStops` |
 | puts the action inside the title's link | `title-link-and-action` | `nested` `pressAction` |
-| makes the whole row press the action | `action-named-after-the-record` `title-link-and-action` `narrow-screen-keeps-the-action` | `pressRowSafe` |
-| lets the row's press area cover the action | `title-link-and-action` `narrow-screen-keeps-the-action` | `actionClear` `pressAction` |
+| makes the whole row press the action | `action-named-after-the-record` | `pressRowSafe` |
+| makes the whole row press the action | `title-link-and-action` | `pressRowSafe` |
+| makes the whole row press the action | `narrow-screen-keeps-the-action` | `pressRowSafe` |
+| lets the row's press area cover the action | `title-link-and-action` | `pressAction` `actionClear` |
+| lets the row's press area cover the action | `narrow-screen-keeps-the-action` | `actionClear` |
 | calls a yes or no unreadable | `yes-no-and-zero-note-lines` | `lines` |
 | drops a zero or a no | `yes-no-and-zero-note-lines` | `lines` |
 | puts the action before the state word | `title-link-and-action` | `textInOrder` |
-| falls back to the other address when one is refused | `refused-action-says-so` `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` |
-| takes action-href over actionLink | `action-link-wins-over-action-href` `the-link-object-comes-first-beside-an-element` | `pressAction` |
-| makes no link from a link object | `action-link-wins-over-action-href` | `tabStops` |
-| links a script address | `script-address-is-no-link` `script-link-object-is-no-link` `a-script-address-beside-an-element-is-no-link` | `tabStops` |
+| falls back to the other address when one is refused | `refused-action-says-so` | `tabStops` `saysRefused` `pressAction` |
+| falls back to the other address when one is refused | `refused-by-false-says-so` | `tabStops` `saysRefused` `pressAction` |
+| falls back to the other address when one is refused | `refused-by-attribute-says-so` | `tabStops` `saysRefused` `pressAction` |
+| falls back to the other address when one is refused | `refused-by-attribute-with-no-address` | `saysRefused` |
+| falls back to the other address when one is refused | `refusal-set-later` | `tabStops` `saysRefused` `pressAction` |
+| falls back to the other address when one is refused | `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` `pressAction` |
+| takes action-href over actionLink | `a-link-object-without-an-address-is-no-action` | `tabStops` `noText` |
+| takes action-href over actionLink | `action-link-wins-over-action-href` | `pressAction` |
+| takes action-href over actionLink | `the-link-object-comes-first-beside-an-element` | `pressAction` |
+| makes no link from a link object | `action-link-wins-over-action-href` | `tabStops` `pressAction` |
+| makes no link from a link object | `an-address-object-shows-its-origin-on-the-same-site` | `tabStops` `text` |
+| makes no link from a link object | `the-link-object-comes-first-beside-an-element` | `pressAction` |
+| links a script address | `script-address-is-no-link` | `tabStops` `pressAction` |
+| links a script address | `script-link-object-is-no-link` | `tabStops` `pressAction` |
+| links a script address | `mail-address-is-no-link` | `tabStops` `pressAction` |
+| links a script address | `data-address-is-no-link` | `tabStops` `pressAction` |
+| links a script address | `a-script-address-keeps-the-word-and-says-so` | `tabStops` `saysRefused` `pressAction` |
+| links a script address | `a-script-address-beside-an-element-is-no-link` | `tabStops` `pressAction` |
+| leads away without showing where | `an-address-object-shows-its-origin-on-the-same-site` | `text` |
 | leads away without showing where | `another-site-shows-its-origin` | `text` |
+| refuses another site | `an-address-object-shows-its-origin-on-the-same-site` | `tabStops` `text` |
 | refuses another site | `another-site-shows-its-origin` | `tabStops` `text` |
 | names the action piece as a link too | `action-named-after-the-record` | `actionPieces` |
 | hears the press on the action in a script on the row | `title-link-and-action` | `pressAction` |
 | follows the title from a script on the row | `title-link-and-action` | `rowPressIsLink` |
-| sends the action to the record | `action-named-after-the-record` `the-link-object-comes-first-beside-an-element` | `pressAction` |
-| makes a small press area | `action-named-after-the-record` `narrow-screen-keeps-the-action` | `actionBigEnough` |
-| draws a button that leads nowhere | `no-address-no-action` `no-word-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` `a-script-address-beside-an-element-is-no-link` `a-refused-action-beside-an-element-says-so` | `tabStops` |
-| shows the word without an address | `no-address-no-action` `absent-action-link-is-no-action` `a-link-object-without-an-address-is-no-action` | `noText` |
+| sends the action to the record | `action-named-after-the-record` | `pressAction` |
+| sends the action to the record | `title-link-and-action` | `pressAction` |
+| sends the action to the record | `address-set-later` | `pressAction` |
+| sends the action to the record | `action-link-wins-over-action-href` | `pressAction` |
+| sends the action to the record | `the-link-object-comes-first-beside-an-element` | `pressAction` |
+| makes a small press area | `action-named-after-the-record` | `actionBigEnough` |
+| makes a small press area | `narrow-screen-keeps-the-action` | `actionBigEnough` |
+| draws a button that leads nowhere | `no-address-no-action` | `tabStops` |
+| draws a button that leads nowhere | `absent-action-link-is-no-action` | `tabStops` |
+| draws a button that leads nowhere | `a-link-object-without-an-address-is-no-action` | `tabStops` |
+| draws a button that leads nowhere | `no-word-no-action` | `tabStops` |
+| draws a button that leads nowhere | `refused-action-says-so` | `tabStops` |
+| draws a button that leads nowhere | `refused-by-false-says-so` | `tabStops` |
+| draws a button that leads nowhere | `refused-by-attribute-says-so` | `tabStops` |
+| draws a button that leads nowhere | `refused-by-attribute-with-no-address` | `tabStops` |
+| draws a button that leads nowhere | `refusal-set-later` | `tabStops` |
+| draws a button that leads nowhere | `script-address-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `script-link-object-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `mail-address-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `data-address-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `a-script-address-keeps-the-word-and-says-so` | `tabStops` |
+| draws a button that leads nowhere | `an-address-with-a-user-name-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `a-script-address-beside-an-element-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `a-refused-action-beside-an-element-says-so` | `tabStops` |
+| shows the word without an address | `no-address-no-action` | `noText` |
+| shows the word without an address | `absent-action-link-is-no-action` | `noText` |
+| shows the word without an address | `a-link-object-without-an-address-is-no-action` | `noText` |
 | uses action-href when a link object gives no address | `a-link-object-without-an-address-is-no-action` | `tabStops` `noText` |
-| leaves a refused address clickable | `refused-action-says-so` `refused-by-false-says-so` `refused-by-attribute-says-so` `refusal-set-later` `script-address-is-no-link` `script-link-object-is-no-link` `mail-address-is-no-link` `data-address-is-no-link` `a-script-address-beside-an-element-is-no-link` `a-refused-action-beside-an-element-says-so` | `pressAction` |
-| blocks script addresses only | `mail-address-is-no-link` `data-address-is-no-link` | `tabStops` |
-| links a refused address | `refused-action-says-so` `a-refused-action-beside-an-element-says-so` | `tabStops` |
-| drops a refused action without a word | `refused-action-says-so` `refused-by-false-says-so` `refused-by-attribute-says-so` `refused-by-attribute-with-no-address` `refusal-set-later` `a-refused-action-beside-an-element-says-so` | `text` `saysRefused` |
-| does not know the attribute that refuses | `refused-by-attribute-says-so` `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` `pressAction` |
+| leaves a refused address clickable | `refused-action-says-so` | `pressAction` |
+| leaves a refused address clickable | `refused-by-false-says-so` | `pressAction` |
+| leaves a refused address clickable | `refused-by-attribute-says-so` | `pressAction` |
+| leaves a refused address clickable | `refused-by-attribute-with-no-address` | `pressAction` |
+| leaves a refused address clickable | `refusal-set-later` | `pressAction` |
+| leaves a refused address clickable | `script-address-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `script-link-object-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `mail-address-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `data-address-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `a-script-address-keeps-the-word-and-says-so` | `pressAction` |
+| leaves a refused address clickable | `an-address-with-a-user-name-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `a-script-address-beside-an-element-is-no-link` | `pressAction` |
+| leaves a refused address clickable | `a-refused-action-beside-an-element-says-so` | `pressAction` |
+| blocks script addresses only | `mail-address-is-no-link` | `tabStops` `pressAction` |
+| blocks script addresses only | `data-address-is-no-link` | `tabStops` `pressAction` |
+| links a refused address | `refused-action-says-so` | `tabStops` `saysRefused` `pressAction` |
+| links a refused address | `refused-by-false-says-so` | `tabStops` `saysRefused` `pressAction` |
+| links a refused address | `refused-by-attribute-says-so` | `tabStops` `saysRefused` `pressAction` |
+| links a refused address | `refused-by-attribute-with-no-address` | `tabStops` `saysRefused` `pressAction` |
+| links a refused address | `refusal-set-later` | `tabStops` `saysRefused` `pressAction` |
+| links a refused address | `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` `pressAction` |
+| drops a refused action without a word | `refused-action-says-so` | `text` `saysRefused` |
+| drops a refused action without a word | `refused-by-false-says-so` | `text` `saysRefused` |
+| drops a refused action without a word | `refused-by-attribute-says-so` | `text` `saysRefused` |
+| drops a refused action without a word | `refused-by-attribute-with-no-address` | `text` `saysRefused` |
+| drops a refused action without a word | `refusal-set-later` | `text` `saysRefused` |
+| drops a refused action without a word | `a-refused-action-beside-an-element-says-so` | `saysRefused` |
+| does not know the attribute that refuses | `refused-by-attribute-says-so` | `tabStops` `saysRefused` `pressAction` |
+| does not know the attribute that refuses | `refused-by-attribute-with-no-address` | `text` `saysRefused` |
+| does not know the attribute that refuses | `a-refused-action-beside-an-element-says-so` | `tabStops` `saysRefused` `pressAction` |
 | shows no refusal where there is no address | `refused-by-attribute-with-no-address` | `text` `saysRefused` |
-| draws a button for a refused action | `refused-by-attribute-with-no-address` `a-refused-action-beside-an-element-says-so` | `tabStops` `pressAction` |
-| keeps its first drawing when something is set later | `refusal-set-later` `address-set-later` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-refusal-that-comes-later-takes-the-element-out` | `tabStops` `saysRefused` `pressTitle` `pressAction` `noText` `notTold` `saysHidden` |
-| leaves the place of a hidden title blank | `a-hidden-title-has-no-link` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-hidden-title-shows-no-element` | `saysHidden` |
-| shows a hidden title | `a-hidden-title-has-no-link` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-hidden-title-shows-no-element` | `noText` `notTold` |
-| keeps the link of a hidden title | `a-hidden-title-has-no-link` `a-title-hidden-later-loses-its-link` | `tabStops` `pressTitle` |
+| draws a button for a refused action | `refused-action-says-so` | `tabStops` `pressAction` |
+| draws a button for a refused action | `refused-by-false-says-so` | `tabStops` `pressAction` |
+| draws a button for a refused action | `refused-by-attribute-says-so` | `tabStops` `pressAction` |
+| draws a button for a refused action | `refused-by-attribute-with-no-address` | `tabStops` `pressAction` |
+| draws a button for a refused action | `refusal-set-later` | `tabStops` `pressAction` |
+| draws a button for a refused action | `a-refused-action-beside-an-element-says-so` | `tabStops` `pressAction` |
+| keeps its first drawing when something is set later | `refusal-set-later` | `tabStops` `saysRefused` `pressAction` |
+| keeps its first drawing when something is set later | `address-set-later` | `tabStops` `pressAction` |
+| keeps its first drawing when something is set later | `hidden-title-set-later` | `noText` `notTold` `saysHidden` |
+| keeps its first drawing when something is set later | `a-title-hidden-later-loses-its-link` | `tabStops` `pressTitle` `noText` `saysHidden` |
+| keeps its first drawing when something is set later | `the-focus-stays-on-the-same-row-over-a-redraw` | `text` |
+| keeps its first drawing when something is set later | `a-refusal-that-comes-later-takes-the-element-out` | `elementsShown` `followed` `saysRefused` `warned` |
+| leaves the place of a hidden title blank | `a-hidden-title-has-no-link` | `saysHidden` |
+| leaves the place of a hidden title blank | `hidden-title-set-later` | `saysHidden` |
+| leaves the place of a hidden title blank | `a-title-hidden-later-loses-its-link` | `saysHidden` |
+| leaves the place of a hidden title blank | `a-hidden-title-shows-no-element` | `saysHidden` |
+| shows a hidden title | `a-hidden-title-has-no-link` | `noText` |
+| shows a hidden title | `hidden-title-set-later` | `noText` `notTold` |
+| shows a hidden title | `a-title-hidden-later-loses-its-link` | `noText` |
+| shows a hidden title | `a-hidden-title-shows-no-element` | `noText` `notTold` |
+| keeps the link of a hidden title | `a-hidden-title-has-no-link` | `tabStops` `pressTitle` |
+| keeps the link of a hidden title | `a-title-hidden-later-loses-its-link` | `tabStops` `pressTitle` |
 | keeps the link of a hidden title until the redraw | `a-title-hidden-later-loses-its-link` | `pressTitle` |
-| shows the title without its link | `title-link-and-action` `narrow-screen-keeps-the-action` `the-keyboard-reaches-the-pages-controls` | `tabStops` `pressTitle` |
-| names the action after a title that is hidden | `hidden-title-set-later` `a-hidden-title-shows-no-element` | `notTold` |
-| drops the action with a hidden title | `hidden-title-set-later` `a-hidden-title-shows-no-element` | `actionShown` |
-| takes away what is refused or hidden only with the redraw | `refusal-set-later` `hidden-title-set-later` `a-title-hidden-later-loses-its-link` `a-refusal-that-comes-later-takes-the-element-out` | `noText` `notTold` `pressTitle` `pressAction` `followed` |
-| takes false for no link given | `refused-by-false-says-so` | `tabStops` `saysRefused` |
+| keeps the link of a hidden title until the redraw | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `pressTitle` |
+| shows the title without its link | `title-link-and-action` | `tabStops` `pressTitle` |
+| shows the title without its link | `narrow-screen-keeps-the-action` | `tabStops` |
+| shows the title without its link | `the-keyboard-reaches-the-pages-controls` | `tabStops` |
+| shows the title without its link | `the-keyboard-reaches-a-field` | `tabStops` |
+| names the action after a title that is hidden | `hidden-title-set-later` | `notTold` |
+| names the action after a title that is hidden | `a-hidden-title-shows-no-element` | `notTold` |
+| drops the action with a hidden title | `hidden-title-set-later` | `actionShown` |
+| drops the action with a hidden title | `a-hidden-title-shows-no-element` | `actionShown` |
+| takes away what is refused or hidden only with the redraw | `refusal-set-later` | `pressAction` |
+| takes away what is refused or hidden only with the redraw | `hidden-title-set-later` | `noText` `notTold` |
+| takes away what is refused or hidden only with the redraw | `a-title-hidden-later-loses-its-link` | `pressTitle` `noText` |
+| takes away what is refused or hidden only with the redraw | `a-refusal-that-comes-later-takes-the-element-out` | `followed` |
+| takes false for no link given | `refused-by-false-says-so` | `tabStops` `saysRefused` `pressAction` |
+| takes false for no link given | `refusal-set-later` | `tabStops` `saysRefused` `pressAction` |
 | keeps one line on a narrow screen | `narrow-screen-keeps-the-action` | `sideScroll` |
-| hides the action on a narrow screen | `narrow-screen-keeps-the-action` | `actionShown` `tabStops` |
+| hides the action on a narrow screen | `narrow-screen-keeps-the-action` | `actionShown` `tabStops` `textInOrder` |
 | copies a badge into its place | `elements-in-the-four-places` | `elementsKept` |
 | shows the text beside the element | `elements-in-the-four-places` | `noText` |
-| places the elements as the page added them | `elements-in-the-four-places` | `elementsShown` `textInOrder` `toldInOrder` |
-| shows only the first element of a place | `two-elements-for-one-place` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `elementsShown` `textInOrder` |
+| places the elements as the page added them | `elements-in-the-four-places` | `elementsShown` `elementsKept` `textInOrder` `toldInOrder` |
+| shows only the first element of a place | `two-elements-for-one-place` | `elementsShown` `textInOrder` |
+| shows only the first element of a place | `a-mark-on-one-of-two-silent-elements-is-not-enough` | `elementsShown` |
 | reads a text of the page as markup | `a-text-of-markup-stays-text` | `text` `noElement` |
 | puts its link around the element | `a-link-beside-a-title-element-is-not-used` | `followed` `nested` |
 | drops the link beside an element without a warning | `a-link-beside-a-title-element-is-not-used` | `warned` |
 | reaches the elements after the action | `the-keyboard-reaches-the-pages-controls` | `tabStops` |
+| reaches the elements after the action | `the-keyboard-reaches-a-field` | `tabStops` |
 | lets the row's press area cover an element | `the-keyboard-reaches-the-pages-controls` | `elementsClear` |
+| lets the row's press area cover an element | `the-keyboard-reaches-a-field` | `elementsClear` |
 | says the words and the name of an element | `the-action-takes-the-elements-words-once` | `tabStops` |
-| leaves an element with nothing to say as it is | `an-element-with-nothing-to-say-is-missing` `a-closed-element-without-a-name-is-missing` `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` `a-title-is-no-decoration` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
-| says only of a title that it is missing | `a-state-element-with-nothing-to-say-is-missing` `a-mark-of-decoration-taken-away` `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `an-element-with-nothing-to-say-is-missing` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `a-state-element-with-nothing-to-say-is-missing` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `a-title-is-no-decoration` | `saysMissing` `warned` |
+| leaves an element with nothing to say as it is | `a-closed-element-without-a-name-is-missing` | `saysMissing` `warned` |
+| says only of a title that it is missing | `a-state-element-with-nothing-to-say-is-missing` | `saysMissing` `warned` |
+| says only of a title that it is missing | `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
+| says only of a title that it is missing | `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
 | calls an image with an empty alt missing | `an-image-with-an-empty-alt-is-decoration` | `saysMissing` `warned` |
-| calls a decoration missing | `a-decoration-needs-no-words` `an-image-with-an-empty-alt-is-decoration` | `saysMissing` `warned` |
-| takes out a decoration | `a-decoration-needs-no-words` `a-mark-on-one-of-two-silent-elements-is-not-enough` `an-image-with-an-empty-alt-is-decoration` | `elementsShown` |
+| calls a decoration missing | `a-decoration-needs-no-words` | `saysMissing` `warned` |
+| calls a decoration missing | `an-image-with-an-empty-alt-is-decoration` | `saysMissing` `warned` |
+| takes out a decoration | `a-decoration-needs-no-words` | `elementsShown` |
+| takes out a decoration | `an-image-with-an-empty-alt-is-decoration` | `elementsShown` |
+| takes out a decoration | `a-mark-on-one-of-two-silent-elements-is-not-enough` | `elementsShown` |
 | keeps quiet when the mark of decoration goes | `a-mark-of-decoration-taken-away` | `saysMissing` `warned` |
 | takes a title for decoration | `a-title-is-no-decoration` | `saysMissing` `warned` |
 | takes one mark of decoration for the whole place | `a-mark-on-one-of-two-silent-elements-is-not-enough` | `saysMissing` `warned` |
@@ -182,41 +452,893 @@ a button that leads nowhere.
 | shows a closed element where the link is refused | `a-closed-element-beside-a-refused-link-is-kept-out` | `elementsShown` `text` `warned` |
 | looks for a link only at the element itself | `an-element-that-holds-a-link-is-kept-out-too` | `elementsShown` `followed` `warned` |
 | calls an element without visible words missing | `an-element-named-for-assistive-technology-is-not-missing` | `saysMissing` `warned` |
-| calls an element it cannot read missing | `a-closed-element-with-a-name-is-not-missing` | `saysMissing` |
+| calls an element it cannot read missing | `a-closed-element-with-a-name-is-not-missing` | `saysMissing` `warned` |
 | shows an element beside a hidden entry | `a-hidden-title-shows-no-element` | `elementsShown` `noText` `notTold` |
 | hides such an element from sight only | `a-hidden-title-shows-no-element` | `notTold` |
 | does not warn about an element beside a hidden entry | `a-hidden-title-shows-no-element` | `warned` |
-| keeps the words it first read | `words-that-change-are-followed` | `tabStops` `textInOrder` |
+| keeps the words it first read | `words-that-change-are-followed` | `textInOrder` `tabStops` |
 | leaves the place empty when the element is taken out | `an-element-taken-out-gives-the-text-back` | `text` |
 | names the action without an element's name for assistive technology | `an-element-named-for-assistive-technology-is-not-missing` | `tabStops` |
-| takes out an element it cannot read | `a-closed-element-with-a-name-is-not-missing` `a-closed-element-without-a-name-is-missing` | `elementsShown` |
+| takes out an element it cannot read | `a-closed-element-with-a-name-is-not-missing` | `elementsShown` |
+| takes out an element it cannot read | `a-closed-element-without-a-name-is-missing` | `elementsShown` |
 | says nothing of a nameless element it cannot read | `a-closed-element-without-a-name-is-missing` | `saysMissing` `warned` |
-| shows an element with a link where the link is refused | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` | `elementsShown` `followed` |
-| drops the words of an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` | `text` |
-| does not say that the link beside an element is refused | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` | `saysRefused` |
-| does not warn about an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` | `warned` |
+| shows an element with a link where the link is refused | `a-refused-link-does-not-come-back-in-an-element` | `elementsShown` `followed` `warned` |
+| shows an element with a link where the link is refused | `a-refusal-that-comes-later-takes-the-element-out` | `elementsShown` `followed` `warned` |
+| shows an element with a link where the link is refused | `an-element-that-holds-a-link-is-kept-out-too` | `elementsShown` `followed` `warned` |
+| shows an element with a link where the link is refused | `a-closed-element-beside-a-refused-link-is-kept-out` | `elementsShown` `text` `warned` |
+| drops the words of an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` | `text` |
+| drops the words of an element whose link is refused | `a-refusal-that-comes-later-takes-the-element-out` | `text` |
+| drops the words of an element whose link is refused | `an-element-that-holds-a-link-is-kept-out-too` | `text` |
+| drops the words of an element whose link is refused | `a-closed-element-beside-a-refused-link-is-kept-out` | `text` |
+| does not say that the link beside an element is refused | `a-refused-link-does-not-come-back-in-an-element` | `saysRefused` |
+| does not say that the link beside an element is refused | `a-refusal-that-comes-later-takes-the-element-out` | `saysRefused` |
+| does not say that the link beside an element is refused | `an-element-that-holds-a-link-is-kept-out-too` | `saysRefused` |
+| does not say that the link beside an element is refused | `a-closed-element-beside-a-refused-link-is-kept-out` | `saysRefused` |
+| does not warn about an element whose link is refused | `a-refused-link-does-not-come-back-in-an-element` | `warned` |
+| does not warn about an element whose link is refused | `a-refusal-that-comes-later-takes-the-element-out` | `warned` |
+| does not warn about an element whose link is refused | `an-element-that-holds-a-link-is-kept-out-too` | `warned` |
+| does not warn about an element whose link is refused | `a-closed-element-beside-a-refused-link-is-kept-out` | `warned` |
 | warns about an element it cannot read although it has a name | `a-closed-element-with-a-name-is-not-missing` | `warned` |
 | says nothing at the place of a hidden element | `a-hidden-title-shows-no-element` | `saysHidden` |
-| does not see that an element was taken out | `an-element-taken-out-gives-the-text-back` | `elementsShown` `noText` `tabStops` |
+| does not see that an element was taken out | `an-element-taken-out-gives-the-text-back` | `elementsShown` `text` `noText` `tabStops` |
+| keeps the keyboard off a field | `the-keyboard-reaches-a-field` | `tabStops` |
+| loses the focus when the row draws again | `the-focus-stays-on-the-same-row-over-a-redraw` | `focusKept` |
+| drops the word of an address it will not link | `a-script-address-keeps-the-word-and-says-so` | `text` `saysRefused` |
+| drops the word of an address it will not link | `an-address-with-a-user-name-is-no-link` | `text` `saysRefused` |
+| links an address with a user name | `an-address-with-a-user-name-is-no-link` | `tabStops` `saysRefused` `pressAction` |
+| draws a button that leads nowhere | `an-address-with-a-password-alone-is-no-link` | `tabStops` |
+| leaves a refused address clickable | `an-address-with-a-password-alone-is-no-link` | `pressAction` |
+| drops the word of an address it will not link | `an-address-with-a-password-alone-is-no-link` | `text` `saysRefused` |
+| links an address with a user name | `an-address-with-a-password-alone-is-no-link` | `tabStops` `saysRefused` `pressAction` |
+| links an address with a password alone | `an-address-with-a-password-alone-is-no-link` | `tabStops` `saysRefused` `pressAction` |
+| draws a button that leads nowhere | `user-name-link-object-is-no-link` | `tabStops` |
+| leaves a refused address clickable | `user-name-link-object-is-no-link` | `pressAction` |
+| links an address with a user name | `user-name-link-object-is-no-link` | `tabStops` `pressAction` |
+| draws a button that leads nowhere | `password-only-link-object-is-no-link` | `tabStops` |
+| leaves a refused address clickable | `password-only-link-object-is-no-link` | `pressAction` |
+| links an address with a user name | `password-only-link-object-is-no-link` | `tabStops` `pressAction` |
+| links an address with a password alone | `password-only-link-object-is-no-link` | `tabStops` `pressAction` |
+| shows no origin for an address object on the same site | `an-address-object-shows-its-origin-on-the-same-site` | `text` |
+| draws a button that leads nowhere | `tile/a-value-with-hidden-true-has-no-link` | `tabStops` |
+| hides the value of a tile only where the reason is the word hidden | `tile/a-value-with-hidden-true-has-no-link` | `tabStops` `pressValue` `noText` `notTold` `saysHidden` |
+| links a hidden value | `tile/a-value-with-hidden-true-has-no-link` | `tabStops` `pressValue` |
+| takes the value away where a tile does not open | `tile/a-value-with-hidden-true-has-no-link` | `saysHidden` |
+| shows a hidden value | `tile/a-value-with-hidden-true-has-no-link` | `noText` `notTold` |
+| leaves the place of a hidden value blank | `tile/a-value-with-hidden-true-has-no-link` | `saysHidden` |
+| draws a button that leads nowhere | `tile/link-refused-comes-before-href` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-link-of-false-is-refused` | `tabStops` |
+| draws a button that leads nowhere | `tile/an-absent-link-is-no-link` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-script-address-is-refused` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-mail-address-is-refused` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-data-address-is-refused` | `tabStops` |
+| draws a button that leads nowhere | `tile/an-address-with-a-user-name-is-refused` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-missing-value-has-no-link` | `tabStops` |
+| draws a button that leads nowhere | `tile/an-unknown-value-has-no-link` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-hidden-value-has-no-link` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-zero-without-a-link` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-tile-without-a-link-looks-like-none` | `tabStops` |
+| draws a button that leads nowhere | `tile/an-address-set-later` | `tabStopsBefore` |
+| draws a button that leads nowhere | `tile/an-address-taken-away-later` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-refusal-set-later` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-link-of-false-set-later` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-value-hidden-later` | `tabStops` |
+| draws a button that leads nowhere | `tile/the-focus-leaves-a-refused-link` | `tabStops` |
+| draws a button that leads nowhere | `tile/the-focus-leaves-a-link-taken-away` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-refused-value-link-leaves-a-link-in-the-note` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-link-in-the-note-where-the-value-opens-nothing` | `tabStops` |
+| links a refused address | `tile/link-refused-comes-before-href` | `tabStops` `pressValue` `saysRefused` |
+| links a refused address | `tile/a-link-of-false-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| links a refused address | `tile/a-refusal-set-later` | `tabStops` `pressValue` `saysRefused` |
+| links a refused address | `tile/a-link-of-false-set-later` | `tabStops` `pressValue` `saysRefused` |
+| links a refused address | `tile/the-focus-leaves-a-refused-link` | `focusOn` `tabStops` |
+| links a refused address | `tile/a-refused-value-link-leaves-a-link-in-the-note` | `saysRefused` `tabStops` |
+| drops a refused action without a word | `tile/link-refused-comes-before-href` | `saysRefused` |
+| drops a refused action without a word | `tile/a-link-of-false-is-refused` | `saysRefused` |
+| drops a refused action without a word | `tile/a-refusal-set-later` | `saysRefused` |
+| drops a refused action without a word | `tile/a-link-of-false-set-later` | `saysRefused` |
+| drops a refused action without a word | `tile/a-refused-value-link-leaves-a-link-in-the-note` | `saysRefused` |
+| falls back to the other address when one is refused | `tile/link-refused-comes-before-href` | `tabStops` `pressValue` `saysRefused` |
+| falls back to the other address when one is refused | `tile/a-link-of-false-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| falls back to the other address when one is refused | `tile/a-refusal-set-later` | `tabStops` `pressValue` `saysRefused` |
+| falls back to the other address when one is refused | `tile/the-focus-leaves-a-refused-link` | `focusOn` `tabStops` |
+| falls back to the other address when one is refused | `tile/a-refused-value-link-leaves-a-link-in-the-note` | `saysRefused` `tabStops` |
+| links a script address | `tile/a-script-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| links a script address | `tile/a-mail-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| links a script address | `tile/a-data-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| links a script address | `tile/a-link-object-with-a-script-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| leads away without showing where | `tile/another-origin-is-seen-and-read` | `text` `toldInOrder` |
+| leads away without showing where | `tile/a-flagged-link-says-so` | `text` |
+| refuses another site | `tile/another-origin-is-seen-and-read` | `tabStops` `pressValue` `text` `toldInOrder` |
+| refuses another site | `tile/a-flagged-link-says-so` | `tabStops` `text` `saysWarning` |
+| takes false for no link given | `tile/a-link-of-false-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| takes false for no link given | `tile/a-link-of-false-set-later` | `saysRefused` |
+| leaves a refused address clickable | `tile/link-refused-comes-before-href` | `pressValue` |
+| leaves a refused address clickable | `tile/a-link-of-false-is-refused` | `pressValue` |
+| leaves a refused address clickable | `tile/a-script-address-is-refused` | `pressValue` |
+| leaves a refused address clickable | `tile/a-mail-address-is-refused` | `pressValue` |
+| leaves a refused address clickable | `tile/a-data-address-is-refused` | `pressValue` |
+| leaves a refused address clickable | `tile/an-address-with-a-user-name-is-refused` | `pressValue` |
+| leaves a refused address clickable | `tile/a-refusal-set-later` | `pressValue` |
+| leaves a refused address clickable | `tile/a-link-of-false-set-later` | `pressValue` |
+| leaves a refused address clickable | `tile/a-link-object-with-a-script-address-is-refused` | `pressValue` |
+| leaves a refused address clickable | `tile/a-link-object-with-a-user-name-is-refused` | `pressValue` |
+| blocks script addresses only | `tile/a-mail-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| blocks script addresses only | `tile/a-data-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| does not know the attribute that refuses | `tile/link-refused-comes-before-href` | `tabStops` `pressValue` `saysRefused` |
+| does not know the attribute that refuses | `tile/a-refusal-set-later` | `tabStops` `pressValue` `saysRefused` |
+| does not know the attribute that refuses | `tile/the-focus-leaves-a-refused-link` | `focusOn` `tabStops` |
+| does not know the attribute that refuses | `tile/a-refused-value-link-leaves-a-link-in-the-note` | `saysRefused` `tabStops` |
+| keeps its first drawing when something is set later | `tile/an-address-set-later` | `tabStops` `pressValue` |
+| keeps its first drawing when something is set later | `tile/an-address-taken-away-later` | `tabStops` `pressValue` `looksOpen` `looksOpenUncoloured` |
+| keeps its first drawing when something is set later | `tile/a-refusal-set-later` | `tabStops` `pressValue` `saysRefused` |
+| keeps its first drawing when something is set later | `tile/a-link-of-false-set-later` | `tabStops` `pressValue` `saysRefused` |
+| keeps its first drawing when something is set later | `tile/a-value-hidden-later` | `tabStops` `pressValue` `noText` `notTold` `saysHidden` |
+| keeps its first drawing when something is set later | `tile/the-focus-stays-on-the-same-link-over-a-redraw` | `text` |
+| keeps its first drawing when something is set later | `tile/the-focus-leaves-a-refused-link` | `focusOn` `tabStops` |
+| keeps its first drawing when something is set later | `tile/the-focus-leaves-a-link-taken-away` | `focusOn` `tabStops` |
+| takes away what is refused or hidden only with the redraw | `tile/a-refusal-set-later` | `pressValue` |
+| takes away what is refused or hidden only with the redraw | `tile/a-link-of-false-set-later` | `pressValue` |
+| takes away what is refused or hidden only with the redraw | `tile/a-value-hidden-later` | `pressValue` `noText` `notTold` |
+| takes away what is refused or hidden only with the redraw | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `pressTitle` |
+| takes away what is refused or hidden only with the redraw | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `noText` `notTold` `pressTitle` |
+| copies a badge into its place | `tile/an-element-in-the-note` | `elementsKept` |
+| copies a badge into its place | `tile/a-hidden-value-leaves-the-note-element` | `elementsKept` |
+| shows the text beside the element | `tile/an-element-in-the-note` | `noText` |
+| shows only the first element of a place | `tile/two-elements-in-the-note-in-order` | `elementsShown` `textInOrder` |
+| reads a text of the page as markup | `tile/markup-in-label-and-value-stays-text` | `tabStops` `text` `noElement` |
+| leaves an element with nothing to say as it is | `tile/a-note-element-with-nothing-to-say-is-missing` | `saysMissing` `warned` |
+| says only of a title that it is missing | `tile/a-note-element-with-nothing-to-say-is-missing` | `saysMissing` `warned` |
+| links an address with a user name | `tile/an-address-with-a-user-name-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| links an address with a user name | `tile/a-link-object-with-a-user-name-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| makes no link in a tile | `tile/a-tile-opens-by-href` | `tabStops` `pressValue` |
+| makes no link in a tile | `tile/a-link-object-opens` | `tabStops` `pressValue` |
+| makes no link in a tile | `tile/a-link-as-a-text-opens` | `tabStops` `pressValue` |
+| makes no link in a tile | `tile/link-comes-before-link-refused-and-href` | `tabStops` `pressValue` |
+| makes no link in a tile | `tile/another-origin-is-seen-and-read` | `tabStops` `pressValue` |
+| makes no link in a tile | `tile/a-flagged-link-says-so` | `tabStops` |
+| makes no link in a tile | `tile/the-name-takes-the-whole-value` | `tabStops` |
+| makes no link in a tile | `tile/a-value-with-a-unit` | `tabStops` |
+| makes no link in a tile | `tile/the-tone-word-comes-last` | `nameWithTone` |
+| makes no link in a tile | `tile/partial-count-and-note-stand-outside-the-link` | `tabStops` |
+| makes no link in a tile | `tile/a-zero-opens-when-the-page-gives-a-link` | `tabStops` `pressValue` |
+| makes no link in a tile | `tile/presses-on-a-tile-follow-its-link-or-nothing` | `pressValue` |
+| makes no link in a tile | `tile/a-link-in-the-note-is-pressed-as-itself` | `tabStops` |
+| makes no link in a tile | `tile/a-tile-that-opens-is-told-apart` | `looksOpen` `looksOpenUncoloured` `tabStops` |
+| makes no link in a tile | `tile/an-address-set-later` | `tabStops` `pressValue` |
+| makes no link in a tile | `tile/an-address-taken-away-later` | `looksOpenBefore` `tabStopsBefore` `tabStops` `looksOpen` `looksOpenUncoloured` |
+| makes no link in a tile | `tile/a-refusal-set-later` | `tabStopsBefore` |
+| makes no link in a tile | `tile/a-link-of-false-set-later` | `tabStopsBefore` |
+| makes no link in a tile | `tile/a-value-hidden-later` | `tabStopsBefore` |
+| makes no link in a tile | `tile/the-focus-stays-on-the-same-link-over-a-redraw` | `focusBefore` `focusOn` |
+| makes no link in a tile | `tile/the-focus-leaves-a-refused-link` | `focusBefore` `tabStops` |
+| makes no link in a tile | `tile/the-focus-leaves-a-link-taken-away` | `focusBefore` `tabStops` |
+| makes no link in a tile | `tile/markup-in-label-and-value-stays-text` | `tabStops` |
+| names the link of a tile by its value alone | `tile/a-tile-opens-by-href` | `tabStops` |
+| names the link of a tile by its value alone | `tile/a-link-object-opens` | `tabStops` |
+| names the link of a tile by its value alone | `tile/a-link-as-a-text-opens` | `tabStops` |
+| names the link of a tile by its value alone | `tile/link-comes-before-link-refused-and-href` | `tabStops` |
+| names the link of a tile by its value alone | `tile/another-origin-is-seen-and-read` | `tabStops` |
+| names the link of a tile by its value alone | `tile/a-flagged-link-says-so` | `tabStops` |
+| names the link of a tile by its value alone | `tile/the-name-takes-the-whole-value` | `tabStops` |
+| names the link of a tile by its value alone | `tile/a-value-with-a-unit` | `tabStops` |
+| names the link of a tile by its value alone | `tile/the-tone-word-comes-last` | `nameWithTone` |
+| names the link of a tile by its value alone | `tile/a-missing-label-is-said-in-the-name` | `nameLead` `nameTail` |
+| names the link of a tile by its value alone | `tile/partial-count-and-note-stand-outside-the-link` | `tabStops` |
+| names the link of a tile by its value alone | `tile/a-zero-opens-when-the-page-gives-a-link` | `tabStops` |
+| names the link of a tile by its value alone | `tile/a-link-in-the-note-is-pressed-as-itself` | `tabStops` |
+| names the link of a tile by its value alone | `tile/a-tile-that-opens-is-told-apart` | `tabStops` |
+| names the link of a tile by its value alone | `tile/an-address-set-later` | `tabStops` |
+| names the link of a tile by its value alone | `tile/an-address-taken-away-later` | `tabStopsBefore` `tabStops` |
+| names the link of a tile by its value alone | `tile/a-refusal-set-later` | `tabStopsBefore` |
+| names the link of a tile by its value alone | `tile/a-link-of-false-set-later` | `tabStopsBefore` |
+| names the link of a tile by its value alone | `tile/a-value-hidden-later` | `tabStopsBefore` |
+| names the link of a tile by its value alone | `tile/the-focus-leaves-a-refused-link` | `tabStops` |
+| names the link of a tile by its value alone | `tile/the-focus-leaves-a-link-taken-away` | `tabStops` |
+| names the link of a tile by its value alone | `tile/markup-in-label-and-value-stays-text` | `tabStops` |
+| names the link of a tile by its label alone | `tile/a-tile-opens-by-href` | `tabStops` |
+| names the link of a tile by its label alone | `tile/a-link-object-opens` | `tabStops` |
+| names the link of a tile by its label alone | `tile/a-link-as-a-text-opens` | `tabStops` |
+| names the link of a tile by its label alone | `tile/link-comes-before-link-refused-and-href` | `tabStops` |
+| names the link of a tile by its label alone | `tile/another-origin-is-seen-and-read` | `tabStops` |
+| names the link of a tile by its label alone | `tile/a-flagged-link-says-so` | `tabStops` |
+| names the link of a tile by its label alone | `tile/the-name-takes-the-whole-value` | `tabStops` |
+| names the link of a tile by its label alone | `tile/a-value-with-a-unit` | `tabStops` |
+| names the link of a tile by its label alone | `tile/the-tone-word-comes-last` | `nameWithTone` |
+| names the link of a tile by its label alone | `tile/a-missing-label-is-said-in-the-name` | `nameLead` `nameTail` |
+| names the link of a tile by its label alone | `tile/partial-count-and-note-stand-outside-the-link` | `tabStops` |
+| names the link of a tile by its label alone | `tile/a-zero-opens-when-the-page-gives-a-link` | `tabStops` |
+| names the link of a tile by its label alone | `tile/a-link-in-the-note-is-pressed-as-itself` | `tabStops` |
+| names the link of a tile by its label alone | `tile/a-tile-that-opens-is-told-apart` | `tabStops` |
+| names the link of a tile by its label alone | `tile/an-address-set-later` | `tabStops` |
+| names the link of a tile by its label alone | `tile/an-address-taken-away-later` | `tabStopsBefore` `tabStops` |
+| names the link of a tile by its label alone | `tile/a-refusal-set-later` | `tabStopsBefore` |
+| names the link of a tile by its label alone | `tile/a-link-of-false-set-later` | `tabStopsBefore` |
+| names the link of a tile by its label alone | `tile/a-value-hidden-later` | `tabStopsBefore` |
+| names the link of a tile by its label alone | `tile/the-focus-leaves-a-refused-link` | `tabStops` |
+| names the link of a tile by its label alone | `tile/the-focus-leaves-a-link-taken-away` | `tabStops` |
+| names the link of a tile by its label alone | `tile/markup-in-label-and-value-stays-text` | `tabStops` |
+| takes the partial count and the note into the name of the link | `tile/partial-count-and-note-stand-outside-the-link` | `tabStops` |
+| takes the partial count and the note into the name of the link | `tile/a-link-in-the-note-is-pressed-as-itself` | `tabStops` |
+| leaves the tone word out of the name of the link | `tile/the-tone-word-comes-last` | `nameWithTone` |
+| puts the tone word before the label | `tile/the-tone-word-comes-last` | `nameWithTone` |
+| leaves a missing label out of the name of the link | `tile/a-missing-label-is-said-in-the-name` | `nameLead` `nameTail` |
+| links a missing value | `tile/a-missing-value-has-no-link` | `tabStops` `pressValue` |
+| links a missing value | `tile/an-unknown-value-has-no-link` | `tabStops` `pressValue` |
+| links a hidden value | `tile/a-hidden-value-has-no-link` | `tabStops` `pressValue` |
+| links a hidden value | `tile/a-value-hidden-later` | `tabStops` `pressValue` |
+| takes a zero for a missing value | `tile/a-zero-opens-when-the-page-gives-a-link` | `tabStops` `pressValue` |
+| takes a zero for a missing value | `tile/a-zero-without-a-link` | `text` |
+| does not say that a tile lacks something | `tile/a-missing-label-is-said-in-the-name` | `nameLead` `saysMissing` |
+| does not say that a tile lacks something | `tile/a-missing-value-has-no-link` | `saysMissing` |
+| does not say that a tile lacks something | `tile/an-unknown-value-has-no-link` | `saysMissing` |
+| takes href over link in a tile | `tile/link-comes-before-link-refused-and-href` | `tabStops` `pressValue` `saysRefused` |
+| takes href over link in a tile | `tile/a-link-of-false-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| takes href over link in a tile | `tile/an-absent-link-is-no-link` | `tabStops` `pressValue` |
+| takes link-refused over link in a tile | `tile/link-comes-before-link-refused-and-href` | `tabStops` `pressValue` `saysRefused` |
+| takes an absent link for href | `tile/an-absent-link-is-no-link` | `tabStops` `pressValue` |
+| follows the link of a tile from a script | `tile/a-tile-opens-by-href` | `tilePressIsLink` |
+| follows the link of a tile from a script | `tile/presses-on-a-tile-follow-its-link-or-nothing` | `tilePressIsLink` |
+| follows another tile from a press on a tile | `tile/a-tile-opens-by-href` | `pressTileSafe` |
+| follows another tile from a press on a tile | `tile/presses-on-a-tile-follow-its-link-or-nothing` | `pressTileSafe` |
+| follows another tile from a press on a tile | `tile/a-link-in-the-note-is-pressed-as-itself` | `pressTileSafe` |
+| does not follow a press on the value | `tile/a-tile-opens-by-href` | `pressValue` |
+| does not follow a press on the value | `tile/a-link-object-opens` | `pressValue` |
+| does not follow a press on the value | `tile/a-link-as-a-text-opens` | `pressValue` |
+| does not follow a press on the value | `tile/link-comes-before-link-refused-and-href` | `pressValue` |
+| does not follow a press on the value | `tile/another-origin-is-seen-and-read` | `pressValue` |
+| does not follow a press on the value | `tile/a-zero-opens-when-the-page-gives-a-link` | `pressValue` |
+| does not follow a press on the value | `tile/presses-on-a-tile-follow-its-link-or-nothing` | `pressValue` |
+| does not follow a press on the value | `tile/an-address-set-later` | `pressValue` |
+| makes a small link in a tile | `tile/a-tile-opens-by-href` | `linkBigEnough` |
+| makes a small link in a tile | `tile/presses-on-a-tile-follow-its-link-or-nothing` | `linkBigEnough` |
+| marks a tile that opens by colour alone | `tile/a-tile-that-opens-is-told-apart` | `looksOpenUncoloured` |
+| puts the link around the whole tile | `tile/partial-count-and-note-stand-outside-the-link` | `tabStops` |
+| puts the link around the whole tile | `tile/a-link-in-the-note-is-pressed-as-itself` | `tabStops` `nested` |
+| covers the page's link with the tile's link | `tile/a-link-in-the-note-is-pressed-as-itself` | `followed` `elementsClear` |
+| reaches the note's controls before the value's link | `tile/a-link-in-the-note-is-pressed-as-itself` | `tabStops` |
+| hides the note element with a hidden value | `tile/a-hidden-value-leaves-the-note-element` | `elementsShown` `elementsKept` |
+| keeps a link in the note out where the value is refused | `tile/a-refused-value-link-leaves-a-link-in-the-note` | `elementsShown` `followed` `tabStops` |
+| warns about a link in the note where the value is refused | `tile/a-refused-value-link-leaves-a-link-in-the-note` | `warned` |
+| moves the focus to another link when the link goes | `tile/the-focus-leaves-a-refused-link` | `focusOn` |
+| moves the focus to another link when the link goes | `tile/the-focus-leaves-a-link-taken-away` | `focusOn` |
+| loses the focus to the top of the page when the link goes | `tile/the-focus-leaves-a-refused-link` | `focusOn` |
+| loses the focus to the top of the page when the link goes | `tile/the-focus-leaves-a-link-taken-away` | `focusOn` |
+| loses the focus when a tile draws again | `tile/the-focus-stays-on-the-same-link-over-a-redraw` | `focusOn` |
+| moves the focus to the first link when a tile draws again | `tile/the-focus-stays-on-the-same-link-over-a-redraw` | `focusOn` |
+| does not warn that a tile link names another address | `tile/a-flagged-link-says-so` | `saysWarning` |
+| says where a tile leads to the eye only | `tile/another-origin-is-seen-and-read` | `toldInOrder` |
+| shows the partial count after the note | `tile/partial-count-and-note-stand-outside-the-link` | `textInOrder` `toldInOrder` |
+| says a link is refused where it is not | `tile/a-tile-opens-by-href` | `saysRefused` |
+| says a link is refused where it is not | `tile/link-comes-before-link-refused-and-href` | `saysRefused` |
+| says a link is refused where it is not | `tile/an-absent-link-is-no-link` | `saysRefused` |
+| takes the value away where a tile does not open | `tile/link-refused-comes-before-href` | `text` |
+| takes the value away where a tile does not open | `tile/a-link-of-false-is-refused` | `text` |
+| takes the value away where a tile does not open | `tile/an-absent-link-is-no-link` | `text` |
+| takes the value away where a tile does not open | `tile/a-script-address-is-refused` | `text` |
+| takes the value away where a tile does not open | `tile/a-mail-address-is-refused` | `text` |
+| takes the value away where a tile does not open | `tile/a-data-address-is-refused` | `text` |
+| takes the value away where a tile does not open | `tile/an-address-with-a-user-name-is-refused` | `text` |
+| takes the value away where a tile does not open | `tile/a-hidden-value-has-no-link` | `saysHidden` |
+| takes the value away where a tile does not open | `tile/a-zero-without-a-link` | `text` |
+| takes the value away where a tile does not open | `tile/a-value-hidden-later` | `saysHidden` |
+| takes the value away where a tile does not open | `tile/an-element-in-the-note` | `textInOrder` |
+| takes the value away where a tile does not open | `tile/a-hidden-value-leaves-the-note-element` | `saysHidden` |
+| takes the value away where a tile does not open | `tile/a-link-object-with-a-script-address-is-refused` | `text` |
+| takes the value away where a tile does not open | `tile/a-link-object-with-a-user-name-is-refused` | `text` |
+| shows a hidden value | `tile/a-hidden-value-has-no-link` | `noText` `notTold` |
+| shows a hidden value | `tile/a-value-hidden-later` | `noText` `notTold` |
+| shows a hidden value | `tile/a-hidden-value-leaves-the-note-element` | `noText` |
+| leaves the place of a hidden value blank | `tile/a-hidden-value-has-no-link` | `saysHidden` |
+| leaves the place of a hidden value blank | `tile/a-value-hidden-later` | `saysHidden` |
+| leaves the place of a hidden value blank | `tile/a-hidden-value-leaves-the-note-element` | `saysHidden` |
+| links a zero that has no address | `tile/a-zero-without-a-link` | `tabStops` `pressValue` |
+| leaves out the element in the note | `tile/a-link-in-the-note-is-pressed-as-itself` | `tabStops` `followed` `elementsKept` |
+| leaves out the element in the note | `tile/an-element-in-the-note` | `elementsShown` `elementsKept` `noText` `textInOrder` |
+| leaves out the element in the note | `tile/two-elements-in-the-note-in-order` | `elementsShown` `textInOrder` |
+| leaves out the element in the note | `tile/a-hidden-value-leaves-the-note-element` | `elementsShown` `elementsKept` |
+| leaves out the element in the note | `tile/a-refused-value-link-leaves-a-link-in-the-note` | `elementsShown` `followed` `tabStops` |
+| leaves out the element in the note | `tile/a-link-in-the-note-where-the-value-opens-nothing` | `followed` `tabStops` |
+| warns about an element beside a hidden value | `tile/a-hidden-value-leaves-the-note-element` | `warned` |
+| keeps a link in the note out where the value has no link | `tile/a-refused-value-link-leaves-a-link-in-the-note` | `elementsShown` `followed` `tabStops` |
+| keeps a link in the note out where the value has no link | `tile/a-link-in-the-note-where-the-value-opens-nothing` | `followed` `tabStops` |
+| puts a link around the tile to where its note leads | `tile/a-link-in-the-note-where-the-value-opens-nothing` | `pressValue` `tabStops` `nested` |
+| does not know the attribute that refuses | `current/a-refused-title-link-marks-the-row` | `currentAt` |
+| does not know the attribute that refuses | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAt` `pressTitle` |
+| keeps its first drawing when something is set later | `current/current-given-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| keeps its first drawing when something is set later | `current/current-taken-away-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| keeps its first drawing when something is set later | `current/current-moved-to-another-row` | `currentAt` `looksCurrent` `looksCurrentUncoloured` |
+| keeps its first drawing when something is set later | `current/a-link-that-comes-later-takes-the-mark` | `currentAt` |
+| keeps its first drawing when something is set later | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `currentAt` |
+| keeps its first drawing when something is set later | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAt` `pressTitle` |
+| keeps its first drawing when something is set later | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAt` `saysHidden` `noText` `notTold` `pressTitle` |
+| keeps its first drawing when something is set later | `current/a-second-current-row-that-comes-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `warned` |
+| leaves the place of a hidden title blank | `current/a-current-row-with-a-hidden-title` | `saysHidden` |
+| leaves the place of a hidden title blank | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `saysHidden` |
+| keeps the link of a hidden title | `current/a-current-row-with-a-hidden-title` | `currentAt` |
+| keeps the link of a hidden title | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAt` `pressTitle` |
+| shows the title without its link | `current/a-current-row-is-marked-on-its-link` | `currentAt` |
+| shows the title without its link | `current/the-action-link-is-not-marked` | `currentAt` |
+| shows the title without its link | `current/current-given-later` | `currentAt` |
+| shows the title without its link | `current/current-taken-away-later` | `currentAtBefore` |
+| shows the title without its link | `current/current-moved-to-another-row` | `currentAtBefore` `currentAt` |
+| shows the title without its link | `current/a-link-that-comes-later-takes-the-mark` | `currentAt` |
+| shows the title without its link | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `currentAtBefore` |
+| shows the title without its link | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAtBefore` |
+| shows the title without its link | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAtBefore` |
+| shows the title without its link | `current/two-current-rows-are-both-shown` | `currentAt` |
+| shows the title without its link | `current/a-second-current-row-that-comes-later` | `currentAtBefore` `currentAt` |
+| loses the focus when the row draws again | `current/current-taken-away-later` | `focusOn` |
+| does not read current | `current/a-current-row-is-marked-on-its-link` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/the-action-link-is-not-marked` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/a-current-row-without-a-link` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/without-a-title-link-the-row-is-marked-and-not-the-action` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/a-refused-title-link-marks-the-row` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/a-title-element-is-left-as-it-is` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/a-current-row-with-a-hidden-title` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/current-given-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/current-taken-away-later` | `currentAtBefore` |
+| does not read current | `current/current-moved-to-another-row` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/a-link-that-comes-later-takes-the-mark` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/two-current-rows-are-both-shown` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/a-second-current-row-that-comes-later` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not follow a current that comes later | `current/current-given-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not follow a current that comes later | `current/current-moved-to-another-row` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not follow a current that comes later | `current/a-second-current-row-that-comes-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| keeps the mark when current is taken away | `current/current-taken-away-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| keeps the mark when current is taken away | `current/current-moved-to-another-row` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/a-current-row-is-marked-on-its-link` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/the-action-link-is-not-marked` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/a-current-row-without-a-link` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/without-a-title-link-the-row-is-marked-and-not-the-action` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/a-refused-title-link-marks-the-row` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/a-title-element-is-left-as-it-is` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/a-current-row-with-a-hidden-title` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/current-given-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/current-taken-away-later` | `currentAtBefore` |
+| marks every row as current | `current/current-moved-to-another-row` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/a-link-that-comes-later-takes-the-mark` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/two-current-rows-are-both-shown` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/a-second-current-row-that-comes-later` | `currentAtBefore` |
+| marks only the first of two current rows | `current/two-current-rows-are-both-shown` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks only the first of two current rows | `current/a-second-current-row-that-comes-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks the row instead of the title's link | `current/a-current-row-is-marked-on-its-link` | `currentAt` |
+| marks the row instead of the title's link | `current/the-action-link-is-not-marked` | `currentAt` |
+| marks the row instead of the title's link | `current/current-given-later` | `currentAt` |
+| marks the row instead of the title's link | `current/current-taken-away-later` | `currentAtBefore` |
+| marks the row instead of the title's link | `current/current-moved-to-another-row` | `currentAtBefore` `currentAt` |
+| marks the row instead of the title's link | `current/a-link-that-comes-later-takes-the-mark` | `currentAt` |
+| marks the row instead of the title's link | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `currentAtBefore` |
+| marks the row instead of the title's link | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAtBefore` |
+| marks the row instead of the title's link | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAtBefore` |
+| marks the row instead of the title's link | `current/two-current-rows-are-both-shown` | `currentAt` |
+| marks the row instead of the title's link | `current/a-second-current-row-that-comes-later` | `currentAtBefore` `currentAt` |
+| marks the row beside the title's link | `current/a-current-row-is-marked-on-its-link` | `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/the-action-link-is-not-marked` | `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/current-given-later` | `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/current-taken-away-later` | `currentAtBefore` |
+| marks the row beside the title's link | `current/current-moved-to-another-row` | `currentAtBefore` `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/a-link-that-comes-later-takes-the-mark` | `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `currentAtBefore` |
+| marks the row beside the title's link | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAtBefore` |
+| marks the row beside the title's link | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAtBefore` |
+| marks the row beside the title's link | `current/two-current-rows-are-both-shown` | `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/a-second-current-row-that-comes-later` | `currentAtBefore` `currentAt` `currentValues` |
+| marks the action's link too | `current/the-action-link-is-not-marked` | `currentAt` `currentValues` |
+| marks the action's link too | `current/without-a-title-link-the-row-is-marked-and-not-the-action` | `currentAt` `currentValues` |
+| marks the action where the title has no link | `current/without-a-title-link-the-row-is-marked-and-not-the-action` | `currentAt` |
+| marks nothing where the title has no link | `current/a-current-row-without-a-link` | `currentAt` `currentValues` |
+| marks nothing where the title has no link | `current/without-a-title-link-the-row-is-marked-and-not-the-action` | `currentAt` `currentValues` |
+| marks nothing where the title has no link | `current/a-refused-title-link-marks-the-row` | `currentAt` `currentValues` |
+| marks nothing where the title has no link | `current/a-title-element-is-left-as-it-is` | `currentAt` `currentValues` |
+| marks nothing where the title has no link | `current/a-current-row-with-a-hidden-title` | `currentAt` `currentValues` |
+| marks nothing where the title has no link | `current/a-link-that-comes-later-takes-the-mark` | `currentAtBefore` |
+| marks nothing where the title has no link | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `currentAt` `currentValues` |
+| marks nothing where the title has no link | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAt` `currentValues` |
+| marks nothing where the title has no link | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAt` `currentValues` |
+| puts the mark on the page's title element | `current/a-title-element-is-left-as-it-is` | `currentAt` `elementsKept` |
+| decides where the mark goes by the address it was given | `current/a-refused-title-link-marks-the-row` | `currentAt` `currentValues` |
+| decides where the mark goes by the address it was given | `current/a-current-row-with-a-hidden-title` | `currentAt` `currentValues` |
+| decides where the mark goes by the address it was given | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAt` `currentValues` |
+| decides where the mark goes by the address it was given | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAt` `currentValues` |
+| leaves the mark where it first stood | `current/a-link-that-comes-later-takes-the-mark` | `currentAt` |
+| leaves the mark where it first stood | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `currentAt` `currentValues` |
+| leaves the mark where it first stood | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentAt` `currentValues` |
+| leaves the mark where it first stood | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentAt` `currentValues` |
+| keeps the row marked beside a link that comes later | `current/a-link-that-comes-later-takes-the-mark` | `currentAt` `currentValues` |
+| calls the current row the current page | `current/a-current-row-is-marked-on-its-link` | `currentValues` |
+| calls the current row the current page | `current/the-action-link-is-not-marked` | `currentValues` |
+| calls the current row the current page | `current/a-current-row-without-a-link` | `currentValues` |
+| calls the current row the current page | `current/without-a-title-link-the-row-is-marked-and-not-the-action` | `currentValues` |
+| calls the current row the current page | `current/a-refused-title-link-marks-the-row` | `currentValues` |
+| calls the current row the current page | `current/a-title-element-is-left-as-it-is` | `currentValues` |
+| calls the current row the current page | `current/a-current-row-with-a-hidden-title` | `currentValues` |
+| calls the current row the current page | `current/current-given-later` | `currentValues` |
+| calls the current row the current page | `current/current-moved-to-another-row` | `currentValues` |
+| calls the current row the current page | `current/a-link-that-comes-later-takes-the-mark` | `currentValues` |
+| calls the current row the current page | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `currentValues` |
+| calls the current row the current page | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `currentValues` |
+| calls the current row the current page | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `currentValues` |
+| calls the current row the current page | `current/two-current-rows-are-both-shown` | `currentValues` |
+| calls the current row the current page | `current/a-second-current-row-that-comes-later` | `currentValues` |
+| calls the current row selected | `current/a-current-row-is-marked-on-its-link` | `saysSelected` |
+| marks the current row by colour alone | `current/a-current-row-is-marked-on-its-link` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/the-action-link-is-not-marked` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/a-current-row-without-a-link` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/without-a-title-link-the-row-is-marked-and-not-the-action` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/a-refused-title-link-marks-the-row` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/a-title-element-is-left-as-it-is` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/a-current-row-with-a-hidden-title` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/current-given-later` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/current-moved-to-another-row` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/a-link-that-comes-later-takes-the-mark` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/two-current-rows-are-both-shown` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/a-second-current-row-that-comes-later` | `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/a-current-row-is-marked-on-its-link` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/the-action-link-is-not-marked` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/a-current-row-without-a-link` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/without-a-title-link-the-row-is-marked-and-not-the-action` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/a-refused-title-link-marks-the-row` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/a-title-element-is-left-as-it-is` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/a-current-row-with-a-hidden-title` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/current-given-later` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/current-moved-to-another-row` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/a-link-that-comes-later-takes-the-mark` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/two-current-rows-are-both-shown` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/a-second-current-row-that-comes-later` | `looksCurrent` `looksCurrentUncoloured` |
+| does not tell of two current rows | `current/two-current-rows-are-both-shown` | `warned` |
+| does not tell of two current rows | `current/a-second-current-row-that-comes-later` | `warned` |
+| tells of every current row | `current/a-current-row-is-marked-on-its-link` | `warned` |
+| tells of every current row | `current/the-action-link-is-not-marked` | `warned` |
+| tells of every current row | `current/a-current-row-without-a-link` | `warned` |
+| tells of every current row | `current/without-a-title-link-the-row-is-marked-and-not-the-action` | `warned` |
+| tells of every current row | `current/a-refused-title-link-marks-the-row` | `warned` |
+| tells of every current row | `current/a-title-element-is-left-as-it-is` | `warned` |
+| tells of every current row | `current/a-current-row-with-a-hidden-title` | `warned` |
+| tells of every current row | `current/current-given-later` | `warned` |
+| tells of every current row | `current/current-taken-away-later` | `warned` |
+| tells of every current row | `current/current-moved-to-another-row` | `warned` |
+| tells of every current row | `current/a-link-that-comes-later-takes-the-mark` | `warned` |
+| tells of every current row | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `warned` |
+| tells of every current row | `current/a-link-refused-later-leaves-the-mark-on-the-row` | `warned` |
+| tells of every current row | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `warned` |
+| tells of two rows while the current one moves | `current/current-moved-to-another-row` | `warned` |
+| does not see a second current row that comes later | `current/a-second-current-row-that-comes-later` | `warned` |
+| moves the focus to the current row | `current/current-given-later` | `focusOn` |
+| moves the focus to the current row | `current/current-moved-to-another-row` | `focusOn` |
+| scrolls to the current row | `current/current-given-later` | `scrolled` |
+| scrolls to the current row | `current/current-moved-to-another-row` | `scrolled` |
+| says that a row is current | `current/a-current-row-is-marked-on-its-link` | `said` |
+| says that a row is current | `current/current-given-later` | `said` |
+| says that a row is current | `current/current-taken-away-later` | `said` |
+| says that a row is current | `current/current-moved-to-another-row` | `said` |
+| says that a row is current | `current/a-link-that-comes-later-takes-the-mark` | `said` |
+| says that a row is current | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `said` |
+| sends an event when current changes | `current/a-current-row-is-marked-on-its-link` | `events` |
+| sends an event when current changes | `current/current-given-later` | `events` |
+| sends an event when current changes | `current/current-taken-away-later` | `events` |
+| sends an event when current changes | `current/current-moved-to-another-row` | `events` |
+| sends an event when current changes | `current/a-link-that-comes-later-takes-the-mark` | `events` |
+| sends an event when current changes | `current/a-link-taken-away-leaves-the-mark-on-the-row` | `events` |
+| draws a row anew when current changes | `current/current-given-later` | `nodesKept` |
+| draws a row anew when current changes | `current/current-taken-away-later` | `focusOn` `nodesKept` |
+| draws a row anew when current changes | `current/current-moved-to-another-row` | `nodesKept` |
+| draws the title link of a changed row anew where it has not the focus | `current/current-given-later` | `nodesKept` |
+| draws the title link of a changed row anew where it has not the focus | `current/current-moved-to-another-row` | `nodesKept` |
+| marks the first row while none is current | `current/current-given-later` | `currentAtBefore` |
+| marks the first row while none is current | `current/current-taken-away-later` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| takes the page's title element out of the current row | `current/a-title-element-is-left-as-it-is` | `elementsShown` `elementsKept` |
+| draws a button that leads nowhere | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-link-object-with-a-script-address-is-refused` | `tabStops` |
+| draws a button that leads nowhere | `tile/a-link-object-with-a-user-name-is-refused` | `tabStops` |
+| keeps its first drawing when something is set later | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `focusOn` `tabStops` |
+| keeps its first drawing when something is set later | `tile/the-focus-stays-on-the-link-inside-a-shadow-root-of-the-page` | `tabStops` |
+| shows only the first element of a place | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` `elementsKept` |
+| makes no link in a tile | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` |
+| makes no link in a tile | `tile/a-tile-without-a-link-looks-like-none` | `looksOpen` `looksOpenUncoloured` `tabStops` |
+| makes no link in a tile | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `focusBefore` `tabStops` |
+| makes no link in a tile | `tile/the-focus-stays-on-the-link-inside-a-shadow-root-of-the-page` | `focusBefore` `focusOn` `tabStops` |
+| names the link of a tile by its value alone | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` |
+| names the link of a tile by its value alone | `tile/a-tile-without-a-link-looks-like-none` | `tabStops` |
+| names the link of a tile by its value alone | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` |
+| names the link of a tile by its value alone | `tile/the-focus-stays-on-the-link-inside-a-shadow-root-of-the-page` | `tabStops` |
+| names the link of a tile by its label alone | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` |
+| names the link of a tile by its label alone | `tile/a-tile-without-a-link-looks-like-none` | `tabStops` |
+| names the link of a tile by its label alone | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` |
+| names the link of a tile by its label alone | `tile/the-focus-stays-on-the-link-inside-a-shadow-root-of-the-page` | `tabStops` |
+| takes the partial count and the note into the name of the link | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` |
+| takes the partial count and the note into the name of the link | `tile/a-value-hidden-later` | `tabStopsBefore` |
+| marks a tile that opens by colour alone | `tile/a-tile-without-a-link-looks-like-none` | `looksOpenUncoloured` |
+| marks a tile that opens by colour alone | `tile/an-address-taken-away-later` | `looksOpenUncoloured` |
+| marks every tile once one of the set opens | `tile/a-tile-that-opens-is-told-apart` | `looksOpen` `looksOpenUncoloured` |
+| marks every tile once one of the set opens | `tile/a-tile-without-a-link-looks-like-none` | `looksOpen` `looksOpenUncoloured` |
+| marks every tile once one of the set opens | `tile/an-address-taken-away-later` | `looksOpen` `looksOpenUncoloured` |
+| lays the tile's link over a button that draws no box of its own | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `elementsClear` `buttonPressed` `pressButtonFollows` |
+| opens the tile from a press on a button of the page | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `pressButtonFollows` |
+| moves the focus into the note when the tile's link goes | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `focusOn` |
+| loses the focus on a redraw inside a shadow root of the page | `tile/the-focus-stays-on-the-link-inside-a-shadow-root-of-the-page` | `focusOn` |
+| removes an element that the page takes out of the note's place | `tile/an-element-that-leaves-the-note-stays-in-the-document` | `elementsStay` |
+| keeps the note text away once the element has left | `tile/an-element-that-leaves-the-note-stays-in-the-document` | `text` |
+| puts the link around the whole tile | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` |
+| puts the link around the whole tile | `tile/a-value-hidden-later` | `tabStopsBefore` |
+| covers the page's link with the tile's link | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `elementsClear` |
+| reaches the note's controls before the value's link | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` |
+| moves the focus to another link when the link goes | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `focusOn` |
+| loses the focus to the top of the page when the link goes | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `focusOn` |
+| loses the focus when a tile draws again | `tile/the-focus-stays-on-the-link-inside-a-shadow-root-of-the-page` | `focusOn` |
+| leaves out the element in the note | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `tabStops` `elementsKept` |
+| leaves out the element in the note | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` `elementsKept` |
+| leaves out the element in the note | `tile/an-element-that-leaves-the-note-stays-in-the-document` | `elementsShownBefore` |
+| keeps a link in the note out where the value has no link | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `tabStops` `elementsKept` |
+| puts a link around the tile to where its note leads | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `focusOn` `tabStops` |
+| marks every tile alike, or none of them | `tile/a-tile-that-opens-is-told-apart` | `looksOpen` `looksOpenUncoloured` |
+| marks every tile alike, or none of them | `tile/a-tile-without-a-link-looks-like-none` | `looksOpen` `looksOpenUncoloured` |
+| marks every tile alike, or none of them | `tile/an-address-taken-away-later` | `looksOpenBefore` `looksOpen` `looksOpenUncoloured` |
+| keeps showing an element that the page took out of the note's place | `tile/an-element-that-leaves-the-note-stays-in-the-document` | `elementsShown` |
+| keeps its first drawing when something is set later | `current/current-of-true-turned-into-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentProperty` |
+| keeps its first drawing when something is set later | `current/the-property-set-to-true` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentAttribute` `currentProperty` |
+| keeps its first drawing when something is set later | `current/the-property-set-to-true-over-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentProperty` |
+| keeps its first drawing when something is set later | `current/the-property-set-to-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentAttribute` `currentProperty` |
+| shows the title without its link | `current/current-of-true-turned-into-false` | `currentAtBefore` |
+| shows the title without its link | `current/current-with-any-other-text-is-current` | `currentAt` |
+| shows the title without its link | `current/the-property-set-to-true` | `currentAt` |
+| shows the title without its link | `current/the-property-set-to-true-over-false` | `currentAt` |
+| shows the title without its link | `current/the-property-set-to-false` | `currentAtBefore` |
+| shows the title without its link | `current/one-row-open-among-rows-of-false` | `currentAt` |
+| does not read current | `current/current-of-true-turned-into-false` | `currentAtBefore` |
+| does not read current | `current/current-with-any-other-text-is-current` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/the-property-set-to-true` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/the-property-set-to-true-over-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not read current | `current/the-property-set-to-false` | `currentAtBefore` |
+| does not read current | `current/one-row-open-among-rows-of-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not follow a current that comes later | `current/the-property-set-to-true` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| does not follow a current that comes later | `current/the-property-set-to-true-over-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| keeps the mark when current is taken away | `current/current-of-true-turned-into-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| keeps the mark when current is taken away | `current/the-property-set-to-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/current-of-true-turned-into-false` | `currentAtBefore` |
+| marks every row as current | `current/current-with-any-other-text-is-current` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/the-property-set-to-true` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/the-property-set-to-true-over-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks every row as current | `current/the-property-set-to-false` | `currentAtBefore` |
+| marks every row as current | `current/one-row-open-among-rows-of-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks the row instead of the title's link | `current/current-of-true-turned-into-false` | `currentAtBefore` |
+| marks the row instead of the title's link | `current/current-with-any-other-text-is-current` | `currentAt` |
+| marks the row instead of the title's link | `current/the-property-set-to-true` | `currentAt` |
+| marks the row instead of the title's link | `current/the-property-set-to-true-over-false` | `currentAt` |
+| marks the row instead of the title's link | `current/the-property-set-to-false` | `currentAtBefore` |
+| marks the row instead of the title's link | `current/one-row-open-among-rows-of-false` | `currentAt` |
+| marks the row beside the title's link | `current/current-of-true-turned-into-false` | `currentAtBefore` |
+| marks the row beside the title's link | `current/current-with-any-other-text-is-current` | `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/the-property-set-to-true` | `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/the-property-set-to-true-over-false` | `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/the-property-set-to-false` | `currentAtBefore` |
+| marks the row beside the title's link | `current/one-row-open-among-rows-of-false` | `currentAt` `currentValues` |
+| calls the current row the current page | `current/current-with-any-other-text-is-current` | `currentValues` |
+| calls the current row the current page | `current/the-property-set-to-true` | `currentValues` |
+| calls the current row the current page | `current/the-property-set-to-true-over-false` | `currentValues` |
+| calls the current row the current page | `current/one-row-open-among-rows-of-false` | `currentValues` |
+| marks the current row by colour alone | `current/current-with-any-other-text-is-current` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/the-property-set-to-true` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/the-property-set-to-true-over-false` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/one-row-open-among-rows-of-false` | `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/current-with-any-other-text-is-current` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/the-property-set-to-true` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/the-property-set-to-true-over-false` | `looksCurrent` `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/one-row-open-among-rows-of-false` | `looksCurrent` `looksCurrentUncoloured` |
+| tells of every current row | `current/current-of-true-turned-into-false` | `warned` |
+| tells of every current row | `current/current-with-any-other-text-is-current` | `warned` |
+| tells of every current row | `current/the-property-set-to-true` | `warned` |
+| tells of every current row | `current/the-property-set-to-true-over-false` | `warned` |
+| tells of every current row | `current/the-property-set-to-false` | `warned` |
+| tells of every current row | `current/one-row-open-among-rows-of-false` | `warned` |
+| marks the first row while none is current | `current/current-of-false-is-not-current` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks the first row while none is current | `current/current-of-true-turned-into-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks the first row while none is current | `current/the-property-set-to-true` | `currentAtBefore` |
+| marks the first row while none is current | `current/the-property-set-to-true-over-false` | `currentAtBefore` |
+| marks the first row while none is current | `current/the-property-set-to-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks the first row while none is current | `current/several-rows-of-false-open-none` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| takes a current of false for current | `current/current-of-false-is-not-current` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentProperty` |
+| takes a current of false for current | `current/current-of-true-turned-into-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentProperty` |
+| takes a current of false for current | `current/the-property-set-to-true-over-false` | `currentAtBefore` |
+| takes a current of false for current | `current/several-rows-of-false-open-none` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentProperty` `warned` |
+| takes a current of false for current | `current/one-row-open-among-rows-of-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentProperty` `warned` |
+| takes only an empty current for current | `current/current-of-true-turned-into-false` | `currentAtBefore` |
+| takes only an empty current for current | `current/current-with-any-other-text-is-current` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentProperty` |
+| takes only an empty current or true for current | `current/current-with-any-other-text-is-current` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentProperty` |
+| counts a current of false among the current rows | `current/several-rows-of-false-open-none` | `warned` |
+| counts a current of false among the current rows | `current/one-row-open-among-rows-of-false` | `warned` |
+| has no current property | `current/current-of-false-is-not-current` | `currentProperty` |
+| has no current property | `current/current-of-true-turned-into-false` | `currentProperty` |
+| has no current property | `current/current-with-any-other-text-is-current` | `currentProperty` |
+| has no current property | `current/the-property-set-to-true` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentAttribute` `currentProperty` |
+| has no current property | `current/the-property-set-to-true-over-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentProperty` |
+| has no current property | `current/the-property-set-to-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentAttribute` `currentProperty` |
+| has no current property | `current/several-rows-of-false-open-none` | `currentProperty` |
+| has no current property | `current/one-row-open-among-rows-of-false` | `currentProperty` |
+| does not write over a current of false when the property is set to true | `current/the-property-set-to-true-over-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentProperty` |
+| marks from the property and writes no attribute | `current/the-property-set-to-true` | `currentAttribute` |
+| keeps the mark when the property is set to false | `current/the-property-set-to-false` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `currentAttribute` `currentProperty` |
+| leaves a current of false when the property is set to false | `current/the-property-set-to-false` | `currentAttribute` |
+| reads the current property as true wherever the attribute is there | `current/current-of-false-is-not-current` | `currentProperty` |
+| reads the current property as true wherever the attribute is there | `current/current-of-true-turned-into-false` | `currentProperty` |
+| reads the current property as true wherever the attribute is there | `current/several-rows-of-false-open-none` | `currentProperty` |
+| reads the current property as true wherever the attribute is there | `current/one-row-open-among-rows-of-false` | `currentProperty` |
+| reads the current property only from what a script set | `current/current-with-any-other-text-is-current` | `currentProperty` |
+| reads the current property only from what a script set | `current/one-row-open-among-rows-of-false` | `currentProperty` |
+| keeps one line on a narrow screen | `an-end-too-long-goes-below-whole` | `sideScroll` |
+| places the elements as the page added them | `the-pages-end-stays-on-the-title-line` | `textInOrder` `toldInOrder` |
+| puts the end under the note on a narrow screen | `end-stays-on-the-title-line-when-the-note-wraps` | `endOnTitleLine` |
+| puts the end under the note on a narrow screen | `the-pages-end-stays-on-the-title-line` | `endOnTitleLine` |
+| puts the end under the note on a narrow screen | `end-on-the-title-line-from-right-to-left` | `endOnTitleLine` |
+| puts the end under the note at every width | `end-stays-on-the-title-line-when-the-note-wraps` | `endOnTitleLine` |
+| puts the end under the note at every width | `the-pages-end-stays-on-the-title-line` | `endOnTitleLine` |
+| puts the end under the note at every width | `end-beside-the-title-in-a-wide-row` | `endOnTitleLine` |
+| puts the end under the note at every width | `end-on-the-title-line-from-right-to-left` | `endOnTitleLine` |
+| puts the end under the note where the page reads from right to left | `end-on-the-title-line-from-right-to-left` | `endOnTitleLine` |
+| keeps the end beside the title and cuts it where it does not fit | `an-end-too-long-goes-below-whole` | `endOnTitleLine` `endShownWhole` |
+| keeps the end beside the title and lets the row scroll sideways where it does not fit | `an-end-too-long-goes-below-whole` | `endOnTitleLine` `sideScroll` |
+| keeps the note on one line to keep the end in its place | `end-stays-on-the-title-line-when-the-note-wraps` | `noteWraps` |
+| keeps the note on one line to keep the end in its place | `the-pages-end-stays-on-the-title-line` | `noteWraps` |
+| keeps the note on one line to keep the end in its place | `end-on-the-title-line-from-right-to-left` | `noteWraps` |
+| reads the end before the note | `title-link-and-action` | `textInOrder` |
+| reads the end before the note | `end-stays-on-the-title-line-when-the-note-wraps` | `textInOrder` |
+| reads the end before the note | `the-pages-end-stays-on-the-title-line` | `textInOrder` `toldInOrder` |
+| reads the end before the note | `an-end-too-long-goes-below-whole` | `textInOrder` |
+| reads the end before the note | `end-beside-the-title-in-a-wide-row` | `textInOrder` |
+| reads the end before the note | `end-on-the-title-line-from-right-to-left` | `textInOrder` |
+| reads the end before the note | `elements-in-the-four-places` | `textInOrder` `toldInOrder` |
+| leaves the place of a hidden title blank | `a-title-with-hidden-true-has-no-link` | `saysHidden` |
+| keeps the link of a hidden title | `a-title-with-hidden-true-has-no-link` | `tabStops` `pressTitle` |
+| shows a hidden title | `a-title-with-hidden-true-has-no-link` | `noText` |
+| hides a title only where the reason is the word hidden | `a-title-with-hidden-true-has-no-link` | `tabStops` `pressTitle` `noText` `saysHidden` |
+| keeps one line on a narrow screen | `an-end-that-does-not-fit-beside-the-state-goes-below` | `sideScroll` |
+| keeps one line on a narrow screen | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `sideScroll` |
+| keeps its first drawing when something is set later | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| keeps its first drawing when something is set later | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| keeps its first drawing when something is set later | `current/current-taken-away-moves-no-word` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| keeps its first drawing when something is set later | `current/current-moved-moves-no-word` | `currentAt` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| keeps its first drawing when something is set later | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` `wordsMovedBefore` `wordsMoved` `warnedTimes` |
+| shows the title without its link | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` |
+| shows the title without its link | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` |
+| shows the title without its link | `current/current-taken-away-moves-no-word` | `currentAtBefore` |
+| shows the title without its link | `current/current-moved-moves-no-word` | `currentAtBefore` `currentAt` |
+| shows the title without its link | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` |
+| shows the title without its link | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `currentAt` |
+| shows the title without its link | `current/a-heading-that-stays-lies-over-the-open-row` | `currentAt` |
+| places the elements as the page added them | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `textInOrder` |
+| does not read current | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| does not read current | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| does not read current | `current/current-taken-away-moves-no-word` | `currentAtBefore` |
+| does not read current | `current/current-moved-moves-no-word` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| does not read current | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` `wordsMovedBefore` `wordsMoved` `warnedTimes` |
+| does not read current | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `currentAt` |
+| does not read current | `current/a-heading-that-stays-lies-over-the-open-row` | `currentAt` |
+| does not follow a current that comes later | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| does not follow a current that comes later | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| does not follow a current that comes later | `current/current-moved-moves-no-word` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| does not follow a current that comes later | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` `wordsMovedBefore` `wordsMoved` `warnedTimes` |
+| keeps the mark when current is taken away | `current/current-taken-away-moves-no-word` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| keeps the mark when current is taken away | `current/current-moved-moves-no-word` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| keeps the mark when current is taken away | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` `wordsMoved` |
+| marks every row as current | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| marks every row as current | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| marks every row as current | `current/current-taken-away-moves-no-word` | `currentAtBefore` |
+| marks every row as current | `current/current-moved-moves-no-word` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| marks every row as current | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` `signWhole` `wordsMovedBefore` `wordsMoved` |
+| marks every row as current | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `currentAt` |
+| marks every row as current | `current/a-heading-that-stays-lies-over-the-open-row` | `currentAt` |
+| marks the row instead of the title's link | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` |
+| marks the row instead of the title's link | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` |
+| marks the row instead of the title's link | `current/current-taken-away-moves-no-word` | `currentAtBefore` |
+| marks the row instead of the title's link | `current/current-moved-moves-no-word` | `currentAtBefore` `currentAt` |
+| marks the row instead of the title's link | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` |
+| marks the row instead of the title's link | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `currentAt` |
+| marks the row instead of the title's link | `current/a-heading-that-stays-lies-over-the-open-row` | `currentAt` |
+| marks the row beside the title's link | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/current-taken-away-moves-no-word` | `currentAtBefore` |
+| marks the row beside the title's link | `current/current-moved-moves-no-word` | `currentAtBefore` `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentAtBefore` `currentAt` `currentValues` |
+| marks the row beside the title's link | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `currentAt` |
+| marks the row beside the title's link | `current/a-heading-that-stays-lies-over-the-open-row` | `currentAt` |
+| calls the current row the current page | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentValues` |
+| calls the current row the current page | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentValues` |
+| calls the current row the current page | `current/current-moved-moves-no-word` | `currentValues` |
+| calls the current row the current page | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `currentValues` |
+| marks the current row by colour alone | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/current-moved-moves-no-word` | `looksCurrentUncoloured` |
+| marks the current row by colour alone | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `looksCurrentUncoloured` |
+| gives the current row no sign that is seen | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| gives the current row no sign that is seen | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| gives the current row no sign that is seen | `current/current-moved-moves-no-word` | `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| gives the current row no sign that is seen | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `looksCurrent` `looksCurrentUncoloured` `signWhole` |
+| tells of every current row | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `warnedTimes` |
+| tells of every current row | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `warnedTimes` |
+| tells of every current row | `current/current-taken-away-moves-no-word` | `warnedTimes` |
+| tells of every current row | `current/current-moved-moves-no-word` | `warnedTimes` |
+| tells of every current row | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `warnedTimes` |
+| tells of two rows while the current one moves | `current/current-moved-moves-no-word` | `warnedTimes` |
+| tells of two rows while the current one moves | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `warnedTimes` |
+| marks the first row while none is current | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `currentAtBefore` |
+| marks the first row while none is current | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `currentAtBefore` |
+| marks the first row while none is current | `current/current-taken-away-moves-no-word` | `currentAt` `currentValues` `looksCurrent` `looksCurrentUncoloured` |
+| marks the first row while none is current | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `wordsMovedBefore` `wordsMoved` |
+| puts the end under the note on a narrow screen | `state-and-end-stay-on-the-title-line` | `endOnTitleLine` |
+| puts the end under the note at every width | `state-and-end-stay-on-the-title-line` | `endOnTitleLine` |
+| keeps the end beside the title and cuts it where it does not fit | `an-end-that-does-not-fit-beside-the-state-goes-below` | `endOnTitleLine` `endShownWhole` |
+| keeps the end beside the title and cuts it where it does not fit | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `endOnTitleLine` `endShownWhole` |
+| keeps the end beside the title and lets the row scroll sideways where it does not fit | `an-end-that-does-not-fit-beside-the-state-goes-below` | `endOnTitleLine` `sideScroll` |
+| keeps the end beside the title and lets the row scroll sideways where it does not fit | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `endOnTitleLine` `sideScroll` |
+| reads the end before the note | `state-and-end-stay-on-the-title-line` | `textInOrder` |
+| reads the end before the note | `an-end-that-does-not-fit-beside-the-state-goes-below` | `textInOrder` |
+| reads the end before the note | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `textInOrder` |
+| puts the end under the note whenever there is a state | `state-and-end-stay-on-the-title-line` | `endOnTitleLine` |
+| draws the state word under the title instead of on its line | `state-and-end-stay-on-the-title-line` | `stateBetween` |
+| measures the title's line without the state | `an-end-that-does-not-fit-beside-the-state-goes-below` | `endOnTitleLine` `sideScroll` |
+| measures the title's line without the state | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `endOnTitleLine` `sideScroll` |
+| measures the title's line without the page's state element | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `endOnTitleLine` `sideScroll` |
+| cuts the state word to keep the end beside the title | `an-end-that-does-not-fit-beside-the-state-goes-below` | `endOnTitleLine` `titleStateShownWhole` |
+| cuts the state word to keep the end beside the title | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `endOnTitleLine` `titleStateShownWhole` |
+| cuts the end short wherever there is a state | `state-and-end-stay-on-the-title-line` | `endShownWhole` |
+| cuts the end short wherever there is a state | `an-end-that-does-not-fit-beside-the-state-goes-below` | `endShownWhole` |
+| cuts the end short wherever there is a state | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `endShownWhole` |
+| cuts the state word short wherever there is an end | `state-and-end-stay-on-the-title-line` | `titleStateShownWhole` |
+| cuts the state word short wherever there is an end | `an-end-that-does-not-fit-beside-the-state-goes-below` | `titleStateShownWhole` |
+| cuts the state word short wherever there is an end | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `titleStateShownWhole` |
+| lets the row scroll sideways wherever there is a state | `state-and-end-stay-on-the-title-line` | `sideScroll` |
+| lets the row scroll sideways wherever there is a state | `an-end-that-does-not-fit-beside-the-state-goes-below` | `sideScroll` |
+| lets the row scroll sideways wherever there is a state | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `sideScroll` |
+| leaves out the state to keep the end beside the title | `an-end-that-does-not-fit-beside-the-state-goes-below` | `endOnTitleLine` `textInOrder` |
+| leaves out the state to keep the end beside the title | `an-end-that-does-not-fit-beside-the-pages-state-goes-below` | `endOnTitleLine` `textInOrder` `elementsShown` |
+| moves the open row's words to make room for the edge | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `wordsMoved` |
+| moves the open row's words to make room for the edge | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `wordsMoved` |
+| moves the open row's words to make room for the edge | `current/current-taken-away-moves-no-word` | `wordsMoved` |
+| moves the open row's words to make room for the edge | `current/current-moved-moves-no-word` | `wordsMoved` |
+| moves the open row's words to make room for the edge | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `warnedTimes` |
+| moves the words of every row once one is open | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `wordsMoved` |
+| moves the words of every row once one is open | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `wordsMoved` |
+| moves the words of every row once one is open | `current/current-taken-away-moves-no-word` | `wordsMoved` |
+| moves the words of every row once one is open | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `wordsMovedBefore` `wordsMoved` `warnedTimes` |
+| lets a cutting list cut off part of the edge | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `signWhole` `wordsMovedBefore` `wordsMoved` `warnedTimes` |
+| draws the edge beside a row although it has padding | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `signWhole` |
+| draws the edge beside a row although it has padding | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `signWhole` `wordsMovedBefore` `wordsMoved` `warnedTimes` |
+| makes words give way wherever a row has no padding | `current/no-word-moves-without-padding-where-nothing-is-cut-off` | `wordsMoved` `warnedTimes` |
+| makes words give way wherever a row has no padding | `current/current-taken-away-moves-no-word` | `wordsMoved` `warnedTimes` |
+| makes words give way wherever the list cuts off | `current/current-given-later` | `warned` |
+| makes words give way wherever the list cuts off | `current/current-moved-to-another-row` | `warned` |
+| makes words give way wherever the list cuts off | `current/no-word-moves-in-a-padded-list-that-cuts-off` | `wordsMoved` `warnedTimes` |
+| tells of words that give way each time another row is opened | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `warnedTimes` |
+| moves the words of the open row and tells nobody | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `warnedTimes` |
+| leaves the words moved once the row is no longer open | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` | `wordsMoved` |
+| lifts the open row above what the page lays over it | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `overSeenWhole` `overTakesPress` |
+| lifts the open row above what the page lays over it | `current/a-heading-that-stays-lies-over-the-open-row` | `overSeenWhole` `overTakesPress` |
+| lets the open row's press area reach over what the page lays over it | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `overTakesPress` |
+| lets the open row's press area reach over what the page lays over it | `current/a-heading-that-stays-lies-over-the-open-row` | `overTakesPress` |
+| draws the open row's edge over what the page lays over it | `current/a-menu-of-the-row-before-lies-over-the-open-row` | `overSeenWhole` |
+| draws the open row's edge over what the page lays over it | `current/a-heading-that-stays-lies-over-the-open-row` | `overSeenWhole` |
+| shows an element with a link where the link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
+| drops the words of an element whose link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `text` |
+| does not say that the link beside an element is refused | `an-element-that-gets-a-link-later-is-kept-out` | `saysRefused` |
+| does not warn about an element whose link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `warned` |
+| looks for a link only at the element itself | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
+| does not look again into an element that was changed | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
+| keeps an element without a link out where the link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `readings` |
+| shows a hidden title | `only-a-hidden-title-takes-the-row-tone` | `nowhere` |
+| shows a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `nowhere` |
+| keeps the tone of a row with a hidden title | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
+| keeps the tone of a row with a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` `nowhere` |
+| says the tone of a hidden title to assistive technology | `only-a-hidden-title-takes-the-row-tone` | `toneSaid` `nowhere` |
+| says the tone of a hidden title to assistive technology | `a-tone-of-state-words-stays-beside-a-hidden-title` | `nowhere` |
+| draws the shape of the tone of a row with a hidden title | `only-a-hidden-title-takes-the-row-tone` | `looksToned` |
+| draws the shape of the tone of a row with a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `looksToned` |
+| keeps the tone of a hidden title in a tooltip | `only-a-hidden-title-takes-the-row-tone` | `nowhere` |
+| keeps the tone of a hidden title in a tooltip | `a-tone-of-state-words-stays-beside-a-hidden-title` | `nowhere` |
+| drops the tone of a row with a missing title | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` |
+| drops the tone of state words beside a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
+| drops the tone beside the page's state element where the title is hidden | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
+| shows a hidden title | `only-words-of-a-state-element-keep-the-tone` | `nowhere` |
+| shows a hidden title | `current/a-title-hidden-later-leaves-the-mark-on-the-row` | `noText` `notTold` |
+| keeps the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `tonesMarked` `looksToned` `nowhere` |
+| says the tone of a hidden title to assistive technology | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `nowhere` |
+| draws the shape of the tone of a row with a hidden title | `only-words-of-a-state-element-keep-the-tone` | `looksToned` |
+| keeps the tone of a hidden title in a tooltip | `only-words-of-a-state-element-keep-the-tone` | `nowhere` |
+| drops the tone beside the page's state element where the title is hidden | `only-words-of-a-state-element-keep-the-tone` | `tonesMarked` `looksToned` |
+| takes a silent state element for state words | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` `tonesMarked` `looksToned` `nowhere` |
+| says no tone beside a silent state element | `only-words-of-a-state-element-keep-the-tone` | `toneSaid` |
+| does not take the name of a state element for state words | `only-words-of-a-state-element-keep-the-tone` | `tonesMarked` `looksToned` |
+| keeps a hidden title's tone beside any words of the page | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
+| trusts the address of a resolved link object | `tile/a-link-object-with-a-script-address-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| trusts the address of a resolved link object | `tile/a-link-object-with-a-user-name-is-refused` | `tabStops` `pressValue` `saysRefused` |
+| gives the partial count of a hidden figure | `tile/a-value-hidden-later` | `noText` `notTold` |
+| draws no partial count on a tile | `tile/partial-count-and-note-stand-outside-the-link` | `textInOrder` `toldInOrder` |
+| draws no partial count on a tile | `tile/a-value-hidden-later` | `textBefore` |
+| copies a link or a button of the note into its place | `tile/a-link-in-the-note-is-pressed-as-itself` | `elementsKept` |
+| copies a link or a button of the note into its place | `tile/a-button-in-an-element-without-a-box-gets-its-press` | `elementsKept` |
+| copies a link or a button of the note into its place | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `elementsKept` |
+| builds the links and buttons of the note anew when a tile draws again | `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` | `elementsKept` |
 
-The case names are short for `record-list/row/<name>`, and `list/<name>` for `record-list/list/<name>`.
+The case names are short for `record-list/row/<name>`, `list/<name>` for `record-list/list/<name>`, and `current/<name>` for
+`record-list/current/<name>`.
 
 ## Not graded
 
 Whether the words for an unreadable line and a refused action mean the right thing: a person reads them. Also not
 graded: the size of the title's link (RL-13), as what a group and a list of texts with no record is told (RL-5 names the list and
 the tile set), the name of the action on a row without a title, a link flagged
-`text-names-another-address`, the origin beside a link object of kind `address` on the page's own site, an address with
-a user name or a password, what the followed page is told about this one, and that a search leaves the action out.
+`text-names-another-address`, the words for a link object whose address may not be linked, what the
+followed page is told about this one, and that a search leaves the action out.
 
-No case yet: a tile or a group on which something is set later, and where the focus goes then (RV-16).
+No case yet: a group on which something is set later, and where the focus goes then (RV-16).
+
+Of a tile (RL-15), whether the words for a warning, a refusal or a missing label mean the right thing is for a person
+to read, and what the list behind a link holds is for the page to answer.
+
+Of the title's line (RL-13), no case grades where the state word goes when the line cannot hold it, or a row whose title
+alone does not fit: the rule names neither place.
+
+Of the row that is open (RL-17), no case yet: two lists on one page, each with a current row, rows in groups, a list
+that is cut off by a place around it and not by itself, and padding that is narrower than the edge. That a
+row which a search hides stays hidden: the search is the Record Table's (RV-14). That the page gives `current` again when
+it sets the list anew is the page's own work, and whether a sign or a thick edge is clear enough is for a person to see.
 
 No case either: where the focus goes when a row is replaced (RV-16). The page replaces the rows and has to move the focus,
 so a driver that replaced a row here would be grading its own code.
 
-Of the page's own elements in a row, no case yet: a `field`, an element given again or moved in a redraw, one element
+Of the page's own elements in a row, no case yet: an element given again or moved in a redraw, what was typed in a field, one element
 given for two places of a row, and an element of a tag that is not defined yet. That the page answers for its own
-addresses, names, sizes and colours is asked of the page. Each faulty sample of an element fails the cases of its line and no other.
+addresses, names, sizes and colours is asked of the page.
+
+## Rules and cases
+
+| Rule | What it asks | Cases, or why it is not graded |
+|---|---|---|
+| RL-13 | `end` on the title's line as long as all that stands on that line fits there whole, at every width, when the note wraps and from right to left; below when it doesn't, whole and without sideways scrolling; read and told as RL-2 says | `end-stays-on-the-title-line-when-the-note-wraps` `the-pages-end-stays-on-the-title-line` `an-end-too-long-goes-below-whole` `end-beside-the-title-in-a-wide-row` `end-on-the-title-line-from-right-to-left` |
+| RL-13 | the state word, or the page's element in its place, stands on the title's line between the title and `end`, and counts for what fits there | `state-and-end-stay-on-the-title-line` `an-end-that-does-not-fit-beside-the-state-goes-below` `an-end-that-does-not-fit-beside-the-pages-state-goes-below` |
+| RL-2 | a tile reads label, value, partial count, then note, and `link` comes before `link-refused` before `href` | `tile/partial-count-and-note-stand-outside-the-link` `tile/link-comes-before-link-refused-and-href` `tile/link-refused-comes-before-href` |
+| RL-15 | a tile takes `link`, `href` and `link-refused` | `tile/a-tile-opens-by-href` `tile/a-link-object-opens` `tile/a-link-as-a-text-opens` `tile/a-link-of-false-is-refused` `tile/an-absent-link-is-no-link` |
+| RL-15 | addresses that may not be linked, where a link leads and a flag (RV-6 to RV-8) | `tile/a-script-address-is-refused` `tile/a-mail-address-is-refused` `tile/a-data-address-is-refused` `tile/an-address-with-a-user-name-is-refused` `tile/a-link-object-with-a-script-address-is-refused` `tile/a-link-object-with-a-user-name-is-refused` `tile/another-origin-is-seen-and-read` `tile/a-flagged-link-says-so` |
+| RL-15 | the name: label, colon, value as shown, tone word last | `tile/the-name-takes-the-whole-value` `tile/a-value-with-a-unit` `tile/the-tone-word-comes-last` `tile/markup-in-label-and-value-stays-text` |
+| RL-15 | a missing label is said in the name | `tile/a-missing-label-is-said-in-the-name` |
+| RL-15 | partial count and note outside the link, read after it | `tile/partial-count-and-note-stand-outside-the-link` |
+| RL-15 | a missing or hidden value has no link | `tile/a-missing-value-has-no-link` `tile/an-unknown-value-has-no-link` `tile/a-hidden-value-has-no-link` |
+| RL-15 | a zero is a value | `tile/a-zero-opens-when-the-page-gives-a-link` `tile/a-zero-without-a-link` |
+| RL-15 | a press on the rest of the tile, no script, nothing else covered; 24 by 24 | `tile/presses-on-a-tile-follow-its-link-or-nothing` `tile/a-link-in-the-note-is-pressed-as-itself` |
+| RL-15 | seen to open without pointing and not by colour alone; no other tile looks like one `tile/a-button-in-an-element-without-a-box-gets-its-press` `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` `tile/the-focus-stays-on-the-link-inside-a-shadow-root-of-the-page` | `tile/a-tile-that-opens-is-told-apart` `tile/a-tile-without-a-link-looks-like-none` |
+| RL-15, RV-16 | set, taken away or refused later, in place | `tile/an-address-set-later` `tile/an-address-taken-away-later` `tile/a-refusal-set-later` `tile/a-link-of-false-set-later` `tile/a-value-hidden-later` |
+| RL-15, RV-16 | the focus stays on the same tile's link, and goes to the part when the link goes | `tile/the-focus-stays-on-the-same-link-over-a-redraw` `tile/the-focus-leaves-a-refused-link` `tile/the-focus-leaves-a-link-taken-away` |
+| RL-16 | a child with `slot="note"` is the page's element, several in their order | `tile/an-element-in-the-note` `tile/two-elements-in-the-note-in-order` `tile/a-note-element-with-nothing-to-say-is-missing` |
+| RL-16, RV-18 | a link or a button of the page in the note is the page's very element, also after a redraw | `tile/a-link-in-the-note-is-pressed-as-itself` `tile/a-button-in-an-element-without-a-box-gets-its-press` `tile/the-focus-leaves-a-link-that-goes-and-not-for-the-note` |
+| RV-4 | a hidden value gives no partial count, also one that was in sight before | `tile/a-value-hidden-later` |
+| RV-16 | a refused link and a hidden title of a row take effect at once | `current/a-link-refused-later-leaves-the-mark-on-the-row` `current/a-title-hidden-later-leaves-the-mark-on-the-row` |
+| RL-16 | a hidden or refused value leaves the note element `tile/an-element-that-leaves-the-note-stays-in-the-document` | `tile/a-hidden-value-leaves-the-note-element` `tile/a-refused-value-link-leaves-a-link-in-the-note` `tile/a-link-in-the-note-where-the-value-opens-nothing` |
+| RL-15 | the part sends no event of its own | Not graded: that no event is sent under any name cannot be observed |
+| RL-17 | the current row is told so on the title's link, and never on the action's | `current/a-current-row-is-marked-on-its-link` `current/the-action-link-is-not-marked` |
+| RL-17 | without a link of its own on the title, the row itself carries it, and the page's element is not changed | `current/a-current-row-without-a-link` `current/without-a-title-link-the-row-is-marked-and-not-the-action` `current/a-refused-title-link-marks-the-row` `current/a-title-element-is-left-as-it-is` `current/a-current-row-with-a-hidden-title` |
+| RL-17 | seen without colour; a row that isn't current has neither | `current/a-current-row-is-marked-on-its-link` `current/a-current-row-without-a-link` `current/current-taken-away-later` |
+| RL-17 | given, taken away and moved in place: nothing said, no focus moved, nothing scrolled, no event, no selection | `current/a-current-row-is-marked-on-its-link` `current/current-given-later` `current/current-taken-away-later` `current/current-moved-to-another-row` |
+| RL-17 | a link that comes or goes moves the mark, and it stands in one place only | `current/a-link-that-comes-later-takes-the-mark` `current/a-link-taken-away-leaves-the-mark-on-the-row` `current/a-link-refused-later-leaves-the-mark-on-the-row` `current/a-title-hidden-later-leaves-the-mark-on-the-row` |
+| RL-17 | two current rows are both shown and the developer is told | `current/two-current-rows-are-both-shown` `current/a-second-current-row-that-comes-later` |
+| RL-17 | the text `false` is not current; rows that say it are not counted | `current/current-of-false-is-not-current` `current/current-of-true-turned-into-false` `current/several-rows-of-false-open-none` `current/one-row-open-among-rows-of-false` |
+| RL-17 | any other text is current | `current/current-with-any-other-text-is-current` |
+| RL-17 | the property is written back to the attribute | `current/the-property-set-to-true` `current/the-property-set-to-true-over-false` `current/the-property-set-to-false` |
+| RL-17 | giving, taking away and moving it moves no word, and the sign or edge is seen whole, in the row's own padding or beside the row | `current/no-word-moves-in-a-padded-list-that-cuts-off` `current/no-word-moves-without-padding-where-nothing-is-cut-off` `current/current-taken-away-moves-no-word` `current/current-moved-moves-no-word` |
+| RL-17 | only in a list that cuts off and whose rows have no padding do the open row's words give way, and the developer is told once for the list | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` |
+| RL-17 | the open row lies no higher than any other row: what the page lays above it is seen there and takes the press | `current/a-menu-of-the-row-before-lies-over-the-open-row` `current/a-heading-that-stays-lies-over-the-open-row` |
+| RV-18 | where the title's link is refused, an element that is a link, holds one or cannot be looked into is not shown, also when the link comes into it later | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` `an-element-that-gets-a-link-later-is-kept-out` |
+| RV-2 | a row with a hidden title has no tone; a title missing for another reason keeps it | `only-a-hidden-title-takes-the-row-tone` `a-tone-of-state-words-stays-beside-a-hidden-title` |
+| RL-4 | state words of the page, as `state` or an element in that slot, keep the tone beside a hidden title; other words of the page don't, nor does an element that says nothing | `only-a-hidden-title-takes-the-row-tone` `a-tone-of-state-words-stays-beside-a-hidden-title` `only-words-of-a-state-element-keep-the-tone` |
 
 ## Running them against an implementation
 

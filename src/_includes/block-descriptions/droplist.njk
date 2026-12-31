@@ -12,7 +12,7 @@
     <tr><td><strong>Droplist</strong></td><td>The <strong>abstract family</strong> — the substrate that every list-based selection surface conforms to. Not itself a shippable widget; this page documents it.</td></tr>
     <tr><td><strong>Dropdown</strong></td><td>One <strong>concrete member</strong> — single-select, button-triggered, non-filtering. See <a href="/blocks/dropdown/">/blocks/dropdown/</a>.</td></tr>
     <tr><td><strong>Multi-dropdown</strong></td><td>Concrete member — <code>multiple</code> selection. See <a href="/blocks/multi-select-dropdown/">/blocks/multi-select-dropdown/</a>.</td></tr>
-    <tr><td><strong>Autocomplete</strong></td><td>Concrete member — editable input, filterable. See <a href="/backlog/035-autocomplete-block/">backlog</a>.</td></tr>
+    <tr><td><strong>Autocomplete</strong></td><td>Concrete member — editable input with suggestions that the page gives; the part never filters. See <a href="/backlog/035-autocomplete-block/">backlog</a>.</td></tr>
     <tr><td><strong>Tree-select</strong></td><td>Concrete member — hierarchical selection. See <a href="/backlog/064-tree-select-block/">backlog</a>.</td></tr>
     <tr><td><strong>Menu button</strong></td><td><em>Not a droplist member</em> — a true menu button opens a <code>role=menu</code> of <strong>commands</strong> (a value-invoker, not a value-selector), owned by the <a href="/blocks/menu/">Menu block</a>. Only its trigger shape (<code>button[aria-haspopup]</code>) is shared; demoted to trigger-only per #173 Fork G.</td></tr>
     <tr><td><strong>Native</strong></td><td>The browser-owned <code>&lt;select&gt;</code> / <code>&lt;optgroup&gt;</code> baseline. Zero composed traits — climb off it only when a requirement rules it out.</td></tr>
@@ -78,11 +78,11 @@ injector.set('customContexts:droplistIntent', {
     <tr><td><a href="/intents/anchor/">Anchor</a></td><td>The tethered surface: placement (<code>bottom-start</code>), collision flip/shift, edge-aware sizing, and <strong>dismissal &amp; focus return</strong> (Esc / outside-click, focus back to the trigger).</td></tr>
     <tr><td><a href="/intents/focus-delegation/">Focus Delegation</a></td><td>One tab stop; arrows move within. <code>roving</code> focus for menus, <code>virtual</code> focus (<code>aria-activedescendant</code> + scroll-into-view) for comboboxes.</td></tr>
     <tr><td><a href="/intents/selection/">Selection</a></td><td>Single vs. multiple, and when the choice commits. Drives <code>aria-selected</code>/<code>aria-checked</code>, the highlight-vs-commit model, and <strong>option grouping</strong> (<code>optgroup</code> / <code>role=group</code>).</td></tr>
-    <tr><td><a href="/intents/type-ahead/">Type-Ahead</a></td><td>Typing characters to seek a matching option. Mutually exclusive with <strong>filter</strong>; both consume printable keys.</td></tr>
+    <tr><td><a href="/intents/type-ahead/">Type-Ahead</a></td><td>Typing characters to seek a matching option. Not used where printable keys go into a text field, as with a <strong>filter</strong> or in the autocomplete.</td></tr>
     <tr><td><a href="/intents/input/">Input</a></td><td>The combobox text field: the <code>clear</code> affordance (accessible "Clear", focus-return, decoupled from Esc) and disabled/readonly states.</td></tr>
-    <tr><td><a href="/intents/live-region-status/">Live Region Status</a></td><td>Politely announces "{n} results available", "No results found", and loading — for filterable variants.</td></tr>
+    <tr><td><a href="/intents/live-region-status/">Live Region Status</a></td><td>Politely announces "{n} results available", "No results found", and loading — for variants whose options change as the reader types. In the autocomplete the page gives the words of anything but the count.</td></tr>
     <tr><td><a href="/intents/windowed-collection/">Windowed Collection</a></td><td>Virtualizes very long option lists while preserving <code>aria-setsize</code>/<code>aria-posinset</code> and focus. Optional.</td></tr>
-    <tr><td><a href="/intents/loader/">Loader</a></td><td><code>filtering</code> / <code>loadingMore</code> states for async (server-filtered or paginated) options. Optional.</td></tr>
+    <tr><td><a href="/intents/loader/">Loader</a></td><td><code>filtering</code> / <code>loadingMore</code> states for async (server-filtered or paginated) options. Optional. Not used by the autocomplete: its page asks the source.</td></tr>
     <tr><td><a href="/intents/typography/">Typography</a></td><td><code>truncation</code> of long option/value labels with full-text recovery and Label-in-Name preserved.</td></tr>
   </tbody>
 </table>
@@ -128,7 +128,7 @@ injector.set('customContexts:droplistIntent', {
   <tbody>
     <tr><td><a href="/blocks/dropdown/">Dropdown</a></td><td><code>virtual</code></td><td><code>model=single</code>, follows focus</td><td>—</td><td><code>button[aria-haspopup=listbox]</code> → <code>listbox</code> / <code>option</code></td></tr>
     <tr><td><a href="/blocks/multi-select-dropdown/">Multi-dropdown</a></td><td><code>virtual</code></td><td><code>model=multiple</code>, <code>selectionFollowsFocus=false</code></td><td>optional</td><td><code>listbox[aria-multiselectable]</code></td></tr>
-    <tr><td><a href="/backlog/035-autocomplete-block/">Autocomplete</a></td><td><code>virtual</code> + <code>controller=input</code></td><td><code>model=single</code>/<code>multiple</code></td><td>client or async (replaces type-ahead)</td><td><code>combobox</code> + <code>listbox</code> + <code>live-status</code></td></tr>
+    <tr><td><a href="/backlog/035-autocomplete-block/">Autocomplete</a></td><td><code>virtual</code> + <code>controller=input</code></td><td><code>model=single</code></td><td>the page's; the part never filters (no type-ahead)</td><td><code>combobox</code> + <code>listbox</code> + <code>live-status</code></td></tr>
     <tr><td><a href="/backlog/064-tree-select-block/">Tree-select</a></td><td>TBD</td><td>TBD (hierarchical)</td><td>TBD</td><td><code>tree[aria-multiselectable]</code></td></tr>
     <tr><td>Native baseline</td><td><code>native</code></td><td><code>model=single</code>/<code>multiple</code></td><td>—</td><td><code>&lt;select&gt;</code> / <code>&lt;optgroup&gt;</code></td></tr>
   </tbody>
@@ -138,9 +138,9 @@ injector.set('customContexts:droplistIntent', {
 <h3>Keyboard contract (family-level summary)</h3>
 <ul>
   <li><kbd>Tab</kbd> moves between widgets; arrows move within. <kbd>Home</kbd>/<kbd>End</kbd> jump; <kbd>PageUp</kbd>/<kbd>PageDown</kbd> page through long lists.</li>
-  <li>Type-ahead seeks by typed prefix (Type-Ahead intent). In editable variants, type-ahead is replaced by filter.</li>
+  <li>Type-ahead seeks by typed prefix (Type-Ahead intent). In editable variants there is no type-ahead: the typed characters are the field's text. Who narrows the options is the member's rule; in the <a href="/blocks/autocomplete/">autocomplete</a> it is the page, never the part.</li>
   <li><kbd>Esc</kbd> closes the surface and returns focus to the trigger; in editable comboboxes a second <kbd>Esc</kbd> (popup already closed) may clear the input.</li>
-  <li><kbd>Enter</kbd>/<kbd>Space</kbd> commit; <kbd>Tab</kbd> commits and advances. In select-only comboboxes, arrow navigation alone does not change the value.</li>
+  <li><kbd>Enter</kbd>/<kbd>Space</kbd> commit; <kbd>Tab</kbd> commits and advances. In the <a href="/blocks/autocomplete/#ac-4">autocomplete</a> <kbd>Enter</kbd> picks what is marked, and <kbd>Tab</kbd> and <kbd>Space</kbd> pick nothing. In select-only comboboxes, arrow navigation alone does not change the value.</li>
 </ul>
 
 <p style="font-size: 0.9rem; color: var(--color-text-muted);">Grounded in the dropdown UX research (<code>reports/2026-06-01-dropdown-ux-behaviors.md</code>) and the trait-language design (<code>reports/2026-06-02-droplist-trait-language.md</code>, <code>reports/2026-06-02-dropdown-trait-composition.md</code>, <code>reports/2026-06-02-intent-vs-trait-change-plan.md</code>). The reports remain as the historical research trail; this page is the canonical standard.</p>

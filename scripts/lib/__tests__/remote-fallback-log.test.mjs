@@ -40,6 +40,12 @@ describe('summarize', () => {
       byReason: {}, advisoryByReason: { 'credential-warn': 1 }, topReal: null });
   });
 
+  it('counts a row with an ending only when the run went local', () => {
+    const endings = ['local-fallback', 'killed', 'refused-local', 'refused-whole-suite', 'error', undefined];
+    expect(summarize(endings.map(ending => ({ reason: ending ?? 'old-row', ending }))))
+      .toMatchObject({ total: 2, real: 2, byReason: { 'local-fallback': 1, 'old-row': 1 } });
+  });
+
   it('keeps unknown and prototype-like reasons as real, and breaks ties by encounter order', () => {
     const result = summarize([{ reason: '__proto__' }, { reason: 'constructor' }, {}, { reason: null }]);
     expect(result.byReason).toEqual(JSON.parse('{"__proto__":1,"constructor":1,"unknown":2}'));

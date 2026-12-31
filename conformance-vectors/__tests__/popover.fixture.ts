@@ -45,6 +45,8 @@ export const samples = [
   'leaves the focus where it was when the page opens a sheet without a label',
   'leaves a focus elsewhere on the page behind the sheet when the form changes', 'reads a changed label as markup',
   'reads the label as markup', 'reads the words of the button as markup',
+  'opens below a button at the lower edge', 'reads a narrow-below of zero as none',
+  'squeezes the panel into the little room below',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -110,6 +112,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const given = attributes['narrow-below'];
     if (given === undefined || given === null || is('does not read narrow-below')) return 600;
     const n = Number(given);
+    if (n === 0 && is('reads a narrow-below of zero as none')) return 600;
     if (Number.isFinite(n)) return n;
     return is('reads an unreadable narrow-below as zero') ? 0 : 600;
   };
@@ -334,12 +337,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     readerReaches: reaches,
     pageScrolls: () => reaches().length > 0,
     onTop: () => whenShown(() => !(page.raised && is('opens under what stands high on the page'))),
-    byButton: () => whenShown(() => !is('opens away from its button')),
+    byButton: () => whenShown(() => !isSheet() && !is('opens away from its button')),
+    above: () => whenShown(() => !isSheet() && !(page.at === 'bar'
+      && (is('opens below a button at the lower edge') || is('squeezes the panel into the little room below')))),
     pageMoved: () => everOpened && is('pushes the page'),
     cutOff: () => whenShown(() => page.at === 'clipped' && is('is cut off by what it stands in')),
-    inWindow: () => whenShown(() => !(page.at !== undefined && is('leaves the window'))),
+    inWindow: () => whenShown(() => !(page.at !== undefined && is('leaves the window'))
+      && !(page.at === 'bar' && is('opens below a button at the lower edge'))),
     reachable: () => whenShown(() => {
       const ids = content.map((i) => i.id);
+      if (page.at === 'bar' && is('squeezes the panel into the little room below')) return [];
       return hasText() && is('cuts off long content') ? ids.slice(0, 1) : ids;
     }),
     inSight: () => whenShown(() => [

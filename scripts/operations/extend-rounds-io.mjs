@@ -2,6 +2,7 @@
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { countGrantedRoundExtensions } from '../conveyor/round-extension-mark.mjs';
 import { OPERATOR_LOGINS } from '../lib/marker-authorship.mjs';
+import { withCommentAccounts } from '../lib/comment-accounts.mjs';
 import { ROUND_EXTENSION_POST_EFFECT, planRoundExtension } from './extend-rounds.mjs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
@@ -27,7 +28,8 @@ const gh = (args, throttle) => execFileSyncThrottled('gh', args, {
 });
 
 export function readExtensionThread(repo, pr) {
-  return JSON.parse(gh(['pr', 'view', String(pr), '--repo', repo, '--json', 'state,comments']));
+  const thread = JSON.parse(gh(['pr', 'view', String(pr), '--repo', repo, '--json', 'state,comments']));
+  return { ...thread, comments: withCommentAccounts(thread.comments, { gh: (args) => JSON.parse(gh(args)) }) };
 }
 
 export function createExtendRoundsReader({ readThread = readExtensionThread, now = () => new Date().toISOString() } = {}) {

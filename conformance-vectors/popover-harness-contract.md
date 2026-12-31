@@ -28,7 +28,10 @@ Away from them stands a text field `field`.
   `window` is the width of the window in CSS pixels (without it: 1024). `main: false` is a page without main content.
   `raised: true` puts something on the page that stands above the rest of it. `inside: dialog` puts the part in
   something of the page that `Escape` closes. `at: edge` puts the part in the bottom corner of the window on the end
-  side; `at: clipped` puts it in a small box that cuts off what reaches outside it. `textSize: large` is text at twice
+  side; `at: clipped` puts it in a small box that cuts off what reaches outside it; `at: bar` puts the button in a bar
+  that stays at the lower edge of the window, the bar higher than the button. The button is as wide as the window, with no
+  room at either side; above it there is room of the bar, and below it only a little of the bar, less than the height of
+  one text field. `textSize: large` is text at twice
   the usual size; `motion: reduced` is a reader who asks for less movement; `script: off` is a page on which the part's
   own behaviour never starts. Set everything before the part is connected. At the start the focus is nowhere.
 - `focus`: the reader moves the focus to `on`.
@@ -84,6 +87,7 @@ key MUST fail.
 | `pageScrolls` | whether the reader can scroll the page behind, by wheel, finger or keys |
 | `onTop` | whether nothing of the page lies over the panel; `null`: not shown |
 | `byButton` | whether the panel lies next to its button, nearer to it than to any other control of the page; `null`: not shown |
+| `above` | whether no part of the panel reaches lower than the upper edge of the button; `null`: not shown |
 | `atLowerEdge` | whether the lower edge of the panel is the lower edge of the window; `null`: not shown |
 | `pageMoved` | whether anything of the page outside the panel changed place or size when the panel opened |
 | `cutOff` | whether any of the panel is cut off by what the part stands in; `null`: not shown |
@@ -108,7 +112,7 @@ key MUST fail.
 
 Inside `readings`, each key means what it means above.
 
-`form`, `onTop`, `byButton`, `atLowerEdge`, `pageMoved`, `cutOff`, `inWindow`, `reachable`, `inSight`, `pageScrolls`,
+`form`, `onTop`, `byButton`, `atLowerEdge`, `above`, `pageMoved`, `cutOff`, `inWindow`, `reachable`, `inSight`, `pageScrolls`,
 `pointerReaches`, `scrollPlace`, `moved` and `smallTargets` need a real browser or a screen. On a platform without a web
 page, a driver maps a button, a panel and the page behind to what that platform has, and the part names to that
 platform's own way of styling a part. A case with a key that a driver cannot read is reported as incomplete, with the
@@ -515,6 +519,15 @@ The case names are short for `popover/panel/<name>`.
 | reads the label as markup | `a-label-is-never-markup` | `name` `heading` `noElement` |
 | reads the label as markup | `a-label-changed-later-is-never-markup` | `name` `heading` `noElement` |
 | reads the words of the button as markup | `the-buttons-words-are-never-markup` | `name` `heading` `noElement` |
+| does not read narrow-below | `above-a-button-in-a-bar-with-narrow-below-0` | `form` `role` `above` `byButton` `pointerReaches` |
+| opens away from its button | `above-a-button-in-a-bar-with-narrow-below-0` | `byButton` |
+| leaves the window | `above-a-button-in-a-bar-with-narrow-below-0` | `inWindow` |
+| keeps the page behind out of reach in the wide form | `above-a-button-in-a-bar-with-narrow-below-0` | `pointerReaches` |
+| tells the wide form as a dialog | `above-a-button-in-a-bar-with-narrow-below-0` | `role` |
+| does not open on a press | `above-a-button-in-a-bar-with-narrow-below-0` | `shown` `form` `role` `above` `inWindow` `byButton` `reachable` |
+| opens below a button at the lower edge | `above-a-button-in-a-bar-with-narrow-below-0` | `above` `inWindow` |
+| reads a narrow-below of zero as none | `above-a-button-in-a-bar-with-narrow-below-0` | `form` `role` `above` `byButton` `pointerReaches` |
+| squeezes the panel into the little room below | `above-a-button-in-a-bar-with-narrow-below-0` | `above` `reachable` |
 
 ## Running them against an implementation
 
@@ -528,8 +541,8 @@ and `observe` returns the values above. A runner drives each case and judges it.
 |---|---|---|
 | PO-1 | `the-button-is-told-whether-it-is-open` `no-button-warns` `of-two-buttons-the-first-counts` | what the warning says; what a second button does besides not opening the panel; a button that comes later |
 | PO-2 | `the-buttons-words-name-the-panel` `the-label-comes-before-the-buttons-words` `the-label-is-the-heading-of-the-sheet` `the-buttons-words-are-the-heading-of-the-sheet` `neither-label-nor-words-warns` | the name of a button that is named in other ways than its words |
-| PO-3 | `just-below-600-is-a-sheet` `at-600-it-lies-beside` `narrow-below-moves-the-limit-up` `at-narrow-below-it-lies-beside` `a-narrow-below-that-cannot-be-read-is-the-default` `the-window-becomes-narrow-while-it-is-open` `the-window-becomes-wide-while-it-is-open` `narrow-the-focus-goes-from-the-button-to-the-heading` `narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading` `wide-the-focus-goes-from-the-heading-to-the-button` `wide-the-focus-goes-from-close-to-the-button` `the-window-changes-while-it-is-closed` | a `narrow-below` of zero or less |
-| PO-4 | `wide-it-lies-over-the-page-beside-its-button` `it-is-not-cut-off-by-what-it-stands-in` `it-stays-in-the-window` `long-content-scrolls-inside-the-panel` `wide-the-page-behind-stays-usable` `wide-it-is-a-named-group-after-the-button` `tab-goes-from-the-button-into-the-panel` | on which side of the button it lies; whether the wide form has a control of the part's own, such as Close |
+| PO-3 | `above-a-button-in-a-bar-with-narrow-below-0` `just-below-600-is-a-sheet` `at-600-it-lies-beside` `narrow-below-moves-the-limit-up` `at-narrow-below-it-lies-beside` `a-narrow-below-that-cannot-be-read-is-the-default` `the-window-becomes-narrow-while-it-is-open` `the-window-becomes-wide-while-it-is-open` `narrow-the-focus-goes-from-the-button-to-the-heading` `narrow-a-focus-elsewhere-on-the-page-goes-to-the-heading` `wide-the-focus-goes-from-the-heading-to-the-button` `wide-the-focus-goes-from-close-to-the-button` `the-window-changes-while-it-is-closed` | a `narrow-below` below zero |
+| PO-4 | `above-a-button-in-a-bar-with-narrow-below-0` `wide-it-lies-over-the-page-beside-its-button` `it-is-not-cut-off-by-what-it-stands-in` `it-stays-in-the-window` `long-content-scrolls-inside-the-panel` `wide-the-page-behind-stays-usable` `wide-it-is-a-named-group-after-the-button` `tab-goes-from-the-button-into-the-panel` | on which side of the button it lies where it has room on more than one; whether it leaves a bar that its button stands in free; whether the wide form has a control of the part's own, such as Close |
 | PO-5 | `narrow-the-page-behind-is-out-of-reach` `the-sheet-stands-at-the-lower-edge-with-close` `tab-stays-in-the-sheet` `long-content-scrolls-inside-the-sheet` `shift-tab-from-the-first-place-stays-in-the-sheet` `shift-tab-from-the-heading-stays-in-the-sheet` | how high the sheet is; where Close is seen (in the `Tab` order it comes before the content, as in the Dialog's case); where in the sheet `Shift` with `Tab` puts the focus; the browser's own controls |
 | PO-6 | `a-press-opens-and-the-focus-stays-on-the-button` `enter-opens-and-closes` `a-blank-opens-and-closes` `autofocus-takes-the-focus-at-the-buttons-opening` `autofocus-takes-no-focus-when-the-page-opens-it` `in-the-sheet-the-focus-goes-to-the-heading` `in-the-sheet-autofocus-takes-the-focus` `a-sheet-that-the-page-opens-takes-the-focus` `a-sheet-that-the-page-opens-looks-for-autofocus` `without-a-label-the-focus-goes-to-the-heading` `without-a-label-a-sheet-that-the-page-opens-takes-the-focus` | closing by a press on the button in the sheet, where the button is behind it |
 | PO-7 | `escape-closes-the-panel-and-not-what-it-stands-in` `escape-closes-the-sheet` `wide-a-press-beside-leaves-the-focus-where-it-put-it` `narrow-a-press-beside-gives-the-focus-to-the-button` `it-closes-when-the-focus-goes-on-at-the-end` `it-closes-when-the-focus-goes-back-past-the-button` `another-window-does-not-close-it` `a-link-followed-in-place-closes-it` `the-page-can-move-the-focus-on-from-a-link` `a-link-with-a-modifier-key-leaves-it-open` `a-link-that-opens-a-new-tab-leaves-it-open` `a-click-that-the-page-cancels-leaves-it-open` `another-press-inside-leaves-it-open` `close-closes-the-sheet` `escape-closes-only-what-was-opened-from-inside` `a-press-closes-only-what-was-opened-from-inside` | a press that began inside and ended outside; the system's own back gesture; where the focus is after a click that the page cancels |

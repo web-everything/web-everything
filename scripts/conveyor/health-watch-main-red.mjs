@@ -9,7 +9,7 @@ import { isGhDeferred } from '../lib/gh-deferred.mjs';
 import { resolveChildTimeoutMs } from '../lib/bounded-child.mjs';
 import { diffFeed, parseFeedLine, publishAttention } from '../operations/needs-you-feed.mjs';
 import { handoffHome } from '../lib/handoff-path.mjs';
-import { mainRedState, latestCheckVerdicts, findOwnerPrs, mainCiRedSettings } from './main-ci-red-core.mjs';
+import { mainRedState, latestCheckVerdicts, findOwnerPrs, heldOwnerCandidates, mainCiRedSettings } from './main-ci-red-core.mjs';
 import { DEFAULT_REPO_SLUG, readRunJobs, readFailingTests, readOpenPrsForOwner } from './main-ci-red-io.mjs';
 
 export function mainRedAlertSettings(config = {}) {
@@ -193,8 +193,10 @@ function readAlertDetails({ state, config }) {
   } catch { /* jobs unavailable */ }
   try {
     const prs = readOpenPrsForOwner();
-    if (prs !== null) details.fixPrs = findOwnerPrs({ firstRed: state.firstRed, prs,
-      settings: mainCiRedSettings(config) }).map((pr) => pr.number);
+    const settings = mainCiRedSettings(config);
+    // A possible owner with an unreadable author leaves the fix PRs unknown, as an unreadable list does.
+    if (prs !== null && !heldOwnerCandidates({ firstRed: state.firstRed, prs, settings }).length)
+      details.fixPrs = findOwnerPrs({ firstRed: state.firstRed, prs, settings }).map((pr) => pr.number);
   } catch { /* owners unavailable */ }
   try {
     const out = execFileSyncThrottled('gh', ['pr', 'list', '--repo', DEFAULT_REPO_SLUG,

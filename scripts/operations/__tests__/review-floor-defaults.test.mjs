@@ -57,7 +57,7 @@ describe('real readers floor marked PRs and never raise a normal production revi
   it.each([false, true])('session production default reader with repo key (marked=%s)', marked => {
     expect(typeof session.dispatchReview).toBe('function');
     const opts = setup(marked), spawnAgent = vi.fn(() => 'backgrounded · abc12345 · review-42\n');
-    session.dispatchReview({ ...opts, io: { liveHead: () => head }, spawnAgent, wrapReview: false,
+    session.dispatchReview({ ...opts, io: { liveHead: () => head }, spawnAgent, wrapReview: false, readOwner: () => 'ours',
       readBrief: () => 'Review {{PR}} {{REPO}} {{SESSION_SLUG}}', mintSessionId: () => 'fixture-session',
       sessionCwdFor: () => join(root, 'session'), ensureSessionCwd: d => d,
       isolateSession: () => ({ worktreeSettings: null }) });

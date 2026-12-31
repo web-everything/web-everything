@@ -1,0 +1,48 @@
+/**
+ * The security seat's own answer to "could a fault here let somebody in?". It is only collected, to be compared with
+ * what the red team found. NOTHING decides on it: not the verdict, the red team, labels, holds or carried accepts.
+ * `way` may describe an open weakness, so it stays in the run record and never goes into a public text. PURE.
+ */
+import { createHash } from 'node:crypto';
+
+/** Everything the seat is asked about it. A change here changes the fingerprint, and the comparison starts again. */
+export const LET_IN_QUESTION = 'Could a fault in this change let somebody in: no, or yes, and this is the way? '
+  + 'Ways in: sign-in or access checks, what can be reached from outside, keys and secrets or what keeps them inside, '
+  + 'who may approve or merge, a guard that protects one of these. Answer for the whole change, not only for your '
+  + 'findings. In doubt: yes. Put the answer in the `letIn` field: `answer` is "no" or "yes". With yes, `way` names '
+  + 'the way in one or two sentences; with no, `way` is empty.';
+
+export const LET_IN_FINGERPRINT = createHash('sha256').update(LET_IN_QUESTION).digest('hex').slice(0, 12);
+
+/** The stored length of `way`, like other stored text. */
+export const LET_IN_WAY_MAX = 600;
+
+/** The typed field, for providers that constrain the output to the schema (a strict one needs every type). */
+export const LET_IN_SCHEMA = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  required: ['answer', 'way'],
+  description: 'The answer to the question about letting somebody in.',
+  properties: { answer: { type: 'string', enum: ['no', 'yes'] }, way: { type: 'string' } },
+});
+
+/** The security seat's request with the question and its field added. The field is not required. */
+export function withLetInQuestion(request) {
+  return {
+    ...request,
+    mandate: `${request.mandate}\n\n## One more question\n\n${LET_IN_QUESTION}`,
+    shape: { ...request.shape, properties: { ...request.shape.properties, letIn: LET_IN_SCHEMA } },
+  };
+}
+
+/** What a seat's answer says. Never throws; what cannot be read is `none` with the reason. */
+export function readLetIn(seatAnswer) {
+  const raw = seatAnswer?.letIn;
+  if (raw === undefined || raw === null) return { answer: 'none', reason: 'missing' };
+  const { answer, way = null } = typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  if ((answer !== 'no' && answer !== 'yes') || (way !== null && typeof way !== 'string')) {
+    return { answer: 'none', reason: 'malformed' };
+  }
+  const text = (way ?? '').slice(0, LET_IN_WAY_MAX);
+  return { answer, way: text, ...(answer === 'yes' && !text.trim() ? { remark: 'way missing' } : {}) };
+}

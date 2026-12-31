@@ -22,7 +22,7 @@ export default {
     const reasonFor = (comment) => {
       let seen = null;
       const io = {
-        root: process.cwd(), now: () => 1_000, newActorId: () => 'actor', readPrevCompletion: () => null,
+        root: process.cwd(), readRequestOwner: () => 'ours', now: () => 1_000, newActorId: () => 'actor', readPrevCompletion: () => null,
         claim: () => ({ ok: true }), updateRecord() {}, unclaim() {}, acquireLane: () => ({ lanePath: '/nonexistent/soak-lane' }),
         releaseLane() {}, prepareLane: () => ({ head }), report() {}, log() {},
         runLoop: () => ({ status: 0, stdout: JSON.stringify(loopPayload), stderr: '' }),

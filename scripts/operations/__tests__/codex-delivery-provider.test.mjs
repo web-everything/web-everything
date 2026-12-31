@@ -142,7 +142,15 @@ describe('buildCodexDeliveryArgv — the fresh-spawn shape', () => {
       .toThrow(new RegExp(`\`${what}\` must not start with a dash`));
   });
 
-  it.each(['review', 'resume', 'help', 'fork', '- a bullet', '--made-up'])('the prompt `%s` is prompt text, fresh and resumed', (prompt) => {
+  it.each([
+    ['fresh', '-', {}], ['resumed', '-', { resumeThreadId: 'tid' }],
+    ['fresh, blanks around', ' -\n', {}], ['resumed, blanks around', ' -\n', { resumeThreadId: 'tid' }],
+  ])('refuses the single dash by name, %s: Codex would read stdin', (_way, prompt, resume) => {
+    expect(() => buildCodexDeliveryArgv({ prompt, cwd: LANE, denyPaths: DENY, ...resume }))
+      .toThrow(new TypeError('codex-delivery-provider: `prompt` is a single dash, which Codex reads as stdin; Codex was not started'));
+  });
+
+  it.each(['review', 'resume', 'help', 'fork', '- a bullet', '--made-up', '--'])('the prompt `%s` is prompt text, fresh and resumed', (prompt) => {
     for (const resume of [{}, { resumeThreadId: 'tid' }]) {
       const argv = buildCodexDeliveryArgv({ prompt, cwd: LANE, denyPaths: DENY, ...resume });
       expect(argv.slice(-2)).toEqual(['--', prompt]);

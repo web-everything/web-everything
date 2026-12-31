@@ -138,7 +138,7 @@ export default {
               : 'review held: CI still pending on reviewed head' }] };
         const row = reviewRunEvidence(run);
         const max = kind === 'off' ? 0 : 3;
-        const live = { number: pr, headRefOid: kind === 'other-head' ? 'b'.repeat(40) : head, reviews: [],
+        const live = { number: pr, requestOwner: 'ours', headRefOid: kind === 'other-head' ? 'b'.repeat(40) : head, reviews: [],
           comments: kind === 'operator-wake' ? [{ body: 'fresh review', createdAt: new Date(2).toISOString(),
             author: { login: 'chalbert' } }] : [] };
         const resumable = findResumableParkedRun(live, [row], { repo, ciHeldRecordRetryMax: max });

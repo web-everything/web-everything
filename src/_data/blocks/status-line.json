@@ -1,0 +1,54 @@
+{
+  "id": "status-line",
+  "tagName": [
+    { "tag": "we-status-line", "class": "StatusLineElement" }
+  ],
+  "attributes": [
+    { "name": "text", "type": "string", "description": "The words seen. Without it, the words inside the tag are the text." },
+    { "name": "say", "type": "string", "description": "The words for the voice. With it, only a change of these words is said; empty, nothing is said." },
+    { "name": "say-first", "type": "boolean", "description": "The first words are said too." },
+    { "name": "key", "type": "string", "description": "The same for a line that the page builds anew, so that it takes over what the last one had said." },
+    { "name": "wait", "type": "'idle'", "description": "With idle, the words are said when the reader has rested for a second, and after 30 seconds all the same." },
+    { "name": "keep-room", "type": "boolean", "description": "The line keeps its room while it has no text." },
+    { "name": "tone", "type": "string", "description": "neutral, info, success, warning or error: the shared sign of that tone is drawn beside the words. Any other word gives no tone and one warning." }
+  ],
+  "properties": [
+    { "name": "text", "type": "string", "description": "The words seen, as the attribute text." },
+    { "name": "say", "type": "string | null", "description": "The words for the voice; nothing: the text is said." },
+    { "name": "sayFirst", "type": "boolean", "description": "The attribute say-first." },
+    { "name": "key", "type": "string", "description": "The attribute key." },
+    { "name": "wait", "type": "'' | 'idle'", "description": "The attribute wait." },
+    { "name": "keepRoom", "type": "boolean", "description": "The attribute keep-room." },
+    { "name": "tone", "type": "string", "description": "The attribute tone." }
+  ],
+  "slots": [
+    { "name": "", "description": "Words that are seen without script, and that are the text when the attribute text is absent." }
+  ],
+  "events": [
+    { "name": "statuschange", "class": "CustomEvent", "description": "Sent when words are to be said, to the shared region of the Live Region Status intent: detail.kind is count, detail.message the words, detail.tag a name of the line's own, detail.lang the nearest lang of the line, where it has one. It bubbles and can be cancelled; a region that takes it cancels it." }
+  ],
+  "name": "Status Line",
+  "implementedBy": "@frontierui/blocks/status-line/index.ts",
+  "exports": [
+    "StatusLineElement",
+    "registerStatusLine"
+  ],
+  "status": "draft",
+  "type": "Component",
+  "summary": "A line of status that is seen on the page and said once, politely, when it changes: not at the first drawing, not again when the page is drawn anew, and on request not while the reader is busy. The page's rules LS-1 to LS-10 hold. It says its words through the shared region of the Live Region Status Intent.",
+  "implementsIntent": "live-region-status",
+  "composesIntents": [
+    "live-region-status"
+  ],
+  "designDecisions": [
+    "The visible line is no live region: what is seen and what is said are kept apart, so nothing is said twice.",
+    "The words go to the page's shared region by the intent's event; only where nobody takes it, the lines of the page use one region of their own together.",
+    "What must be heard at once, or stay until it is read, is a notification and no status line."
+  ],
+  "webStandards": {
+    "statusMessages": {
+      "usage": "A status that is not given the focus is told to assistive technology, politely.",
+      "reference": "https://www.w3.org/TR/WCAG22/#status-messages"
+    }
+  }
+}

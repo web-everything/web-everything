@@ -1,0 +1,64 @@
+<h2>Copy Button — a text to the clipboard, and said in words how it went</h2>
+<p>The <strong>copy button</strong> is one button that copies a text: a command, an address, a key. It realizes the copy-out
+half of the <a href="/intents/data-transfer/">data-transfer</a> intent and says what happened as a
+<a href="/intents/live-region-status/">live region status</a>. It takes over what the copy button of the
+<a href="/blocks/code-view/">Code View</a> does (<a href="/blocks/code-view/#cv-6">CV-6</a> to
+<a href="/blocks/code-view/#cv-8">CV-8</a>), so that the Code View can use the same part later.</p>
+
+<h3 id="copy-button-promise">What a reader always gets</h3>
+<ul>
+  <li>A button with a name in words, that works with mouse, touch and keyboard.</li>
+  <li>After each press, words that say whether it worked. "Copied" only when it is true.</li>
+  <li>Where the text can't be copied for them, the text in a field to copy it from, unless the page says that it must not be seen.</li>
+  <li>Nothing that can't work: without script there is no button.</li>
+</ul>
+
+<h3 id="copy-button-web">On the web</h3>
+<p><a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a> hold, on light and dark pages. Long words wrap or scroll inside their place: they never make the page scroll sideways. The button is as the <a href="/blocks/button/">Button</a> has it: <a href="/blocks/button/#bt-2">BT-2</a> and <a href="/blocks/button/#bt-4">BT-4</a> (name, icon) and <a href="/blocks/button/#bt-9">BT-9</a> (one press, one call) hold. The named parts for styling are <code>button</code>, <code>status</code> and <code>field</code>. The rules are for <code>we-copy-button</code>.</p>
+
+<h3 id="usage">Usage</h3>
+<p>The page writes nothing inside the tag. It gives the text with <code>value</code>, or names the element that holds it with <code>from</code>.</p>
+{% highlight "html" %}
+<we-copy-button value="npm start" label="Copy the command"></we-copy-button>
+
+<pre id="install-command">npm install</pre>
+<we-copy-button from="install-command"></we-copy-button>
+{% endhighlight %}
+<p>What is the page author's to do:</p>
+<ul>
+  <li><code>no-field</code> is about the screen only. It is <strong>not protection</strong>: whoever can read the page's code can read <code>value</code>. Don't put a text into the page that its reader must not have.</li>
+  <li>Browsers give the clipboard only to a secure page: serve it over <code>https</code>.</li>
+  <li>Inside a frame, give the frame the right to write to the clipboard (<code>allow="clipboard-write"</code>). Without it the reader gets the field (<a href="#cb-4">CB-4</a>).</li>
+</ul>
+
+<h3 id="copy-button-rules">Rules</h3>
+<ul>
+  <li id="cb-1"><strong>CB-1 What is copied.</strong> The text of <code>value</code>, exactly, every character. <code>value</code> is set as an attribute or by script; set by script it isn't written to the attribute. With <code>from</code> instead: what that element holds at the moment of the press. <code>from</code> is an id, looked for in the same tree as the part (its own shadow root, if it stands in one). A field there, the platform's or a part of this standard with a <code>value</code>, gives its value at the press; anything else its <code>textContent</code>, in which blocks and <code>&lt;br&gt;</code> make no line breaks: a page that wants them gives <code>value</code>. <code>value</code> wins over <code>from</code>, and the developer gets a warning about both. No warning contains the text. Text only, never markup. A password field is copied like any field, and counts as <code>no-field</code> (<a href="#cb-6">CB-6</a>).</li>
+  <li id="cb-2"><strong>CB-2 Nothing to copy.</strong> With no text at the press, nothing is written to the clipboard, the reader is told that there is nothing to copy, and the page is told that it didn't work (<a href="#cb-5">CB-5</a>). A <code>from</code> that names nothing counts as this, with a warning for the developer. Blanks are text.</li>
+  <li id="cb-3"><strong>CB-3 Said in words.</strong> After each press the part says beside the button whether it worked, to be seen and for assistive technology, once per press, also the second time in a row. "Copied" only after the clipboard has taken the text. The button's name stays the same, and a focus on the button stays there. The words stay until the next press on it, until the focus leaves the button, or until the reader presses anywhere else on the page; there is no clock. (A refusal with a field has words of its own; they stay as long as the field does.) With two presses under way, each gets its event. Nothing is shown for the older one, neither words nor a field, whether it worked or not, also while the newer one has no answer yet: what is shown comes from the newer press alone. What is shown belongs to the text and the button as they were: when <code>value</code> (the attribute, or set by script), <code>from</code> or <code>label</code> becomes another one, words and field go at once, a focus in the field goes to the button, and nothing is said for it. An answer that comes after such a change shows nothing, neither words nor a field; its event is sent. Setting the same value again changes nothing. New text in the element that <code>from</code> names is no such change: the part doesn't follow it. A changed language isn't one either (<a href="#cb-7">CB-7</a>).</li>
+  <li id="cb-4"><strong>CB-4 Refused.</strong> Where the browser has no clipboard or refuses, the part shows the text in a read-only field with a name, selected and with the focus, and says that it can be copied from there. The field has several lines, scrolls inside, and shows the text with its line breaks; a lone carriage return may become a line break there. If the reader has moved the focus elsewhere before the refusal came, the focus stays there; a focus that is nowhere counts as not moved, since some browsers give a pressed button no focus. A second refusal while the field is there puts the text of that press into the same field and selects it. The field goes when a later press works, or with <kbd>Escape</kbd> while the focus is on the field or the button, and the focus goes back to the button. With the focus elsewhere on the page, <kbd>Escape</kbd> does nothing to the field. An empty press (<a href="#cb-2">CB-2</a>) while the field is there takes the field away: the reader is told that there is nothing to copy, and a focus that was in the field goes to the button. <kbd>Escape</kbd> takes only the field away: a dialog, drawer or popover round the part doesn't hear that press, and a held key counts once. No older way of copying is tried before the field: its yes is no proof.</li>
+  <li id="cb-5"><strong>CB-5 The page is told.</strong> <code>copy-done</code> bubbles and can't be cancelled, once per press, after the attempt, with <code>detail.ok</code>. The text is not in it: the page has it already, and a listener further out may not be meant to. A part taken out of the page before the answer sends no event and draws nothing.</li>
+  <li id="cb-6"><strong>CB-6 Hidden text.</strong> The part never shows the text before a refusal. With <code>no-field</code>, for a text that must not be seen on the screen, a refusal says only that it wasn't copied. <code>no-field</code> counts if it was there at the press or is there when the refusal comes. Set while a field stands, it takes the field away, a focus in the field goes to the button, and the words are those of a refusal without a field. A <code>from</code> that names a password field (on the web, a field whose type is <code>password</code> at the press or at the refusal) counts as <code>no-field</code>; the text is copied as from any field.</li>
+  <li id="cb-7"><strong>CB-7 Words.</strong> <code>label</code> names the button; without it the part's own word, "Copy" in the page's language. A row can say <code>label="Copy the command for Tuesday"</code>. The other words follow the page's language too and can be set: <code>copied-label</code>, <code>failed-label</code> (a refusal, with a field or without), <code>empty-label</code> and <code>field-label</code> (the name of the field). When the page's language changes while words stand there, they change too. Words are text, never markup.</li>
+  <li id="cb-8"><strong>CB-8 Without script.</strong> Nothing is drawn that can't work: the button is not there, and the text the page shows is still there to select.</li>
+</ul>
+<p>Not covered: copying anything but text (pictures, rich text), pasting, dropping files (that is <a href="/blocks/data-transfer/">data-transfer</a>), a button that downloads, and a history of what was copied.</p>
+
+<h3>Web Standards Alignment</h3>
+<we-data-table>
+<table class="data-table">
+  <tr><th>Standard</th><th>Status</th><th>How We Adopt It</th></tr>
+  <tr>
+    <td><a href="https://www.w3.org/TR/clipboard-apis/">Clipboard API and events</a> (<code>navigator.clipboard.writeText</code>)</td>
+    <td>W3C</td>
+    <td>The one way the part writes. Its answer decides what the reader and the page are told.</td>
+  </tr>
+  <tr>
+    <td><a href="https://www.w3.org/TR/WCAG22/#status-messages">WCAG 2.2 4.1.3 Status Messages</a></td>
+    <td>W3C</td>
+    <td>The words after a press reach assistive technology without the focus moving.</td>
+  </tr>
+</table>
+</we-data-table>
+
+<p class="text-sm text-gray-600"><em>Status: draft standard.</em></p>

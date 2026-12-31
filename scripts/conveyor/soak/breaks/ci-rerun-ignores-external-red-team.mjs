@@ -40,7 +40,7 @@ export async function scenario(sourceRoot) {
     const redTeam = { __typename: 'CheckRun', name: 'red-team', workflowName: '', status: 'IN_PROGRESS', conclusion: '',
       startedAt: '2026-11-16T11:31:00Z', detailsUrl: 'https://example.invalid/app-check', appSlug: 'web-everything', appId: 5037855 };
     const plan = rollup => planReconcile({
-      prs: [{ number: 6873, state: 'OPEN', isDraft: true, headRefName: 'lane/x', headRefOid: head, labels: [], mergeStateStatus: 'BLOCKED',
+      prs: [{ number: 6873, state: 'OPEN', isDraft: true, requestOwner: 'ours', headRefName: 'lane/x', headRefOid: head, labels: [], mergeStateStatus: 'BLOCKED',
         comments: [], statusCheckRollup: rollup, requiredCheckCompletedAt: failed.completedAt, requiredCheckName: 'test', aheadByOnMain: 0,
         mainGreenNow: { red: false, sha: '123456789abcdef', at: '2026-11-16T07:00:00Z' },
         owedCiRerunRetry: { eligible: true, repo, pr: 6873, head, signature: 's', variant: 'owed-ci-rerun',

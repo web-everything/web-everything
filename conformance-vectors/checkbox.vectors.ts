@@ -106,9 +106,9 @@ export const checkboxSuite: ConformanceVectorSuite = {
       read('selectAll'),
     ], { selectAllName: 'All extras', readings: [{ selectAll: 'off' }, { selectAll: 'mixed' }, { selectAll: 'on' }] }),
     group('box-above-sets-every-box', [
-      all(three), press('selectAll'), read('boxes'), press('selectAll'), read('boxes'),
+      all(three), press('selectAll'), read('boxes', 'sent'), press('selectAll'), read('boxes', 'sent'),
     ], {
-      readings: [{ boxes: ['a', 'b', 'c'] }, { boxes: [] }],
+      readings: [{ boxes: ['a', 'b', 'c'], sent: { extra: ['a', 'b', 'c'] } }, { boxes: [], sent: {} }],
       changes: ['group', 'group'],
       values: [['a', 'b', 'c'], []],
     }),
@@ -117,10 +117,13 @@ export const checkboxSuite: ConformanceVectorSuite = {
     ], { boxes: ['a', 'b'], values: [['a', 'b']] }),
     group('box-above-passes-a-disabled-box-that-is-on', [
       all([{ value: 'a', checked: true }, { value: 'b', checked: true }, { value: 'c', checked: true, disabled: true }]),
-      read('boxes'), press('selectAll'), read('boxes'),
-    ], { readings: [{ boxes: ['a', 'b', 'c'] }, { boxes: ['c'] }], changes: ['group'] }),
+      read('boxes', 'sent'), press('selectAll'), read('boxes', 'sent'),
+    ], {
+      readings: [{ boxes: ['a', 'b', 'c'], sent: { extra: ['a', 'b'] } }, { boxes: ['c'], sent: {} }],
+      changes: ['group'],
+    }),
     group('one-change-from-the-group', [set([{ value: 'a', checked: true }, { value: 'b' }]), press('b')], {
-      changes: ['group'], values: [['a', 'b']],
+      changes: ['group'], values: [['a', 'b']], sent: { extra: ['a', 'b'] },
     }),
     group('box-above-follows-the-page', [
       all([{ value: 'a' }, { value: 'b' }]), assign('checked', true, 'a'),

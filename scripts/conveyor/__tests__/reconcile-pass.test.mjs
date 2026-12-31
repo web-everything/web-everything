@@ -174,7 +174,7 @@ describe('mechanical round enrichment port (#5948)', () => {
 prFileContract({
   name: 'reconcile-pass', load: () => import('../reconcile-pass.mjs'),
   reader: 'defaultReadPrs', run: 'runReconcilePass',
-  fields: 'number,title,headRefName,headRefOid,baseRefName,baseRefOid,labels,statusCheckRollup,mergeStateStatus,comments,body,files,isDraft,createdAt', reconcile: true,
+  fields: 'number,title,headRefName,headRefOid,baseRefName,baseRefOid,labels,statusCheckRollup,mergeStateStatus,comments,body,files,isDraft,createdAt,isCrossRepository', reconcile: true,
 });
 
 
@@ -1708,6 +1708,33 @@ describe('stacked PR required-check absence (#3915)', () => {
     const { plan, readChecks } = await run([stacked()]);
     expect(readChecks).not.toHaveBeenCalled();
     expect(plan.notes).toContainEqual(expect.objectContaining({ kind: 'stacked-base-orphaned', basePrNumber: null }));
+  });
+  it('gives no orphan advice while the open-PR read is incomplete', async () => {
+    const prs = [stacked()];
+    Object.defineProperty(prs, 'discoveryIncomplete', { value: true });
+    const { plan } = await run(prs);
+    expect(plan.notes.filter(n => n.kind === 'stacked-base-orphaned')).toEqual([]);
+  });
+  it('keeps the incomplete mark through the snapshot file: no orphan advice for a left-out base', async () => {
+    const [{ writeOpenPrSnapshot }, { readPrsFromFile }, { mkdtempSync, rmSync, readFileSync }, { join }, { tmpdir }] = await Promise.all([
+      import('../open-pr-snapshot.mjs'), import('../open-pr-fetch.mjs'), import('node:fs'), import('node:path'), import('node:os')]);
+    const dir = mkdtempSync(join(tmpdir(), 'pr-snap-'));
+    try {
+      // The base PR is left out of the fetch (its accounts were unreadable), as `defaultFetchOpenPrs` marks it.
+      const fetched = [stacked()];
+      Object.defineProperty(fetched, 'discoveryIncomplete', { value: true });
+      const output = join(dir, 'prs.json');
+      writeOpenPrSnapshot({ repo: 'o/r', output }, { fetchOpenPrs: () => fetched });
+      const prs = readPrsFromFile(output);
+      expect(prs.discoveryIncomplete).toBe(true);
+      expect(prs.map(p => p.number)).toEqual([3915]);
+      const { plan } = await run(prs);
+      expect(plan.notes.filter(n => n.kind === 'stacked-base-orphaned')).toEqual([]);
+      // A complete list and an older file stay a bare array with no mark.
+      writeOpenPrSnapshot({ repo: 'o/r', output: join(dir, 'whole.json') }, { fetchOpenPrs: () => [stacked()] });
+      expect(Array.isArray(JSON.parse(readFileSync(join(dir, 'whole.json'), 'utf8')))).toBe(true);
+      expect(readPrsFromFile(join(dir, 'whole.json')).discoveryIncomplete).toBeUndefined();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
   it.each(['main', 'strict', 'partial', 'truncated'])('keeps hydration for %s', async shape => {
     const pr = stacked();

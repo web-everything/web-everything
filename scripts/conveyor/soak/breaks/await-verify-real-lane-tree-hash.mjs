@@ -50,6 +50,7 @@ export async function replay(root = REPO_ROOT) {
       attempt: 1, lane, ref: 'lane/item-1', kind: 'fix' }]]);
     const pushes = []; let rerequests = 0;
     const io = {
+      readOwner: () => 'ours',
       listRecords: () => [...store.entries()].map(([key, record]) => ({ key, record })),
       writeRecord: (r) => { store.set(r.sessionId, r); return { ok: true }; },
       clearRecord: (key) => { store.delete(key); },

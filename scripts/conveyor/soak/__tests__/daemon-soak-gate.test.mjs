@@ -32,12 +32,14 @@ function gateScript() {
   return body.join('\n');
 }
 
-function runGate({ scopeResult, run, shardResult, event = 'merge_group', shards, changesResult = 'success', reuse = 'false' }) {
+function runGate({ scopeResult, run, shardResult, event = 'merge_group', shards, changesResult = 'success', reuse = 'false', tier = '', light = 'false' }) {
   const values = {
+    'needs.changes.outputs.tier': tier,
+    'needs.changes.outputs.light': light,
     'github.event_name': event,
     'needs.daemon-soak-scope.result': scopeResult,
     'needs.daemon-soak-scope.outputs.run': run,
-    'needs.daemon-soak-scope.outputs.shards': shards ?? (run === 'false' ? '[1]' : '[1,2,3,4,5,6,7,8]'),
+    'needs.daemon-soak-scope.outputs.shards': shards ?? (run === 'false' ? '[1]' : '[1,2,3,4,5,6,7,8,9,10,11,12]'),
     'needs.soak-shard.result': shardResult,
     'needs.changes.result': changesResult,
     'needs.changes.outputs.reuse': reuse,
@@ -48,6 +50,28 @@ function runGate({ scopeResult, run, shardResult, event = 'merge_group', shards,
   });
   return spawnSync('bash', ['-e', '-c', script], { encoding: 'utf8', env: { ...process.env, GITHUB_STEP_SUMMARY: '/dev/null' } }).status;
 }
+
+describe('daemon-soak gate in the standards tier', () => {
+  const ok = { tier: 'standards', light: 'true', scopeResult: 'success', run: 'true', shardResult: 'skipped' };
+
+  it('passes on a pull request and in the queue with no shard at all', () => {
+    for (const event of ['pull_request', 'merge_group']) expect(runGate({ ...ok, event }), event).toBe(0);
+  });
+
+  it('is red on any other event, result or tier', () => {
+    for (const bad of [
+      { event: 'push' }, { event: 'workflow_dispatch' }, { light: 'false' }, { light: '' },
+      { scopeResult: 'failure' }, { scopeResult: 'skipped' }, { scopeResult: 'cancelled' },
+      { shardResult: 'failure' }, { shardResult: 'cancelled' }, { shardResult: '' }, { shardResult: 'success' },
+      { tier: 'unknown' }, { changesResult: 'failure' }, { changesResult: 'cancelled' }, { changesResult: 'skipped' },
+    ]) expect(runGate({ ...ok, ...bad }), JSON.stringify(bad)).not.toBe(0);
+  });
+
+  it('is red on a pull request whose tier was never decided, or is unknown', () => {
+    expect(runGate({ event: 'pull_request', changesResult: 'failure', shardResult: 'skipped' })).not.toBe(0);
+    expect(runGate({ event: 'pull_request', tier: 'unknown', shardResult: 'skipped' })).not.toBe(0);
+  });
+});
 
 describe('daemon-soak aggregator gate (ci.yml) fails closed', () => {
   // R1068: soak shards run only in merge_group / main push / dispatch; on a pull_request the aggregator succeeds.
@@ -79,14 +103,14 @@ describe('daemon-soak aggregator gate (ci.yml) fails closed', () => {
     expect(runGate({ scopeResult: 'success', run: 'false', shards: '', shardResult: 'success' })).not.toBe(0);
   });
 
-  it('the shard matrix is decided by the scope job: shard 1 always, shards 2-8 only on run=true or any error', () => {
+  it('the shard matrix is decided by the scope job: shard 1 always, shards 2-12 only on run=true or any error', () => {
     const yml = readFileSync(CI_YML, 'utf8');
     expect(yml).toContain('shard: ${{ fromJSON(needs.daemon-soak-scope.outputs.shards) }}');
     expect(yml).toContain("echo 'shards=[1]' >> \"$GITHUB_OUTPUT\"");
     expect(yml).toContain('trap ');
-    // The shard total is fixed at 8: strategy.job-total would be 1 when only shard 1 runs.
+    // The shard total is fixed at 12: strategy.job-total would be 1 when only shard 1 runs.
     expect(yml).not.toMatch(/--shard=\$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}.*soak-shard/);
-    expect(yml).toContain('npm run test:soak:shard -- --shard=${{ matrix.shard }}/8');
+    expect(yml).toContain('npm run test:soak:shard -- --shard=${{ matrix.shard }}/12');
   });
 
   it('fails in merge_group when the shards are skipped, failed, cancelled or timed out', () => {
@@ -170,9 +194,9 @@ describe('daemon-soak runs on main pushes, not only on PRs', () => {
     }
   });
 
-  it('on push / dispatch the scope step always says run all 8 (no path filter on main); only merge_group is scoped', () => {
+  it('on push / dispatch the scope step always says run all 12 (no path filter on main); only merge_group is scoped', () => {
     const yml = readFileSync(CI_YML, 'utf8');
     expect(yml).toContain(`if [ "\${{ github.event_name }}" != "pull_request" ] && [ "\${{ github.event_name }}" != "merge_group" ]; then`);
-    expect(yml).toContain(`echo "run=true" >> "$GITHUB_OUTPUT"; echo 'shards=[1,2,3,4,5,6,7,8]' >> "$GITHUB_OUTPUT"; exit 0`);
+    expect(yml).toContain(`echo "run=true" >> "$GITHUB_OUTPUT"; echo 'shards=[1,2,3,4,5,6,7,8,9,10,11,12]' >> "$GITHUB_OUTPUT"; exit 0`);
   });
 });

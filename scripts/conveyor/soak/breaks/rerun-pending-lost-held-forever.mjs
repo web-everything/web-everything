@@ -36,7 +36,7 @@ export async function scenario(sourceRoot) {
   const failed = { name: 'test', workflowName: 'CI', status: 'COMPLETED', conclusion: 'FAILURE', completedAt: '2026-11-24T17:55:00Z',
     detailsUrl: `https://github.com/${repo}/actions/runs/123/job/456` };
   const pr = {
-    number: 7431, title: 't', headRefOid: head, headRefName: 'lane/x', baseRefName: 'main', isDraft: false, labels: [], comments: [],
+    number: 7431, title: 't', headRefOid: head, headRefName: 'lane/x', baseRefName: 'main', isDraft: false, labels: [], comments: [], requestOwner: 'ours',
     mergeStateStatus: 'BLOCKED', statusCheckRollup: [failed],
     timeoutRetry: { eligible: true, repo, pr: 7431, head, signature: 'timeout', jobs: [{ run: 123, job: 456, attempt: 1 }] },
     timeoutRetryBudget: { confirmed: 0, pending: true, pendingSince: '2026-11-24T17:56:00Z' },

@@ -125,8 +125,9 @@ export const STRICT_ENV_VALUES = Object.freeze({
 });
 
 /**
- * The built-in values the names below are compared with. Written out here so that this file loads no file of ours; a test
- * fails when they no longer match the ones their readers use. The bot names are our bot accounts, without `[bot]`.
+ * The built-in values the names below are compared with. Written out here, not taken from their readers, so that no
+ * setting changes what counts as strict; a test fails when they no longer match the ones the readers use. The bot names
+ * are our bot accounts, without `[bot]`.
  */
 export const STRICT_ENV_LIMITS = Object.freeze({
   laneHoldMinutes: 150,
@@ -208,7 +209,8 @@ export function pinnedBotLoginsEnv(env, { read } = {}) {
   if (!pinnedToNoRoleApps(env) && !pinnedToNoRoleApps(process.env)) return {};
   if (String(env.WE_DELIVERY_BOT_LOGINS ?? '').split(',').some((s) => s.trim())) return {};
   const own = readBotLogins({ env: { ...env, WE_DELIVERY_IDENTITY: 'none' }, ...(read ? { read } : {}) });
-  return { WE_DELIVERY_BOT_LOGINS: STRICT_ENV_TESTS.WE_DELIVERY_BOT_LOGINS(own.join(',')) };
+  // Judged entry by entry, before joining: the child splits at commas, so an entry with one would become two.
+  return { WE_DELIVERY_BOT_LOGINS: own.filter(isOurBot).join(',') || '-nobody' };
 }
 
 /** The variables a Codex start gets from its caller. Anything else is left behind. */
@@ -233,9 +235,11 @@ const PASS_ENV_MAX = 20;
 const OWN_PASS_NAMES = Object.freeze(['WE_HEAVY_SESSION', 'WE_HEAVY_DISPATCH_KIND', 'WE_HEAVY_RUN_ID']);
 
 /**
- * PURE. The listed variables, plus `also` (what one kind of start needs on top), plus the further names the caller puts
+ * The listed variables, plus `also` (what one kind of start needs on top), plus the further names the caller puts
  * in `WE_CODEX_PASS_ENV` (commas between them). A name that may never pass, or a list that is not one of names, refuses
  * the start. An entry that is not a name is not repeated in the message, since it could be a value put there by mistake.
+ * Not pure: for a caller pinned to no role Apps the bot list is read from the settings, and a pin in `process.env`
+ * counts too (`pinnedBotLoginsEnv`).
  */
 export function codexStartEnv(env = process.env, also = [], { directTask = false } = {}) {
   const extra = String(env.WE_CODEX_PASS_ENV ?? '').split(',').map((name) => name.trim()).filter(Boolean);

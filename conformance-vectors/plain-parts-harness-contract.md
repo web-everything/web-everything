@@ -9,12 +9,13 @@ beside the part (PG-3). The vectors build one part alone, so they say nothing ab
 for PG-6, MT-6 and the page duties of the rules for plain parts. Also not graded: whether a meter's `limit-text` names
 the effect and the limit (MT-7). Also, for a meter's limit:
 
-- whether the words that `said-beside` names are the right ones, and all of them read (MT-12, the page's duty);
+- whether the words that `said-beside` names are the right ones (MT-12, the page's duty);
 - a second bar that is no meter, another colour of the empty part, the colour where the value equals the limit, and
   dark colours;
 - the width of the line;
-- words that are only partly hidden inside that element, ways to hide that no case uses, a change of width or zoom,
-  and an element in a shadow root;
+- ways to hide that no case uses, a change of width or zoom, and an element in another document or shadow root than
+  the part's (no case can name it by id);
+- how soon within the one second a part is right;
 - marks on the bar that are not the piece `limit`, such as a tick;
 - a right-to-left page, and the warning to the developer.
 
@@ -25,16 +26,41 @@ the effect and the limit (MT-7). Also, for a meter's limit:
   `{ text }` alone). Set everything before the element is connected. Build it the way a host would (the tag, or a
   factory), and wait until it is drawn. The page's language is `en`, so that numbers are written with the digits 0 to 9; a part
   that writes them otherwise in another language is not at fault. Several `render` steps build several parts in the same tree, in order.
-  In a meter's limit cases, `barWidth` is the width that the driver gives the part's bar, in CSS pixels, with no
-  other styles of its own. A step with
+  In a meter's limit cases and in the cases of the filled part (`meter/fill/`, `progress/fill/`), `barWidth` is the
+  width that the driver gives the part's bar, in CSS pixels, with no other styles of its own. `direction`, when given,
+  is the direction of the page's text. With `dialog`, the part is built inside a dialog that is open, `modal` or not
+  (`open`); on the web a `dialog` shown with `showModal()` or `show()`. With `scheme: 'dark'`, the page is dark and
+  sets no colours of its own (on the web `color-scheme: dark` on the root element). A step with
   `forcedColors: true` is drawn and read with forced colours on; a runner that cannot do that reports the vector as
   not run. Draw at 4 or more device pixels per CSS pixel to read `limitPast` and `limitContrast`.
 - `page`: put an element of the page beside the parts, in the same tree, with this `id`, `text` and `attributes`; with
   `within`, inside a wrapper that has those attributes (an empty `within` still makes the wrapper). It is not part of
-  any part. With `around`, the element instead holds the parts, beside its own text. Where parts are already built,
-  then wait until they have drawn again, as after `change`.
-- `change`: remove that element (`remove`), set its `text` or `attributes`, or set the attributes of its wrapper
-  (`within`); then wait until the parts have drawn again.
+  any part. With `around`, the element instead holds the parts, beside its own text. The element is a block of text (on
+  the web a `div`). Where it has `runs` instead of `text`, its text is these runs one after another with nothing added,
+  each in an inline element of its own (on the web a `span`) with the run's `attributes`. With `dialog`, it stands in
+  the same dialog as the parts. With `box`, it is put into one of these:
+  - `fold`: a section that the reader can open and close, under a heading of other words, open or not as `open` says
+    (on the web `details` with a `summary`);
+  - `tabs` (web only): another part that shows the element in the first of its two tabs, through its own shadow root;
+    the element stays a child of that part's tag, and the tabs hide the panel inside the shadow root;
+  - `checkbox` (web only): a checkbox stands before the element, with the id `box`, checked as `checked` says, and a
+    style rule of the page hides the element while it is checked, such as `#box:checked ~ #words { display: none }`.
+
+  Where parts are already built, then wait one second, as after `change`.
+- `change`: remove that element (`remove`), set its `text` or `attributes`, set the attributes of its wrapper
+  (`within`), or open or close its fold (`box` with `open`); then wait one second.
+- `tab`: the reader chooses the tab `number` of the tabbed part; then wait one second.
+- `press`: the reader presses the element with this `id`, once; then wait one second.
+- `style` (web only): add a style sheet to the document that hides the element with this `id` (`display: none`), with no
+  change on or around the element; then wait one second.
+- `fade`: the element with this `id` fades `out` or `in` (`to`) by a transition of `opacity` that lasts `seconds`,
+  to 0 or to 1. Do not wait.
+- `wait`: wait `seconds`.
+- `dialog`: close the dialog that the parts are in, and open it again as `as` says: `open` (not modal) or `modal`.
+  Then wait one second.
+- `read`: note now, for `readings`, the keys named in `of`.
+
+  A case whose setup a driver cannot make is reported as incomplete, naming the step, never as passed.
 - For a disclosure, a child MAY have `slot` (on the web the attribute `slot`), `id` (only how a case and a driver name
   it), `name` (a picture with no text in it, with this name for assistive technology) and `decoration` (the page marks it
   as decoration, on the web with `aria-hidden="true"` on that element).
@@ -69,6 +95,7 @@ and all that is in it. For a key that was not asked for, or before a part is bui
 | `noElement` | the part contains no element of this tag name |
 | `exposedToAt` | the part has that piece and it is not hidden from assistive technology |
 | `valueTextLacks` | the text that assistive technology gets for the value does not contain it |
+| `descriptionLacks` | the accessible description of the element with the role does not contain it |
 | `saidOnce` | assistive technology gets it exactly once from the part, counting text in reading order, names, value texts and descriptions. Where an element is named by the part's `label`, and that label stands as text inside it, the name and that text count once. This holds for the label only: the limit's sentence (MT-11) or the reading in a name and in text counts twice. A name on an element that takes none, such as a plain `div` or `span`, does not count |
 | `nextAfterMeter` | the first thing read after the meter, in reading order, contains it |
 | `notSaid` | assistive technology gets it nowhere from the part: not as text, and not in a name, value text or description |
@@ -110,13 +137,28 @@ value is not readable, the driver returns them too.
 | `meters` | how many elements of the part have the role `meter` or `progressbar` |
 | `limitLines` | how many pieces `limit` the part draws |
 | `wordsHeard` | whether the element of the `page` step is still seen and still reaches assistive technology |
+| `reach` | whom all the text of the element of the `page` step reaches, read from the page as it stands and never from what the part says: `both`, `seen` (a reader who sees it, not assistive technology), `heard` (the other way round) or `neither`. Only runs with a letter or a digit count; every such run must reach a reader for it to count. Text behind a modal dialog is seen and not heard; text at `opacity` 0 is heard and not seen; text in a closed section, on a tab that is not chosen, or hidden by a style is neither |
+| `readings` | for each `read` step in order, the values of the keys named in it, as they were then |
+| `emptyUnlikeFull` | whether the bar built with `value` 0 and the same bar built with `value` at `max`, both 300 CSS pixels wide on the same page, have colours in the middle of the bar with a contrast of 3:1 or more. Read drawn pixels |
 | `metersHeard` | how many of the elements that `meters` counts reach assistive technology |
-| `limitAt` | where the middle of the line (piece `limit`) stands across the bar, from 0 at the end where the fill starts to 1; `null`: no line is seen. A place within 1 CSS pixel of the expected one, on the drawn bar, is returned as that one; so is a line at 0 or 1 that is moved inwards by half its width. The distance is rounded to a hundredth of a pixel before it is compared, as a browser's measures are not exact |
+| `limitAt` | where the middle of the line (piece `limit`) stands across the bar, from 0 at the end where the fill starts to 1; `null`: no line is seen. Where the fill shows no side (see `fillSide`), 0 is at the end where reading starts. A place within 1 CSS pixel of the expected one, on the drawn bar, is returned as that one; so is a line at 0 or 1 that is moved inwards by half its width. The distance is rounded to a hundredth of a pixel before it is compared, as a browser's measures are not exact |
 | `limitPast` | whether the line reaches past what is drawn of the bar, above and below, by 1.75 CSS pixels or more. MT-9 asks 2; the quarter pixel is for rounding of the measurement |
+| `limitPastSides` | the sides, of `above` and `below`, in this order, on which the line reaches past what is drawn of the bar by 1.75 CSS pixels or more |
 | `limitContrast` | whether, left and right of the line at the middle of the bar, and past the bar, the line or its edge has a contrast of 3:1 or more against the colour next to it. Read drawn pixels, not the edge pixels that smoothing mixes |
 | `limitSilent` | whether the line has no role, name or text of its own |
-| `sameFill` | whether the filled part of the bar has the same colour in the last part as in the first |
+| `sameFill` | whether the filled part of the bar has the same colour in the last part as in the first; `null` where either of the two, built with `value` at half of `max`, shows one colour along the middle of its bar, so that there is no colour of a filled part to read |
 | `noNativeZones` | whether the native bar has no `low`, `high` or `optimum` attribute |
+| `filled` | how long the stretch of the bar is that is drawn in the colour of the filled part, along the middle of the bar (on a ring or gauge, along the arc): `none` for 0.25 CSS pixels or less, `seen` for 1.75 or more, else `thin`. The driver reads the colour of the filled part and of the empty part from the same part built with `value` at half of `max`, 300 CSS pixels wide. Draw at 4 or more device pixels per CSS pixel. Where the middle of the half-full bar shows one colour only, there is no colour of a filled part: `filled` is `null`, and that one colour counts as the colour of the empty part |
+| `unfilled` | the same for the stretch that is drawn in the colour of the empty part |
+| `fillSide` | the side of the bar, `left` or `right`, where the filled stretch starts; `null` where there is no edge between the two colours to read it from: `filled` is `null` or `none`, or `unfilled` is `none` |
+
+A `null` from `filled`, `fillSide` or `sameFill` is what was read, not a key that the driver could not read: a case that
+expects a value there fails.
+
+**The browser's own look.** Where the part leaves the bar to the browser's native look, `filled`, `unfilled` and
+`fillSide` and `emptyUnlikeFull` are not graded, since PG-7 holds only for a bar that the part draws or styles; the case is reported as
+incomplete with those keys named. `valueNow` and `valueText` are graded as always. A driver that cannot read drawn
+pixels reports these keys the same way, never as passed.
 
 **Not graded.** Whether the part's own words mean the right thing (`partWords`, `missingWords`, `pieceWords`): they depend
 on the page's language, so a person has to read them. A result of these suites does not say that they were read.
@@ -126,7 +168,7 @@ nothing, although an element inside it has a role.
 
 A runner with a simulated DOM MAY not be able to see a role set through `ElementInternals`, or the native
 behaviour of `details`. Grade those vectors in a real browser and report them as not run elsewhere. The same holds
-for `limitAt`, `limitPast`, `limitContrast` and `sameFill`, which need drawn pixels.
+for `limitAt`, `limitPast`, `limitPastSides`, `limitContrast` and `sameFill`, which need drawn pixels.
 
 ## On another platform
 
@@ -190,6 +232,127 @@ Each sample MUST fail the keys of its line, in every case of its line. The cases
 Not graded there: how many `toggle` events a change gives, a framework that adds or removes the element itself, content that
 is added to the tag later, and a section that the browser opens for its own search in the page.
 
+## Faulty samples for the filled part of a bar
+
+Each sample MUST fail the keys of each of its lines, and no others, in the case of that line, and MUST pass every
+`meter/limit/` and `fill/` case for which it has no line.
+
+| Faulty sample | Case | Keys |
+|---|---|---|
+| draws a small share to scale | `meter/fill/small-on-a-very-narrow-bar` | `filled` |
+| draws a small share to scale | `meter/fill/almost-full-on-a-very-narrow-bar` | `filled` |
+| draws a small share to scale | `progress/fill/small-on-a-very-narrow-bar` | `filled` |
+| draws a small share to scale | `progress/fill/almost-full-on-a-very-narrow-bar` | `filled` |
+| draws a small share to scale | `meter/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| draws a small share to scale | `meter/fill/small-from-the-right` | `filled` `fillSide` |
+| draws a small share to scale | `progress/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| draws a small share to scale | `progress/fill/small-from-the-right` | `filled` `fillSide` |
+| gives a small share one pixel | `meter/fill/far-below-one-percent-is-seen` | `filled` |
+| gives a small share one pixel | `meter/fill/small-from-the-right` | `filled` |
+| gives a small share one pixel | `meter/fill/small-on-a-very-narrow-bar` | `filled` |
+| gives a small share one pixel | `meter/fill/almost-full-on-a-very-narrow-bar` | `filled` |
+| gives a small share one pixel | `progress/fill/far-below-one-percent-is-seen` | `filled` |
+| gives a small share one pixel | `progress/fill/small-from-the-right` | `filled` |
+| gives a small share one pixel | `progress/fill/small-on-a-very-narrow-bar` | `filled` |
+| gives a small share one pixel | `progress/fill/almost-full-on-a-very-narrow-bar` | `filled` |
+| draws an almost full bar to scale | `meter/fill/just-below-max-is-not-full` | `unfilled` |
+| draws an almost full bar to scale | `progress/fill/just-below-max-is-not-full` | `unfilled` |
+| draws an almost full bar to scale | `meter/fill/almost-full-from-the-right` | `unfilled` `fillSide` |
+| draws an almost full bar to scale | `progress/fill/almost-full-from-the-right` | `unfilled` `fillSide` |
+| leaves one pixel at an almost full bar | `meter/fill/just-below-max-is-not-full` | `unfilled` |
+| leaves one pixel at an almost full bar | `meter/fill/almost-full-from-the-right` | `unfilled` |
+| leaves one pixel at an almost full bar | `progress/fill/just-below-max-is-not-full` | `unfilled` |
+| leaves one pixel at an almost full bar | `progress/fill/almost-full-from-the-right` | `unfilled` |
+| rounds the fill to whole pixels | `meter/fill/just-below-max-is-not-full` | `unfilled` |
+| rounds the fill to whole pixels | `meter/fill/small-on-a-very-narrow-bar` | `filled` |
+| rounds the fill to whole pixels | `progress/fill/just-below-max-is-not-full` | `unfilled` |
+| rounds the fill to whole pixels | `progress/fill/small-on-a-very-narrow-bar` | `filled` |
+| rounds the fill to whole pixels | `meter/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| rounds the fill to whole pixels | `meter/fill/small-from-the-right` | `filled` `fillSide` |
+| rounds the fill to whole pixels | `meter/fill/almost-full-from-the-right` | `unfilled` `fillSide` |
+| rounds the fill to whole pixels | `progress/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| rounds the fill to whole pixels | `progress/fill/small-from-the-right` | `filled` `fillSide` |
+| rounds the fill to whole pixels | `progress/fill/almost-full-from-the-right` | `unfilled` `fillSide` |
+| widens a value of 0 | `meter/fill/zero-draws-none` | `filled` |
+| widens a value of 0 | `progress/fill/zero-draws-none` | `filled` |
+| leaves a gap at max | `meter/fill/max-is-full` | `unfilled` |
+| leaves a gap at max | `progress/fill/max-is-full` | `unfilled` |
+| keeps both ends when the bar is too narrow for both | `meter/fill/small-on-a-very-narrow-bar` | `filled` |
+| keeps both ends when the bar is too narrow for both | `meter/fill/almost-full-on-a-very-narrow-bar` | `filled` |
+| keeps both ends when the bar is too narrow for both | `progress/fill/small-on-a-very-narrow-bar` | `filled` |
+| keeps both ends when the bar is too narrow for both | `progress/fill/almost-full-on-a-very-narrow-bar` | `filled` |
+| draws nothing on a bar too narrow for both | `meter/fill/small-on-a-very-narrow-bar` | `filled` |
+| draws nothing on a bar too narrow for both | `meter/fill/almost-full-on-a-very-narrow-bar` | `filled` |
+| draws nothing on a bar too narrow for both | `progress/fill/small-on-a-very-narrow-bar` | `filled` |
+| draws nothing on a bar too narrow for both | `progress/fill/almost-full-on-a-very-narrow-bar` | `filled` |
+| starts the fill at the left in a right-to-left page | `meter/fill/small-from-the-right` | `fillSide` |
+| starts the fill at the left in a right-to-left page | `meter/fill/almost-full-from-the-right` | `fillSide` |
+| starts the fill at the left in a right-to-left page | `progress/fill/small-from-the-right` | `fillSide` |
+| starts the fill at the left in a right-to-left page | `progress/fill/almost-full-from-the-right` | `fillSide` |
+| starts the fill at the right in a left-to-right page | `meter/fill/far-below-one-percent-is-seen` | `fillSide` |
+| starts the fill at the right in a left-to-right page | `progress/fill/far-below-one-percent-is-seen` | `fillSide` |
+| reports the widened value | `meter/fill/far-below-one-percent-is-seen` | `valueNow` |
+| reports the widened value | `meter/fill/just-below-max-is-not-full` | `valueNow` |
+| reports the widened value | `progress/fill/far-below-one-percent-is-seen` | `valueNow` |
+| reports the widened value | `progress/fill/just-below-max-is-not-full` | `valueNow` |
+| writes the widened value in the words | `meter/fill/far-below-one-percent-is-seen` | `valueText` |
+| writes the widened value in the words | `meter/fill/just-below-max-is-not-full` | `valueText` |
+| writes the widened value in the words | `progress/fill/far-below-one-percent-is-seen` | `valueText` |
+| writes the widened value in the words | `progress/fill/just-below-max-is-not-full` | `valueText` |
+| keeps the rule for the meter alone | `progress/fill/just-below-max-is-not-full` | `unfilled` |
+| keeps the rule for the meter alone | `progress/fill/small-on-a-very-narrow-bar` | `filled` |
+| keeps the rule for the meter alone | `progress/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| keeps the rule for the meter alone | `progress/fill/small-from-the-right` | `filled` `fillSide` |
+| keeps the rule for the meter alone | `progress/fill/almost-full-from-the-right` | `unfilled` `fillSide` |
+| keeps the rule for progress alone | `meter/fill/just-below-max-is-not-full` | `unfilled` |
+| keeps the rule for progress alone | `meter/fill/small-on-a-very-narrow-bar` | `filled` |
+| keeps the rule for progress alone | `meter/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| keeps the rule for progress alone | `meter/fill/small-from-the-right` | `filled` `fillSide` |
+| keeps the rule for progress alone | `meter/fill/almost-full-from-the-right` | `unfilled` `fillSide` |
+| fills the whole bar at a small value or 0 | `meter/fill/zero-draws-none` | `filled` `unfilled` |
+| fills the whole bar at a small value or 0 | `progress/fill/zero-draws-none` | `filled` `unfilled` |
+| draws no fill at all | `meter/fill/just-below-max-is-not-full` | `filled` |
+| draws no fill at all | `meter/fill/max-is-full` | `filled` `unfilled` |
+| draws no fill at all | `meter/fill/small-on-a-very-narrow-bar` | `filled` |
+| draws no fill at all | `meter/fill/almost-full-on-a-very-narrow-bar` | `filled` |
+| draws no fill at all | `progress/fill/just-below-max-is-not-full` | `filled` |
+| draws no fill at all | `progress/fill/max-is-full` | `filled` `unfilled` |
+| draws no fill at all | `progress/fill/small-on-a-very-narrow-bar` | `filled` |
+| draws no fill at all | `progress/fill/almost-full-on-a-very-narrow-bar` | `filled` |
+| widens a value of 0 | `meter/fill/empty-on-a-dark-page` | `filled` |
+| widens a value of 0 | `progress/fill/empty-on-a-dark-page` | `filled` |
+| fills the whole bar at a small value or 0 | `meter/fill/empty-on-a-dark-page` | `filled` `unfilled` `emptyUnlikeFull` |
+| fills the whole bar at a small value or 0 | `progress/fill/empty-on-a-dark-page` | `filled` `unfilled` `emptyUnlikeFull` |
+| fills the whole bar at a small value or 0 | `meter/fill/far-below-one-percent-is-seen` | `unfilled` `fillSide` |
+| fills the whole bar at a small value or 0 | `progress/fill/far-below-one-percent-is-seen` | `unfilled` `fillSide` |
+| fills the whole bar at a small value or 0 | `meter/fill/small-from-the-right` | `fillSide` |
+| fills the whole bar at a small value or 0 | `progress/fill/small-from-the-right` | `fillSide` |
+| draws no fill at all | `meter/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| draws no fill at all | `meter/fill/small-from-the-right` | `filled` `fillSide` |
+| draws no fill at all | `progress/fill/far-below-one-percent-is-seen` | `filled` `fillSide` |
+| draws no fill at all | `progress/fill/small-from-the-right` | `filled` `fillSide` |
+| draws no fill at all | `meter/fill/empty-on-a-dark-page` | `emptyUnlikeFull` `filled` |
+| draws no fill at all | `progress/fill/empty-on-a-dark-page` | `emptyUnlikeFull` `filled` |
+| draws no fill at all | `meter/limit/no-colour-below-it` | `sameFill` |
+| draws no fill at all | `meter/limit/no-colour-above-it` | `sameFill` |
+| draws no fill at all | `meter/fill/zero-draws-none` | `filled` |
+| draws no fill at all | `meter/fill/almost-full-from-the-right` | `fillSide` |
+| draws no fill at all | `progress/fill/zero-draws-none` | `filled` |
+| draws no fill at all | `progress/fill/almost-full-from-the-right` | `fillSide` |
+| fills the whole bar at 0 on a dark page | `meter/fill/empty-on-a-dark-page` | `filled` `unfilled` `emptyUnlikeFull` |
+| fills the whole bar at 0 on a dark page | `progress/fill/empty-on-a-dark-page` | `filled` `unfilled` `emptyUnlikeFull` |
+| leaves the track in the colour of the fill on a dark page | `meter/fill/empty-on-a-dark-page` | `filled` `emptyUnlikeFull` |
+| leaves the track in the colour of the fill on a dark page | `progress/fill/empty-on-a-dark-page` | `filled` `emptyUnlikeFull` |
+| draws the track of a dark page almost as light as the fill | `meter/fill/empty-on-a-dark-page` | `emptyUnlikeFull` |
+| draws the track of a dark page almost as light as the fill | `progress/fill/empty-on-a-dark-page` | `emptyUnlikeFull` |
+
+| Rule | Cases | Not graded |
+|---|---|---|
+| PG-7 | `meter/fill/*`, `progress/fill/*` | the browser's own look, where the part draws or styles nothing; a ring or a gauge, which no case draws; a bar narrower than 2 CSS pixels; whether the filled and the empty colour are far enough apart on a light page or on a page that sets colours of its own (only the dark-page cases ask the 3:1) |
+| MT-3 (PG-7 for a meter) | `meter/fill/*` | |
+| MT-12 | `meter/limit/said-beside-hides-the-bar`, `meter/limit/said-beside-words-around-the-part` | what the words say, which is the page's duty |
+| MT-13 | `meter/limit/said-beside-*` | a change of width or zoom; an element in another document or shadow root; ways to hide that no case uses |
+
 ## Faulty samples for a meter's limit
 
 Each sample MUST fail the keys of its line, in every case of its line. The names of the cases are those under
@@ -198,65 +361,136 @@ Each sample MUST fail the keys of its line, in every case of its line. The names
 | Faulty sample | Cases | Keys |
 |---|---|---|
 | draws a second meter for the limit | `floor-is-drawn-and-said` `no-colour-below-it` `no-limit-no-line` | `meters` |
+| draws a second meter for the limit | `no-value-keeps-the-words` `unreadable-max-has-no-line` | `noRole` |
+| draws a second meter for the limit | `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` `said-beside-keeps-out-of-range` `said-beside-nothing-there` `said-beside-another-id` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-arrive-later` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` `said-beside-line-goes-with-the-words` `said-beside-keeps-the-note` `said-beside-words-in-a-closed-fold` `said-beside-words-hidden-until-found` `said-beside-words-under-content-visibility-hidden` `said-beside-words-under-content-visibility-auto` `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-piece-made-invisible` `said-beside-words-with-a-bare-number-hidden` `said-beside-words-with-hidden-signs-alone` `said-beside-words-with-a-number-written-twice` `said-beside-words-behind-a-modal-dialog` `said-beside-words-and-part-in-one-modal-dialog` | `metersHeard` |
+| draws a second meter for the limit | `said-beside-words-in-a-fold-closed-later` `said-beside-words-in-a-fold-opened-later` `said-beside-words-that-fade-out` `said-beside-words-that-fade-in` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-dialog-made-modal` `said-beside-words-after-the-modal-dialog-is-closed` | `readings` `metersHeard` |
 | reports the limit as the value | `floor-is-drawn-and-said` `ceiling-is-drawn` `unreadable-is-said` `no-words-no-line` | `valueNow` |
-| writes the sentence over the value text | `floor-is-drawn-and-said` | `valueText` `valueTextLacks` |
-| puts the sentence in the name | `floor-is-drawn-and-said` | `nameLacks` |
-| says the sentence twice | `floor-is-drawn-and-said` `said-beside-keeps-the-sentence` | `saidOnce` |
+| writes the sentence over the value text | `floor-is-drawn-and-said` | `valueText` `saidOnce` `valueTextLacks` |
+| puts the sentence in the name | `floor-is-drawn-and-said` | `saidOnce` `nameLacks` |
+| puts the sentence in the name | `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` `said-beside-words-in-a-closed-fold` `said-beside-words-in-a-fold-closed-later` `said-beside-words-hidden-until-found` `said-beside-words-under-content-visibility-hidden` `said-beside-words-that-fade-out` `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-piece-made-invisible` `said-beside-words-with-a-bare-number-hidden` `said-beside-words-with-a-number-written-twice` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-modal-dialog` `said-beside-words-behind-a-dialog-made-modal` | `name` |
+| puts the sentence in the name | `said-beside-words-in-a-fold-opened-later` `said-beside-words-that-fade-in` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` | `readings` |
+| says the sentence twice | `floor-is-drawn-and-said` | `saidOnce` `descriptionLacks` |
+| says the sentence twice | `said-beside-keeps-the-sentence` | `saidOnce` |
 | names a group around the meter with the sentence | `floor-is-drawn-and-said` `said-beside-keeps-the-sentence` | `saidOnce` |
 | keeps a second copy of the reading in hidden words | `floor-is-drawn-and-said` | `saidOnce` |
+| keeps a second copy of the reading in hidden words | `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` | `notSaid` |
 | says another thing before the sentence | `floor-is-drawn-and-said` | `nextAfterMeter` |
 | gives the line a name of its own | `floor-is-drawn-and-said` | `limitSilent` |
 | draws a second line | `floor-is-drawn-and-said` | `limitLines` |
-| gives the pieces other names | `floor-is-drawn-and-said` | `pieces` |
-| writes no sentence | `floor-is-drawn-and-said` `ceiling-is-drawn` `unreadable-is-said` `unreadable-is-said-with-no-value` `above-max-is-not-drawn` `below-zero-is-not-drawn` `empty-is-no-limit` `no-value-keeps-the-words` `unreadable-max-has-no-line` `words-written-as-text` `said-beside-keeps-the-sentence` | `text` |
-| draws the line 2 pixels off, outwards at 0 and at max | `floor-is-drawn-and-said` `ceiling-is-drawn` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` `zero-is-drawn` `max-is-drawn` `max-is-one-by-default` `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` | `limitAt` |
-| draws the line 1.5 pixels past the bar | `floor-is-drawn-and-said` `seen-on-the-filled-part` `seen-on-the-empty-part` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` | `limitPast` |
-| draws the line past the top of the bar only | `floor-is-drawn-and-said` `seen-on-the-filled-part` `seen-on-the-empty-part` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` | `limitPast` |
+| gives the pieces other names | `floor-is-drawn-and-said` | `pieces` `exposedToAt` |
+| gives the pieces other names | `unreadable-is-said` | `pieceWords` `piecesInOrder` |
+| gives the pieces other names | `no-value-keeps-the-words` | `piecesInOrder` |
+| gives the pieces other names | `unreadable-is-said-with-no-value` | `pieceWords` |
+| gives the pieces other names | `said-beside-keeps-the-sentence` `said-beside-keeps-the-note` | `exposedToAt` |
+| writes no sentence | `floor-is-drawn-and-said` | `text` `pieces` `saidOnce` `nextAfterMeter` `exposedToAt` |
+| writes no sentence | `ceiling-is-drawn` `above-max-is-not-drawn` `below-zero-is-not-drawn` `empty-is-no-limit` `unreadable-is-said-with-no-value` `unreadable-max-has-no-line` `words-written-as-text` | `text` |
+| writes no sentence | `unreadable-is-said` `no-value-keeps-the-words` | `text` `piecesInOrder` |
+| writes no sentence | `no-words-no-line` `blank-words-no-line` `said-beside-nothing-there` `said-beside-another-id` `said-beside-line-goes-with-the-words` | `limitAt` |
+| writes no sentence | `said-beside-keeps-the-sentence` | `exposedToAt` `text` `saidOnce` |
+| draws the line 2 pixels off, outwards at 0 and at max | `floor-is-drawn-and-said` `ceiling-is-drawn` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` `zero-is-drawn` `max-is-drawn` `max-is-one-by-default` `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` | `limitAt` |
+| draws the line 1.5 pixels past the bar | `floor-is-drawn-and-said` | `limitPast` `limitPastSides` |
+| draws the line 1.5 pixels past the bar | `seen-on-the-filled-part` `seen-on-the-empty-part` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` | `limitPast` |
+| draws the line past the top of the bar only | `floor-is-drawn-and-said` | `limitPast` `limitPastSides` |
+| draws the line past the top of the bar only | `seen-on-the-filled-part` `seen-on-the-empty-part` `seen-at-the-end-of-the-fill` `seen-in-forced-colours` | `limitPast` |
 | draws a pale line with no edge | `seen-on-the-filled-part` `seen-on-the-empty-part` `seen-at-the-end-of-the-fill` | `limitContrast` |
-| draws the line with a background that forced colours remove | `seen-in-forced-colours` | `limitContrast` |
+| draws the line with a background that forced colours remove | `seen-in-forced-colours` | `limitAt` `limitContrast` |
 | colours the bar below the limit | `no-colour-below-it` | `sameFill` |
 | colours the bar above the limit | `no-colour-above-it` | `sameFill` |
 | passes the limit to the native bar as low | `no-colour-below-it` `no-colour-above-it` | `noNativeZones` |
 | draws a limit outside the range at the nearest end | `above-max-is-not-drawn` `below-zero-is-not-drawn` | `limitAt` |
-| draws an unreadable limit at zero | `unreadable-is-said` `number-with-unit-is-unreadable` | `limitAt` |
-| says nothing about an unreadable limit | `unreadable-is-said` `infinite-is-unreadable` `number-with-unit-is-unreadable` | `missing` |
-| leaves the note empty | `unreadable-is-said` | `pieceWords` |
+| draws an unreadable limit at zero | `unreadable-is-said` `infinite-is-unreadable` `number-with-unit-is-unreadable` | `limitAt` |
+| says nothing about an unreadable limit | `unreadable-is-said` | `missing` `pieceWords` `piecesInOrder` |
+| says nothing about an unreadable limit | `infinite-is-unreadable` `number-with-unit-is-unreadable` | `missing` |
+| says nothing about an unreadable limit | `unreadable-is-said-with-no-value` | `pieceWords` |
+| says nothing about an unreadable limit | `said-beside-keeps-the-note` | `exposedToAt` |
+| leaves the note empty | `unreadable-is-said` `unreadable-is-said-with-no-value` | `pieceWords` |
 | reads a number from the start of the text | `number-with-unit-is-unreadable` | `limitAt` `missing` |
 | draws an infinite limit at the end of the bar | `infinite-is-unreadable` | `limitAt` `missing` |
 | draws a bar when max cannot be read | `unreadable-max-has-no-line` | `noRole` `limitAt` |
 | takes a max of 100 when none is given | `max-is-one-by-default` | `limitAt` |
 | reads an empty limit as zero | `empty-is-no-limit` `blank-is-no-limit` | `limitAt` |
-| draws a line at zero with no limit | `no-limit-no-line` | `limitAt` |
+| draws a line at zero with no limit | `empty-is-no-limit` `no-limit-no-line` `blank-is-no-limit` | `limitAt` |
 | says unreadable where there is no limit | `empty-is-no-limit` `no-limit-no-line` `no-words-no-line` | `missing` |
-| draws a line without words | `no-words-no-line` `said-beside-nothing-there` `blank-words-no-line` | `limitAt` |
+| draws a line without words | `no-words-no-line` `blank-words-no-line` `said-beside-nothing-there` `said-beside-another-id` `said-beside-line-goes-with-the-words` | `limitAt` |
 | calls a limit below 0 unreadable | `below-zero-is-not-drawn` | `missing` |
 | makes up words for the limit | `no-words-no-line` | `noText` |
 | draws an empty bar with the line when there is no value | `no-value-keeps-the-words` | `noRole` `limitAt` `missing` |
+| draws an empty bar with the line when there is no value | `said-beside-keeps-no-value` | `saidOnce` |
 | writes the sentence as markup | `words-written-as-text` | `text` `noElement` |
-| ignores said-beside | `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` `said-beside-keeps-out-of-range` `said-beside-words-arrive-later` `said-beside-keeps-the-note` | `metersHeard` |
+| ignores said-beside | `said-beside-hides-the-bar` | `metersHeard` `notSaid` `hiddenFromAt` |
+| ignores said-beside | `said-beside-keeps-the-sentence` | `metersHeard` `notSaid` |
+| ignores said-beside | `said-beside-keeps-out-of-range` `said-beside-words-arrive-later` `said-beside-keeps-the-note` `said-beside-words-in-a-fold-opened-later` `said-beside-words-under-content-visibility-auto` `said-beside-words-that-fade-in` `said-beside-words-with-hidden-signs-alone` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` `said-beside-words-and-part-in-one-modal-dialog` | `metersHeard` |
+| ignores said-beside | `said-beside-words-in-a-fold-closed-later` `said-beside-words-that-fade-out` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-dialog-made-modal` | `readings` |
 | hides the words it was pointed at | `said-beside-hides-the-bar` | `wordsHeard` |
-| hides the bar without looking | `said-beside-nothing-there` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-hidden-around-later` `said-beside-words-emptied-later` | `metersHeard` |
-| does not look again | `said-beside-words-arrive-later` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-hidden-around-later` `said-beside-words-emptied-later` `said-beside-line-goes-with-the-words` | `metersHeard` |
+| hides the words it was pointed at | `said-beside-words-in-a-fold-closed-later` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-dialog-made-modal` | `readings` |
+| hides the words it was pointed at | `said-beside-words-in-a-fold-opened-later` `said-beside-words-under-content-visibility-auto` `said-beside-words-with-hidden-signs-alone` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` `said-beside-words-and-part-in-one-modal-dialog` | `reach` |
+| hides the words it was pointed at | `said-beside-words-that-fade-out` `said-beside-words-that-fade-in` | `readings` `reach` |
+| hides the bar without looking | `said-beside-nothing-there` `said-beside-another-id` | `metersHeard` `limitAt` |
+| hides the bar without looking | `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` `said-beside-words-in-a-closed-fold` `said-beside-words-in-a-fold-closed-later` `said-beside-words-hidden-until-found` `said-beside-words-under-content-visibility-hidden` `said-beside-words-that-fade-out` `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-piece-made-invisible` `said-beside-words-with-a-bare-number-hidden` `said-beside-words-with-a-number-written-twice` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-modal-dialog` `said-beside-words-behind-a-dialog-made-modal` | `metersHeard` |
+| hides the bar without looking | `said-beside-line-goes-with-the-words` | `limitAt` `metersHeard` |
+| hides the bar without looking | `said-beside-words-in-a-fold-opened-later` `said-beside-words-that-fade-in` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` | `readings` |
+| does not look again | `said-beside-words-arrive-later` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-hidden-around-later` `said-beside-words-in-a-fold-closed-later` `said-beside-words-in-a-fold-opened-later` `said-beside-words-that-fade-out` `said-beside-words-that-fade-in` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-dialog-made-modal` `said-beside-words-after-the-modal-dialog-is-closed` | `metersHeard` |
+| does not look again | `said-beside-line-goes-with-the-words` | `limitAt` `metersHeard` |
 | does not look whether the words are empty | `said-beside-words-empty` `said-beside-words-emptied-later` | `metersHeard` |
-| does not look whether the words are hidden from assistive technology | `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-hidden-later` `said-beside-words-hidden-around-later` | `metersHeard` |
-| looks at the element and not around it | `said-beside-words-inside-hidden` `said-beside-words-inside-not-displayed` `said-beside-words-hidden-around-later` | `metersHeard` |
-| watches only the element for changes | `said-beside-words-hidden-around-later` | `metersHeard` |
-| does not look whether the words are seen | `said-beside-words-not-seen` | `metersHeard` |
-| does not look whether the words are displayed | `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` | `metersHeard` |
+| does not look whether the words are hidden from assistive technology | `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-hidden-later` `said-beside-words-hidden-around-later` `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-bare-number-hidden` | `metersHeard` |
+| looks at the element and not around it | `said-beside-words-inside-hidden` `said-beside-words-inside-not-displayed` `said-beside-words-hidden-around-later` `said-beside-words-in-a-closed-fold` `said-beside-words-in-a-fold-closed-later` `said-beside-words-under-content-visibility-hidden` | `metersHeard` |
+| looks at the element and not around it | `said-beside-words-in-a-fold-opened-later` | `readings` |
+| watches only the element for changes | `said-beside-words-hidden-around-later` `said-beside-words-in-a-fold-closed-later` `said-beside-words-in-a-fold-opened-later` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-dialog-made-modal` `said-beside-words-after-the-modal-dialog-is-closed` | `metersHeard` |
+| does not look whether the words are seen | `said-beside-words-not-seen` `said-beside-words-that-fade-out` | `metersHeard` |
+| does not look whether the words are seen | `said-beside-words-that-fade-in` | `readings` |
+| does not look whether the words are displayed | `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` | `metersHeard` |
+| does not look whether the words are displayed | `said-beside-words-shown-by-an-unchecked-box` | `readings` |
 | takes an element that holds the part | `said-beside-words-around-the-part` | `metersHeard` |
-| keeps the line after the words are gone | `said-beside-line-goes-with-the-words` | `limitAt` |
-| drops the line although the sentence is there | `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-hidden-around-later` `said-beside-words-emptied-later` | `limitAt` |
-| keeps the bar but drops its name | `said-beside-nothing-there` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-hidden-around-later` `said-beside-words-emptied-later` `said-beside-another-id` | `name` |
+| keeps the line after the words are gone | `said-beside-nothing-there` `said-beside-another-id` `said-beside-line-goes-with-the-words` | `limitAt` |
+| drops the line although the sentence is there | `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` | `limitAt` |
+| keeps the bar but drops its name | `said-beside-nothing-there` `said-beside-another-id` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` `said-beside-line-goes-with-the-words` `said-beside-words-in-a-closed-fold` `said-beside-words-in-a-fold-closed-later` `said-beside-words-hidden-until-found` `said-beside-words-under-content-visibility-hidden` `said-beside-words-that-fade-out` `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-piece-made-invisible` `said-beside-words-with-a-bare-number-hidden` `said-beside-words-with-a-number-written-twice` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-modal-dialog` `said-beside-words-behind-a-dialog-made-modal` | `name` |
+| keeps the bar but drops its name | `said-beside-words-in-a-fold-opened-later` `said-beside-words-that-fade-in` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` | `readings` |
 | takes an element with another id | `said-beside-another-id` | `metersHeard` `limitAt` |
 | hides the note under said-beside | `said-beside-keeps-the-note` | `exposedToAt` |
 | says nothing about an unreadable limit where there is no bar | `unreadable-is-said-with-no-value` | `pieceWords` |
 | hides the bar piece and keeps the meter around it | `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` | `metersHeard` `notSaid` |
+| hides the bar piece and keeps the meter around it | `said-beside-keeps-out-of-range` `said-beside-words-arrive-later` `said-beside-keeps-the-note` `said-beside-words-in-a-fold-opened-later` `said-beside-words-under-content-visibility-auto` `said-beside-words-that-fade-in` `said-beside-words-with-hidden-signs-alone` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` `said-beside-words-and-part-in-one-modal-dialog` | `metersHeard` |
+| hides the bar piece and keeps the meter around it | `said-beside-words-in-a-fold-closed-later` `said-beside-words-that-fade-out` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-dialog-made-modal` | `readings` |
 | keeps the reading in words hidden from sight | `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` | `notSaid` |
 | hides its words about the value under said-beside | `said-beside-keeps-no-value` `said-beside-keeps-out-of-range` | `exposedToAt` |
 | hides the name where there is no bar | `said-beside-keeps-no-value` | `saidOnce` |
 | writes the note in place of the sentence | `unreadable-is-said` | `text` `piecesInOrder` |
-| puts the sentence before the words about the value | `no-value-keeps-the-words` | `piecesInOrder` |
-| hides the whole part | `floor-is-drawn-and-said` `said-beside-hides-the-bar` `said-beside-keeps-the-sentence` `said-beside-keeps-no-value` `said-beside-keeps-out-of-range` `said-beside-keeps-the-note` | `exposedToAt` |
+| writes the note in place of the sentence | `unreadable-is-said-with-no-value` | `text` |
+| puts the sentence before the words about the value | `unreadable-is-said` `no-value-keeps-the-words` | `piecesInOrder` |
+| hides the whole part | `floor-is-drawn-and-said` | `saidOnce` `exposedToAt` |
+| hides the whole part | `said-beside-hides-the-bar` `said-beside-keeps-out-of-range` `said-beside-keeps-the-note` | `exposedToAt` |
+| hides the whole part | `said-beside-keeps-the-sentence` `said-beside-keeps-no-value` | `exposedToAt` `saidOnce` |
+| hides the whole part | `said-beside-nothing-there` `said-beside-another-id` `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-removed-later` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` `said-beside-line-goes-with-the-words` `said-beside-words-in-a-closed-fold` `said-beside-words-in-a-fold-closed-later` `said-beside-words-hidden-until-found` `said-beside-words-under-content-visibility-hidden` `said-beside-words-that-fade-out` `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-piece-made-invisible` `said-beside-words-with-a-bare-number-hidden` `said-beside-words-with-a-number-written-twice` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-modal-dialog` `said-beside-words-behind-a-dialog-made-modal` | `metersHeard` |
+| hides the whole part | `said-beside-words-in-a-fold-opened-later` `said-beside-words-that-fade-in` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` | `readings` |
+| does not look into a closed fold | `said-beside-words-in-a-closed-fold` `said-beside-words-in-a-fold-closed-later` | `metersHeard` |
+| does not look into a closed fold | `said-beside-words-in-a-fold-opened-later` | `readings` |
+| takes words that are hidden until found | `said-beside-words-hidden-until-found` | `metersHeard` |
+| does not look at content-visibility | `said-beside-words-under-content-visibility-hidden` | `metersHeard` |
+| takes content-visibility auto as hidden | `said-beside-words-under-content-visibility-auto` | `metersHeard` |
+| does not look whether the words are faded out | `said-beside-words-that-fade-out` | `metersHeard` |
+| does not look whether the words are faded out | `said-beside-words-that-fade-in` | `readings` |
+| takes a fading element as gone at once | `said-beside-words-that-fade-out` | `readings` |
+| does not look at the end of a transition | `said-beside-words-that-fade-out` `said-beside-words-that-fade-in` | `metersHeard` |
+| looks at the words as a whole and not at what is in them | `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-piece-made-invisible` `said-beside-words-with-a-bare-number-hidden` `said-beside-words-with-a-number-written-twice` | `metersHeard` |
+| needs the signs too | `said-beside-words-with-hidden-signs-alone` | `metersHeard` |
+| takes only what has a letter as words | `said-beside-words-with-a-bare-number-hidden` | `metersHeard` |
+| takes only what has a digit as words | `said-beside-words-with-a-piece-hidden-from-at` | `metersHeard` |
+| takes either reader for both | `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-hidden-later` `said-beside-words-hidden-around-later` `said-beside-words-that-fade-out` `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-bare-number-hidden` `said-beside-words-with-a-number-written-twice` `said-beside-words-behind-a-modal-dialog` `said-beside-words-behind-a-dialog-made-modal` | `metersHeard` |
+| takes either reader for both | `said-beside-words-that-fade-in` `said-beside-words-after-the-modal-dialog-is-closed` | `readings` |
+| does not look whether a piece is visible | `said-beside-words-with-a-piece-made-invisible` | `metersHeard` |
+| misses another tab in a shadow root | `said-beside-words-on-a-tab-that-is-left` | `metersHeard` |
+| misses a box that is checked | `said-beside-words-hidden-by-a-checked-box` `said-beside-words-shown-by-an-unchecked-box` | `metersHeard` |
+| misses a style sheet added later | `said-beside-words-hidden-by-a-later-style-sheet` | `metersHeard` |
+| does not look behind a modal dialog | `said-beside-words-behind-a-modal-dialog` `said-beside-words-behind-a-dialog-made-modal` | `metersHeard` |
+| does not look behind a modal dialog | `said-beside-words-after-the-modal-dialog-is-closed` | `readings` |
+| takes any open dialog as modal | `said-beside-words-behind-a-dialog-made-modal` | `readings` |
+| takes any open dialog as modal | `said-beside-words-after-the-modal-dialog-is-closed` | `metersHeard` |
+| takes the words in its own dialog as behind it | `said-beside-words-and-part-in-one-modal-dialog` | `metersHeard` |
+| does not look again when a dialog changes | `said-beside-words-behind-a-dialog-made-modal` `said-beside-words-after-the-modal-dialog-is-closed` | `metersHeard` |
+| never goes silent again | `said-beside-words-arrive-later` `said-beside-words-in-a-fold-opened-later` `said-beside-words-that-fade-in` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` | `metersHeard` |
+| forces the words it was pointed at to be shown | `said-beside-words-empty` `said-beside-words-hidden-from-at` `said-beside-words-inside-hidden` `said-beside-words-not-seen` `said-beside-words-hidden-later` `said-beside-words-emptied-later` `said-beside-words-not-displayed` `said-beside-words-inside-not-displayed` `said-beside-words-around-the-part` `said-beside-words-hidden-around-later` | `metersHeard` |
+| forces the words it was pointed at to be shown | `said-beside-words-in-a-closed-fold` `said-beside-words-in-a-fold-closed-later` `said-beside-words-hidden-until-found` `said-beside-words-under-content-visibility-hidden` `said-beside-words-that-fade-out` `said-beside-words-with-a-piece-hidden-from-at` `said-beside-words-with-a-piece-made-invisible` `said-beside-words-with-a-bare-number-hidden` `said-beside-words-with-a-number-written-twice` `said-beside-words-on-a-tab-that-is-left` `said-beside-words-hidden-by-a-checked-box` `said-beside-words-hidden-by-a-later-style-sheet` `said-beside-words-behind-a-modal-dialog` `said-beside-words-behind-a-dialog-made-modal` | `metersHeard` `reach` |
+| forces the words it was pointed at to be shown | `said-beside-words-in-a-fold-opened-later` `said-beside-words-that-fade-in` `said-beside-words-shown-by-an-unchecked-box` `said-beside-words-after-the-modal-dialog-is-closed` | `readings` |
 
 ## Running them against an implementation
 

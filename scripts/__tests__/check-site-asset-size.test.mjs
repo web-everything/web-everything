@@ -92,6 +92,19 @@ describe('site asset size guard', () => {
     expect(cli([root, '--limit-mib=2']).status).toBe(0);
   });
 
+  it('--no-names tells how many, never which, also when it cannot check', () => {
+    asset('made-up-name.bin', 24 * MIB + 1);
+    const over = cli([root, '--no-names']);
+    expect(over.status).toBe(1);
+    expect(over.output).toContain('Assets over the guard limit of 24 MiB: 1');
+    expect(over.output).not.toContain('made-up-name');
+    symlinkSync('nowhere', join(root, 'made-up-link'));
+    const unsure = cli(['--no-names', root]);
+    expect(unsure.status).toBe(2);
+    expect(unsure.output).toContain('could not verify');
+    expect(unsure.output).not.toContain('made-up');
+  });
+
   it('uses _site by default', () => {
     mkdirSync(join(root, '_site'));
     asset('_site/default.bin', 24 * MIB + 1);

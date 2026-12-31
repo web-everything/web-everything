@@ -5,7 +5,7 @@
  * Deliberately does not import merge-gate-ci or the drain's runtime graph.
  */
 import { readFileSync } from 'node:fs';
-import { HUMAN_REVIEW_HOLD_GATES } from './merge-gate-verdict.mjs';
+import { HUMAN_REVIEW_HOLD_GATES, RED_TEAM_WAITING } from './merge-gate-verdict.mjs';
 import { GATE_IDS } from './merge-gate-inventory.mjs';
 import { collapseRollupToLatestPerName } from './rollup-collapse.mjs';
 import { FAILING_CONCLUSIONS } from '../operations/pr-status.mjs';
@@ -28,8 +28,12 @@ const RED_TEAM_MISSING = 'no red-team check run on head';
 // The pending (in_progress) check is the review's own in-flight round: it must not block the acceptance that completes
 // it. Only a non-candidate is excused (classifyMergeGateHold), so the merge leg still waits for a concluded clear.
 const RED_TEAM_PENDING = 'red-team check run in progress or incomplete';
-const isRedTeamMissing = result => result?.status === 'hold' && result.id === 'red-team'
-  && (result.reason === RED_TEAM_MISSING || result.reason === RED_TEAM_PENDING);
+// The thread row of a queue or drain-direct run that only waits for a result. No code change clears it, so it is
+// never a repair, also not for a candidate.
+const isRedTeamWaiting = result => result?.status === 'hold' && result.id === 'red-team'
+  && String(result.reason).startsWith(RED_TEAM_WAITING);
+const isRedTeamMissing = result => isRedTeamWaiting(result) || (result?.status === 'hold' && result.id === 'red-team'
+  && (result.reason === RED_TEAM_MISSING || result.reason === RED_TEAM_PENDING));
 const blocking = r => r.status === 'hold' || r.status === 'fail-closed';
 const isWorkflowTouchHold = r => r.id === 'review-acceptance' && r.status === 'hold'
   && /^human-only: the diff at [0-9a-f]{9} touches \.github\/(?:workflows|actions)\//.test(r.reason);
@@ -234,7 +238,8 @@ export function excuseMergeGateRows(rows, { prNumber, headSha, labels, readVerdi
     if (!classification.excused) {
       const holds = verdict.results?.filter(blocking) ?? [];
       // Card 273, #5157: annotation rides on candidacyHoldIsNotCiFailure; off never annotates.
-      if (holds.length && holds.every(reviewOwnedAmong(holds, { reviewStarts: hasOpenReviewLabel(labels) && !headReviewed }))) {
+      const review = reviewOwnedAmong(holds, { reviewStarts: hasOpenReviewLabel(labels) && !headReviewed });
+      if (holds.length && holds.every(r => isRedTeamWaiting(r) || review(r))) {
         const replacement = { ...row, mergeGateReviewHold: { holds: holds.map(r => r.id), jobId } };
         return { rows: rows.map(r => r === row ? replacement : r), excused: false, reviewHold: true };
       }
@@ -291,7 +296,7 @@ export function annotateMergeGateAdmission(prs, { repo, readMergeGateVerdict: re
           const review = reviewOwnedAmong(holds, { workflowProof: verdict.workflowEditProtection === true,
             reviewStarts: hasOpenReviewLabel(pr.labels) && !headAlreadyReviewed(pr) });
           if (holds.length) {
-            const real = holds.some(r => r.id !== 'red-main-freeze' && !review(r));
+            const real = holds.some(r => r.id !== 'red-main-freeze' && !review(r) && !isRedTeamWaiting(r));
             const cls = real ? 'real' : holds.some(r => r.id === 'red-main-freeze') ? 'main' : 'review';
             classification = { class: cls, why: `Readable merge-gate holds: ${holds.map(r => r.id).join(', ')}`, jobId };
           }

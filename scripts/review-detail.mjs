@@ -29,6 +29,7 @@ import { extractManifestFromBody } from './readiness/lane-manifest.mjs';
 import { ADVISORY_NOTE_MARKER } from './conveyor/advisory-round-count.mjs';
 import { isTrustedMarkerAuthor } from './lib/marker-authorship.mjs';
 import { writeAllSync } from './lib/write-all-sync.mjs';
+import { parsedGh, withCommentAccounts } from './lib/comment-accounts.mjs';
 
 /** The drain's advisory AI-review comment marker (the body the drain posts on an agent-review park). */
 const ADVISORY_MARKER = '🤖 advisory AI review';
@@ -204,6 +205,7 @@ function runCli() {
       'pr', 'view', pr, '--repo', repo, '--json', 'number,title,url,body,labels,comments,files',
     ], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
     view = JSON.parse(out);
+    view.comments = withCommentAccounts(view.comments, { gh: parsedGh(execFileSync) });
   } catch (e) {
     const msg = String((e && (e.stderr || e.message)) || e).split('\n').filter(Boolean).pop() || 'gh pr view failed';
     writeAllSync(1, `${JSON.stringify({ error: msg })}\n`);

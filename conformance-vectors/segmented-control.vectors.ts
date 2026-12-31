@@ -68,6 +68,9 @@ export const segmentedControlSuite: ConformanceVectorSuite = {
       readings: [{ chosen: ['list'], focused: 'list' }, { chosen: ['map'], focused: 'map' }],
       events: ['input', 'change', 'input', 'change'],
     }),
+    one('the-stop-goes-with-the-arrows', [row({ value: 'map' }), tab, key('ArrowRight')], {
+      chosen: ['list'], stops: ['list'],
+    }),
     one('right-to-left', [
       row({ value: 'list' }, [list, grid, map], { dir: 'rtl' }), tab, key('ArrowLeft'), read('chosen'),
       key('ArrowRight'), read('chosen'),
@@ -113,6 +116,12 @@ export const segmentedControlSuite: ConformanceVectorSuite = {
     ], {
       readings: [{ chosen: ['map'], focused: 'map' }, { chosen: ['list'], focused: 'list' }],
       events: ['input', 'change', 'input', 'change'],
+    }),
+    one('a-disabled-one-is-not-chosen-by-the-property', [row({}, [list, off(grid), map]), assign('grid')], {
+      chosen: [], value: null, sent: {}, events: [],
+    }),
+    one('a-disabled-one-is-not-chosen-by-the-attribute', [row({}, [list, off(grid), map]), change({ value: 'grid' })], {
+      chosen: [], sent: {}, events: [],
     }),
     one('the-whole-control-disabled', [
       row({ value: 'list' }), read('chosen', 'sent', 'stops'), change({ disabled: true }), press('grid'),

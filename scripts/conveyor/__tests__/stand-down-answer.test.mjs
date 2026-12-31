@@ -786,7 +786,8 @@ describe('explicit no-code-owed ceremony', () => {
     ['a newer verdict', [...comments, trusted('🔁 review — changes requested', 'IC_verdict')]],
     ['an already honoured answer', [begin, stop, rearm(stop.id)]],
     ['a malformed claim', [{ ...begin, body: begin.body.replace(HEAD.slice(0, 9), 'unreadable') }, stop]],
-    ['an untrusted stand-down', [begin, { ...stop, author: { login: 'outsider' }, viewerDidAuthor: true }]],
+    // The account is named on the row, so nothing is looked up: another account's number is refused despite the flag.
+    ['an untrusted stand-down', [begin, { ...stop, author: { login: 'outsider', __typename: 'User', databaseId: 1 }, viewerDidAuthor: true }]],
     ['the plain waiver cap', comments, false],
   ])('CLI and guard both refuse %s before a write', (_name, thread, noCodeOwed = true) => {
     const candidate = { standDownId: thread.at(-1).id, disposition: 'rearm-review', noCodeOwed };
@@ -1144,6 +1145,28 @@ describe('direct legacy re-arm head evidence', () => {
   it.each([['failed', { failure: true }, 0], ['newer', { dateValue: '2026-11-14T11:00:00Z' }, 1],
     ['future', { dateValue: new Date(fixedNow + 86_400_000).toISOString() }, 0]])('legacy-answer-refuses-%s-head-date', (_n, opts, rereads) => {
     const f = fixture(opts); expect(f.call).toThrow('no unresolved'); expect(writes(f.gh)).toBe(0); expect(dates(f.gh)).toBe(1); expect(heads(f.gh)).toBe(rereads);
+  });
+  it('posts nothing when comment-account lookup fails', () => {
+    const gh = vi.fn(a => {
+      if (a[1] === 'view') return JSON.stringify({ comments: [{ id: 'IC_unread_account', body: 'note', author: { login: 'web-everything' } }], labels: [] });
+      if (a[1] === 'graphql') throw new Error('gh down');
+      return 'posted';
+    });
+    expect(() => runStandDownAnswer([...argv, '--disposition=rearm-review'], { gh })).toThrow('nothing was posted, try again');
+    expect(gh.mock.calls.filter(([a]) => a[1] === 'comment')).toEqual([]);
+  });
+  it('does not answer a stand-down from a foreign account under our listed login', () => {
+    const snap = snapshot(true);
+    snap.comments = [{ ...stop, id: 'IC_stop_foreign', createdAt: at, author: { login: 'web-everything' } }];
+    const gh = vi.fn(a => {
+      if (a[1] === 'view') return JSON.stringify(snap);
+      if (a[1] === 'graphql') return JSON.stringify({ data: { nodes: [
+        { id: 'IC_stop_foreign', author: { __typename: 'Bot', databaseId: 1 } },
+      ] } });
+      throw new Error('unexpected write');
+    });
+    expect(() => runStandDownAnswer([...argv, '--disposition=rearm-review'], { gh })).toThrow('no unresolved');
+    expect(gh.mock.calls.filter(([a]) => a[1] === 'comment')).toEqual([]);
   });
   it('answer-uses-injected-gh', () => {
     const f = fixture(); expect(f.call()).toBe('posted');

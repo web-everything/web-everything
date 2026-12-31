@@ -142,7 +142,7 @@ describe('dispatch: durable once-only consumption and independent fresh jobs', (
     const payload = { ...timeout({ runId: 'next-run' }), stopped: 'juror-timeout' };
     let ended;
     const io = { root, now: () => NOW, newActorId: () => 'new-review-actor', readPrevCompletion: () => null,
-      report: () => {}, claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
+      report: () => {}, readRequestOwner: () => 'ours', claim:() => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
       prepareLane: () => ({ head: HEAD }), acquireLane: () => ({ lanePath: join(root, 'fixture-lane') }),
       runLoop: vi.fn(() => ({ status: 1, stdout: JSON.stringify(payload), stderr: '' })), releaseLane: () => {},
       log: () => {}, liveHead: () => HEAD, writeEnded: (_key, record) => { ended = record; } };

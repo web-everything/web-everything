@@ -76,6 +76,12 @@ export const REPO_SCAN_TESTS = Object.freeze([
     inputs: ['scripts/__tests__/deploy-security.test.mjs'],
   },
   {
+    test: 'scripts/ci/__tests__/locked-build.test.mjs', scope: 'full',
+    why: 'no workflow builds pages beside a key or a write token, and deploy.yml and update-visual-baselines.yml run the locked build as written; reads every workflow and .nvmrc from disk',
+    matches: (f) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(f) || f === '.nvmrc',
+    inputs: ['scripts/ci/__tests__/locked-build.test.mjs', 'scripts/ci/locked-build.mjs', 'scripts/ci/copy-build-output.mjs'],
+  },
+  {
     test: 'scripts/lib/__tests__/could-let-somebody-in.test.mjs', scope: 'full',
     why: 'follows the imports of the deploy build, check-standards, the operations and the services from file to file, and looks for guard-like names and exports in every folder, so a changed-file list would not show the whole chain',
     matches: (f) => (/\.(?:[cm]?[jt]sx?|njk|html)$/.test(f) || /^src\/.*\.(?:md|liquid)$/.test(f)) && !skipped(f),
@@ -279,6 +285,20 @@ export const REPO_SCAN_TESTS = Object.freeze([
     matches: (f) => /\.(mjs|js|ts)$/.test(f) && !skipped(f) && !/\.test\./.test(f)
       && inTree(f, ['scripts/conveyor', 'scripts/operations', 'skills-src/conveyor', 'scripts/lib']),
     inputs: ['scripts/lib/multi-repo-scan.mjs', 'scripts/lib/we-only-checks.json', 'scripts/__tests__/multi-repo-checks.test.mjs'],
+  },
+  {
+    test: 'scripts/lib/__tests__/login-decision-scan.test.mjs',
+    scope: 'files',
+    why: 'every line that compares a login is listed with a reason; our accounts are recognised by the account GitHub names',
+    matches: (f) => /\.(mjs|cjs|js)$/.test(f) && !skipped(f) && !/\.(test|spec)\./.test(f) && inTree(f, ['scripts', 'skills-src']),
+    inputs: ['scripts/lib/__tests__/login-decision-scan.test.mjs'],
+  },
+  {
+    test: 'scripts/lib/__tests__/account-reader-sites.test.mjs',
+    scope: 'full',
+    why: 'every place that reads the account of a request, review or comment is listed; the table is of the whole repository',
+    matches: (f) => /\.(mjs|cjs|js)$/.test(f) && !/\.(test|spec)\./.test(f) && inTree(f, ['scripts']),
+    inputs: ['scripts/lib/__tests__/account-reader-sites.test.mjs'],
   },
   {
     test: 'scripts/lib/__tests__/no-search-backed-pr-list.test.mjs',

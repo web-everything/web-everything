@@ -107,7 +107,7 @@ describe('fillInspectBrief', () => {
   });
 
   it('refuses a WE_ROOT the quoted command cannot carry, or one that is not absolute', () => {
-    for (const bad of ['rel/we', '/a"b', "/a'b", '/a`b', '/a$b', '/a\\b', '/a\nb', '/a\rb', '/a\tb', '/a\u0000b']) {
+    for (const bad of ['rel/we', '/a"b', "/a'b", '/a`b', '/a$b', '/a\\b', '/a\nb', '/a\rb', '/a\tb', '/a\u0000b', '/a,b']) {
       expect(() => fillInspectBrief(template, { ...values, WE_ROOT: bad }), JSON.stringify(bad)).toThrow(/cannot carry safely/);
     }
   });
@@ -240,7 +240,9 @@ describe('inspectDispatchDisallowedToolsArgs', () => {
     const denied = INSPECT_DISPATCH_DISALLOWED_TOOLS
       .filter((p) => p.startsWith('Bash(gh ')).map((p) => p.slice('Bash('.length, -':*)'.length));
     for (const cmd of ghCmds) expect(denied.filter((d) => cmd.startsWith(d))).toEqual([]);
-    expect(brief).toContain('stuck-pr-watch.mjs timeline --pr={{PR}} --repo={{REPO}}');
+    expect(brief).toContain('stuck-pr-watch.mjs" timeline --pr={{PR}} --repo={{REPO}}');
+    // The session starts outside any checkout: every script command names the checkout.
+    expect(brief).not.toMatch(/(^|`)node scripts\//m);
   });
   it('INVARIANT: any per-verb `gh` deny list must also deny `gh api` (or deny `gh` wholesale)', () => {
     const perVerb = INSPECT_DISPATCH_DISALLOWED_TOOLS.some((p) => p.startsWith('Bash(gh '));

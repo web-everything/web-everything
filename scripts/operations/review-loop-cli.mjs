@@ -94,6 +94,9 @@ import { DEFAULT_LENS, REVIEW_EFFECTS, SECURITY_SEAT_STEP, scopedRereviewFacts, 
 import { parallelSeatsEnabled, seatsByTouchSetEnabled, resolveCardOnlyReviewSettings } from '../lib/review-seat-settings.mjs';
 import { classifyFromGit, resolveUiFastLaneSettings } from '../lib/review-ui-fast-lane.mjs';
 import { planReviewDispatch } from './review-dispatch.mjs';
+import { readRequestOwner } from '../lib/request-owner-io.mjs';
+import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
+import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { READ_SINK_ENV, withReadSink } from '../lib/review-speculative-red-team.mjs';
 // #4493 — this file's own mechanized prevention filing had the SAME orphaned-card bug `we:scripts/review-set-
 // label.mjs#fileApprovalPreventionCard` was fixed for under #4317: `fileItemForPrevention` below drives
@@ -334,17 +337,26 @@ export function readBacklogCards(root = SCAFFOLD_ROOT) {
   });
 }
 
-/** A view of the run store that lists and reads each record once per start; what is written through it is seen. */
-function readingOnce(store) {
+/**
+ * A view of the run store that lists and reads each record once per start; what is written through it is seen. A run is
+ * read with the receipts kept for it beside the outbox ({@link fileRoundCardParts} writes them there, not on the run).
+ */
+function readingOnce(store, outbox) {
   let ids;
   const records = new Map();
   const writeTo = (target) => (run) => { target.write(run); records.set(run.id, run); if (ids && !ids.includes(run.id)) ids = [...ids, run.id]; };
+  const withReceipts = (run) => {
+    const kept = run ? outbox.kept(run.id) : [];
+    return kept.length ? { ...run, input: { ...run.input, roundCardsParts: [...(run.input?.roundCardsParts ?? []), ...kept] } } : run;
+  };
   const view = {
     list: () => (ids ??= store.list()),
-    read: (id) => { if (!records.has(id)) records.set(id, store.read(id)); return records.get(id); },
-    // As the store has it now: a write to a run another process may be driving starts from this.
-    reread: (id) => store.read(id),
+    read: (id) => { if (!records.has(id)) records.set(id, store.read(id)); return withReceipts(records.get(id)); },
     write: writeTo(store),
+    // Past the once-per-start copy, for a run another process may have written since.
+    reread: (id) => { records.delete(id); return view.read(id); },
+    // For a run the drive handed back, which did not come through `read`.
+    withReceipts,
   };
   // For runs of earlier starts: the plain store under a read sink, so only this start's own run is ever sunk.
   view.unsunk = { ...view, write: writeTo(store.unsunk ?? store) };
@@ -396,7 +408,9 @@ export function retainedRoundCardsReceipt(receipt, { head = null, fingerprint, n
   if ((receipt.head ?? null) !== (head ?? null) || !fingerprint || receipt.fingerprint !== fingerprint) return null;
   const text = (v) => (typeof v === 'string' || typeof v === 'number' ? String(v) : null);
   const out = { num: text(receipt.num), path: text(receipt.path), queued: receipt.queued === true, handle: text(receipt.handle),
-    at: typeof receipt.at === 'string' ? receipt.at : null, ...(receipt.owed === true ? { owed: true } : {}) };
+    at: typeof receipt.at === 'string' ? receipt.at : null, ...(receipt.owed === true ? { owed: true } : {}),
+    // The one-time token of the claim the job was started under: see {@link jobHolds}.
+    ...(typeof receipt.claim === 'string' ? { claim: receipt.claim } : {}) };
   if (out.queued && !out.path) {
     const age = nowMs - Date.parse(receipt.at);
     if (!Number.isFinite(age) || age < 0 || age > QUEUED_RECEIPT_TTL_MS) return null;
@@ -420,28 +434,28 @@ export const QUEUED_RECEIPT_TTL_MS = 6 * 60 * 60 * 1000;
  * @returns {ReturnType<typeof retainedRoundCardsReceipt>}
  */
 export function findRetainedRoundCardsReceipt({ store, repo, pr, head = null, fingerprint, op = 'review-pr', nowMs = Date.now() }) {
-  let ids;
-  try { ids = store.list(); } catch { return null; }
-  for (const id of ids) {
-    if (!id.startsWith(`${op}-`)) continue;
-    let prior;
-    try { prior = store.read(id); } catch { continue; }
-    if (prior?.op !== op || String(prior.input?.repo) !== String(repo) || String(prior.input?.pr) !== String(pr)) continue;
-    const hit = runReceipt(prior, { head, fingerprint, nowMs });
-    if (hit) return hit;
-  }
-  return null;
+  return retainedReceiptsOfRuns({ store, repo, pr, head, fingerprint, op, nowMs })[0] ?? null;
 }
 
-/** The receipt a run keeps for this finding set: its own, or the one of a single part of a split filing. PURE. */
-function runReceipt(run, o) {
-  const parts = Array.isArray(run?.input?.roundCardsParts) ? run.input.roundCardsParts : [];
-  for (const receipt of [run?.input?.roundCardsFiling, ...parts]) {
-    const hit = retainedRoundCardsReceipt(receipt, o);
-    if (hit) return hit;
-  }
-  return null;
+/** Every receipt that the runs of this request keep for this head and finding set. */
+function retainedReceiptsOfRuns({ store, repo, pr, head, fingerprint, op, nowMs }) {
+  let ids;
+  try { ids = store.list(); } catch { return []; }
+  return ids.filter((id) => id.startsWith(`${op}-`)).flatMap((id) => {
+    let prior;
+    try { prior = store.read(id); } catch { return []; }
+    if (prior?.op !== op || String(prior.input?.repo) !== String(repo) || String(prior.input?.pr) !== String(pr)) return [];
+    return runReceipts(prior, { head, fingerprint, nowMs });
+  });
 }
+
+/** The receipts a run keeps for this finding set: its own, and those of single parts of a split filing. PURE. */
+function runReceipts(run, o) {
+  const parts = Array.isArray(run?.input?.roundCardsParts) ? run.input.roundCardsParts : [];
+  return [run?.input?.roundCardsFiling, ...parts].map((receipt) => retainedRoundCardsReceipt(receipt, o)).filter(Boolean);
+}
+
+const runReceipt = (run, o) => runReceipts(run, o)[0] ?? null;
 
 /**
  * The receipt of a whole set, from those of its parts: the oldest one still queued without a path, else the first. A set
@@ -466,24 +480,28 @@ function keptWholeSet({ parts, cards, outbox, run, store, op, repo, pr, head, fi
   if (parts.some((p) => outbox.has({ repo, pr, head, part: p.fingerprint }))) return null;
   const kept = retainedRoundCardsReceipt(run.input?.roundCardsFiling, { head, fingerprint, nowMs })
     ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op, nowMs });
-  // A queued receipt is proof only if its debt was written (`owed`) and no record still owes one of the findings.
-  return kept && queuedOnly(kept)
-    && (!kept.owed || recordsHolding(outbox, { repo, pr, head }, new Set(roundCardsFindingKeys(cards))).length) ? null : kept;
+  // One claim cannot speak for every part of a set: while a card is only queued, the parts are asked one by one.
+  return kept && queuedOnly(kept) ? null : kept;
 }
 
 /** A receipt that shows a job, not a card. PURE. */
 const queuedOnly = (receipt) => receipt.queued === true && !receipt.path;
 
 /**
- * The receipt a refused claim may count: a card, or the queued job that holds the claim alive now. A claim passes to a
- * job only once that job has started, so a receipt of a dead job never answers for a claim that replaced it.
+ * Is the job of this queued receipt at work? Only while the live claim is the very one it was started under (its
+ * one-time token, never a process number alone) and that claim has passed to the job. No token: nothing shows it.
  */
-function standsIn(receipt, outbox, key) {
-  if (!receipt) return null;
-  if (receipt.path) return receipt;
-  const claim = outbox.list().records.find((r) => r.key === key)?.claim;
-  return queuedOnly(receipt) && outbox.live(claim) && claim.pid === detachedHandlePid(receipt.handle) ? receipt : null;
+function jobHolds({ claim, handle }, outbox) {
+  const job = detachedHandlePid(handle);
+  return Boolean(claim) && Boolean(job)
+    && outbox.list().records.some((r) => r.claim?.token === claim && r.claim.pid === job && outbox.live(r.claim));
 }
+
+/** May this receipt be taken for its findings: it shows a card, or a job at work. */
+const counts = (receipt, outbox) => !queuedOnly(receipt) || jobHolds(receipt, outbox);
+
+/** Of all receipts that answer for these findings: a card first, else one whose job is at work. */
+const standsIn = (receipts, outbox) => receipts.find((r) => r.path) ?? receipts.find((r) => counts(r, outbox)) ?? null;
 
 /**
  * A queued receipt kept before the outbox (no `owed` mark) is still owed: written down, held by its job while that runs.
@@ -516,7 +534,7 @@ async function fileRoundCardParts({ parts, prior = [], run, head, store, op, rep
   outbox, budget, tellHeld }) {
   const receipts = [...prior];
   const unfiled = [];
-  let latest = run;
+  let latest = store.withReceipts(run);
   let reused = true;
   let error = null;
   let owed = 0;
@@ -526,8 +544,9 @@ async function fileRoundCardParts({ parts, prior = [], run, head, store, op, rep
     let claim = null;
     try {
       const nowMs = Date.parse(now());
-      const receiptFor = () => runReceipt(latest, { head, fingerprint, nowMs })
-        ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op, nowMs });
+      const everyReceipt = () => [...runReceipts(latest, { head, fingerprint, nowMs }),
+        ...retainedReceiptsOfRuns({ store, repo, pr, head, fingerprint, op, nowMs })];
+      const receiptFor = () => standsIn(everyReceipt(), outbox);
       const landed = findFiled(input, { head, fingerprint: roundCardsFindingsFingerprint(part.cards) });
       if (landed) outbox.remove(outboxKey(ident));
       // A record still owed outranks a receipt: the job that receipt speaks of may be dead.
@@ -553,7 +572,7 @@ async function fileRoundCardParts({ parts, prior = [], run, head, store, op, rep
       }
       // Somebody alive is filing it: that claim is used, and nothing is started twice.
       const made = claim.ok && claim.first ? receiptFor() : null;
-      const taken = claim.ok ? (made && !queuedOnly(made) ? made : null) : standsIn(receiptFor(), outbox, claim.key);
+      const taken = claim.ok ? (made && !queuedOnly(made) ? made : null) : receiptFor();
       // A claim alone is no card: before an accept the run holds; after one the card stays owed.
       if (!claim.ok && !taken) {
         if (unfiledTo) owed += 1;
@@ -591,18 +610,20 @@ async function fileRoundCardParts({ parts, prior = [], run, head, store, op, rep
       // Filed after an accept with no readable path: kept as queued, so a resume does not file it again while it lives.
       receipts.push({ head, fingerprint, num: payload.verdict?.num ?? null, path,
         queued: payload.queued === true || (Boolean(unfiledTo) && !path), handle: payload.handle ?? null, at: now(),
-        identities: part.keys, owed: true });
+        identities: part.keys, owed: true, claim: claim.token });
+      // Kept even for a single card: a later run with other findings finds these by key. It is an entry of its own and no
+      // write of the run, which may be another process's. Written before the record changes, so a stop between the two
+      // leaves a record that the receipt answers, never a filed card with no trace.
+      let unkept = null;
+      try { outbox.keep(run.id, receipts.at(-1)); } catch (e) { unkept = e; }
+      latest = { ...latest, input: { ...latest.input, roundCardsParts: [...(latest.input?.roundCardsParts ?? []), receipts.at(-1)] } };
       // The record goes only when the card is there: a queued job removes it itself; an answer that shows neither a card
       // nor a job is no proof, and is not repeated either.
       const job = detachedHandlePid(payload.handle);
       if (payload.queued === true) { if (job) outbox.handOver(claim.key, job, claim.token); }
       else if (path) outbox.remove(claim.key);
       else outbox.release(claim.key, 'unclassified', { token: claim.token, spent: true });
-      // Kept even for a single card: a later run with other findings finds these by key.
-      // The filing took a while and the run may be another process's: only the receipt changes, on the run as it is now.
-      const saved = store.reread(run.id) ?? latest;
-      latest = { ...saved, input: { ...saved.input, roundCardsParts: [...(saved.input?.roundCardsParts ?? []), receipts.at(-1)] } };
-      store.write(latest);
+      if (unkept) throw unkept;
     } catch (e) {
       error = describeErrorClass('filing-failed', e);
       unfiled.push(...part.cards);
@@ -610,7 +631,11 @@ async function fileRoundCardParts({ parts, prior = [], run, head, store, op, rep
       try { if (claim?.ok) outbox.release(claim.key, failureKind(e), { token: claim.token }); } catch { /* the failure above is the report */ }
     }
   }
-  return { run: latest, receipts, reused, unfiled, error, owed };
+  // Filing takes a while: what the caller writes back starts from the run as it is saved now.
+  // A run that cannot be read again fails the filing: the copy from before it is never written back.
+  const saved = store.reread(run.id);
+  if (!saved) throw new Error('the run is not there to read again');
+  return { run: saved, receipts, reused, unfiled, error, owed };
 }
 
 /** The follow-up card decision of a run whose verdict leaves findings open, or null. PURE. */
@@ -630,7 +655,8 @@ function recordOwedFilings({ run, outbox, store, op, findFiled, findHeld, now })
   for (const { fingerprint, keys } of parts) {
     const ident = { repo, pr, head, part: fingerprint, keys };
     // A receipt with no record left is a card already there: nothing is owed for it.
-    if (!outbox.has(ident) && findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op, nowMs: Date.parse(now()) })) continue;
+    if (!outbox.has(ident) && retainedReceiptsOfRuns({ store, repo, pr, head, fingerprint, op, nowMs: Date.parse(now()) })
+      .some((r) => counts(r, outbox))) continue;
     outbox.owe(ident, run.id);
   }
   // A run that leans on a standing record is named on it, so a later start finds its published accept.
@@ -643,8 +669,9 @@ const acceptPublished = (run) => run?.findings?.confirm === 'accept' && (Boolean
 
 /**
  * A run of a record whose accept is confirmed but not noted locally, and stands on GitHub: a comment of a trusted
- * account names the head as reviewed, and the request shows the acceptance (it is labelled accepted, or merged with
- * exactly this head). The comment alone proves nothing: it is posted before the label. Unclear leaves the record owed.
+ * account names the head as reviewed, and the request shows the acceptance of exactly this head (it is at that head, and
+ * labelled accepted or merged). The comment alone proves nothing: it is posted before the label. A label on a later head
+ * accepts that head, not this one. Unclear leaves the record owed.
  */
 function publishedOnThread({ runs, head, readThread, log }) {
   const run = head && runs.find((r) => r?.findings?.confirm === 'accept');
@@ -652,8 +679,8 @@ function publishedOnThread({ runs, head, readThread, log }) {
   try {
     const live = readThread(run.input, { acceptState: true });
     if (!latestAcceptRecord(live.comments, undefined, { sha: head.toLowerCase() })) return null;
-    const accepted = live.labels?.some((l) => (l?.name ?? l) === REVIEW_LABELS.accepted)
-      || (live.state === 'MERGED' && String(live.headRefOid).toLowerCase() === head.toLowerCase());
+    const accepted = String(live.headRefOid).toLowerCase() === head.toLowerCase()
+      && (live.state === 'MERGED' || Boolean(live.labels?.some((l) => (l?.name ?? l) === REVIEW_LABELS.accepted)));
     return accepted ? run : null;
   } catch (e) {
     log(`follow-up outbox: the accept cannot be read, the filing stays owed (${describeErrorClass('accept-read', e)})`);
@@ -661,11 +688,28 @@ function publishedOnThread({ runs, head, readThread, log }) {
   }
 }
 
+/**
+ * The command's own run store: under a named read sink, only the read of the PR and repository this command was started
+ * for is sunk.
+ */
+export const createCliRunStore = (argv, { base = createFileRunStore(), sinkPath = process.env[READ_SINK_ENV] } = {}) =>
+  withReadSink(base, sinkPath, { request: { pr: argvFlag(argv, 'pr'), repo: argvFlag(argv, 'repo') } });
+
 /** The command's own outbox: the filings owed outlive the process, beside the other state of the automation. */
 export const createCliOutbox = () => createFileOutbox(join(automationStateRoot(), 'follow-up-outbox'));
 
 /** Filings started per start of the loop, old and new together. */
 export const OUTBOX_FINISH_PER_START = 3;
+/** Records one start looks at. Each may cost a read of GitHub and of the run store, so the rest waits its turn. */
+export const OUTBOX_LOOK_PER_START = 10;
+
+/** The records in the order of this start: those after the one looked at last, then from the oldest again. PURE. */
+function inTurn(records, last) {
+  const order = (a, b) => String(a.at).localeCompare(String(b.at)) || String(a.key).localeCompare(String(b.key));
+  const sorted = [...records].sort(order);
+  const next = last ? sorted.findIndex((r) => order(r, last) > 0) : 0;
+  return next > 0 ? [...sorted.slice(next), ...sorted.slice(0, next)] : sorted;
+}
 
 /**
  * The start of the loop finishes what earlier ones left owed: a record with no live claim, on a run whose accept was
@@ -686,35 +730,102 @@ async function finishOwedFilings({ outbox, store, op, findFiled, findHeld, fileI
       reason: 'a follow-up filing record cannot be read' })) continue;
     try { outbox.setAside(key); } catch (e) { report(e); }
   }
-  for (const record of listed.records) {
-    if (budget.left <= 0) return;
+  // The acceptance evidence of one request and commit is read once per start, however many records ask for it.
+  const evidence = new Map();
+  const readOnce = (head) => (input, o) => {
+    const id = JSON.stringify([String(input.repo), String(input.pr), head]);
+    if (!evidence.has(id)) {
+      try { evidence.set(id, { live: readThread(input, o) }); } catch (error) { evidence.set(id, { error }); }
+    }
+    const read = evidence.get(id);
+    if (read.error) throw read.error;
+    return read.live;
+  };
+  let turn = listed.records;
+  try { turn = inTurn(listed.records, outbox.cursor('look')); } catch (e) { report(e); }
+  for (const record of turn.slice(0, OUTBOX_LOOK_PER_START)) {
+    if (budget.left <= 0) break;
+    // Moved before the work: a start that dies on a record does not begin with it again.
+    try { outbox.moveCursor('look', { at: record.at, key: record.key }); } catch (e) { report(e); }
     try {
-      if (outbox.live(record.claim)) continue;
-      const { repo, pr, head, key } = record;
+      const { repo, pr, head } = record;
+      // The name the debt is under; it changes when the debt moves.
+      let { key } = record;
+      if (outbox.live(record.claim)) {
+        // A job that hangs keeps its claim: nothing is filed twice, and a person is told once.
+        // A claim written before claims had a time is as old as its record at most: that time stands in for it.
+        if (!record.liveAlerted && Date.parse(now()) - Date.parse(record.claim.at ?? record.at) > QUEUED_RECEIPT_TTL_MS
+          && tell({ repo, pr, head: head ?? '', kind: 'follow-up-filing-stuck', title: '',
+            reason: 'a follow-up card filing has been running for more than six hours' })) outbox.alerted(key, 'liveAlerted');
+        continue;
+      }
       const runs = record.runs.map((id) => { try { return store.read(id); } catch { return null; } });
-      const run = runs.find(acceptPublished) ?? publishedOnThread({ runs, head, readThread, log });
+      const run = runs.find(acceptPublished) ?? publishedOnThread({ runs, head, readThread: readOnce(head), log });
       if (!run && runs.some(Boolean)) continue;
       // Every finding of this part may be on a card another split made: then nothing is owed.
       const there = run && record.keys ? new Set([...findHeld({ repo, pr, head }),
         ...heldReceipts({ store, run, repo, pr, head, op, nowMs: Date.parse(now()) }).filter((r) => r.path && !r.queued)]
         .flatMap((r) => r.identities)) : null;
-      if (there && record.keys.every((k) => there.has(k))) { outbox.remove(key); continue; }
-      const decision = run && (followUpDecision(run) ?? (roundCardsDecision(run).apply ? roundCardsDecision(run) : null));
+      if (there && record.keys.every((k) => there.has(k))) { outbox.removeIdle(key); continue; }
+      const decisionOf = (r) => r && (followUpDecision(r) ?? (roundCardsDecision(r).apply ? roundCardsDecision(r) : null));
+      const decision = decisionOf(run);
       const split = (o) => splitRoundCardsFilingInput({ repo: run.input.repo, pr: run.input.pr, head, decision, fits: fitsCard, ...o });
-      let part = decision && split().find((p) => p.fingerprint === record.part);
-      if (!part && decision && record.keys) {
+      // With some of its findings already on a card, the record's part is built again from the rest.
+      let part = decision && !record.keys?.some((k) => there.has(k)) ? split().find((p) => p.fingerprint === record.part) : undefined;
+      if (!part && run && record.keys) {
+        const owedKeys = record.keys.filter((k) => !there.has(k));
         // A part of a rest: the record's own findings, built again under the record's key.
-        const others = roundCardsFindingKeys(decision.cards).filter((k) => !record.keys.includes(k) || there.has(k));
-        const rest = split({ done: new Set(others) });
-        if (rest.length === 1) part = { ...rest[0], fingerprint: record.part };
+        const others = roundCardsFindingKeys(decision?.cards).filter((k) => !record.keys.includes(k) || there.has(k));
+        const rest = decision ? split({ done: new Set(others) }) : [];
+        // A card goes under the name of what is in it, never under the whole set's: the debt moves there first.
+        // `left`: what no run can rebuild, moved along under a name of its own. False: the record is another's now.
+        // Findings that need several cards become a debt each; the first is filed now, the others at their own turn.
+        const movedTo = (built, left) => {
+          const idents = built.map((b) => ({ repo, pr, head, part: b.fingerprint, keys: b.keys }));
+          if (!outbox.move(key, left ? [...idents, left] : idents)) return false;
+          key = outboxKey(idents[0]);
+          return true;
+        };
+        if (rest.length === 1 && owedKeys.every((k) => rest[0].keys.includes(k))) {
+          if (!movedTo(rest)) continue;
+          part = rest[0];
+        }
+        else {
+          // Several runs raised them: each owed finding from a run of the record that has it, never fewer under this key.
+          const found = new Map(), lenders = [];
+          for (const source of [run, ...runs.filter((r) => r && r !== run)]) {
+            const cards = decisionOf(source)?.cards ?? [];
+            lenders.push(...cards);
+            roundCardsFindingKeys(cards).forEach((k, i) => { if (owedKeys.includes(k) && !found.has(k)) found.set(k, cards[i]); });
+          }
+          const have = owedKeys.filter((k) => found.has(k));
+          const lacking = owedKeys.filter((k) => !found.has(k));
+          // What no run can rebuild gets a record of its own, written before the rest is filed.
+          const leftover = { repo, pr, head, part: `${record.part}~${lacking.join(',')}`, keys: lacking };
+          if (have.length) {
+            const base = decisionOf(run) ?? runs.map(decisionOf).find(Boolean);
+            const built = split({ decision: { ...base, cards: have.map((k) => found.get(k)) }, keys: have, lenders });
+            if (built.length) {
+              if (!movedTo(built, lacking.length ? leftover : undefined)) continue;
+              part = built[0];
+            }
+          } else if (outbox.has(leftover)) { outbox.move(key, [leftover]); continue; } // with its runs, tries and marks
+        }
       }
-      if (part && findFiled(part.input, { head, fingerprint: roundCardsFindingsFingerprint(part.cards) })) { outbox.remove(key); continue; }
-      if (record.tries >= OUTBOX_MAX_TRIES) {
-        if (!record.alerted && tell({ repo, pr, head: head ?? '', kind: 'follow-up-filing-stuck', title: '',
-          reason: `a follow-up card is still not filed after ${record.tries} tries (${record.kind ?? 'no report'})` })) outbox.alerted(key);
+      if (part && findFiled(part.input, { head, fingerprint: roundCardsFindingsFingerprint(part.cards) })) { outbox.removeIdle(key); continue; }
+      // As it stands now: this debt can have joined one with more tries, or an earlier one of this start can have joined it.
+      const owed = outbox.list().records.find((r) => r.key === key);
+      if (!owed) continue;
+      if (owed.tries >= OUTBOX_MAX_TRIES) {
+        if (!owed.alerted && tell({ repo, pr, head: head ?? '', kind: 'follow-up-filing-stuck', title: '',
+          reason: `a follow-up card is still not filed after ${owed.tries} tries (${owed.kind ?? 'no report'})` })) outbox.alerted(key);
         continue;
       }
+      // Another record's live job holds one of these findings: filing now would card it twice. Its turn comes later.
+      if (record.keys && recordsHolding(outbox, { repo, pr, head }, new Set(record.keys))
+        .some((r) => r.key !== key && outbox.live(r.claim))) continue;
       if (!part) {
+        // Under the record's own name: a moved debt has its part.
         const claim = outbox.claim(record, null);
         if (claim.ok) outbox.release(claim.key, 'unclassified', { token: claim.token });
         continue;
@@ -723,6 +834,9 @@ async function finishOwedFilings({ outbox, store, op, findFiled, findHeld, fileI
         unfiledTo: followUpDecision(run) ? { repo: run.input.repo, pr: run.input.pr, head } : undefined, outbox, budget });
     } catch (e) { report(e); }
   }
+  // An unreadable record may name any run, so nothing is removed while there is one.
+  if (listed.unreadable.length) return;
+  try { outbox.pruneReceipts(outbox.list().records.flatMap((r) => r.runs)); } catch (e) { report(e); }
 }
 
 /**
@@ -764,22 +878,27 @@ export function heldReceipts({ store, run, repo, pr, head, op, nowMs }) {
  * @returns {{parts: object[], prior: object[], byKey: number, relies: object[]}} `prior` answers the findings the parts
  *   leave out, `byKey` counts them (taken as filed by their key alone), `relies` are records counted on but not planned.
  */
-function planRoundCardParts({ repo, pr, head, decision, run, store, op, findFiled, findHeld, now, outbox }) {
+function planRoundCardParts({ repo, pr, head, decision, run: driven, store, op, findFiled, findHeld, now, outbox }) {
+  const run = store.withReceipts(driven);
   const split = (o) => splitRoundCardsFilingInput({ repo, pr, head, decision, fits: fitsCard, ...o });
   const parts = split();
   const nowMs = Date.parse(now());
-  const answered = (list) => list.flatMap((part) => {
+  const answered = (list) => list.map((part) => {
     const { input, fingerprint, keys } = part;
     const landed = findFiled(input, { head, fingerprint: roundCardsFindingsFingerprint(part.cards) });
-    const hit = landed ? { num: landed.num, path: landed.path, queued: false, handle: null }
-      : (runReceipt(run, { head, fingerprint, nowMs }) ?? findRetainedRoundCardsReceipt({ store, repo, pr, head, fingerprint, op, nowMs }));
-    return hit ? [{ ...hit, identities: keys, fingerprint }] : [];
+    const all = landed ? [{ num: landed.num, path: landed.path, queued: false, handle: null }]
+      : [...runReceipts(run, { head, fingerprint, nowMs }),
+        ...retainedReceiptsOfRuns({ store, repo, pr, head, fingerprint, op, nowMs })];
+    return all.map((hit) => ({ ...hit, identities: keys, fingerprint }));
   });
-  const found = answered(parts);
-  const held = [...findHeld({ repo, pr, head }), ...heldReceipts({ store, run, repo, pr, head, op, nowMs })];
+  const kept = answered(parts);
+  const anyHeld = [...findHeld({ repo, pr, head }), ...heldReceipts({ store, run, repo, pr, head, op, nowMs })];
   const mine = new Set(parts.flatMap((p) => p.keys));
+  // Every queued one is still owed, whether or not it counts.
   oweQueuedReceipts({ outbox, runId: run.id, repo, pr, head,
-    receipts: [...found, ...held].filter((r) => r.identities.some((k) => mine.has(k))) });
+    receipts: [...kept.flat(), ...anyHeld].filter((r) => r.identities.some((k) => mine.has(k))) });
+  const found = kept.flatMap((all) => standsIn(all, outbox) ?? []);
+  const held = anyHeld.filter((r) => counts(r, outbox));
   const records = recordsHolding(outbox, { repo, pr, head }, mine);
   const landed = new Set([...found, ...held].filter((r) => !queuedOnly(r)).flatMap((r) => r.identities));
   const again = [];
@@ -1118,6 +1237,38 @@ function renderReviewOutcome({ outcome, json = false, declaration = null }) {
   return { code: 1, lines: json ? [JSON.stringify(payload, null, 2)] : diagnosticLines(outcome.reviewError) };
 }
 
+/**
+ * The line that refuses a start, or `null` when the request is ours. The PR and repository come from the flags, else
+ * from the saved run being resumed. With no PR at all there is nothing to ask about: the run refuses on its own input.
+ * @param {string[]} argv
+ * @param {{store?:{read:Function}, cwd?:string, readOwner?:Function}} [o]
+ */
+export function reviewStartRefusal(argv, { store, cwd, readOwner = readRequestOwner } = {}) {
+  const resumeId = argvFlag(argv, 'resume');
+  let saved = null;
+  const refuse = why => `review-loop: not started (${why}). ${OWN_REQUESTS_ONLY}`;
+  const given = v => v !== undefined && v !== null && v !== '';
+  // One request per start: a flag that names it may stand only once, so this check and the run read the same value.
+  const times = name => (argv ?? []).filter(a => a === `--${name}` || String(a).startsWith(`--${name}=`)).length;
+  const twice = ['repo', 'pr', 'resume'].find(name => times(name) > 1);
+  if (twice) return refuse(`--${twice} given more than once`);
+  let pr = argvFlag(argv, 'pr');
+  let repo = argvFlag(argv, 'repo') || null;
+  if (resumeId) {
+    // A resume executes the SAVED run: check its repository and number, and refuse flags that name another.
+    try { saved = store?.read(resumeId)?.input ?? null; } catch { saved = null; }
+    if (!given(saved?.pr)) return refuse('owner-unread');
+    const same = v => String(repoKeyForSlug(String(v)) ?? v).toLowerCase();
+    if (repo && saved.repo && same(repo) !== same(saved.repo)) return refuse('resume-names-another-repository');
+    if (given(pr) && Number(pr) !== Number(saved.pr)) return refuse('resume-names-another-request');
+    pr = saved.pr;
+    repo = saved.repo || null;
+  }
+  if (!given(pr)) return null;
+  const owner = readOwner({ pr, repo, cwd });
+  return owner === 'ours' ? null : refuse(owner === 'unknown' ? 'owner-unread' : 'not-our-request');
+}
+
 /** Executable boundary: report replay refusals and other thrown errors with a nonzero CLI result. */
 export async function runReviewLoopCliOnce(options) {
   try { return await runReviewLoopOnce(options); }
@@ -1230,7 +1381,7 @@ async function driveReviewRound({
   const cards = () => (backlog ??= readBacklogCards());
   const findCard = (input, o) => findFiledRoundCards(input, { cards, ...o });
   const findHeld = (query) => findHeldRoundFindings(query, { cards });
-  const runsOnce = readingOnce(store);
+  const runsOnce = readingOnce(store, outbox);
   // Set when the debt of an accept could not be written down: that accept is not published.
   let owedError = null;
   const owed = (run) => {
@@ -1252,6 +1403,13 @@ async function driveReviewRound({
       const roundCards = decision.apply === true && (!filed || (Boolean(receipt?.head)
         && receipt.head === run.findings?.read?.netBasis?.rev
         && receipt.fingerprint === roundCardsFilingKey(decision.cards)));
+      // A card only queued stands while its job does, or once that job has left the card's own receipt.
+      if (filed && roundCards && queuedOnly(receipt)) {
+        const kept = outbox.kept(run.id);
+        const gone = (receipt.jobs ?? [receipt]).some((j) => !jobHolds(j, outbox)
+          && !kept.some((k) => k.path && j.claim && k.claim === j.claim));
+        if (gone) return 'the follow-up card is only queued and its job is not at work';
+      }
       const live = unattendedAcceptableVerdict(run?.verdict, { roundCards }) ? readAcceptancePr(run.input) : {};
       return unattendedAcceptHold({ ...run.input, verdict: run.verdict, ...live, head: live.headRefOid,
         expectedHead: run.findings?.read?.netBasis?.rev, roundCards, cardReadable });
@@ -1330,6 +1488,8 @@ async function driveReviewRound({
   await finishOwedFilings({ outbox, store: runsOnce.unsunk, op: declaration.name, findFiled: findCard, findHeld,
     fileItem, now, publishNeedsYou,
     log: advisoryLog, budget, readThread: readAcceptancePr });
+  // The review takes a while: the cards are looked up afresh for this start's own accept.
+  backlog = undefined;
 
   // Both entry points must preserve the saved CI hold, even when timing settings or clearance change.
   const resumeCiHeldRecord = (parked, ciHeldRecordRetryMax) => {
@@ -1795,7 +1955,9 @@ async function driveReviewRound({
     const where = done.receipts.map((r) => r.path ?? (r.queued ? `queued for landing (${r.handle ?? 'untracked job'})` : '(no path)')).join(', ');
     // The receipt is stored on the run BEFORE the accept is driven: if the accept fails part-way, the retry finds it.
     const receipt = { head, fingerprint, num, path, queued: first.queued === true, handle: first.handle ?? null, at: first.at,
-      ...(first.owed ? { owed: true } : {}) };
+      ...(first.owed ? { owed: true } : {}),
+      // Every job the accept leans on, not only that of the receipt shown.
+      ...(queued ? { jobs: done.receipts.filter(queuedOnly).map((r) => ({ claim: r.claim ?? null, handle: r.handle ?? null })) } : {}) };
     const accepting = {
       ...done.run,
       input: { ...done.run.input, reason: roundCardsAcceptReason({ decision, filed: where, repo, byKey: heldByKey }), roundCardsFiling: receipt },
@@ -1970,14 +2132,19 @@ if (IS_CLI) {
   // Card xbizuci — `review.speculativeRedTeam`: when the review job names a read sink, the run's `read` finding is
   // also written there the moment the read step finishes, so the job's speculative red team can start beside the
   // juror seats on exactly the head and net diff they judge. No sink named → the store is unchanged.
-  const store = withReadSink(createFileRunStore(), process.env[READ_SINK_ENV],
-    { request: { pr: argvFlag(argv, 'pr'), repo: argvFlag(argv, 'repo') } });
+  const store = createCliRunStore(argv);
   const seating = chooseSecuritySeat(argv, { enabled: seatsByTouchSetEnabled(), store });
   try { process.stderr.write(`review seats: security juror ${seating.securitySeat ? 'seated' : 'NOT seated'} — ${seating.reason}\n`); } catch { /* best effort */ }
   const { declaration, registry, sinks } = resolveOperation(
     REVIEW_LOOP_OP, { json: hasJsonFlag(argv), cwd: cwdFlagValue(argv), securitySeat: seating.securitySeat, cardOnlyLight: seating.cardOnlyLight, resumeId: argvFlag(argv, 'resume') },
   );
   const prFlag = Number(argvFlag(argv, 'pr'));
+  // Asked again at the start, before any AI seat.
+  const refusal = reviewStartRefusal(argv, { store, cwd: cwdFlagValue(argv) ?? undefined });
+  if (refusal) {
+    writeAllSync(2, `${refusal}\n`);
+    process.exit(1);
+  }
   runReviewLoopCliOnce({
     declaration,
     registry,

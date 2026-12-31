@@ -44,6 +44,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { readSharedOpenPrs } from '../lib/pr-snapshot.mjs';
+import { parsedGh, readableRows, withListedCommentAccountsPerPr } from '../lib/comment-accounts.mjs';
 import { readPrsFromFile } from './open-pr-fetch.mjs';
 import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { isTrustedAccount } from './trusted-pr-text.mjs';
@@ -52,6 +53,7 @@ import { defaultReadAgents, enrichAgents } from './reconcile-pass.mjs';
 import { defaultListAgents } from '../operations/dispatch-lane-io.mjs';
 import { parseSessionSlug } from './session-slug.mjs';
 import { dispatchInspection, planInspectDispatch, noInspectionStarted } from './stuck-pr-inspect-dispatch.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
 import { writeAllSync, writeLineSync } from '../lib/write-all-sync.mjs';
 import {
   isNeverStuckPr, classifyStuckStage, latestActivityAt, evaluateStuckPr, stuckThresholdMinutes,
@@ -74,14 +76,16 @@ export const PR_LIST_JSON_FIELDS = 'number,headRefName,headRefOid,labels,mergeab
  * @returns {Array<object>}
  */
 export function defaultListOpenPrs({ exec = execFileSyncThrottled, repo = null } = {}) {
+  // A PR whose comment accounts cannot be read is left out of this pass: no comment or inspection for it.
+  const numbered = (rows) => readableRows(withListedCommentAccountsPerPr(rows, { gh: parsedGh(exec) }), { pass: 'stuck-pr-watch' });
   // #gh-graphql-budget — read the host-shared open-PR snapshot (one right-sized list per repo per TTL for the
   // whole fleet) instead of a private `gh pr list`; null = not applicable (tests, cwd repo) → the direct read below.
-  if (exec === execFileSyncThrottled) { const shared = readSharedOpenPrs({ repo, fields: PR_LIST_JSON_FIELDS }); if (shared) return shared; }
+  if (exec === execFileSyncThrottled) { const shared = readSharedOpenPrs({ repo, fields: PR_LIST_JSON_FIELDS }); if (shared) return numbered(shared); }
   const argv = ['pr', 'list', '--state', 'open', '--limit', String(PR_LIST_LIMIT), '--json', PR_LIST_JSON_FIELDS];
   if (repo) argv.push('--repo', repo);
   const out = exec('gh', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   const parsed = JSON.parse(String(out || '[]'));
-  return Array.isArray(parsed) ? parsed : [];
+  return Array.isArray(parsed) ? numbered(parsed) : [];
 }
 
 /**
@@ -169,6 +173,7 @@ export function watchStuckPrs({
   readAgents = defaultReadAgents, enrich = enrichAgents,
   countLiveInspections = defaultCountLiveInspections,
   provider = createGhProvider(), dispatch = dispatchInspection,
+  readOwner = defaultReadOwner(),
 } = {}) {
   const repoKey = repo == null ? 'we' : repoKeyForSlug(repo);
   if (repoKey === null) throw new Error(`stuck-pr-watch: --repo ${repo} is not a constellation repo`);
@@ -215,8 +220,34 @@ export function watchStuckPrs({
     });
   }
 
+  // Who opened each stuck request is asked BEFORE the cap: one we may not inspect never keeps a place. Reading stops
+  // once the free places are filled; the rest are deferred by the cap as before.
   const liveInspectCount = countLiveInspections({});
-  const { toDispatch, deferred } = planStuckDispatches({ candidates, liveInspectCount, maxConcurrent: cap });
+  const free = planStuckDispatches({ candidates, liveInspectCount, maxConcurrent: cap }).toDispatch.length;
+  // The cap's own order, so the places go to the same requests as before when all are ours.
+  const ordered = planStuckDispatches({ candidates, liveInspectCount: 0, maxConcurrent: candidates.length }).toDispatch;
+  let resolvedRepo = repo;
+  const eligible = [];
+  let filled = 0;
+  for (const c of ordered) {
+    if (!dryRun && filled < free) {
+      try {
+        if (resolvedRepo == null) resolvedRepo = provider.currentRepo();
+        const owner = readOwner({ pr: c.num, repo: resolvedRepo });
+        if (owner !== 'ours') {
+          results.push({ num: c.num, stage: c.stage, minutesSince: c.minutesSince, thresholdMinutes: c.thresholdMinutes,
+            activityAt: c.activityAt, verdict: 'stuck', skipped: owner === 'unknown' ? 'owner-unread' : 'not-our-request' });
+          continue;
+        }
+        filled++;
+      } catch (e) {
+        results.push({ num: c.num, stage: c.stage, verdict: 'stuck', error: String((e && e.message) || e).split('\n')[0] });
+        continue;
+      }
+    }
+    eligible.push(c);
+  }
+  const { toDispatch, deferred } = planStuckDispatches({ candidates: eligible, liveInspectCount, maxConcurrent: cap });
 
   for (const c of deferred) {
     results.push({
@@ -226,7 +257,6 @@ export function watchStuckPrs({
   }
 
   const dispatched = [];
-  let resolvedRepo = repo;
   for (const c of toDispatch) {
     const base = {
       num: c.num, stage: c.stage, minutesSince: c.minutesSince, thresholdMinutes: c.thresholdMinutes,

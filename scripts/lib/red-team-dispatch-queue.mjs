@@ -48,7 +48,7 @@ function settledResult({ repo, pr, head, comments, labels, env = process.env,
 export function readLiveRedTeamPr({ repo, pr }) {
   if (isUnderTest()) return null; // Hermetic callers inject evidence; never spawn gh under tests.
   const live = JSON.parse(runGhSync(['pr', 'view', String(pr), '--repo', repo, '--json',
-    'number,state,isDraft,headRefOid,headRefName,baseRefName,mergeStateStatus,mergeable,reviewDecision,labels,statusCheckRollup,body,title,url,author,createdAt,updatedAt,files'],
+    'number,state,isDraft,headRefOid,headRefName,baseRefName,mergeStateStatus,mergeable,reviewDecision,labels,statusCheckRollup,body,title,url,author,isCrossRepository,createdAt,updatedAt,files'],
     { encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024, throttle: { maxAttempts: 1 } }));
   if (live.state === 'OPEN') {
     try { live.comments = readCompletePrComments(pr, { repo,
@@ -530,7 +530,11 @@ export function runWithRedTeamQueue({ queue, repo, plan, rawPrs, capacity: rawCa
       const allowed = new Set(admitted.map(entry => entry.pr));
       const result = run({ ...rest, repo, plan: { ...plan, dispatch: [],
         refusals: refusals.filter(row => allowed.has(Number(row.prNumber))) },
-      rawPrs: confirmed.filter(pr => allowed.has(pr.number)), capacity, log });
+      // A live row names no account number: keep the stamp the listed row already carries.
+      rawPrs: confirmed.filter(pr => allowed.has(pr.number)).map(pr => {
+        const stamp = rawPrs?.find(listed => Number(listed.number) === pr.number)?.requestOwner;
+        return stamp === undefined ? pr : { ...pr, requestOwner: stamp };
+      }), capacity, log });
       // Keep membership and retry state until complete discovery returns, even after a dispatch.
       const finish = result => { transaction?.commit(); return result; };
       return result?.then ? result.then(finish).catch(error => { transaction?.abort(); throw error; }) : finish(result);

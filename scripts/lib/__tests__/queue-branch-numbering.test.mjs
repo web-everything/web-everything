@@ -1,3 +1,4 @@
+import { gqlAccount } from './helpers/our-account-facts.mjs';
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import * as realFs from 'node:fs';
 import * as numberingWorktrees from '../queue-branch-numbering.mjs';
@@ -1145,7 +1146,7 @@ it.each([false, true])('numbers a hash card beside unchanged raised-by ledgers i
 
 describe('sweepQueuedHashCards', () => {
   function setup() {
-    const nodes = [1, 2, 3, 4].map((number) => ({ id: `entry-${number}`, state: 'QUEUED', enqueuer: { login: 'plateau-merger' }, pullRequest: {
+    const nodes = [1, 2, 3, 4].map((number) => ({ id: `entry-${number}`, state: 'QUEUED', enqueuer: { login: 'plateau-merger', __typename: 'Bot', databaseId: 340757546 }, pullRequest: {
       id: `pr-${number}`, number, headRefName: `topic-${number}`, headRefOid: `sha-${number}`, isCrossRepository: number === 3,
     } }));
     const exec = vi.fn((cmd, args) => {
@@ -1160,7 +1161,7 @@ describe('sweepQueuedHashCards', () => {
     const x = setup();
     expect(sweepQueuedHashCards(x)).toEqual({ dequeued: [1, 4], numbered: [1, 4], skipped: [], errors: [] });
     expect(x.exec).toHaveBeenCalledWith('gh', ['api', 'graphql', '-f', expect.stringContaining('mergeQueue(branch:"main")'), '-f', 'owner=owner', '-f', 'name=repo'], expect.any(Object));
-    expect(x.exec.mock.calls[0][1][3]).toContain('enqueuer{login}');
+    expect(x.exec.mock.calls[0][1][3]).toContain('enqueuer{__typename login ... on Bot{databaseId} ... on User{databaseId}}');
     expect(x.exec).toHaveBeenCalledWith('gh', ['api', 'graphql', '-f', 'query=mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{id}}}', '-f', 'id=pr-1'], expect.any(Object));
     expect(x.prepare).toHaveBeenCalledWith({ c: { num: 1, repo: null, headRef: 'topic-1', item: null, hasManifest: false }, traceHeadSha: 'sha-1', cwd: '/clone', isLocal: true, isOpen: x.isOpen });
     expect(x.prepare).toHaveBeenCalledTimes(2);
@@ -1194,7 +1195,7 @@ describe('sweepQueuedHashCards', () => {
     x.nodes[0].pullRequest.headRefOid = 'a'.repeat(40);
     const comments = approvedSha ? [{
       body: `<!-- reviewed-sha: ${approvedSha} -->\n<!-- cleared-human: operator -->`,
-      author: { login }, id: 'IC_approval', createdAt: '2026-11-10T00:00:00Z',
+      author: { login, ...gqlAccount(login) }, id: 'IC_approval', createdAt: '2026-11-10T00:00:00Z',
     }] : [];
     const exec = x.exec;
     x.exec = vi.fn((cmd, args, opts) => {
@@ -1250,12 +1251,12 @@ describe('sweepQueuedHashCards', () => {
   });
   it('preserves the human-enqueued hold after exact workflow clearance', () => {
     const x = workflowSetup();
-    x.nodes[0].enqueuer.login = 'human-reviewer';
+    x.nodes[0].enqueuer = { login: 'human-reviewer', __typename: 'User', databaseId: 1 };
     expect(sweepQueuedHashCards(x)).toEqual({ dequeued: [], numbered: [], skipped: [{ num: 1, reason: 'human-enqueued' }], errors: [] });
     expect(x.prepare).not.toHaveBeenCalled();
   });
   it('leaves a human-enqueued non-workflow hash PR queued', () => {
-    const x = setup(); x.nodes.splice(1); x.nodes[0].enqueuer.login = 'human-reviewer';
+    const x = setup(); x.nodes.splice(1); x.nodes[0].enqueuer = { login: 'human-reviewer', __typename: 'User', databaseId: 1 };
     expect(sweepQueuedHashCards(x)).toEqual({ dequeued: [], numbered: [], skipped: [{ num: 1, reason: 'human-enqueued' }], errors: [] });
     expect(x.exec.mock.calls.some(([, args]) => args.some((arg) => arg.includes('mutation')))).toBe(false);
     expect(x.prepare).not.toHaveBeenCalled();
@@ -1265,7 +1266,7 @@ describe('sweepQueuedHashCards', () => {
       detail: 'PR #1 was queued by a human while its backlog card(s) backlog/xabc123-card.md are still unnumbered; it will fail the merge group. Dequeue and re-queue it after the drain numbers its branch.' });
   });
   it('does not alert for a human-enqueued branch without hash cards', () => {
-    const x = setup(); x.nodes.splice(0, x.nodes.length, x.nodes[1]); x.nodes[0].enqueuer.login = 'human-reviewer';
+    const x = setup(); x.nodes.splice(0, x.nodes.length, x.nodes[1]); x.nodes[0].enqueuer = { login: 'human-reviewer', __typename: 'User', databaseId: 1 };
     expect(sweepQueuedHashCards(x)).toEqual({ dequeued: [], numbered: [], skipped: [], errors: [] });
     expect(x.prepare).not.toHaveBeenCalled();
     expect(x.emit).not.toHaveBeenCalled();
@@ -1287,12 +1288,17 @@ describe('sweepQueuedHashCards', () => {
     expect(x.log.write).toHaveBeenCalledWith(expect.stringContaining('enqueuer-unknown — left queued'));
   });
   it('still dequeues a normal hash PR enqueued by a bot and emits an event', () => {
-    const x = setup(); x.nodes.splice(1); x.nodes[0].enqueuer = { login: 'numbering[bot]' };
+    const x = setup(); x.nodes.splice(1); x.nodes[0].enqueuer = { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 };
     expect(sweepQueuedHashCards(x)).toEqual({ dequeued: [1], numbered: [1], skipped: [], errors: [] });
     expect(x.exec).toHaveBeenCalledWith('gh', ['api', 'graphql', '-f', 'query=mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{id}}}', '-f', 'id=pr-1'], expect.any(Object));
     expect(x.prepare).toHaveBeenCalledTimes(1);
     expect(x.emit).toHaveBeenCalledTimes(1);
     expect(x.emit).toHaveBeenCalledWith({ kind: 'queue-dequeued', pr: 1, daemon: 'drain', detail: { reason: 'hash-cards-numbering', files: ['backlog/xabc123-card.md'] } });
+  });
+  it('leaves a hash PR queued when the enqueuing bot is not one of ours', () => {
+    const x = setup(); x.nodes.splice(1); x.nodes[0].enqueuer = { login: 'web-everything', __typename: 'Bot', databaseId: 1 };
+    expect(sweepQueuedHashCards(x)).toEqual({ dequeued: [], numbered: [], skipped: [{ num: 1, reason: 'human-enqueued' }], errors: [] });
+    expect(x.prepare).not.toHaveBeenCalled();
   });
   it.each(['diff unreadable', 'spawnSync git ENOBUFS'])('fails closed when changed files are unreadable (%s), leaving the hash PR queued for a later pass', (message) => {
     const x = setup(); x.nodes.splice(1); const exec = x.exec;

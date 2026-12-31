@@ -57,6 +57,10 @@ export const notificationSuite: ConformanceVectorSuite = {
     region('ids', [stack(3), show('One'), show('Two', { id: 'two' }), show('Three'), { do: 'dismiss', of: 1 }], {
       returned: ['new', 'two', 'new'], shown: ['Two', 'Three'],
     }),
+    // The page's own ids may look like the ones that a part makes up. No made-up one may take such a one over.
+    region('an-id-of-the-page-is-never-made-up', [
+      stack(5), show('One', { id: 'made-2' }), show('Two'), show('Three'), show('Four'),
+    ], { returned: ['made-2', 'new', 'new', 'new'], shown: ['One', 'Two', 'Three', 'Four'] }),
     region('markup-is-text', [render(), show('<b>Bold</b> <img src=x>')], {
       shown: ['<b>Bold</b> <img src=x>'], noElement: ['b', 'img'],
     }),
@@ -64,8 +68,11 @@ export const notificationSuite: ConformanceVectorSuite = {
       events: ['shown a info', 'dismissed a timeout'], said: ['politely: Odd'],
     }),
     region('danger-is-error', [render(), stays('a', 'Failed', { severity: 'danger' })], {
-      events: ['shown a error'],
+      events: ['shown a error'], said: ['at once: Failed'],
     }),
+    region('danger-stays-as-long-as-an-error', [
+      render(), show('Failed', { severity: 'danger' }), wait('short'), look, wait('long'),
+    ], { shownEach: [['Failed']], shown: [] }),
     region('unknown-duration', [
       render(), show('Low space', { severity: 'warning', duration: 'forever' }), wait('short'), look, wait('long'),
     ], { shownEach: [['Low space']], shown: [] }),

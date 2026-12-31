@@ -3,6 +3,7 @@
  * a driver observe, or what a part with one named fault would. It proves no driver.
  */
 import type { ConformanceVector } from '../schema.js';
+import { hides, type Absence } from './absence.js';
 import { asTheContractSays, cellsFollowed, type Runs } from './refused-presses.js';
 
 /** The faulty samples, by the words of their line in the harness contract. */
@@ -28,19 +29,22 @@ export const samples = [
   'links a script address', 'links an address with a user name',
   'follows a refused address by a script', 'follows a refused address on a later press only',
   'sends the press on a link elsewhere', 'stops the press on a link',
-  'reads a label as markup',
+  'reads a label as markup', 'hides only where the reason is the word hidden', 'links an address with a password alone',
   'gives the marks no name', 'uses a name of its own without x-', 'marks the missing reason on the words only',
-  'finds records by their place', 'folds the rows again after a redraw', 'gives the part that takes the focus no name',
+  'finds records by their place', 'finds records by name and link although keys are given',
+  'folds the rows again after a redraw', 'gives the part that takes the focus no name',
   'gives the focus to the record now at that place when its key is gone', 'draws after each change', 'writes the key on the mark',
   'reads only the first entry of a list of entries',
+  'shows only the count of the host', 'drops the tone of a record without a label', 'reads a text as markup in the drawing',
+  'shows only the count of the host for unreadable records', 'keeps the tone of a hidden label',
+  "draws the shape of a hidden record's tone", 'keeps the tone of a hidden label in a tooltip',
 ] as const;
 export type Sample = (typeof samples)[number];
 
-type Entry = { reason?: string; hidden?: boolean } | null | undefined;
 type Lists = {
   lanes: unknown[]; starts: unknown[]; ends: unknown[]; labels: unknown[]; opens?: (boolean | null)[];
   clips?: (string | null)[]; texts?: (string | null)[]; tones?: (string | null)[]; links?: unknown[];
-  absences?: (Entry | Entry[])[]; keys?: unknown[]; laneKeys?: string[]; laneLabels?: (string | null)[];
+  absences?: (Absence | Absence[])[]; keys?: unknown[]; laneKeys?: string[]; laneLabels?: (string | null)[];
 };
 type Step = {
   do: string; record?: number; readerZone?: string; attributes: Record<string, string>; properties: Lists;
@@ -151,11 +155,11 @@ export function runVector(
   const records = shown.map((r) => {
     const given = p.labels[r.place];
     const raw = p.absences?.[r.place];
-    const hides = (one: Entry) => one?.reason === 'hidden' || one?.hidden === true;
+    const hiding = (one: Absence) => hides(one, is('hides only where the reason is the word hidden'));
     const entry = Array.isArray(raw) ? raw[0] : raw;
     const hidden = Array.isArray(raw)
-      ? (is('reads only the first entry of a list of entries') ? hides(raw[0]) : raw.some(hides))
-      : hides(raw);
+      ? (is('reads only the first entry of a list of entries') ? hiding(raw[0]) : raw.some(hiding))
+      : hiding(raw);
     const empty = given === null || given === undefined || given === '';
     let missing: string | null = null;
     if (hidden) missing = 'hidden';
@@ -164,7 +168,10 @@ export function runVector(
     const label = missing ? null : (given as string);
 
     const tone = p.tones?.[r.place] ?? null;
-    const known = tone !== null && (TONES.includes(tone) || is('marks an unknown tone word')) ? tone : null;
+    // A hidden label takes the tone with it (RN-9); a label missing for another reason leaves it.
+    const known = tone !== null && (TONES.includes(tone) || is('marks an unknown tone word'))
+      && (!hidden || is('keeps the tone of a hidden label'))
+      && !(missing !== null && is('drops the tone of a record without a label')) ? tone : null;
 
     let target: string | null = null;
     let origin: string | null = null;
@@ -178,7 +185,9 @@ export function runVector(
         const web = url.protocol === 'https:' || url.protocol === 'http:';
         const user = url.username !== '' || url.password !== '';
         barred = !web || user;
-        if ((web || is('links a script address')) && (!user || is('links an address with a user name'))) {
+        const passwordAlone = url.username === '' && url.password !== '';
+        if ((web || is('links a script address')) && (!user || is('links an address with a user name')
+          || (passwordAlone && is('links an address with a password alone')))) {
           target = url.href;
           if (url.origin !== PAGE.origin && url.origin !== 'null' && !is('leads away without showing where')) origin = url.origin;
         } else refused = !is('drops a refused link without a word') && !is('says nothing of an address it will not link');
@@ -197,7 +206,9 @@ export function runVector(
 
     const at = (moment: number) => (is('cuts the times at the window') && usable ? Math.min(Math.max(moment, from!), to!) : moment);
     const times = [write(at(r.start)), ...(r.end === null ? [] : [write(at(r.end))])];
-    return { ...r, missing, label, tone: known, target, origin, refused, barred, edge, times, text: p.texts?.[r.place] ?? null };
+    // What a sighted reader gets of a tone on the mark itself, also where the part says nothing of one.
+    const look = known ?? (hidden && is("draws the shape of a hidden record's tone") ? tone : null);
+    return { ...r, missing, label, tone: known, look, target, origin, refused, barred, edge, times, text: p.texts?.[r.place] ?? null };
   });
 
   let rows = records;
@@ -225,8 +236,10 @@ export function runVector(
 
   const host = (name: string) => Number(attributes[name] ?? 0);
   const counts: Record<string, number> = {};
-  const outside = host('outside') + ownOutside;
-  const unreadable = host('unreadable') + ownUnreadable;
+  const outside = is('shows only the count of the host') && attributes.outside !== undefined
+    ? host('outside') : host('outside') + ownOutside;
+  const unreadable = is('shows only the count of the host for unreadable records') && attributes.unreadable !== undefined
+    ? host('unreadable') : host('unreadable') + ownUnreadable;
   const hiddenCount = host('hidden-count');
   const zero = is('says a count of zero');
   for (const [kind, n, given] of [['outside', outside, 'outside'], ['unreadable', unreadable, 'unreadable'], ['hidden', hiddenCount, 'hidden-count']] as const) {
@@ -245,8 +258,10 @@ export function runVector(
     ...rows.flatMap((r) => [r.label ?? r.missing!, ...r.times, r.text ?? '', r.tone && !TONES.includes(r.tone) ? r.tone : '', r.origin ?? '']),
     ...Object.values(counts).map(String),
   ].join(' ');
-  const extras: string[] = records.map((r) => r.target ?? '');
+  // The tone word stands on what is drawn of a record that has one.
+  const extras: string[] = records.flatMap((r) => [r.target ?? '', r.tone ?? '']);
   records.forEach((r) => {
+    if (r.missing === 'hidden' && is('keeps the tone of a hidden label in a tooltip')) extras.push(p.tones?.[r.place] ?? '');
     if (r.missing === 'hidden' && typeof p.labels[r.place] === 'string' && is('keeps a hidden label in a tooltip')) extras.push(p.labels[r.place] as string);
   });
   if (is('writes the key on the mark')) extras.push(...(p.keys ?? []).map(String));
@@ -264,7 +279,9 @@ export function runVector(
   if (focus) {
     const was = focus.record!;
     const key = step.properties.keys![was];
-    const found = (p.keys ?? []).flatMap((other, i) => (other === key ? [i] : []));
+    const alike = (i: number) => p.labels[i] === step.properties.labels[was] && p.links?.[i] === step.properties.links?.[was];
+    const found = (p.keys ?? []).flatMap((other, i) => (
+      (is('finds records by name and link although keys are given') ? alike(i) : other === key) ? [i] : []));
     if (found.length === 1) focusOn = is('finds records by their place') ? was : found[0];
     else if (is('gives the focus to the record now at that place when its key is gone')) focusOn = was;
   }
@@ -289,6 +306,7 @@ export function runVector(
     countsSaid: Object.values(counts),
     rowPlaces: rows.map((r) => r.place),
     markPlaces: marks.map((m) => m.place),
+    marksAlike: marks.length > 1 && marks[0]!.look === marks[1]!.look,
     laneNames: listed.map((l) => l.name),
     emptyLanes: listed.map((l) => (l.marks.length ? null : drawing ? 'period' : 'record')),
     rowLanes,
@@ -315,7 +333,8 @@ export function runVector(
     captionShown,
     text: list('text').filter((part) => seen.includes(part) && !(markup && part.startsWith('<i>'))),
     noText: list('noText').filter((part) => !seen.includes(part)),
-    noElement: list('noElement').filter((name) => !(markup && name === 'i')),
+    noElement: list('noElement').filter((name) => !(markup && name === 'i')
+      && !(is('reads a text as markup in the drawing') && name === 'ellipse')),
     toneSeen: !is('shows a tone by colour alone on the mark'),
     tonesMarked: rows.map((r) => [r.tone, r.tone]),
     piecesHeld: list('piecesHeld').filter((name) => pieces.includes(name)),

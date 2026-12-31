@@ -131,6 +131,9 @@ export const tabsSuite: ConformanceVectorSuite = {
     group('event-cancelled-in-manual', [
       render({ cancel: true, attributes: { activation: 'manual' } }), focus('tab:b'), key('Enter'),
     ], { events: ['a>b'], selected: ['a'], shown: ['a'], focused: 'tab:b' }),
+    group('event-cancelled-on-a-press', [render({ cancel: true }), focus('tab:a'), activate('b')], {
+      events: ['a>b'], selected: ['a'], shown: ['a'], focused: 'tab:a',
+    }),
     group('chosen-tab-pressed-again', [render(), activate('a')], { events: [], selected: ['a'] }),
     group('set-by-the-page', [render(), set('c'), set('z')], { selected: ['c'], shown: ['c'], events: [] }),
     group('group-in-a-panel', [

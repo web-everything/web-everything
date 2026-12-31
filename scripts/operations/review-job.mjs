@@ -109,6 +109,8 @@ import { createRedTeamCarryIo } from '../lib/red-team-carry-io.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
 import { RED_TEAM_STATUS_LABEL_META } from '../lib/red-team-status-label-meta.mjs';
 import { publishAttention } from './needs-you-feed.mjs';
+import { readRequestOwner, defaultReadOwner } from '../lib/request-owner-io.mjs';
+import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
 
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, constants, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -589,6 +591,8 @@ export function createReviewJobIo({ root = REPO_ROOT, env = process.env, dir = r
       publishNeedsYou: isUnderTest(env) || isUnderTest(process.env) ? () => {} : item => publishAttention(item),
     } }),
     clearRedTeamQueued: restoreAdmission,
+    readRequestOwner: ({ pr, repo }) => readRequestOwner({ pr, repo,
+      exec: (file, args, options) => exec(file, args, { ...options, cwd: root, env }) }),
     planRedTeamMode: ({ pr, repo, head }) => {
       const key = { pr, repo, head, env }, w = readWitness(key);
       const live = sealedRedTeamRerunCandidate(w.rawWriter?.parsed, head) ? readRuledEvidence(key) : {};
@@ -1622,6 +1626,13 @@ function runReviewArc({
     label: null, ...fields, timings: { ...timings, totalMs: io.now() - t0 },
   });
 
+  // The job asks again at its own start, before the slot, the lane and any AI seat (review and red team alike).
+  const owner = typeof io.readRequestOwner === 'function' ? io.readRequestOwner({ pr: planned.pr, repo: planned.repo }) : 'unknown';
+  if (owner !== 'ours') {
+    io.log(`review-job ${slug}: refused — ${owner === 'unknown' ? 'whose request this is could not be read' : OWN_REQUESTS_ONLY}`);
+    return result({ outcome: `refused-${owner === 'unknown' ? 'owner-unread' : 'not-our-request'}`, refused: true });
+  }
+
   const record = { slug, pr: planned.pr, repo: planned.repo, pid, startedAt: new Date(t0).toISOString(), cwd: io.root };
   const claim = io.claim(slug, record);
   if (!claim.ok) {
@@ -2278,6 +2289,7 @@ export function checkStackBeforeReview({ pr, repo, strict = false, root = REPO_R
   mainText = (pin) => mainNetDiffText(pin, { root }),
   readBottom = (marker) => readBottomLanded({ marker, repo, root }),
   carry = (n, decision) => carryStackAccept({ pr: n, repo, root, env, decision }),
+  readOwner = defaultReadOwner(),
   log = (line) => writeLineSync(2, line) } = {}) {
   if (!resolveStackAwareReview(env) || repoKeyForSlug(repo) !== 'we') return { base: null };
   const base = readStack(pr);
@@ -2308,6 +2320,13 @@ export function checkStackBeforeReview({ pr, repo, strict = false, root = REPO_R
   if (decision.action === 'review' && decision.why) log(`review-job: ${repo}#${pr} ${decision.why} — reviewing as usual`);
   if (decision.action === 'held') return { base, skipped: decision.why };
   if (decision.action === 'carry') {
+    // The carry writes an accept, so it asks whose request this is right before writing. Not ours: nothing is
+    // written and nothing is dispatched; the next pass reads again.
+    const owner = readOwner({ pr: Number(pr), repo, cwd: root });
+    if (owner !== 'ours') {
+      log(`review-job: ${repo}#${pr} stack accept not carried — ${owner === 'unknown' ? 'whose request this is could not be read' : OWN_REQUESTS_ONLY}`);
+      return { base, skipped: owner === 'unknown' ? 'owner-unread' : 'not-our-request' };
+    }
     const done = carry(pr, { ...decision, head: thread.headRefOid, fingerprint: mainFingerprint });
     if (done?.ok) { log(`review-job: ${repo}#${pr} ${decision.why} — accept carried forward`); return { base, skipped: decision.why }; }
     if (strict) throw Error('stack accept carry failed');

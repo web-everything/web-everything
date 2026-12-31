@@ -32,15 +32,17 @@ const run = (args = []) => queue.main(['--repo=o/n', ...args], {
   sleep, unsupportedPath: '/nonexistent-operator-queue-test/unsupported-repo.json',
 });
 const stdout = () => log.mock.calls.map(([line]) => line).join('\n');
-const standDown = { id: 'SD1', body: `${STAND_DOWN_MARKER}\nNeed a ruling`, author: { login: 'web-everything' }, createdAt: '2026-10-11T10:00:00Z' };
-const answer = { id: 'A1', body: buildOperatorAnswer({ standDownId: 'SD1', reason: 'Proceed', actor: 'chalbert', channel: 'console' }), author: { login: 'web-everything' }, createdAt: '2026-10-11T11:00:00Z' };
+const BOT = { login: 'web-everything', __typename: 'Bot', databaseId: 332649731 };
+const OPERATOR = { login: 'chalbert', __typename: 'User', databaseId: 760299 };
+const standDown = { id: 'SD1', body: `${STAND_DOWN_MARKER}\nNeed a ruling`, author: BOT, createdAt: '2026-10-11T10:00:00Z' };
+const answer = { id: 'A1', body: buildOperatorAnswer({ standDownId: 'SD1', reason: 'Proceed', actor: 'chalbert', channel: 'console' }), author: BOT, createdAt: '2026-10-11T11:00:00Z' };
 const pr = (number, comments) => ({ number, title: `PR ${number}`, labels: [], comments, mergeable: 'MERGEABLE' });
 
 it.each(['review:human', 'review:accepted'])('holds an unresolved operator send-back out of NEEDS YOU with %s', label => {
   const oldHead = 'e5ed9cb74', head = '245c40542' + 'b'.repeat(31);
-  const comments = [{ id: 'SB1', author: { login: 'chalbert' }, createdAt: '2026-10-14T20:07:00Z',
+  const comments = [{ id: 'SB1', author: OPERATOR, createdAt: '2026-10-14T20:07:00Z',
     body: `🔁 review — changes requested\n\nRecorded by chalbert via console.\n\nOperator send-back at head ${oldHead}.\nRepair the original guard.` },
-  { author: { login: 'web-everything' }, body: `**Verdict:** accept\n**Advisory outcome:** accept\nNet basis: \`${'a'.repeat(40)}..${head}\`` }];
+  { author: BOT, body: `**Verdict:** accept\n**Advisory outcome:** accept\nNet basis: \`${'a'.repeat(40)}..${head}\`` }];
   execFileSync.mockReturnValue(JSON.stringify([{ ...pr(5243, comments), headRefOid: head,
     labels: [{ name: label }, { name: 'advisory:accepted' }] }]));
   run(['--json']);
@@ -87,6 +89,7 @@ it('answers the latest live hold rather than a newer lapsed hold', () => {
 // Match gh api's @tsv output, including multiline bodies and the GraphQL comment id.
 const commentTsv = (comments) => comments.map((comment, i) => [
   comment.body, comment.createdAt, comment.author?.login, comment.id ?? `IC_${i}`,
+  '', comment.author?.__typename, comment.author?.databaseId,
 ].map((field) => String(field ?? '').replaceAll('\\', '\\\\').replaceAll('\t', '\\t')
   .replaceAll('\n', '\\n').replaceAll('\r', '\\r')).join('\t')).join('\n');
 const commentCount = (comments) => JSON.stringify({ data: { repository: { pullRequest: { comments: { totalCount: comments.length } } } } });
@@ -212,7 +215,7 @@ describe('operator queue read safety', () => {
   it('retries the complete thread and sees an answer beyond the first 100 comments', () => {
     let commentAttempts = 0;
     const comments = [standDown, ...Array.from({ length: 99 }, () => ({
-      body: 'discussion', createdAt: standDown.createdAt, author: { login: 'web-everything' },
+      body: 'discussion', createdAt: standDown.createdAt, author: BOT,
     })), answer];
     execFileSync.mockImplementation((_cmd, args) => {
       if (args.at(-1).endsWith(',comments')) throw new Error('heavy query failed');
@@ -235,12 +238,12 @@ describe('operator queue read safety', () => {
   it('completes a successful capped listing and sees the accepted advisory on the current head', () => {
     const advisory = (head, outcome, createdAt) => ({
       body: `**Verdict:** human review required\n**Advisory outcome:** \`${outcome}\`\nNet basis: \`aaaaaaaaa..${head}\``,
-      author: { login: 'web-everything' }, createdAt,
+      author: BOT, createdAt,
     });
     const comments = [
       advisory('3956cb512', 'changes', '2026-10-11T09:00:00Z'),
-      { body: '🔁 review — changes requested', author: { login: 'chalbert' }, createdAt: '2026-10-11T09:01:00Z' },
-      ...Array.from({ length: 98 }, () => ({ body: 'discussion', author: { login: 'web-everything' } })),
+      { body: '🔁 review — changes requested', author: OPERATOR, createdAt: '2026-10-11T09:01:00Z' },
+      ...Array.from({ length: 98 }, () => ({ body: 'discussion', author: BOT })),
     ];
     const listed = { ...pr(4631, comments), headRefOid: '572049b31',
       labels: [{ name: 'review:human' }, { name: 'advisory:accepted' }],
@@ -432,8 +435,8 @@ it.each([false, true])('shows outstanding findings with subsequent operator ruli
   const ruling = { version: 1, repo, pr: 7, head, actor: 'chalbert', channel: 'chat', reason: 'Not real',
     at: '2026-10-11T11:00:00Z', clearerId: 'session-1', rulings: [{ runId, key: referrals[0].key, result: 'not-real' }] };
   const held = { ...standDown, body: buildStandDownComment({ reason: 'needs-judgment', detail: 'Please rule.' }) };
-  const comments = [{ id: 'ref', body: renderReferralRecord(record), author: { login: 'web-everything' }, createdAt: '2026-10-11T09:00:00Z' },
-    held, ...(ruled ? [{ id: 'ruling', body: buildOperatorRulingComment(ruling), author: { login: 'chalbert' }, createdAt: ruling.at }] : [])];
+  const comments = [{ id: 'ref', body: renderReferralRecord(record), author: BOT, createdAt: '2026-10-11T09:00:00Z' },
+    held, ...(ruled ? [{ id: 'ruling', body: buildOperatorRulingComment(ruling), author: OPERATOR, createdAt: ruling.at }] : [])];
   execFileSync.mockReturnValue(JSON.stringify([{ ...pr(7, comments), headRefOid: head, body: record.authorBody }]));
   run();
   const section = stdout().split('NEEDS YOU (')[1].split('RULING NEEDED')[0];

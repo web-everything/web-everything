@@ -2,6 +2,7 @@
 import yaml from 'js-yaml';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { UNIT_COVERED_GROUPS, UNIT_GROUPS } from '../ci/mq-result-reuse.mjs';
 export const urgentKeyPath = home => `${home}/workspace/.operations/state/urgent-verify.key`;
 export const normalizeUrgentRepo = url => {
   const value = String(url ?? '').trim().replace(/\/+$/, '').replace(/\.git$/, '');
@@ -67,7 +68,7 @@ case " \${test_args[*]} " in
 *) echo "full=true" >> "\${GITHUB_OUTPUT:-/dev/null}" ;;
 esac`;
 const mirroredRuns = {
-  changes: ["SPEC_TIER_ARG=0\nif [ \"$SPEC_TIER\" = \"pr\" ] && [ \"$EVENT_NAME\" = \"pull_request\" ]; then\n  if timeout 20 git diff --quiet --no-ext-diff --no-textconv \"HEAD^1\" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then\n    SPEC_TIER_ARG=1\n  fi\nfi\nFRESH_MAIN_SHA=\"\"\nif [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n  BASE_SHA=\"$MG_BASE_SHA\"\nfi\nif [ \"$BASE_REF\" = \"main\" ]; then\n  if sh scripts/ci/fetch-main-history.sh; then\n    FRESH_MAIN_SHA=$(git rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}') || FRESH_MAIN_SHA=\"\"\n  else\n    echo \"ci-card-only: main fetch failed; full suite\" >&2\n  fi\nfi\nnode scripts/ci-card-only.mjs --event=\"$EVENT_NAME\" --base=\"$BASE_SHA\" --base-ref=\"$BASE_REF\" --fresh-main-sha=\"$FRESH_MAIN_SHA\" --head=HEAD --spec-tier=\"$SPEC_TIER_ARG\" >> \"$GITHUB_OUTPUT\"",
+  changes: ["SPEC_TIER_ARG=0\nif [ \"$SPEC_TIER\" = \"pr\" ] && [ \"$EVENT_NAME\" = \"pull_request\" ]; then\n  if timeout 20 git diff --quiet --no-ext-diff --no-textconv \"HEAD^1\" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then\n    SPEC_TIER_ARG=1\n  fi\nfi\nSTANDARDS_TIER_ARG=0\nDECIDERS_SAME=0\nif [ \"$EVENT_NAME\" = \"pull_request\" ] || [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n  if timeout 20 git diff --quiet --no-ext-diff --no-textconv \"HEAD^1\" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then\n    DECIDERS_SAME=1\n  fi\nfi\nFRESH_MAIN_SHA=\"\"\nif [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n  BASE_SHA=\"$MG_BASE_SHA\"\n  if [ \"$MG_BASE_REF\" = \"refs/heads/main\" ]; then BASE_REF=main; fi\nfi\n# No script of the checkout runs where what decides differs: nothing but full could be accepted there.\nif [ \"$BASE_REF\" = \"main\" ] && [ \"$DECIDERS_SAME\" = \"1\" ]; then\n  fetched=0\n  if [ \"$EVENT_NAME\" = \"merge_group\" ]; then\n    if timeout 240 git -c http.version=HTTP/1.1 fetch --no-tags --filter=blob:none --depth=1000000 origin +refs/heads/main:refs/remotes/origin/main; then fetched=1; fi\n  elif sh scripts/ci/fetch-main-history.sh; then\n    fetched=1\n  fi\n  if [ \"$fetched\" = \"1\" ]; then\n    FRESH_MAIN_SHA=$(git rev-parse --verify --end-of-options 'refs/remotes/origin/main^{commit}') || FRESH_MAIN_SHA=\"\"\n  else\n    echo \"ci-card-only: main fetch failed; full suite\" >&2\n  fi\nfi\nif [ \"$DECIDERS_SAME\" = \"1\" ] && [ -n \"$FRESH_MAIN_SHA\" ]; then\n  MAIN_BASE=$(git merge-base --all \"$FRESH_MAIN_SHA\" HEAD) || MAIN_BASE=\"\"\n  if [[ \"$MAIN_BASE\" =~ ^[0-9a-f]{40}$ ]]; then\n    if timeout 20 git diff --quiet --no-ext-diff --no-textconv \"$MAIN_BASE\" HEAD -- scripts .github package.json package-lock.json vitest.config.ts; then\n      STANDARDS_TIER_ARG=1\n    fi\n  fi\nfi\n# In the queue the first parent covers only the last entry: the plain light way needs the whole group clean too.\nif [ \"$EVENT_NAME\" = \"merge_group\" ] && [ \"$STANDARDS_TIER_ARG\" != \"1\" ]; then\n  DECIDERS_SAME=0\nfi\n# The answer counts only in one of its known forms, and a tier only where this step allowed it.\n# The \"x\" keeps every line end of the answer: $() would drop them, and the whole answer is compared.\nDECIDED=$'light=false\\nx'\nif [ \"$DECIDERS_SAME\" = \"1\" ]; then\n  DECIDED=$(unset GITHUB_OUTPUT; node scripts/ci-card-only.mjs --event=\"$EVENT_NAME\" --base=\"$BASE_SHA\" --base-ref=\"$BASE_REF\" --fresh-main-sha=\"$FRESH_MAIN_SHA\" --head=HEAD --spec-tier=\"$SPEC_TIER_ARG\" --standards-tier=\"$STANDARDS_TIER_ARG\" && printf x)\nelse\n  echo \"ci-card-only: the deciding files differ, or this event decides nothing; full suite\" >&2\nfi\nANSWER_ALLOWED=0\ncase \"$DECIDED\" in\n  $'light=false\\nx') ANSWER_ALLOWED=1 ;;\n  $'light=true\\nx') ANSWER_ALLOWED=\"$DECIDERS_SAME\" ;;\n  $'light=true\\ntier=spec\\nx') ANSWER_ALLOWED=\"$SPEC_TIER_ARG\" ;;\n  $'light=true\\ntier=standards\\nx') ANSWER_ALLOWED=\"$STANDARDS_TIER_ARG\" ;;\nesac\nDECIDED=${DECIDED%$'\\nx'}\nif [ \"$ANSWER_ALLOWED\" != \"1\" ]; then\n  echo \"ci-card-only: answer not allowed here; full suite\" >&2\n  DECIDED=light=false\nfi\nprintf '%s\\n' \"$DECIDED\" >> \"$GITHUB_OUTPUT\"",
     // PR ownership admission is checked by GitHub; local urgent runs have no PR event.
     "node scripts/ci/check-timings-bot-only.mjs",
     // Main-only optimization: urgent verification always runs the full local suites.
@@ -77,11 +78,11 @@ const mirroredRuns = {
     "echo \"Card-only change; no unit tests required by the changes classifier.\"",
     `
 set -o pipefail
-list=$(node scripts/ci/shard-assign.mjs --suite=unit --group=covered --shard=\${{ matrix.shard }}/9) || { echo "::error::shard-assign failed; refusing to run an unfiltered suite"; exit 1; }
+list=$(node scripts/ci/shard-assign.mjs --suite=unit --group=covered --shard=\${{ matrix.shard }}/${UNIT_COVERED_GROUPS}) || { echo "::error::shard-assign failed; refusing to run an unfiltered suite"; exit 1; }
 [ -n "$list" ] || { echo "::error::shard-assign returned an empty file list"; exit 1; }
 files=()
 while IFS= read -r f; do [ -z "$f" ] || files+=("$f"); done <<< "$list"
-echo "unit shard \${{ matrix.shard }}/9: \${#files[@]} files"
+echo "unit shard \${{ matrix.shard }}/${UNIT_COVERED_GROUPS}: \${#files[@]} files"
 ${fullTestInvocation('npm run test:coverage:shard -- --reporter=default --reporter=json --outputFile.json=coverage/timing-unit-${{ matrix.shard }}.json "${files[@]}" $(node scripts/ci/quarantine-skip.mjs)', true)}
 `,
     `
@@ -135,7 +136,7 @@ echo "::error::Unit shards did not succeed; refusing incomplete coverage. See th
 exit 1
 fi
 `,
-    "npm run coverage:merge -- coverage-shards --threshold=80 --expect=9",
+    `npm run coverage:merge -- coverage-shards --threshold=80 --expect=${UNIT_COVERED_GROUPS}`,
   ],
   'host-paths': [
     "node scripts/lint-host-paths.mjs",
@@ -202,6 +203,21 @@ exit 1
 fi
 exit 0
 ;;
+standards)
+if [ "\${{ github.event_name }}" != "pull_request" ] && [ "\${{ github.event_name }}" != "merge_group" ]; then
+echo "::error::Standards tier requires a pull request or a merge group; run full CI."
+exit 1
+fi
+if [ "\${{ needs.changes.outputs.light }}" != "true" ]; then
+echo "::error::Standards tier requires light=true; run full CI."
+exit 1
+fi
+if [ "\${{ needs.spec-tests.result }}" != "success" ]; then
+echo "::error::Standards-side tests did not succeed."
+exit 1
+fi
+exit 0
+;;
 "")
 if [ "\${{ needs.spec-tests.result }}" != "skipped" ]; then
 echo "::error::Spec tests must be skipped outside the spec tier; run full CI."
@@ -253,7 +269,7 @@ const mirroredActions = {
   ],
   integration: [],
   'test-shard': [...siblingActions.map(step => ({ ...step, if: "${{ needs.changes.outputs.light != 'true' }}" })),
-    { name: 'Upload shard coverage', if: "${{ needs.changes.outputs.light != 'true' && (matrix.shard != 10) }}", uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', with: {
+    { name: 'Upload shard coverage', if: `\${{ needs.changes.outputs.light != 'true' && (matrix.shard != ${UNIT_GROUPS}) }}`, uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', with: {
       name: 'coverage-shard-${{ matrix.shard }}', path: 'web-everything/coverage/coverage-final.json', 'if-no-files-found': 'error',
     } },
     { name: 'Upload shard timings', if: "${{ needs.changes.outputs.light != 'true' && (always()) }}", uses: 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', with: {
@@ -287,7 +303,7 @@ const mirroredActions = {
 const unavailable = 'Incomplete shard timing evidence; inspect completed jobs and wait for a fresh CI run.';
 if (!Number.isInteger(data.total_count) || data.total_count > 100 || !Array.isArray(data.jobs)
   || data.jobs.length !== data.total_count || data.jobs.some(job => typeof job?.name !== 'string')) throw new Error(unavailable);
-const expected = Array.from({ length: 10 }, (_, i) => \`test-shard (\${i + 1})\`);
+const expected = Array.from({ length: ${UNIT_GROUPS} }, (_, i) => \`test-shard (\${i + 1})\`);
 const shards = data.jobs.filter(job => job.name.startsWith('test-shard'));
 if (shards.length !== expected.length || expected.some(name => shards.filter(job => job.name === name).length !== 1)) throw new Error(unavailable);
 const durations = shards.map(job => {
@@ -314,8 +330,8 @@ function mirroredRunContext(job, text) {
       || (job === 'test-shard' && [1, 2, 3].includes(index)) || (job === 'integration-part' && index === 1) ? 'web-everything' : undefined;
   const condition = job === 'test-shard' ? (setup ? fullUnit : [
     "${{ needs.changes.outputs.light == 'true' }}",
-    "${{ needs.changes.outputs.light != 'true' && (matrix.shard != 10) }}",
-    "${{ needs.changes.outputs.light != 'true' && (matrix.shard == 10) }}",
+    `\${{ needs.changes.outputs.light != 'true' && (matrix.shard != ${UNIT_GROUPS}) }}`,
+    `\${{ needs.changes.outputs.light != 'true' && (matrix.shard == ${UNIT_GROUPS}) }}`,
     "${{ always() && needs.changes.outputs.light != 'true' }}",
     fullUnit,
     "${{ needs.changes.outputs.light != 'true' && (steps.covered.outputs.full == 'true' || steps.nocov.outputs.full == 'true') }}",
@@ -337,7 +353,7 @@ function mirroredRunContext(job, text) {
     } : job === 'changes' ? {
       EVENT_NAME: '${{ github.event_name }}', BASE_SHA: '${{ github.event.pull_request.base.sha }}',
       MG_BASE_SHA: '${{ github.event.merge_group.base_sha }}', BASE_REF: '${{ github.event.pull_request.base.ref }}',
-      SPEC_TIER: '${{ vars.WE_SPEC_LIGHT_TIER }}',
+      SPEC_TIER: '${{ vars.WE_SPEC_LIGHT_TIER }}', MG_BASE_REF: '${{ github.event.merge_group.base_ref }}',
     } : job === 'integration-part' && index === 1 ? { WE_INTEGRATION_GROUP: '${{ matrix.group }}' } : undefined,
   };
 }
@@ -349,7 +365,7 @@ export function ciRequiredJobs(workflow) {
     // Urgent verification executes the complete local suites, which include the spec tests.
     // Exempt only the reviewed conditional job; changed or missing evidence refuses.
     if (name === 'spec-tests') {
-      if (jobs?.[name]?.if !== "${{ needs.changes.result == 'success' && needs.changes.outputs.tier == 'spec' }}")
+      if (jobs?.[name]?.if !== "${{ needs.changes.result == 'success' && (needs.changes.outputs.tier == 'spec' || needs.changes.outputs.tier == 'standards') }}")
         throw new Error('unreadable-ci-gates: spec-tests condition; update the urgent verification mirror');
       return;
     }

@@ -29,7 +29,8 @@ export const samples = [
   'keeps the choice when value is taken away', 'forgets a value that no option has yet',
   'sends events when the option of the value comes', 'loses the choice when the options are drawn anew',
   'clears the choice on a reset',
-  'keeps the old form value on a reset',
+  'keeps the old form value on a reset', 'keeps the stop where it was before an arrow chose',
+  'lets the property choose a disabled one', 'lets the attribute choose a disabled one',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -73,6 +74,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   };
   let chosen: string | null = start();
   let focused: string | null = null;
+  /** Where a faulty part leaves its stop once an arrow has chosen. */
+  let stale: string | null = null;
   /** What a faulty part keeps for the form after the chosen one has gone. */
   let kept: string | undefined;
   let word: string | undefined;
@@ -102,6 +105,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (disabled() && !is('keeps a disabled control as a stop')) return [];
     if (is('makes every option a stop')) return open().map((o) => o.value);
     if (removedChosen && is('loses its stop when the chosen one is removed')) return [];
+    if (stale !== null) return [stale];
     if (chosen !== null) return [is('enters at the first when another is chosen') ? open()[0].value : chosen];
     if (is('takes no focus when none is chosen')) return [];
     if (is('puts the focus on a disabled first one')) return [options[0].value];
@@ -172,6 +176,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         to = step((s.key === 'ArrowRight') !== rtl ? 1 : -1);
       }
       focused = to;
+      if (is('keeps the stop where it was before an arrow chose')) stale ??= chosen;
       if (!is('moves the focus without choosing')) choose(to);
     } else if (s.do === 'press') {
       const option = find(s.on);
@@ -182,12 +187,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       focused = option.value;
       choose(option.value);
     } else if (s.do === 'set') {
-      if (find(s.to)) {
+      const target = find(s.to);
+      if (target && (!target.disabled || is('lets the property choose a disabled one'))) {
         chosen = s.to!;
         awaited = undefined;
         changedByPage = true;
         if (is('sends events when the page sets the property')) events.push('input', 'change');
-      } else {
+      } else if (!target) {
         if (is('clears the choice for an unknown property value')) chosen = null;
         if (is('keeps the unknown word as value')) word = s.to;
       }
@@ -200,7 +206,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
           if (!is('keeps the choice when value is taken away')) chosen = null;
         } else if (!find(to)) {
           if (is('clears the choice for an unknown attribute value')) chosen = null;
-        } else if (!is('does not follow the value attribute')) {
+        } else if (!is('does not follow the value attribute')
+          && (!find(to)!.disabled || is('lets the attribute choose a disabled one'))) {
           chosen = to!;
           if (is('sends events when the attribute changes')) events.push('input', 'change');
         }

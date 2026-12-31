@@ -150,13 +150,17 @@ it('executes the workflow title step on actual changed files and feeds both publ
   expect(publish.if).toBe("steps.baseline-title.outputs.title != ''");
   const dir = mkdtempSync(join(tmpdir(), 'baseline-title-'));
   try {
-    execFileSync('git', ['init', '-q', dir]);
-    symlinkSync(join(root, 'scripts'), join(dir, 'scripts'));
-    const snapshots = join(dir, 'tests/visual/rendered-site-visual.spec.ts-snapshots');
+    // As the job lays it out: the branch's checkout beside the default branch's, whose program names the title.
+    const checkout = join(dir, 'web-everything');
+    execFileSync('git', ['init', '-q', checkout]);
+    mkdirSync(join(dir, 'trusted'));
+    symlinkSync(join(root, 'scripts'), join(dir, 'trusted/scripts'));
+    expect(generate['working-directory']).toBe('web-everything');
+    const snapshots = join(checkout, 'tests/visual/rendered-site-visual.spec.ts-snapshots');
     mkdirSync(snapshots, { recursive: true });
     writeFileSync(join(snapshots, 'home-chromium-linux.png'), 'fixture');
     const output = join(dir, 'github-output');
-    execFileSync('bash', ['-c', generate.run], { cwd: dir, env: { ...process.env, GITHUB_OUTPUT: output } });
+    execFileSync('bash', ['-c', generate.run], { cwd: checkout, env: { ...process.env, GITHUB_OUTPUT: output } });
     expect(readFileSync(output, 'utf8')).toBe('title=WE #2238: baselines — linux home\n');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

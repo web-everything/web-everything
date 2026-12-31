@@ -34,6 +34,7 @@ import {
   buildStatusLine,
   computeTickCounts,
   planTick,
+  readRepairFloors,
   HELD_NOTE_EXCLUDED_REASONS,
   durableBuildNums,
   DEFAULT_BUILD_TTL_TICKS,
@@ -2539,5 +2540,33 @@ describe('no-size item preparation policy', () => {
     ] });
     expect(out.decisions.spawnPrepareItems).toEqual([]);
     expect(out.nextState.prepareGuards).toEqual(expect.arrayContaining([expect.objectContaining({ num: 5745, kind: 'prepare-item' })]));
+  });
+});
+
+describe('repair floors when the comment accounts cannot be read', () => {
+  const prs = [
+    { num: 40, prNumber: 99, state: 'OPEN', labels: ['review:changes'] },
+    { num: 41, prNumber: 100, state: 'OPEN', ci: 'fail', labels: ['ready-to-merge'] },
+  ];
+  const listed = (args) => JSON.stringify({ comments: [{ id: `IC_floor_${args[2]}`, body: 'x', author: { login: 'web-everything' } }] });
+  const read = (exec) => readRepairFloors({ prs, repo: 'o/r', exec, countRearmComments: () => 0 });
+  const tick = (floors) => planTick({
+    state: { queue: [], prs, lanes: [], needsSlice: [], decisions: [] },
+    plan: { launch: [] }, freeLanes: [5, 6], bookkeeping: { tick: 0, launchedNums: [40, 41] }, ...floors,
+  });
+
+  it('starts no repair and no CI heal for a PR whose accounts are unread', () => {
+    const floors = read((_file, args) => { if (args[0] === 'api') throw new Error('HTTP 502'); return listed(args); });
+    expect(floors.repairHeldPrs).toEqual([99, 100]);
+    const out = tick(floors);
+    expect(out.decisions.spawnFixes).toEqual([]);
+    expect(out.decisions.spawnCiHeals).toEqual([]);
+  });
+  it('leaves the floor unset and holds nothing when the comment read itself fails', () => {
+    const floors = read(() => { throw new Error('HTTP 502'); });
+    expect(floors).toEqual({ prRearmCounts: {}, prCiHealCounts: {}, prCiHealRefunds: {}, repairHeldPrs: [] });
+    const out = tick(floors);
+    expect(out.decisions.spawnFixes).toHaveLength(1);
+    expect(out.decisions.spawnCiHeals).toHaveLength(1);
   });
 });

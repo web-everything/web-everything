@@ -7,6 +7,35 @@
             </p>
         {{ pc.endStandardSection() }}
 
+{{ pc.standardSection('id="beside-the-platform"') }}
+    <h3 id="beside-the-platform-heading">Beside the Platform</h3>
+    <p>As of December 2026. Web Behaviors is a proposal with a proof of concept, and its shape may still change.</p>
+    <ul>
+        <li>
+            <strong>Custom attributes are being proposed for browsers.</strong> The
+            <a href="https://github.com/webplatformco/project-custom-attributes/blob/HEAD/EXPLAINER.md">explainer by Lea Verou and Keith Cirkel</a>
+            has the same idea and the same global name, <code>customAttributes</code>. We found no browser that ships it.
+            Where the two differ, we mean to move towards it.
+        </li>
+        <li>
+            <strong>Names differ today.</strong> The proposal asks for a hyphen and no colon. Here a behavior that belongs to a
+            family keeps its colon (<code>route:link</code>), so that it never meets a name of HTML's own, and one without
+            a family has a single hyphen (<code>type-ahead</code>). Write the names that are registered today; a
+            <code>route-link</code> does nothing.
+        </li>
+        <li>
+            <strong>A callback will change.</strong> Expect <code>attributeChangedCallback</code> to change:
+            there it gets the old and the new value, without the name, and it also runs once with the first value.
+        </li>
+        <li>
+            <strong>A button that opens or closes a dialog or a popover needs no behavior.</strong> The browser's own
+            <a href="https://developer.mozilla.org/docs/Web/API/Invoker_Commands_API"><code>command</code> and
+            <code>commandfor</code></a> do that. With a command of your own (<code>--view-show</code>) they only send
+            a <code>command</code> event to the target: something there has to listen and act on it.
+        </li>
+    </ul>
+{{ pc.endStandardSection() }}
+
         {{ pc.standardSection('id="case-study"') }}
             <h3 id="case-study-router-links">Case Study: Router Links</h3>
             <p>

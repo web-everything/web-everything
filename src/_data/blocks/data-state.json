@@ -1,0 +1,67 @@
+{
+  "id": "data-state",
+  "tagName": [
+    { "tag": "we-data-state", "class": "DataStateElement" }
+  ],
+  "attributes": [
+    { "name": "state", "type": "'whole' | 'part' | 'unsettled' | 'empty' | 'unread' | 'withheld' | 'reading'", "description": "What is there. Without it, whole, which says nothing of its own, or part where used or of is given. An unknown word or an empty one counts as unread. Unsettled says that it can still change. Whole or unsettled with used below of counts as part." },
+    { "name": "used", "type": "number", "description": "With part, how many there are of the data that was used: a whole number from 0, not above of." },
+    { "name": "of", "type": "number", "description": "With part, how many there are in all: a whole number from 0." },
+    { "name": "what", "type": "string", "description": "The page's own words for what is counted, seen behind the counts, as text. Without counts that are shown it says nothing." },
+    { "name": "as-of", "type": "string", "description": "The moment the data is from, with its zone. The line then says its age, or that the age is not known. The word unknown, in small letters, says that the source gives no time: the reader is told that the age is not known, except with unread, reading and withheld, and the developer is not warned." },
+    { "name": "heard-at", "type": "string", "description": "The moment the source last gave a sign of life. Late is counted from the later of it and as-of." },
+    { "name": "late-after", "type": "number", "description": "The age in seconds from which the line says late." },
+    { "name": "very-late-after", "type": "number", "description": "The age in seconds from which the tone is a warning." },
+    { "name": "from", "type": "string", "description": "A moment from which age and lateness are counted; they then stand still." },
+    { "name": "why", "type": "string", "description": "The page's own sentence, seen after the part's words, as text." },
+    { "name": "tone", "type": "'warning' | 'error'", "description": "A stronger tone for the line, never a weaker one. Its word is that of why." },
+    { "name": "for", "type": "string", "description": "The ids of the tables, panels or groups that the line speaks of, set apart by blanks. It is added to their description." },
+    { "name": "short", "type": "boolean", "description": "One mark and one word, for a single figure. Assistive technology still gets the whole line." },
+    { "name": "full", "type": "boolean", "description": "The exact time of as-of is said beside its age, with the day where it is not today, in the reader's zone. It adds nothing where no age is said, and nothing that is seen in the short form." }
+  ],
+  "properties": [
+    { "name": "state", "type": "string", "description": "The attribute state. Set to undefined or null, it writes an empty one, which counts as unread." },
+    { "name": "used", "type": "number | null", "description": "The attribute used. Set to undefined or null, it takes the attribute away." },
+    { "name": "of", "type": "number | null", "description": "The attribute of. Set to undefined or null, it takes the attribute away." },
+    { "name": "what", "type": "string", "description": "The attribute what." },
+    { "name": "asOf", "type": "string", "description": "The attribute as-of." },
+    { "name": "heardAt", "type": "string", "description": "The attribute heard-at." },
+    { "name": "lateAfter", "type": "number | null", "description": "The attribute late-after." },
+    { "name": "veryLateAfter", "type": "number | null", "description": "The attribute very-late-after." },
+    { "name": "from", "type": "string", "description": "The attribute from." },
+    { "name": "why", "type": "string", "description": "The attribute why." },
+    { "name": "tone", "type": "string", "description": "The attribute tone." },
+    { "name": "htmlFor", "type": "string", "description": "The attribute for." },
+    { "name": "short", "type": "boolean", "description": "The attribute short." },
+    { "name": "full", "type": "boolean", "description": "The attribute full." }
+  ],
+  "slots": [
+    { "name": "", "description": "Words that are seen without script." }
+  ],
+  "events": [
+    { "name": "data-late", "class": "Event", "description": "Sent once when the line becomes late, by itself or by a new setting, and not again before it was fresh in between. It goes out in a task of its own, bubbles and carries nothing that the attributes don't say. None is sent while from is set." }
+  ],
+  "name": "State of the Data",
+  "implementedBy": "@frontierui/blocks/data-state/index.ts",
+  "exports": [
+    "DataStateElement",
+    "registerDataState"
+  ],
+  "status": "draft",
+  "type": "Component",
+  "summary": "One line that says how far a figure, a table or a panel can be trusted: what is there, and how old it is. The page's rules DS-1 to DS-8 hold. It never speaks by itself; the page says once, by a status line, that data is late.",
+  "composesIntents": [
+    "status-indicator"
+  ],
+  "designDecisions": [
+    "What is there and how old it is are kept apart, so both can be said at once.",
+    "Late comes by itself from two limits that the page gives, without the page drawing again.",
+    "The line is never said when it changes: many lines would speak at once. An event lets the page say it once."
+  ],
+  "webStandards": {
+    "description": {
+      "usage": "The line is part of the description of what it speaks of.",
+      "reference": "https://www.w3.org/TR/wai-aria-1.2/#aria-describedby"
+    }
+  }
+}

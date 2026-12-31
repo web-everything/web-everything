@@ -2,6 +2,7 @@ import { parseMqFailureRoute } from '../lib/mq-failure-route.mjs';
 import { admitMqFailureRoute } from './mq-failure-intake.mjs';
 import { admitCiHeal } from './ci-heal-admission.mjs';
 import { ghRepoSlug } from '../lib/constellation-repos.mjs';
+import { accountFacts, requestOwner, OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
 import { reviewStartGate, earlyStartShadow, fastChecksFor, REVIEW_TIMING_DEFAULTS, joinedFixDecision, fixReadiness, FIX_TIMING_DEFAULTS } from '../lib/review-timing.mjs';
 import { runEligibilityShadow, eligibilityShadowDeps, reportShadowError } from './dispatch-eligibility-shadow.mjs';
 /**
@@ -306,6 +307,7 @@ export const DISPATCH_KINDS = Object.freeze(['fix', 'review', 'ci-heal', 'ci-tim
  *   `scope-bloat` / `ruling-dispute` — see the comments on the list below.
  */
 export const REFUSAL_KINDS = Object.freeze([
+  'not-our-request', // Another account or a fork opened it, or its owner was not read: nothing is ordered.
   'exit-ruling-hold', // Operator ruling holds automatic fix/review rounds until a later ruling or live-head accept.
   'exit-ruling-state', // Carries active holds to other planners when no dispatch candidate was refused.
   'review-hold', 'main-red', 'no-failing-check', 'x-merge-gate-unreadable',
@@ -2285,6 +2287,11 @@ function advisoryHandoffShape(labels) {
       .some(label => labels.includes(label));
 }
 
+/** The owner the reader stamped on the row, else what the row's own facts say. Nothing said is `unknown`. */
+function plannedRequestOwner(pr) {
+  return pr?.requestOwner ?? requestOwner(pr);
+}
+
 export function planReconcile({
   repo = 'we', prs = [], agents = [], durableCounts = {}, now = 0, roundCap = NEGOTIATION_ROUND_CAP, ciHealCap: ciHealCapArg = null,
   // `ciHeal.*` budget cascade ({@link resolveCiHealBudget}); the IO shell may pass the resolved layers. An explicit
@@ -2407,6 +2414,15 @@ export function planReconcile({
   for (const pr of orderedPrs) {
     const prNumber = Number(pr?.number);
     if (!Number.isInteger(prNumber) || prNumber <= 0) continue; // not a PR record; nothing to key on.
+    // Nothing is ordered, noted or posted for a request that is not from our own accounts, or whose owner was
+    // not read this time.
+    const owner = plannedRequestOwner(pr);
+    if (owner !== 'ours') {
+      refusals.push({ kind: 'not-our-request', prNumber, headRefName: pr?.headRefName ?? null,
+        headRefOid: pr?.headRefOid ?? null, owner,
+        why: owner === 'unknown' ? `owner-unread: held this tick, read again on the next one. ${OWN_REQUESTS_ONLY}` : OWN_REQUESTS_ONLY });
+      continue;
+    }
     const mainFixPriority = isMainFixPriority(prNumber);
 
     // This note is independent of phase and does not alter this tick's dispatch/refusal decisions.

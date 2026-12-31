@@ -1,7 +1,7 @@
 {
   "id": "customtextnode",
   "name": "CustomTextNode",
-  "status": "active",
+  "status": "experimental",
   "type": "Global",
   "summary": "Base class extending Text with options support and optional connected, disconnected, adopted and text-changed callbacks. Builds initial text content from the children option and resolves its local name through the nearest customTextNodes registry. adoptedCallback is declared but is not invoked by the registry.",
   "projects": [

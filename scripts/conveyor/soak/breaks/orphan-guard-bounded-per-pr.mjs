@@ -122,7 +122,7 @@ export function probe(checkout) {
         redispatch: async () => {
           try {
             dispatchFix({ pr: 1, lane: 9, itemNum: '3438', laneRef: 'lane/3438-fixture', scope: ['we:scripts/x.mjs'] }, {
-              root: scratch, repo: 'we', readBrief: () => 'fix {{PR_NUM}}',
+              root: scratch, repo: 'we', readBrief: () => 'fix {{PR_NUM}}', readOwner: () => 'ours',
               executorDecision: { executor: 'claude', policyRoute: { model: 'sonnet', effort: 'high' } },
               mintSessionId: () => '11111111-1111-4111-8111-111111111111', claimOwner: 'fixture',
               acquireClaim: () => ({ ok: true }), releaseClaim: () => {}, stampExecutor: () => {},

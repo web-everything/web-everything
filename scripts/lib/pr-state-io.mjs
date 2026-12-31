@@ -94,7 +94,7 @@ export function readPrFacts(pr, io = {}) {
   // GraphQL last:N bounds the SERVER response, unlike fetching an entire thread then slicing it.
   const [owner, name] = repo.split('/');
   const query = `query { repository(owner:"${owner}",name:"${name}") { pullRequest(number:${Number(pr)}) {
-    comments(last:100) { pageInfo { hasPreviousPage startCursor } nodes { body createdAt author { login } } }
+    comments(last:100) { pageInfo { hasPreviousPage startCursor } nodes { body createdAt author { login __typename ... on Bot { databaseId } ... on User { databaseId } } } }
     timelineItems(last:30,itemTypes:[LABELED_EVENT]) { nodes { ... on LabeledEvent { createdAt label { name } } } }
     commits(last:1) { nodes { commit { oid committedDate statusCheckRollup { contexts(first:100) { nodes {
       ... on CheckRun { name status conclusion startedAt completedAt }
@@ -138,7 +138,7 @@ export function readPrFacts(pr, io = {}) {
   let comments = array(tail?.comments?.nodes), page = tail?.comments?.pageInfo;
   for (let i = 0; i < 2 && page?.hasPreviousPage && !comments.some(c => /Net basis:/.test(c.body || '') && /conveyor . needs your decision|Verdict:/.test(c.body || '')); i++) {
     const more = probe('older comments', () => gh(['api', 'graphql', '-f', `query=query { repository(owner:"${owner}",name:"${name}") { pullRequest(number:${Number(pr)}) {
-      comments(last:100, before:${JSON.stringify(page.startCursor)}) { pageInfo { hasPreviousPage startCursor } nodes { body createdAt author { login } } } } } }`]).data.repository.pullRequest.comments, null);
+      comments(last:100, before:${JSON.stringify(page.startCursor)}) { pageInfo { hasPreviousPage startCursor } nodes { body createdAt author { login __typename ... on Bot { databaseId } ... on User { databaseId } } } } } } }`]).data.repository.pullRequest.comments, null);
     if (!more) break;
     comments = [...array(more.nodes), ...comments]; page = more.pageInfo;
   }

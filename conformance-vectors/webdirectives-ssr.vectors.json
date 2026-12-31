@@ -240,8 +240,8 @@
     },
     {
       "id": "webdirectives-ssr/if/address-kept",
-      "description": "The four schemes and every address without a scheme are kept, written as they are and escaped once. A colon after `/`, `?` or `#` makes no scheme, and a reference in the data is text.",
-      "input": "<template is=\"if\" condition=\"show\"><a href=\"{{a}}\">go</a><a href=\"{{b}}\">go</a><a href=\"{{c}}\">go</a><a href=\"{{d}}\">go</a><a href=\"{{e}}\">go</a><a href=\"{{f}}\">go</a><a href=\"{{g}}\">go</a><a href=\"{{h}}\">go</a></template>",
+      "description": "The four schemes and an address without a scheme are kept, unless the address holds a login. What is kept is written as it is and escaped once. A colon after `/`, `?` or `#` makes no scheme, and a reference in the data is text.",
+      "input": "<template is=\"if\" condition=\"show\"><a href=\"{{a}}\">go</a><a href=\"{{b}}\">go</a><a href=\"{{c}}\">go</a><a href=\"{{d}}\">go</a><a href=\"{{e}}\">go</a><a href=\"{{f}}\">go</a><a href=\"{{g}}\">go</a><a href=\"{{h}}\">go</a><a href=\"{{i}}\">go</a></template>",
       "data": {
         "show": true,
         "a": "https://a.example/?a=1&b=2",
@@ -251,9 +251,65 @@
         "e": "/path",
         "f": "?q=a:b",
         "g": "#a:b",
-        "h": "a/b:c"
+        "h": "a/b:c",
+        "i": "//sam&commat;other.example/"
       },
-      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a href=\"https://a.example/?a=1&amp;b=2\">go</a><a href=\"HTTP://a.example/\">go</a><a href=\"mailto:a@b.example\">go</a><a href=\"tel:+1\">go</a><a href=\"/path\">go</a><a href=\"?q=a:b\">go</a><a href=\"#a:b\">go</a><a href=\"a/b:c\">go</a>\n<!-- /control:if -->"
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a href=\"https://a.example/?a=1&amp;b=2\">go</a><a href=\"HTTP://a.example/\">go</a><a href=\"mailto:a@b.example\">go</a><a href=\"tel:+1\">go</a><a href=\"/path\">go</a><a href=\"?q=a:b\">go</a><a href=\"#a:b\">go</a><a href=\"a/b:c\">go</a><a href=\"//sam&amp;commat;other.example/\">go</a>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/address-login-refused",
+      "description": "An address with a login loses its attribute. With the scheme `http` or `https` this holds however many `/` or `\\` follow the `:`, none too; without a scheme it holds when the address starts with two or more of them, in any mix. A tab between them, capitals and an empty login do not hide it.",
+      "input": "<template is=\"if\" condition=\"show\"><a href=\"{{a}}\">1</a><a href=\"{{b}}\">2</a><a href=\"{{c}}\">3</a><a href=\"{{d}}\">4</a><a href=\"{{e}}\">5</a><a href=\"{{f}}\">6</a><a href=\"{{g}}\">7</a><a href=\"{{h}}\">8</a><a href=\"{{i}}\">9</a><a href=\"{{j}}\">10</a><a href=\"{{k}}\">11</a><a href=\"{{l}}\">12</a><a href=\"{{m}}\">13</a></template>",
+      "data": {
+        "show": true,
+        "a": "https://shop.example@other.example/",
+        "b": "HTTP://sam:word@other.example",
+        "c": "//sam@other.example/",
+        "d": "https:sam@other.example",
+        "e": "https:/\\sam@other.example",
+        "f": "\\\\sam@other.example/",
+        "g": "/\t/sam@other.example/",
+        "h": "https://@other.example/",
+        "i": "///sam@other.example?a=1",
+        "j": "/\\sam@other.example/",
+        "k": "\\/sam@other.example/",
+        "l": "https:/sam@other.example",
+        "m": "http:\\sam@other.example"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a>1</a><a>2</a><a>3</a><a>4</a><a>5</a><a>6</a><a>7</a><a>8</a><a>9</a><a>10</a><a>11</a><a>12</a><a>13</a>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/address-login-other-places",
+      "description": "The other attributes that hold an address follow the same rule, and the whole value is checked: a login built from two values, or from a character reference of the template and a value, is refused.",
+      "input": "<template is=\"if\" condition=\"show\"><form action=\"{{a}}\">go</form><img src=\"{{a}}\"><b route:link=\"{{a}}\">go</b><a href=\"//{{b}}{{c}}\">1</a><a href=\"//sam&#64;{{d}}\">2</a><a href=\"//sam&commat;{{d}}\">3</a><a href=\"&sol;&sol;{{e}}\">4</a><a href=\"&bsol;&bsol;{{e}}\">5</a><button formaction=\"{{a}}\">go</button><video poster=\"{{a}}\"></video><svg><a xlink:href=\"{{a}}\"></a></svg></template>",
+      "data": {
+        "show": true,
+        "a": "//sam@other.example/",
+        "b": "sam",
+        "c": "@other.example/",
+        "d": "other.example/",
+        "e": "sam@other.example/"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<form>go</form><img><b>go</b><a>1</a><a>2</a><a>3</a><a>4</a><a>5</a><button>go</button><video></video><svg><a></a></svg>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/if/address-with-an-at-sign-kept",
+      "description": "An `@` that is no login is kept: in a path, a query, a `#` part, a mail address, or behind the name of a site.",
+      "input": "<template is=\"if\" condition=\"show\"><a href=\"{{a}}\">1</a><a href=\"{{b}}\">2</a><a href=\"{{c}}\">3</a><a href=\"{{d}}\">4</a><a href=\"{{e}}\">5</a><a href=\"{{f}}\">6</a><a href=\"{{g}}\">7</a><a href=\"{{h}}\">8</a><a href=\"{{i}}\">9</a><a href=\"{{j}}\">10</a></template>",
+      "data": {
+        "show": true,
+        "a": "/u/sam@a.example",
+        "b": "sam@a.example",
+        "c": "?mail=sam@a.example",
+        "d": "https://a.example/@sam",
+        "e": "mailto:sam@a.example",
+        "f": "https://a.example?m=@sam",
+        "g": "https://a.example#@sam",
+        "h": "https://a.example\\@sam",
+        "i": "//a.example/@sam",
+        "j": "/sam@a.example"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a href=\"/u/sam@a.example\">1</a><a href=\"sam@a.example\">2</a><a href=\"?mail=sam@a.example\">3</a><a href=\"https://a.example/@sam\">4</a><a href=\"mailto:sam@a.example\">5</a><a href=\"https://a.example?m=@sam\">6</a><a href=\"https://a.example#@sam\">7</a><a href=\"https://a.example\\@sam\">8</a><a href=\"//a.example/@sam\">9</a><a href=\"/sam@a.example\">10</a>\n<!-- /control:if -->"
     },
     {
       "id": "webdirectives-ssr/if/address-route-link-kept",
@@ -976,8 +1032,8 @@
     },
     {
       "id": "webdirectives-ssr/type/if/address-kept",
-      "description": "The four schemes and every address without a scheme are kept, written as they are and escaped once. A colon after `/`, `?` or `#` makes no scheme, and a reference in the data is text.",
-      "input": "<template type=\"if\" condition=\"show\"><a href=\"{{a}}\">go</a><a href=\"{{b}}\">go</a><a href=\"{{c}}\">go</a><a href=\"{{d}}\">go</a><a href=\"{{e}}\">go</a><a href=\"{{f}}\">go</a><a href=\"{{g}}\">go</a><a href=\"{{h}}\">go</a></template>",
+      "description": "The four schemes and an address without a scheme are kept, unless the address holds a login. What is kept is written as it is and escaped once. A colon after `/`, `?` or `#` makes no scheme, and a reference in the data is text.",
+      "input": "<template type=\"if\" condition=\"show\"><a href=\"{{a}}\">go</a><a href=\"{{b}}\">go</a><a href=\"{{c}}\">go</a><a href=\"{{d}}\">go</a><a href=\"{{e}}\">go</a><a href=\"{{f}}\">go</a><a href=\"{{g}}\">go</a><a href=\"{{h}}\">go</a><a href=\"{{i}}\">go</a></template>",
       "data": {
         "show": true,
         "a": "https://a.example/?a=1&b=2",
@@ -987,9 +1043,65 @@
         "e": "/path",
         "f": "?q=a:b",
         "g": "#a:b",
-        "h": "a/b:c"
+        "h": "a/b:c",
+        "i": "//sam&commat;other.example/"
       },
-      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a href=\"https://a.example/?a=1&amp;b=2\">go</a><a href=\"HTTP://a.example/\">go</a><a href=\"mailto:a@b.example\">go</a><a href=\"tel:+1\">go</a><a href=\"/path\">go</a><a href=\"?q=a:b\">go</a><a href=\"#a:b\">go</a><a href=\"a/b:c\">go</a>\n<!-- /control:if -->"
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a href=\"https://a.example/?a=1&amp;b=2\">go</a><a href=\"HTTP://a.example/\">go</a><a href=\"mailto:a@b.example\">go</a><a href=\"tel:+1\">go</a><a href=\"/path\">go</a><a href=\"?q=a:b\">go</a><a href=\"#a:b\">go</a><a href=\"a/b:c\">go</a><a href=\"//sam&amp;commat;other.example/\">go</a>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/address-login-refused",
+      "description": "An address with a login loses its attribute. With the scheme `http` or `https` this holds however many `/` or `\\` follow the `:`, none too; without a scheme it holds when the address starts with two or more of them, in any mix. A tab between them, capitals and an empty login do not hide it.",
+      "input": "<template type=\"if\" condition=\"show\"><a href=\"{{a}}\">1</a><a href=\"{{b}}\">2</a><a href=\"{{c}}\">3</a><a href=\"{{d}}\">4</a><a href=\"{{e}}\">5</a><a href=\"{{f}}\">6</a><a href=\"{{g}}\">7</a><a href=\"{{h}}\">8</a><a href=\"{{i}}\">9</a><a href=\"{{j}}\">10</a><a href=\"{{k}}\">11</a><a href=\"{{l}}\">12</a><a href=\"{{m}}\">13</a></template>",
+      "data": {
+        "show": true,
+        "a": "https://shop.example@other.example/",
+        "b": "HTTP://sam:word@other.example",
+        "c": "//sam@other.example/",
+        "d": "https:sam@other.example",
+        "e": "https:/\\sam@other.example",
+        "f": "\\\\sam@other.example/",
+        "g": "/\t/sam@other.example/",
+        "h": "https://@other.example/",
+        "i": "///sam@other.example?a=1",
+        "j": "/\\sam@other.example/",
+        "k": "\\/sam@other.example/",
+        "l": "https:/sam@other.example",
+        "m": "http:\\sam@other.example"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a>1</a><a>2</a><a>3</a><a>4</a><a>5</a><a>6</a><a>7</a><a>8</a><a>9</a><a>10</a><a>11</a><a>12</a><a>13</a>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/address-login-other-places",
+      "description": "The other attributes that hold an address follow the same rule, and the whole value is checked: a login built from two values, or from a character reference of the template and a value, is refused.",
+      "input": "<template type=\"if\" condition=\"show\"><form action=\"{{a}}\">go</form><img src=\"{{a}}\"><b route:link=\"{{a}}\">go</b><a href=\"//{{b}}{{c}}\">1</a><a href=\"//sam&#64;{{d}}\">2</a><a href=\"//sam&commat;{{d}}\">3</a><a href=\"&sol;&sol;{{e}}\">4</a><a href=\"&bsol;&bsol;{{e}}\">5</a><button formaction=\"{{a}}\">go</button><video poster=\"{{a}}\"></video><svg><a xlink:href=\"{{a}}\"></a></svg></template>",
+      "data": {
+        "show": true,
+        "a": "//sam@other.example/",
+        "b": "sam",
+        "c": "@other.example/",
+        "d": "other.example/",
+        "e": "sam@other.example/"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<form>go</form><img><b>go</b><a>1</a><a>2</a><a>3</a><a>4</a><a>5</a><button>go</button><video></video><svg><a></a></svg>\n<!-- /control:if -->"
+    },
+    {
+      "id": "webdirectives-ssr/type/if/address-with-an-at-sign-kept",
+      "description": "An `@` that is no login is kept: in a path, a query, a `#` part, a mail address, or behind the name of a site.",
+      "input": "<template type=\"if\" condition=\"show\"><a href=\"{{a}}\">1</a><a href=\"{{b}}\">2</a><a href=\"{{c}}\">3</a><a href=\"{{d}}\">4</a><a href=\"{{e}}\">5</a><a href=\"{{f}}\">6</a><a href=\"{{g}}\">7</a><a href=\"{{h}}\">8</a><a href=\"{{i}}\">9</a><a href=\"{{j}}\">10</a></template>",
+      "data": {
+        "show": true,
+        "a": "/u/sam@a.example",
+        "b": "sam@a.example",
+        "c": "?mail=sam@a.example",
+        "d": "https://a.example/@sam",
+        "e": "mailto:sam@a.example",
+        "f": "https://a.example?m=@sam",
+        "g": "https://a.example#@sam",
+        "h": "https://a.example\\@sam",
+        "i": "//a.example/@sam",
+        "j": "/sam@a.example"
+      },
+      "expectedHtml": "<!-- control:if condition=\"show\" -->\n<a href=\"/u/sam@a.example\">1</a><a href=\"sam@a.example\">2</a><a href=\"?mail=sam@a.example\">3</a><a href=\"https://a.example/@sam\">4</a><a href=\"mailto:sam@a.example\">5</a><a href=\"https://a.example?m=@sam\">6</a><a href=\"https://a.example#@sam\">7</a><a href=\"https://a.example\\@sam\">8</a><a href=\"//a.example/@sam\">9</a><a href=\"/sam@a.example\">10</a>\n<!-- /control:if -->"
     },
     {
       "id": "webdirectives-ssr/type/if/address-route-link-kept",

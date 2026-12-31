@@ -49,7 +49,7 @@ and arrange the necessary history cleanup.
 
 ## Runtime host defaults (R972)
 
-Runtime code that needs a host path derives it from the home folder (`os.homedir()`, `os.path.expanduser("~")`) or reads it from host configuration, after any environment override; a host-specific value that cannot be derived (such as CI runner roots) lives only in host configuration, and when such a value is missing, a measurement or state-reading operation reports the result as unmeasured or as a probe error, never a committed literal or a silent default. Configuration inspection may still report a degraded budget with exit 0 (`forge-disk-budget.mjs --json`).
+Runtime code that needs a host path derives it from the home folder (`os.homedir()`, `os.path.expanduser("~")`) or reads it from host configuration, after any environment override; a host-specific value that cannot be derived (such as CI runner roots) lives only in host configuration, and when such a value is missing, a measurement or state-reading operation reports the result as unmeasured or as a probe error, never a committed literal or a silent default.
 
 ## Threat model (R984)
 

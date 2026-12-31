@@ -96,6 +96,8 @@ import { readDrainQueueSafety } from '../lib/drain-queue-safety.mjs';
 import { PUSH_HOLD_LABELS } from '../lib/review-hold-model.mjs';
 import { FIX_HOLD_LABEL, fixDispatchKillFile, hasFixHoldLabel } from './fix-loop-ledger.mjs';
 import { isSmokeSentinelPr } from '../lib/smoke-real-worker.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
+import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
 
 /** Old daemon smoke runners set this marker even when empty. Reads only; never authorizes a launch. */
 export function isSmokeDryRunPr(pr, env = process.env) {
@@ -1288,7 +1290,16 @@ export function resumeBgSession(planned, {
   prepareResume = () => {},
   readPushHold = readLivePushHold,
   readPushHoldOptions,
+  readOwner = defaultReadOwner(),
 } = {}) {
+  // Asked again at the start, before the claim and the session.
+  const owner = readOwner({ pr: planned.pr, repo });
+  if (owner !== 'ours') {
+    const code = owner === 'unknown' ? 'owner-unread' : 'not-our-request';
+    return { resumed: false, refused: true, outcome: code,
+      reason: `${code}: PR #${planned.pr} not launched. ${OWN_REQUESTS_ONLY}`,
+      resumeAttempt: { attempted: false, candidate, refused: code } };
+  }
   // #x0jphk5 — TAKE THE CLAIM before ever issuing `--resume`. Ownership is confirmed above (both HEAD-sha and
   // name), so what remains is a genuine race: two dispatchers reading the same stale listing could BOTH reach
   // this point for the SAME candidate and both fire `--resume <id>` at once. The claim is released in every
@@ -1830,11 +1841,25 @@ export function dispatchFix(planned, {
   // PUSH-GATE-S4 — live hold read right before the launch; injectable so a test reads nothing.
   readPushHold = readLivePushHold,
   readPushHoldOptions,
+  readOwner = defaultReadOwner(),
 } = {}) {
   // #x33jgwt multi-repo slice 5 — no repo gate HERE any more (see {@link tryResumeFix}'s own docblock for why):
   // `runReconcileFixDispatch` already refused a repo whose profile lacks the `fix` capability before this ever
   // runs. `briefTokensForRepo` still fails closed (`null`) for a genuinely unknown/unresolvable profile below.
   assertNotALaneCheckout(root);
+
+  // Asked again at the start, before the claim, the lane and the session. The smoke exception needs the marker AND
+  // every launcher this call could use stubbed: a claude repair, through a `spawnAgent` or wrapper handed in.
+  const smokeStub = isSmokeDryRunPr(planned.pr) && spawnAgent !== defaultSpawnAgent
+    && executorDecision?.executor === 'claude' && executorDecision.mode !== 'wrapped'
+    && (!wrapFix || launchWrapped !== launchWrappedClaudeWorker);
+  const owner = smokeStub ? 'ours' : readOwner({ pr: planned.pr, repo });
+  if (owner !== 'ours') {
+    const code = owner === 'unknown' ? 'owner-unread' : 'not-our-request';
+    return { refused: true, notStarted: true, outcome: code,
+      reason: `${code}: PR #${planned.pr} not launched. ${OWN_REQUESTS_ONLY}`,
+      pr: planned.pr, itemNum: planned.itemNum, lane: planned.lane };
+  }
 
   // #x0jphk5 — see this function's own docblock: acquire BEFORE building anything, refuse loud (never throw)
   // when another dispatcher already holds this exact `(repo, kind, pr)` — `kind: 'fix'` explicit (dup-heal-
@@ -1953,6 +1978,7 @@ export function dispatchFix(planned, {
     stampExecutor({ repo, pr: planned.pr, owner: claimOwner, lockRoot: claimRoot, decision });
     if (decision.executor !== 'claude' && decision.mode !== 'wrapped') {
       // Routed and borrowed non-Claude repairs share the same claim/brief/launcher path.
+      if (smokeStub) throw new Error('smoke call without an owner read: the borrowed launcher is not stubbed');
       const promptFile = writeBorrowedPrompt(sessionSlug, withPlannedContext(prompt, planned));
       let handle;
       try {
@@ -2214,6 +2240,7 @@ export function runReconcileFixDispatch({
   reconcile = runReconcilePass,
   readPrs,
   readFreshPr = readFreshFixPr,
+  readRowOwner = defaultReadOwner(),
   // Bypass pass-local plan caches: this must run the normal planner on the fresh single PR.
   replanFreshPr = runReconcilePass,
   // Pass-local guard: PR numbers, or a predicate over dispatch rows (also called with only prNumber).
@@ -2363,7 +2390,9 @@ export function runReconcileFixDispatch({
       const readAt = fresh.readAt ?? new Date(clock()).toISOString();
       if (!Number.isFinite(Date.parse(readAt))) throw new Error('fresh read time invalid');
       const replanned = replanFreshPr({ repo, allowStandDownAutoProceed,
-        readPrs: () => [{ ...fresh, readAt }] });
+        readPrs: () => [{ ...fresh, readAt,
+          // The fresh view carries no owner facts: read them, or the planner holds the request.
+          requestOwner: fresh.requestOwner ?? readRowOwner({ pr: refusal.prNumber, repo: repoKey }) }] });
       if (!replanned || replanned.deferred || !Array.isArray(replanned.dispatch)
           || !Array.isArray(replanned.refusals)) throw new Error('fresh re-plan incomplete');
       const entries = replanned.dispatch.filter(e => e.kind === 'fix'

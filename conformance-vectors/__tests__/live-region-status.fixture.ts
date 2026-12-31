@@ -63,11 +63,33 @@ export const samples = [
   'always lets three commits or moves go ahead of a lost text',
   'has no number for a lost text when none is set', 'lets eleven go ahead of a lost text when no number is set',
   'says a written message over and over at its take-back',
+  'holds no more than ten waiting commits', 'counts only commits toward the turn of a lost text when no number is set',
+  'does not mark a message that has a language', 'leaves the mark on the next message',
+  'gives a waiting message the language of the latest one', 'drops a message that names a language',
+  'takes an event and does not cancel it', 'does not cancel an event with an empty message',
+  'does not cancel an event that replaces a waiting one', 'cancels only the first event it takes',
+  'takes only an event that can be cancelled',
+  'gives a newer text the language of the one it replaces', 'cancels only the events of counts',
+  'says an error assertively', 'moves the focus to the region', 'gives each source a region of its own',
+  'makes a region of its own beside the one the page gives', 'counts errors toward the turn of a lost text',
+  'says a count before a loading message', 'takes the messages of one source only',
+  'says nothing where the page gives a region',
+  'reads a message as markup', 'reads a message as markup and then puts the plain text back',
 ] as const;
 export type Sample = (typeof samples)[number];
 
-interface Message { kind: string; message: string; tag?: string; atMs: number }
-export interface Said { atMs: number; message: string }
+/** What is left to read of a text that was taken for markup. */
+const withoutTags = (text: string): string =>
+  text.split('<').map((part, i) => (i === 0 ? part : part.slice(part.indexOf('>') + 1))).join('');
+/** The names of the elements that a text makes when it is taken for markup. */
+const elementsIn = (text: string): string[] =>
+  text.split('<').slice(1).flatMap((part) => part.match(/^[a-z][a-z0-9-]*/i)?.[0] ?? []);
+
+interface Message {
+  kind: string; message: string; tag?: string; atMs: number; lang?: string; cancelable?: false; from?: string;
+}
+/** `lang` is the mark that the region carries for the text; absent: none. */
+export interface Said { atMs: number; message: string; lang?: string; kind?: string; from?: string }
 
 /** Messages that come this close together are weighed against each other. */
 const SETTLE_MS = 150;
@@ -75,14 +97,23 @@ const ORDER = ['error', 'loading', 'count', 'commit', 'move'];
 const rank = (kind: string): number => (ORDER.includes(kind) ? ORDER.indexOf(kind) : ORDER.length);
 const isText = (m: Message) => m.kind === 'loading' || m.kind === 'count';
 
-/** Everything the model writes into its region up to `untilMs`, with the time of each. */
+/**
+ * Everything the model writes into its region up to `untilMs`, with the time of each. `cancelled` is filled with
+ * one value for each send that has arrived: whether its event is cancelled. `made` is filled with the names of the
+ * elements that are made from a message at any time, whether or not they stay.
+ */
 export function announce(
-  sends: Message[], pauseMs: number, fault?: Sample, lostAfter = 3, untilMs = 60000,
+  sends: Message[], pauseMs: number, fault?: Sample, lostAfter = 3, untilMs = 60000, cancelled: boolean[] = [],
+  made: string[] = [],
 ): Said[] {
   const said: Said[] = [];
   /** Commits and moves written in a row while a loading or count text waited. */
   let turns = 0;
-  const queue = [...sends].sort((a, b) => a.atMs - b.atMs);
+  const queue = [...sends].sort((a, b) => a.atMs - b.atMs)
+    .filter((m) => !(m.lang !== undefined && fault === 'drops a message that names a language'));
+  /** The mark that the region has now, and the language of the latest message sent. */
+  let mark: string | undefined;
+  let latest: string | undefined;
   let waiting: Message[] = [];
   let pauseEnd: number | null = null;
   /** Set when an error has started the running pause again; another message that starts a pause clears it. */
@@ -128,7 +159,20 @@ export function announce(
     return at;
   };
 
+  /** A region that takes an event cancels it, whatever it then does with the message. */
+  const cancels = (m: Message): boolean => {
+    if (m.cancelable === false || fault === 'takes an event and does not cancel it') return false;
+    if (m.kind !== 'count' && fault === 'cancels only the events of counts') return false;
+    if (!m.message && fault === 'does not cancel an event with an empty message') return false;
+    if (m.message && fault === 'does not cancel an event that replaces a waiting one'
+      && waiting.some((one) => tagOf(one) !== undefined && tagOf(one) === tagOf(m))) return false;
+    return !(cancelled.length && fault === 'cancels only the first event it takes');
+  };
+
   const add = (m: Message): void => {
+    if (m.cancelable === false && fault === 'takes only an event that can be cancelled') { cancelled.push(false); return; }
+    cancelled.push(cancels(m));
+    latest = m.lang;
     // One task: the messages of one time. The mark stays until a commit ends the move, or the task is over.
     if (ended && (m.atMs !== ended.atMs || (fault === 'clears the mark when a message comes between a take-back and its commit' && m.kind !== 'commit'))) {
       ended = null;
@@ -140,6 +184,11 @@ export function announce(
     if (isText(m)) since.set(m, ++arrivals);
     const tag = tagOf(m);
     const same = tag === undefined ? -1 : waiting.findIndex((one) => tagOf(one) === tag);
+    if (same >= 0 && m.message && fault === 'gives a newer text the language of the one it replaces') {
+      const order = since.get(m);
+      m = { ...m, lang: waiting[same].lang };
+      if (order !== undefined) since.set(m, order);
+    }
     if (!m.message) {
       // With no tag there is nothing to take back.
       if (m.tag === undefined && fault !== 'takes back a waiting message at an empty one with no tag') return;
@@ -192,6 +241,8 @@ export function announce(
       if (fault === 'keeps the place of a replaced commit') { waiting[same] = m; return; }
       waiting.splice(same, 1);
     }
+    if (m.kind === 'commit' && fault === 'holds no more than ten waiting commits'
+      && waiting.filter((one) => one.kind === 'commit').length >= 10) return;
     if (endsMove && fault === 'gives the commit that ends a move the place of the move') waiting.splice(move.index, 0, m);
     else waiting.push(m);
   };
@@ -209,6 +260,7 @@ export function announce(
       if (m.kind === 'move' && passedOnce && fault !== 'lets any number of counts pass a move') return 0.6;
       if (late.has(m)) return rank('move') + 0.5;
       if (!ORDER.includes(m.kind) && fault === 'says another kind before a waiting move') return 0.3;
+      if (m.kind === 'count' && fault === 'says a count before a loading message') return rank('loading') - 0.5;
       return rank(m.kind);
     };
     const first = Math.min(...waiting.map(order));
@@ -228,13 +280,24 @@ export function announce(
         || (m.kind === 'move' && fault !== 'says a lost text ahead of a waiting move'));
       next = ahead.sort((a, b) => order(a) - order(b))[0] ?? lost[0];
     }
-    said.push({ atMs: now, message: next.message });
+    mark = fault === 'does not mark a message that has a language' ? undefined
+      : fault === 'leaves the mark on the next message' ? next.lang ?? mark
+        : fault === 'gives a waiting message the language of the latest one' ? latest : next.lang;
+    const asSaid = fault === 'reads a message as markup' ? withoutTags(next.message) : next.message;
+    if (fault === 'reads a message as markup' || fault === 'reads a message as markup and then puts the plain text back') {
+      made.push(...elementsIn(next.message));
+    }
+    said.push({
+      atMs: now, message: asSaid, kind: next.kind, ...(next.from === undefined ? {} : { from: next.from }),
+      ...(mark === undefined ? {} : { lang: mark }),
+    });
     if (next.tag !== undefined) written.set(next.tag, next.message);
     const textsStay = fault !== 'drops a count or loading message that is passed';
     const errorsStay = fault !== 'keeps only the latest error';
     waiting = waiting.filter((m) => m !== next && (kept(m) || (isText(m) && textsStay) || (m.kind === 'error' && errorsStay)));
     waiting.filter(isText).forEach((m) => late.add(m));
     const counted = next.kind === 'commit'
+      || (next.kind === 'error' && fault === 'counts errors toward the turn of a lost text')
       || (next.kind === 'move' && fault !== 'counts only commits toward the turn of a lost text');
     if (!waiting.some(isText) || (isText(next) && fault !== 'keeps counting after a lost text has had its turn')) turns = 0;
     else if (counted) turns += 1;
@@ -291,17 +354,37 @@ export function announce(
  */
 export function observe(v: ConformanceVector, fault?: Sample, ownNumber = 3): Record<string, unknown> {
   const [mount, ...sends] = v.steps as unknown as [
-    { pauseMs: number; lostAfter?: number; untilMs: number; maxWrites: number;
+    { pauseMs: number; lostAfter?: number; untilMs: number; maxWrites: number; pageRegion?: true;
       notAfter?: Record<string, number>; notBefore?: Record<string, number> },
     ...Message[],
   ];
   const own = fault === 'has no number for a lost text when none is set' ? Infinity
     : fault === 'lets eleven go ahead of a lost text when no number is set' ? 11 : ownNumber;
-  const said = announce(sends, mount.pauseMs, fault, mount.lostAfter ?? own, mount.untilMs);
+  // With a number set this announcer counts moves too; only its own count leaves them out.
+  const counting = fault === 'counts only commits toward the turn of a lost text when no number is set' && mount.lostAfter === undefined
+    ? 'counts only commits toward the turn of a lost text' : fault;
+  const cancelled: boolean[] = [];
+  const made: string[] = [];
+  const heard = fault === 'takes the messages of one source only'
+    ? sends.filter((one) => one.from === sends[0]?.from) : sends;
+  const said = mount.pageRegion && fault === 'says nothing where the page gives a region'
+    ? [] : announce(heard, mount.pauseMs, counting, mount.lostAfter ?? own, mount.untilMs, cancelled, made);
   if (said.length > mount.maxWrites) return {};
   const at = (message: string) => said.find((one) => one.message === message)?.atMs;
+  const commits = new Set(sends.filter((one) => one.kind === 'commit' && one.message).map((one) => one.message));
+  const own2 = mount.pageRegion && fault === 'makes a region of its own beside the one the page gives';
+  const sources = fault === 'gives each source a region of its own'
+    ? new Set(said.map((one) => one.from)).size : 1;
   return {
     said: said.map((one) => one.message),
+    regions: own2 ? 2 : sources,
+    intoPageRegion: !!mount.pageRegion && !own2,
+    toldAs: said.map((one) => (one.kind === 'error' && fault === 'says an error assertively' ? 'assertive' : 'polite')),
+    focusMoved: said.length > 0 && fault === 'moves the focus to the region',
+    cancelled,
+    madeElements: made,
+    saidIn: said.map((one) => one.lang ?? null),
+    commitsSaid: said.map((one) => one.message).filter((message) => commits.has(message)),
     late: Object.entries(mount.notAfter ?? {}).filter(([m, t]) => (at(m) ?? Infinity) > t).map(([m]) => m),
     early: Object.entries(mount.notBefore ?? {}).filter(([m, t]) => (at(m) ?? 0) < t).map(([m]) => m),
   };

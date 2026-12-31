@@ -110,7 +110,7 @@ export function redTeamFixture(api, root, { outcome = 'accept', shape = 'complet
 export function scenario(api, { runs = [rawRun(api)], comments = [advisory(api, 'accept', OLD_HEAD, '2026-11-24T08:21:00Z'), ...redTeamThread()],
   change = {}, settings = SETTINGS, planOptions = {} } = {}) {
   const projected = runs.map(run => api.hold.reviewRunEvidence(run)).filter(Boolean);
-  const [held] = api.hold.enrichPrsWithReferralHolds([{ number: 7385, state: 'OPEN', headRefOid: HEAD,
+  const [held] = api.hold.enrichPrsWithReferralHolds([{ number: 7385, state: 'OPEN', headRefOid: HEAD, requestOwner: 'ours',
     headRefName: 'lane/fixture', baseRefName: 'main', createdAt: '2026-11-24T00:00:00Z', body: '', isDraft: false,
     labels: ['review:human', 'review:awaiting-advisory', 'red-team:pending'], commentsComplete: true, comments,
     rowsComplete: true, rowsHead: HEAD, mergeStateStatus: 'CLEAN',

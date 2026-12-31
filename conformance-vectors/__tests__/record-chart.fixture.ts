@@ -40,7 +40,7 @@ export const samples = [
   'counts a wholly hidden record in the sums and scale', 'draws the parts of a record all the same length',
   'gives a seventh part a colour of its own', 'reads an empty list of part names as split',
   'splits a line or parts by the part names', 'falls back to the tone of the record',
-  'reads a part name as markup', 'reads a host wording as markup',
+  'reads a part name as markup', 'reads a host wording as markup', 'reads a text as markup in the drawing',
   'writes the count of a hidden figure', 'hides the count only when the whole record is hidden',
   'counts a withheld record as partial', 'hides the count of any absent figure',
   'names a record twice for its two counts', 'writes the count of a hidden figure on columns only',
@@ -52,6 +52,36 @@ export const samples = [
   'takes any list in absences as hidden', 'hides the count only where a hidden number is given',
   'takes a reason from a list on a chart that is not split', 'keeps room on the scale for a hidden number',
   'draws no stack beside a hidden record',
+  // A record that opens (RC-20).
+  'makes no link on a record', 'puts the link on the value of a record', 'takes the value into the name of a link',
+  'says the value away from its link', 'gives each record the address of the next', 'repeats the last address for the records past the list',
+  'writes the addresses past the records into the chart', 'drops the link of a refused address without a word',
+  'links a refused address', 'links a script address', 'links an address with a user name',
+  'takes an absent link for a refused one', 'leaves out where the link of a record leads',
+  'does not warn that the link of a record names another address', 'drops the link of a missing value',
+  'drops the link of an unreadable value', 'keeps the link of a hidden value', 'writes the address of a record with no link into the chart',
+  'keeps the link of a hidden name', 'keeps the link of a record with no name',
+  'puts the link in the list only', 'puts the link in the table only', 'links the part drawn as the rest',
+  'drops the link of a record drawn in the rest', 'gives each part of a split record a link of its own',
+  'drops the link of a split record with a missing part',
+  'drops the link of a split record with one hidden part', 'keeps the link of a split record whose parts are all hidden', 'says the same at every control, records or none',
+  'says that records open at every control once one chart of the page has links', 'says that records open where no link is drawn',
+  'keeps the words at the control once the links go', 'keeps its first links when something is set later',
+  'sends a press on a mark to the next record', 'follows a refused address from a mark',
+  'draws no mark for a record with a link', 'stops the keyboard on a mark', 'tells the marks to assistive technology',
+  'keeps the keyboard off the links of the table', 'finds the record by its place', 'loses the focus when the chart draws again',
+  'loses the focus to the top of the page when a link goes', 'moves the focus to another link when a link goes',
+  'leaves the focused link out of sight when records come in above it',
+  'reads a record name as markup', 'makes a link where no address is given',
+  'keeps the tone of a record with a hidden name',
+  'says the tone of a hidden name to assistive technology',
+  'draws the shape of the tone of a record with a hidden name',
+  'keeps the tone of a hidden name in a tooltip',
+  'drops the tone of a record with a missing name',
+  'keeps the tone of a hidden name on the table row',
+  'writes a hidden name into an attribute', 'writes the address of a record with a hidden name into an attribute',
+  'finds a record without a key by its place', 'finds a record without a key by its name alone',
+  'finds a record without a key by its address alone', 'gives no table for a partial count',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -72,6 +102,7 @@ interface Inputs {
   coverage?: ({ used: number; of: number; missing: number } | null)[];
   partTones?: string[];
   tones?: string[];
+  labelAbsences?: Absence[];
 }
 
 /** The smallest mark, in CSS pixels. */
@@ -116,7 +147,268 @@ export const limits = {
   },
 };
 
+type Link = false | null | string | { kind?: string; state: string; href?: string; flag?: string };
+type LinkInputs = Omit<Inputs, 'labels'> & {
+  labels: (string | null)[]; links?: Link[]; labelAbsences?: Absence[]; keys?: string[]; notes?: (string | null)[];
+};
+const saysHiddenHere = (entry: Absence | undefined) => entry?.hidden === true || entry?.reason === 'hidden';
+
+/** Where each record's link stands in a right chart, or one with a named fault, and what a press or the keys find. */
+function drawLinks(p: LinkInputs, form: string, fault?: Sample) {
+  const is = (sample: Sample) => fault === sample;
+  const page = new URL('https://app.example/list');
+  const split = (form === 'bars' || form === 'columns') && p.partLabels.length > 0;
+  const given = p.links ?? [];
+  const records = p.labels.map((label, i) => {
+    let at = i;
+    if (is('gives each record the address of the next')) at = (i + 1) % p.labels.length;
+    if (is('repeats the last address for the records past the list')) at = Math.min(i, given.length - 1);
+    const entry = p.absences?.[i];
+    const value = p.values[i];
+    const parts = split && Array.isArray(value) ? value as unknown[] : undefined;
+    const hiddenParts = split
+      ? p.partLabels.filter((_, part) => saysHiddenHere((Array.isArray(entry) ? entry[part] : entry) as Absence)).length
+      : 0;
+    // A split record is hidden as a whole by one entry, or when every part is hidden.
+    const allHidden = hiddenParts === p.partLabels.length
+      && !(Array.isArray(entry) && is('keeps the link of a split record whose parts are all hidden'));
+    const valueHidden = split
+      ? allHidden || (!Array.isArray(entry) && saysHiddenHere(entry as Absence))
+      : (Array.isArray(entry) ? entry : [entry]).some((one) => saysHiddenHere(one as Absence));
+    const missingPart = Boolean(parts?.some((one) => typeof one !== 'number'));
+    const missing = !split && (value === null || value === undefined);
+    const unreadable = !split && !missing && typeof value !== 'number';
+    const nameHidden = saysHiddenHere(p.labelAbsences?.[i]);
+    const nameMissing = !nameHidden && (label === null || label === undefined);
+
+    const link = given[at] as Link | undefined;
+    let refused = link === false;
+    let address: string | undefined;
+    let object = false;
+    let flag = false;
+    if (typeof link === 'string') address = link || undefined;
+    else if (link && typeof link === 'object') {
+      if (link.state === 'refused') refused = true;
+      else if (link.state === 'absent') refused = is('takes an absent link for a refused one');
+      else {
+        address = link.href;
+        object = link.kind === 'address';
+        flag = link.flag === 'text-names-another-address';
+      }
+    }
+    if (refused && is('links a refused address')) address = '/days/mon';
+    if ((link === undefined || link === null) && is('makes a link where no address is given')) address = '/days/mon';
+    let facts: { origin: string; away: boolean; linkable: boolean } | undefined;
+    if (address !== undefined) {
+      const url = new URL(address, page);
+      const web = url.protocol === 'http:' || url.protocol === 'https:';
+      const user = web && (url.username !== '' || url.password !== '');
+      facts = {
+        origin: web ? url.origin : '',
+        away: web && (url.origin !== page.origin || object),
+        linkable: (web || is('links a script address')) && (!user || is('links an address with a user name')),
+      };
+    }
+    const allowed = !(nameHidden && !is('keeps the link of a hidden name'))
+      && !(valueHidden && !is('keeps the link of a hidden value'))
+      && !(missing && is('drops the link of a missing value'))
+      && !(unreadable && is('drops the link of an unreadable value'))
+      && !(nameMissing && !is('keeps the link of a record with no name'))
+      && !(missingPart && is('drops the link of a split record with a missing part'))
+      && !(hiddenParts > 0 && !allHidden && is('drops the link of a split record with one hidden part'));
+    const barred = refused && !is('links a refused address');
+    const unfit = !refused && facts !== undefined && !facts.linkable;
+    const linked = facts?.linkable === true && !barred && allowed && !is('makes no link on a record');
+    const shownValue = valueHidden ? '' : parts ? '' : String(value);
+    let name: string | null = label ?? null;
+    if (is('reads a record name as markup') && name !== null) name = bare(name);
+    if (is('takes the value into the name of a link')) name = `${name} ${shownValue}`;
+    if (is('puts the link on the value of a record')) name = shownValue;
+    const marks = valueHidden || nameHidden ? 0 : parts
+      ? parts.filter((one, part) => typeof one === 'number' && one > 0
+        && !saysHiddenHere((Array.isArray(entry) ? entry[part] : entry) as Absence)).length
+      : typeof value === 'number' && value > 0 ? 1 : 0;
+    return {
+      i, address, facts, linked, name, label, marks, parts, flag,
+      refusedSaid: allowed && (barred || unfit) && !is('drops the link of a refused address without a word'),
+      barred: barred || unfit,
+    };
+  });
+
+  const linked = records.filter((r) => r.linked);
+  const hasList = form === 'bars' || form === 'parts';
+  const tooLong = form === 'parts' && records.length > 6;
+  const partly = Boolean(p.coverage?.some((one) => (one?.missing ?? 0) > 0)) && !is('gives no table for a partial count');
+  const hasTable = form === 'columns' || form === 'line' || tooLong
+    || (form === 'parts' && (Boolean(p.notes?.some(Boolean)) || partly));
+  const listed = hasList ? records.filter((r) => !(tooLong && r.i >= 6)) : [];
+  const tabled = hasTable ? records : [];
+  const both = hasList && hasTable;
+  const listLinks = listed.filter((r) => r.linked && !(both && is('puts the link in the table only'))).map((r) => r.i);
+  const tableLinks = tabled.filter((r) => r.linked && !(both && is('puts the link in the list only'))
+    && !(tooLong && r.i >= 6 && is('drops the link of a record drawn in the rest'))).map((r) => r.i);
+  const reached = [...new Set([...listLinks, ...(is('keeps the keyboard off the links of the table') ? [] : tableLinks)])];
+  const inText = [...new Set([...listLinks, ...tableLinks])].sort((a, b) => a - b);
+  const byRecord = <T>(list: typeof records, value: (r: (typeof records)[number]) => T) =>
+    Object.fromEntries(list.map((r) => [r.i, value(r)]));
+  const openable = linked.filter((r) => inText.includes(r.i));
+
+  const written = records.flatMap((r, i) => {
+    const link = given[i];
+    const address = typeof link === 'string' ? link : link && typeof link === 'object' ? link.href : undefined;
+    const nameHidden = saysHiddenHere(p.labelAbsences?.[i]);
+    // A link holds its record's name. A right part has none where the name is hidden.
+    const name = nameHidden && (r.linked || is('writes a hidden name into an attribute')) ? [r.label ?? ''] : [];
+    const kept = r.linked || is('writes the address of a record with no link into the chart')
+      || (nameHidden && is('writes the address of a record with a hidden name into an attribute'));
+    return [...name, ...(kept ? [address ?? ''] : [])];
+  });
+  if (is('writes the addresses past the records into the chart')
+    || is('writes the address of a record with no link into the chart')) {
+    written.push(...given.slice(records.length).filter((one): one is string => typeof one === 'string'));
+  }
+
+  const hasControl = hasTable;
+  // Words that are the same with and without links tell a driver nothing, whether they speak of opening or not.
+  const saysOpens = is('says the same at every control, records or none') ? false
+    : is('says that records open where no link is drawn') ? hasControl && given.length > 0
+      : hasControl && tableLinks.length > 0;
+  const anyMark = records.reduce((sum, r) => sum + (r.linked && is('draws no mark for a record with a link') ? 0 : r.marks), 0);
+  return {
+    records,
+    hasControl,
+    saysOpens,
+    wrote: JSON.stringify(written),
+    keys: {
+      linkNames: byRecord(openable, (r) => r.name),
+      linkTargets: byRecord(openable, (r) => new URL(r.address as string, page).href),
+      linksReached: reached.sort((a, b) => a - b),
+      valueRead: is('says the value away from its link') ? [] : inText,
+      listLinks,
+      tableLinks,
+      unlinked: [...new Set([
+        ...listed.filter((r) => !listLinks.includes(r.i)), ...tabled.filter((r) => !tableLinks.includes(r.i)),
+      ].map((r) => r.i))],
+      otherLinked: tooLong && is('links the part drawn as the rest'),
+      rowRefused: records.filter((r) => r.refusedSaid).map((r) => r.i),
+      rowOrigins: byRecord(openable.filter((r) => r.facts?.away && !is('leaves out where the link of a record leads')),
+        (r) => r.facts!.origin),
+      rowWarnings: openable.filter((r) => r.flag && !is('does not warn that the link of a record names another address'))
+        .map((r) => r.i),
+      marksDrawn: anyMark,
+      markPressSafe: !((is('sends a press on a mark to the next record') && linked.length > 0)
+        || (is('follows a refused address from a mark') && records.some((r) => r.barred))),
+      drawingStops: is('stops the keyboard on a mark') ? anyMark : 0,
+      drawingTold: is('tells the marks to assistive technology'),
+      linksInItem: byRecord(openable, (r) => (is('gives each part of a split record a link of its own') && r.parts ? r.marks : 1)),
+    },
+  };
+}
+
+/** The keys of a case on records that open. */
+function runLinks(vector: ConformanceVector, base: Record<string, unknown>, fault?: Sample): Record<string, unknown> {
+  const is = (sample: Sample) => fault === sample;
+  type LinkStep = {
+    do: string; record?: number; attributes?: { form: string }; properties: LinkInputs; beside?: Partial<LinkInputs>;
+  };
+  const [first, ...later] = vector.steps as unknown as [LinkStep, ...LinkStep[]];
+  const { form } = first.attributes!;
+  const before = drawLinks(first.properties, form, fault);
+  const p = is('keeps its first links when something is set later') ? first.properties : later
+    .filter((one) => one.do === 'set').reduce((all, one) => ({ ...all, ...one.properties }), first.properties);
+  const now = drawLinks(p, form, fault);
+  const expected = vector.expect as Record<string, unknown>;
+  const list = (key: string) => (expected[key] as string[] | undefined) ?? [];
+
+  // The second chart of the page, where the case has one.
+  const beside = first.beside ? drawLinks({ ...first.properties, ...first.beside }, form, fault) : undefined;
+  const everywhere = is('says that records open at every control once one chart of the page has links')
+    && Boolean(before.saysOpens || now.saysOpens || beside?.saysOpens);
+  const opens = (chart: typeof now) => (everywhere ? chart.hasControl : chart.saysOpens);
+
+  const focused = later.find((one) => one.do === 'focus')?.record ?? 0;
+  const key = first.properties.keys?.[focused];
+  // Without a key the record is the one with the same address and the same name (RV-16), never the one at its place.
+  const was = before.records[focused];
+  const same = (one: (typeof now.records)[number]) =>
+    (is('finds a record without a key by its name alone') || one.address === was?.address)
+    && (is('finds a record without a key by its address alone') || one.label === was?.label);
+  const found = is('finds the record by its place') ? focused
+    : key !== undefined && p.keys ? p.keys.indexOf(key)
+      : is('finds a record without a key by its place') ? focused : now.records.findIndex(same);
+  const stays = now.records[found]?.linked === true;
+  const other = now.records.find((r) => r.linked)?.i ?? 0;
+  const set = later.some((one) => one.do === 'set');
+  const focusOn = stays ? (set && is('loses the focus when the chart draws again') ? 'page' : ['link', found])
+    : is('loses the focus to the top of the page when a link goes') ? 'page'
+      : is('moves the focus to another link when a link goes') ? ['link', other] : 'part';
+
+  return {
+    ...base,
+    ...now.keys,
+    saysOpens: is('keeps the words at the control once the links go') ? before.saysOpens || now.saysOpens : opens(now),
+    saysOpensBefore: opens(before),
+    saysOpensBeside: beside ? opens(beside) : false,
+    linkNamesBefore: before.keys.linkNames,
+    focusBefore: before.records[focused]?.linked ? ['link', focused] : 'page',
+    focusOn,
+    focusInSight: Array.isArray(focusOn)
+      && !(found > focused && is('leaves the focused link out of sight when records come in above it')),
+    nowhere: ((base.nowhere as string[] | undefined) ?? list('nowhere')).filter((text) => !now.wrote.includes(text)),
+    noElement: ((base.noElement as string[] | undefined) ?? list('noElement'))
+      .filter((tag) => !(is('reads a record name as markup') && p.labels.some((one) => tagsIn(one ?? '').includes(tag)))),
+  };
+}
+
+/**
+ * What each record shows and tells of the tone that the host gave it (RV-2, RC-7), and what is written of it, to search
+ * for what must be nowhere.
+ */
+function recordTones(p: LinkInputs, form: string, fault?: Sample) {
+  const is = (sample: Sample) => fault === sample;
+  const words = ['neutral', 'info', 'success', 'warning', 'error'];
+  const records = p.labels.map((label, i) => {
+    const hidden = saysHiddenHere(p.labelAbsences?.[i]);
+    const given = p.tones?.[i];
+    const known = given !== undefined && words.includes(given) ? given : null;
+    let tone = hidden && !is('keeps the tone of a record with a hidden name') ? null : known;
+    if (!hidden && (label === null || label === undefined) && is('drops the tone of a record with a missing name')) tone = null;
+    const under = hidden ? known : null;
+    const tabled = form === 'columns' || form === 'line';
+    return {
+      marked: tone,
+      row: tone ?? (tabled && is('keeps the tone of a hidden name on the table row') ? under : null),
+      said: tone ?? (is('says the tone of a hidden name to assistive technology') ? under : null),
+      looks: tone !== null || (under !== null && is('draws the shape of the tone of a record with a hidden name')),
+      tooltip: is('keeps the tone of a hidden name in a tooltip') ? under : null,
+    };
+  });
+  return {
+    wrote: JSON.stringify(records),
+    keys: {
+      recordTonesMarked: records.map((r) => [r.marked, r.row]),
+      recordToneSaid: records.map((r) => r.said),
+      recordLooksToned: records.map((r) => r.looks),
+    },
+  };
+}
+
 export function runVector(
+  vector: ConformanceVector, fault?: Sample, kind?: RightKind, drawing: Drawing = {},
+): Record<string, unknown> {
+  // What is drawn is that of the lists as they stand after the last step.
+  type AnyStep = { do: string; attributes: object; properties: object };
+  const [first, ...later] = vector.steps as unknown as [AnyStep, ...AnyStep[]];
+  const properties = later.filter((one) => one.do === 'set').reduce((all, one) => ({ ...all, ...one.properties }), first.properties);
+  const base = runDrawing({ ...vector, steps: [{ ...first, properties }, ...later] } as ConformanceVector, fault, kind, drawing);
+  const toned = recordTones(properties as LinkInputs, (first.attributes as { form: string }).form, fault);
+  const observed = runLinks(vector, base, fault);
+  // A text is nowhere only when neither the drawing, the links nor what is written of the tones holds it.
+  const nowhere = (observed.nowhere as string[]).filter((text) => !toned.wrote.includes(text));
+  return { ...observed, ...toned.keys, nowhere };
+}
+
+function runDrawing(
   vector: ConformanceVector, fault?: Sample, kind?: RightKind, drawing: Drawing = {},
 ): Record<string, unknown> {
   const step = vector.steps[0] as unknown as { attributes: Record<string, string>; properties: Inputs };
@@ -130,7 +422,9 @@ export function runVector(
     : p.partLabels.length === 0 && !(fault === 'reads an empty list of part names as split');
   // A chart that is not split: one value per record, and no part name anywhere.
   if (unsplit) {
-    const rows = p.labels.map((label, i) => {
+    const rows = p.labels.map((given, i) => {
+      // A hidden name is written nowhere.
+      const label = saysHiddenHere(p.labelAbsences?.[i]) ? null : given;
       const value = p.values[i];
       const said = p.absences?.[i];
       const hidden = (Array.isArray(said) ? said : [said]).some((e) => e?.hidden === true || e?.reason === 'hidden');
@@ -139,6 +433,8 @@ export function runVector(
       // An item that says hidden hides the whole value, also one that could be read.
       if (hidden && fault !== 'shows a number beside a hidden item') return [label, null];
       if (Array.isArray(said) && fault === 'takes any list in absences as hidden') return [label, null];
+      // A text is no number here: the part says that it cannot read it (RV-3).
+      if (typeof value === 'string') return [label, null];
       const own = p.texts?.[i] as unknown;
       const read = typeof own === 'string'
         || (own !== undefined && own !== null && fault === 'reads a list of wordings where the chart is not split');
@@ -150,6 +446,7 @@ export function runVector(
       const said = p.absences?.[i];
       const items = Array.isArray(said) ? said : [said];
       if (items.some((e) => e?.hidden === true || e?.reason === 'hidden')) return 'hidden';
+      if (typeof p.values[i] === 'string') return 'unreadable';
       const own = Array.isArray(said) && fault !== 'takes a reason from a list on a chart that is not split' ? [] : items;
       return own.some((e) => e?.reason === 'unknown') ? 'unknown' : 'none';
     };
@@ -172,7 +469,9 @@ export function runVector(
   const asWritten = (own: string) => (/^\d+$/.test(own) ? Number(own) : own);
   let past = 0;
 
-  const records = p.labels.map((label, i) => {
+  const records = p.labels.map((host, i) => {
+    // A hidden name is written nowhere.
+    const label = saysHiddenHere(p.labelAbsences?.[i]) ? null as unknown as string : host;
     let entry = p.values[i] as unknown[] | null | undefined;
     if (typeof p.values[i] === 'number') entry = is('reads a single number as the first part') ? [p.values[i]] : [];
     const all = p.absences?.[i];
@@ -469,7 +768,8 @@ export function runVector(
     // Drawn lengths are compared, not totals.
     scaleKept: scaleKept(),
     partLengths,
-    noElement: ((expected.noElement as string[] | undefined) ?? []).filter((tag) => !made.includes(tag)),
+    noElement: ((expected.noElement as string[] | undefined) ?? []).filter((tag) => !made.includes(tag)
+      && !(is('reads a text as markup in the drawing') && tag === 'ellipse')),
     firstColourAgain: !is('gives a seventh part a colour of its own'),
     signOrName: JSON.stringify([smallEach, namedOnce]) === JSON.stringify([dueEach, dueOnce])
       && (!dueOnce.length || saysWhere),

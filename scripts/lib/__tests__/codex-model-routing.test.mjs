@@ -91,6 +91,29 @@ describe('a child never trusts more bots than a parent pinned to no role Apps', 
     expect(seen).not.toContain('plateau-ledger');
   });
 
+  // A list from the settings can hold an entry that is no login. Joined, the child would split it into ones that are.
+  it.each([
+    ['a comma between ours and another', ['plateau-worker,made-up-bot'], '-nobody'],
+    ['a comma between two of ours', ['plateau-worker,plateau-reviewer'], '-nobody'],
+    ['a comma beside a plain entry', ['made-up-bot,plateau-worker', 'plateau-reviewer'], 'plateau-reviewer'],
+    ['a comma before the [bot] ending', ['made-up-bot,plateau-worker[bot]'], '-nobody'],
+    ['a space', ['plateau-worker made-up-bot', 'web-everything'], 'web-everything'],
+    ['empty and blank entries', ['', '  ', 'plateau-merger'], 'plateau-merger'],
+  ])('an entry that is not one plain login is left out, never split: %s', (_what, botLogins, handed) => {
+    const read = () => ({ delivery: { botLogins } });
+    const child = pinnedBotLoginsEnv({ WE_DELIVERY_IDENTITY: 'none' }, { read });
+    expect(child).toEqual({ WE_DELIVERY_BOT_LOGINS: handed });
+    const real = (logins) => logins.filter((login) => !login.startsWith('-')).sort();
+    const ours = readBotLogins({ env: { WE_DELIVERY_IDENTITY: 'none' }, read }).filter((l) => handed.split(',').includes(l));
+    expect(real(readBotLogins({ env: child, read }))).toEqual(ours.sort());
+  });
+
+  it('a pin only the process has: a configured list is cut and handed on just the same', () => {
+    vi.stubEnv('WE_DELIVERY_IDENTITY', 'none');
+    const read = () => ({ delivery: { botLogins: ['plateau-worker[bot]', 'made-up-bot', 'web-everything,made-up-bot'] } });
+    expect(pinnedBotLoginsEnv({}, { read })).toEqual({ WE_DELIVERY_BOT_LOGINS: 'plateau-worker,plateau-worker[bot]' });
+  });
+
   it('the pin itself is not handed on when asked for by name', () => {
     const child = codexStartEnv({ WE_DELIVERY_IDENTITY: 'none', WE_CODEX_PASS_ENV: 'WE_DELIVERY_IDENTITY' });
     expect(child).not.toHaveProperty('WE_DELIVERY_IDENTITY');

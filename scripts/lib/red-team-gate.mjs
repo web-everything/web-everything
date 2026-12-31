@@ -55,7 +55,7 @@ const FINDING_RE = /^(\d+)\. \[(\*\*confirmed\*\*|not confirmed|unverifiable)\] 
 // Any line that LOOKS like a finding (leading whitespace, any case, loose punctuation). Used only to key the result
 // digest, never to decide what blocks: a line the strict FINDING_RE skips still changes the digest.
 // Include repeated/mixed Markdown emphasis; a closing underscore is a word character, so also allow it at the boundary.
-const FINDING_SHAPED_RE = /^\s*\d+\s*[.)]\s*\[\s*[*_]*\s*(?:confirmed|not confirmed|unverifiable)(?:\b|_)/i;
+const FINDING_SHAPED_RE = /^\s*\d+\s*[.)]\s*\[\s*(?:[*_]+\s*)?(?:confirmed|not confirmed|unverifiable)(?:\b|_)/i;
 const SUB_RE = /^ {3}- (Scenario|Re-check): (.*)$/;
 /**
  * The sub-lines of `renderRedTeamComment` that the strict readers accept, and no other. `Security class:` is left out on
@@ -63,13 +63,108 @@ const SUB_RE = /^ {3}- (Scenario|Re-check): (.*)$/;
  */
 export const RED_TEAM_SUB_LINES = Object.freeze([
   /^ {3}- (?:Scenario|Re-check|Files read): [^\r\n]*$/,
-  /^ {3}- Class: [^\r\n]+? → (?:fix-now|defer-card)(?: \(basis: [^\r\n]*\))?$/,
+  // A class holds no arrow, so each line has one place to split.
+  /^ {3}- Class: [^\r\n→]+ → (?:fix-now|defer-card)(?: \(basis: [^\r\n]*\))?$/,
   /^ {3}- Also class: [a-z-]+(?:, [a-z-]+)*$/,
   /^ {3}- Security: (?:possible|none)$/,
 ]);
 export const isRedTeamSubLine = line => RED_TEAM_SUB_LINES.some(re => re.test(line));
+
+/** The sub-lines of one finding in the order the writer puts them, each at most once. */
+const WRITER_SUB_ORDER = Object.freeze([
+  RED_TEAM_SUB_LINES[1], RED_TEAM_SUB_LINES[2], /^ {3}- Security class: security-reachable-today$/, RED_TEAM_SUB_LINES[3],
+  /^ {3}- Scenario: [^\r\n]*$/, /^ {3}- Re-check: [^\r\n]*$/, /^ {3}- Files read: [^\r\n]*$/,
+]);
+/** Captures: the head's short sha, the second check's status, the recorded verdict. */
+const WRITER_HEAD_LINE_RE = /^Advisory only: this comment changes no label itself; the red-team gate \(setting `redTeam\.confirmedBreaks`\) sends a confirmed broken break back to the fixer\. Head `([0-9a-f]{12})` · red team [^\s`/]+\/[^\s`]+(?: · re-check (ok|pending|not-needed|error))? · recorded verdict `(accept|changes|needs-human|null)`\.$/;
+const WRITER_FILES_READ_RE = /^ {3}- Files read: (?!none$)[\w./@+-]+(?:, [\w./@+-]+)*$/;
+
+/** A repository-relative path: the one shape of a file named as read, for the writer, a stored row and a comment. */
+export const isRepoPath = p => typeof p === 'string' && /^[\w./@+-]+$/.test(p)
+  && !p.split('/').some(part => !part || part === '.' || part === '..' || part === '.git' || part.startsWith('--'));
+const filesReadOf = line => (WRITER_FILES_READ_RE.test(line) ? line.slice('   - Files read: '.length).split(', ') : null);
+
+/**
+ * All sub-lines of a `not confirmed` finding, the only kind a "no" can rest on: its class with a basis, a "none" for
+ * security, the scenario, a refutation and at least one file read. Only `Also class` may be absent, and it names only
+ * known classes. One check per line, in order, so the time grows with the length of the text and no faster.
+ */
+const CLASS_NAMES = FINDING_CLASSES.join('|');
+const REFUTED_CLASS_LINE_RE = new RegExp(`^ {3}- Class: (?:${CLASS_NAMES}) → (?:fix-now|defer-card) \\(basis: ([^\\n]*)\\)$`);
+const REFUTED_ALSO_LINE_RE = new RegExp(`^ {3}- Also class: (?:${CLASS_NAMES})(?:, (?:${CLASS_NAMES}))*$`);
+const SCENARIO_START = '   - Scenario: ';
+function isRefutedSubLines(subs) {
+  const [classLine, ...rest] = subs;
+  if (REFUTED_ALSO_LINE_RE.test(rest[0] ?? '')) rest.shift();
+  const [security, scenario, recheck, files] = rest;
+  return rest.length === 4 && /\S/.test(REFUTED_CLASS_LINE_RE.exec(classLine ?? '')?.[1] ?? '')
+    && security === '   - Security: none'
+    && scenario.startsWith(SCENARIO_START) && /\S/.test(scenario.slice(SCENARIO_START.length))
+    && recheck === '   - Re-check: relevant code refutes claim' && filesReadOf(files) !== null;
+}
+/** The longest comment GitHub accepts; a longer body was not posted as one. */
+const COMMENT_LIMIT = 65_536;
+
+/** Reads a comment in the writer's line order, or null: a missing, added, repeated, moved or shortened line. PURE. */
+function writerShape(body) {
+  const lines = String(body ?? '').replace(/\r\n/g, '\n').replace(/(?<!\n)\n+$/, '').split('\n');
+  const marker = MARKER_RE.exec(lines[0]);
+  const head = WRITER_HEAD_LINE_RE.exec(lines[3] ?? '');
+  if (!marker || lines[0] !== redTeamMarker(marker[1], marker[2]) || lines[2] !== '' || lines[4] !== ''
+    || !head) return null;
+  let count = 0, confirmed = 0, next = 0;
+  const refuted = [];
+  let subLines = null;
+  const found = lines.length > 6;
+  for (const line of found ? lines.slice(5, -2) : []) {
+    const f = FINDING_RE.exec(line);
+    if (f) {
+      if (Number(f[1]) !== ++count) return null;
+      if (f[2] === RED_TEAM_CONFIRMED_TAG) confirmed += 1;
+      subLines = f[2] === RED_TEAM_UNCONFIRMED_TAG ? [] : null;
+      if (subLines) refuted.push(subLines);
+      next = 0;
+      continue;
+    }
+    const at = WRITER_SUB_ORDER.findIndex((re, i) => i >= next && re.test(line));
+    if (!count || at < 0) return null;
+    subLines?.push(line);
+    next = at + 1;
+  }
+  const heading = count ? `${count} possible break(s), ${confirmed} confirmed by Claude's re-check` : 'no break found';
+  if (lines[1] !== `### Post-accept red team — ${heading}`) return null;
+  // The writer can say "not confirmed" only with files read, and always emits that evidence for the finding, each a
+  // repository-relative path.
+  if (refuted.some(subs => !subs.some(line => filesReadOf(line)?.every(isRepoPath)))) return null;
+  const shape = { rev: marker[2], head, count, confirmed, refuted };
+  if (!found) return lines.length === 6 && lines[5] === 'The red team tried to break this change and reported nothing.' ? shape : null;
+  return count > 0 && lines.at(-2) === '' && lines.at(-1) === "A confirmed break is recorded as a miss for the accepting review and for the builder's model." ? shape : null;
+}
+
+/** Is this body, from its first line to its last, laid out as `renderRedTeamComment` writes it? PURE. */
+export function isWriterRedTeamComment(body) {
+  return writerShape(body) !== null;
+}
+
+/**
+ * The only red-team comment a "no" may be read from: the writer's layout, whole and agreeing with itself. The head line
+ * names the marker's head; the second check is named exactly when there are findings, and a ruled finding needs one
+ * that ran; with nothing confirmed the verdict is `accept`; every `not confirmed` finding has all its sub-lines. PURE.
+ */
+export function isWholeRedTeamComment(body) {
+  if (String(body ?? '').length > COMMENT_LIMIT) return false;
+  const shape = writerShape(body);
+  if (!shape) return false;
+  const { rev, head: [, shown, recheck, verdict], count, confirmed, refuted } = shape;
+  return shown === rev.slice(0, 12) && (recheck !== undefined) === count > 0
+    && ((confirmed === 0 && refuted.length === 0) || recheck === 'ok')
+    && (confirmed > 0 || verdict === 'accept')
+    && refuted.every(isRefutedSubLines);
+}
 // The reason excludes every control and line/paragraph separator, so a line other readers split never counts as one.
-const POLICY_CLEAR_LINE_RE = /^Red team not required on this head: [^\p{Cc}\p{Zl}\p{Zp}]*[^\s\p{Cc}][^\p{Cc}\p{Zl}\p{Zp}]*$/u;
+// It must say something; that is asked separately, so each test is one pass over the line.
+const POLICY_CLEAR_LINE_RE = /^Red team not required on this head: ([^\p{Cc}\p{Zl}\p{Zp}]*)$/u;
+const isPolicyClearLine = line => /[^\s\p{Cc}]/u.test(POLICY_CLEAR_LINE_RE.exec(line)?.[1] ?? '');
 // Any reviewed-sha marker the shared parser reads (full or abbreviated, any case), and a case variant of the marker
 // name too: only used to SUPERSEDE a ruling, where reading more holds more.
 const REVIEWED_SHA_ANY_RE = new RegExp(`<!--\\s*${REVIEWED_SHA_MARKER}:\\s*([0-9a-f]{7,40})\\s*-->`, 'gi');
@@ -114,7 +209,7 @@ export function parseRedTeamComment(body) {
     }
     const also = /^ {3}- Also class: ([a-z-]+(?:, [a-z-]+)*)$/.exec(line);
     if (also && findings.length) findings.at(-1).alsoClasses = also[1].split(', ').filter(c => FINDING_CLASSES.includes(c));
-    const classification = /^ {3}- Class: (.*?) → (?:fix-now|defer-card)(?: \(basis: (.*)\))?$/.exec(line);
+    const classification = /^ {3}- Class: ([^→]*) → (?:fix-now|defer-card)(?: \(basis: (.*)\))?$/.exec(line);
     if (classification && findings.length) {
       findings.at(-1).findingClass = classification[1].trim();
       if (classification[2] !== undefined) findings.at(-1).classBasis = classification[2].trim();
@@ -139,7 +234,7 @@ export function parseRedTeamComment(body) {
   // finding or non-canonical marker fails closed.
   const lines = text.split('\n').filter(line => line.trim());
   const policyClear = !findings.length && !shapedLines.length && /^[0-9a-f]{40}$/.test(parsed.rev) && lines.length === 2
-    && lines[0] === redTeamMarker(parsed.pr, parsed.rev) && POLICY_CLEAR_LINE_RE.test(lines[1]);
+    && lines[0] === redTeamMarker(parsed.pr, parsed.rev) && isPolicyClearLine(lines[1]);
   Object.defineProperty(parsed, 'policyClear', { value: policyClear, enumerable: false });
   return parsed;
 }
@@ -820,6 +915,9 @@ export function projectedBreakKeys(keys) {
     return JSON.stringify([category, file, line, summary]); }).sort();
 }
 
+/** A stored findings list that can be read whole: a list of objects. PURE. */
+export const isFindingList = v => Array.isArray(v) && Array.from(v).every(f => f !== null && typeof f === 'object' && !Array.isArray(f));
+
 /**
  * SHARED NORMALIZER, stored side: the confirmed breaks of stored findings (seat row or result), each reduced to the
  * fields a posted comment shows (category, impact, file, line, summary, scenario, class, classBasis, extra classes,
@@ -866,7 +964,8 @@ export function redTeamHoldDecision({ comments, pr, head, sealed } = {}) {
   // An unsealed result the seat posted itself: its stored (projected) findings, through the SAME normalizer the publisher
   // seals with, then compared with the posted comment under the projection mask (the fields the projection keeps).
   if (sealed.findings !== undefined) {
-    if (!Array.isArray(sealed.findings)) return { held: true, reason: 'stored red-team evidence is unreadable' };
+    // An entry that is no object cannot be read, so the list is never read as holding no break.
+    if (!isFindingList(sealed.findings)) return { held: true, reason: 'stored red-team evidence is unreadable' };
     const stored = projectedBreakKeys(sealedBreakKeys(sealed.findings));
     if (!stored.length) return { held: false, reason: null };
     const { posted, keys } = redTeamBreaksAgree({ comments, pr, head, breaks: [] });

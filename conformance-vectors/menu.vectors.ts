@@ -158,8 +158,12 @@ export const menuSuite: ConformanceVectorSuite = {
     // MN-4 Move.
     one('the-arrows-go-round', [
       menu(), tab, key('ArrowDown'), key('ArrowDown'), read('focused'), key('ArrowDown'), read('focused'),
-      key('ArrowDown'), read('focused'), key('ArrowUp'), read('focused'),
-    ], { readings: [{ focused: 'copy' }, { focused: 'delete' }, { focused: 'edit' }, { focused: 'delete' }] }),
+      key('ArrowDown'), read('focused'), key('ArrowUp'), read('focused'), key('ArrowUp'), read('focused'),
+    ], {
+      readings: [
+        { focused: 'copy' }, { focused: 'delete' }, { focused: 'edit' }, { focused: 'delete' }, { focused: 'copy' },
+      ],
+    }),
     one('home-and-end', [
       menu(), tab, key('ArrowDown'), key('ArrowDown'), key('End'), read('focused'), key('Home'), read('focused'),
     ], { readings: [{ focused: 'delete' }, { focused: 'edit' }] }),
@@ -199,6 +203,10 @@ export const menuSuite: ConformanceVectorSuite = {
     one('space-on-a-link', [menu({}, [edit, help]), tab, key('ArrowUp'), key(' ')], {
       followed: ['help'], clicks: ['help'], atClick: [{ shown: false, focused: 'button' }], shown: false,
       focused: 'button',
+    }),
+    one('a-press-on-a-link', [menu({}, [edit, help]), tab, press('button'), read('shown'), press('help')], {
+      readings: [{ shown: true }], followed: ['help'], clicks: ['help'], atClick: [{ shown: false, focused: 'button' }],
+      shown: false, focused: 'button',
     }),
     one('a-link-in-a-new-tab', [menu({}, [edit, help]), press('button'), press('help', 'Control')], {
       followed: ['help in a new tab'], clicks: ['help'],

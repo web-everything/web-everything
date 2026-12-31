@@ -58,6 +58,7 @@ import { fileURLToPath } from 'node:url';
 
 import { execFileSyncThrottled } from '../lib/gh-throttle.mjs';
 import { readSharedOpenPrs } from '../lib/pr-snapshot.mjs';
+import { parsedGh, readableRows, withListedCommentAccountsPerPr } from '../lib/comment-accounts.mjs';
 import { createGhProvider } from '../lib/review-label-provider.mjs';
 import {
   ADVISORY_LABELS, ADVISORY_LABEL_META, labelNames, latestAdvisory, planAdvisoryRepairLabels, planAdvisoryStaleLabels,
@@ -90,16 +91,18 @@ export function carriesAdvisoryLabel(pr) {
  * @returns {Array<object>}
  */
 export function defaultListPrs({ exec = execFileSyncThrottled, repo = null } = {}) {
+  // A PR whose comment accounts cannot be read is left out, here for every pass that lists through this reader.
+  const numbered = (rows) => readableRows(withListedCommentAccountsPerPr(rows, { gh: parsedGh(exec) }), { pass: 'advisory-label list' });
   // #gh-graphql-budget — read the host-shared open-PR snapshot (one right-sized list per repo per TTL for the
   // whole fleet) instead of a private `gh pr list`; null = not applicable (tests, cwd repo) → the direct read below.
-  if (exec === execFileSyncThrottled) { const shared = readSharedOpenPrs({ repo, fields: 'number,labels,headRefOid,comments' }); if (shared) return shared; }
+  if (exec === execFileSyncThrottled) { const shared = readSharedOpenPrs({ repo, fields: 'number,labels,headRefOid,comments' }); if (shared) return numbered(shared); }
   const argv = ['pr', 'list', '--state', 'open', '--limit', String(PR_LIST_LIMIT),
     '--json', 'number,labels,headRefOid,comments'];
   if (repo) argv.push('--repo', repo);
   // #x5n4zn3 — was bare (no timeout).
   const out = exec('gh', argv, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024, timeout: resolveChildTimeoutMs(), killSignal: 'SIGKILL' });
   const parsed = JSON.parse(String(out || '[]'));
-  return Array.isArray(parsed) ? parsed : [];
+  return Array.isArray(parsed) ? numbered(parsed) : [];
 }
 
 /** `gh pr list --json comments` returns at most this many comments per PR (the oldest ones). */

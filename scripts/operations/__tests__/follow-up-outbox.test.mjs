@@ -2,7 +2,7 @@
 // The follow-up filings owed: written before the accept, claimed by one, removed only when the card is there. Every
 // process here is made up: the start-time and liveness probes are injected.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -16,7 +16,7 @@ import { createRegistry } from '../registry.mjs';
 import { createMemoryRunStore } from '../run-store.mjs';
 import { judgeOutcome } from '../cli-adapter.mjs';
 import { REVIEW_EFFECTS, reviewPrOperation } from '../review-pr.mjs';
-import { createReviewPassPrReader, findFiledRoundCardsCard, runReviewLoopOnce } from '../review-loop-cli.mjs';
+import { createCliRunStore, createReviewPassPrReader, findFiledRoundCardsCard, runReviewLoopOnce } from '../review-loop-cli.mjs';
 import { runLandPreventionCardCli } from '../land-prevention-card.mjs';
 import { spawnPreventionLandingJob } from '../../lib/prevention-landing-job.mjs';
 
@@ -116,7 +116,7 @@ describe('a claim is fenced by its token', () => {
     open(200).handOver(key, 77, second.token);
     expect(stored().claim.pid).toBe(200);
     open(200).handOver(key, 42, second.token);
-    expect(stored().claim).toEqual({ pid: 42, start: 'start-job', token: second.token });
+    expect(stored().claim).toEqual({ pid: 42, start: 'start-job', token: second.token, at: expect.any(String) });
   });
 
   it('a process that does not hold the claim hands nothing over, even with its token', () => {
@@ -183,7 +183,7 @@ describe('what the outbox promises', () => {
 
 /** One start of the loop over a shared run store and record folder, as process `pid`. */
 async function loop({ store, fileItem, pid = 100, id = 'review-pr-o1', resume = null, outbox = open(pid), label, publishNeedsYou = vi.fn(), findHeld = () => [], answer = null, failing = null, first = BLOCKING,
-  findFiled = () => null, thread = () => ({ headRefOid: head, comments: [] }), log = () => {}, pr = 1234, extra = {} }) {
+  findFiled = () => null, thread = () => ({ headRefOid: head, comments: [] }), log = () => {}, pr = 1234, extra = {}, readResumePr }) {
   const declaration = reviewPrOperation({ readPr: input => ({ ...reader()(input), ...extra }), minNonClaudeSeats: 0 });
   const registry = createRegistry();
   registry.register(declaration);
@@ -198,7 +198,7 @@ async function loop({ store, fileItem, pid = 100, id = 'review-pr-o1', resume = 
       return { ok: true };
     }])),
     makeJudge: () => async () => judgeOutcome(calls++ === 0 ? first : CLEAN, {}),
-    findFiledRoundCards: findFiled, findHeldRoundFindings: findHeld, findFiledPrevention: () => null, readAcceptancePr: thread,
+    findFiledRoundCards: findFiled, findHeldRoundFindings: findHeld, findFiledPrevention: () => null, ...(thread ? { readAcceptancePr: thread } : { readResumePr }),
     advisorySettings: () => ({ value: { mode: 'off' } }), recordAdvisoryLoops: () => null, recordAdvisoryRating: () => null,
     advisoryLog: log });
   return { out, seen, publishNeedsYou };
@@ -306,8 +306,9 @@ describe('the record through the loop', () => {
     expect(records()[0].keys).toHaveLength(1);
     processes = new Map([[300, 'start-c']]);
     const fileItem = filed();
+    const { keys } = records()[0];
     await restart({ store, fileItem, resume: 'review-pr-o1',
-      findHeld: () => [{ num: '1', path: 'backlog/1-other.md', queued: false, identities: records()[0]?.keys ?? [] }] });
+      findHeld: () => [{ num: '1', path: 'backlog/1-other.md', queued: false, identities: keys }] });
     expect(fileItem).not.toHaveBeenCalled();
     expect(records()).toEqual([]);
   });
@@ -328,7 +329,7 @@ describe('the record through the loop', () => {
     processes.set(2001, 'start-job');
     const fileItem = queued(2001);
     await loop({ store: createMemoryRunStore(), fileItem });
-    expect(records()[0].claim).toEqual({ pid: 2001, start: 'start-job', token: expect.any(String) });
+    expect(records()[0].claim).toEqual({ pid: 2001, start: 'start-job', token: expect.any(String), at: expect.any(String) });
     expect(fileItem.mock.calls[0][0].outboxToken).toBe(records()[0].claim.token);
   });
 
@@ -394,7 +395,8 @@ describe('the record through the loop', () => {
     });
     await restart({ store, fileItem, resume: 'review-pr-other' });
     expect(fileItem).toHaveBeenCalledTimes(1);
-    expect(store.read('review-pr-o1').input).toMatchObject({ savedMeanwhile: true, roundCardsParts: [expect.objectContaining({ path: 'backlog/x-1.md' })] });
+    expect(store.read('review-pr-o1').input.savedMeanwhile).toBe(true);
+    expect(open().kept('review-pr-o1')).toEqual([expect.objectContaining({ path: 'backlog/x-1.md' })]);
   });
 
   it('an answer that shows neither a card nor a job leaves a spent record', async () => {
@@ -481,7 +483,9 @@ describe('a queued receipt kept before the outbox', () => {
     await loop({ store, fileItem: queued(2001), outbox: createFileOutbox(join(root, 'before'), probes(100)) });
     const run = store.read('review-pr-o1');
     const strip = ({ owed, ...receipt }) => receipt;
-    store.write({ ...run, input: { ...run.input, roundCardsFiling: strip(run.input.roundCardsFiling), roundCardsParts: run.input.roundCardsParts.map(strip) } });
+    // The older code kept the receipts of the parts on the run.
+    const parts = createFileOutbox(join(root, 'before'), probes(100)).kept('review-pr-o1');
+    store.write({ ...run, input: { ...run.input, roundCardsFiling: strip(run.input.roundCardsFiling), roundCardsParts: parts.map(strip) } });
     return store;
   };
 
@@ -509,7 +513,7 @@ describe('a start that files for an earlier run', () => {
     await restart({ store, fileItem, id: 'review-pr-o2', first: CLEAN, pr });
     expect(fileItem).toHaveBeenCalledTimes(1);
     expect(sunk.map(s => [s.runId, Number(s.pr)])).toEqual([['review-pr-o2', pr]]);
-    expect(plain.read('review-pr-o1').input.roundCardsParts).toHaveLength(1);
+    expect(open().kept('review-pr-o1')).toHaveLength(1);
   });
 });
 
@@ -541,6 +545,70 @@ describe('a refused claim counts only the job that holds it', () => {
     expect(other.seen).not.toContain(REVIEW_EFFECTS.LABEL);
   });
 
+  /** A job for two findings dies; `pid` takes the claim and has started no job yet while `during` runs. */
+  const whileReplacing = async (pid, during) => {
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0');
+    const store = createMemoryRunStore();
+    const two = { summary: 'two findings', findings: [BLOCKING.findings[0], { ...BLOCKING.findings[0], line: 40 }] };
+    processes.set(2001, 'start-job');
+    await loop({ store, extra, first: two, fileItem: queued(2001), failing: REVIEW_EFFECTS.LABEL });
+    processes = new Map([[pid, 'start-b'], [300, 'start-c']]);
+    let release, entered;
+    const gate = new Promise(resolve => { release = resolve; });
+    const started = new Promise(resolve => { entered = resolve; });
+    const replacement = loop({ store, extra, first: two, pid, id: 'review-pr-o2',
+      fileItem: vi.fn(async () => { entered(); await gate; return { code: 1, lines: ['lane pool exhausted'] }; }) });
+    await started;
+    const got = await during(store);
+    release();
+    await replacement;
+    return got;
+  };
+
+  it('a dead job\'s receipt covers no part of a smaller set while the replacement has started no job', async () => {
+    const fileItem = vi.fn(async () => ({ code: 1, lines: ['lane pool exhausted'] }));
+    const { seen } = await whileReplacing(200, store => loop({ store, extra, pid: 300, id: 'review-pr-o3', fileItem }));
+    expect(seen).not.toContain(REVIEW_EFFECTS.LABEL);
+  });
+
+  it('a process number used again by the replacement does not revive the dead job\'s receipt', async () => {
+    const fileItem = filed();
+    const { seen, out } = await whileReplacing(2001, store => loop({ store, extra, pid: 300, id: 'review-pr-o3', fileItem,
+      first: { summary: 'two findings', findings: [BLOCKING.findings[0], { ...BLOCKING.findings[0], line: 40 }] } }));
+    expect(out.lines.join('\n')).toContain('another start is filing this card');
+    expect(seen).not.toContain(REVIEW_EFFECTS.LABEL);
+  });
+
+  it('a queued card whose job is not at work is no card to accept on', async () => {
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0');
+    const { seen } = await loop({ store: createMemoryRunStore(), extra, fileItem: queued(2001) });
+    expect(seen).not.toContain(REVIEW_EFFECTS.LABEL);
+  });
+
+  it('a job that has already finished with its card is one', async () => {
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0');
+    const fileItem = vi.fn(async (input) => {
+      const at = outboxAt(input.outbox, probes(2001));
+      at.outbox.carded(at.key, { path: 'backlog/x-1.md' });
+      return { code: 0, lines: [JSON.stringify({ queued: true, handle: 'pid:2001' })] };
+    });
+    const { seen } = await loop({ store: createMemoryRunStore(), extra, fileItem });
+    expect(seen).toContain(REVIEW_EFFECTS.LABEL);
+  });
+
+  it.each([['after the accept', {}], ['before the accept', extra]])('what was saved on the run during a filing %s is kept', async (_name, more) => {
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', more === extra ? '0' : '1');
+    const store = createMemoryRunStore();
+    const fileItem = vi.fn(async () => {
+      const run = store.read('review-pr-o1');
+      store.write({ ...run, input: { ...run.input, savedMeanwhile: true } });
+      return { code: 0, lines: [JSON.stringify({ verdict: { rel: 'backlog/x-1.md' } })] };
+    });
+    await loop({ store, extra: more, fileItem });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(store.read('review-pr-o1').input.savedMeanwhile).toBe(true);
+  });
+
   it('after an accept, a claim with no started job leaves the card owed, not queued', async () => {
     processes.set(200, 'start-b');
     const real = open(100);
@@ -553,7 +621,271 @@ describe('a refused claim counts only the job that holds it', () => {
   });
 });
 
+describe('two starts left a receipt for the same findings', () => {
+  it('the receipt of the job that holds the claim counts, not the dead one found first', async () => {
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0');
+    const extra = { roundBudget: 3, reviewRound: 4 };
+    const store = createMemoryRunStore();
+    processes.set(2001, 'start-job');
+    await loop({ store, extra, fileItem: queued(2001), failing: REVIEW_EFFECTS.LABEL });
+    processes = new Map([[200, 'start-b'], [2002, 'start-job2']]);
+    await loop({ store, extra, pid: 200, id: 'review-pr-o2', fileItem: queued(2002), failing: REVIEW_EFFECTS.LABEL });
+    expect(records()).toMatchObject([{ claim: { pid: 2002 } }]);
+    processes = new Map([[300, 'start-c'], [2002, 'start-job2']]);
+    const fileItem = filed();
+    const { out, seen } = await loop({ store, extra, pid: 300, id: 'review-pr-o3', fileItem });
+    expect(out.lines.join('\n')).not.toContain('another start is filing this card');
+    expect(seen).toContain(REVIEW_EFFECTS.LABEL);
+    expect(fileItem).not.toHaveBeenCalled();
+  });
+});
+
+describe('a debt over several findings is never paid by some of them', () => {
+  const two = { summary: 'two findings', findings: [BLOCKING.findings[0], { ...BLOCKING.findings[0], line: 40 }] };
+  /** One record over A and B, named by two later runs that each raised only one of them. */
+  const split = async (runs, marks = {}) => {
+    const store = createMemoryRunStore();
+    await loop({ store, fileItem: filed(), first: two, outbox: { ...open(100), claim: () => { throw new Error('killed'); } } });
+    const done = store.read('review-pr-o1');
+    const [{ key, ...record }] = open().list().records;
+    const only = (id, i) => store.write({ ...done, id, verdict: { ...done.verdict, followUps: [done.verdict.followUps[i]] } });
+    only('review-pr-a', 0);
+    only('review-pr-b', 1);
+    store.write({ ...done, id: 'review-pr-other', verdict: { ...done.verdict, followUps: [] } });
+    writeFileSync(join(dir, `${key}.json`), JSON.stringify({ ...record, runs, ...marks }));
+    processes = new Map([[300, 'start-c']]);
+    return { store, keys: record.keys };
+  };
+
+  it('a debt that was given up stays given up under its new name', async () => {
+    const { store, keys } = await split(['review-pr-a', 'review-pr-gone'], { tries: 3, spent: true });
+    const fileItem = filed();
+    const publishNeedsYou = vi.fn();
+    for (let i = 0; i < 3; i += 1) await restart({ store, fileItem, resume: 'review-pr-other', publishNeedsYou });
+    expect(fileItem).not.toHaveBeenCalled();
+    // One alert for each of the two debts it became, however many starts follow.
+    expect(publishNeedsYou).toHaveBeenCalledTimes(2);
+    expect(records().map(r => [r.keys, r.spent, r.tries]).sort()).toEqual([[[keys[0]], true, 3], [[keys[1]], true, 3]].sort());
+  });
+
+  it('a debt that no run can rebuild takes its marks along into the record that already stands for it', async () => {
+    const { store } = await split(['review-pr-gone']);
+    const [{ key, ...before }] = open().list().records;
+    const refused = vi.fn(() => { throw new Error('not taken'); });
+    // Written first without marks: the record of what no run can rebuild.
+    open(300).owe({ ...ident, part: `${before.part}~${before.keys.join(',')}`, keys: before.keys }, 'review-pr-gone');
+    writeFileSync(join(dir, `${key}.json`), JSON.stringify({ ...before, runs: ['review-pr-gone', 'review-pr-other'], tries: 3, spent: true }));
+    const fileItem = filed();
+    await restart({ store, fileItem, resume: 'review-pr-other', publishNeedsYou: refused });
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(records()).toMatchObject([{ part: `${before.part}~${before.keys.join(',')}`, spent: true, tries: 3, runs: ['review-pr-gone', 'review-pr-other'] }]);
+  });
+
+  it('a debt that joins one with its tries used up is not tried again', async () => {
+    const { store } = await split(['review-pr-a', 'review-pr-gone'], { tries: 3 });
+    const [{ key, ...before }] = open().list().records;
+    const publishNeedsYou = vi.fn();
+    await restart({ store, fileItem: filed(), resume: 'review-pr-other', publishNeedsYou: vi.fn(() => { throw new Error('not taken'); }) });
+    expect(records()).toHaveLength(2);
+    // The old debt again, with no try yet, beside the two used up ones.
+    writeFileSync(join(dir, `${key}.json`), JSON.stringify({ ...before, tries: 0 }));
+    const fileItem = filed();
+    // The claim of a debt from a used-up round budget has no limit of its own, so it must not come to one.
+    const real = open(300);
+    const claim = vi.fn((ident, runId) => real.claim(ident, runId));
+    for (let i = 0; i < 3; i += 1) await restart({ store, fileItem, resume: 'review-pr-other', publishNeedsYou, outbox: { ...real, claim } });
+    expect(claim).not.toHaveBeenCalled();
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(publishNeedsYou).toHaveBeenCalledTimes(2);
+    expect(records().map(r => r.tries)).toEqual([3, 3]);
+  });
+
+  it('a debt with its tries used up that joins one still to come in the same start is not tried there', async () => {
+    const { store } = await split(['review-pr-a', 'review-pr-gone'], { tries: 3 });
+    const [{ key, ...before }] = open().list().records;
+    await restart({ store, fileItem: filed(), resume: 'review-pr-other', publishNeedsYou: vi.fn(() => { throw new Error('not taken'); }) });
+    // The two debts it became, with no try yet and younger, and the used up one again: its turn is first.
+    for (const { key: name, ...r } of open().list().records) {
+      writeFileSync(join(dir, `${name}.json`), JSON.stringify({ ...r, tries: 0, at: new Date(Date.parse(before.at) + 1000).toISOString() }));
+    }
+    writeFileSync(join(dir, `${key}.json`), JSON.stringify(before));
+    rmSync(join(dir, 'look.cursor'), { force: true });
+    const fileItem = filed();
+    const real = open(300);
+    const claim = vi.fn((ident, runId) => real.claim(ident, runId));
+    await restart({ store, fileItem, resume: 'review-pr-other', publishNeedsYou: vi.fn(), outbox: { ...real, claim } });
+    expect(claim).not.toHaveBeenCalled();
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(records().map(r => r.tries)).toEqual([3, 3]);
+  });
+
+  it('findings that need several cards by now all get one, a card at each start', async () => {
+    const { store } = await split(['review-pr-a']);
+    const [{ key, ...record }] = open().list().records;
+    const done = store.read('review-pr-a');
+    const long = Array.from({ length: 60 }, (_, i) => ({ ...done.verdict.followUps[0], line: 100 + i, summary: `${i} ${'long words '.repeat(28)}` }));
+    store.write({ ...done, verdict: { ...done.verdict, followUps: long.slice(0, 30) } });
+    store.write({ ...done, id: 'review-pr-b', verdict: { ...done.verdict, followUps: long.slice(30) } });
+    const keys = roundCardsFindingKeys(long);
+    writeFileSync(join(dir, `${key}.json`), JSON.stringify({ ...record, runs: ['review-pr-a', 'review-pr-b'], keys }));
+    const fileItem = filed();
+    await recover(store, fileItem);
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(records().length).toBeGreaterThan(0);
+    for (let i = 0; i < 20 && records().length; i += 1) await recover(store, fileItem);
+    expect(records()).toEqual([]);
+    expect(heldBy(fileItem).flat().sort()).toEqual([...keys].sort());
+  });
+
+  it.each([
+    ['moving the debt', 'review-pr-gone', (take) => ({ findHeld: () => { take(); return []; } })],
+    ['removing it as paid', 'review-pr-b', (take, keys) => ({ findHeld: () => { take(); return [{ identities: keys, queued: false, path: 'backlog/1-a.md' }]; } })],
+    ['removing it for a landed card', 'review-pr-b', (take) => ({ findFiled: () => { take(); return { num: '1', path: 'backlog/1-a.md' }; } })],
+  ])('a record another start claims after the look is left alone: %s', async (_name, second, hooks) => {
+    const { store, keys } = await split(['review-pr-a', second]);
+    const { part } = records()[0];
+    processes.set(200, 'start-b');
+    const take = () => { open(200).claim({ ...ident, part, keys }, null); };
+    const fileItem = filed();
+    await recover(store, fileItem, hooks(take, keys));
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(records()).toMatchObject([{ part, claim: { pid: 200 } }]);
+  });
+
+  it.each([
+    ['cannot be read', () => { throw new Error('disk'); }],
+    ['is not there any more', () => null],
+  ])('a run that %s after the filing is no run to accept on', async (_name, after) => {
+    vi.stubEnv('WE_RED_TEAM_SKIP_NO_WAY_IN', '0');
+    const real = createMemoryRunStore();
+    let gone = false;
+    const store = { ...real, read: id => (gone ? after() : real.read(id)) };
+    const fileItem = vi.fn(async () => { gone = true; return { code: 0, lines: [JSON.stringify({ verdict: { rel: 'backlog/x-1.md' } })] }; });
+    const { out, seen } = await loop({ store, extra: { roundBudget: 3, reviewRound: 4 }, fileItem });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(seen).not.toContain(REVIEW_EFFECTS.LABEL);
+    expect(out.code).toBe(1);
+  });
+  const heldBy = fileItem => fileItem.mock.calls.map(([input]) => roundCardsHeldKeys(`# T\n\n${input.digest}\n`));
+  const recover = (store, fileItem, o) => restart({ store, fileItem, resume: 'review-pr-other', ...o });
+
+  it('each finding is taken from a run that has it', async () => {
+    const { store, keys } = await split(['review-pr-a', 'review-pr-b']);
+    const fileItem = filed();
+    await recover(store, fileItem);
+    expect(heldBy(fileItem)).toEqual([keys]);
+    expect(records()).toEqual([]);
+  });
+
+  it('findings put together from several runs borrow a cited place from the other findings of those runs', async () => {
+    const { store } = await split(['review-pr-a', 'review-pr-b']);
+    const [{ key, ...record }] = open().list().records;
+    const done = store.read('review-pr-a');
+    const [cited] = done.verdict.followUps;
+    const bare = ['no place one', 'no place two'].map((summary) => ({ ...cited, file: null, line: null, summary }));
+    const other = { ...cited, file: 'scripts/scope.mjs', line: 7, summary: 'another finding' };
+    store.write({ ...done, verdict: { ...done.verdict, followUps: [bare[0], other] } });
+    store.write({ ...done, id: 'review-pr-b', verdict: { ...done.verdict, followUps: [bare[1], other] } });
+    const keys = bare.map((f) => roundCardsFindingKeys([f])[0]);
+    writeFileSync(join(dir, `${key}.json`), JSON.stringify({ ...record, keys }));
+    const fileItem = filed();
+    await recover(store, fileItem);
+    expect(fileItem.mock.calls.map(([input]) => input.scope)).toEqual(['we:scripts/scope.mjs']);
+    // Only the place is borrowed: the other finding is on no line and in no list of this card.
+    expect(fileItem.mock.calls[0][0].digest).not.toContain('another finding');
+    expect(heldBy(fileItem).flat().sort()).toEqual([...keys].sort());
+    expect(records()).toEqual([]);
+  });
+
+  it('a finding no run can rebuild keeps a record of its own', async () => {
+    const { store, keys } = await split(['review-pr-a', 'review-pr-gone']);
+    const fileItem = filed();
+    await recover(store, fileItem);
+    expect(heldBy(fileItem)).toEqual([[keys[0]]]);
+    expect(records().map(r => r.keys)).toEqual([[keys[1]]]);
+    await recover(store, fileItem, { pid: 300 });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(records().map(r => r.keys)).toEqual([[keys[1]]]);
+  });
+
+  it('the card of the findings that can be rebuilt is not filed under the name of the whole set', async () => {
+    const { store, keys } = await split(['review-pr-a', 'review-pr-gone']);
+    const whole = records()[0].part;
+    processes.set(2001, 'start-job');
+    await recover(store, queued(2001));
+    expect(records().find(r => r.keys.includes(keys[0])).part).not.toBe(whole);
+    expect(records()).toHaveLength(2);
+  });
+
+  it('once the rest is on a card, the first record goes and only the one for the lacking finding stays', async () => {
+    const { store, keys } = await split(['review-pr-a', 'review-pr-gone']);
+    const fileItem = queued(2001);
+    processes.set(2001, 'start-job');
+    await recover(store, fileItem);
+    processes = new Map([[300, 'start-c']]);
+    await recover(store, fileItem, { findHeld: () => [{ num: '1', path: 'backlog/1-a.md', queued: false, identities: [keys[0]] }] });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(records().map(r => r.keys)).toEqual([[keys[1]]]);
+  });
+});
+
+describe('a receipt is an entry of its own', () => {
+  it('filing for an earlier run writes no run, so it can overwrite nothing', async () => {
+    const plain = createMemoryRunStore();
+    await loop({ store: plain, fileItem: filed(), outbox: { ...open(100), claim: () => { throw new Error('killed'); } } });
+    const done = plain.read('review-pr-o1');
+    plain.write({ ...done, id: 'review-pr-other', verdict: { ...done.verdict, followUps: [] } });
+    processes = new Map([[300, 'start-c']]);
+    const written = [];
+    const store = { ...plain, write: run => { written.push(run.id); return plain.write(run); } };
+    await restart({ store, fileItem: filed(), resume: 'review-pr-other' });
+    expect(written).not.toContain('review-pr-o1');
+    expect(open().kept('review-pr-o1')).toHaveLength(1);
+  });
+
+  it('a stop between the receipt and the record files nothing twice', async () => {
+    const store = createMemoryRunStore();
+    const fileItem = filed();
+    await loop({ store, fileItem, outbox: { ...open(100), remove: () => { throw new Error('killed'); } } });
+    expect(records()).toHaveLength(1);
+    processes = new Map([[300, 'start-c']]);
+    await restart({ store, fileItem, resume: 'review-pr-o1' });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(records()).toEqual([]);
+  });
+
+  it('two writers of one run keep both receipts', () => {
+    open(100).keep('r1', { at: '1', fingerprint: 'a' });
+    open(200).keep('r1', { at: '2', fingerprint: 'b' });
+    expect(open().kept('r1').map(r => r.fingerprint)).toEqual(['a', 'b']);
+    expect(open().kept('r2')).toEqual([]);
+    expect(open().list()).toEqual({ records: [], unreadable: [] });
+  });
+});
+
+describe('the command\'s own run store', () => {
+  it('sinks only the read of the request named by --pr and --repo', () => {
+    const sinkPath = join(root, 'sink.json');
+    const store = createCliRunStore(['--pr=1234', `--repo=${repo}`], { base: { write: () => {} }, sinkPath });
+    const run = (id, pr, of = repo) => ({ id, input: { pr, repo: of }, findings: { read: {} } });
+    store.write(run('review-pr-x', 99));
+    store.write(run('review-pr-y', 1234, 'another/repo'));
+    store.write(run('review-pr-z', 1234));
+    expect(JSON.parse(readFileSync(sinkPath, 'utf8')).runId).toBe('review-pr-z');
+  });
+});
+
 describe('a finding dropped as tracked takes its id with it', () => {
+  it('two findings kept in the other order keep ids and lines in that order', () => {
+    const cards = ['first one', 'second one', 'third one'].map((summary, i) => ({ summary, file: PLAIN, line: 4 + 40 * i }));
+    const keys = roundCardsFindingKeys(cards);
+    const input = buildRoundCardsFilingInput({ repo, pr: 1234, head, keys, decision: { rule: 'round-budget', round: 4, k: 3, cards } });
+    const items = parseFilingItems(input.digest);
+    const reduced = reduceFilingInput(input, [items[2], items[1]], [{ item: items[0], card: { id: 'x1y2z3' } }]);
+    expect(roundCardsHeldKeys(`# T\n\n${reduced.digest}\n`)).toEqual([keys[2], keys[1]]);
+    expect(parseFilingItems(reduced.digest).map(it => it.raw.match(/(first|second|third) one/)[1])).toEqual(['third', 'second']);
+  });
+
   it('the reduced card holds the id of the finding it kept and not of the other', () => {
     const cards = [{ summary: 'first one', file: PLAIN, line: 4 }, { summary: 'second one', file: PLAIN, line: 40 }];
     const keys = roundCardsFindingKeys(cards);
@@ -585,6 +917,8 @@ describe('an accept that reached GitHub and was not noted', () => {
     ['does not take a marker whose request shows nothing', stamp('web-everything', head, {}), 0],
     ['takes a marker on a request merged with this head', merged(head), 1],
     ['does not take a marker on a request merged with another head', merged('b'.repeat(40)), 0],
+    ['does not take the label of a later head, request open', stamp('web-everything', head, { ...LABELLED, state: 'OPEN', headRefOid: 'b'.repeat(40) }), 0],
+    ['does not take the label of a later head, request merged', stamp('web-everything', head, { ...LABELLED, state: 'MERGED', headRefOid: 'b'.repeat(40) }), 0],
   ])('%s', async (_name, thread, filings) => {
     const store = createMemoryRunStore();
     await loop({ store, fileItem: filed(), failing: REVIEW_EFFECTS.LABEL });
@@ -613,6 +947,37 @@ describe('the acceptance read of the recovery', () => {
     expect(read({ repo, pr: 7 }, { refreshHead: true, acceptState: true }))
       .toMatchObject({ state: 'MERGED', labels: [{ name: 'a' }], headRefOid: head });
     expect(asked).toEqual(['headRefOid,body,createdAt', 'headRefOid,body,createdAt', 'state,labels,headRefOid']);
+  });
+});
+
+describe('the acceptance read, live', () => {
+  it('asks GitHub each time and answers with what stands now', () => {
+    let live = { state: 'OPEN', labels: [], headRefOid: head };
+    const queries = [];
+    const exec = vi.fn((_cmd, args) => {
+      if (!args.at(-1).startsWith('state')) return JSON.stringify({ headRefOid: head, body: 'b', createdAt: 'd' });
+      queries.push(args);
+      return JSON.stringify(live);
+    });
+    const read = createReviewPassPrReader({ exec, readComments: () => [] });
+    const ask = () => read({ repo, pr: 7 }, { refreshHead: true, acceptState: true });
+    expect(ask()).toMatchObject(live);
+    live = { state: 'MERGED', labels: [{ name: 'review:accepted' }], headRefOid: 'b'.repeat(40) };
+    expect(ask()).toMatchObject(live);
+    expect(queries).toHaveLength(2);
+  });
+
+  it('the recovery asks the loop\'s own reader for state and labels', async () => {
+    const store = createMemoryRunStore();
+    await loop({ store, fileItem: filed(), failing: REVIEW_EFFECTS.LABEL });
+    processes = new Map([[300, 'start-c']]);
+    const fileItem = filed();
+    const readResumePr = vi.fn(() => ({ headRefOid: head, labels: [{ name: 'review:accepted' }],
+      comments: [{ author: { login: 'web-everything' }, body: `<!-- reviewed-sha: ${head} -->` }] }));
+    await restart({ store, fileItem, id: 'review-pr-o2', first: CLEAN, thread: null, readResumePr });
+    expect(readResumePr).toHaveBeenCalledWith(expect.objectContaining({ pr: 1234 }), { acceptState: true, refreshHead: true });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    expect(records()).toEqual([]);
   });
 });
 
@@ -670,15 +1035,191 @@ describe('each check on its own', () => {
   });
 });
 
+describe('the length of the recovery', () => {
+  const stored = (part) => records().find(r => r.part === part);
+  /** An accept that stands on the run only: the label never applied, so the thread must be asked. */
+  const unpublished = async (store) => {
+    await loop({ store, fileItem: filed(), failing: REVIEW_EFFECTS.LABEL });
+    processes = new Map([[300, 'start-c']]);
+  };
+
+  it('reads the acceptance of one request and commit once per start', async () => {
+    const store = createMemoryRunStore();
+    await unpublished(store);
+    for (const part of ['p2', 'p3']) open(300).owe({ ...ident, part }, 'review-pr-o1');
+    const thread = vi.fn((_input, o) => ({ headRefOid: head, comments: [], asked: Boolean(o?.acceptState) }));
+    await restart({ store, fileItem: filed(), id: 'review-pr-o2', first: CLEAN, thread });
+    expect(thread.mock.calls.filter(([, o]) => o?.acceptState)).toHaveLength(1);
+    expect(records()).toHaveLength(3);
+  });
+
+  it('looks at a bounded number of records per start, and later ones get their turn', async () => {
+    for (let i = 0; i < 25; i += 1) {
+      createFileOutbox(dir, { ...probes(100), now: () => new Date(Date.UTC(2001, 0, 1, 0, i)).toISOString() })
+        .owe({ ...ident, part: `p${i}` }, 'review-pr-gone');
+    }
+    const tried = () => Array.from({ length: 25 }, (_, i) => stored(`p${i}`).tries);
+    const store = createMemoryRunStore();
+    const start = (n) => loop({ store, fileItem: filed(), id: `review-pr-l${n}`, first: CLEAN, pid: 100 });
+    await start(1);
+    expect(tried()).toEqual([...Array(10).fill(1), ...Array(15).fill(0)]);
+    await start(2);
+    expect(tried()).toEqual([...Array(20).fill(1), ...Array(5).fill(0)]);
+    await start(3);
+    expect(tried()).toEqual([...Array(5).fill(2), ...Array(20).fill(1)]);
+  });
+});
+
+describe('a filing that has been running for more than six hours', () => {
+  it('tells a person once and is not filed again', async () => {
+    const store = createMemoryRunStore();
+    processes.set(2001, 'start-job');
+    await loop({ store, fileItem: queued(2001) });
+    const [record] = records();
+    const file = join(dir, `${outboxKey({ repo, pr: 1234, head, part: record.part })}.json`);
+    expect(record.claim.at).toEqual(expect.any(String));
+    writeFileSync(file, JSON.stringify({ ...record, claim: { ...record.claim, at: new Date(Date.now() - 7 * 3600_000).toISOString() } }));
+    processes = new Map([[2001, 'start-job'], [300, 'start-c']]);
+    const fileItem = filed();
+    const publishNeedsYou = vi.fn();
+    for (const id of ['review-pr-o2', 'review-pr-o3']) await restart({ store, fileItem, id, first: CLEAN, publishNeedsYou });
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(publishNeedsYou).toHaveBeenCalledTimes(1);
+    expect(publishNeedsYou.mock.calls[0][0]).toMatchObject({ repo, pr: 1234, head, kind: 'follow-up-filing-stuck' });
+  });
+
+  it('a claim from before claims had a time counts from its record', async () => {
+    const store = createMemoryRunStore();
+    processes.set(2001, 'start-job');
+    await loop({ store, fileItem: queued(2001) });
+    const [record] = records();
+    const { at: _none, ...claim } = record.claim;
+    const file = join(dir, `${outboxKey({ repo, pr: 1234, head, part: record.part })}.json`);
+    writeFileSync(file, JSON.stringify({ ...record, claim, at: new Date(Date.now() - 7 * 3600_000).toISOString() }));
+    processes = new Map([[2001, 'start-job'], [300, 'start-c']]);
+    const fileItem = filed();
+    const publishNeedsYou = vi.fn();
+    for (const id of ['review-pr-o2', 'review-pr-o3']) await restart({ store, fileItem, id, first: CLEAN, publishNeedsYou });
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(publishNeedsYou).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a record that overlaps only part of another debt', () => {
+  const two = { summary: 'two findings', findings: [BLOCKING.findings[0], { ...BLOCKING.findings[0], line: 40 }] };
+  /** A published accept of two findings whose filing never started. */
+  const owedBoth = async (store) => {
+    await loop({ store, fileItem: filed(), first: two, outbox: { ...open(100), claim: () => { throw new Error('killed'); } } });
+    expect(records()[0].keys).toHaveLength(2);
+    return records()[0].keys;
+  };
+
+  it('waits while another live record is filing one of its findings', async () => {
+    const store = createMemoryRunStore();
+    const [first] = await owedBoth(store);
+    processes = new Map([[300, 'start-c'], [2001, 'start-job']]);
+    const box = open(300);
+    const claim = box.claim({ ...ident, part: 'other', keys: [first] }, null);
+    box.handOver(claim.key, 2001, claim.token);
+    const fileItem = filed();
+    await restart({ store, fileItem, id: 'review-pr-o2', first: CLEAN });
+    expect(fileItem).not.toHaveBeenCalled();
+    expect(records()).toHaveLength(2);
+  });
+
+  it('files only the rest once the other job has finished with its card', async () => {
+    const store = createMemoryRunStore();
+    const keys = await owedBoth(store);
+    processes = new Map([[300, 'start-c']]);
+    // The other job ends: its card is on the way to this checkout, and its record is gone.
+    const box = open(300);
+    box.carded(box.claim({ ...ident, part: 'other', keys: [keys[0]] }, 'review-pr-o1').key, { path: 'backlog/7-other.md' });
+    const fileItem = filed();
+    await restart({ store, fileItem, id: 'review-pr-o2', first: CLEAN });
+    expect(fileItem).toHaveBeenCalledTimes(1);
+    const [[{ title, digest }]] = fileItem.mock.calls;
+    expect(roundCardsHeldKeys(`# ${title}\n\n${digest}`)).toEqual([keys[1]]);
+  });
+});
+
+describe('receipts that nothing can ask for any more', () => {
+  const receipts = () => join(dir, 'receipts');
+  const all = () => {
+    try { return readdirSync(receipts(), { recursive: true }).filter(n => String(n).endsWith('.json')); } catch { return []; }
+  };
+  const age = (days) => {
+    for (const n of readdirSync(receipts(), { recursive: true })) {
+      const when = new Date(Date.now() - days * 86_400_000);
+      utimesSync(join(receipts(), String(n)), when, when);
+    }
+  };
+
+  it('are removed by age, and only the files the outbox wrote', () => {
+    const box = open(100);
+    box.keep('review-pr-gone', { at: 'x' });
+    const [group] = readdirSync(receipts());
+    writeFileSync(join(receipts(), group, 'notes.json'), '{}');
+    writeFileSync(join(receipts(), 'stray.json'), '{}');
+    age(100);
+    box.keep('review-pr-new', { at: 'y' });
+    box.pruneReceipts([]);
+    expect(all()).toHaveLength(3);
+    expect(all()).toContain(join(group, 'notes.json'));
+    expect(all()).toContain('stray.json');
+    // What is left there is the file it did not write.
+    expect(box.kept('review-pr-gone')).toEqual([{}]);
+    expect(box.kept('review-pr-new')).toEqual([{ at: 'y' }]);
+  });
+
+  it('stay while they are young, or while a record names their run', () => {
+    const box = open(100);
+    box.keep('review-pr-young', { at: 'x' });
+    age(80);
+    box.pruneReceipts([]);
+    expect(all()).toHaveLength(1);
+    age(100);
+    box.pruneReceipts(['review-pr-young']);
+    expect(all()).toHaveLength(1);
+  });
+
+  it('are removed by a start of the loop', async () => {
+    open(100).keep('review-pr-gone', { at: 'x' });
+    age(100);
+    await loop({ store: createMemoryRunStore(), fileItem: filed(), first: CLEAN });
+    expect(all()).toEqual([]);
+  });
+});
+
+describe('the backlog before the accept', () => {
+  it('is read afresh after the old filings are finished', async () => {
+    const store = createMemoryRunStore();
+    await loop({ store, fileItem: filed(), outbox: { ...open(100), claim: () => { throw new Error('killed'); } } });
+    processes = new Map([[300, 'start-c']]);
+    const seen = [];
+    const findFiled = (_input, o) => { seen.push(o.cards()); return null; };
+    await restart({ store, fileItem: filed(), id: 'review-pr-o2', findFiled });
+    expect(seen.length).toBeGreaterThan(1);
+    expect(seen.at(-1)).not.toBe(seen[0]);
+  });
+});
+
 describe('the command', () => {
   it('uses the outbox that outlives the process: a debt left there is found again by the next start', () => {
     const state = join(root, 'daemon-state');
     const box = createFileOutbox(join(state, 'conveyor-state', 'follow-up-outbox'), probes(100));
     box.owe(ident, 'review-pr-gone');
     const command = fileURLToPath(new URL('../review-loop-cli.mjs', import.meta.url));
-    // A resume of a run that does not exist: the start finishes what is owed and then stops, with no network.
-    const start = () => spawnSync(process.execPath, [command, '--resume=review-pr-missing'],
-      { env: { PATH: process.env.PATH, HOME: root, WE_DAEMON_STATE_DIR: state }, encoding: 'utf8', timeout: 60_000 });
+    // A resume of another operation's run on one of our requests: the start asks a stand-in for GitHub whose request it
+    // is, finishes what is owed and then stops, with no network.
+    const runs = join(root, 'runs');
+    const bin = join(root, 'bin');
+    for (const folder of [runs, bin]) mkdirSync(folder, { recursive: true });
+    writeFileSync(join(runs, 'other-op-run.json'), JSON.stringify({ v: 1, id: 'other-op-run', op: 'other-op',
+      input: { repo: 'web-everything/web-everything', pr: 7 }, cursor: 0, findings: {}, effects: [], pending: null }));
+    const pull = { user: { id: 332649731, type: 'Bot' }, head: { repo: { full_name: 'o/r' } }, base: { repo: { full_name: 'o/r' } } };
+    writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho '${JSON.stringify(pull)}'\n`, { mode: 0o755 });
+    const start = () => spawnSync(process.execPath, [command, '--resume=other-op-run'],
+      { env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, WE_DAEMON_STATE_DIR: state, OPERATION_RUNS_DIR: runs }, encoding: 'utf8', timeout: 60_000 });
     for (const tries of [1, 2]) {
       const out = start();
       expect(box.list().records, out.stderr).toMatchObject([{ tries, runs: ['review-pr-gone'] }]);
@@ -744,6 +1285,14 @@ describe('the filing job', () => {
     await run(async () => ({ ok: false, step: 'open-pr', reason: 'x', pr: 9 }));
     expect(records()).toMatchObject([{ spent: true }]);
     expect(open().claim(ident, 'r2')).toMatchObject({ ok: false, spent: true });
+  });
+
+  it('leaves the runs the receipt of its card, under the claim it held', async () => {
+    const argv = jobArgs();
+    const { token } = records()[0].claim;
+    await run(async () => ({ ok: true, step: 'done', num: '7', rel: 'backlog/7-x.md' }), argv);
+    expect(open().kept('r1')).toMatchObject([{ path: 'backlog/7-x.md', queued: false, claim: token }]);
+    expect(records()).toEqual([]);
   });
 
   it('files nothing for a given path that is no record path', async () => {

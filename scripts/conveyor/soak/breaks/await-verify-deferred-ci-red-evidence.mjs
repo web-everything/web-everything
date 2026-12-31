@@ -29,6 +29,7 @@ export default {
         let conclusion = deferred ? 'FAILURE' : 'TIMED_OUT';
         const prompts = [];
         const io = {
+          readOwner: () => 'ours',
           listRecords: () => record ? [{ key: 'fix-aggregate-ci-red', record }] : [],
           writeRecord: next => { record = next; return { ok: true }; },
           clearRecord: () => { record = null; return { cleared: true }; },
@@ -73,6 +74,7 @@ export default {
         infrastructure: { reason: 'verify-unsettled' } };
       const prompts = [];
       const io = {
+          readOwner: () => 'ours',
         listRecords: () => record ? [{ key: 'fix-deferred-ci-red', record }] : [],
         writeRecord: next => { record = next; return { ok: true }; },
         clearRecord: () => { record = null; return { cleared: true }; },
@@ -124,6 +126,7 @@ export default {
       let marker = { sha: SHA, status: 'infrastructure-failure', infrastructure: { reason: 'verify-timeout' } };
       const prompts = [];
       const io = {
+          readOwner: () => 'ours',
         listRecords: () => record ? [{ key: 'fix-racing-infra', record }] : [],
         writeRecord: next => { record = next; return { ok: true }; },
         clearRecord: () => { record = null; return { cleared: true }; },

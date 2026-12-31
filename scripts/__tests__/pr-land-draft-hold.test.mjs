@@ -21,8 +21,8 @@ const scripts = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const unknownCommitResponse = readFileSync(join(scripts, '__tests__/fixtures/gh-responses/unknown-commit-check-runs.txt'), 'utf8').trim();
 const checkRunsNegativeControls = JSON.parse(readFileSync(join(scripts, '__tests__/fixtures/gh-responses/check-runs-negative-controls.json'), 'utf8'));
 const sha = 'a'.repeat(40), hold = 'review-status:draft-withdrawn';
-const trusted = { body: '<!-- operator-park -->', author: { login: 'fixture-operator' } };
-const row = (number = 7, extra = {}) => ({ number, isDraft: true, state: 'OPEN', ...extra });
+const trusted = { body: '<!-- operator-park -->', author: { login: 'fixture-operator', type: 'User', id: 760299 } };
+const row =(number = 7, extra = {}) => ({ number, isDraft: true, state: 'OPEN', ...extra });
 const dirs = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
@@ -81,12 +81,15 @@ function fixture(config = {}, { sourceMutation } = {}) {
         return a[1] === 'list' ? JSON.stringify([{name:hold}]) : '';
       }
       if (a[0] === 'api' && (a[1] === 'graphql' || a[1].includes('/comments?'))) {
+        if (a.some(arg => arg.includes('nodes(ids:'))) return JSON.stringify({data:{nodes:
+          a.filter(arg=>arg.startsWith('ids[]=')).map(arg=>({id:arg.slice(6),author:{__typename:'User',databaseId:cfg.accountId}}))}});
         if (cfg.closeBeforeMarker && s.rows[0]?.state === 'OPEN') {
           s.rows[0].state='CLOSED'; record(['closed',7]); save();
         }
         if(cfg.commentsFail) fail('comments unavailable');
         if(a[1] === 'graphql') return JSON.stringify({data:{repository:{pullRequest:{comments:{totalCount:s.comments.length}}}}});
-        return JSON.stringify(s.comments.map((c,i)=>({...c,node_id:'C_'+i})));
+        return JSON.stringify(s.comments.map((c,i)=>({...c,user:{...(c.user??c.author),
+          ...(cfg.accountId && c.id ? {type:'User',id:cfg.accountId} : {})},node_id:'C_'+i})));
       }
       if (a[0] === 'api') {
         if (cfg.unpublished && (!s.published || cfg.commitStillUnavailable)) {
@@ -129,7 +132,7 @@ function fixture(config = {}, { sourceMutation } = {}) {
       }
       if (a[1] === 'comment') {
         if (cfg.markerFails) fail('comment denied');
-        s.comments.push({body:'<!-- operator-park -->', author:{login:cfg.untrusted?'outsider':'fixture-operator'}});
+        s.comments.push({body:'<!-- operator-park -->', author:cfg.untrusted?{login:'outsider'}:{login:'fixture-operator', type:'User', id:760299}});
         changeState(cfg.afterMarker); save(); return '';
       }
       if (a[1] === 'edit') {
@@ -170,16 +173,18 @@ function fixture(config = {}, { sourceMutation } = {}) {
   writeFileSync(join(dir,'consumers.mjs'), `
     import {runDraftPromotionStep} from ${JSON.stringify(pathToFileURL(join(scripts,'conveyor/draft-promotion-loop.mjs')).href)};
     import {runReconcilePromoteDraftDispatch} from ${JSON.stringify(pathToFileURL(join(scripts,'operations/promote-draft-pr-dispatch.mjs')).href)};
+    import {requestOwner} from ${JSON.stringify(pathToFileURL(join(scripts,'lib/our-account.mjs')).href)};
     export function probe(s,state,root) {
       const sha=${JSON.stringify(sha)}, repo='web-everything/web-everything';
       const check=(name,conclusion='success',extra={})=>({name,status:'completed',conclusion,...extra});
       const pr={number:7,state:'OPEN',isDraft:s.isDraft,headRefName:'lane/held-fixture',headRefOid:sha,baseRefName:'main',
         labels:s.labels,comments:s.comments,body:'Fixture',isCrossRepository:false,mergeable:'MERGEABLE',mergeStateStatus:'CLEAN',
+        author:{login:'app/web-everything',__typename:'Bot',databaseId:332649731},
         statusCheckRollup: state==='red' ? [check('test'),check('review-gate','failure'),check('merge-gate','failure',{mergeGateReviewHold:{holds:['review-gate'],jobId:123}})]
           : state==='green' ? [check('test')] : []};
       const fresh={state,reviewHoldOnly:state==='red'}, proofs=[];
       let loopPromoted=false;
-      const loop=runDraftPromotionStep({repos:[repo],listDrafts:()=>[pr],readHeadCheckState:()=>fresh,readPrView:()=>pr,
+      const loop=runDraftPromotionStep({repos:[repo],listDrafts:()=>[pr],readHeadCheckState:()=>fresh,readPrView:()=>pr,readOwner:()=>requestOwner(pr),
         readAgents:()=>[],readClaim:()=>null,readRequiredChecks:()=>({checks:state==='red'?['test','review-gate','merge-gate']:['test']}),
         mergeGateSetting:{value:'off'},absentNotApplicable:[],readMergeGateVerdict:()=>{throw Error('unexpected merge evidence');},
         readFreeze:()=>{throw Error('unexpected freeze');},ready:()=>{loopPromoted=true;},clearAwaiting:()=>{},now:()=>1800000000000});
@@ -256,6 +261,7 @@ function fixture(config = {}, { sourceMutation } = {}) {
     const exec=cp.execFileSync;
     cp.execFileSync=(cmd,a,o)=>{if(cmd==='git')return ports.git(a);
       if(${!!config.readMemo} && cmd==='gh')return exec(cmd,a,o);
+      if(cmd==='gh' && a.includes('graphql'))return ports.gh(a);
       if(${!!config.readMemo} && cmd==='/bin/ps')return 'fixture-start';
       ports.record([cmd,a]); if(cmd==='node')return ''; throw Error('unexpected process '+cmd);};
     cp.spawnSync=(cmd,a)=>{throw Error('unexpected spawn '+cmd);};
@@ -274,7 +280,7 @@ function fixture(config = {}, { sourceMutation } = {}) {
     ...(config.readMemo ? {WE_GH_READ_MEMO_DIR:memo,WE_GH_THROTTLE_LOCK_ROOT:join(dir,'locks'),
       WE_GH_THROTTLE_CAP:'4',WE_GH_THROTTLE_POINTS_ALGORITHM:'window',WE_GH_THROTTLE_COST_HEADERS:'0',
       WE_GH_THROTTLE_PERSONAL_ROUTE:'0',WE_GH_THROTTLE_RETRY_MAX_ATTEMPTS:'1'} : {}),
-    WE_OPERATOR_LOGINS:'fixture-operator',WE_AUTOMATION_LOGINS:'fixture-bot',WE_POLICY_CASCADE_LOG:'0',WE_REVIEW_LEDGER_MODE:'off',WE_MERGE_BREAK_GLASS:'1'};
+    WE_OPERATOR_LOGINS:'fixture-operator,chalbert',WE_AUTOMATION_LOGINS:'fixture-bot',WE_POLICY_CASCADE_LOG:'0',WE_REVIEW_LEDGER_MODE:'off',WE_MERGE_BREAK_GLASS:'1'};
   const run = (flags = ['--draft','--park=review:pending']) => {
     const args = [`--repo=${dir}`, '--ref=lane/held-fixture', `--sha=${config.sourceMoves ? 'HEAD' : sha}`, '--title=docs: fixture change', '--body=Describe the fixture change.', '--json', '--no-require-verified', ...flags];
     expect(args).toContain('--no-require-verified'); // OPDW29: explicit CI-gated posture
@@ -502,6 +508,21 @@ describe('OPDW real held-draft producer CLI', () => {
     if(flag==='finalFails')expect(r.result.observed.stale).toBe(true);
   });
   it('OPDW16b unread fields stay unknown after a labels-only read',()=>{const r=fixture({commentsFail:true}).run();refused(r,'draft-park-unconfirmed');expect(r.result.observed).toEqual({isDraft:'unknown',holdLabel:true,marker:'unknown',stale:true});});
+  it('a draft read with an unreadable comment account fails: refused, and nothing is lifted',()=>{
+    const marker={id:'IC_unread_account',body:'<!-- operator-park -->',author:{login:'fixture-operator'}};
+    const r=fixture({rows:[row()],labels:[hold],comments:[marker]}).run();
+    expect(ghCalls(r).some(a=>a[1]==='graphql')).toBe(true);
+    expect(r.status,r.stderr).toBe(3);
+    expect(r.result.observed).toMatchObject({stale:true});
+    expect(ghCalls(r).filter(a=>['ready','merge','comment'].includes(a[1]))).toEqual([]);
+  });
+  it.each([760299,1])('counts the operator park by the looked-up account (%s)',accountId=>{
+    const marker={id:'IC_park_resolved',body:'<!-- operator-park -->',author:{login:'fixture-operator'}};
+    const r=fixture({rows:[row()],labels:[hold],comments:[marker],accountId,untrusted:true}).run();
+    expect(ghCalls(r).some(a=>a.some(arg=>arg.includes('nodes(ids:')))).toBe(true);
+    expect(r.result.observed.marker).toBe(accountId===760299);
+    expect(r.status,JSON.stringify(r.result)).toBe(accountId===760299?0:3);
+  });
   it('OPDW16 no successful read reports unknown',()=>{const r=fixture({viewFails:true}).run();refused(r,'draft-hold-not-confirmed');expect(r.result.observed).toBe('unknown');});
   it('OPDW18 park label failure still reports a confirmed held draft',()=>{const r=fixture({parkFails:true}).run();expect(r.status).toBe(0);expect(classifySubmit(r)).toMatchObject({outcome:'opened',labelStep:'missing',draft:true,draftHold:true});});
   it('OPDW9 existing ready refuses without push, label, comment, body or admission writes',()=>{const r=fixture({rows:[row(9,{isDraft:false})]}).run();refused(r,'draft-existing-ready');expect(r.result.pr).toBe(9);expect(writes(r)).toEqual([]);});
@@ -571,7 +592,7 @@ describe('OPDW5 promotion consumers at every GH boundary',()=>{
 });
 
 it('OPDW16 oversized comment evidence refuses with an operator fallback',()=>{
-  const comments=Array.from({length:100},(_,i)=>({body:'ordinary '+i,author:{login:'fixture-operator'}}));
+  const comments=Array.from({length:100},(_,i)=>({body:'ordinary '+i,author:{login:'fixture-operator', type:'User', id:760299}}));
   const r=fixture({rows:[row()],labels:[hold],comments}).run();refused(r,'draft-park-unconfirmed');
   expect(r.result.detail).toMatch(/page cap|full thread/);expect(r.result.detail).toMatch(/inspect/);
 });

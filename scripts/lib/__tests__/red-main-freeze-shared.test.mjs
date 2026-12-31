@@ -512,7 +512,7 @@ describe('red-main-remediation CLI → shared copy, end to end (PR 4715 review)'
     // so a trusted main-fix PR keeps its exemption while main CI is red (it is not mistaken for a manual stop)
     const freeze = readSharedFreeze({ board: fx.board, branch: BRANCH });
     const red = { source: 'ci.yml@main', red: true, firstRedSha: 'b'.repeat(40), redShas: ['b'.repeat(40)] };
-    const fixPr = { ...PR, headRefName: 'lane/main-fix-bbbbbbbbb', isCrossRepository: false, author: { login: 'app/web-everything' } };
+    const fixPr = { ...PR, headRefName: 'lane/main-fix-bbbbbbbbb', isCrossRepository: false, author: { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 } };
     expect(gate(combineRedMain(freeze, red, fixPr))).toMatchObject({ status: 'pass' });
     expect(gate(combineRedMain(freeze, red, { ...PR, headRefName: 'lane/x' }))).toMatchObject({ status: 'hold' });
   });
@@ -597,7 +597,7 @@ describe('merge-gate reads main\'s OWN CI status from GitHub (operator ruling 20
     const f = gatherPrFacts({ repo: 'o/r', num: 1, cwd: '/nowhere', defaultBranch: 'main', ledgerConfig: { authority: 'labels' }, exec: prExec(pr), redMain: freeze, mainCi });
     return evaluatePrGates(f).results.find((r) => r.id === 'red-main-freeze');
   };
-  const TRUSTED = { login: 'app/web-everything' };
+  const TRUSTED = { login: 'app/web-everything', __typename: 'Bot', databaseId: 332649731 };
   const FIX_PR = { ...PR, headRefName: 'lane/main-fix-bbbbbbbbb', isCrossRepository: false, author: TRUSTED };
 
   it('shared copy CLEAR but main\'s own CI is RED → HOLD (a failing freeze publisher can never hide a red main)', () => {
@@ -649,6 +649,28 @@ describe('merge-gate reads main\'s OWN CI status from GitHub (operator ruling 20
     ['another branch prefix', { ...FIX_PR, headRefName: 'lane/x-main-fix-b' }],
   ])('the main-fix exemption is refused for %s → HOLD', (_n, pr) => {
     expect(row({ runs: RED_RUNS, pr })).toMatchObject({ status: 'hold' });
+  });
+
+  // `gh pr view` gives the author's login only; the gate reads the account behind it.
+  it.each([[332649731, 'pass'], [1, 'hold']])('reads the main-fix author account (number %i → %s)', (databaseId, status) => {
+    const id = `PR_gate_author_${databaseId}`;
+    const listed = { ...FIX_PR, id, author: { login: 'app/web-everything' } };
+    const exec = (cmd, args) => (cmd === 'gh' && args[0] === 'api'
+      ? JSON.stringify({ data: { repository: { nameWithOwner: 'o/r' }, nodes: [{ id, author: { __typename: 'Bot', databaseId } }] } })
+      : prExec(listed)(cmd, args));
+    const mainCi = readMainCiFact({ repo: 'o/r', defaultBranch: 'main', exec: ghRuns(RED_RUNS) });
+    const f = gatherPrFacts({ repo: 'o/r', num: 1, cwd: '/nowhere', defaultBranch: 'main', ledgerConfig: { authority: 'labels' }, exec, redMain: CLEAR, mainCi });
+    expect(evaluatePrGates(f).results.find((r) => r.id === 'red-main-freeze')).toMatchObject({ status });
+  });
+
+  it('holds the main-fix PR when its author account cannot be read, and still judges the other gates', () => {
+    const listed = { ...FIX_PR, id: 'PR_gate_author_unread', author: { login: 'app/web-everything' } };
+    const exec = (cmd, args) => { if (cmd === 'gh' && args[0] === 'api' && args.includes('graphql')) throw new Error('account lookup down'); return prExec(listed)(cmd, args); };
+    const mainCi = readMainCiFact({ repo: 'o/r', defaultBranch: 'main', exec: ghRuns(RED_RUNS) });
+    const f = gatherPrFacts({ repo: 'o/r', num: 1, cwd: '/nowhere', defaultBranch: 'main', ledgerConfig: { authority: 'labels' }, exec, redMain: CLEAR, mainCi });
+    const { results } = evaluatePrGates(f);
+    expect(results.find((r) => r.id === 'red-main-freeze')).toMatchObject({ status: 'hold' });
+    expect(results.length).toBeGreaterThan(1);
   });
 
   it('a newer GREEN run from a fork PR whose branch is also named `main` (event pull_request) cannot hide a red main', () => {
