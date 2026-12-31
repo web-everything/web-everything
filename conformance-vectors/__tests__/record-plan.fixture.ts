@@ -12,6 +12,8 @@ export const samples = [
   'writes the steps as two lists', 'puts the steps in order of their start', 'leaves the second text out',
   'says nothing when empty', 'drops the counts when there is no step',
   'says no work where none was given', 'reads a label as markup', 'keeps steps outside the window', 'says nothing of steps it left out',
+  'counts the labels only', 'leaves the real times out of the number of steps', 'counts only the steps that every list has',
+  'counts the longest of all lists',
   'shows only the count of the host', 'says only the first count',
   'draws each step on its own scale', 'takes the window from the planned times only', 'stretches the window to now',
   'draws every day as 24 hours', 'writes a mark for every day however narrow', 'writes no marks on the scale',
@@ -187,7 +189,11 @@ function draw(step: Input, attributes: Record<string, string>, p: Props, state: 
   const earliest = whole('earliest');
   const latest = whole('latest');
 
-  const count = Math.max(0, ...['labels', 'starts', 'ends', 'realStarts', 'realEnds'].map((name) => p[name]?.length ?? 0));
+  const counted = is('counts the labels only') ? ['labels']
+    : is('leaves the real times out of the number of steps') ? ['labels', 'starts', 'ends']
+      : ['labels', 'starts', 'ends', 'realStarts', 'realEnds', ...(is('counts the longest of all lists') ? ['texts', 'tones', 'works'] : [])];
+  const lengths = counted.flatMap((name) => p[name]?.length ?? []);
+  const count = !lengths.length ? 0 : is('counts only the steps that every list has') ? Math.min(...lengths) : Math.max(...lengths);
   const keys = p.keys;
 
   // Which step each step stands in.

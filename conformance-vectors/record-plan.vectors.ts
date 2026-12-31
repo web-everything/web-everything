@@ -71,6 +71,11 @@ const vector = (id: string, steps: ConformanceVectorSuite['vectors'][number]['st
 const plan = (id: string, steps: Step[], expect: Record<string, unknown>, extra: Extra = {}) =>
   vector(id, [render(steps, extra)], expect);
 
+/** Lists as the page gives them, not made equally long: the first step is the same in all of these cases. */
+const uneven = (id: string, more: Record<string, unknown[]>, expect: Record<string, unknown>) => vector(`text/${id}`, [{
+  ...render([]), properties: { labels: ['Build'], starts: [on(2)], ends: [on(4)], ...more },
+}], expect);
+
 const hidden = { reason: 'hidden' };
 const unknown = { reason: 'unknown' };
 
@@ -658,6 +663,25 @@ export const recordPlanSuite: ConformanceVectorSuite = {
     plan('text/without-a-label-the-steps-are-still-read', two, {
       rowLabels: ['Build', 'Deploy'], times: [[at(2), at(4)], [at(6), at(7)]], noText: ['undefined', 'null'],
     }, { without: ['label'] }),
+    // PL-1: there are as many steps as the longest of five lists.
+    uneven('more-names-than-times', { labels: ['Build', 'Deploy'] }, {
+      rowPlaces: [0, 1], rowLabels: ['Build', 'Deploy'], times: [[at(2), at(4)], [null, null]], noText: ['undefined', 'null'],
+    }),
+    uneven('more-planned-starts-than-names', { starts: [on(2), on(6)] }, {
+      rowPlaces: [0, 1], rowLabels: ['Build', null], times: [[at(2), at(4)], [at(6), 'missing']], noText: ['undefined', 'null'],
+    }),
+    uneven('more-planned-ends-than-names', { ends: [on(4), on(7)] }, {
+      rowPlaces: [0, 1], rowLabels: ['Build', null], times: [[at(2), at(4)], ['missing', at(7)]], noText: ['undefined', 'null'],
+    }),
+    uneven('more-real-starts-than-names', { realStarts: [null, on(6)] }, {
+      rowPlaces: [0, 1], rowLabels: ['Build', null], times: [[at(2), at(4)], [null, null]], noText: ['undefined', 'null'],
+    }),
+    uneven('more-real-ends-than-names', { realEnds: [null, on(7)] }, {
+      rowPlaces: [0, 1], rowLabels: ['Build', null], times: [[at(2), at(4)], [null, null]], noText: ['undefined', 'null'],
+    }),
+    uneven('more-texts-than-steps', { texts: [null, 'by the night team'], tones: [null, 'error'], works: [null, 'PT2H'] }, {
+      rowPlaces: [0], rowLabels: ['Build'], times: [[at(2), at(4)]], noText: ['undefined', 'null', 'by the night team'],
+    }),
     plan('text/a-second-text-stands-at-its-step', [{ ...two[0], text: 'by the night team' }, two[1]!], {
       rowTexts: ['by the night team', null],
     }),

@@ -29,8 +29,8 @@ const lines = section('## Faulty samples', '## Not graded')
 describe('record plan on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordPlanSuite)).not.toThrow();
-    expect(cases).toHaveLength(177);
-    expect(samples).toHaveLength(276);
+    expect(cases).toHaveLength(183);
+    expect(samples).toHaveLength(280);
   });
 
   it('every text that must be nowhere and names something hidden stands in the inputs of its case', () => {

@@ -215,6 +215,10 @@ pass every case for which it has no line.
 | shows a name that was to be hidden | `text/a-hidden-caption-still-names-the-plan` | `captionShown` |
 | writes the steps as two lists | `text/names-planned-times-and-zone` | `lists` |
 | writes the steps as two lists | `reading/one-list-no-name-twice` | `lists` `nameCounts` |
+| puts the steps in order of their start | `text/more-names-than-times` | `rowPlaces` `rowLabels` `times` |
+| puts the steps in order of their start | `text/more-planned-ends-than-names` | `rowPlaces` `rowLabels` `times` |
+| puts the steps in order of their start | `text/more-real-starts-than-names` | `rowPlaces` `rowLabels` `times` |
+| puts the steps in order of their start | `text/more-real-ends-than-names` | `rowPlaces` `rowLabels` `times` |
 | puts the steps in order of their start | `real/not-planned` | `planState` `times` |
 | puts the steps in order of their start | `real/no-time-at-all` | `planState` `rowLabels` |
 | puts the steps in order of their start | `inside/siblings-keep-the-given-order` | `rowLabels` |
@@ -243,6 +247,18 @@ pass every case for which it has no line.
 | says nothing of steps it left out | `reading/names-for-styling` | `piecesHeld` |
 | says nothing of steps it left out | `inside/scale-left-out-inner-steps-are-counted-once` | `before` `leftOut` |
 | shows only the count of the host | `text/the-counts-of-the-host-are-added` | `leftOut` |
+| counts only the steps that every list has | `text/more-names-than-times` | `rowPlaces` `rowLabels` `times` |
+| counts only the steps that every list has | `text/more-planned-starts-than-names` | `rowPlaces` `rowLabels` `times` |
+| counts only the steps that every list has | `text/more-planned-ends-than-names` | `rowPlaces` `rowLabels` `times` |
+| counts only the steps that every list has | `text/more-real-starts-than-names` | `rowPlaces` `rowLabels` `times` |
+| counts only the steps that every list has | `text/more-real-ends-than-names` | `rowPlaces` `rowLabels` `times` |
+| counts the labels only | `text/more-planned-starts-than-names` | `rowPlaces` `rowLabels` `times` |
+| counts the labels only | `text/more-planned-ends-than-names` | `rowPlaces` `rowLabels` `times` |
+| counts the labels only | `text/more-real-starts-than-names` | `rowPlaces` `rowLabels` `times` |
+| counts the labels only | `text/more-real-ends-than-names` | `rowPlaces` `rowLabels` `times` |
+| leaves the real times out of the number of steps | `text/more-real-starts-than-names` | `rowPlaces` `rowLabels` `times` |
+| leaves the real times out of the number of steps | `text/more-real-ends-than-names` | `rowPlaces` `rowLabels` `times` |
+| counts the longest of all lists | `text/more-texts-than-steps` | `rowPlaces` `rowLabels` `times` `noText` |
 | says only the first count | `text/the-counts-of-the-host-are-added` | `leftOut` |
 | draws each step on its own scale | `scale/two-steps-on-one-scale` | `planBars` |
 | draws each step on its own scale | `scale/a-window-not-given-comes-from-the-times` | `planBars` |
@@ -998,7 +1014,7 @@ report those cases as not run.
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| PL-1 | `text/names-planned-times-and-zone`, `text/without-a-label-the-steps-are-still-read`, `text/a-second-text-stands-at-its-step`, `text/a-hidden-caption-still-names-the-plan` | lists of different lengths: no rule says more than how many steps there are |
+| PL-1 | `text/names-planned-times-and-zone`, `text/without-a-label-the-steps-are-still-read`, `text/a-second-text-stands-at-its-step`, `text/a-hidden-caption-still-names-the-plan`, `text/more-names-than-times`, `text/more-planned-starts-than-names`, `text/more-planned-ends-than-names`, `text/more-real-starts-than-names`, `text/more-real-ends-than-names`, `text/more-texts-than-steps` | |
 | PL-2 | `scale/*`, `inside/scale-opening-moves-no-bar`, `inside/scale-an-inner-time-stretches-the-window`, `inside/scale-an-outer-step-outside-the-window-stays`, `inside/scale-left-out-inner-steps-are-counted-once`, `inside/scale-the-last-planned-end-is-an-inner-one`, `open/the-scale-stays-in-sight`, `open/the-scale-goes-with-the-plan`, `open/tab-back-up-with-nothing-covered` | the short window from one moment, whose length is open; hour marks, which a part chooses; a `to` that cannot be read |
 | PL-3 | `work/*`, `inside/estimate-alone`, `text/the-smallest-plan-says-nothing-more`, `signs/each-kind-differs-without-colour` | a bar just under or over 12 pixels, which depends on the width of the track |
 | PL-4 | `needs/*`, `inside/a-need-of-a-step-in-a-closed-step`, `inside/a-step-that-needs-the-step-it-stands-in`, `inside/an-outer-step-that-needs-its-inner-one` | an entry of `needs` that is not a list |
