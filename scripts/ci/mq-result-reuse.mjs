@@ -14,10 +14,16 @@ export const CI_WORKFLOW_ID = 382175354;
 // FULL-RUN EVIDENCE: every matrix job of every heavy group ran and succeeded, and every aggregate/required job
 // succeeded (a light/card-only or soak-scoped merge-group run skips some of these, so it is never reused). The
 // expected names mirror the matrices in ci.yml (a test pins them to the workflow).
+// THE GROUP COUNTS. ci.yml repeats them as literals (a matrix cannot do arithmetic); every script reads them from here,
+// and scripts/ci/__tests__/ci-group-counts.test.mjs turns red when the workflow says something else.
+export const UNIT_COVERED_GROUPS = 16;
+/** The covered groups plus the one no-coverage group, which takes the last number. */
+export const UNIT_GROUPS = UNIT_COVERED_GROUPS + 1;
+export const SOAK_GROUPS = 12;
 export const EXPECTED_MATRIX_JOBS = [
-  ...Array.from({ length: 10 }, (_, i) => `test-shard (${i + 1})`),
+  ...Array.from({ length: UNIT_GROUPS }, (_, i) => `test-shard (${i + 1})`),
   ...['scan-chain', 'sim-scenarios', 'lane-pool-a', 'lane-pool-b', 'parallel'].map((g) => `integration-part (${g})`),
-  ...Array.from({ length: 8 }, (_, i) => `soak-shard (${i + 1})`),
+  ...Array.from({ length: SOAK_GROUPS }, (_, i) => `soak-shard (${i + 1})`),
 ];
 export const REQUIRED_JOBS = ['changes', 'standards', 'coverage-merge', 'host-paths', 'integration', 'test', 'smoke', 'daemon-soak'];
 export const FULL_TEST_RECEIPT = 'Full test run (no quarantine exclusions)';

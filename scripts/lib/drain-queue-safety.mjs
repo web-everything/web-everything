@@ -3,6 +3,7 @@ import { inspectMqReruns, requestMqReruns } from './drain-mq-flake-rerun.mjs';
 import { redTeamEnabled, redTeamOwedOnHead } from './review-red-team-policy.mjs';
 import { execFileSync } from 'node:child_process';
 import { execFileSyncThrottled } from './gh-throttle.mjs';
+import { UNIT_GROUPS } from '../ci/mq-result-reuse.mjs';
 import { ciJobLogApiArgs, ciLogReadFailureKind } from './gh-ci-log.mjs';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -65,11 +66,11 @@ export const MQ_FREEZE_SUMMARY_NEEDS = {
   } },
   'coverage-merge': { step: 'Require successful shards', needs: {
     changes: { allow: ['success'] },
-    'test-shard': { members: Array.from({ length: 10 }, (_, i) => String(i + 1)), allow: ['success', 'cancelled'] },
+    'test-shard': { members: Array.from({ length: UNIT_GROUPS }, (_, i) => String(i + 1)), allow: ['success', 'cancelled'] },
   } },
   test: { step: 'Gate on shard results', needs: {
     changes: { allow: ['success'] },
-    'test-shard': { members: Array.from({ length: 10 }, (_, i) => String(i + 1)), allow: ['success', 'cancelled'] }, integration: { allow: ['success', 'cancelled'] },
+    'test-shard': { members: Array.from({ length: UNIT_GROUPS }, (_, i) => String(i + 1)), allow: ['success', 'cancelled'] }, integration: { allow: ['success', 'cancelled'] },
     standards: { allow: ['success', 'cancelled'] }, 'coverage-merge': { allow: ['success', 'cancelled'] },
     'host-paths': { allow: ['success', 'cancelled'] },
     'spec-tests': { members: ['1', '2', '3', '4', '5'], allow: ['success', 'cancelled'], skippedWhole: true },
@@ -842,7 +843,7 @@ function readMqExactTestEvidence({ repo, pr, head, timeline, exec, now }) {
       const jobs = pages(`actions/runs/${runId}/jobs?filter=latest`, 'jobs')
         .filter(job => shardNumber(job.name) !== undefined);
       const expected = new Set(jobs.map(job => `timing-unit-${shardNumber(job.name)}`));
-      if (!jobs.length || jobs.length > 16 || expected.size !== jobs.length
+      if (!jobs.length || jobs.length > UNIT_GROUPS || expected.size !== jobs.length
         || jobs.some(job => job.run_id !== runId || mqOid(job.head_sha) !== sha
           || job.status !== 'completed' || job.conclusion !== 'success')
         || knownChecks.some(check => shardNumber(check.name) !== undefined && identity(check) === runId

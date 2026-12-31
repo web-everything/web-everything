@@ -6,12 +6,14 @@ import type { ConformanceVectorSuite } from './schema.js';
 
 const contract = '@webeverything/live-region-status';
 
-type Send = { do: 'send'; atMs: number; kind: string; message: string; tag?: string };
+type Send = { do: 'send'; atMs: number; kind: string; message: string; tag?: string; lang?: string; cancelable?: false };
 
 const send = (atMs: number, kind: string, message: string, tag?: string): Send =>
   ({ do: 'send', atMs, kind, message, ...(tag ? { tag } : {}) });
 
+const inLanguage = (lang: string, one: Send): Send => ({ ...one, lang });
 const count = (atMs: number, message = '3 results') => send(atMs, 'count', message);
+const notCancelable = (one: Send): Send => ({ ...one, cancelable: false });
 const move = (atMs: number, message: string) => send(atMs, 'move', message, 'grab');
 const commit = (atMs: number, message: string, tag: string) => send(atMs, 'commit', message, tag);
 
@@ -23,15 +25,19 @@ const spoken = (
   id: string,
   sends: Send[],
   said: string[] | undefined,
-  { notAfter, notBefore, pauseMs = 1000, lostAfter, commitsSaid }: {
+  { notAfter, notBefore, pauseMs = 1000, lostAfter, commitsSaid, saidIn, cancelled }: {
+    /** For each send, whether its event is cancelled. */
+    cancelled?: boolean[];
     notAfter?: Record<string, number>; notBefore?: Record<string, number>; pauseMs?: number; lostAfter?: number;
     /** The commits as they are written, among whatever else is written. */
     commitsSaid?: string[];
+    /** The language of each text written; `null`: none. */
+    saidIn?: (string | null)[];
   } = {},
 ) => {
   const expect = {
     ...(said ? { said } : {}), ...(notAfter ? { late: [] } : {}), ...(notBefore ? { early: [] } : {}),
-    ...(commitsSaid ? { commitsSaid } : {}),
+    ...(commitsSaid ? { commitsSaid } : {}), ...(saidIn ? { saidIn } : {}), ...(cancelled ? { cancelled } : {}),
   };
   return {
     id: `live-region-status/${id}`,
@@ -186,5 +192,26 @@ export const liveRegionStatusSuite: ConformanceVectorSuite = {
       send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
       ...Array.from({ length: 15 }, (_, i) => send(0, 'move', `Row ${i + 1} at 2`, `row-${i + 1}`)),
     ], undefined, { notAfter: { '9 items': 11150 } }),
+    spoken('language/marked-and-not-left-on-the-next',
+      [inLanguage('de', count(0, 'Gespeichert')), count(1500, 'Saved')], ['Gespeichert', 'Saved'], { saidIn: ['de', null] }),
+    spoken('language/a-waiting-message-keeps-its-own', [
+      inLanguage('de', commit(0, 'Abgelegt', 'a')), count(0), inLanguage('fr', count(500, '5 résultats')),
+    ], ['3 results', 'Abgelegt', '5 résultats'], { saidIn: [null, 'de', 'fr'] }),
+    // In order: a text, one that replaces it while it waits, another, and its take-back.
+    spoken('take/each-event-is-cancelled', [
+      send(0, 'count', '3 results', 'files'), send(50, 'count', '5 results', 'files'), send(60, 'count', '9 items', 'cart'),
+      send(70, 'count', '', 'cart'),
+    ], ['5 results'], { cancelled: [true, true, true, true] }),
+    spoken('take/an-event-that-cannot-be-cancelled',
+      [notCancelable(count(0)), count(1500, '5 results')], ['3 results', '5 results'], { cancelled: [false, true] }),
+    // A newer text of a tag has its own language, or none; not that of the text it replaces.
+    spoken('language/a-newer-text-keeps-its-own-mark', [
+      inLanguage('de', send(0, 'count', '3 Treffer', 'files')), send(50, 'count', '4 results', 'files'),
+      send(60, 'count', '9 items', 'cart'), inLanguage('fr', send(70, 'count', '9 articles', 'cart')),
+    ], ['9 articles', '4 results'], { saidIn: ['fr', null] }),
+    spoken('take/an-event-of-each-kind-is-cancelled', [
+      send(0, 'error', 'Not saved', 'save'), send(0, 'loading', 'Loading', 'search'), send(0, 'count', '9 items', 'cart'),
+      commit(0, 'A dropped', 'a'), move(0, 'B at 2'),
+    ], undefined, { cancelled: [true, true, true, true, true] }),
   ],
 };

@@ -9,7 +9,9 @@ import ts from 'typescript';
 import yaml from 'js-yaml';
 import { assignByTime, balanceRatio, predictedBalance, staleRatio, median, ambiguousFilters, timingsFromReports, parseShardArg, listUnitTestFiles, listTestFiles, loadTimings, assertTimingKeys, formatUpdatedTimings, REPO_ROOT, TIMINGS_FILE, readBounded, readCommitted } from '../shard-assign.mjs';
 import { validateNoDuplicateManifestKeys } from '../../check-standards-rules.mjs';
-import { listAllSoakFiles } from '../../conveyor/soak/shard-files.mjs';
+import { listAllSoakFiles, shardFiles } from '../../conveyor/soak/shard-files.mjs';
+import { classifyTests } from '../coverage-reach.mjs';
+import { UNIT_COVERED_GROUPS, SOAK_GROUPS } from '../mq-result-reuse.mjs';
 
 // Every call goes through to the real file system; `closeSync` and `realpathSync` are also recorded.
 vi.mock('node:fs', async (importOriginal) => {
@@ -63,6 +65,24 @@ describe('shard-assign — balance by measured time (card 11)', () => {
 
   it('rejects a bad shard count', () => {
     expect(() => assignByTime(files, timings, 0)).toThrow();
+  });
+});
+
+describe('shard-assign — the groups CI runs hold every real test file exactly once', () => {
+  const once = (groups, files) => {
+    expect(groups.every((group) => group.length > 0)).toBe(true);
+    expect(groups.flat().sort()).toEqual([...files].sort());
+  };
+
+  it('unit: the covered groups and the group without coverage', async () => {
+    const files = await listUnitTestFiles();
+    const { covered, nocov } = await classifyTests(files);
+    const { unit } = loadTimings();
+    once([...assignByTime(covered, unit, UNIT_COVERED_GROUPS), ...assignByTime(nocov, unit, 1)], files);
+  }, 120_000);
+
+  it('soak: every group', () => {
+    once(Array.from({ length: SOAK_GROUPS }, (_, i) => shardFiles({ shard: i + 1, total: SOAK_GROUPS })), listAllSoakFiles());
   });
 });
 

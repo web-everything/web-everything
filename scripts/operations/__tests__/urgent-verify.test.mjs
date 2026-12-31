@@ -171,12 +171,12 @@ describe('real adapter contract with injected filesystem and subprocesses', () =
     }
     expect(env.CI).toBe('true');
   });
-  it('reads the current ten CI groups, runs every shard through admission and appends privately', async () => {
+  it('reads the current seventeen CI groups,runs every shard through admission and appends privately', async () => {
     const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
     const plan = ciUnitPlan(workflow);
-    expect(plan).toHaveLength(10);
-    expect(plan[0]).toEqual({ group: 'covered', shard: '1/9' });
-    expect(plan[9]).toEqual({ group: 'nocov', shard: '1/1' });
+    expect(plan).toHaveLength(17);
+    expect(plan[0]).toEqual({ group: 'covered', shard: '1/16' });
+    expect(plan[16]).toEqual({ group: 'nocov', shard: '1/1' });
     const packageText = readFileSync('package.json', 'utf8');
     const fs = { readFileSync: vi.fn(p => p.endsWith('.key') ? key : p.endsWith('package.json') ? packageText : workflow), mkdirSync: vi.fn(), appendFileSync: vi.fn(), writeFileSync: vi.fn(), rmSync: vi.fn(), copyFileSync: vi.fn() };
     const spawnSync = vi.fn((cmd, args, opts) => ({ status: 0, stdout: args[0] === 'status' ? '' : args[0] === 'rev-parse' ? sha : args[0] === 'remote' ? `${opts.cwd === '/frontierui' ? urgentFuiRepo : marker.repo}.git/\n` : args[0]?.includes('shard-assign') ? 'scripts/example.test.mjs\n' : '' }));
@@ -185,7 +185,7 @@ describe('real adapter contract with injected filesystem and subprocesses', () =
     expect((await urgentVerify({ sha }, d)).ok).toBe(true);
     expect(spawnSync).toHaveBeenCalledWith('sh', ['scripts/ci/fetch-main-history.sh'], expect.objectContaining({ cwd: '/repo' }));
     const heavy = spawnSync.mock.calls.filter(([, args]) => args[0].endsWith('scripts/readiness/heavy-admission.mjs'));
-    expect(heavy).toHaveLength(17);
+    expect(heavy).toHaveLength(24);
     expect(heavy.slice(0, 3).map(([, a, o]) => [a.slice(5), o.cwd])).toEqual([
       [['npm', 'ci'], '/frontierui'], [['npm', 'run', 'build:tools'], '/frontierui'], [['npm', 'ci'], '/repo']]);
     expect(spawnSync.mock.calls.every(([, , o]) => !JSON.stringify(o.env).includes(urgentKeyPath('/home/test')) && !Object.keys(o.env).some(k => k.startsWith('URGENT_')))).toBe(true);
@@ -194,14 +194,14 @@ describe('real adapter contract with injected filesystem and subprocesses', () =
     const keyReadOrder = fs.readFileSync.mock.invocationCallOrder[fs.readFileSync.mock.calls.findIndex(([p]) => p.endsWith('.key'))];
     expect(keyReadOrder).toBeGreaterThan(spawnSync.mock.invocationCallOrder.at(-1));
     expect(heavy.every(([, args, opts]) => args.includes('--wait-ms=60000') && opts.maxBuffer > 0 && opts.timeout > 0)).toBe(true);
-    expect(heavy.slice(3, 13).every(([, args]) => args.includes('vitest') && args.includes('scripts/example.test.mjs'))).toBe(true);
+    expect(heavy.slice(3, 20).every(([, args]) => args.includes('vitest') && args.includes('scripts/example.test.mjs'))).toBe(true);
     const coverageArgs = JSON.parse(packageText).scripts['test:coverage:shard'].split(' -- ')[1].split(' ');
     expect(heavy[3][1].slice(5, -1)).toEqual(coverageArgs);
-    expect(heavy[13][1].slice(5)).toEqual(['npm', 'run', 'coverage:merge', '--', 'coverage-shards', '--threshold=80', '--expect=9']);
-    expect(heavy[14][1].slice(5)).toEqual(['node', 'scripts/lint-host-paths.mjs']);
-    expect(heavy[15][1].slice(5)).toEqual(['npm', 'run', 'test:integration:vitest', '--']);
-    expect(heavy[16][1]).toContain('check:standards');
-    expect(fs.copyFileSync.mock.calls).toEqual(Array.from({ length: 9 }, (_, i) => ['/repo/coverage/coverage-final.json', `/repo/coverage-shards/coverage-shard-${i + 1}/coverage-final.json`]));
+    expect(heavy[20][1].slice(5)).toEqual(['npm', 'run', 'coverage:merge', '--', 'coverage-shards', '--threshold=80', '--expect=16']);
+    expect(heavy[21][1].slice(5)).toEqual(['node', 'scripts/lint-host-paths.mjs']);
+    expect(heavy[22][1].slice(5)).toEqual(['npm', 'run', 'test:integration:vitest', '--']);
+    expect(heavy[23][1]).toContain('check:standards');
+    expect(fs.copyFileSync.mock.calls).toEqual(Array.from({ length: 16 },(_, i) => ['/repo/coverage/coverage-final.json', `/repo/coverage-shards/coverage-shard-${i + 1}/coverage-final.json`]));
     expect(fs.rmSync).toHaveBeenCalledWith('/repo/coverage-shards', { recursive: true, force: true });
     expect(fs.writeFileSync).toHaveBeenCalledWith(urgentKeyPath('/home/test'), expect.any(Buffer), { flag: 'wx', mode: 0o600 });
     expect(fs.appendFileSync).toHaveBeenCalledWith(urgentLedger('/home/test'), expect.stringMatching(/"suite":"full".*\n$/), { encoding: 'utf8', mode: 0o600 });
@@ -344,7 +344,7 @@ describe('CI gate mirroring fails closed', () => {
   it('accepts every run and uses step in the real CI workflow', () => {
     expect(ciGatePlan(workflow)).toMatchObject({
       fetchMain: ['sh', 'scripts/ci/fetch-main-history.sh'],
-      coverage: ['npm', 'run', 'coverage:merge', '--', 'coverage-shards', '--threshold=80', '--expect=9'],
+      coverage: ['npm', 'run', 'coverage:merge', '--', 'coverage-shards', '--threshold=80', '--expect=16'],
       hostPaths: ['node', 'scripts/lint-host-paths.mjs'],
       integration: ['npm', 'run', 'test:integration:vitest'],
     });
@@ -584,7 +584,7 @@ describe('CI gate mirroring fails closed', () => {
       expect(() => ciGatePlan(yaml.safeDump(changed))).toThrow('unreadable-ci-gates');
     });
   it.each([
-    ['merge', 'npm run coverage:merge -- coverage-shards --threshold=80 --expect=9'],
+    ['merge', 'npm run coverage:merge -- coverage-shards --threshold=80 --expect=16'],
     ['lint', 'node scripts/lint-host-paths.mjs'],
     ['integration', 'npm run test:integration:vitest -- --reporter=default --reporter=json --outputFile.json=coverage/timing-integration-${{ matrix.group }}.json $(node scripts/ci/quarantine-skip.mjs --job="integration")'],
     ['integration timings upload', 'name: timing-integration-${{ matrix.group }}'],

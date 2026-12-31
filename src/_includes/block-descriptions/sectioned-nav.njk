@@ -1,11 +1,11 @@
 <h3 id="overview">Overview</h3>
 <p>
-    Sectioned-disclosure navigation panel: collapsible section heads over link lists, implementing the
-    W3C APG Disclosure Navigation pattern. It is the sectioned counterpart of the flat
-    <a href="/blocks/nav-list/">nav-list</a> block — each section is a
-    <code>&lt;button aria-expanded aria-controls&gt;</code> head over a <code>&lt;ul&gt;</code> of links.
-    Clicking a head toggles its section, <kbd>Escape</kbd> collapses the focused section, and the link
-    for the current page carries <code>aria-current="page"</code>.
+    A <strong>navigation in sections</strong>: links under heads that the reader opens and closes, with the present page
+    marked. It follows the W3C APG <a href="https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/examples/disclosure-navigation/">Disclosure
+    Navigation</a> pattern, realizes the <a href="/intents/navigation/">navigation</a> intent, and is the sectioned
+    counterpart of the flat <a href="/blocks/nav-list/">nav-list</a> block. The nav-list page's recipe closes a section at
+    <kbd>Escape</kbd>, moves between links with the arrow keys and can keep only one section open; these sections do none
+    of that (<a href="#sn-3">SN-3</a>, <a href="#sn-4">SN-4</a>).
 </p>
 <p>
     Built for the must-build chrome set (<a href="/backlog/870-build-the-must-build-fui-chrome-blocks-app-shell-sectioned-d/">#870</a>)
@@ -13,27 +13,39 @@
     can mount it directly via the in-document (mode&nbsp;C) embed path.
 </p>
 
-<h3 id="usage">Usage</h3>
-{% highlight "typescript" %}
-import { mountSectionedNav } from '@frontierui/blocks/sectioned-nav';
+<h3 id="sectioned-rules">Rules</h3>
+<p>The rules are for <code>we-sectioned-nav</code>. The built part is still to be changed to them.
+<a href="/blocks/badge/#pp-3">PP-3</a> to <a href="/blocks/badge/#pp-5">PP-5</a> hold, on light and dark pages.</p>
+<ul>
+  <li id="sn-1"><strong>SN-1 A landmark with a name.</strong> <code>we-sectioned-nav</code> is one navigation, named by <code>label</code>. Without it the developer is warned.</li>
+  <li id="sn-2"><strong>SN-2 Content.</strong> The property <code>sections</code>: <code>[{ id, label?, open?, links: [{ label, href?, current?, note? }] }]</code>, drawn in that order. Words are text, never HTML (<a href="/blocks/record-table/#rv-10">RV-10</a>). A <code>note</code> is seen beside its link and told with it. A section without <code>label</code> has no head, and its links are always seen. Without <code>open</code> a section starts closed. An <code>id</code> is any text, also with a blank, and two navigations on one page may use the same ones without touching each other. Two sections with one <code>id</code>: the developer is warned, and the first counts. A section without links isn't drawn.</li>
+  <li id="sn-3"><strong>SN-3 Links</strong> are the platform's; the part cancels no click and sends nothing for one. <a href="/blocks/record-table/#rv-6">RV-6</a> holds for the address: a refused one leaves the words without a link, and the developer is warned without the address. A link without an address is words without a link.</li>
+  <li id="sn-4"><strong>SN-4 Heads.</strong> A head is a button that says whether its section is open. A press, <kbd>Enter</kbd> or <kbd>Space</kbd> turns it over, then <code>section-toggle</code> comes once with <code>detail.id</code> and <code>detail.open</code>; it bubbles and can't be cancelled. Opening one doesn't close another. The links of a closed section are neither seen, told nor reached with <kbd>Tab</kbd>. <kbd>Escape</kbd> does nothing here and isn't held back: the sections cover nothing, and in a drawer it has to reach the drawer.</li>
+  <li id="sn-5"><strong>SN-5 The present page.</strong> At most one link is <code>current</code>: it is told as the present page and is not marked by colour alone. With several, the first counts, and the developer is warned. Its section is open at the start, also when <code>open</code> is false. When the present page moves into a section from another one, or comes where there was none, that section opens, also when the reader had closed it. When it moves from one link to another within a section that the reader closed, the section stays closed. The page hears nothing of any of this. While the section of the present page is closed, its head says that the present page is inside, to sight and to assistive technology; the head of an open section doesn't say it, and a head stops saying it when the present page leaves.</li>
+  <li id="sn-6"><strong>SN-6 Set anew.</strong> What the reader opened or closed stays, by <code>id</code>, also when the page says <code>open</code> again: <code>open</code> counts only when a section first comes. The focus stays on the same link or head. The same link is the one with the same address in the same section, else the one with the same words there; of two with one address, by their order. When a focused link is gone, the focus goes to the head of its section; when there is none, or a focused head is gone, to the first thing in the navigation. Things that are the same stay the very same elements.</li>
+  <li id="sn-7"><strong>SN-7 Look.</strong> Long words wrap: they are seen whole, and the page never scrolls sideways.</li>
+</ul>
+<p>Not covered: sections inside sections, icons, a pinned list, hiding the whole navigation on a phone (the page's, with a drawer or <code>popover</code>), a bar at the bottom of a phone, and keeping what was opened after a reload.</p>
 
-mountSectionedNav(shadowRoot, {
-  ariaLabel: 'Main',
-  sections: [
+<h3 id="usage">Usage</h3>
+{% highlight "html" %}
+<we-sectioned-nav label="Main"></we-sectioned-nav>
+<script type="module">
+  const nav = document.querySelector('we-sectioned-nav');
+  nav.sections = [
     { id: 'catalog', label: 'Catalog', links: [
       { href: '/blocks/', label: 'Blocks', current: true },
       { href: '/intents/', label: 'Intents' },
     ] },
-    { id: 'project', label: 'Project', expanded: false, links: [
+    { id: 'project', label: 'Project', open: false, links: [
       { href: '/backlog/', label: 'Backlog' },
     ] },
-  ],
-});
+  ];
+  nav.addEventListener('section-toggle', (event) => console.log(event.detail.id, event.detail.open));
+</script>
 {% endhighlight %}
 
 <h3 id="exports">Exports</h3>
 <ul>
-    <li><code>createSectionedNav(config)</code> — builds the <code>&lt;nav&gt;</code> panel element</li>
-    <li><code>mountSectionedNav(root, config)</code> — mounts into a shadow root, returns a teardown fn</li>
-    <li><code>mountInDocument(root)</code> — the mode-C contract entry point (default config)</li>
+    <li><code>SectionedNavElement</code>, <code>registerSectionedNav</code> — the element and its registration</li>
 </ul>

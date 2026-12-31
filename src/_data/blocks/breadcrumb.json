@@ -9,8 +9,7 @@
     "BreadcrumbElement",
     "registerBreadcrumb",
     "createBreadcrumb",
-    "planBreadcrumb",
-    "isSafeHref"
+    "planBreadcrumb"
   ],
   "implementsIntent": "navigation",
   "tagName": "we-breadcrumb",

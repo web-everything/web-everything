@@ -328,50 +328,101 @@
       "declarations": [
         {
           "kind": "class",
-          "name": "Autocomplete",
-          "description": "The editable, filterable concrete member of the droplist family — an <input role=\"combobox\"> bound to a separate role=\"listbox\" surface (<auto-complete>). The richest member: typing narrows the collection (filter) instead of seeking within it (type-ahead), and DOM focus stays on the input while virtual focus moves through the listbox. A form-associated custom element so <form>/FormData/reset/validity work like a native control, mirroring the WAI-ARIA APG Combobox (list-autocomplete) pattern.",
+          "name": "AutocompleteElement",
+          "description": "A text field with suggestions, the editable member of the droplist family: the reader types what they like or picks a suggestion that the page gives. The page's rules AC-1 to AC-9 hold. The focus stays in the field while one suggestion is marked in the list, mirroring the WAI-ARIA APG Combobox pattern. The field doesn't filter, sort or fetch.",
           "customElement": true,
           "tagName": "we-autocomplete",
           "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the field, seen."
+            },
+            {
+              "name": "label-hidden",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The label is only told to assistive technology."
+            },
+            {
+              "name": "help",
+              "type": {
+                "text": "string"
+              },
+              "description": "Words seen under the field and told as its description."
+            },
+            {
+              "name": "error",
+              "type": {
+                "text": "string"
+              },
+              "description": "What is wrong, in the page's words."
+            },
             {
               "name": "name",
               "type": {
                 "text": "string"
               },
-              "description": "Form-control name; flows through to the enclosing <form>.",
-              "fieldName": "name"
-            },
-            {
-              "name": "src",
-              "type": {
-                "text": "string"
-              },
-              "description": "Query endpoint URL prefix the filter trait appends the typed text to (async mode); omit for a client-mode inline option set.",
-              "fieldName": "src"
+              "description": "The name a form sends the value under."
             },
             {
               "name": "value",
               "type": {
                 "text": "string"
               },
-              "description": "Initial committed value; mirrored to the DOM property.",
-              "fieldName": "value"
+              "description": "The text the field starts with."
+            },
+            {
+              "name": "required",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The field must not be empty."
+            },
+            {
+              "name": "disabled",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's disabled: not sent, takes no focus."
+            },
+            {
+              "name": "readonly",
+              "type": {
+                "text": "boolean"
+              },
+              "description": "The platform's read-only: sent, not changed, and there is no list."
+            },
+            {
+              "name": "type",
+              "type": {
+                "text": "string"
+              },
+              "description": "As on the text field, such as search; an unknown word is text."
             },
             {
               "name": "placeholder",
               "type": {
                 "text": "string"
               },
-              "description": "Input placeholder shown when empty.",
-              "fieldName": "placeholder"
+              "description": "Words seen in the empty field. They never stand for the label."
             },
             {
-              "name": "clearable",
+              "name": "mark-first",
               "type": {
                 "text": "boolean"
               },
-              "description": "Show the clear (X) affordance once the value is non-empty.",
-              "fieldName": "clearable"
+              "description": "The first suggestion that isn't off is marked as soon as there is a list."
+            },
+            {
+              "name": "status",
+              "type": {
+                "text": "string"
+              },
+              "description": "The page's own words about the suggestions, seen under the list and said instead of the count."
             }
           ],
           "members": [
@@ -382,19 +433,67 @@
               "type": {
                 "text": "string"
               },
-              "description": "Gets or sets the form-submittable committed value string (matches <input>.value).",
-              "reflects": true,
-              "attribute": "value"
+              "description": "The text in the field. Setting it sends no event."
             },
             {
               "kind": "field",
-              "name": "selectedOption",
+              "name": "suggestions",
               "privacy": "public",
               "type": {
-                "text": "{ value: string; label: string } | null"
+                "text": "{ id: string; label: string; note?: string; group?: string; disabled?: boolean }[]"
               },
-              "description": "Gets the rich, programmatic representation of the committed option; not form-submittable. Read-only.",
+              "description": "The suggestions, in the page's order. The page sets them in answer to each input, also when they stay the same."
+            },
+            {
+              "kind": "field",
+              "name": "validity",
+              "privacy": "public",
+              "type": {
+                "text": "ValidityState"
+              },
+              "description": "The input's own validity (read-only).",
               "readonly": true
+            },
+            {
+              "kind": "method",
+              "name": "checkValidity",
+              "privacy": "public",
+              "description": "The input's own check."
+            },
+            {
+              "kind": "method",
+              "name": "reportValidity",
+              "privacy": "public",
+              "description": "The input's own check, reported to the reader."
+            },
+            {
+              "kind": "method",
+              "name": "focus",
+              "privacy": "public",
+              "description": "Moves the focus to the field."
+            }
+          ],
+          "events": [
+            {
+              "name": "input",
+              "type": {
+                "text": "Event"
+              },
+              "description": "The platform's event: the reader changed the text. Picking sends none."
+            },
+            {
+              "name": "change",
+              "type": {
+                "text": "Event"
+              },
+              "description": "Once, when the reader leaves and the text differs from the one at the last change or at the start."
+            },
+            {
+              "name": "suggestion-pick",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The reader picked a suggestion; `detail.id` and `detail.label` are its own, and the text is already in the field. It bubbles and can't be cancelled."
             }
           ],
           "x-webeverything": {
@@ -405,14 +504,12 @@
               "selection",
               "input",
               "live-region-status",
-              "loader",
-              "windowed-collection",
               "collection-operations",
               "typography"
             ],
             "webStandards": {
               "ariaCombobox": {
-                "usage": "An `<input role=\"combobox\">` with `aria-autocomplete=\"list\"`, `aria-expanded`, and `aria-controls` bound to a separate `role=\"listbox\"`; the active option is tracked with `aria-activedescendant` as the input filters. Reconciled with the 2025 APG combobox guidance (#1266): the popup is wired via `aria-controls` (the 2025 APG recommendation over the older `aria-owns`), which this block already does. APG recognizes four popup types — `listbox` (this block's default), `grid`, `tree`, and `dialog` (set via `aria-haspopup`); the editable-combobox-with-grid-popup variant the 2025 update added is not yet a WE member (a future carve), but the vocabulary here stays the listbox profile.",
+                "usage": "A text input told as a combobox with a list, whether it is open and which suggestion is current, while the focus stays on the input. APG recognizes other popup types (grid, tree, dialog); this block has the listbox only.",
                 "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/combobox/"
               }
             },
@@ -424,9 +521,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "Autocomplete",
+          "name": "AutocompleteElement",
           "declaration": {
-            "name": "Autocomplete",
+            "name": "AutocompleteElement",
+            "module": "@frontierui/blocks/autocomplete/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerAutocomplete",
+          "declaration": {
+            "name": "registerAutocomplete",
             "module": "@frontierui/blocks/autocomplete/index.ts"
           }
         }
@@ -937,14 +1042,6 @@
           "name": "planBreadcrumb",
           "declaration": {
             "name": "planBreadcrumb",
-            "module": "@frontierui/blocks/breadcrumb/index.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "isSafeHref",
-          "declaration": {
-            "name": "isSafeHref",
             "module": "@frontierui/blocks/breadcrumb/index.ts"
           }
         }
@@ -2225,7 +2322,7 @@
         {
           "kind": "class",
           "name": "DataStateElement",
-          "description": "One line that says how far a figure, a table or a panel can be trusted: what is there, and how old it is (not built yet). The page's rules DS-1 to DS-8 hold. It never speaks by itself; the page says once, by a status line, that data is late.",
+          "description": "One line that says how far a figure, a table or a panel can be trusted: what is there, and how old it is. The page's rules DS-1 to DS-8 hold. It never speaks by itself; the page says once, by a status line, that data is late.",
           "customElement": true,
           "tagName": "we-data-state",
           "attributes": [
@@ -2234,7 +2331,7 @@
               "type": {
                 "text": "'whole' | 'part' | 'empty' | 'unread' | 'withheld' | 'reading'"
               },
-              "description": "What is there. Without it, whole, which says nothing of its own, or part where used or of is given. An unknown word or an empty one counts as unread."
+              "description": "What is there. Without it, whole, which says nothing of its own, or part where used or of is given. An unknown word or an empty one counts as unread. Whole with used below of counts as part."
             },
             {
               "name": "used",
@@ -2441,9 +2538,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "StateoftheData",
+          "name": "DataStateElement",
           "declaration": {
-            "name": "StateoftheData",
+            "name": "DataStateElement",
+            "module": "@frontierui/blocks/data-state/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerDataState",
+          "declaration": {
+            "name": "registerDataState",
             "module": "@frontierui/blocks/data-state/index.ts"
           }
         }
@@ -9631,20 +9736,51 @@
         {
           "kind": "class",
           "name": "SectionedNavElement",
-          "description": "Sectioned-disclosure navigation panel: collapsible section heads (W3C APG Disclosure Navigation) over link lists — the sectioned counterpart of the flat nav-list block. Click toggles a section, Escape collapses the focused one, and the active link carries aria-current. Built for the #870 must-build set so the #865 WE-docs chrome dogfood can mount it in-document (mode C). Packaged as the persistent light-DOM `<we-sectioned-nav>` custom element (#1616, B-mechanism per block-standard §7) whose reactive `config` property re-renders the nav; the headless nav:section trait stays attachable to author markup.",
+          "description": "A navigation in sections: one named navigation landmark, links under heads that the reader opens and closes (W3C APG Disclosure Navigation), and the present page marked. The links are the platform's. The sectioned counterpart of the flat nav-list block. The page's rules SN-1 to SN-7 are for we-sectioned-nav; the built part is still to be changed to them.",
+          "customElement": true,
+          "tagName": "we-sectioned-nav",
+          "attributes": [
+            {
+              "name": "label",
+              "type": {
+                "text": "string"
+              },
+              "description": "The name of the navigation landmark."
+            }
+          ],
+          "members": [
+            {
+              "kind": "field",
+              "name": "sections",
+              "privacy": "public",
+              "type": {
+                "text": "{ id: string; label?: string; open?: boolean; links: { label: string; href?: string; current?: boolean; note?: string }[] }[]"
+              },
+              "description": "The sections and their links, in order. Words are text, never HTML. open counts when a section first comes; current marks the present page."
+            }
+          ],
+          "events": [
+            {
+              "name": "section-toggle",
+              "type": {
+                "text": "CustomEvent"
+              },
+              "description": "The reader opened or closed a section. Bubbles, can't be cancelled, sent after the section has turned over."
+            }
+          ],
           "x-webeverything": {
             "implementsIntent": "navigation",
             "webStandards": {
               "disclosureNavigation": {
                 "status": "W3C APG Pattern",
-                "pattern": "Disclosure Navigation Menu — section heads expose aria-expanded + aria-controls over collapsible link lists",
-                "adoption": "Each section head is a button with aria-expanded/aria-controls; Escape collapses the focused section",
+                "pattern": "Disclosure Navigation Menu: each head is a button that says whether its section of links is open",
+                "adoption": "The heads are buttons with aria-expanded; Escape is left to the page (SN-4)",
                 "reference": "https://www.w3.org/WAI/ARIA/apg/patterns/disclosure/examples/disclosure-navigation/"
               },
               "ariaCurrent": {
                 "status": "WAI-ARIA 1.1",
-                "pattern": "aria-current='page' marks the link for the current page",
-                "adoption": "The current link in a section carries aria-current='page'",
+                "pattern": "aria-current='page' marks the link for the present page",
+                "adoption": "At most one link carries aria-current='page' (SN-5)",
                 "reference": "https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Attributes/aria-current"
               }
             },
@@ -9667,38 +9803,6 @@
           "name": "registerSectionedNav",
           "declaration": {
             "name": "registerSectionedNav",
-            "module": "@frontierui/blocks/sectioned-nav/index.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "createSectionedNav",
-          "declaration": {
-            "name": "createSectionedNav",
-            "module": "@frontierui/blocks/sectioned-nav/index.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "mountSectionedNav",
-          "declaration": {
-            "name": "mountSectionedNav",
-            "module": "@frontierui/blocks/sectioned-nav/index.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "mountSectionedNavLight",
-          "declaration": {
-            "name": "mountSectionedNavLight",
-            "module": "@frontierui/blocks/sectioned-nav/index.ts"
-          }
-        },
-        {
-          "kind": "js",
-          "name": "mountInDocument",
-          "declaration": {
-            "name": "mountInDocument",
             "module": "@frontierui/blocks/sectioned-nav/index.ts"
           }
         }
@@ -10260,7 +10364,7 @@
         {
           "kind": "class",
           "name": "StatusLineElement",
-          "description": "A line of status that is seen on the page and said once, politely, when it changes: not at the first drawing, not again when the page is drawn anew, and on request not while the reader is busy (not built yet). The page's rules LS-1 to LS-9 hold. It says its words through the shared region of the Live Region Status Intent.",
+          "description": "A line of status that is seen on the page and said once, politely, when it changes: not at the first drawing, not again when the page is drawn anew, and on request not while the reader is busy. The page's rules LS-1 to LS-9 hold. It says its words through the shared region of the Live Region Status Intent.",
           "customElement": true,
           "tagName": "we-status-line",
           "attributes": [
@@ -10397,9 +10501,17 @@
       "exports": [
         {
           "kind": "js",
-          "name": "StatusLine",
+          "name": "StatusLineElement",
           "declaration": {
-            "name": "StatusLine",
+            "name": "StatusLineElement",
+            "module": "@frontierui/blocks/status-line/index.ts"
+          }
+        },
+        {
+          "kind": "js",
+          "name": "registerStatusLine",
+          "declaration": {
+            "name": "registerStatusLine",
             "module": "@frontierui/blocks/status-line/index.ts"
           }
         }

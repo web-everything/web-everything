@@ -64,11 +64,18 @@ export const samples = [
   'has no number for a lost text when none is set', 'lets eleven go ahead of a lost text when no number is set',
   'says a written message over and over at its take-back',
   'holds no more than ten waiting commits', 'counts only commits toward the turn of a lost text when no number is set',
+  'does not mark a message that has a language', 'leaves the mark on the next message',
+  'gives a waiting message the language of the latest one', 'drops a message that names a language',
+  'takes an event and does not cancel it', 'does not cancel an event with an empty message',
+  'does not cancel an event that replaces a waiting one', 'cancels only the first event it takes',
+  'takes only an event that can be cancelled',
+  'gives a newer text the language of the one it replaces', 'cancels only the events of counts',
 ] as const;
 export type Sample = (typeof samples)[number];
 
-interface Message { kind: string; message: string; tag?: string; atMs: number }
-export interface Said { atMs: number; message: string }
+interface Message { kind: string; message: string; tag?: string; atMs: number; lang?: string; cancelable?: false }
+/** `lang` is the mark that the region carries for the text; absent: none. */
+export interface Said { atMs: number; message: string; lang?: string }
 
 /** Messages that come this close together are weighed against each other. */
 const SETTLE_MS = 150;
@@ -76,14 +83,21 @@ const ORDER = ['error', 'loading', 'count', 'commit', 'move'];
 const rank = (kind: string): number => (ORDER.includes(kind) ? ORDER.indexOf(kind) : ORDER.length);
 const isText = (m: Message) => m.kind === 'loading' || m.kind === 'count';
 
-/** Everything the model writes into its region up to `untilMs`, with the time of each. */
+/**
+ * Everything the model writes into its region up to `untilMs`, with the time of each. `cancelled` is filled with
+ * one value for each send that has arrived: whether its event is cancelled.
+ */
 export function announce(
-  sends: Message[], pauseMs: number, fault?: Sample, lostAfter = 3, untilMs = 60000,
+  sends: Message[], pauseMs: number, fault?: Sample, lostAfter = 3, untilMs = 60000, cancelled: boolean[] = [],
 ): Said[] {
   const said: Said[] = [];
   /** Commits and moves written in a row while a loading or count text waited. */
   let turns = 0;
-  const queue = [...sends].sort((a, b) => a.atMs - b.atMs);
+  const queue = [...sends].sort((a, b) => a.atMs - b.atMs)
+    .filter((m) => !(m.lang !== undefined && fault === 'drops a message that names a language'));
+  /** The mark that the region has now, and the language of the latest message sent. */
+  let mark: string | undefined;
+  let latest: string | undefined;
   let waiting: Message[] = [];
   let pauseEnd: number | null = null;
   /** Set when an error has started the running pause again; another message that starts a pause clears it. */
@@ -129,7 +143,20 @@ export function announce(
     return at;
   };
 
+  /** A region that takes an event cancels it, whatever it then does with the message. */
+  const cancels = (m: Message): boolean => {
+    if (m.cancelable === false || fault === 'takes an event and does not cancel it') return false;
+    if (m.kind !== 'count' && fault === 'cancels only the events of counts') return false;
+    if (!m.message && fault === 'does not cancel an event with an empty message') return false;
+    if (m.message && fault === 'does not cancel an event that replaces a waiting one'
+      && waiting.some((one) => tagOf(one) !== undefined && tagOf(one) === tagOf(m))) return false;
+    return !(cancelled.length && fault === 'cancels only the first event it takes');
+  };
+
   const add = (m: Message): void => {
+    if (m.cancelable === false && fault === 'takes only an event that can be cancelled') { cancelled.push(false); return; }
+    cancelled.push(cancels(m));
+    latest = m.lang;
     // One task: the messages of one time. The mark stays until a commit ends the move, or the task is over.
     if (ended && (m.atMs !== ended.atMs || (fault === 'clears the mark when a message comes between a take-back and its commit' && m.kind !== 'commit'))) {
       ended = null;
@@ -141,6 +168,11 @@ export function announce(
     if (isText(m)) since.set(m, ++arrivals);
     const tag = tagOf(m);
     const same = tag === undefined ? -1 : waiting.findIndex((one) => tagOf(one) === tag);
+    if (same >= 0 && m.message && fault === 'gives a newer text the language of the one it replaces') {
+      const order = since.get(m);
+      m = { ...m, lang: waiting[same].lang };
+      if (order !== undefined) since.set(m, order);
+    }
     if (!m.message) {
       // With no tag there is nothing to take back.
       if (m.tag === undefined && fault !== 'takes back a waiting message at an empty one with no tag') return;
@@ -231,7 +263,10 @@ export function announce(
         || (m.kind === 'move' && fault !== 'says a lost text ahead of a waiting move'));
       next = ahead.sort((a, b) => order(a) - order(b))[0] ?? lost[0];
     }
-    said.push({ atMs: now, message: next.message });
+    mark = fault === 'does not mark a message that has a language' ? undefined
+      : fault === 'leaves the mark on the next message' ? next.lang ?? mark
+        : fault === 'gives a waiting message the language of the latest one' ? latest : next.lang;
+    said.push({ atMs: now, message: next.message, ...(mark === undefined ? {} : { lang: mark }) });
     if (next.tag !== undefined) written.set(next.tag, next.message);
     const textsStay = fault !== 'drops a count or loading message that is passed';
     const errorsStay = fault !== 'keeps only the latest error';
@@ -303,12 +338,15 @@ export function observe(v: ConformanceVector, fault?: Sample, ownNumber = 3): Re
   // With a number set this announcer counts moves too; only its own count leaves them out.
   const counting = fault === 'counts only commits toward the turn of a lost text when no number is set' && mount.lostAfter === undefined
     ? 'counts only commits toward the turn of a lost text' : fault;
-  const said = announce(sends, mount.pauseMs, counting, mount.lostAfter ?? own, mount.untilMs);
+  const cancelled: boolean[] = [];
+  const said = announce(sends, mount.pauseMs, counting, mount.lostAfter ?? own, mount.untilMs, cancelled);
   if (said.length > mount.maxWrites) return {};
   const at = (message: string) => said.find((one) => one.message === message)?.atMs;
   const commits = new Set(sends.filter((one) => one.kind === 'commit' && one.message).map((one) => one.message));
   return {
     said: said.map((one) => one.message),
+    cancelled,
+    saidIn: said.map((one) => one.lang ?? null),
     commitsSaid: said.map((one) => one.message).filter((message) => commits.has(message)),
     late: Object.entries(mount.notAfter ?? {}).filter(([m, t]) => (at(m) ?? Infinity) > t).map(([m]) => m),
     early: Object.entries(mount.notBefore ?? {}).filter(([m, t]) => (at(m) ?? 0) < t).map(([m]) => m),
