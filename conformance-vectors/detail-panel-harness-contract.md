@@ -320,6 +320,7 @@ keyboard (without one, that case has not been run; a keyboard drawn by the drive
 | `markedRows` | in a case with `render-marks`: the `title` of each row, in list order, of which assistive technology is told, on the row or anywhere in it, that it is the current one |
 | `markedRowsBefore` | `markedRows` as read before the last step |
 | `panelShows` | in a case with `render-marks`: for each panel, in order, the id of the record whose title that panel draws, or `null` when it draws none |
+| `panelShowsBefore` | `panelShows` as read before the last step |
 | `closeNamed` | whether the accessible name of the Close control, from the accessibility tree, is a word and not a sign; the letter X as a cross is a sign (a person reads it once) |
 | `tableReached` | whether the last cell of the table can be brought into sight by scrolling as a reader does |
 | `fieldReachable`, `sendReachable` | on the device, with the keyboard up: whether the box of the field, and of the button, can each be scrolled wholly into the part of the window the keyboard leaves (`visualViewport`) |
@@ -895,7 +896,7 @@ As above, in the cases with a `render-marks`.
 | `open()` does nothing | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRowsBefore` `markedRows` `panelShows` |
 | `open()` does nothing | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRowsBefore` `markedRows` `panelShows` |
 | `open()` does nothing | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` `panelShows` |
-| `open()` does nothing | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRowsBefore` `markedRows` `panelShows` |
+| `open()` does nothing | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRowsBefore` `markedRows` `panelShows` `panelShowsBefore` |
 | `open()` does nothing | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` `panelShows` |
 | `open()` does nothing | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` `panelShows` |
 | `open()` does nothing | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRowsBefore` `panelShows` |
@@ -924,6 +925,7 @@ As above, in the cases with a `render-marks`.
 | a panel that closes takes every mark off the list | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRows` |
 | a panel that closes takes every mark off the list | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRows` |
 | a panel that leaves a record takes its row's mark although another panel shows the record | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRows` |
+| a panel does not open on a record that another panel shows | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `panelShowsBefore` |
 | a link in a row's note is taken for its row | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` |
 | a link in a row's note is taken for its row | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRows` |
 | a link in a row's action is taken for its row | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` |

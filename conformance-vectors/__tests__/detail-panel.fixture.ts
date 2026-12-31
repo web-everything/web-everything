@@ -46,7 +46,7 @@ export type Fault =
   | 'lateReturnsEarly' | 'lateReadsTwice' | 'leavesRowAfter' | 'stopsRowBefore' | 'closeWithoutId'
   | 'eightAhead' | 'eightAtOpen' | 'readsUnderPointer' | 'readsAfterClose' | 'readsUnderFocus'
   | 'toldTooEarly' | 'aheadWhileFiltered' | 'readsLaterRows' | 'allOnLateLoad' | 'aheadOfUnlisted' | 'countsFromTheTop'
-  | 'clearsOnMark' | 'clearsOnClose' | 'dropsShared' | 'noteTaken' | 'actionTaken';
+  | 'clearsOnMark' | 'clearsOnClose' | 'dropsShared' | 'oneForEachRecord' | 'noteTaken' | 'actionTaken';
 
 export interface Kind {
   /** Has read records before they are chosen. */
@@ -199,11 +199,13 @@ function runMarks(steps: Step[], fault?: Fault): Record<string, unknown> {
   const seen = () => (f('noCurrent') || f('currentEmpty') ? []
     : list.filter((_, i) => marks.has(i)).map((row) => row.title));
   let before: string[] = [];
+  let showsBefore: Array<string | null> = [];
   for (const step of later) {
     before = seen();
+    showsBefore = [...shows];
     const panel = (step.panel as number) - 1;
     if (step.call === 'open') {
-      if (f('openNothing')) continue;
+      if (f('openNothing') || (f('oneForEachRecord') && shows.includes(step.id))) continue;
       shows[panel] = step.id;
       if (f('oldCurrent')) own[panel] = null;
       else release(panel);
@@ -220,7 +222,7 @@ function runMarks(steps: Step[], fault?: Fault): Record<string, unknown> {
       if (f('clearsOnClose')) marks.clear();
     } else throw new Error(`no call ${step.call}`);
   }
-  return { markedRows: seen(), markedRowsBefore: before, panelShows: shows };
+  return { markedRows: seen(), markedRowsBefore: before, panelShows: shows, panelShowsBefore: showsBefore };
 }
 
 /** What a driver would return for the case, or `'not-run'` where the contract says the case has not been run. */
@@ -1399,6 +1401,7 @@ export const samples: Record<string, Fault> = {
   'a panel that marks a row takes every other mark off the list': 'clearsOnMark',
   'a panel that closes takes every mark off the list': 'clearsOnClose',
   'a panel that leaves a record takes its row\'s mark although another panel shows the record': 'dropsShared',
+  'a panel does not open on a record that another panel shows': 'oneForEachRecord',
   'a link in a row\'s note is taken for its row': 'noteTaken',
   'a link in a row\'s action is taken for its row': 'actionTaken',
   'the trail entry and the link to the record\'s page lead to each other\'s address': 'linksSwapped',

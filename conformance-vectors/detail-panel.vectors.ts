@@ -777,7 +777,7 @@ const layout = [
     { markedRowsBefore: ['item-2', 'note-1'], markedRows: ['item-3', 'note-1'], panelShows: ['3', '1'] }),
   names('two-panels-on-one-record-and-one-closes', 'DP-10',
     [marksPage(['item-', 'item-'], TWO_KINDS), opens(1, '2'), opens(2, '2'), closes(2)],
-    { markedRowsBefore: ['item-2'], markedRows: ['item-2'], panelShows: ['2', null] }),
+    { markedRowsBefore: ['item-2'], panelShowsBefore: ['2', '2'], markedRows: ['item-2'], panelShows: ['2', null] }),
   names('a-link-in-a-note-is-not-the-row', 'DP-10',
     [marksPage(ONE, [{ title: 'item-5', note: 'item-3' }, { title: 'item-3' }]), opens(1, '3')],
     { markedRows: ['item-3'], panelShows: ['3'] }),
