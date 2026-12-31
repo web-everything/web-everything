@@ -1067,7 +1067,7 @@ describe('attributes and properties of different names', () => {
   });
 
   it.each(['', 'a b', 'it\'s', 'a"b', 'a\\b', 'a/b', 'a=b', 'a>b', 'a\nb', 'a\u0000b', 'a\uffffb', "x': alert(1), 'y", '@url', '1a', '-a', '.a', 'a@b', '\u00b5', 'a\u{20000}'])('refuses the name %j, which not every browser can set', (name) => {
-    for (const target of TARGETS) expect(() => written(name, target, 'string', 'label')).toThrow(`<view-sample> has an attribute name that not every browser can set: ${JSON.stringify(name)}`);
+    for (const target of TARGETS) expect(() => written(name, target, 'string', 'label')).toThrow('<view-sample> has an attribute name that not every browser can set, at attributes[0].name');
   });
 
   it.each(['_a', ':a', 'a.b', 'a:b', 'a-1', '\u00e9t\u00e9'])('accepts the name %j', (name) => {
@@ -1100,14 +1100,14 @@ describe('attributes and properties of different names', () => {
 
   it.each(['a b', 'x }: any) { alert(1); ({', '1a', '$ref'])('refuses the field name %j', (fieldName) => {
     for (const target of TARGETS) {
-      expect(() => generateWrapper({ ...view, attributes: [{ name: 'a', fieldName }], members: [] }, target)).toThrow(`has a field name that the wrapper cannot use: ${JSON.stringify(fieldName)}`);
+      expect(() => generateWrapper({ ...view, attributes: [{ name: 'a', fieldName }], members: [] }, target)).toThrow('has a field name that the wrapper cannot use, at attributes[0].fieldName');
     }
   });
 
   // Parses the wrapper and runs it with stand-ins, so that the names are read as JavaScript reads them.
   it('writes every name of the manifest as the text that it is', () => {
     const odd = 'a\'"\\b';
-    const tagName = `view-${odd}*/`;
+    const tagName = 'view-sample';
     const declaration = {
       kind: 'class', name: 'ViewSample', customElement: true, tagName,
       attributes: [], members: [{ kind: 'field', name: odd, type: { text: 'string' } }], events: [{ name: odd }],
@@ -1135,7 +1135,7 @@ describe('attributes and properties of different names', () => {
     const emitted = [];
     const component = load('vue', ['defineComponent', 'h'], [(options) => options, (tag, props) => [tag, props]]);
     const [tag, props] = component.setup({ ab: 'given' }, { slots: {}, emit: (name) => emitted.push(name) })();
-    props.onAb({});
+    props[`on:${odd}`]({});
     const vueElement = {};
     props.onVnodeBeforeMount({ el: vueElement });
     expect([tag, component.emits, emitted, vueElement[odd]]).toEqual([tagName, [odd], [odd], 'given']);
@@ -1222,7 +1222,7 @@ describe('attributes and properties of different names', () => {
   });
 
   it.each(['_', '-1', '1'])('refuses the property %j, of which no prop name can be made', (name) => {
-    for (const target of TARGETS) expect(() => generateWrapper(of([], fields(name)), target)).toThrow(`<view-sample> has a name that no prop name can be made of: "${name}"`);
+    for (const target of TARGETS) expect(() => generateWrapper(of([], fields(name)), target)).toThrow('<view-sample> has a name that no prop name can be made of, at members[0].name');
   });
 
   it.each(['function', 'function | null', 'string | function'])('writes a file that parses for the type %s of a contract', (type) => {
@@ -1521,6 +1521,129 @@ describe('attributes and properties of different names', () => {
       'string | string[]': '[Array, String]', 'string | number': '[String, Number]', '1 | 2 | -3': 'Number', 'bigint | number[]': 'null', 'symbol | string[]': 'null', '10n | string[]': 'null', bigint: 'null',
       'boolean | string': '[String, Boolean]', "false | 'auto' | 0": '[String, Number, Boolean]', 'boolean | Row': 'null', 'true | false': 'Boolean', 'boolean | null': 'Boolean', 'boolean | string[]': 'null', 'boolean | (() => void)': 'null', 'Row | number[]': 'null', 'keyof Row | string[]': 'null', '{ toString(): string }[]': 'Array', '{ constructor: Function }': 'Object', boolean: 'Boolean' };
     for (const [text, takes] of Object.entries(TAKES)) expect(entries(text, true, 'vue')).toContain(`entries: { type: ${takes}, required: false${takes.endsWith(", Boolean]") ? ', default: undefined' : ''} }`);
+  });
+});
+
+describe('names of a manifest are data', () => {
+  const TEXTS = [
+    'onclic\\x6b', 'onclic\\u006b', 'M\\x61p', 'a\\', 'a\'b', 'a"b', 'a`b${c}', 'x\'); added(1); (\'',
+    'a\nb', 'a\rb', 'a\u2028b', 'a\u2029b', '</script>', '<!--a', '__proto__', 'valueInput', 'row_select',
+  ];
+  const base = () => ({ kind: 'class', name: 'ViewSample', customElement: true, tagName: 'view-sample', attributes: [], members: [], events: [] });
+  const string = { text: 'string' };
+
+  /** Makes the wrapper, runs it with stand-ins for its framework, and gives all that it hands on. */
+  const run = (declaration, target, props) => {
+    const source = generateWrapper(declaration, target);
+    // None of these could end a line or a script of a page.
+    expect(source).not.toMatch(/[\u2028\u2029]|<\/script|<!--/);
+    const { code } = transformSync(source.replace(/^import .*$/gm, ''), { loader: wrapperExtension(target), format: 'cjs' });
+    const seen = { errors: [], listened: [], element: {} };
+    seen.element.addEventListener = (name) => seen.listened.push(name);
+    seen.element.removeEventListener = () => {};
+    const console = { error: (...parts) => seen.errors.push(parts) };
+    const module = { exports: {} };
+    let effect;
+    new Function('module', 'console', 'React', 'useRef', 'useLayoutEffect', 'h', 'defineComponent', code)(
+      module, console,
+      { createElement: (tag, { ref, ...attributes }) => { ref.current = seen.element; Object.assign(seen, { tag, attributes: Object.entries(attributes) }); } },
+      (current) => ({ current }), (callback) => { effect = callback; },
+      (tag, bindings) => ({ tag, bindings }), (options) => options);
+    const component = module.exports.default;
+    seen.component = component.name;
+    if (target === 'react') {
+      component(props);
+      effect();
+      return seen;
+    }
+    const emitted = [];
+    const { tag, bindings } = component.setup(props, { slots: {}, emit: (name) => emitted.push(name) })();
+    bindings.onVnodeBeforeMount?.({ el: seen.element });
+    for (const [key, value] of Object.entries(bindings)) {
+      if (key.startsWith('onVnode') || !/^on[^a-z]/.test(key)) continue;
+      // Vue's own reading of a listener's key.
+      seen.listened.push(key[2] === ':' ? key.slice(3) : key.slice(2).replace(/\B([A-Z])/g, '-$1').toLowerCase());
+      value({});
+    }
+    expect(emitted).toEqual(component.emits);
+    return Object.assign(seen, { tag, attributes: Object.entries(bindings).filter(([key]) => key.startsWith('^')).map(([key, value]) => [key.slice(1), value]) });
+  };
+
+  /** Each place where a name goes into a wrapper: the manifest with the text there, what is given, and what has to come out. */
+  const PLACES = {
+    'the tag': (text) => [{ tagName: `view-${text}` }, {}, (seen) => [seen.tag, `view-${text}`]],
+    'the tag in a report': (text) => [{ tagName: `view-${text}`, attributes: [{ name: 'entries' }] }, { entries: [] },
+      (seen) => [seen.errors[0][0], `<view-${text}>: a list, an object or a function can't be written as the attribute`]],
+    'an attribute': (text) => [{ attributes: [{ name: text, fieldName: 'entries', type: string }] }, { entries: 'given' },
+      (seen) => [seen.attributes.map(([name, value]) => [name.toLowerCase(), value]), [[text.toLowerCase(), 'given']]]],
+    'an attribute in a report': (text) => [{ attributes: [{ name: text, fieldName: 'entries' }] }, { entries: [] }, (seen) => [seen.errors[0][1], text]],
+    'a field name': (text) => [{ attributes: [{ name: 'entries', fieldName: text, type: string }] }, Object.fromEntries([[text, 'given']]),
+      (seen) => [seen.attributes.map(([, value]) => value), ['given']]],
+    'a property': (text) => [{ members: [{ kind: 'field', name: text, type: string }] }, 'property', (seen) => [seen.element[text], 'given']],
+    'an event': (text) => [{ events: [{ name: text }] }, 'event', (seen) => [seen.listened, [text]]],
+  };
+
+  it.each(Object.keys(PLACES).flatMap((place) => TARGETS.map((target) => [place, target])))('refuses or writes exactly what stands at %s (%s)', (place, target) => {
+    for (const text of TEXTS) {
+      const [part, given, compare] = PLACES[place](text);
+      const declaration = { ...base(), ...part };
+      let props = given;
+      // The names of the props are made of the text, so they are given by what the wrapper takes.
+      if (given === 'property') props = new Proxy({}, { get: () => 'given' });
+      if (given === 'event') props = new Proxy({}, { get: () => () => {} });
+      let seen;
+      try {
+        seen = run(declaration, target, props);
+      } catch (error) {
+        expect(error.message, JSON.stringify(text)).toMatch(/^genWrapper: .*(tagName|(attributes|members|events)\[0\])/);
+        expect(error.message, JSON.stringify(text)).not.toContain(text);
+        continue;
+      }
+      const [actual, expected] = compare(seen);
+      expect(actual, JSON.stringify(text)).toEqual(expected);
+    }
+  });
+
+  it.each(TARGETS)('makes a plain identifier of the name of a declaration, or refuses it (%s)', (target) => {
+    for (const text of TEXTS) {
+      let seen;
+      try {
+        seen = run({ ...base(), name: text }, target, {});
+      } catch (error) {
+        expect(error.message, JSON.stringify(text)).toContain('the name of the declaration of <view-sample>');
+        expect(error.message, JSON.stringify(text)).not.toContain(text);
+        continue;
+      }
+      expect(seen.component, JSON.stringify(text)).toMatch(/^[A-Z][A-Za-z0-9]*$/);
+    }
+  });
+
+  it('names the place of an attribute of which no prop name can be made', () => {
+    for (const target of TARGETS) expect(() => generateWrapper({ ...base(), attributes: [{ name: '_', type: string }] }, target)).toThrow('no prop name can be made of, at attributes[0].name');
+  });
+
+  it('refuses a property and a field that would replace a prototype', () => {
+    for (const target of TARGETS) {
+      expect(() => generateWrapper({ ...base(), members: [{ kind: 'field', name: '__proto__', type: string }] }, target)).toThrow('at members[0].name');
+      expect(() => generateWrapper({ ...base(), attributes: [{ name: 'entries', fieldName: '__proto__', type: string }] }, target)).toThrow('at attributes[0].fieldName');
+    }
+  });
+
+  it.each([undefined, 7, ['a'], ''])('refuses the name %j of a property or an event, which is no text', (name) => {
+    for (const target of TARGETS) {
+      expect(() => generateWrapper({ ...base(), members: [{ kind: 'field', name, type: string }] }, target)).toThrow('has a name that no wrapper can write, at members[0].name');
+      expect(() => generateWrapper({ ...base(), events: [{ name }] }, target)).toThrow('has a name that no wrapper can write, at events[0].name');
+    }
+  });
+
+  it.each(['Map', 'Object', 'React', 'Set', 'String', '$mount'])('refuses the declaration name %s, which would hide what the React wrapper reads', (name) => {
+    expect(() => generateWrapper({ ...base(), name }, 'react')).toThrow('would hide what its react wrapper itself needs');
+  });
+
+  it.each(['click-once', 'scroll-passive', 'focus-capture'])('refuses the event %s for Vue, which would take its last word for an option', (name) => {
+    const declaration = { ...base(), events: [{ name }] };
+    expect(() => generateWrapper(declaration, 'vue')).toThrow('for an option of the listener, at events[0].name');
+    expect(() => generateWrapper(declaration, 'react')).not.toThrow();
   });
 });
 
