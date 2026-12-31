@@ -361,10 +361,16 @@ export function mergePr({ pr, repo = null, method = 'merge', matchHeadCommit = n
   // Directly before the call, on every request: only the service the merge owner command names may merge.
   // `ownerRepo` is the full slug when `repo` is null (the local checkout); it changes nothing in the gh call.
   // A call admitted above as the operator's break-glass is not bound; the drain's own calls never are admitted that way.
-  const owner = askMergeOwner({ env, log, repo: ownerRepo ?? repo, operator: breakGlass });
+  const owner = askMergeOwner({ env, log, repo: ownerRepo ?? repo, num: pr, operator: breakGlass });
   if (!owner.allowed) throw mergeOwnerHeldError(owner);
-  return exec('gh', buildGateMergeArgs({ pr, repo, method, matchHeadCommit, deleteBranch }), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  // Where the command was asked, the call gets a time limit, so it cannot go out on an old answer. The gh wrapper
+  // takes over this limit and signal for its own wait and child.
+  const limit = owner.asked && !breakGlass ? { timeout: MERGE_OWNER_CALL_LIMIT_MS, killSignal: 'SIGKILL' } : {};
+  return exec('gh', buildGateMergeArgs({ pr, repo, method, matchHeadCommit, deleteBranch }), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], ...limit });
 }
+
+/** A merge call asked about must have gone out and ended this long after the question. */
+export const MERGE_OWNER_CALL_LIMIT_MS = 30_000;
 
 // ── #3383 — retarget a stacked PR BEFORE its base branch is deleted ────────────────────────────────────
 //

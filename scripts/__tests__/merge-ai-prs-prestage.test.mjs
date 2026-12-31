@@ -181,7 +181,7 @@ describe('real drain pre-stage path', () => {
     pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
     let answer = 'other', asked = 0;
     prestagePorts['merge-owner'] = () => { asked++; return { status: 0, stdout: answer + '\n', stderr: '' }; };
-    vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["merge-owner"]');
+    vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["/x/merge-owner"]');
     vi.stubEnv('WE_MERGE_OWNER_REPOS', JSON.stringify([slug.toUpperCase()]));
     const sent = next => next.calls.some(a => a.some(x => x.includes('enqueuePullRequest')));
     try {
@@ -201,7 +201,7 @@ describe('real drain pre-stage path', () => {
     pr.mergeStateStatus = 'CLEAN';
     let asked = 0;
     prestagePorts['merge-owner'] = () => ({ status: 0, stdout: asked++ ? 'other\n' : 'drain\n', stderr: '' });
-    vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["merge-owner"]');
+    vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["/x/merge-owner"]');
     try {
       const next = await run();
       expect(asked, next.stderr).toBe(2);
@@ -210,6 +210,19 @@ describe('real drain pre-stage path', () => {
       expect(JSON.stringify(next.report.enqueueOutcomes ?? [])).not.toContain('not-enqueued');
       expect(next.stderr).toContain('merge held');
     } finally { delete prestagePorts['merge-owner']; vi.unstubAllEnvs(); }
+  }));
+  // The settings are only in the env handed to `main`: the question at the call must read that one.
+  it.each(['github-merge-queue', 'drain-direct'])('the merge owner setting given to main alone is asked at the call too (%s)', strategy => world(async ({pr,run,dir}) => {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ mergeDelivery: { strategy } }));
+    pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
+    pr.mergeStateStatus = 'CLEAN';
+    let asked = 0;
+    prestagePorts['merge-owner'] = () => ({ status: 0, stdout: asked++ ? 'other\n' : 'drain\n', stderr: '' });
+    try {
+      const next = await run(false, { mainOnlyEnv: { WE_MERGE_OWNER_COMMAND: '["/x/merge-owner"]' } });
+      expect(asked, next.stderr).toBe(2);
+      expect(next.calls.some(a => a.some(x => x.includes('enqueuePullRequest')) || (a.includes('pr') && a.includes('merge')))).toBe(false);
+    } finally { delete prestagePorts['merge-owner']; }
   }));
   it('a pass that merges nothing still reports a required and missing merge owner command', () => world(async ({run}) => {
     vi.stubEnv('WE_MERGE_OWNER_REQUIRED', '1');
@@ -220,7 +233,7 @@ describe('real drain pre-stage path', () => {
     pr.statusCheckRollup[0] = {name:'test',status:'COMPLETED',conclusion:'SUCCESS',head_sha:sha};
     let asked = 0;
     prestagePorts['merge-owner'] = () => { asked++; return { status: 0, stdout: 'other\n', stderr: '' }; };
-    vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["merge-owner"]');
+    vi.stubEnv('WE_MERGE_OWNER_COMMAND', '["/x/merge-owner"]');
     vi.stubEnv('WE_MERGE_OWNER_REPOS', '["someone/else"]');
     try {
       const next = await run();

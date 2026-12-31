@@ -21,7 +21,7 @@ function landDispatch(repo, enqueues = false) {
   const enqueue = vi.fn(() => ({ enqueued: true }));
   const branchPush = vi.fn(() => ({ ok: true }));
   const wiring = {
-    c: { repo, num: 42 }, localSlug: 'we', traceHeadSha: 'a'.repeat(40),
+    c: { repo, num: 42 }, localSlug: 'we', traceHeadSha: 'a'.repeat(40), env: { fromMain: true },
     isPrAlreadyMerged: () => false, cardGrouping: { holdFor: () => null, mayHold: () => false },
     mqFailureRoutes: { add: () => false },
     mergeStrategy: { enqueues: () => enqueues }, enqueueWithSameHeadGuard: enqueue,
@@ -63,7 +63,7 @@ describe('direct land dispatch capability admission', () => {
     expect(f.run()).toEqual({ merged: true });
     expect(f.mergePr).toHaveBeenCalledTimes(1);
     expect(f.mergePr).toHaveBeenCalledWith({
-      pr: 42, repo, method: 'merge', matchHeadCommit: 'a'.repeat(40), caller: 'drain', ownerRepo: repo ?? 'we',
+      pr: 42, repo, method: 'merge', matchHeadCommit: 'a'.repeat(40), caller: 'drain', ownerRepo: repo ?? 'we', env: { fromMain: true },
     });
     expect(f.enqueue).not.toHaveBeenCalled();
   });

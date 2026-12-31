@@ -5327,7 +5327,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
   let passMainFix = new Set();
   const isMainFix = (c) => isLocalRepo(c?.repo) && passMainFix.has(Number(c?.num));
   const mainFixFrom = (sig) => new Set(sig?.red ? (sig.fixPrs || []).map(Number).filter(Number.isInteger) : []);
-  const mergeStrategy = createDrainMergeStrategy({ resolved: resolvedMergePolicy, dryRun: DRY_RUN, quiet: AS_JSON, isLocalRepo, localSlug, isMainFix,
+  const mergeStrategy = createDrainMergeStrategy({ resolved: resolvedMergePolicy, dryRun: DRY_RUN, quiet: AS_JSON, isLocalRepo, localSlug, isMainFix, env,
     withLock: (fn) => withLandWriteLock(fn, { runUnlockedOnContention: false }), primary: resolvePrimaryPath(process.cwd(), { flag: flags.primary, env: env.WE_PRIMARY }) }); // xtpxusq — logs strategy + source once per pass
   // Load after the drain graph evaluates: a static edge races pr-stack's deferred
   // claim-reader import and leaves concurrent Vite imports unresolved.
@@ -6001,7 +6001,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
       enqueue: (c, sha, entry) => enqueueWithSameHeadGuard(c, sha, { prepared: entry.queueAdmission, comments: entry.queueAdmission.comments }, approvedHeadHold, asyncShadow),
       recordLanded: recordLandedLedgerFacts,
       requiredCheck: REQUIRED,
-      mayMerge: () => askMergeOwner({ env, repo: localSlug }).allowed,
+      mayMerge: () => askMergeOwner({ env, repo: localSlug, num: Number(onlyPr) }).allowed,
     });
     if (!fast.fallback) {
       const result = { ok: true, prestaged: true, considered: 1, merged: [], failed: [], pendingRebased: [], deferred: [],
@@ -7873,7 +7873,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           const carrier = coupleStep.ordered.find((x) => candKey(x) === ck) || null;
           // The carrier lands after this half, maybe in another repository: ask the merge owner command for that
           // repository now, before the half goes, so a refusal holds both instead of splitting the couple.
-          if (carrier && !carrierMerged && !askMergeOwner({ env, repo: carrier.repo ?? localSlug }).allowed) {
+          if (carrier && !carrierMerged && !askMergeOwner({ env, repo: carrier.repo ?? localSlug, num: carrier.num }).allowed) {
             mergeOwnerRefused.add(ownerKey(carrier));
             const why = 'the service that may merge now is not confirmed for its WE carrier\'s repository';
             noteSplit(why);
@@ -8039,7 +8039,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
           // all; the merge-trace stamp needs them for its own dedupe.
           // Ask before the pre-landing comments and retargets too, so a request that is not this service's to merge is
           // left untouched. The call itself (`mergePr` / `enqueuePr`) asks again.
-          if (!askMergeOwner({ env, repo: c.repo ?? localSlug }).allowed) { mergeOwnerRefused.add(ownerKey(c)); noteSplit('not this service\'s turn to merge'); continue; }
+          if (!askMergeOwner({ env, repo: c.repo ?? localSlug, num: c.num }).allowed) { mergeOwnerRefused.add(ownerKey(c)); noteSplit('not this service\'s turn to merge'); continue; }
           const preread = fetchPrComments(c.repo, c.num);
           if (c.hasManifest) {
             const posted = postDrainReasonComment(c.repo, c.num, 'land', LAND_REASON, auditLineFor(c), preread.comments);
@@ -8099,7 +8099,7 @@ export async function main(argv, { env = process.env, stdout = process.stdout, e
             if (mergeStrategy.enqueues(c.repo)) return enqueueWithSameHeadGuard(c, traceHeadSha, { comments: preread.read ? preread.comments : null }, approvedHeadHold, undefined, mqFailureRoutes); // xtpxusq — never the merge API; throws on failure
             // x2e120n — the actual `gh pr merge` round-trip, timed on its own (a sub-component of the wider
             // "mergeCascade" step below, which also covers the pre-merge stamps/retarget for every candidate).
-            __t.time('mergeCall', () => mergePr({ pr: c.num, repo: c.repo, method: 'merge', matchHeadCommit: traceHeadSha, caller: 'drain', ownerRepo: c.repo ?? localSlug }));
+            __t.time('mergeCall', () => mergePr({ pr: c.num, repo: c.repo, method: 'merge', matchHeadCommit: traceHeadSha, caller: 'drain', ownerRepo: c.repo ?? localSlug, env }));
             return { merged: true };
           }, (mergeStrategy.enqueues(c.repo) || cardGrouping.mayHold()) ? { runUnlockedOnContention: false } : {}); // xtpxusq — the enqueue's state write must never run unserialized; xym8nt4 — nor may a direct merge's group re-check (a group claim holds this lock); a refused lock retries next pass
           if (landLock.ran === false) { recordEnqueue(enqueueOutcomes, localSlug, { num: c.num, repo: c.repo, outcome: 'not-enqueued', kind: 'merge-lock-held', reason: `merge-write mutex held by ${landLock.heldBy || '?'}` }); if (!AS_JSON) process.stderr.write(`  ⚠ ${repoTag(c.repo)}${c.num} enqueue skipped: merge-write mutex held by ${landLock.heldBy || '?'} — retried next pass\n`); const cc = remaining.find((x) => sameCand(x, c)); if (cc) cc.decision = 'skip'; continue; }

@@ -387,7 +387,7 @@ export function enqueuePr({ repo, num, headSha, cwd, exec = execFileSync, prepar
   if (denied) return denied;
   let refused = false;
   const send = jump => {
-  const owner = askMergeOwner({ repo, operator, env, log });
+  const owner = askMergeOwner({ repo, num, operator, env, log });
   if (!owner.allowed) return { ok: false, held: true, mergeOwnerHeld: true, reason: 'merge-owner', error: owner.line };
   try {
     const out = JSON.parse(exec('gh', buildEnqueueArgs({ nodeId, headSha, jump }), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000, maxBuffer: 1024 * 1024 }) || '{}');
