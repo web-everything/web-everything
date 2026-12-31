@@ -124,34 +124,43 @@ function recordsBreak(parsed) {
   catch { return true; }
 }
 
+/** One trusted comment as a red-team result, also when a carried-verdict envelope holds it. */
+function asRedTeamResult(c, sha) {
+  const carried = parseVerdictCarriedMarker(c.body);
+  const body = carried?.toSha === sha && c.body.includes(RED_TEAM_COMMENT_MARKER)
+    ? c.body.slice(c.body.indexOf(RED_TEAM_COMMENT_MARKER)) : c.body;
+  return { c, body, parsed: parseRedTeamComment(body) };
+}
+
+/**
+ * The results of head `sha`, and whether they forbid carrying the newest one. Both carries ask here (verdict and "not
+ * required"), so the rule is one. Only results the merge queue would count travel: one edited result of this head, or
+ * a newest "clean" that is not the red team app's, refuses. Unknown edit history (`unedited` missing) counts as edited.
+ * A break recorded on the head (a finding the live policy sends back) is never left behind: only the newest result may
+ * hold one, since it travels. Ruled or not is not judged here.
+ */
+export function redTeamResultsToCarry({ comments, pr, sha, unedited, redTeamAccount = redTeamResultAccount() } = {}) {
+  const results = (Array.isArray(comments) ? comments : []).filter(isTrustedMarkerAuthor).map(c => asRedTeamResult(c, sha))
+    .filter(x => x.parsed?.pr === Number(pr) && x.parsed.rev === sha);
+  const latest = results.at(-1) ?? null;
+  const known = new Set(Array.isArray(unedited) ? unedited : []);
+  const uncounted = x => uncountedRedTeamResult(x.c, { broke: x.parsed.findings.some(f => f.confirmed), unedited: known, redTeamAccount });
+  const refused = results.some(x => uncounted(x) === 'edited') || Boolean(latest && uncounted(latest))
+    || results.some(x => x.body !== latest.body && recordsBreak(x.parsed));
+  return { latest, refused };
+}
+
 /** PURE: a trusted accept survives only without a superseding verdict or unknown hold. */
-export function findCarriableVerdict({ comments, headSha, pr, repo, move, unedited, redTeamAccount = redTeamResultAccount() } = {}) {
+export function findCarriableVerdict({ comments, headSha, pr, repo, move, unedited, redTeamAccount } = {}) {
   if (!HEX.test(headSha ?? '')) return null;
   const trusted = (Array.isArray(comments) ? comments : []).filter(isTrustedMarkerAuthor);
   const sha = parseReviewedSha(trusted);
   const gates = trusted.map(c => parseRedTeamGateMarker(c.body)).filter(m => m && m.rev === sha && (pr == null || m.pr === Number(pr)));
-  const advisories = trusted.map(c => {
-    const carried = parseVerdictCarriedMarker(c.body);
-    const body = carried?.toSha === sha && c.body.includes(RED_TEAM_COMMENT_MARKER)
-      ? c.body.slice(c.body.indexOf(RED_TEAM_COMMENT_MARKER)) : c.body;
-    return { c, body, parsed: parseRedTeamComment(body) };
-  });
-  const number = pr ?? gates.at(-1)?.pr ?? advisories.find(x => x.parsed?.rev === sha)?.parsed.pr;
-  const advisory = advisories.filter(x => x.parsed?.pr === Number(number) && x.parsed.rev === sha).at(-1);
+  const number = pr ?? gates.at(-1)?.pr ?? trusted.map(c => asRedTeamResult(c, sha)).find(x => x.parsed?.rev === sha)?.parsed.pr;
+  const { latest: advisory, refused } = redTeamResultsToCarry({ comments: trusted, pr: number, sha, unedited, redTeamAccount });
   // A post-accept red team may still be running on the old head. Until it has
   // posted a record, moving the accept would strand any later old-head break.
-  if (!gates.length && !advisory) return null;
-  // Only results the merge queue would count travel: one edited result of this head, or a carried "clean" that is not
-  // the red team app's, refuses the carry. Unknown edit history (`unedited` missing) counts as edited.
-  const known = new Set(Array.isArray(unedited) ? unedited : []);
-  const uncounted = x => uncountedRedTeamResult(x.c, { broke: x.parsed.findings.some(f => f.confirmed), unedited: known, redTeamAccount });
-  if (advisories.some(x => x.parsed?.pr === Number(number) && x.parsed.rev === sha && uncounted(x) === 'edited')
-    || (advisory && uncounted(advisory))) return null;
-  // A break recorded on the old head (a finding the live policy sends back) is never left behind: the carried result
-  // must be the one that holds it, else the carry is refused and the new head gets its own red team. Ruled or not is
-  // not judged here.
-  if (advisories.some(x => x.parsed?.pr === Number(number) && x.parsed.rev === sha && x.body !== advisory?.body
-    && recordsBreak(x.parsed))) return null;
+  if ((!gates.length && !advisory) || refused) return null;
   // Only this carry path treats trusted, same-sha provenance as informational.
   // Keep every other comment for the shared approval guard, including untrusted holds.
   const verdictComments = (Array.isArray(comments) ? comments : []).filter(c => {

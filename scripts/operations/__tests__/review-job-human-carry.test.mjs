@@ -42,6 +42,12 @@ describe('default review job human-clearance CLI hook', () => {
       return args.includes('--paginate') ? '' : page([]);
     });
     expect(createReviewJobIo({ env: {}, exec }).readCarryEvidence(job)).toMatchObject({ headSha: toSha, unedited: ['IC_1'] });
+    // The edit history is read after the thread: an edit between the two reads then refuses rather than passes.
+    const isHistory = ([, args]) => args.some(a => String(a).includes('lastEditedAt'));
+    const calls = exec.mock.calls, history = calls.findIndex(isHistory);
+    expect(history).toBeGreaterThan(0);
+    expect(calls.slice(history).every(isHistory)).toBe(true);
+    expect(calls.slice(0, history).some(([, args]) => args[1] !== 'view')).toBe(true);
   });
 
   it('preserves the CLI no-carry result', () => {

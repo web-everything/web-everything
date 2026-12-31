@@ -384,6 +384,15 @@ describe('red-team thread row (mergeGate.redTeamInQueue)', () => {
     expect(fact).toMatchObject({ ok: false, reason: expect.stringMatching(/^red-team evidence unread: /) });
   });
 
+  it.each([
+    ['a stranger’s broken marker', posted('<!-- we:red-team-advisory pr=7 rev= -->', { login: 'someone', __typename: 'User', databaseId: 1 })],
+    ['a stranger’s partial head', posted(`<!-- we:red-team-advisory pr=7 rev=${HEAD.slice(0, 12)} -->`, { login: 'web-everything', __typename: 'User', databaseId: 1 })],
+    ['our broken marker naming another request', posted('<!-- we:red-team-advisory pr=8 rev= -->', account.web)],
+    ['our partial head naming another request', posted(`<!-- we:red-team-advisory pr=8 rev=${HEAD.slice(0, 12)} -->`, account.web)],
+  ])('the head still only waits beside %s', (_name, comment) => {
+    expect(threadFact([comment])).toEqual({ ok: false, reason: RED_TEAM_NO_RESULT });
+  });
+
   it.each(['sendBack', 'held'])('no new queue entry when the recheck reports %s', (list) => {
     const found = { result: null, sendBack: [], held: [], [list]: [{ index: 0 }] };
     expect(threadFact([], { readDisposition: () => found }).reason).toMatch(/^red-team evidence unread: /);

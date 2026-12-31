@@ -12,6 +12,14 @@ import { redTeamGateMarker } from '../red-team-gate.mjs';
 import { renderRedTeamComment } from '../../operations/review-extra-seats.mjs';
 import * as mechanicalCarrySetting from '../human-clearance-mechanical-carry-setting.mjs';
 const a = 'a'.repeat(40), b = 'b'.repeat(40), p = 'c'.repeat(40);
+const breakPolicy = vi.hoisted(() => ({ unreadable: false }));
+vi.mock('../red-team-gate.mjs', async original => {
+  const real = await original();
+  return { ...real, readConfirmedBreaks: (...args) => {
+    if (breakPolicy.unreadable) throw new Error('policy unreadable');
+    return real.readConfirmedBreaks(...args);
+  } };
+});
 const by = login => ({ login, ...gqlAccount(login) });
 // A result comment is written by the red team app, everything else here by the operator. None was edited.
 const unedited = [];
@@ -61,6 +69,23 @@ describe('verdict carry', () => {
     expect(find([broke, other])).toBeNull();
     expect(find([], [clean])?.advisoryBody).toBe(clean.body);
     expect(find([comment(written(b, [found('one')]))], [clean])?.advisoryBody).toBe(clean.body);
+  });
+  it('refuses on any edited result of the old head, also an older one', () => {
+    const accept = comment(`<!-- reviewed-sha: ${a} -->`);
+    // A break edited to read clean, then an unedited clean one.
+    const older = comment(written(a)), newest = comment(written(a));
+    const find = ids => findCarriableVerdict({ comments: [accept, older, newest], headSha: b, pr: 1, unedited: ids });
+    expect(find([older.id, newest.id])?.advisoryBody).toBe(newest.body);
+    expect(find([newest.id])).toBeNull();
+  });
+  it('counts an unreadable policy as a break on the old head', () => {
+    const accept = comment(`<!-- reviewed-sha: ${a} -->`), older = comment(written(a));
+    const clean = comment(renderRedTeamComment({ pr: 1, rev: a, provider: 'codex', model: 'another', findings: [],
+      recheckStatus: 'ok', foldedVerdict: 'accept' }));
+    const find = () => findCarriableVerdict({ comments: [accept, older, clean], headSha: b, pr: 1 });
+    expect(find()?.advisoryBody).toBe(clean.body);
+    breakPolicy.unreadable = true;
+    try { expect(find()).toBeNull(); } finally { breakPolicy.unreadable = false; }
   });
   it('carries only a result the merge queue would count', () => {
     const from = (login, body) => ({ id: 'IC_result', author: by(login), body });

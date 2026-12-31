@@ -42,7 +42,7 @@ import { evaluatePrGates, evaluateGroup, groupMembership, prNumberOfSubject, for
 import { redTeamEnqueueHold, redTeamClearHoldReason, queueLabels, RED_TEAM_BREAK_HOLD } from './lib/drain-queue-safety.mjs';
 import { RED_TEAM_WAITING, RED_TEAM_UNREAD, RED_TEAM_NO_RESULT } from './lib/merge-gate-verdict.mjs';
 import { carriesAccount, isTrustedMarkerAuthor } from './lib/marker-authorship.mjs';
-import { accountFacts } from './lib/our-account.mjs';
+import { accountFacts, ourAccount } from './lib/our-account.mjs';
 import { redTeamResultAccount, uncountedRedTeamResult } from './lib/red-team-result-counts.mjs';
 export { redTeamResultAccount };
 import { OUR_ACCOUNTS } from './lib/github-app-identity.mjs';
@@ -179,10 +179,14 @@ export function readLedgerConfig(read = readDeclaredSettings) {
 const carriesRedTeam = (c) => /red[- ]team/i.test(String(c?.body ?? ''));
 const namesOurAccount = (c) => OUR_ACCOUNTS.some((a) => a.login === String(c?.author?.login ?? c?.user?.login ?? '').toLowerCase().replace(/\[bot\]$/, ''));
 
-/** A comment opening as a red-team result that cannot be read as one, or that names this head only in part. */
-function brokenResult(c, head) {
+/**
+ * A comment of our account opening as a red-team result of this request that cannot be read as one, or that names this
+ * head only in part. A stranger's comment, or one naming another request, says nothing about this one.
+ */
+function brokenResult(c, num, head) {
   const body = String(c?.body ?? '').trimStart();
-  if (!/^<!--\s*we:red-team-advisory\b/i.test(body)) return false;
+  const opening = /^<!--\s*we:red-team-advisory\b(?:\s+pr=(\d+)\b)?/i.exec(body);
+  if (!opening || !ourAccount(accountFacts(c)) || (opening[1] && Number(opening[1]) !== Number(num))) return false;
   const rev = parseRedTeamComment(body)?.rev;
   const sha = String(head).toLowerCase();
   return !rev || sha.startsWith(rev) || rev.startsWith(sha);
@@ -292,7 +296,7 @@ export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFile
       catch { return unread('the thread could not be judged'); }
       if (unjudged) return unread('the thread could not be judged');
       if (found.result || found.sendBack.length || found.held.length
-        || redTeamHeadRecords(comments, num, head).some((r) => r.holds) || comments.some((c) => brokenResult(c, head))) {
+        || redTeamHeadRecords(comments, num, head).some((r) => r.holds) || comments.some((c) => brokenResult(c, num, head))) {
         return unread('the thread has a result or a hold for this head that cannot be counted');
       }
       return { ok: false, reason: RED_TEAM_NO_RESULT };

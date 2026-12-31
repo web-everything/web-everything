@@ -1,10 +1,9 @@
 import { standingRulingScope, readUneditedCommentIds } from '../conveyor/standing-ruling-io.mjs';
-import { redTeamResultAccount, uncountedRedTeamResult } from './red-team-result-counts.mjs';
 /** Recover an owed red-team result on an already-reviewed head through the existing review job. */
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { proveCardOnlyHeadMove } from './card-only-head-move.mjs';
-import { mergeOnlyMove, findCarriableVerdict, resolveMergeOnlyCarry, resolveCarryAcrossRebase, mergeOnlyCarryAllowed, mergeOnlyCarryStateRefusal } from './rebase-verdict-carry.mjs';
+import { mergeOnlyMove, findCarriableVerdict, redTeamResultsToCarry, resolveMergeOnlyCarry, resolveCarryAcrossRebase, mergeOnlyCarryAllowed, mergeOnlyCarryStateRefusal } from './rebase-verdict-carry.mjs';
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { assertReviewRunEvidence, readNamedCandidates } from './review-run-index.mjs';
 import { listRunIds, readRun, sharedRunsDir } from '../operations/run-store.mjs';
@@ -647,19 +646,14 @@ export function redTeamSkipMayRestart(status) {
 }
 
 /**
- * May the "not required" result on `from` be carried? The merge queue's rule: no result of that head was edited, and
- * the newest one counts. Unknown edit history counts as edited. IO only through `readUnedited`.
+ * May the "not required" result on `from` be carried? The verdict carry's own rule ({@link redTeamResultsToCarry}),
+ * and the newest result must still be that "not required" one. IO only through `readUnedited`.
  */
 function carriedClearCounts({ comments, repo, pr, from, readUnedited }) {
   let unedited = [];
   try { unedited = readUnedited({ repo, number: pr }); } catch { /* nothing is carried */ }
-  const opts = { unedited: new Set(unedited), redTeamAccount: redTeamResultAccount() };
-  const why = (comments ?? []).flatMap(c => {
-    const parsed = isTrustedMarkerAuthor(c) ? parseRedTeamComment(c.body) : null;
-    return parsed?.pr === pr && parsed.rev === from
-      ? [uncountedRedTeamResult(c, { ...opts, broke: parsed.findings.some(f => f.confirmed) })] : [];
-  });
-  return why.length > 0 && !why.includes('edited') && why.at(-1) === null;
+  const { latest, refused } = redTeamResultsToCarry({ comments, pr, sha: from, unedited });
+  return !refused && latest?.parsed.policyClear === true;
 }
 
 /** A finished policy skip with no seat can be re-settled after a proven card-only move. PURE. */
