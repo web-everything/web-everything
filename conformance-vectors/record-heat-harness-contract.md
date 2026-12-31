@@ -1,6 +1,6 @@
 # Record Heat: how to grade an implementation
 
-Suite: `record-heat.vectors.ts`, rules RH-1 to RH-6 of the Record Heat page, with RV-1 to RV-17 and RS-1 to RS-4 of
+Suite: `record-heat.vectors.ts`, rules RH-1 to RH-6 of the Record Heat page, with RV-1 to RV-18 and RS-1 to RS-4 of
 the Record Table page; the table at the end says which have a case. A case asks only for what a reader or a page can
 observe, and for the `data-` names that the pages give. It never asks for class names or a markup shape.
 
@@ -42,7 +42,8 @@ in a row column by column, in the order shown.
 | `tableName` | the name that assistive technology gives the table |
 | `captionShown` | whether the caption is visible |
 | `scrollsInside` | whether the page does not scroll sideways and nothing of the grid is cut off: where the grid is wider than its space, it scrolls sideways inside the part. `true` also where the grid fits, as by wrapping text |
-| `regionReached` | whether the keyboard stops on the grid's region (what scrolls sideways when the grid is wider than its space), and it has a name |
+| `regionReached` | where something in the part scrolls sideways, whether the keyboard stops on it and it has a name; `null` where nothing does |
+| `regionStop` | whether the keyboard stops on the grid's region and the region has a name, also where nothing scrolls (RH-1) |
 | `places` | the numbers of all `data-record` in the part, in the order shown |
 | `piecesHeld` | the expected `data-piece` names that the part carries |
 | `foreignPieces` | the `data-piece` names on the part that are neither in the list of RS-1 nor start with `x-` |
@@ -56,7 +57,8 @@ platform cannot read is reported as incomplete, with the name of each such key, 
 
 ## Faulty samples
 
-Each sample MUST fail the keys of its line in its case, and MUST NOT fail any other case.
+A sample that fails several cases has a line for each. It MUST fail the keys of a line in the case of that line, and MUST
+NOT fail any case for which it has no line.
 
 | Faulty sample | Case | Keys |
 |---|---|---|
@@ -88,7 +90,10 @@ Each sample MUST fail the keys of its line in its case, and MUST NOT fail any ot
 | shows a caption that was to be hidden | `structure/a-hidden-caption-keeps-the-name-and-the-unit` | `captionShown` |
 | hides the unit with the caption | `structure/a-hidden-caption-keeps-the-name-and-the-unit` | `text` |
 | lets the page scroll sideways | `structure/a-wide-grid-scrolls-in-a-reachable-region` | `scrollsInside` |
-| scrolls a region the keyboard cannot reach | `structure/a-wide-grid-scrolls-in-a-reachable-region` | `regionReached` |
+| scrolls a region the keyboard cannot reach | `structure/a-wide-grid-scrolls-in-a-reachable-region` | `regionStop` |
+| scrolls a region the keyboard cannot reach | `structure/a-grid-too-wide-to-fit-scrolls-inside` | `regionReached` |
+| lets the page scroll sideways | `structure/a-grid-too-wide-to-fit-scrolls-inside` | `scrollsInside` `regionReached` |
+| squeezes every column into the space however many there are | `structure/a-grid-too-wide-to-fit-scrolls-inside` | `regionReached` |
 | says nothing when there is no cell | `structure/empty-says-so` | `text` |
 | says only the empty text when records are left out | `structure/empty-still-counts-what-was-left-out` | `countsSaid` |
 | reads a name as markup | `text/host-text-is-never-markup` | `noElement` `text` |
@@ -100,6 +105,8 @@ Each sample MUST fail the keys of its line in its case, and MUST NOT fail any ot
 | goes back to the start of the scroll | `redraw/the-region-keeps-focus-and-scroll-place` | `scrollKept` |
 | draws after each change | `redraw/changes-in-one-turn-are-one-redraw` | `redraws` |
 | writes the key on the cell | `redraw/a-key-is-never-shown` | `nowhere` |
+| gives every cell the darkest shade when no value is above zero | `shade/no-darkest-shade-without-a-value-above-zero` | `fills` |
+| gives zero a fill | `shade/no-darkest-shade-without-a-value-above-zero` | `fills` |
 
 The case names are short for `record-heat/<name>`.
 
@@ -120,7 +127,7 @@ elsewhere report those cases as not run.
 
 | Rule | Cases | Not graded |
 |---|---|---|
-| RH-1 | `structure/a-table-with-headers-in-order-of-appearance`, `structure/the-headers-are-said-to-be-what-they-are`, `structure/a-hidden-caption-keeps-the-name-and-the-unit`, `structure/a-wide-grid-scrolls-in-a-reachable-region` | a grid without `caption`, which the host must give |
+| RH-1 | `structure/a-table-with-headers-in-order-of-appearance`, `structure/the-headers-are-said-to-be-what-they-are`, `structure/a-hidden-caption-keeps-the-name-and-the-unit`, `structure/a-wide-grid-scrolls-in-a-reachable-region`, `structure/a-grid-too-wide-to-fit-scrolls-inside` | a grid without `caption`, which the host must give |
 | RH-2 | `structure/a-table-with-headers-in-order-of-appearance`, `places/the-first-record-of-a-cell-is-shown` | lists of different lengths; an average, which no case can tell from every other value |
 | RH-3 | `values/every-value-is-written`, `values/a-wording-of-the-host-is-written`, `shade/*` | how much fill a value between zero and the largest gets; that a wording states the same number, which is asked of the host |
 | RH-4 | `gaps/*` | |
@@ -141,8 +148,9 @@ elsewhere report those cases as not run.
 | RV-13 | `names/each-cell-carries-its-record` | |
 | RV-14 | | a search does not work on a grid |
 | RV-15 | `hidden/a-hidden-value-is-nowhere` | what the composer of a page may leave out: it is asked of the page |
-| RV-16 | `redraw/*` | focus that stays on a record: no input of the grid gives a cell anything that takes the focus; a region that is gone after a redraw; an attribute changed; that a redraw is not announced |
+| RV-16 | `redraw/*` | focus that stays on a record, which does not apply: no cell takes the focus (RH-2); a region that is gone after a redraw; an attribute changed; that a redraw is not announced |
 | RV-17 | | the grid takes no such word |
+| RV-18 | | no rule of the grid lets the page give an element |
 | RS-1 | `names/what-is-drawn-carries-its-name` | the names of a part that a case does not draw |
 | RS-2 | `names/*` | |
 | RS-3 | | asked of the page that styles the part |

@@ -201,8 +201,8 @@ export const recordStripSuite: ConformanceVectorSuite = {
     }, { stops: 0, pressable: 0 }),
 
     // Text is text.
-    strip('text/host-text-is-never-markup', { labels: ['<i>Mon</i>'], texts: ['<b>passed</b>'] }, {
-      noElement: ['u', 'b', 'i'], nameHas: ['<u>Check</u>', '<i>Mon</i>', '<b>passed</b>'],
+    strip('text/host-text-is-never-markup', { labels: ['<i>Mon</i>'], texts: ['<b>passed</b><ellipse></ellipse>'] }, {
+      noElement: ['u', 'b', 'i', 'ellipse'], nameHas: ['<u>Check</u>', '<i>Mon</i>', '<b>passed</b><ellipse></ellipse>'],
     }, { attributes: { label: '<u>Check</u>' } }),
 
     // Redraw.

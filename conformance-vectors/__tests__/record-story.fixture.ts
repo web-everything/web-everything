@@ -62,6 +62,9 @@ export const samples = [
   'says no gap any more after an end that is a date alone', 'forgets the end of an entry without a start',
   'reads the label as markup', "reads a row's name as markup", 'reads a title as markup',
   'reads the words for empty as markup',
+  // More entries at the older end.
+  'draws entries added later after those shown', 'turns the entries added at once round',
+  'keeps the count of a cut that the page has changed', 'warns about entries added later',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -78,6 +81,8 @@ interface Row {
 interface Step {
   do: string; width?: number; readerZone?: string; rows?: Row[]; of?: string[]; row?: string; at?: string; seconds?: number;
   attributes?: Record<string, string | null>;
+  /** On `add`: the row that the page then moves the focus to, the entry itself. */
+  focus?: string;
 }
 interface State {
   attributes: Record<string, string>;
@@ -87,6 +92,8 @@ interface State {
   readerZone: string;
   waited: number;
   focused: string | null;
+  entryFocused: string | null;
+  added: boolean;
   placeKept: boolean;
   announced: string[];
 }
@@ -273,7 +280,7 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
 
   // Cut.
   const cut = (name: 'before' | 'after') => {
-    const given = a[name];
+    const given = is('keeps the count of a cut that the page has changed') ? state.first[name] : a[name];
     if (given === undefined || is('says nothing of entries left out')) return undefined;
     const count = /^\d+$/.test(given) ? Number(given) : is('says none for a count it cannot read') ? 0 : 'unknown';
     const end = (name === 'before') !== is('swaps the two ends') ? 'older' : 'newer';
@@ -298,6 +305,7 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
   const narrow = state.width <= 320;
   const warnsOrder = anyAgainst && !is('does not warn about an entry against the order');
   const warned = is('warns about every part')
+    || (state.added && is('warns about entries added later'))
     || (!a.label && !is('does not warn without a label'))
     || warnsOrder
     || (unreadableOver && !is('does not warn about an unreadable gap-over'))
@@ -486,6 +494,7 @@ function draw(state: State, expected: Record<string, unknown>, fault?: Sample): 
     emptySaid,
     noElement: list('noElement').filter((tag) => !made.some((text) => text.includes(`<${tag}>`))),
     focused: state.focused,
+    entryFocused: state.entryFocused,
     placeKept: state.placeKept,
     announced: state.announced,
     pieces: {
@@ -505,8 +514,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const expected = vector.expect as Record<string, unknown>;
   const attributes = first.attributes as Record<string, string>;
   const state: State = {
-    attributes, rows: first.rows ?? [], first: { ...attributes }, width: first.width ?? 800,
-    readerZone: first.readerZone ?? 'UTC', waited: 0, focused: null, placeKept: true, announced: [],
+    attributes: { ...attributes }, rows: first.rows ?? [], first: { ...attributes }, width: first.width ?? 800,
+    readerZone: first.readerZone ?? 'UTC', waited: 0, focused: null, entryFocused: null, added: false, placeKept: true, announced: [],
   };
   const readings: Record<string, unknown>[] = [];
   let changed = false;
@@ -533,11 +542,20 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       const after = draw(state, expected, fault);
       changed = changed || JSON.stringify(before) !== JSON.stringify(after);
     }
-    if (step.do === 'focus') state.focused = step.row ?? null;
+    if (step.do === 'focus') { state.focused = step.row ?? null; state.entryFocused = null; }
     if (step.do === 'add' && !is('does not draw entries added later')) {
       const rows = step.rows ?? [];
-      state.rows = step.at === 'start' ? [...rows, ...state.rows] : [...state.rows, ...rows];
-      if (is('draws anew and loses the focus')) state.focused = null;
+      const given = is('turns the entries added at once round') ? [...rows].reverse() : rows;
+      state.rows = step.at === 'start' && !is('draws entries added later after those shown')
+        ? [...given, ...state.rows] : [...state.rows, ...given];
+      state.added = true;
+      // What the page sets on the story, and where it moves the focus, in the same turn.
+      for (const [name, value] of Object.entries(step.attributes ?? {})) {
+        if (value === null) delete state.attributes[name];
+        else state.attributes[name] = value;
+      }
+      if (step.focus) { state.entryFocused = step.focus; state.focused = null; }
+      if (is('draws anew and loses the focus')) { state.focused = null; state.entryFocused = null; }
       // Entries added above the one that is read move it; a part that jumps to what is new moves it from either end.
       if (is('lets the page move under the reader')) state.placeKept = false;
       if (is('announces new entries')) state.announced = rows.map((r) => r.id);

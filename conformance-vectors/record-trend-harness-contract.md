@@ -68,7 +68,7 @@ for the image of the trend. A number that is written in one of the three duratio
 | `cutOff` | whether the text or the line is partly or wholly out of sight without scrolling, or the page scrolls sideways |
 | `announced` | whether assistive technology is given an announcement after a `set` |
 | `moves` | whether, after a `set`, anything in the part slides, grows or draws itself before it comes to rest |
-| `noElement` | the expected element names of which the part has no element made from a host text |
+| `noElement` | the expected element names of which the part has no element made from a host text, in the page or inside a drawing (SVG) |
 | `piecesHeld` | the expected `data-piece` names that the part carries |
 | `foreignPieces` | the `data-piece` names on the part that are neither in the list of RS-1 nor start with `x-` |
 
@@ -301,6 +301,7 @@ pass every case for which it has no line.
 | moves whatever the reader asks | `redraw/a-new-reading-with-less-movement` | `moves` |
 | keeps the old line after new readings | `empty/the-readings-are-taken-away` | `lineDrawn` `text` |
 | keeps the old line after new readings | `redraw/a-new-reading-with-less-movement` | `strokes` `textSaid` `nameLast` |
+| reads a text as markup in the drawing | `text/host-text-is-never-markup` | `noElement` |
 | reads a host text as markup | `text/host-text-is-never-markup` | `noElement` `nameHas` `text` |
 | reads a host text as markup | `text/the-empty-text-is-never-markup` | `noElement` `text` |
 | gives the pieces names of its own | `pieces/carry-their-names` | `piecesHeld` `foreignPieces` |

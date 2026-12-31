@@ -105,7 +105,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, kind?: Righ
       text: p.texts?.[place],
     };
   });
-  const inside = all.filter((r) => (r.time >= from && r.time <= to) || is('draws readings outside the period'));
+  // A reading with no time it can read has no place, so also such a part cannot draw it.
+  const inside = all.filter((r) => (r.time >= from && r.time <= to)
+    || (is('draws readings outside the period') && Number.isFinite(r.time)));
   const leftOut = all.length - inside.length + inside.filter((r) => r.unreadable).length;
   const missing = inside.filter((r) => r.value === null && !r.unreadable);
   const ordered = is('joins in list order') ? inside : [...inside].sort((x, y) => x.time - y.time);

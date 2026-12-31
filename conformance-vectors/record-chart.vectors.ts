@@ -245,10 +245,10 @@ export const recordChartSuite: ConformanceVectorSuite = {
       markTones: [null, null], toneSaid: [null, null],
     }),
     split('markup-in-host-text-is-text', 'bars', {
-      partLabels: ['<b>Passed</b>', '<img src=x>'], values: whole, texts: [['<i>8</i>', '3'], null, null],
+      partLabels: ['<b>Passed</b>', '<img src=x>'], values: whole, texts: [['<i>8</i><ellipse></ellipse>', '3'], null, null],
     }, {
       key: ['<b>Passed</b>', '<img src=x>'], partOrder: ['<b>Passed</b>', '<img src=x>'],
-      rows: [['Mon', '<i>8</i>', 3], ['Tue', 4, 1], ['Wed', 6, 0]], noElement: ['b', 'i', 'img'],
+      rows: [['Mon', '<i>8</i><ellipse></ellipse>', 3], ['Tue', 4, 1], ['Wed', 6, 0]], noElement: ['b', 'i', 'img', 'ellipse'],
     }),
     split('a-hidden-record-shows-no-count', 'bars', {
       values: whole, absences: [null, { hidden: true }, null],

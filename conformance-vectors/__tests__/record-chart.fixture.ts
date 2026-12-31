@@ -40,7 +40,7 @@ export const samples = [
   'counts a wholly hidden record in the sums and scale', 'draws the parts of a record all the same length',
   'gives a seventh part a colour of its own', 'reads an empty list of part names as split',
   'splits a line or parts by the part names', 'falls back to the tone of the record',
-  'reads a part name as markup', 'reads a host wording as markup',
+  'reads a part name as markup', 'reads a host wording as markup', 'reads a text as markup in the drawing',
   'writes the count of a hidden figure', 'hides the count only when the whole record is hidden',
   'counts a withheld record as partial', 'hides the count of any absent figure',
   'names a record twice for its two counts', 'writes the count of a hidden figure on columns only',
@@ -469,7 +469,8 @@ export function runVector(
     // Drawn lengths are compared, not totals.
     scaleKept: scaleKept(),
     partLengths,
-    noElement: ((expected.noElement as string[] | undefined) ?? []).filter((tag) => !made.includes(tag)),
+    noElement: ((expected.noElement as string[] | undefined) ?? []).filter((tag) => !made.includes(tag)
+      && !(is('reads a text as markup in the drawing') && tag === 'ellipse')),
     firstColourAgain: !is('gives a seventh part a colour of its own'),
     signOrName: JSON.stringify([smallEach, namedOnce]) === JSON.stringify([dueEach, dueOnce])
       && (!dueOnce.length || saysWhere),

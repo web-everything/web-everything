@@ -39,7 +39,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `firstColourAgain` | whether the marks of the seventh part have the same colour as those of the first |
 | `partLengths` | per record, the length of each of its marks divided by that of the longest stack, from the baseline outward, rounded to two decimals; a gap of up to 2 CSS pixels between two marks counts half with each of them, and of a wider gap 2 pixels are counted so; a length off the expected one by no more than 0.005 and one CSS pixel together is returned as that one |
 | `signOrName` | whether RC-16 holds for small marks, sign or name: every mark shows its sign whole, as `signsMatch` counts it, or is named beside the drawing with its record and part; a part with such marks in more than three records is named once instead, with their number and where their numbers are read; and no words name a mark that is not there |
-| `noElement` | the expected element names of which the chart has no element made from a host text |
+| `noElement` | the expected element names of which the chart has no element made from a host text, in the page or inside a drawing (SVG) |
 | `images` | how many images assistive technology finds in the chart |
 | `nowhere` | the expected texts found nowhere in the chart: not in its words, its names, or a label, title or `data-` name of what it draws |
 | `whyNot` | the `data-missing` word of each part without a number, in record and part order: `hidden`, `unknown`, `none` or `unreadable`; on a chart that is not split, of each value without one |
@@ -160,6 +160,7 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | splits a line or parts by the part names | `a-line-ignores-part-names` `parts-ignore-part-names` | `rows` `nowhere` |
 | falls back to the tone of the record | `record-tones-give-parts-no-tone` | `markTones` `toneSaid` |
 | reads a part name as markup | `markup-in-host-text-is-text` | `key` `partOrder` `noElement` |
+| reads a text as markup in the drawing | `markup-in-host-text-is-text` | `noElement` |
 | reads a host wording as markup | `markup-in-host-text-is-text` | `rows` `noElement` |
 | counts the values left out of a hidden record | `a-hidden-record-tells-nothing-of-its-list` `columns-hidden-record-tells-nothing-of-its-list` | `leftOutCount` |
 | says an entry of a hidden record is unreadable | `a-hidden-record-tells-nothing-of-its-list` `columns-hidden-record-tells-nothing-of-its-list` | `whyNot` |
