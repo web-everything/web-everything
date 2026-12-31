@@ -53,6 +53,12 @@ export default {
       // gate decision bound to it, as the gate records it.
       const clearResult = `<!-- we:red-team-advisory pr=5354 rev=${HEAD} -->\n\nRed team not required on this head: not owed (stored review)`;
       const clearId = redTeamResultId(parseRedTeamComment(clearResult));
+      // A carry moves only an unedited "clean" result of the red team's own app. (A source root from before that rule
+      // has no such module and needs neither.)
+      const appId = (await load('scripts/lib/red-team-result-counts.mjs').catch(() => null))?.redTeamResultAccount();
+      const app = (await load('scripts/lib/github-app-identity.mjs')).OUR_ACCOUNTS?.find(a => a.id === appId);
+      const redTeam = body => app ? { author: { login: app.login, __typename: app.type, databaseId: app.id }, body }
+        : trusted(body);
 
       const clearance = trusted(`<!-- reviewed-sha: ${HEAD} -->\n<!-- cleared-human: operator -->`);
       const readHold = (overrides = {}) => {
@@ -117,9 +123,12 @@ export default {
           redTeamStatus: () => {},
           updateRecord: () => {}, releaseLane: () => {},
           carryAcrossRebaseSetting: () => ({ value: mode === 'off' ? 'off' : 'on', source: 'soak' }),
-          readCarryEvidence: () => ({ headSha: NEXT, comments: [clearance,
-            ...(mode === 'red-team-pending' ? [] : [trusted(clearResult), trusted(redTeamGateMarker(5354, HEAD, 'card-queued', clearId)
-              + (mode === 'gate-with-hold' ? '\nunknown hold' : ''))])] }),
+          readCarryEvidence: () => {
+            const comments = [clearance,
+              ...(mode === 'red-team-pending' ? [] : [redTeam(clearResult), trusted(redTeamGateMarker(5354, HEAD, 'card-queued', clearId)
+                + (mode === 'gate-with-hold' ? '\nunknown hold' : ''))])].map((c, i) => ({ ...c, id: `IC_${i}` }));
+            return { headSha: NEXT, comments, unedited: comments.map(c => c.id) };
+          },
           contributionPatchId: ({ sha }) => contributionPatchId({ sha, exec(tool, args, options) {
             if (tool !== 'git') throw Error(`unexpected tool: ${tool}`);
             if (mode === 'unreadable') throw Error('objects unavailable');

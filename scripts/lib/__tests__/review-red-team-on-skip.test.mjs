@@ -2639,6 +2639,9 @@ describe('settings cascade', () => {
 function runFixture(over = {}) {
   const f = fixture();
   return { repo, plan: { refusals: f.refusals }, rawPrs: f.rawPrs, setting: f.setting,
+    // These captured threads record no edit history: every comment without an edit time was never edited.
+    readUnedited: ({ number }) => (over.rawPrs ?? f.rawPrs).find(raw => Number(raw.number) === Number(number))
+      ?.comments.filter(c => !c.lastEditedAt).map(c => c.id) ?? [],
     // Historical recovery/settlement fixtures have no merge-only witness or topology proof.
     // Pin their policy; merge-only-carry.test.mjs exercises the enabled path and its refusals.
     mergeOnlyCarry: { value: 'off', source: 'fixture' }, carryAcrossRebase: { value: 'on', source: 'fixture' },
@@ -2905,6 +2908,37 @@ describe('daemon rows without formal reviews', () => {
       expect(o.readReviews).toHaveBeenCalledTimes(1);
       expect(runGhSync).toHaveBeenCalledTimes(1);
       expect(o.proveMove).not.toHaveBeenCalled();
+    } finally { runGhSync.mockReset(); }
+  });
+
+  // Only a result the merge queue would count is carried: unedited, and "clean" only from the red team app.
+  const edit = c => ({ ...c, lastEditedAt: '2026-10-24T12:30:00Z' });
+  const worker = c => ({ ...c, author: { login: 'plateau-worker', ...gqlAccount('plateau-worker') } });
+  const operator = c => ({ ...c, author: { login: 'chalbert', ...gqlAccount('chalbert') } });
+  it.each([['edited', edit], ['written by the worker app', worker], ['written by the operator', operator]])('does not carry a "not required" comment %s after a proven numbering move', (_name, change) => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0];
+    raw.comments.forEach((c, i) => { c.id = `IC_${i}`; });
+    raw.comments[1] = change(raw.comments[1]);
+    runGhSync.mockReset();
+    try {
+      expect(runRedTeamOnSkip(o).rows[0].action).not.toBe('carry');
+      expect(runGhSync).not.toHaveBeenCalled();
+    } finally { runGhSync.mockReset(); }
+  });
+
+  it('does not post the carry when the source comment was edited after planning', () => {
+    const o = daemonOptions(5929), raw = o.rawPrs[0];
+    raw.comments.forEach((c, i) => { c.id = `IC_${i}`; });
+    // Planning sees it unedited; the edit lands before the post.
+    let edited = false;
+    o.readComments = () => { edited = true; return raw.comments; };
+    o.readUnedited = () => (edited ? ['IC_0', 'IC_2'] : ['IC_0', 'IC_1', 'IC_2']);
+    o.publishCheck = vi.fn(() => ({ ok: true }));
+    runGhSync.mockReset();
+    try {
+      expect(runRedTeamOnSkip(o).rows[0]).toMatchObject({ action: 'skip', why: expect.stringContaining('source result no longer counts') });
+      expect(o.publishCheck).not.toHaveBeenCalled();
+      expect(runGhSync).not.toHaveBeenCalled();
     } finally { runGhSync.mockReset(); }
   });
 

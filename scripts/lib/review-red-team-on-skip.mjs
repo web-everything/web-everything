@@ -1,4 +1,5 @@
 import { standingRulingScope, readUneditedCommentIds } from '../conveyor/standing-ruling-io.mjs';
+import { redTeamResultAccount, uncountedRedTeamResult } from './red-team-result-counts.mjs';
 /** Recover an owed red-team result on an already-reviewed head through the existing review job. */
 import { execFileSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
@@ -645,6 +646,22 @@ export function redTeamSkipMayRestart(status) {
     && !result.deferredByGuard && !result.deferredByCap) || redTeamSkipNeedsSettlement(status);
 }
 
+/**
+ * May the "not required" result on `from` be carried? The merge queue's rule: no result of that head was edited, and
+ * the newest one counts. Unknown edit history counts as edited. IO only through `readUnedited`.
+ */
+function carriedClearCounts({ comments, repo, pr, from, readUnedited }) {
+  let unedited = [];
+  try { unedited = readUnedited({ repo, number: pr }); } catch { /* nothing is carried */ }
+  const opts = { unedited: new Set(unedited), redTeamAccount: redTeamResultAccount() };
+  const why = (comments ?? []).flatMap(c => {
+    const parsed = isTrustedMarkerAuthor(c) ? parseRedTeamComment(c.body) : null;
+    return parsed?.pr === pr && parsed.rev === from
+      ? [uncountedRedTeamResult(c, { ...opts, broke: parsed.findings.some(f => f.confirmed) })] : [];
+  });
+  return why.length > 0 && !why.includes('edited') && why.at(-1) === null;
+}
+
 /** A finished policy skip with no seat can be re-settled after a proven card-only move. PURE. */
 export function cardOnlyHeadMoveCandidate(evidence, head) {
   const read = evidence?.loopPayload?.findings?.read;
@@ -1009,7 +1026,8 @@ export function planRedTeamOnSkip({ repo, refusals = [], rawPrs, readEvidence, r
           && !source.laterVerdict && !source.laterBodyDerivedHold && source.sha !== head && parsed?.rev === source.sha
           && comment && latestResultAt === rawPr.comments.indexOf(comment) && result && result.findings.length === 0
           // The parser's one canonical policy-clear rule (#6606), the same shape the live check publisher accepts.
-          && parsed.policyClear === true) {
+          && parsed.policyClear === true
+          && carriedClearCounts({ comments: rawPr.comments, repo, pr, from: source.sha, readUnedited })) {
           const context = { labels: rawPr.labels, acceptance, comments: rawPr.comments, reviews };
           const refusal = publishableClearGuard(context);
           if (refusal) return guardedSkip(refusal);
@@ -1590,6 +1608,8 @@ export function runRedTeamOnSkip({ repo, plan, rawPrs, capacity, dispatch, log =
               const sealRefusal = storedSealRefusal({ repo, pr: row.prNumber, head: sealHead, env, readSeal, readStatus });
               if (sealRefusal) throw Error(sealRefusal);
             }
+            if (!carriedClearCounts({ comments: readComments({ repo, pr: row.prNumber }), repo, pr: row.prNumber,
+              from: row.from, readUnedited })) throw Error('source result no longer counts');
             publishPolicyClearCheck(row.prNumber, row.head);
             runGhSync(['pr', 'comment', String(row.prNumber), `--repo=${repo}`, '--body-file', '-'],
               { input: body, env, timeout: 60_000, maxBuffer: 1024 * 1024 });
