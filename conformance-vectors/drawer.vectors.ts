@@ -20,6 +20,8 @@ const help: Item = { id: 'help', kind: 'link', words: 'Help' };
 const place: Item = { id: 'place', kind: 'link', words: 'Terms', opens: 'same-page' };
 /** Running text that alone is higher than the window. */
 const long: Item = { id: 'text', kind: 'text', words: 'This can take a while. ', fills: true };
+/** A short line of text, for a finger to move over. */
+const line: Item = { id: 'line', kind: 'text', words: 'This can take a while.' };
 /** Stands after an item, so that there is enough below it to scroll it to the top. */
 const below: Item = { id: 'below', kind: 'text', words: 'This can take a while. ', fills: true };
 
@@ -39,7 +41,8 @@ const escape = key('Escape');
 const enter = key('Enter');
 const stop: ConformanceStep = { do: 'stop', event: 'dialog-cancel' };
 const type = (on: string, words: string): ConformanceStep => ({ do: 'type', on, words });
-const scroll = (to: string): ConformanceStep => ({ do: 'scroll', to });
+const scroll = (on: string): ConformanceStep => ({ do: 'scroll', on });
+const swipe = (on: string, toward: 'left' | 'right' | 'bottom'): ConformanceStep => ({ do: 'swipe', on, toward });
 const read = (...of: string[]): ConformanceStep => ({ do: 'read', of });
 
 const one = (id: string, steps: ConformanceStep[], expect: Record<string, unknown>) => {
@@ -72,6 +75,8 @@ const linkClosed = {
   clicks: ['help'], shownAtClick: [[]], focusAtClick: ['opener'],
 };
 const followed = { ...linkClosed, followed: ['help'], focused: 'opener' };
+/** A swipe leaves the drawer as it was. */
+const stillOpen = { readings: [wasShown], shown: ['first'], events: once, cancelReasons: [] };
 /** A link that the reader opened somewhere else. */
 const elsewhere = {
   readings: [wasShown], shown: ['first'], events: once, clicks: ['help'], followed: ['help in a new tab'], focused: 'help',
@@ -92,10 +97,13 @@ export const drawerSuite: ConformanceVectorSuite = {
     one('a-press-above-a-sheet-closes-it', [...opened('bottom'), beside], {
       readings: [wasShown], shown: [], events: byReader, reasons: ['outside'], focused: 'opener',
     }),
+    one('a-swipe-at-the-start-leaves-it-open', [...opened('start', [line]), swipe('line', 'left')], { ...stillOpen }),
+    one('a-swipe-at-the-end-leaves-it-open', [...opened('end', [line]), swipe('line', 'right')], { ...stillOpen }),
+    one('a-swipe-down-leaves-a-sheet-open', [...opened('bottom', [line]), swipe('line', 'bottom')], { ...stillOpen }),
 
     // DW-2 Edge.
     one('without-side-it-stands-at-the-start', [...opened()], {
-      readings: [wasShown], touches: left, warned: false,
+      readings: [wasShown], touches: left, warned: false, sideProperty: 'start',
     }),
     one('start-from-right-to-left-is-the-right-edge', [...opened('start', [note], { direction: 'rtl' })], {
       readings: [wasShown], touches: right, warned: false,
@@ -109,7 +117,7 @@ export const drawerSuite: ConformanceVectorSuite = {
       readings: [wasShown], touches: lower, warned: false,
     }),
     one('an-unknown-word-is-start-and-warns', [...opened('middle')], {
-      readings: [wasShown], touches: left, warned: true,
+      readings: [wasShown], touches: left, warned: true, sideProperty: 'start',
     }),
     one('the-edge-changes-while-it-is-open', [
       ...opened('start', [long, note, below]), press('note'), type('note', 'Milk'), scroll('note'), read('touches'),
@@ -131,8 +139,17 @@ export const drawerSuite: ConformanceVectorSuite = {
     ], {
       readings: [wasShown, { touches: lower, focused: 'close' }], touches: left, focused: 'close', events: once,
     }),
-    one('an-unknown-word-while-it-is-open-is-start', [...opened('end'), read('touches'), change({ side: 'left' })], {
-      readings: [wasShown, { touches: right }], touches: left, warned: true, events: once,
+    one('an-unknown-word-while-it-is-open-is-start', [
+      ...opened('end'), read('touches', 'sideProperty'), change({ side: 'left' }),
+    ], {
+      readings: [wasShown, { touches: right, sideProperty: 'end' }], touches: left, warned: true,
+      sideProperty: 'start', events: once,
+    }),
+    one('an-unknown-word-set-by-the-property-is-start-and-warns', [
+      ...opened('end'), read('touches', 'warned', 'sideProperty'), { do: 'set', property: 'side', to: 'left' },
+    ], {
+      readings: [wasShown, { touches: right, warned: false, sideProperty: 'end' }], touches: left, warned: true,
+      sideProperty: 'start', events: once,
     }),
 
     // DW-3 Room.
@@ -167,7 +184,7 @@ export const drawerSuite: ConformanceVectorSuite = {
 
     // DW-4 Links.
     one('a-link-pressed-closes-it-at-the-start', [...opened(undefined, [note, help]), press('help')], {
-      ...followed, pageScrolls: true,
+      ...followed, pageScrolls: true, bubbled: [],
     }),
     one('a-link-followed-by-enter-closes-it-at-the-start', [...opened(undefined, [note, help]), focus('help'), enter], {
       ...followed,
@@ -194,6 +211,10 @@ export const drawerSuite: ConformanceVectorSuite = {
     one('a-click-that-the-page-cancels-closes-it-all-the-same', [
       ...opened('start', [{ ...help, cancels: true }]), press('help'),
     ], { ...linkClosed, followed: [], focused: 'opener' }),
+    one('what-was-typed-is-there-again-after-a-cancelled-click', [
+      ...opened('start', [note, { ...help, cancels: true }]), press('note'), type('note', 'Milk'), press('help'),
+      read('shown'), open,
+    ], { readings: [wasShown, { shown: [] }], shown: ['first'], typed: 'Milk', followed: [] }),
     one('a-link-to-a-place-in-the-same-page-closes-it', [...opened('start', [place]), press('place')], {
       readings: [wasShown], shown: [], events: byPart, reasons: ['link'], followed: ['place'], shownAtClick: [[]],
       pageScrolls: true,
@@ -241,8 +262,11 @@ export const drawerSuite: ConformanceVectorSuite = {
     one('the-page-sets-the-side-by-the-property', [
       ...opened('start'), { do: 'set', property: 'side', to: 'end' },
     ], { readings: [wasShown], touches: right, sideProperty: 'end', sideAttribute: 'end', events: once }),
-    one('the-side-taken-away-while-it-is-open-is-start', [...opened('end'), read('touches'), change({ side: null })], {
-      readings: [wasShown, { touches: right }], touches: left, warned: false, events: once,
+    one('the-side-taken-away-while-it-is-open-is-start', [
+      ...opened('end'), read('touches', 'sideProperty'), change({ side: null }),
+    ], {
+      readings: [wasShown, { touches: right, sideProperty: 'end' }], touches: left, warned: false,
+      sideProperty: 'start', events: once,
     }),
     one('a-sheet-turned-to-a-side-leaves-a-strip', [...opened('bottom', [note], { window: 320 }), change({ side: 'start' })], {
       readings: [wasShown], touches: left, strip: true,

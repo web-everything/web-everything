@@ -10,7 +10,7 @@ import { runVector as runDialog, samples as dialogSamples, type Sample as Dialog
 /** The faulty samples, by the words of their lines in the harness contract. */
 export const samples = [
   'sends no dialog-cancel at the end edge', 'closes a sheet although the page stopped it',
-  'does not close on a press above a sheet',
+  'does not close on a press above a sheet', 'closes on a swipe towards its edge',
   'stands at the end without a side', 'does not follow the direction of writing', 'does not read side end',
   'does not read side bottom', 'takes an unknown word for the end', 'does not warn about an unknown side',
   'warns about a side it knows', 'does not reach over the full height', 'does not reach over the full width',
@@ -19,7 +19,7 @@ export const samples = [
   'closes and opens again when the side changes',
   'leaves no strip on a narrow window', 'leaves no strip on a wide window', 'covers a narrow window from side to side',
   'takes a press on the strip for a press inside', 'grows past a window narrower than 320',
-  'shows no Close control below 320', 'makes a sheet nine tenths high whatever it holds',
+  'shows no Close control below 320', 'gives a sheet a fixed height that short content fits into',
   'lets a sheet fill the window', 'lets long content push the actions out of a sheet', 'cuts off long content of a sheet',
   'stays open when a link is followed', 'stays open when Enter follows a link', 'stays open when a link in a sheet is followed',
   'closes after the page has heard the click', 'gives the focus back after the page has heard the click',
@@ -35,6 +35,9 @@ export const samples = [
   'reads back the side it started with', 'keeps the edge when the side is taken away',
   'keeps the width of a sheet when it turns to a side', 'keeps the height of a side when it turns into a sheet',
   'does not close for a link among the actions', 'does not close for a link that was added later',
+  'loses what was typed when a link closes it', 'lets only the closing by a link bubble',
+  'does not warn about an unknown side set by the property', 'gives no side word without the attribute',
+  'reads an unknown side back as it was written',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -52,6 +55,7 @@ type Step = {
   held?: string;
   key?: string;
   to?: boolean | string;
+  toward?: string;
   wait?: boolean;
   of?: string | string[];
   property?: string;
@@ -65,7 +69,10 @@ const atOneSide: Partial<Record<Sample, [string, DialogSample]>> = {
   'does not close on a press above a sheet': ['bottom', 'does not close on a press beside'],
 };
 
-export function runVector(vector: ConformanceVector, fault?: Sample | DialogSample): Record<string, unknown> {
+/** `whileMoving`, when given, collects the steps that were taken while the drawer was still moving. */
+export function runVector(
+  vector: ConformanceVector, fault?: Sample | DialogSample, whileMoving?: string[],
+): Record<string, unknown> {
   const steps = vector.steps as unknown as Step[];
   const is = (sample: Sample) => fault === sample;
   const page = steps[0]!;
@@ -110,6 +117,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample | DialogSamp
   const linkReasons: number[] = [];
   let askedForLink: number | undefined;
   const readings: Seen[] = [];
+
+  /** What a read of the property `side` gives: the word that counts. */
+  const sideWord = (): string | null => {
+    const w = is('reads back the side it started with') ? page.attributes!.side as string | undefined : given;
+    if (w === undefined) return is('gives no side word without the attribute') ? null : 'start';
+    return known(w) || is('reads an unknown side back as it was written') ? w : 'start';
+  };
 
   const side = (): string => {
     if (word === 'end') return is('does not read side end') ? 'start' : 'end';
@@ -167,10 +181,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample | DialogSamp
         || (knownGiven && is('warns about a side it knows')),
       touches: up ? touches() : null,
       strip: up ? strip() && !(turnedFrom === 'sheet' && is('keeps the width of a sheet when it turns to a side')) : null,
-      heightFollowsContent: sheet ? !is('makes a sheet nine tenths high whatever it holds') : null,
+      heightFollowsContent: sheet ? !is('gives a sheet a fixed height that short content fits into') : null,
       withinNineTenths: sheet ? !is('lets a sheet fill the window')
         && !(turnedFrom === 'side' && is('keeps the height of a side when it turns into a sheet')) : null,
-      sideProperty: (is('reads back the side it started with') ? page.attributes!.side as string | undefined : given) ?? 'start',
+      sideProperty: sideWord(),
+      bubbled: is('lets only the closing by a link bubble') ? linkEvents.map((n) => events[n]) : base.bubbled,
       sideAttribute: (is('does not put a side set by the page on the attribute')
         ? page.attributes!.side as string | undefined : given) ?? null,
       inSight: sheet && long && inSight && is('lets long content push the actions out of a sheet')
@@ -189,6 +204,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample | DialogSamp
   const closeForLink = () => {
     const before = dialog();
     told.push({ do: 'set', to: false });
+    if (is('loses what was typed when a link closes it')) lostTyped = true;
     const after = dialog();
     for (let n = (before.events as string[]).length; n < (after.events as string[]).length; n++) linkEvents.push(n);
     for (let n = (before.reasons as unknown[]).length; n < (after.reasons as unknown[]).length; n++) linkReasons.push(n);
@@ -253,7 +269,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample | DialogSamp
     if (item?.kind === 'link') link(item, s.held, false);
   };
 
+  /** The edge of the window the drawer stands at. */
+  const ownEdge = (): string => (side() === 'bottom' ? 'bottom' : (side() === 'start') !== rtl ? 'left' : 'right');
+
   for (const s of steps) {
+    // The first step after one that did not wait is taken during the movement, and so is a read before it.
+    const during = moving && s.wait !== false;
+    if (during) whileMoving?.push(s.do);
     note(s.content);
     note(s.actions);
     if (s.item) { note([s.item]); addedIds.add(s.item.id); }
@@ -272,11 +294,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample | DialogSamp
       if (moving && is('does not hear a press beside until it has slid in')) continue;
       if (!(side() !== 'bottom' && is('takes a press on the strip for a press inside'))) told.push(s);
     } else if (s.do === 'scroll') {
-      if (isShown()) scrollPlace = s.on ?? String(s.to);
+      if (s.on === undefined) throw new Error('a scroll step has no `on`');
+      if (isShown()) scrollPlace = s.on;
+    } else if (s.do === 'swipe') {
+      if (is('closes on a swipe towards its edge') && isShown() && items.has(s.on!) && s.toward === ownEdge()) {
+        told.push({ do: 'press-beside' });
+      }
     } else if ((s.do === 'change' && s.attributes && 'side' in s.attributes) || (s.do === 'set' && s.property === 'side')) {
       const byProperty = s.do === 'set';
       const next = ((byProperty ? s.to : s.attributes!.side) ?? undefined) as string | undefined;
-      unknownSeen ||= !known(next);
+      unknownSeen ||= !known(next) && !(byProperty && is('does not warn about an unknown side set by the property'));
       knownGiven ||= !byProperty && next !== undefined && known(next);
       given = next;
       const was = side();
@@ -297,6 +324,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample | DialogSamp
       if (s.wait === false) moving = page.motion !== 'reduced';
       told.push(s);
     }
+    // The first step that waits ends the movement.
+    if (during && s.do !== 'read') moving = false;
   }
 
   return { ...observe(), readings };
