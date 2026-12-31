@@ -279,6 +279,15 @@ describe('each program asks again at its start', () => {
     expect(readOwner.mock.calls.map(([a]) => [a.pr, a.repo])).toEqual([[12, 'web-everything/web-everything']]);
     expect(reviewStartRefusal(['--resume=r2', '--pr=12'], { readOwner, store: { read: () => null } })).toMatch(/owner-unread/);
   });
+  it.each([
+    [['--pr=12', '--pr=13'], 'pr'], [['--pr=', '--pr=13'], 'pr'], [['--pr=12', '--pr'], 'pr'],
+    [['--pr=12', '--repo=we', '--repo=other/repo'], 'repo'], [['--resume=r1', '--resume=r2'], 'resume'],
+  ])('a flag that names the request stands only once: %j', (argv, name) => {
+    const readOwner = vi.fn(() => 'ours');
+    const store = { read: () => ({ input: { pr: 12, repo: 'web-everything/web-everything' } }) };
+    expect(reviewStartRefusal(argv, { readOwner, store })).toContain(`--${name} given more than once`);
+    expect(readOwner).not.toHaveBeenCalled();
+  });
   it.each([false, true])('review job (red team only: %s)', (redTeamOnly) => {
     const claim = vi.fn(() => ({ ok: false }));
     const io = { now: () => 0, log: () => {}, claim, readRequestOwner: notOurs };

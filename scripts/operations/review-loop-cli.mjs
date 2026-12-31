@@ -1248,6 +1248,10 @@ export function reviewStartRefusal(argv, { store, cwd, readOwner = readRequestOw
   let saved = null;
   const refuse = why => `review-loop: not started (${why}). ${OWN_REQUESTS_ONLY}`;
   const given = v => v !== undefined && v !== null && v !== '';
+  // One request per start: a flag that names it may stand only once, so this check and the run read the same value.
+  const times = name => (argv ?? []).filter(a => a === `--${name}` || String(a).startsWith(`--${name}=`)).length;
+  const twice = ['repo', 'pr', 'resume'].find(name => times(name) > 1);
+  if (twice) return refuse(`--${twice} given more than once`);
   let pr = argvFlag(argv, 'pr');
   let repo = argvFlag(argv, 'repo') || null;
   if (resumeId) {
