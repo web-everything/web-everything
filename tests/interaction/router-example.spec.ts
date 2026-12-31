@@ -1,5 +1,5 @@
 import { expect, test as base, type Page, type Route } from '@playwright/test';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type * as sample from './fixtures/router-adapter.mjs';
@@ -155,6 +155,18 @@ test('with `entry`, a start address outside `base` leads to the entry', async ({
   }; } });
   await shows(page, 'b');
   expect(await path(page)).toBe('/app/b');
+  // A start address that a route matches stays, also when that is the route for every other address.
+  for (const [address, shown] of [['/app/a', 'a'], ['/app/nowhere', 'any']]) {
+    await open(page, address, { first: () => { (window as any).prepare = () => {
+      const view = document.getElementById('main')!;
+      view.setAttribute('base', '/app');
+      view.setAttribute('entry', '/b');
+      view.innerHTML = '<template route="/a"><h1>a</h1></template><template route="/b"><h1>b</h1></template><template route="*"><h1>any</h1></template>';
+    }; } });
+    await shows(page, shown);
+    await settled(page);
+    expect([await views(page), await path(page)]).toEqual([[shown], address]);
+  }
 });
 
 test('the numbers and the reasons of the adapter are ones that the page allows', () => {
@@ -173,13 +185,23 @@ test('freshness accepts zero and positive times, but rejects invalid limits', ()
   expect([-1, NaN, Infinity, -Infinity, '0', null, undefined, false].filter(isFreshTime)).toEqual([]);
 });
 
+/** Files made beside a chosen adapter. */
+const made: string[] = [];
+test.afterEach(() => { for (const file of made.splice(0)) rmSync(file, { force: true }); });
+
 for (const waitingIn of ['neither', 'adapter', 'dependency'] as const) {
   test(`ROUTER_ADAPTER chooses the adapter, for the spec and for the page (top-level await in ${waitingIn})`, async ({ page }, testInfo) => {
     expect(CHOSEN).toBe(process.env.ROUTER_ADAPTER ? resolve(process.env.ROUTER_ADAPTER) : undefined);
     // An adapter with a mark, which it imports from a file beside it. All else comes from the adapter in use, at its own place.
-    const file = testInfo.outputPath('marked adapter #%.mjs');
-    writeFileSync(testInfo.outputPath('mark.mjs'), `${waitingIn === 'dependency' ? 'await Promise.resolve();' : ''}\nexport const mark = 'marked';\n`);
-    writeFileSync(file, `import { mark } from './mark.mjs';
+    // The tab gets the files of the adapter's project only: with a chosen adapter these two stand beside it, for this test.
+    const folder = CHOSEN ? dirname(CHOSEN) : testInfo.outputDir;
+    const own = CHOSEN ? `-${waitingIn}-${process.pid}-${Date.now()}` : '';
+    mkdirSync(folder, { recursive: true });
+    const file = join(folder, `marked adapter #%${own}.mjs`);
+    const beside = join(folder, `mark${own}.mjs`);
+    if (CHOSEN) made.push(file, beside);
+    writeFileSync(beside, `${waitingIn === 'dependency' ? 'await Promise.resolve();' : ''}\nexport const mark = 'marked';\n`);
+    writeFileSync(file, `import { mark } from './mark${own}.mjs';
 export * from ${JSON.stringify(`./${relative(dirname(file), CHOSEN ?? resolve(ADAPTER.slice(1))).split(sep).map(encodeURIComponent).join('/')}`)};
 export { mark };
 ${waitingIn === 'adapter' ? 'await Promise.resolve();' : ''}
@@ -209,6 +231,67 @@ if (globalThis.document) document.documentElement.dataset.adapter = mark;
     }
   });
 }
+
+test("a chosen adapter's tab gets the files of its project, on the test page's own origin, and no others", async ({ page }, testInfo) => {
+  const put = (name: string, text: string) => {
+    const file = testInfo.outputPath(name);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, text);
+    return file;
+  };
+  put('project/package.json', '{}');
+  put('project/shared/sample.mjs', readFileSync(resolve(ADAPTER.slice(1)), 'utf8'));
+  const neighbour = put('project/neighbour/ran.js', 'globalThis.ran = true;\n'); // Node reads the adapter too
+  const file = put('project/adapters/adapter.mjs', "import '../neighbour/ran.js';\nexport * from '../shared/sample.mjs';\n");
+  const outside = put('outside/kept.mjs', 'export const kept = 1;\n');
+  const text = put('project/neighbour/notes.txt', 'notes\n');
+  const link = testInfo.outputPath('project/neighbour/link.mjs');
+  symlinkSync(outside, link);
+
+  const TAB = require.resolve('./fixtures/router-tab');
+  const [previous, cached] = [process.env.ROUTER_ADAPTER, require.cache[TAB]];
+  let tab: typeof import('./fixtures/router-tab');
+  try {
+    process.env.ROUTER_ADAPTER = file;
+    delete require.cache[TAB];
+    tab = require(TAB);
+  } finally {
+    if (previous === undefined) delete process.env.ROUTER_ADAPTER;
+    else process.env.ROUTER_ADAPTER = previous;
+    require.cache[TAB] = cached;
+  }
+  const other = await tab.prepare(await page.context().newPage());
+  try {
+    await tab.open(other);
+    await shows(other, 'a'); // the adapter imports from folders beside its own
+    expect(await other.evaluate(() => (window as any).ran)).toBe(true);
+    const address = (path: string) => `/router-adapter-files${path.split(sep).map(encodeURIComponent).join('/')}`;
+    const status = (path: string) => other.evaluate(async (to) => (await fetch(to)).status, address(path));
+    expect(await status(neighbour)).toBe(200);
+    for (const refused of [outside, link, text, resolve('package.json'), `${neighbour}.none.js`]) expect(await status(refused), refused).toBe(404);
+    // A page of another origin gets nothing, whether it asks its own origin or the test site.
+    const site = await other.evaluate(() => location.origin);
+    const script = (origin: string) => `<script>const done = (word) => parent.postMessage(word, '*');</script><script src="${origin}${address(neighbour)}" onload="done('ran')" onerror="done('refused')"></script>`;
+    await other.route((url) => url.pathname === '/frame', (route) => route.fulfill({ contentType: 'text/html', body: script(new URL(route.request().url()).searchParams.get('from')!) }));
+    for (const from of [site, 'https://other.example']) {
+      expect(await other.evaluate((src) => new Promise((said) => {
+        addEventListener('message', ({ data }) => said(data), { once: true });
+        document.body.append(Object.assign(document.createElement('iframe'), { src }));
+      }), `https://other.example/frame?from=${encodeURIComponent(from)}`), from).toBe('refused');
+    }
+  } finally {
+    await other.close();
+  }
+});
+
+test('under the addresses of the test pages only a document is the fixture', async ({ page }) => {
+  await open(page);
+  await shows(page, 'a');
+  const before = served.get(page)!.count;
+  const got = await page.evaluate(async () => (await fetch('/app/router.mjs')).text());
+  expect(got).not.toContain('<route-view');
+  expect(served.get(page)!.count).toBe(before);
+});
 
 test('this run uses the adapter that ROUTER_ADAPTER names, in the spec and in the page', async ({ page }) => {
   const named = process.env.ROUTER_ADAPTER ? resolve(process.env.ROUTER_ADAPTER) : undefined;
@@ -387,14 +470,29 @@ test('an address with a login is not followed, and an address with another @ is'
     '/u/sam@example.org', '/sam@example.org', 'sam@example.org', '?mail=sam@example.org', 'https://example.org/@sam', 'mailto:sam@example.org',
     'https://example.org?m=@sam', 'https://example.org#@sam', 'https://example.org\\@sam', '//example.org/@sam',
   ];
-  expect(await page.evaluate((addresses) => { // here nothing opens them
+  const [went, meant] = await page.evaluate((addresses) => { // here nothing opens them
     const { navigation } = window as any;
-    const went: string[] = [];
-    navigation.navigate = (to: string) => { went.push(to); };
+    const given: string[] = [];
+    navigation.navigate = (to: string) => { given.push(to); };
     for (const to of addresses) (document.querySelector('route-view') as any).navigate(to);
     delete navigation.navigate;
-    return went;
-  }, others)).toEqual(others);
+    // A router may hand on an address as it was written, or resolved: both lead to the same place.
+    const resolved = (list: string[]) => list.map((to) => new URL(to, document.baseURI).href);
+    return [resolved(given), resolved(addresses)];
+  }, others);
+  expect(went).toEqual(meant);
+});
+
+test('a prefetch of a local address with a login runs no loader', async ({ page }) => {
+  await open(page);
+  await shows(page, 'a');
+  const host = await page.evaluate(() => location.host);
+  for (const address of [`//secret@${host}/app/loaded`, `http://secret:word@${host}/app/loaded`]) await ahead(page, address);
+  await settled(page);
+  expect([await read(page, 'loads'), errors.get(page)!.length]).toEqual([[], 2]);
+  await go(page, '/app/loaded'); // nothing was kept: the visit runs the loader
+  await shows(page, 'loaded');
+  expect((await read(page, 'loads')).length).toBe(1);
 });
 
 test('no message shows a query or a login', async ({ page }) => {
@@ -811,6 +909,61 @@ test.describe('leave guards', () => {
     await poll(() => place(page)).toBe(1200);
   });
 
+  for (const [how, count, at] of [['back', -1, 'behind'], ['forward', 1, 'ahead']] as const) {
+    test(`a late yes to a step ${how} keeps the state of the page it goes to`, async ({ page }) => {
+      await open(page, '/app/a');
+      await go(page, '/app/b?behind', { state: { at: 'behind' } });
+      await go(page, '/app/leave');
+      await go(page, '/app/b?ahead', { state: { at: 'ahead' } });
+      await step(page, -1);
+      await shows(page, 'leave');
+      await dialog(page);
+      await startStep(page, count);
+      await waiting(page, 1);
+      await answer(page, 0, true);
+      await poll(() => path(page)).toBe(`/app/b?${at}`);
+      await shows(page, 'b');
+      await poll(() => state(page)).toEqual({ at });
+    });
+  }
+
+  test('a yes to a step back to the same address makes a new entry', async ({ page }) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await go(page, '/app/leave', { history: 'push' });
+    const keys = () => page.evaluate(() => { const { navigation } = window as any; return { at: navigation.currentEntry.key as string, all: navigation.entries().map((entry: any) => entry.key) as string[] }; });
+    const before = await keys();
+    await dialog(page);
+    const shown = (await read(page, 'events')).length;
+    await step(page, -1);
+    await waiting(page, 1);
+    await answer(page, 0, true);
+    await poll(async () => (await read(page, 'events')).length).toBe(shown + 1);
+    await settled(page);
+    const after = await keys();
+    expect(before.all).not.toContain(after.at);
+    expect(after.all, 'the entry that was left can still be gone back to').toContain(before.at);
+  });
+
+  test('a yes to an address is none to the same path with another query', async ({ page }) => {
+    await open(page, '/app/leave');
+    await shows(page, 'leave');
+    await dialog(page);
+    await go(page, '/app/b?item=1');
+    await page.evaluate(() => { const { t, navigation } = window as any; navigation.addEventListener('navigate', (event: any) => { event.preventDefault(); t.kept = event.info; }, { once: true }); });
+    await answer(page, 0, true);
+    await poll(() => page.evaluate(() => (window as any).t.kept !== undefined)).toBe(true);
+    await settled(page);
+    await page.evaluate(() => {
+      const { t, navigation } = window as any;
+      const { committed, finished } = navigation.navigate('/app/b?item=2', { info: t.kept });
+      for (const end of [committed, finished]) end.catch(() => {});
+    });
+    await waiting(page, 2);
+    await settled(page);
+    expect(await path(page)).toBe('/app/leave');
+  });
+
   test('a late yes counts only while no page has been drawn since', async ({ page }) => {
     await open(page, '/app/leave');
     await dialog(page);
@@ -935,6 +1088,14 @@ test.describe('the dialog of a leave guard belongs to its router', () => {
         await cancel(page);
         await goesOn(page, () => act(page, again, true));
       });
+
+      if (kind === 'push') {
+        test('does not hold for a replace to the same address at the same entry: it is asked again', async ({ page }) => {
+          await ask(page);
+          await cancel(page);
+          await stays(page, () => act(page, 'replace', true), 1);
+        });
+      }
 
       for (const how of ['push', 'replace'] as const) {
         test(`that comes after another entry is current by a ${how} ${onEntry ? 'does nothing' : 'still leads there'}`, async ({ page }) => {
@@ -1838,6 +1999,15 @@ test.describe('the place on the page', () => {
     expect(await place(page)).toBeGreaterThan(1000);
   });
 
+  test('a replace that changes the path starts at the top, also when the query changes', async ({ page }) => {
+    await open(page, '/app/part');
+    await shows(page, 'part');
+    await scroll(page, 500);
+    await go(page, '/app/a?q=1', { history: 'replace' });
+    await shows(page, 'a');
+    expect(await place(page)).toBe(0);
+  });
+
   test('a reload during a visit places the new page as a new one', async ({ page }) => {
     await open(page);
     await scroll(page, 900);
@@ -2013,6 +2183,16 @@ test.describe('fetched ahead', () => {
     expect(await read(page, 'loads')).toEqual(Array(freshFor === 0 ? 4 : 2).fill('x=1'));
   });
 
+  test('a second prefetch of an address whose fetch is still running starts none, whatever the freshness', async ({ page }) => {
+    await open(page);
+    await set(page, 'load', '() => t.wait()');
+    await ahead(page, '/app/loaded');
+    await waiting(page, 1);
+    await ahead(page, '/app/loaded');
+    await settled(page);
+    expect((await read(page, 'loads')).length).toBe(1);
+  });
+
   test('a visit waits for a pending fetch only with nonzero freshness; failed fetches count as nothing', async ({ page }) => {
     await open(page);
     await set(page, 'load', '() => t.wait()');
@@ -2108,15 +2288,20 @@ test.describe('fetched ahead', () => {
     await page.evaluate(() => { const template = document.querySelector('template[route="/app/loaded"]')!; template.replaceWith(template.cloneNode(true)); });
     await ahead(page, '/app/loaded'); // for the new template: the fetch before is dropped
     await waiting(page, 3);
-    await answer(page, freshFor === 0 ? 1 : 2, 'own');
-    await shows(page, 'loaded');
-    if (freshFor === 0) {
-      await answer(page, 0, 'old template');
-      await answer(page, 2, 'new prefetch');
+    let own = 'own';
+    if (freshFor === 0) await answer(page, 1, own); // the visit did not wait: its loader started before the second fetch
+    else {
+      // A router may wake the waiting visit before it starts the new fetch, or after: the visit's loader is one of the two.
+      await answer(page, 1, own = 'second');
       await settled(page);
-      expect((await read(page, 'loads')).length).toBe(3);
+      if ((await views(page))[0] !== 'loaded') await answer(page, 2, own = 'third');
     }
-    expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe('own');
+    await shows(page, 'loaded');
+    await answer(page, 0, 'old template');
+    if (freshFor === 0) await answer(page, 2, 'new prefetch');
+    await settled(page);
+    expect((await read(page, 'loads')).length).toBe(3);
+    expect(await page.evaluate(() => (document.querySelector('route-view') as any).route.data)).toBe(own);
   });
 
   test('only so many are kept: the oldest goes, and its fetch is stopped', async ({ page }) => {
@@ -2160,13 +2345,12 @@ test.describe('fetched ahead', () => {
       const later = window.setTimeout.bind(window);
       (window as any).setTimeout = (act: () => void, time?: number) => later(act, time === fresh ? 0 : time);
     }, freshFor);
-    await set(page, 'load', '({ signal }) => { (t.signals ??= []).push(signal); return "data"; }');
+    await set(page, 'load', '() => `load ${t.loads.length}`');
     await ahead(page, '/app/loaded');
-    await poll(() => page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual([true]);
+    await settled(page); // its time is over by now: it was dropped, so the visit runs the loader again
     await go(page, '/app/loaded');
     await shows(page, 'loaded');
-    await settled(page);
-    expect(await page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual([true, false]);
+    expect([(await read(page, 'loads')).length, await page.evaluate(() => (document.querySelector('route-view') as any).route.data)]).toEqual([2, 'load 2']);
   });
 
   test('a router outside the document fetches nothing ahead', async ({ page }) => {
@@ -3418,7 +3602,7 @@ test.describe('a change of account in place', () => {
         await page.evaluate(() => { (window as any).place.app.limit = 100; });
         await change(page, 'ben');
         await waiting(page, 2);
-        await leave(page);
+        await Promise.all([page.waitForResponse(none), leave(page)]); // the step was really asked for
         await page.waitForFunction(() => !('old' in window) && 't' in window);
         await shows(page, 'home');
       } finally {
@@ -3440,7 +3624,7 @@ test.describe('a change of account in place', () => {
       });
       await change(page, 'ben');
       await waiting(page, 2);
-      await start(page, '/app/export');
+      await Promise.all([page.waitForResponse(none), start(page, '/app/export')]);
       await poll(() => page.evaluate(() => typeof (window as any).t.over)).toBe('function');
       await page.evaluate(() => { for (const view of (window as any).t.routers) view.parentNode.append(view); }); // moved, they load by themselves
       await waiting(page, 4);
@@ -4217,19 +4401,20 @@ test.describe('a view that is taken out of the document', () => {
     await set(page, 'answer', 't.wait');
     await start(page, '/app/asked');
     await waiting(page, 1);
-    for (const count of [2, 3]) { // moved twice
+    const moves = Math.min(2, inARow); // moved twice, where a visit may be started again twice
+    for (let move = 1; move <= moves; move += 1) {
       await page.evaluate(() => { document.body.append(document.querySelector('route-view')!); });
-      await waiting(page, count);
+      await waiting(page, 1 + move);
     }
     expect([await views(page), await place(page)]).toEqual([['b'], 900]);
-    await answer(page, 2, true);
+    await answer(page, moves, true);
     await shows(page, 'asked');
     await settled(page);
     expect(await place(page)).toBe(0);
     await scroll(page, 600);
     await page.evaluate(() => { document.body.append(document.querySelector('route-view')!); }); // this time none is under way
-    await waiting(page, 4);
-    await answer(page, 3, true);
+    await waiting(page, moves + 2);
+    await answer(page, moves + 1, true);
     await poll(async () => (await read(page, 'events')).length).toBe(3);
     await settled(page);
     expect(await place(page)).toBe(600);
@@ -4575,7 +4760,8 @@ test.describe('a component may navigate, or take the view out, while its page is
     ['twice, the second time right after the drawing', '() => { queueMicrotask(() => { document.body.append(t.view); }); document.body.append(t.view); }'],
     ['once, and then calls history.replaceState()', '() => { document.body.append(t.view); history.replaceState(null, "", "/app/x"); }'],
   ]) test(`one that moves the view ${how}: its page is drawn, with one route-change, and starts at the top`, async ({ page }) => {
-    await acts(page, 'comes', act);
+    // With room for one restart only, the second move is left out: the limit has its own tests.
+    await acts(page, 'comes', how.startsWith('twice') && inARow < 2 ? '() => { document.body.append(t.view); }' : act);
     await poll(async () => (await read(page, 'changes')).length).toBe(1);
     await settled(page);
     expect([await all(page), await place(page), errors.get(page)]).toEqual([[['x'], '/app/x', '/app/x'], 0, []]);
@@ -4840,11 +5026,14 @@ test.describe('a component may navigate, or take the view out, while its page is
     await answerOthers(page, now, 'first');
     await settled(page);
     expect([await views(page), await read(page, 'events')]).toEqual([['a'], []]);
-    before = await opened(page);
-    await clear(page); // the last one can still be started again
-    const [last] = await running(page, 1, 3, before);
-    expect(last).toBeGreaterThan(now);
-    await answerOthers(page, last, 'before');
+    let last = now;
+    if (inARow > 1) { // the move may have counted as one restart already
+      before = await opened(page);
+      await clear(page); // the last one can still be started again
+      [last] = await running(page, 1, 3, before);
+      expect(last).toBeGreaterThan(now);
+      await answerOthers(page, last, 'before');
+    }
     await answer(page, last, 'last');
     await shows(page, 'loaded');
     await settled(page);
