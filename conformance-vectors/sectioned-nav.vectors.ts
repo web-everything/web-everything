@@ -80,7 +80,7 @@ export const sectionedNavSuite: ConformanceVectorSuite = {
     item('a-section-loses-its-links', [nav([docs(), shop([cart], true)]), read('shown'), set(docs(), shop([], true))], {
       readings: [{ shown: all }], shown: ['head:docs', 'docs/1:Guide', 'docs/2:API'], buttonsTold: ['docs'],
     }),
-    item('without-open-a-section-starts-closed', [nav([shop()])], { expanded: [], shown: ['head:shop'], told: ['head:shop'] }),
+    item('without-open-a-section-starts-closed', [nav([shop()])], { expanded: [], toldClosed: ['shop'], shown: ['head:shop'], told: ['head:shop'] }),
     item('with-open-a-section-starts-open', [nav([shop([cart], true)])], {
       expanded: ['shop'], shown: ['head:shop', 'shop/1:Cart'], told: ['head:shop', 'shop/1:Cart'],
     }),
@@ -176,7 +176,7 @@ export const sectionedNavSuite: ConformanceVectorSuite = {
     }),
     item('a-press-closes-a-section', [nav([docs()]), read('expanded', 'shown'), press('head:docs'), tabThrough], {
       readings: [{ expanded: ['docs'], shown: ['head:docs', 'docs/1:Guide', 'docs/2:API'] }],
-      expanded: [], shown: ['head:docs'], told: ['head:docs'], reached: ['head:docs'], events: [toggled('docs', false)],
+      expanded: [], toldClosed: ['docs'], shown: ['head:docs'], told: ['head:docs'], reached: ['head:docs'], events: [toggled('docs', false)],
       openAtEvent: [false],
     }),
     item('enter-opens-a-section', [nav([shop()]), focusOn('head:shop'), key('Enter')], {
@@ -195,7 +195,7 @@ export const sectionedNavSuite: ConformanceVectorSuite = {
       expanded: [], events: [toggled('shop', true), toggled('shop', false)], openAtEvent: [true, false],
     }),
     item('opening-one-leaves-the-others', [nav([docs(), shop()]), press('head:shop')], {
-      expanded: ['docs', 'shop'], shown: all, events: [toggled('shop', true)],
+      expanded: ['docs', 'shop'], toldClosed: [], shown: all, events: [toggled('shop', true)],
     }),
     item('links-of-a-closed-section', [nav([shop(), docs()]), tabThrough], {
       shown: ['head:shop', 'head:docs', 'docs/1:Guide', 'docs/2:API'],

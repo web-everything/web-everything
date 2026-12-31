@@ -69,6 +69,7 @@ row says more. Lists stand in the order drawn.
 | `linked` | for each entry that is seen and is a link, its name to the full address that following it would use |
 | `buttonsTold` | the `id` of each section whose head is told as a button |
 | `expanded` | the `id` of each section whose head is told to be open |
+| `toldClosed` | the `id` of each section whose head is told to be closed; a head that says neither is in neither list |
 | `headWords` | the words seen on each head, without its sign of open or closed and without what it says of the present page |
 | `headSays` | the `id` of each section whose head says, both seen (a word or a sign) and told, that the present page is inside: more than the same head shows and tells when the present page is elsewhere |
 | `notesSeen` | for each entry whose note is seen beside it, its name to the words of the note |
@@ -165,7 +166,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | draws no head at all | `order-of-the-content` | `shown` `told` `headWords` `buttonsTold` `expanded` |
 | draws no head at all | `a-section-without-a-head` | `shown` `told` `headWords` `buttonsTold` `reached` |
 | draws no head at all | `a-section-loses-its-links` | `readings` `shown` `buttonsTold` |
-| draws no head at all | `without-open-a-section-starts-closed` | `shown` `told` |
+| draws no head at all | `without-open-a-section-starts-closed` | `toldClosed` `shown` `told` |
 | draws no head at all | `with-open-a-section-starts-open` | `expanded` `shown` `told` |
 | draws no head at all | `two-sections-with-one-id` | `shown` `headWords` |
 | draws no head at all | `an-id-with-a-blank` | `expanded` `events` `shown` |
@@ -179,7 +180,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | draws no head at all | `an-address-with-a-password` | `shown` |
 | draws no head at all | `a-link-without-an-address` | `shown` `reached` |
 | draws no head at all | `a-press-opens-a-section` | `expanded` `shown` `told` `events` `openAtEvent` `aroundEvents` `cancelTook` |
-| draws no head at all | `a-press-closes-a-section` | `readings` `shown` `told` `reached` `events` `openAtEvent` |
+| draws no head at all | `a-press-closes-a-section` | `readings` `toldClosed` `shown` `told` `reached` `events` `openAtEvent` |
 | draws no head at all | `enter-opens-a-section` | `expanded` `events` `openAtEvent` |
 | draws no head at all | `enter-closes-a-section` | `events` |
 | draws no head at all | `space-opens-a-section` | `expanded` `events` |
@@ -235,7 +236,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | does not tell whether a section is open | `two-navigations-with-the-same-ids` | `expanded` |
 | does not tell whether a section is open | `opening-in-the-second-navigation` | `second` |
 | does not tell whether a section is open | `a-press-opens-a-section` | `expanded` |
-| does not tell whether a section is open | `a-press-closes-a-section` | `readings` |
+| does not tell whether a section is open | `a-press-closes-a-section` | `readings` `toldClosed` |
 | does not tell whether a section is open | `enter-opens-a-section` | `expanded` |
 | does not tell whether a section is open | `space-opens-a-section` | `expanded` |
 | does not tell whether a section is open | `opening-one-leaves-the-others` | `expanded` |
@@ -258,7 +259,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | draws a section without links | `a-section-loses-its-links` | `shown` `buttonsTold` |
 | keeps the links of a section that lost them | `a-section-loses-its-links` | `shown` `buttonsTold` |
 | starts a section without open as open | `a-section-without-a-head` | `shown` `told` `reached` `expanded` |
-| starts a section without open as open | `without-open-a-section-starts-closed` | `expanded` `shown` `told` |
+| starts a section without open as open | `without-open-a-section-starts-closed` | `expanded` `toldClosed` `shown` `told` |
 | starts a section without open as open | `an-id-with-a-blank` | `expanded` `events` `shown` |
 | starts a section without open as open | `two-navigations-with-the-same-ids` | `expanded` `second` |
 | starts a section without open as open | `opening-in-the-second-navigation` | `expanded` `second` |
@@ -266,7 +267,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | starts a section without open as open | `enter-opens-a-section` | `expanded` `events` `openAtEvent` |
 | starts a section without open as open | `space-opens-a-section` | `expanded` `events` |
 | starts a section without open as open | `two-presses-two-events` | `expanded` `events` `openAtEvent` |
-| starts a section without open as open | `opening-one-leaves-the-others` | `expanded` `shown` `events` |
+| starts a section without open as open | `opening-one-leaves-the-others` | `expanded` `toldClosed` `shown` `events` |
 | starts a section without open as open | `links-of-a-closed-section` | `shown` `told` `reached` |
 | starts a section without open as open | `escape-on-a-closed-head` | `expanded` |
 | starts a section without open as open | `two-present-pages-in-two-sections` | `expanded` `shown` |
@@ -298,10 +299,10 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | does not take open | `an-address-with-a-user-name` | `shown` `linked` |
 | does not take open | `an-address-with-a-password` | `shown` `linked` |
 | does not take open | `a-link-without-an-address` | `shown` `linked` `reached` |
-| does not take open | `a-press-closes-a-section` | `readings` `expanded` `shown` `told` `reached` `events` `openAtEvent` |
+| does not take open | `a-press-closes-a-section` | `readings` `expanded` `toldClosed` `shown` `told` `reached` `events` `openAtEvent` |
 | does not take open | `enter-closes-a-section` | `expanded` `events` |
 | does not take open | `space-closes-a-section` | `expanded` `events` |
-| does not take open | `opening-one-leaves-the-others` | `expanded` `shown` |
+| does not take open | `opening-one-leaves-the-others` | `expanded` `toldClosed` `shown` |
 | does not take open | `links-of-a-closed-section` | `shown` `told` `reached` |
 | does not take open | `escape-in-a-link` | `expanded` `focused` |
 | does not take open | `escape-on-an-open-head` | `expanded` |
@@ -427,12 +428,12 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | cannot open a section | `enter-opens-a-section` | `expanded` `events` `openAtEvent` |
 | cannot open a section | `space-opens-a-section` | `expanded` `events` |
 | cannot open a section | `two-presses-two-events` | `events` `openAtEvent` |
-| cannot open a section | `opening-one-leaves-the-others` | `expanded` `shown` `events` |
+| cannot open a section | `opening-one-leaves-the-others` | `expanded` `toldClosed` `shown` `events` |
 | cannot open a section | `the-present-page-moves-within-a-closed-section` | `currentTold` `headSays` `events` |
 | cannot open a section | `opening-again-ends-the-word` | `headSays` `expanded` |
 | cannot open a section | `opened-by-the-reader-and-the-page-says-closed` | `expanded` `shown` `events` |
 | cannot open a section | `sections-in-a-new-order` | `expanded` `shown` `events` |
-| cannot close a section | `a-press-closes-a-section` | `expanded` `shown` `told` `reached` `events` `openAtEvent` |
+| cannot close a section | `a-press-closes-a-section` | `expanded` `toldClosed` `shown` `told` `reached` `events` `openAtEvent` |
 | cannot close a section | `enter-closes-a-section` | `expanded` `events` |
 | cannot close a section | `space-closes-a-section` | `expanded` `events` |
 | cannot close a section | `two-presses-two-events` | `expanded` `events` `openAtEvent` |
@@ -528,7 +529,7 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | tells the old state in the event | `the-present-page-comes-into-a-section-the-reader-closed` | `events` |
 | does not let the event bubble | `a-press-opens-a-section` | `aroundEvents` `cancelTook` |
 | lets the event be cancelled | `a-press-opens-a-section` | `cancelTook` |
-| closes the others when one opens | `opening-one-leaves-the-others` | `expanded` `shown` |
+| closes the others when one opens | `opening-one-leaves-the-others` | `expanded` `toldClosed` `shown` |
 | closes the others when one opens | `sections-in-a-new-order` | `expanded` `shown` |
 | keeps the links of a closed section in sight | `a-section-without-a-head` | `shown` |
 | keeps the links of a closed section in sight | `without-open-a-section-starts-closed` | `shown` |
@@ -781,6 +782,9 @@ line, and MUST pass every case for which it has no line. The case names are shor
 | knows a head by its words | `focus-stays-on-a-reworded-head` | `focused` |
 | keeps the first name when the label changes | `the-label-changes` | `landmark` |
 | cuts a long note off | `a-long-word-in-a-note` | `cutOff` |
+| does not tell whether a section is open | `without-open-a-section-starts-closed` | `toldClosed` |
+| says nothing about a section being closed | `without-open-a-section-starts-closed` | `toldClosed` |
+| says nothing about a section being closed | `a-press-closes-a-section` | `toldClosed` |
 
 ## Running them against an implementation
 
@@ -796,7 +800,7 @@ elsewhere report those cases as not run.
 | SN-1 | `a-named-navigation` `a-navigation-without-a-label` `the-label-changes` | what a warning says; a `label` that is taken away later |
 | SN-2 | `order-of-the-content` `a-section-without-a-head` `a-section-loses-its-links` `without-open-a-section-starts-closed` `with-open-a-section-starts-open` `two-sections-with-one-id` `an-id-with-a-blank` `a-note-of-a-link` `markup-stays-words` `two-navigations-with-the-same-ids` `opening-in-the-second-navigation` | two sections with one `id` of which the first has no links; an empty `sections` |
 | SN-3 | `a-press-follows-a-link` `enter-follows-a-link` `a-held-key-opens-a-new-tab` `the-page-cancels-a-click` `full-and-relative-addresses` `an-address-with-a-script-scheme` `an-address-with-another-scheme` `an-address-with-a-user-name` `an-address-with-a-password` `a-link-without-an-address` `a-press-on-words-without-a-link` `an-address-refused-when-set-anew` `markup-in-words-without-a-link` | what following a link gives the target (RV-6): the platform's own link; a relative address on a page whose own address holds a login |
-| SN-4 | `a-press-opens-a-section` `a-press-closes-a-section` `enter-opens-a-section` `enter-closes-a-section` `space-opens-a-section` `space-closes-a-section` `two-presses-two-events` `opening-one-leaves-the-others` `links-of-a-closed-section` `escape-in-a-link` `escape-on-an-open-head` `escape-on-a-closed-head` `escape-reaches-the-drawer` `escape-in-a-section-without-a-head` | |
+| SN-4 | `a-press-opens-a-section` `a-press-closes-a-section` `enter-opens-a-section` `enter-closes-a-section` `space-opens-a-section` `space-closes-a-section` `two-presses-two-events` `opening-one-leaves-the-others` `links-of-a-closed-section` `escape-in-a-link` `escape-on-an-open-head` `escape-on-a-closed-head` `escape-reaches-the-drawer` `escape-in-a-section-without-a-head` | that a head names the list it opens (on the web, `aria-controls`): left open on purpose, because its links are told right after it, which `told` asks |
 | SN-5 | `the-present-page` `the-present-page-in-a-section-without-a-head` `two-present-pages-in-two-sections` `two-present-pages-in-one-section` `the-section-of-the-present-page-starts-open` `the-present-page-moves-into-a-section` `the-present-page-moves-into-a-section-the-reader-closed` `the-present-page-comes` `the-present-page-moves-within-a-closed-section` `a-closed-head-says-that-the-page-is-inside` `opening-again-ends-the-word` `the-present-page-leaves-a-closed-section` `the-present-page-goes-away` `the-same-present-page-set-again` `the-present-page-comes-into-a-section-the-reader-closed` | the words with which a head says it; `current` on a link that is refused or has no address |
 | SN-6 | `opened-by-the-reader-and-the-page-says-closed` `closed-by-the-reader-and-the-page-says-open` `open-counts-only-at-the-start` `sections-in-a-new-order` `a-new-section-between-two` `the-same-sections-set-again` `one-link-of-two-reworded` `focus-stays-on-its-link` `focus-follows-the-address` `focus-follows-the-words-when-the-address-changes` `two-links-with-one-address` `a-focused-link-goes` `a-focused-link-goes-from-a-section-without-a-head` `a-focused-link-moves-to-another-section` `a-focused-link-is-refused` `focus-stays-on-a-head` `the-focused-head-goes` `the-section-of-the-focused-link-goes` `a-new-section-that-says-open` `focus-stays-on-a-reworded-head` | what was kept for a section that goes and later comes back; the focus when nothing is left in the navigation |
 | SN-7 | `a-long-word-in-a-link` `a-long-word-in-a-head` `large-enough-to-press` `colours-come-from-named-values` `a-long-word-in-a-note` | |
