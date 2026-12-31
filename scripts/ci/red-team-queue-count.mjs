@@ -4,6 +4,8 @@
  * @description READ ONLY. Reads the `merge-gate` job logs of the merge-queue runs and prints how many queue attempts
  *   in a row (newest first) the red-team row would have passed, and every "would hold", merged or not.
  *   It is the count asked for before `mergeGate.redTeamInQueue` moves to `hold`.
+ *   GitHub is asked for queue runs one UTC day at a time, from 33 days before the oldest merge read through today: a
+ *   run can be started again for 30 days.
  *
  * Usage: node scripts/ci/red-team-queue-count.mjs --repo=<owner/name> [--limit=<merged PRs, default 80>]
  */
@@ -50,64 +52,86 @@ export function tally(merged, seen) {
 }
 
 /** Read queue attempts, including reruns and PRs that never merged. A bounded partial read is explicitly incomplete. */
-export function collectQueueAttempts({ repo, merged, gh }) {
+export function collectQueueAttempts({ repo, merged, gh, now = Date.now() }) {
   const oldest = Math.min(...merged.map((p) => Date.parse(p.mergedAt)));
   const seen = [];
+  const done = new Set();
   let unread = 0;
-  let listed = 0;
-  let expectedTotal;
-  for (let page = 1; page <= 20; page++) {
-    let runs;
-    try {
-      const response = JSON.parse(gh(['api', `repos/${repo}/actions/runs?event=merge_group&per_page=100&page=${page}`]));
-      runs = response.workflow_runs;
-      if (!Array.isArray(runs) || !Number.isSafeInteger(response.total_count) || response.total_count < 0) throw new Error('run list missing');
-      expectedTotal ??= response.total_count;
-      if (response.total_count !== expectedTotal || runs.length !== Math.min(100, expectedTotal - listed)) {
-        return { seen, unread, complete: false, incompleteReason: `queue run list incomplete on page ${page}` };
-      }
-      listed += runs.length;
-    } catch {
-      return { seen, unread, complete: false, incompleteReason: `queue run list unreadable on page ${page}` };
-    }
-    for (const run of runs) {
-      const num = Number(/\/pr-([1-9][0-9]*)-/.exec(run.head_branch ?? '')?.[1]);
-      if (run.name !== 'Merge gate' || !num) continue;
-      try {
-        // filter=all: a rerun is its own attempt.
-        const { jobs, total_count: total } = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100`]));
-        if (!(jobs.length >= total)) throw new Error('not every job was listed');
-        const gateJobs = jobs.filter((j) => j.name === 'merge-gate');
-        if (!gateJobs.length) throw new Error('merge-gate job not listed');
-        let runUnread = false;
-        for (const job of gateJobs) {
-          const at = job.completed_at ?? run.updated_at ?? run.created_at;
-          // Creation order says nothing about rerun completion. Filter attempts, never whole runs or pages.
-          if (Date.parse(at) < oldest - 86_400_000) continue;
-          try {
-            if (job.status !== 'completed') throw new Error('merge-gate job not completed');
-            // Cancelled jobs may already have printed a verdict; missing logs still end the streak.
-            const log = gh(ciJobLogApiArgs(`repos/${repo}/actions/jobs/${job.id}/logs`));
-            seen.push(...attemptsOf(log, num).map((l) => ({ ...l, at })));
-          } catch {
-            runUnread = true;
-            seen.push({ num, pass: null, at });
+  // GitHub lets a run be started again for 30 days, and that attempt still queues and runs before it ends. Attempts
+  // count from one day before the oldest merge, so the days start 33 before it: 30 to start again, 1 for that day, 2
+  // for queue and job time. One filtered list returns at most 1,000 runs, so they are asked one UTC day at a time.
+  // utc-day-slice-ok: GitHub's created= filter counts UTC days
+  const first = Date.parse(new Date(oldest - 33 * 86_400_000).toISOString().slice(0, 10));
+  for (let start = first; start <= now; start += 86_400_000) {
+    // utc-day-slice-ok: GitHub's created= filter counts UTC days
+    const day = new Date(start).toISOString().slice(0, 10);
+    let listed = 0;
+    let expectedTotal;
+    for (let page = 1; expectedTotal === undefined || listed < expectedTotal; page++) {
+      let runs;
+      let problem;
+      // A failed or short page is often a passing fault: it is read up to 3 times.
+      for (let attempt = 0; attempt < 3 && !runs; attempt++) {
+        try {
+          const response = JSON.parse(gh(['api', `repos/${repo}/actions/runs?event=merge_group&created=${day}&per_page=100&page=${page}`]));
+          const rows = response.workflow_runs;
+          if (!Array.isArray(rows) || !Number.isSafeInteger(response.total_count) || response.total_count < 0) throw new Error('run list missing');
+          const total = expectedTotal ?? response.total_count;
+          if (total >= 1000) {
+            return { seen, unread, complete: false, incompleteReason: `queue runs created on ${day} number 1000 or more` };
           }
+          if (response.total_count !== total || rows.length !== Math.min(100, total - listed)) problem = 'incomplete';
+          else {
+            expectedTotal = total;
+            runs = rows;
+          }
+        } catch {
+          problem = 'unreadable';
         }
-        if (runUnread) unread += 1;
-      } catch {
-        unread += 1;
-        seen.push({ num, pass: null, at: run.updated_at ?? run.created_at });
+      }
+      if (!runs) return { seen, unread, complete: false, incompleteReason: `queue run list ${problem} on ${day}, page ${page}` };
+      listed += runs.length;
+      for (const run of runs) {
+        const num = Number(/\/pr-([1-9][0-9]*)-/.exec(run.head_branch ?? '')?.[1]);
+        // A rerun moves `updated_at`: a run not touched since then holds no attempt that would be counted.
+        if (run.name !== 'Merge gate' || !num || Date.parse(run.updated_at) < oldest - 86_400_000 || done.has(run.id)) continue;
+        done.add(run.id);
+        try {
+          // filter=all: a rerun is its own attempt.
+          const { jobs, total_count: total } = JSON.parse(gh(['api', `repos/${repo}/actions/runs/${run.id}/jobs?filter=all&per_page=100`]));
+          if (!(jobs.length >= total)) throw new Error('not every job was listed');
+          const gateJobs = jobs.filter((j) => j.name === 'merge-gate');
+          if (!gateJobs.length) throw new Error('merge-gate job not listed');
+          let runUnread = false;
+          for (const job of gateJobs) {
+            const at = job.completed_at ?? run.updated_at ?? run.created_at;
+            // Creation order says nothing about rerun completion. Filter attempts, never whole runs or pages.
+            if (Date.parse(at) < oldest - 86_400_000) continue;
+            try {
+              if (job.status !== 'completed') throw new Error('merge-gate job not completed');
+              // Cancelled jobs may already have printed a verdict; missing logs still end the streak.
+              const log = gh(ciJobLogApiArgs(`repos/${repo}/actions/jobs/${job.id}/logs`));
+              seen.push(...attemptsOf(log, num).map((l) => ({ ...l, at })));
+            } catch {
+              runUnread = true;
+              seen.push({ num, pass: null, at });
+            }
+          }
+          if (runUnread) unread += 1;
+        } catch {
+          unread += 1;
+          seen.push({ num, pass: null, at: run.updated_at ?? run.created_at });
+        }
       }
     }
-    if (runs.length < 100) return { seen, unread, complete: true };
   }
-  return { seen, unread, complete: false, incompleteReason: 'queue history still has runs after 20 full pages' };
+  return { seen, unread, complete: true };
 }
 
 export function main(argv, {
   gh = (args) => execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }),
   write = (s) => process.stdout.write(s),
+  now = Date.now(),
 } = {}) {
   const flag = (name) => argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
   const repo = flag('repo');
@@ -118,7 +142,7 @@ export function main(argv, {
   }
   const merged = JSON.parse(gh(['pr', 'list', '--repo', repo, '--state', 'merged', '--base', 'main', '--limit', String(limit), '--json', 'number,mergedAt']));
   if (!merged.length) { write('no merged PRs read\n'); return 1; }
-  const { seen, unread, complete, incompleteReason } = collectQueueAttempts({ repo, merged, gh });
+  const { seen, unread, complete, incompleteReason } = collectQueueAttempts({ repo, merged, gh, now });
   write(`merged PRs read: ${merged.length}; queue runs unread: ${unread}\n`);
   if (!complete) {
     write(`queue count incomplete: ${incompleteReason}; no complete count or passing streak reported\n`);

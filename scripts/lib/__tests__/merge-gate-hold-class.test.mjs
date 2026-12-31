@@ -263,7 +263,13 @@ describe('reconcile planner and fresh promotion', () => {
     expect(after.dispatch.some(d => d.kind === 'ci-heal')).toBe(false);
     expect(after.dispatch.some(d => d.kind === 'review')).toBe(true);
   });
-  it('promotes a candidacy-held draft', () => expect(plan({ draft: true }).dispatch.some(d => d.kind === 'promote-draft')).toBe(true));
+  it('plans no code repair and no review admission for unread red-team evidence', () => {
+    const results = [{ id: 'red-team', status: 'hold', reason: 'red-team evidence unread: comment thread unreadable' }];
+    const out = plan({ readVerdict: () => ({ ...verdict(), ok: false, results }) });
+    expect(out.dispatch.some(d => d.kind === 'ci-heal')).toBe(false);
+    expect(out.refusals.some(r => r.kind === 'x-merge-gate-unreadable')).toBe(true);
+  });
+  it('promotes a candidacy-held draft', () =>expect(plan({ draft: true }).dispatch.some(d => d.kind === 'promote-draft')).toBe(true));
   it('keeps real CI failure red (#5020): a failing test check still plans ci-heal', () => expect(plan({ testRed: true }).dispatch.some(d => d.kind === 'ci-heal')).toBe(true));
   it('an unreadable verdict plans no ci-heal and refuses x-merge-gate-unreadable', () => {
     const out = plan({ readVerdict: () => ({ error: 'missing' }) });
@@ -964,6 +970,15 @@ describe('merge-gate CI-heal admission annotation', () => {
     const broken = run('post-accept red team confirmed a break requiring send-back');
     expect(broken).toMatchObject({ mergeGateAdmission: { class: 'real' } });
     expect(broken).not.toHaveProperty('mergeGateReviewHold');
+  });
+  it('unread or unpublished red-team evidence is never excused for a non-candidate, and is no code repair', () => {
+    const verdict = proof(results(hold('red-team', 'hold', 'red-team evidence unread: comment thread unreadable')));
+    const input = sourcePr();
+    const excused = excusePrMergeGateHolds([input], { mergeGateSetting: 'on', readMergeGateVerdict: () => verdict });
+    const row = holdClass.latestFailingMergeGate(annotate(excused, verdict)[0].statusCheckRollup);
+    expect(row).toMatchObject({ conclusion: 'FAILURE', mergeGateAdmission: { class: 'unreadable' } });
+    expect(row).not.toHaveProperty('mergeGateReviewHold');
+    expect(row).not.toHaveProperty('mergeGateHoldExcused');
   });
   it('the planner reads an accepted request that only waits for its red team as held, not broken', () => {
     const gatesOnly = reason => {

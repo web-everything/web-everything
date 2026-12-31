@@ -240,7 +240,8 @@ describe('E5 the excusal setting never affects publishable', () => {
 });
 
 describe('red-team waiting reason', () => {
-  it.each([['waiting for the red team: no result yet', 'A'], ['post-accept red team confirmed a break requiring send-back', 'X']])(
+  it.each([['waiting for the red team: no result yet', 'A'], ['post-accept red team confirmed a break requiring send-back', 'X'],
+    ['red-team evidence unread: comment thread unreadable', 'U']])(
     '%s -> %s', (reason, cls) => {
       const got = deriveReviewHold(input({ mergeGate: mg({}, rows({ 'red-team': reason })) }));
       expect(got.holds[0].class).toBe(cls);

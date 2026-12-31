@@ -39,13 +39,16 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { evaluatePrGates, evaluateGroup, groupMembership, prNumberOfSubject, formatPrResult, loadRedTeamInQueue } from './lib/merge-gate-ci.mjs';
-import { redTeamEnqueueHold, queueLabels, RED_TEAM_BREAK_HOLD } from './lib/drain-queue-safety.mjs';
-import { RED_TEAM_WAITING } from './lib/merge-gate-verdict.mjs';
+import { redTeamEnqueueHold, redTeamClearHoldReason, queueLabels, RED_TEAM_BREAK_HOLD } from './lib/drain-queue-safety.mjs';
+import { RED_TEAM_WAITING, RED_TEAM_UNREAD, RED_TEAM_NO_RESULT } from './lib/merge-gate-verdict.mjs';
 import { carriesAccount, isTrustedMarkerAuthor } from './lib/marker-authorship.mjs';
-import { accountFacts } from './lib/our-account.mjs';
-import { OUR_ACCOUNTS } from './lib/github-app-identity.mjs';
+import { accountFacts, ourAccount } from './lib/our-account.mjs';
+import { OUR_ACCOUNTS, readDeliveryIdentity } from './lib/github-app-identity.mjs';
 import { readCompletePrComments } from './conveyor/pr-comments-complete.mjs';
 import { standingRulingScope, readStandingRuling, readOperatorIssues, headIsCardOnly, headBelongsToPr, readUneditedCommentIds } from './conveyor/standing-ruling-io.mjs';
+import { readHumanSurfaceNetFiles } from './lib/human-surface-net-diff.mjs';
+import { RED_TEAM_UNSEALED_HOLD_PREFIX, RED_TEAM_NO_RESULT_HOLD_PREFIX } from './lib/drain-red-team-evidence.mjs';
+import { readRedTeamDisposition, redTeamHeadRecords, parseRedTeamComment } from './lib/red-team-gate.mjs';
 import { deferCandidacyHoldsOnPrEvent, loadMergeGateHoldSetting } from './lib/merge-gate-hold-class.mjs';
 import { readDrainAcceptance, computeNetDiffSignals, computeNetDiffText } from './merge-ai-prs.mjs';
 import { extractManifestFromBody } from './readiness/lane-manifest.mjs';
@@ -174,19 +177,66 @@ export function readLedgerConfig(read = readDeclaredSettings) {
 const carriesRedTeam = (c) => /red[- ]team/i.test(String(c?.body ?? ''));
 const namesOurAccount = (c) => OUR_ACCOUNTS.some((a) => a.login === String(c?.author?.login ?? c?.user?.login ?? '').toLowerCase().replace(/\[bot\]$/, ''));
 
+/** A comment opening as a red-team result that cannot be read as one, or that names this head only in part. */
+function brokenResult(c, head) {
+  const body = String(c?.body ?? '').trimStart();
+  if (!/^<!--\s*we:red-team-advisory\b/i.test(body)) return false;
+  const rev = parseRedTeamComment(body)?.rev;
+  const sha = String(head).toLowerCase();
+  return !rev || sha.startsWith(rev) || rev.startsWith(sha);
+}
+
+/**
+ * The account number the red team posts its results under: the reviewer role's app, and today's app while that role
+ * is unset. Both numbers are lines of `OUR_ACCOUNTS`; source only, like every number there.
+ */
+export function redTeamResultAccount(identity = readDeliveryIdentity()) {
+  return identity?.roles?.reviewer ? 340758665 : 332649731;
+}
+
+/**
+ * What the merge queue asks beyond the service's rule, only of a thread that rule passes. A break once recorded on this
+ * head by any trusted account stays one until the rule itself releases it (a ruling, or a new head): each recorded break
+ * is judged again without the results posted after it. Only the red team's own app can say "clean", and an edited result
+ * comment counts as no result. `judge` is the service's rule over a given thread. Returns the hold, or null.
+ * A deleted comment is not seen here, and neither is an edit that leaves no result for this head in the comment.
+ */
+function queueThreadHold({ comments, num, head, judge, redTeamAccount, readUnedited }) {
+  const rows = comments.map((c) => {
+    const results = redTeamHeadRecords([c], num, head).filter((r) => r.what === 'a red-team result');
+    return { c, result: results.length > 0, broke: results.some((r) => parseRedTeamComment(r.body)?.findings.some((f) => f.confirmed)) };
+  });
+  if (!rows.some((r) => r.result)) return null;
+  // The id stays, so a ruling that names the comment it had seen still finds it.
+  const without = (drop) => judge(rows.map((r, i) => (r.result && drop(r, i) ? { ...r.c, body: '' } : r.c)));
+  for (const [at, row] of rows.entries()) {
+    const held = row.broke ? without((_r, i) => i > at) : null;
+    if (held) return { reason: held, broke: held === RED_TEAM_BREAK_HOLD };
+  }
+  const unedited = new Set(readUnedited());
+  if (rows.some((r) => r.result && !unedited.has(r.c.id))) return { reason: 'a result comment for this head was edited, so it cannot be counted' };
+  const own = (r) => ourAccount(accountFacts(r.c))?.id === redTeamAccount;
+  if (without((r) => !r.broke && !own(r))) return { reason: 'no result from the red team app counts this head as clean' };
+  return null;
+}
+
 /**
  * What the merge service's own rule says about the thread of this exact head (`redTeamEnqueueHold`): no second rule.
  * Only what GitHub shows goes in: the complete thread, the head, the labels. `env` is empty on purpose, so no switch
  * in the job's environment passes a missing result. `{ok, reason}`; a reason that only waits starts with
- * `RED_TEAM_WAITING`, an open break does not. Never throws, and never prints an error's text.
+ * `RED_TEAM_WAITING`, unreadable or unpublished evidence with `RED_TEAM_UNREAD`, an open break with neither. Never
+ * throws, and never prints an error's text. {@link queueThreadHold} adds what only the queue asks.
  */
-export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFileSync, readComments = readCompletePrComments, scope = standingRulingScope,
+export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFileSync, readComments = readCompletePrComments, scope = standingRulingScope, enqueueHold = redTeamEnqueueHold, readDisposition = readRedTeamDisposition,
   readHold = () => readRedTeamPublicationHoldFact({ repo, pr: num, headSha: head,
-    gh: (args, options) => (exec === execFileSync ? runGhSync(args, options) : exec('gh', args, options)) }) }) {
+    gh: (args, options) => (exec === execFileSync ? runGhSync(args, options) : exec('gh', args, options)) }),
+  redTeamAccount = redTeamResultAccount(),
+  readUnedited = () => readUneditedCommentIds({ repo, number: num }, exec === execFileSync ? {} : { gh: (args) => exec('gh', args, { encoding: 'utf8' }) }) }) {
   const waiting = (why) => ({ ok: false, reason: `${RED_TEAM_WAITING}: ${why}` });
+  const unread = (why) => ({ ok: false, reason: `${RED_TEAM_UNREAD}: ${why}` });
   try {
     if (queueLabels(labels).includes('red-team:blocked')) return { ok: false, reason: 'state is red-team:blocked' };
-    if (!head) return waiting('head not pinned');
+    if (!head) return unread('head not pinned');
     const readThread = () => {
       for (let attempt = 0; attempt < 3; attempt++) {
         try { return readComments(num, { repo, ...(exec === execFileSync ? {} : { exec }) }); }
@@ -198,31 +248,50 @@ export function readRedTeamThreadFact({ repo, num, head, labels, exec = execFile
     // whatever the check-run source. Read, hold, read again, hold again: a writer mid-way is seen either way.
     const published = () => readHold().ok === true;
     let comments = readThread();
-    const unpublished = () => waiting('a result for this head is not published yet, or that hold is unreadable');
+    const unpublished = () => unread('a result for this head is not published yet, or that hold is unreadable');
     if (Array.isArray(comments)) {
       if (!published()) return unpublished();
       comments = readThread();
       if (Array.isArray(comments) && !published()) return unpublished();
     }
-    if (!Array.isArray(comments)) return waiting('comment thread unreadable or incomplete after 3 tries');
+    if (!Array.isArray(comments)) return unread('comment thread unreadable or incomplete after 3 tries');
     // Rulings can release a break without saying "red team". Require identity on all of our comments too.
     if (comments.some((c) => (carriesRedTeam(c) || namesOurAccount(c) || isTrustedMarkerAuthor(c)) && !(carriesAccount(c) && accountFacts(c)?.type))) {
-      return waiting('a red-team comment names no account number and type');
+      return unread('a red-team comment names no account number and type');
     }
     const gh = exec === execFileSync ? undefined : (args) => exec('gh', args, { encoding: 'utf8' });
     const via = gh ? { gh } : {};
+    // The default readers print a failed read's error text: here they are given a log that prints nothing.
+    const log = () => {};
     const standingRuling = scope({ repo, pr: { number: num, headRefOid: head, comments } }, {
-      readRuling: (slug) => readStandingRuling(slug, { log: () => {},
-        ...(gh ? { readIssues: (target) => readOperatorIssues(target, via) } : {}) }),
-      ...(gh ? {
-        cardOnly: (target) => headIsCardOnly(target, { belongs: (identity) => headBelongsToPr(identity, via) }),
-        unedited: (target) => readUneditedCommentIds(target, via),
-      } : {}),
+      readRuling: (slug) => readStandingRuling(slug, { log, ...(gh ? { readIssues: (target) => readOperatorIssues(target, via) } : {}) }),
+      cardOnly: (target) => headIsCardOnly(target, { readNet: (row) => readHumanSurfaceNetFiles(row, { log }),
+        ...(gh ? { belongs: (identity) => headBelongsToPr(identity, via) } : {}) }),
+      ...(gh ? { unedited: (target) => readUneditedCommentIds(target, via) } : {}),
     });
-    const reason = redTeamEnqueueHold({ comments, pr: num, head, repo, standingRuling, env: {} });
+    let unjudged = false;
+    const reason = enqueueHold({ comments, pr: num, head, repo, standingRuling, env: {}, onUnjudged: () => { unjudged = true; } });
+    // A result that exists and is not published may say "break": unread, not waiting.
+    if (reason?.startsWith(RED_TEAM_UNSEALED_HOLD_PREFIX)) return unread(reason);
+    if (reason === redTeamClearHoldReason(head) || reason?.startsWith(RED_TEAM_NO_RESULT_HOLD_PREFIX)) {
+      // The rule gives this answer for more than a missing result, and only a missing one earns a new queue entry:
+      // the thread is judged again and must show nothing at all for this head.
+      let found;
+      try { found = readDisposition({ comments, pr: num, head, repo, standingRuling, env: {} }); }
+      catch { return unread('the thread could not be judged'); }
+      if (unjudged) return unread('the thread could not be judged');
+      if (found.result || found.sendBack.length || found.held.length
+        || redTeamHeadRecords(comments, num, head).some((r) => r.holds) || comments.some((c) => brokenResult(c, head))) {
+        return unread('the thread has a result or a hold for this head that cannot be counted');
+      }
+      return { ok: false, reason: RED_TEAM_NO_RESULT };
+    }
     if (reason) return reason === RED_TEAM_BREAK_HOLD ? { ok: false, reason } : waiting(reason);
+    const queueHold = queueThreadHold({ comments, num, head, redTeamAccount, readUnedited,
+      judge: (thread) => enqueueHold({ comments: thread, pr: num, head, repo, standingRuling, env: {} }) });
+    if (queueHold) return queueHold.broke ? { ok: false, reason: queueHold.reason } : unread(queueHold.reason);
     return { ok: true, reason: `settled for this head${queueLabels(labels).includes('red-team:pending') ? ' (label red-team:pending is set)' : ''}` };
-  } catch { return waiting('red-team evidence unreadable'); }
+  } catch { return unread('it could not be read'); }
 }
 
 /** Gather every fact `evaluatePrGates` needs for one PR. Never throws; each failure is recorded on its fact. */
