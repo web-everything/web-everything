@@ -2,6 +2,7 @@
  * Behavioral conformance vectors for the Meter block. Steps and keys: `plain-parts-harness-contract.md`.
  */
 import type { ConformanceVectorSuite } from './schema.js';
+import { fillCases } from './progress.vectors.js';
 
 const contract = '@webeverything/meter';
 
@@ -55,6 +56,152 @@ const kept = (
 /** The attributes without the named ones. */
 const without = (attributes: Record<string, string>, ...names: string[]): Record<string, string> =>
   Object.fromEntries(Object.entries(attributes).filter(([name]) => !names.includes(name)));
+
+type Step = Record<string, unknown> & { do: string };
+
+/** The words of one part, cut into the runs that the cases of lost words hide one by one. */
+export interface Say {
+  full: string;
+  /** Two signs without a letter or a digit stand between these. */
+  signs: [string, string];
+  /** A run with letters and no digit, between these. */
+  letters: [string, string, string];
+  /** A run of words, between these, that is made invisible. */
+  unshown: [string, string, string];
+  /** A run with digits and no letter, between these. */
+  digits: [string, string, string];
+  /** A number written for the eye and then for the ear, between these. */
+  twice: [string, string, string, string];
+}
+
+/** Whether the part speaks, and whom all of the words reach. */
+export type State = [speaks: boolean, reach: 'both' | 'seen' | 'heard' | 'neither'];
+export interface LostCase {
+  id: string;
+  page: Step;
+  /** The dialog that the part is built in. */
+  dialog?: 'modal' | 'open';
+  /** What happens once the part is drawn; a `read` notes the state. */
+  then?: Step[];
+  readings?: State[];
+  end: State;
+}
+
+/** For the eye only is not enough, and for the ear only is not: the style that hides from sight and keeps the words read. */
+const unseen = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)';
+const atHidden = { 'aria-hidden': 'true' };
+const invisible = { style: 'visibility:hidden' };
+
+/** The situations in which nobody gets the words that `said-beside` names, and their neighbours in which all of them do. */
+export const lostWords = (say: Say): LostCase[] => {
+  const page = (more: Record<string, unknown> = {}): Step => ({ do: 'page', id: 'words', text: say.full, ...more });
+  const runs = (...of: (string | [string, Record<string, string>])[]): Step => ({
+    do: 'page', id: 'words',
+    runs: of.filter((one) => one !== '').map((one) => (typeof one === 'string' ? { text: one } : { text: one[0], attributes: one[1] })),
+  });
+  const read = { do: 'read' };
+  const both: State = [false, 'both'];
+  const none: State = [true, 'neither'];
+  const fold = (open: boolean) => ({ box: { kind: 'fold', open } });
+  const checkbox = (checked: boolean) => ({ box: { kind: 'checkbox', checked } });
+  const press = { do: 'press', id: 'box' };
+  return [
+    { id: 'words-in-a-closed-fold', page: page(fold(false)), end: none },
+    {
+      id: 'words-in-a-fold-closed-later', page: page(fold(true)),
+      then: [read, { do: 'change', id: 'words', box: { open: false } }], readings: [both], end: none,
+    },
+    {
+      id: 'words-in-a-fold-opened-later', page: page(fold(false)),
+      then: [read, { do: 'change', id: 'words', box: { open: true } }], readings: [none], end: both,
+    },
+    { id: 'words-hidden-until-found', page: page({ attributes: { hidden: 'until-found' } }), end: none },
+    { id: 'words-under-content-visibility-hidden', page: page({ within: { style: 'content-visibility:hidden' } }), end: none },
+    { id: 'words-under-content-visibility-auto', page: page({ within: { style: 'content-visibility:auto' } }), end: both },
+    {
+      id: 'words-that-fade-out', page: page(),
+      then: [read, { do: 'fade', id: 'words', to: 'out', seconds: 3 }, { do: 'wait', seconds: 1 }, read, { do: 'wait', seconds: 3 }],
+      readings: [both, both], end: [true, 'heard'],
+    },
+    {
+      id: 'words-that-fade-in', page: page({ attributes: { style: 'opacity:0' } }),
+      then: [read, { do: 'fade', id: 'words', to: 'in', seconds: 3 }, { do: 'wait', seconds: 4 }],
+      readings: [[true, 'heard']], end: both,
+    },
+    {
+      id: 'words-with-a-piece-hidden-from-at',
+      page: runs(say.letters[0], [say.letters[1], atHidden], say.letters[2]), end: [true, 'seen'],
+    },
+    {
+      id: 'words-with-a-piece-made-invisible',
+      page: runs(say.unshown[0], [say.unshown[1], invisible], say.unshown[2]), end: none,
+    },
+    {
+      id: 'words-with-a-bare-number-hidden',
+      page: runs(say.digits[0], [say.digits[1], atHidden], say.digits[2]), end: [true, 'seen'],
+    },
+    {
+      id: 'words-with-hidden-signs-alone',
+      page: runs(say.signs[0], ['→', atHidden], ['·', invisible], say.signs[1]), end: both,
+    },
+    {
+      id: 'words-with-a-number-written-twice',
+      page: runs(say.twice[0], [say.twice[1], atHidden], [say.twice[2], { style: unseen }], say.twice[3]), end: none,
+    },
+    {
+      id: 'words-on-a-tab-that-is-left', page: page({ box: { kind: 'tabs' } }),
+      then: [read, { do: 'tab', number: 2 }], readings: [both], end: none,
+    },
+    {
+      id: 'words-hidden-by-a-checked-box', page: page(checkbox(false)),
+      then: [read, press], readings: [both], end: none,
+    },
+    {
+      id: 'words-shown-by-an-unchecked-box', page: page(checkbox(true)),
+      then: [read, press], readings: [none], end: both,
+    },
+    {
+      id: 'words-hidden-by-a-later-style-sheet', page: page(),
+      then: [read, { do: 'style', id: 'words' }], readings: [both], end: none,
+    },
+    { id: 'words-behind-a-modal-dialog', page: page(), dialog: 'modal', end: [true, 'seen'] },
+    {
+      id: 'words-behind-a-dialog-made-modal', page: page(), dialog: 'open',
+      then: [read, { do: 'dialog', as: 'modal' }], readings: [both], end: [true, 'seen'],
+    },
+    {
+      id: 'words-after-the-modal-dialog-is-closed', page: page(), dialog: 'modal',
+      then: [read, { do: 'dialog', as: 'open' }], readings: [[true, 'seen']], end: both,
+    },
+    { id: 'words-and-part-in-one-modal-dialog', page: page({ dialog: true }), dialog: 'modal', end: both },
+  ];
+};
+
+const meterSay: Say = {
+  full: words,
+  signs: ['Free disk: 256 GiB free ', ' New work is refused under 150'],
+  letters: ['Free disk: 256 GiB free. ', 'New work is refused', ' under 150'],
+  unshown: ['Free disk: 256 GiB free. ', 'New work is refused under 150', ''],
+  digits: ['Free disk: 256 GiB free. New work is refused under ', '150', ''],
+  twice: ['Free disk: ', '256 GiB', '256 gibibytes', ' free. New work is refused under 150'],
+};
+
+const lost = lostWords(meterSay).map(({ id, page, dialog, then = [], readings, end }) => {
+  const of = ['metersHeard', 'reach'];
+  const state = ([speaks, reach]: State) => ({ metersHeard: speaks ? 1 : 0, reach });
+  const expect = { ...(readings ? { readings: readings.map(state) } : {}), ...state(end) };
+  return {
+    id: `meter/limit/said-beside-${id}`,
+    contract,
+    steps: [
+      page,
+      { do: 'render', attributes: pointing, barWidth: 300, ...(dialog ? { dialog } : {}) },
+      ...then.map((step) => (step.do === 'read' ? { do: 'read', of } : step)),
+    ],
+    expect: { ...expect, matchers: Object.fromEntries(readings ? [['readings', 'deep-equal' as const]] : []) },
+    observeVia: Object.keys(expect),
+  };
+});
 
 export const meterSuite: ConformanceVectorSuite = {
   standard: 'meter',
@@ -213,5 +360,7 @@ export const meterSuite: ConformanceVectorSuite = {
       { page: beside, after: { do: 'change', id: 'words', remove: true } }),
     limited('said-beside-keeps-the-note', { ...pointing, limit: 'full' }, { exposedToAt: ['limit-note'], metersHeard: 0 },
       { page: beside }),
+    ...lost,
+    ...fillCases('meter'),
   ],
 };
