@@ -53,7 +53,7 @@ export default {
       const production = j.createReviewJobIo({ root: dir, env, readWitness, readEvidence: () => ({}) });
       let calls = 0, out;
       const arc = { liveHead: () => head, root: dir, now: Date.now, newActorId: () => 'soak', readPrevCompletion: () => null,
-        claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {}, acquireLane: () => ({ lanePath: dir }),
+        readRequestOwner: () => 'ours', claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {}, acquireLane:() => ({ lanePath: dir }),
         releaseLane: () => {}, report: () => {}, log: () => {}, prepareLane: () => ({ head }), fetchRedTeamHead: () => ({ head }),
         readRedTeamOnlyPayload: production.readRedTeamOnlyPayload, redTeamStatus: production.redTeamStatus,
         runRedTeam: () => { calls++; comments.push({ body: redTeamMarker(pr, head), author: { login: 'web-everything' } }); return { status: 'ran', findings: [], comment: { status: 'posted' } }; } };

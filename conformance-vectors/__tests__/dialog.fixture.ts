@@ -39,6 +39,8 @@ export const samples = [
   'does not close on the back gesture', 'calls a closing by the back gesture a press beside',
   'leaves the focus nowhere after the back gesture', 'takes the value of the first button of the form',
   'closes first only those that stand inside the one the page closes',
+  'reaches the actions before the content', 'does not open again after the reader closed it',
+  'does not take in a dialog that is open from the start', 'loses the value of a button of the library',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -108,13 +110,19 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   const stops = (d: Dialog) => [
     ...(is('shows no Close control') ? [] : ['close']),
-    ...d.content.filter((i) => i.kind !== 'text').map((i) => i.id),
-    ...d.actions.map((i) => i.id),
+    ...(is('reaches the actions before the content') ? [...d.actions, ...d.content] : [...d.content, ...d.actions])
+      .filter((i) => i.kind !== 'text').map((i) => i.id),
     ...(is('lets Tab leave the dialog') ? ['opener', 'behind'] : []),
   ];
 
+  /** Set once the reader has closed a dialog. */
+  let closedByTheReader = false;
+  /** Set while the dialogs that are open from the start are opened. */
+  let starting = false;
+
   const openIt = (d: Dialog) => {
     if (stack.includes(d)) return;
+    if (closedByTheReader && is('does not open again after the reader closed it')) return;
     d.from = focused;
     const under = top();
     const holds = under && ['title', 'close', ...under.content.map((i) => i.id), ...under.actions.map((i) => i.id)];
@@ -126,6 +134,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (!is('sends no dialog-opened')) events.push('dialog-opened');
     if (is('sends dialog-opened twice')) events.push('dialog-opened');
     if (is('does not move the focus into the dialog')) return;
+    if (starting && is('does not take in a dialog that is open from the start')) return;
     const auto = [...d.content, ...d.actions].find((i) => i.autofocus);
     if (auto && !is('does not look for autofocus')) focused = auto.id;
     else if (is('puts the focus on Close first')) focused = 'close';
@@ -144,6 +153,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (!stack.includes(d)) return;
     stack = stack.filter((one) => one !== d);
     d.open = false;
+    if (byReader) closedByTheReader = true;
     let to = back(d);
     if (way === 'back' && is('calls a closing by the back gesture a press beside')) reason = 'outside';
     if (way === 'back' && is('leaves the focus nowhere after the back gesture')) to = null;
@@ -211,12 +221,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const item = [...d.content, ...d.actions].find((i) => i.id === on);
     if (!item) return;
     focused = item.id;
-    if (item.kind === 'form-button') {
+    if (item.kind === 'form-button' || item.kind === 'library-button') {
       if (is('does not close for a dialog form')) return;
       if (stoppingForms && !is('closes although the page stopped the form')) return;
       const taken = is('takes the value of the first button of the form')
-        ? [...d.content, ...d.actions].find((i) => i.kind === 'form-button')! : item;
-      if (!is('does not take the value of the pressed button')) returnValue = taken.value!;
+        ? [...d.content, ...d.actions].find((i) => i.kind === 'form-button' || i.kind === 'library-button')! : item;
+      const lost = item.kind === 'library-button' && is('loses the value of a button of the library');
+      if (!is('does not take the value of the pressed button') && !lost) returnValue = taken.value!;
       if (is('asks before a form closes it')) cancel('explicit');
       close(d, is('calls closing by a form a press beside') ? 'outside' : 'explicit', false);
     } else if (item.kind === 'send-button') {
@@ -256,6 +267,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     focused: () => focused,
     tabReached: () => tabbed.slice(0, 3).map(String).sort(),
     tabAgain: () => tabbed.length > 3 && tabbed[0] === tabbed[3],
+    contentFirst: () => tabbed.includes('note') && (!tabbed.includes('done') || tabbed.indexOf('note') < tabbed.indexOf('done')),
     events: () => [...events],
     reasons: () => [...reasons],
     cancelReasons: () => [...cancelReasons],
@@ -289,7 +301,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
 
   // A dialog that has `open` from the start.
   if (page.attributes!.open !== undefined && !is('does not open by the attribute')
-    && !is('does not open from the start')) openIt(dialogs.first);
+    && !is('does not open from the start')) {
+    starting = true;
+    openIt(dialogs.first!);
+    starting = false;
+  }
 
   for (const s of steps.slice(1)) {
     const d = top();

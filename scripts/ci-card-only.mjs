@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
  * CI light-path detection (actions-queue-relief). A pull request whose diff touches ONLY backlog cards
- * or docs (root `*.md` and `.md` files anywhere under `docs/`) does not need the full sharded suite. `ci.yml`'s `changes`
+ * or docs (root `*.md` and `.md` files anywhere under `docs/`, but no agent page) does not need the full sharded suite. `ci.yml`'s `changes`
  * job runs this; required `test` / `smoke` still report as running jobs, and the `standards` job still
  * runs `check:standards`.
  *
  * FAIL-CLOSED by construction: a `pull_request` needs a NON-EMPTY cards/docs diff; a `merge_group`
- * needs a NON-EMPTY cards-only diff against its validated ancestor base. A push (main must always run the full suite), a manual
+ * needs a NON-EMPTY cards-only diff, both for the whole group from fresh main and for its last entry. A push (main must always run the full suite), a manual
  * dispatch, an empty or unreadable diff, and everything else (including `..` tricks and look-alike
  * prefixes such as `backlog-tools/` or `docs-tools/`) all run the full suite.
  *
@@ -20,7 +20,7 @@ export const CARD_ONLY_PREFIXES = Object.freeze(['backlog/']);
 /** @param {string} path */
 export function isCardPath(path) {
   if (typeof path !== 'string' || !path || path.includes('\0')) return false;
-  if (path.split('/').includes('..')) return false;
+  if (path.split('/').includes('..') || isAgentDocsPath(path)) return false;
   if (/^backlog\/raised-by\/(?:\d{1,5}|x[a-z0-9]{6})\/\d+-[a-f0-9]{24}\.md$/.test(path)) return true;
   return /^backlog\/[^/\\\s]+\.md$/.test(path);
 }
@@ -51,6 +51,7 @@ export function isSpecOnlyRawDiff(raw) {
     if (!header || header[0] !== fields[i] || header[3].length !== header[4].length
       || header[1] !== (header[5] === 'A' ? '000000' : '100644')) return false;
     const path = fields[i + 1];
+    if (isAgentDocsPath(path)) return false;
     const spec = isSpecDataPath(path);
     if (!spec && !isCardPath(path) && !isDocsPath(path)) return false;
     hasSpec ||= spec;
@@ -73,7 +74,8 @@ export const STANDARDS_PATHS = Object.freeze([
   { why: 'the element manifest', match: (p) => p === 'custom-elements.json' },
   { why: 'conformance vectors, their harness contracts and their own tests', match: (p) => /^conformance-vectors\/(?:[^/]+\/)*[^/]+\.(?:ts|json|md)$/.test(p) },
   { why: 'tests of blocks (not block code)', match: (p) => /^blocks\/(?:[^/]+\/)*__tests__\/(?:[^/]+\/)*[^/]+\.tsx?$/.test(p) },
-  { why: 'description templates, checked by the docs build', match: (p) => /^src\/_includes\/(?:[^/]+\/)*[^/]+\.njk$/.test(p) },
+  // Not every template: the shared ones (backlog lists, toolbars, project-status) are held by tests in scripts/ that this tier leaves out.
+  { why: 'description templates, checked by the docs build', match: (p) => /^src\/_includes\/(?:[a-z-]+-descriptions\/(?:[^/]+\/)*[^/]+|project-web[a-z]+)\.njk$/.test(p) },
   { why: 'the router example, run by its interaction test', match: (p) => /^src\/_includes\/block-descriptions\/router-example\/[^/]+\.mjs$/.test(p) },
   { why: 'interaction tests', match: (p) => /^tests\/interaction\/[^/]+\.spec\.ts$/.test(p) },
   { why: 'interaction test pages and their helpers', match: (p) => /^tests\/interaction\/fixtures\/[^/]+\.(?:html|mjs|ts)$/.test(p) },
@@ -88,15 +90,34 @@ export function isStandardsPath(path) {
   const parts = path.split('/');
   // Plain names only: no dot names, no "..", no spaces, quotes, backslashes or line breaks.
   if (parts.some((part) => !/^[A-Za-z0-9_][A-Za-z0-9._-]*(?![\s\S])/.test(part) || part === 'node_modules')) return false;
-  if (SETTINGS_NAME.test(parts.at(-1))) return false;
+  if (SETTINGS_NAME.test(parts.at(-1)) || isAgentDocsPath(path)) return false;
   return STANDARDS_PATHS.some((rule) => rule.match(path));
 }
 
 /**
- * Parse --raw -z --no-renames --no-abbrev output (a rename is a delete plus an add, so both names are judged).
- * Plain 100644 files only. At least one standards path; cards and docs may ride along. Any doubt is false.
+ * Pages that our tools and agents work from: never a mere card or document, in any folder. The AGENTS.md at the top is
+ * not here: it holds the counts that a new page changes, and every route that can skip tests lets it through only where
+ * `onlyInventoryChanged` says that nothing else differs.
  */
-export function isStandardsOnlyRawDiff(raw) {
+export const isAgentDocsPath = (p) => p !== 'AGENTS.md' && /^docs\/agent\/|(?:^|\/)(?:AGENTS|CLAUDE|GEMINI|SKILL)\.md$/i.test(p);
+
+/** Whether two versions of AGENTS.md differ in nothing but the generated counts between the two markers. */
+export function onlyInventoryChanged(before, after) {
+  const rest = (text) => {
+    const parts = String(text).split(/^(<!-- \/?AUTO-GENERATED:inventory\b.*-->)$/m);
+    return parts.length === 5 && !parts[1].startsWith('<!-- /') && parts[3].startsWith('<!-- /') ? JSON.stringify(parts.toSpliced(2, 1)) : null;
+  };
+  return rest(before) !== null && rest(before) === rest(after);
+}
+
+/**
+ * Parse --raw -z --no-renames --no-abbrev output (a rename is a delete plus an add, so both names are judged).
+ * Plain 100644 files only. At least one standards path; cards and docs may ride along, but not the pages our tools and
+ * agents work from. Any doubt is false.
+ * `queueEntry`: the last entry of a merge group. It may hold standards paths and cards, and needs none of the former.
+ * Of the documents only the top AGENTS.md passes, which the caller holds to new counts, as for the whole group.
+ */
+export function isStandardsOnlyRawDiff(raw, { queueEntry = false } = {}) {
   if (typeof raw !== 'string' || !raw || Buffer.byteLength(raw, 'utf8') > SPEC_DIFF_MAX_BYTES || !raw.endsWith('\0')) return false;
   const fields = raw.slice(0, -1).split('\0');
   if (fields.length % 2 || fields.length > 1000) return false;
@@ -106,23 +127,28 @@ export function isStandardsOnlyRawDiff(raw) {
     const header = /^:(\d{6} \d{6}) ([a-f0-9]{40}|[a-f0-9]{64}) ([a-f0-9]{40}|[a-f0-9]{64}) ([AMD])(?![\s\S])/.exec(fields[i]);
     if (!header || header[2].length !== header[3].length || header[1] !== modes[header[4]]) return false;
     const path = fields[i + 1];
+    if (isAgentDocsPath(path)) return false;
+    // A deleted block or vector source can take coverage with it, and the coverage bar does not run in this tier.
+    if (header[4] === 'D' && /^(?:blocks|conformance-vectors)\/.*\.tsx?$/.test(path)) return false;
     const standards = isStandardsPath(path);
-    if (!standards && !isCardPath(path) && !isDocsPath(path)) return false;
+    if (!standards && !isCardPath(path) && !(queueEntry ? path === 'AGENTS.md' : isDocsPath(path))) return false;
     hasStandards ||= standards;
   }
-  return hasStandards;
+  return queueEntry || hasStandards;
 }
 
 /**
  * CI light path; local card-only gates retain their narrower classifier below.
- * @param {{event?: string, files?: string[]}} input
+ * `inventoryOnly`: the caller read both versions of the top AGENTS.md and only its generated counts differ.
+ * @param {{event?: string, files?: string[], inventoryOnly?: boolean}} input
  * @returns {{light: boolean, reason: string}}
  */
-export function classifyLight({ event, files } = {}) {
+export function classifyLight({ event, files, inventoryOnly = false } = {}) {
   if (event === 'merge_group') return classifyCardOnly({ event: 'pull_request', files });
   if (event !== 'pull_request') return { light: false, reason: `event "${event}" always runs the full suite` };
   if (!Array.isArray(files) || files.length === 0) return { light: false, reason: 'no changed-file list; running the full suite' };
-  const outside = files.filter((f) => !isCardPath(f) && !isDocsPath(f));
+  const outside = files.filter((f) => isAgentDocsPath(f) || (f === 'AGENTS.md' && inventoryOnly !== true)
+    || (!isCardPath(f) && !isDocsPath(f)));
   if (outside.length) return { light: false, reason: `touches non-card/docs path(s): ${outside.join(', ')}` };
   return { light: true, reason: `cards/docs-only: ${files.length} file(s), all cards or docs` };
 }
@@ -134,7 +160,7 @@ export function classifyLight({ event, files } = {}) {
 export function classifyCardOnly({ event, files } = {}) {
   if (event !== 'pull_request') return { light: false, reason: `event "${event}" always runs the full suite` };
   if (!Array.isArray(files) || files.length === 0) return { light: false, reason: 'no changed-file list; running the full suite' };
-  const outside = files.filter((f) => !isCardPath(f));
+  const outside = files.filter((f) => isAgentDocsPath(f) || !isCardPath(f));
   if (outside.length) return { light: false, reason: `touches non-card path(s): ${outside.slice(0, 5).join(', ')}` };
   return { light: true, reason: `card-only: ${files.length} file(s), all under ${CARD_ONLY_PREFIXES.join(', ')}` };
 }
@@ -217,6 +243,7 @@ function main() {
     return i === -1 ? [a.slice(2), true] : [a.slice(2, i), a.slice(i + 1)];
   }));
   let files = [];
+  let inventoryOnly = false;
   if (flags.event === 'pull_request' || flags.event === 'merge_group') {
     try {
       const head = String(flags.head || 'HEAD');
@@ -228,7 +255,9 @@ function main() {
         // bases, empty diffs, docs/code paths, unreadable heads and renames into backlog.
         if (typeof flags.base !== 'string' || !FULL_SHA.test(flags.base)) throw new Error('merge group base is not a full sha');
         exec('git', ['merge-base', '--is-ancestor', '--end-of-options', flags.base, head]);
-        resolved = { diffBase: flags.base, basis: 'merge-group-base' };
+        // Every route judges the group as a whole. Without a trusted group base nothing is skipped.
+        const group = resolveQueueGroupBase({ exec, base: flags.base, head, baseRef: flags['base-ref'], freshMainSha: flags['fresh-main-sha'] });
+        resolved = { diffBase: group, basis: group ? 'merge-group-whole' : 'full-suite', note: group ? undefined : 'no trusted group base' };
       } else {
         resolved = resolveCardOnlyBase({ exec, base: flags.base, head, baseRef: flags['base-ref'],
           freshMainSha: flags['fresh-main-sha'] });
@@ -238,42 +267,57 @@ function main() {
       if (diffBase === null) throw new Error(`no trusted diff basis: ${note}`);
       // --no-renames lists BOTH sides of a rename, so a move out of backlog/ is never hidden.
       const passes = [];
-      const strictPass = (tier, from, accepts, accepted) => ({ tier, accepts, accepted,
-        rest: ['--raw', '-z', '--no-renames', '--no-abbrev', '--no-ext-diff', '--no-textconv', from, head, '--'],
-        limits: { timeout: 5000, maxBuffer: SPEC_DIFF_MAX_BYTES } });
+      const rawDiff = (from) => ['--raw', '-z', '--no-renames', '--no-abbrev', '--no-ext-diff', '--no-textconv', from, head, '--'];
+      const strictPass = (tier, from, accepts, accepted) => ({ tier, from, accepts, accepted,
+        rest: rawDiff(from), limits: { timeout: 5000, maxBuffer: SPEC_DIFF_MAX_BYTES } });
       if (flags['spec-tier'] === '1' && flags.event === 'pull_request') {
         passes.push(strictPass('spec', diffBase, isSpecOnlyRawDiff, 'spec-only regular additions/modifications'));
       }
       if (STANDARDS_TIER_ENABLED && flags['standards-tier'] === '1') {
         // Only ever from fresh main: an event base (stacked request, or no base ref) does not qualify.
-        const from = flags.event === 'merge_group'
-          ? resolveQueueGroupBase({ exec, base: flags.base, head, baseRef: flags['base-ref'], freshMainSha: flags['fresh-main-sha'] })
-          : basis === 'fresh-main-merge-base' ? diffBase : null;
-        if (from) passes.push(strictPass('standards', from, isStandardsOnlyRawDiff, 'standards side only'));
+        const from = flags.event === 'merge_group' || basis === 'fresh-main-merge-base' ? diffBase : null;
+        // In the queue the last entry's own list must pass too: what it took back is not in the group's net diff.
+        const pass = from && strictPass('standards', from, isStandardsOnlyRawDiff, 'standards side only');
+        if (pass && flags.event === 'merge_group') pass.entry = rawDiff(flags.base);
+        if (pass) passes.push(pass);
         else process.stderr.write('ci-card-only: no fresh-main basis for the standards tier\n');
       }
-      passes.push({ rest: ['--name-only', '--no-renames', '-z', diffBase, head, '--'] });
-      for (const { tier, accepts, accepted, rest, limits } of passes) {
+      // In the queue the last entry's own list is judged too: what it took back is not in the group's net diff.
+      const lists = flags.event === 'merge_group' ? [diffBase, flags.base] : [diffBase];
+      for (const from of lists) passes.push({ rest: ['--name-only', '--no-renames', '-z', from, head, '--'] });
+      const agents = (rev) => exec('git', ['cat-file', 'blob', `${rev}:AGENTS.md`], { timeout: 20_000, maxBuffer: SPEC_DIFF_MAX_BYTES });
+      const diff = (rest, limits) => exec('git', ['diff', ...rest], limits);
+      for (const { tier, from, accepts, accepted, rest, limits, entry } of passes) {
         try {
-          const output = exec('git', ['diff', ...rest], limits);
+          const output = diff(rest, limits);
           if (tier) {
-            if (accepts(output)) {
+            const countsOnly = (raw, since) => !raw.includes('\0AGENTS.md\0') || onlyInventoryChanged(agents(since), agents(head));
+            const last = entry && diff(entry, limits);
+            if (accepts(output) && countsOnly(output, from)
+              && (!entry || (accepts(last, { queueEntry: true }) && countsOnly(last, flags.base)))) {
               process.stderr.write(`ci-card-only: ${accepted}\n`);
               process.stdout.write(`light=true\ntier=${tier}\n`);
               return;
             }
             process.stderr.write(`ci-card-only: strict ${tier} diff declined; using legacy classifier\n`);
-          } else files = output.split('\0').filter(Boolean);
+          } else {
+            const list = output.split('\0').filter(Boolean);
+            // Each list on its own: an empty one must not hide behind the other.
+            if (!list.length) throw new Error('empty changed-file list');
+            files = files.concat(list);
+            if (files.includes('AGENTS.md')) inventoryOnly = onlyInventoryChanged(agents(diffBase), agents(head));
+          }
         } catch (e) {
           if (!tier) throw e;
           process.stderr.write(`ci-card-only: strict ${tier} diff failed (${String(e.message).split('\n')[0]}); using legacy classifier\n`);
         }
       }
     } catch (e) {
+      files = []; // a list read only in part must not be judged
       process.stderr.write(`ci-card-only: ${String(e.message).split('\n')[0]}; full suite\n`);
     }
   }
-  const { light, reason } = classifyLight({ event: flags.event, files });
+  const { light, reason } = classifyLight({ event: flags.event, files, inventoryOnly });
   process.stderr.write(`ci-card-only: ${reason}\n`);
   process.stdout.write(`light=${light}\n`);
 }

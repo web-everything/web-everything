@@ -47,7 +47,8 @@ const folded = (views: View[] = six, page: Page = {}) => switcher(views, { room:
 const tab: ConformanceStep = { do: 'tab' };
 const backTab: ConformanceStep = { do: 'back-tab' };
 const press = (on: string, held?: Held): ConformanceStep => ({ do: 'press', on, ...(held ? { held } : {}) });
-const key = (name: 'Enter' | 'Escape' | 'ArrowDown' | 'ArrowRight'): ConformanceStep => ({ do: 'key', key: name });
+type Key = 'Enter' | 'Escape' | 'ArrowDown' | 'ArrowRight' | 'ArrowUp' | 'ArrowLeft';
+const key = (name: Key): ConformanceStep => ({ do: 'key', key: name });
 const room = (to: Room): ConformanceStep => ({ do: 'room', to });
 const textSize: ConformanceStep = { do: 'text', to: 'large' };
 const typeface: ConformanceStep = { do: 'typeface', to: 'wide' };
@@ -457,6 +458,23 @@ export const viewSwitcherSuite: ConformanceVectorSuite = {
     }),
     one('focus-without-scrolling-to-a-link', [switcher(three, { outOfSight: true }), callFocusInPlace], {
       form: 'row', focused: 'activity', pageScrolled: false,
+    }),
+
+    // VS-3 and VS-8: a view that is hidden is a change of the views.
+    one('a-view-hidden-so-that-the-row-fits', [
+      switcher(six, { room: 'just' }), add(long), read('form'), hide('long', true),
+    ], { readings: [{ form: 'button' }], form: 'row', rowFault: 'none' }),
+    one('views-that-are-all-hidden-are-nothing', [
+      switcher([current(overview), activity]), read('form', 'landmark'), hide('overview', true), hide('activity', true),
+    ], { readings: [{ form: 'row', landmark: 'Views' }], form: 'none', landmark: null }),
+
+    // VS-5: the arrows, in either form.
+    one('the-up-and-left-arrows-do-nothing-either', [
+      switcher(six), tab, tab, read('focused'), key('ArrowLeft'), key('ArrowUp'), read('focused'), room('short'),
+      read('form', 'focused'), press('button'), tab, tab, key('ArrowLeft'), key('ArrowUp'),
+    ], {
+      readings: [{ focused: 'activity' }, { focused: 'activity' }, { form: 'button', focused: 'button' }],
+      keysLeft: [true, true, true, true], focused: 'activity', shown: true,
     }),
   ],
 };

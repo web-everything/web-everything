@@ -1,6 +1,8 @@
 <h2>Stepper &mdash; the steps of a flow, one at a time</h2>
 <p>A <strong>stepper</strong> (also called a wizard) shows the steps of a flow one at a time, in a fixed order, as in a form of several steps. It is the <code>linear</code> value of the <a href="/intents/navigation/">Navigation Intent</a>&rsquo;s <code>structure</code> axis. It is not <a href="/blocks/tabs/">Tabs</a> (panels in any order) and not the <a href="/blocks/router/">Router</a> (views with addresses). The reference code is Frontier UI&rsquo;s.</p>
 
+<p>This page describes the <code>we-stepper</code> element; <code>StepperOptions</code> in <code>@webeverything/contracts/stepper</code>, with its live region and <code>stepLabel</code>, is a separate, earlier interface.</p>
+
 <h3 id="st-rules">Rules</h3>
 <p>The tag is <code>we-stepper</code>, with <code>label</code> and <code>progression</code>. On the page&rsquo;s own elements: <code>data-step</code>, <code>data-step-off</code>, <code>data-step-next</code>, <code>data-step-prev</code>, <code>data-step-show</code> and <code>data-step-place</code>. On the part itself: the property <code>step</code> and the events <code>step-request</code>, <code>step-change</code>, <code>step-blocked</code> and <code>flow-complete</code>.</p>
 <ul>
@@ -15,17 +17,17 @@
 </ul>
 
 <h3>Example</h3>
-<p>A sign-up of three steps, made up for this page. The marks are at the top, the form stands around the part, and the page sends it when it hears <code>flow-complete</code>. It looks at which stepper the event comes from: that of a stepper inside a step arrives at the form too, and would send it too early.</p>
-<pre><code>&lt;form id="signup"&gt;
+<p>A sign-up of three steps, made up for this page. The marks are at the top, the form stands around the part, and the page sends it, with <code>post</code>, when it hears <code>flow-complete</code>. It looks at which stepper the event comes from: that of a stepper inside a step arrives at the form too, and would send it too early.</p>
+<pre><code>&lt;form id="signup" method="post" action="/signup"&gt;
   &lt;we-stepper label="Sign up"&gt;
     &lt;button type="button" data-step-show="1"&gt;Account&lt;/button&gt;
     &lt;button type="button" data-step-show="2"&gt;Address&lt;/button&gt;
-    &lt;button type="button" data-step-show="3"&gt;Payment&lt;/button&gt;
+    &lt;button type="button" data-step-show="3"&gt;Terms&lt;/button&gt;
     &lt;p data-step-place&gt;&lt;/p&gt;
 
-    &lt;div data-step="Account"&gt;&lt;label&gt;Email &lt;input type="email" required&gt;&lt;/label&gt;&lt;/div&gt;
-    &lt;div data-step="Address"&gt;&lt;label&gt;Street &lt;input required&gt;&lt;/label&gt;&lt;/div&gt;
-    &lt;div data-step="Payment"&gt;&lt;label&gt;Card &lt;input required&gt;&lt;/label&gt;&lt;/div&gt;
+    &lt;div data-step="Account"&gt;&lt;label&gt;Email &lt;input type="email" name="email" required&gt;&lt;/label&gt;&lt;/div&gt;
+    &lt;div data-step="Address"&gt;&lt;label&gt;Street &lt;input name="street" required&gt;&lt;/label&gt;&lt;/div&gt;
+    &lt;div data-step="Terms"&gt;&lt;label&gt;&lt;input type="checkbox" name="terms" required&gt; I agree to the terms&lt;/label&gt;&lt;/div&gt;
 
     &lt;button type="button" data-step-prev&gt;Previous&lt;/button&gt;
     &lt;button type="button" data-step-next&gt;Next&lt;/button&gt;

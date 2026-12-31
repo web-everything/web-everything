@@ -6,7 +6,7 @@ import type { ConformanceStep, ConformanceVectorSuite } from './schema.js';
 const contract = '@webeverything/dialog';
 
 type Item = {
-  id: string; kind: 'field' | 'button' | 'text' | 'form-button' | 'send-button'; words: string;
+  id: string; kind: 'field' | 'button' | 'text' | 'form-button' | 'library-button' | 'send-button'; words: string;
   value?: string; autofocus?: boolean;
 };
 type Name = 'panel' | 'title' | 'close' | 'content' | 'actions';
@@ -100,7 +100,7 @@ export const dialogSuite: ConformanceVectorSuite = {
     }),
     one('without-a-title-the-focus-goes-to-close', [render([note], {}, {}), focus, open], { focused: 'close' }),
     one('tab-stays-in-the-dialog', [render([note]), focus, open, tab, tab, tab, tab], {
-      tabReached: ['close', 'done', 'note'], tabAgain: true,
+      tabReached: ['close', 'done', 'note'], tabAgain: true, contentFirst: true,
     }),
     one('the-close-control-closes', [render(), focus, open, read('shown'), press('close')], {
       readings: [{ shown: ['first'] }], shown: [], openProperty: false, events: closedByReader,
@@ -229,6 +229,23 @@ export const dialogSuite: ConformanceVectorSuite = {
     one('the-back-gesture-closes', [render(), focus, open, read('shown'), back], {
       readings: [{ shown: ['first'] }], shown: [], openProperty: false, events: closedByReader,
       cancelReasons: ['escape'], reasons: ['escape'], focused: 'opener', focusAtClosed: ['opener'],
+    }),
+
+    one('closed-by-the-reader-it-reads-closed-and-opens-again', [
+      render(), focus, open, escape, read('openProperty', 'shown'), open, read('openProperty', 'shown'), beside,
+    ], {
+      readings: [{ openProperty: false, shown: [] }, { openProperty: true, shown: ['first'] }], openProperty: false,
+      shown: [], events: [...closedByReader, ...closedByReader],
+    }),
+    one('open-from-the-start-holds-the-reader-as-any-opening', [
+      render([note], {}, { label: 'New note', open: true }),
+    ], { shown: ['first'], focused: 'title', readerReaches: [], pageScrolls: false }),
+    one('a-button-of-the-library-gives-its-value', [
+      render([], {}, { label: 'New note' }, [{ id: 'keep', kind: 'library-button', words: 'Keep', value: 'kept' }]),
+      focus, open, read('shown', 'returnValue'), press('keep'),
+    ], {
+      readings: [{ shown: ['first'], returnValue: '' }], shown: [], returnValue: 'kept', events: closedByPage,
+      reasons: ['explicit'],
     }),
   ],
 };

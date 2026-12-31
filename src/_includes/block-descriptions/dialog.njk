@@ -11,14 +11,14 @@
 <p>
   Its members are distinct configurations of the
   <a href="/intents/modal/">Modal Intent</a>'s <code>placement</code> dimension
-  (<code>center · top · bottom · start · end · fill</code>) over this one substrate. The drawer and the sheet are blocks of their own:
+  (<code>center · top · bottom · start · end · fill</code>) over this one substrate. The drawer is a block of its own, at the start, the end or the lower edge; at the lower edge it is
+  often called a sheet (<a href="/blocks/drawer/#dw-2">DW-2</a>):
 </p>
 <we-data-table>
 <table class="data-table">
   <tr><th>Member</th><th>Configuration</th><th>Status</th></tr>
   <tr><td><code>we-dialog</code> (centered modal)</td><td><code>placement: center</code></td><td>this block</td></tr>
-  <tr><td><a href="/backlog/360-drawer-sheet-block/">Drawer</a></td><td><code>placement: start | end</code> + slide motion</td><td>#360 (blocked on this)</td></tr>
-  <tr><td>Bottom sheet</td><td><code>placement: bottom</code></td><td>future member</td></tr>
+  <tr><td><a href="/blocks/drawer/">Drawer</a> (a sheet at the lower edge is one)</td><td><code>placement: start | end | bottom</code>, may slide in</td><td>its own block (<a href="/backlog/360-drawer-sheet-block/">#360</a>)</td></tr>
 </table>
 </we-data-table>
 
@@ -27,7 +27,7 @@
 <ul>
   <li id="dg-1"><strong>DG-1 Name.</strong> <code>label</code> is seen as the title and names the dialog. Without it the developer is warned.</li>
   <li id="dg-2"><strong>DG-2 Opens.</strong> It opens when the page sets <code>open</code>, over everything else. The page behind can't be reached by pointer, keyboard or reader, and doesn't scroll. A dialog that has <code>open</code> from the start is shown as soon as it is there.</li>
-  <li id="dg-3"><strong>DG-3 Focus.</strong> The focus goes to the element with <code>autofocus</code>, else to the title, and without a <code>label</code> to Close. <kbd>Tab</kbd> stays in the dialog and the browser's own controls.</li>
+  <li id="dg-3"><strong>DG-3 Focus.</strong> The focus goes to the element with <code>autofocus</code>, else to the title, and without a <code>label</code> to Close. <kbd>Tab</kbd> stays in the dialog and the browser's own controls, and comes to the content before the actions.</li>
   <li id="dg-4"><strong>DG-4 Close.</strong> A control with the name Close is in sight. It, <kbd>Escape</kbd> and a press beside the dialog close it. A press that began inside and ended outside does not.</li>
   <li id="dg-5"><strong>DG-5 Asked first.</strong> Before any of these three the part sends <code>dialog-cancel</code>; stopped, the dialog stays with its content and focus. Closing by the page sends none. The system's own back gesture is asked the first time; after that the browser may close the dialog without asking. <code>dialog-cancel</code> carries the same <code>reason</code> as <code>dialog-closed</code>.</li>
   <li id="dg-6"><strong>DG-6 Back.</strong> After closing, the focus returns to where it was before, or to the control pressed last where the browser gives a pressed button no focus. Is that gone, it goes to the dialog below, if one is open, else to the page's main content, and without one to the start of the page; never to nowhere. <code>dialog-closed</code> comes once, after that. Its <code>reason</code> is <code>explicit</code> for Close, for the page and for a form, <code>outside</code> for a press beside, <code>escape</code> for the key and the back gesture.</li>
@@ -37,7 +37,7 @@
   <li id="dg-10"><strong>DG-10 Come and go.</strong> Content and label can change while it is open, without moving the focus. Taken out of the page while open, it leaves the page behind usable and sends no <code>dialog-closed</code>; put back, it is open again.</li>
   <li id="dg-11"><strong>DG-11 Shared.</strong> <a href="/blocks/badge/#pp-3">PP-3</a> (never hidden), <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) hold; a page styles from outside by the part names <code>panel</code>, <code>title</code>, <code>close</code>, <code>content</code> and <code>actions</code>; no movement when the reader asks for less.</li>
 </ul>
-<p><strong>Left out for now:</strong> a dialog beside which the page stays usable. The drawer and the sheet stay blocks of their own.</p>
+<p><strong>Left out for now:</strong> a dialog beside which the page stays usable. The drawer, also at the lower edge, stays a block of its own.</p>
 <p>A small panel with any content that a button opens over the page is a <a href="/blocks/popover/">Popover</a>.</p>
 
 <h2>Web Standards Alignment</h2>
@@ -59,7 +59,7 @@
   <li><strong>Focus</strong> — initial focus on open and focus return on close, via the <a href="/intents/focus-containment/">Focus Containment Intent</a>.</li>
   <li><strong>Top-layer mount</strong> — native <code>&lt;dialog&gt;</code> / Popover API; never <code>position:fixed</code> + z-index.</li>
 </ul>
-<p>A concrete member therefore only fixes <code>placement</code> (and any member-specific motion or gesture, e.g. a drawer's slide + swipe-to-dismiss). That is the reason a drawer <em>composes</em>, rather than re-implements, the dialog.</p>
+<p>A concrete member therefore only fixes <code>placement</code> (and any member-specific motion or gesture, e.g. a drawer's slide; a swipe doesn't close a drawer, <a href="/blocks/drawer/#dw-1">DW-1</a>). That is the reason a drawer <em>composes</em>, rather than re-implements, the dialog.</p>
 
 <h2>Contract</h2>
 {% highlight "typescript" %}
@@ -78,7 +78,7 @@ interface DialogSurface {
 <p>
   Dialog is the abstract family (the <a href="/blocks/droplist/">droplist</a> precedent applied to dialogs:
   <code>droplist : dropdown :: dialog : drawer</code>). The concrete members —
-  <a href="/backlog/360-drawer-sheet-block/">drawer</a> and the future bottom-sheet are each their own block extending
+  <a href="/blocks/drawer/">drawer</a>, at the start, the end or the lower edge, is its own block extending
   this substrate, and the centered modal is the tag <code>we-dialog</code> of this one; none is a configuration of one
   toggled widget. WE expresses the
   abstract→concrete link in prose (the member's summary), following the droplist→dropdown convention.

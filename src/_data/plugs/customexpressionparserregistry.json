@@ -1,7 +1,7 @@
 {
   "id": "customexpressionparserregistry",
   "name": "CustomExpressionParserRegistry",
-  "status": "active",
+  "status": "experimental",
   "type": "Global",
   "summary": "Registry for expression parsers, standardizing how strings are parsed into executable expressions.",
   "projects": [

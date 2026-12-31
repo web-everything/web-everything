@@ -2,8 +2,8 @@
 //
 // Replaces the hand-maintained route-allowlist.ts (#770): instead of a list someone edits when a
 // surface ships, the gate reads /sitemap.xml (#846 — 11ty's complete page knowledge over
-// collections.all) and filters it to **scope-C** — every index surface + one representative detail
-// page per path-prefix group. One template per collection (`*-pages.njk`) means a detail-page
+// collections.all) and filters it to **scope-C** — every index surface, every page with a template of its
+// own, and one representative detail page per group (GROUPS_BELOW a prefix count by themselves). One template per collection (`*-pages.njk`) means a detail-page
 // violation is almost always a shared-template bug, so a single sample per group catches it at ~1%
 // of the all-pages cost. Mechanism is pa11y-ci's `--sitemap` posture: consume the published sitemaps.org
 // artifact, never reach into build internals or re-derive permalinks (#774 rejected globbing `_site`
@@ -38,44 +38,61 @@ export const ALWAYS_LISTED = [
 
 /** Groups that always have a detail page to check. Without one the run would be smaller without a word. */
 export const ALWAYS_GROUPED = [
-  '/adapters/', '/assets/', '/backlog/', '/blocks/', '/capabilities/', '/cases/', '/demos/', '/governance/',
+  '/adapters/', '/assets/', '/backlog/', '/blocks/', '/capabilities/', '/capabilities/adapters/', '/cases/', '/demos/', '/governance/',
   '/intents/', '/plugs/', '/projects/', '/research/', '/resources/', '/rules/', '/specs/', '/states/',
 ] as const;
 
-/** Pages with a template of their own: one of them says nothing about the other detail pages of its group. */
+/**
+ * Pages with a template of their own: one of them says nothing about the other detail pages of its group, so
+ * it does not stand for them. Each one is checked beside the page that does.
+ */
 const OWN_TEMPLATE_PAGES: ReadonlySet<string> = new Set(['/plugs/parity/', '/research/design-references/']);
+
+/**
+ * Groups that lie below another group and have a template of their own: `/capabilities/adapters/` is drawn by
+ * capability-adapter-pages.njk, the other pages under `/capabilities/` by capability-pages.njk.
+ */
+const GROUPS_BELOW = ['/capabilities/adapters/'] as const;
 
 const withSlash = (p: string): string => (p.endsWith('/') ? p : `${p}/`);
 const segments = (p: string): string[] => p.replace(/^\/|\/$/g, '').split('/').filter(Boolean);
 
-/**
- * Scope-C filter over a flat list of sitemap pathnames: keep **every index surface** (root + any
- * single-segment page) plus **the lexicographically-first detail page per path-prefix group** (one
- * representative sample per collection-template, keyed by first path segment). Pure + deterministic
- * (sorted output, stable "first" pick) so the gate's route set can't drift run-to-run.
- */
 /** Two-segment pages that are index surfaces in their own right (not collection details), so scope-C
  *  must keep sampling them: the resolved-backlog archive holds the tiles split off `/backlog/`. */
 const ARCHIVE_INDEX_SURFACES: ReadonlySet<string> = new Set(['/backlog/resolved/']);
 
+/** A page that can stand for the detail pages of its group. It takes a path with the slash at the end. */
+const isGroupDetail = (path: string): boolean =>
+  segments(path).length > 1 && !ARCHIVE_INDEX_SURFACES.has(path) && !OWN_TEMPLATE_PAGES.has(path);
+
+/** The group of a detail page: one of GROUPS_BELOW, otherwise its first segment. */
+const groupOf = (path: string): string =>
+  GROUPS_BELOW.find((group) => path !== group && path.startsWith(group)) ?? `/${segments(path)[0]}/`;
+
+/**
+ * Scope-C filter over a flat list of sitemap pathnames: keep **every index surface** (root + any
+ * single-segment page, and the archives above) and **every page with a template of its own**, plus **the
+ * lexicographically-first other detail page per group** (one representative sample per
+ * collection-template, keyed by `groupOf`). Pure + deterministic (sorted output, stable "first"
+ * pick) so the gate's route set can't drift run-to-run.
+ */
 export function deriveScopeCRoutes(paths: string[]): string[] {
-  const indexSurfaces = new Set<string>();
+  const wholePages = new Set<string>(); // each of these is checked itself
   const firstDetailByGroup = new Map<string, string>();
 
   for (const raw of paths) {
     if (!raw || !raw.startsWith('/')) continue;
     const path = withSlash(raw);
-    const segs = segments(path);
-    if (segs.length <= 1 || ARCHIVE_INDEX_SURFACES.has(path)) {
-      indexSurfaces.add(path); // '/', '/intents/', '/mission/', …
+    if (!isGroupDetail(path)) {
+      wholePages.add(path); // '/', '/intents/', '/mission/', '/plugs/parity/', …
     } else {
-      const group = segs[0];
+      const group = groupOf(path);
       const current = firstDetailByGroup.get(group);
       if (current === undefined || path < current) firstDetailByGroup.set(group, path);
     }
   }
 
-  return [...new Set([...indexSurfaces, ...firstDetailByGroup.values()])].sort();
+  return [...new Set([...wholePages, ...firstDetailByGroup.values()])].sort();
 }
 
 /**
@@ -203,14 +220,10 @@ export function gatedRoutes(origin = ELEVENTY_ORIGIN): string[] {
         `purpose, change its entry in ALWAYS_LISTED in tests/a11y/sitemap-routes.ts.`,
     );
   }
-  // The whole sitemap is asked, not the routes: those hold only the first detail page of a group. An archive
-  // such as /backlog/resolved/ is an index surface, so it does not count either.
-  const empty = ALWAYS_GROUPED.filter(
-    (group) =>
-      !paths.some(
-        (path) => path !== group && path.startsWith(group) && !ARCHIVE_INDEX_SURFACES.has(path) && !OWN_TEMPLATE_PAGES.has(path),
-      ),
-  );
+  // The whole sitemap is asked, in the same form of a path as the routes have. An archive such as
+  // /backlog/resolved/ and a page with its own template do not count.
+  const grouped = new Set(paths.map(withSlash).filter(isGroupDetail).map(groupOf));
+  const empty = ALWAYS_GROUPED.filter((group) => !grouped.has(group));
   if (empty.length) {
     throw new Error(
       `[a11y routes] ${printable(origin)}/sitemap.xml has no detail page under ${empty.join(', ')}. If a group was ` +

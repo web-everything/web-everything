@@ -5,6 +5,40 @@ import type { ConformanceVectorSuite } from './schema.js';
 
 const contract = '@webeverything/progress';
 
+/**
+ * The cases of PG-7, a small and an almost full share, for a bar of either part: the Meter keeps the same rule.
+ * `value` is of a `max` of 100.
+ */
+export const fillCases = (part: 'meter' | 'progress'): ConformanceVectorSuite['vectors'] => {
+  const of = (
+    id: string,
+    value: string,
+    expect: Record<string, unknown>,
+    { barWidth = 300, rtl = false, dark = false }: { barWidth?: number; rtl?: boolean; dark?: boolean } = {},
+  ) => ({
+    id: `${part}/fill/${id}`,
+    contract: `@webeverything/${part}`,
+    steps: [{
+      do: 'render', barWidth, ...(rtl ? { direction: 'rtl' } : {}), ...(dark ? { scheme: 'dark' } : {}),
+      attributes: { label: 'Disk', value, max: '100', valuetext: `${value}% used` },
+    }],
+    expect,
+    observeVia: Object.keys(expect),
+  });
+  const words = (value: string) => ({ valueNow: Number(value), valueText: `${value}% used` });
+  return [
+    of('zero-draws-none', '0', { filled: 'none', unfilled: 'seen', ...words('0') }),
+    of('far-below-one-percent-is-seen', '0.001', { filled: 'seen', unfilled: 'seen', fillSide: 'left', ...words('0.001') }),
+    of('just-below-max-is-not-full', '99.999', { filled: 'seen', unfilled: 'seen', ...words('99.999') }),
+    of('empty-on-a-dark-page', '0', { filled: 'none', unfilled: 'seen', emptyUnlikeFull: true, ...words('0') }, { dark: true }),
+    of('max-is-full', '100', { filled: 'seen', unfilled: 'none', ...words('100') }),
+    of('small-from-the-right', '0.001', { filled: 'seen', fillSide: 'right' }, { rtl: true }),
+    of('almost-full-from-the-right', '99.999', { unfilled: 'seen', fillSide: 'right' }, { rtl: true }),
+    of('small-on-a-very-narrow-bar', '0.001', { filled: 'seen' }, { barWidth: 3 }),
+    of('almost-full-on-a-very-narrow-bar', '99.999', { filled: 'seen' }, { barWidth: 3 }),
+  ];
+};
+
 export const progressSuite: ConformanceVectorSuite = {
   standard: 'progress',
   contract,
@@ -72,5 +106,6 @@ export const progressSuite: ConformanceVectorSuite = {
       expect: { role: 'progressbar', name: 'Plan', text: ['7'], noText: ['Plan'], matchers: { text: 'deep-equal', noText: 'deep-equal' } },
       observeVia: ['role', 'name', 'text', 'noText'],
     },
+    ...fillCases('progress'),
   ],
 };

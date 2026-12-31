@@ -48,8 +48,8 @@ on:
     branches: [main, 'lane/**']  # lane/**: a GitHub-stacked PR runs its own required checks while its base is open (stack.reviewWhileBaseOpen)
   # GitHub merge queue (merge-delivery strategy `github-merge-queue`): the required checks `test`, `smoke` and
   # `daemon-soak` re-run on each merge-group commit (main + the entries ahead + this PR). Check names unchanged so
-  # the ruleset requires the same names. A merge_group can be light for a validated cards-only diff,
-  # and always runs the full soak (daemon-soak-scope: not a pull_request ⇒ run=true).
+  # the ruleset requires the same names. A merge_group can be light for a validated cards-only diff (full soak), or
+  # run the standards tier: no full suite and no soak in the group, main runs both after landing.
   merge_group:
   workflow_dispatch:
   # Called only by ci-self.yml (manual dry run of a branch's own ci.yml). github.event_name stays the
@@ -72,7 +72,7 @@ jobs:
   # CARD-ONLY LIGHT PATH (actions-queue-relief, 2026-10-03). A PR that changes only `backlog/**` runs the
   # independent `standards` job's `check:standards` (the backlog/card guards) but NOT the unit shards, coverage merge,
   # integration suite, docs build or Playwright lane. Detection is `scripts/ci-card-only.mjs` (tested):
-  # PRs permit cards/docs; merge_group permits only cards against its validated ancestor base.
+  # PRs permit cards/docs; merge_group permits cards alone in the whole group from fresh main, or the standards tier.
   # A push to main, manual dispatch, empty or unreadable diff runs the full suite. Fail closed: if this job fails, `light` is
   # empty (not 'true'), and `test` / `smoke` below fail on `needs.changes.result != 'success'`.
   #
@@ -134,7 +134,8 @@ jobs:
             BASE_SHA="$MG_BASE_SHA"
             if [ "$MG_BASE_REF" = "refs/heads/main" ]; then BASE_REF=main; fi
           fi
-          if [ "$BASE_REF" = "main" ]; then
+          # No script of the checkout runs where what decides differs: nothing but full could be accepted there.
+          if [ "$BASE_REF" = "main" ] && [ "$DECIDERS_SAME" = "1" ]; then
             fetched=0
             if [ "$EVENT_NAME" = "merge_group" ]; then
               # Inline on purpose: no script from the queued group runs before the group as a whole is checked.
@@ -156,7 +157,31 @@ jobs:
               fi
             fi
           fi
-          node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" --standards-tier="$STANDARDS_TIER_ARG" >> "$GITHUB_OUTPUT"
+          # In the queue the first parent covers only the last entry: the plain light way needs the whole group clean too.
+          if [ "$EVENT_NAME" = "merge_group" ] && [ "$STANDARDS_TIER_ARG" != "1" ]; then
+            DECIDERS_SAME=0
+          fi
+          # The answer counts only in one of its known forms, and a tier only where this step allowed it.
+          # The "x" keeps every line end of the answer: $() would drop them, and the whole answer is compared.
+          DECIDED=$'light=false\nx'
+          if [ "$DECIDERS_SAME" = "1" ]; then
+            DECIDED=$(unset GITHUB_OUTPUT; node scripts/ci-card-only.mjs --event="$EVENT_NAME" --base="$BASE_SHA" --base-ref="$BASE_REF" --fresh-main-sha="$FRESH_MAIN_SHA" --head=HEAD --spec-tier="$SPEC_TIER_ARG" --standards-tier="$STANDARDS_TIER_ARG" && printf x)
+          else
+            echo "ci-card-only: the deciding files differ, or this event decides nothing; full suite" >&2
+          fi
+          ANSWER_ALLOWED=0
+          case "$DECIDED" in
+            $'light=false\nx') ANSWER_ALLOWED=1 ;;
+            $'light=true\nx') ANSWER_ALLOWED="$DECIDERS_SAME" ;;
+            $'light=true\ntier=spec\nx') ANSWER_ALLOWED="$SPEC_TIER_ARG" ;;
+            $'light=true\ntier=standards\nx') ANSWER_ALLOWED="$STANDARDS_TIER_ARG" ;;
+          esac
+          DECIDED=${DECIDED%$'\nx'}
+          if [ "$ANSWER_ALLOWED" != "1" ]; then
+            echo "ci-card-only: answer not allowed here; full suite" >&2
+            DECIDED=light=false
+          fi
+          printf '%s\n' "$DECIDED" >> "$GITHUB_OUTPUT"
       - name: Reuse the merge-queue result for this exact sha (main push only)
         id: reuse
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

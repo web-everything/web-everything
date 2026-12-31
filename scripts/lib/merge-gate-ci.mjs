@@ -33,7 +33,7 @@ import {
 import { emptyBaselineState, recordBaseline, getBaseline, diffBaseline } from './review-baseline-state.mjs';
 import { extractManifestFromBody } from '../readiness/lane-manifest.mjs';
 import { classifyPr, buildDrainVerdicts, drainGateInputs, isCodeQLFailed } from '../merge-ai-prs.mjs';
-import { formatPrResult } from './merge-gate-verdict.mjs';
+import { formatPrResult, RED_TEAM_WAITING } from './merge-gate-verdict.mjs';
 export { formatPrResult } from './merge-gate-verdict.mjs';
 import { DRAIN_GATES } from './merge-gate-inventory.mjs';
 import { placementOf, PLATFORM_PREFERENCES_PATH } from './merge-delivery-policy.mjs';
@@ -111,10 +111,11 @@ const defaultProveCarry = ({ evidence }) => proveHumanClearanceCarry({
  *   carrySetting?:{value:string,source:string}, proveCarry?:Function, write?:Function}} [o]
  * @returns {{num:number, ok:boolean, results:Array<{id,status,reason}>, blocking:Array, clearanceCarry?:object}}
  */
-export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED_CHECK, trustLabel = TRUST_LABEL, blockOnCodeQL = true, mergeEvent = null, carrySetting = undefined, proveCarry = undefined, write = (s) => process.stderr.write(s) } = {}) {
+export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED_CHECK, trustLabel = TRUST_LABEL, blockOnCodeQL = true, mergeEvent = null, carrySetting = undefined, redTeamInQueue = undefined, proveCarry = undefined, write = (s) => process.stderr.write(s) } = {}) {
   const num = Number(facts?.pr?.number ?? facts?.num);
   const out = new Map();
   const set = (id, status, reason) => out.set(id, r(id, status, reason));
+  const kept = new Set();
   for (const g of DRAIN_GATES) if (g.where !== 'merge-gate') set(g.id, g.where, g.note || `${g.where}-owned`);
 
   const mergeGateIds = DRAIN_GATES.filter((g) => g.where === 'merge-gate').map((g) => g.id);
@@ -126,6 +127,22 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
     ? { ok: true, reason: 'redTeamGate.source=drain-scan' } : facts.redTeamCheck;
   set('red-team', typeof redTeam?.ok !== 'boolean' ? 'fail-closed' : redTeam.ok ? 'pass' : 'hold',
     redTeam?.reason || 'red-team check fact missing or unreadable');
+  // The thread half (`mergeGate.redTeamInQueue`): what the queue says about this exact head. It can only add a hold.
+  // It decides wherever this run is the last one before a merge; a PR's own run under the queue only prints it.
+  if (redTeamInQueue !== undefined) {
+    const mode = redTeamInQueue?.value === 'count' ? 'count' : 'hold';
+    const fact = facts.redTeamThread;
+    const known = typeof fact?.ok === 'boolean';
+    const why = known ? String(fact.reason) : `${RED_TEAM_WAITING}: red-team thread fact missing`;
+    // Printed outside the verdict table, which job-log readers require to hold rows only.
+    write(`red-team (${mode}): would ${known && fact.ok ? 'pass' : 'hold'}: ${why.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, ' ')} (#${num} at ${String(facts.pinnedHead?.sha ?? 'unpinned').slice(0, 9)})\n`);
+    const ownRunOnly = mergeEvent === 'pull_request' && policy?.strategy !== 'drain-direct';
+    if (mode === 'hold' && !ownRunOnly && !(known && fact.ok)) {
+      // Never handed to the drain by placement: under drain-direct this run is the only check of this rule.
+      kept.add('red-team');
+      if (out.get('red-team').status === 'pass') set('red-team', known ? 'hold' : 'fail-closed', why);
+    }
+  }
   const pinnedSha = facts.pinnedHead?.sha;
   let clearanceCarry = facts.clearanceCarry;
   let setting;
@@ -283,7 +300,7 @@ export function evaluatePrGates(facts, { policy = null, requiredCheck = REQUIRED
     set('ledger', ledger.clear ? 'pass' : ledger.defer ? 'fail-closed' : 'hold', `${ledger.authority}: ${ledger.reason}`);
   }
 
-  return { ...finish(num, out, policy, mergeEvent), clearanceCarry };
+  return { ...finish(num, out, policy, mergeEvent, kept), clearanceCarry };
 }
 
 /**
@@ -309,7 +326,7 @@ function gateCard(id) {
   return g?.card ? `card ${g.card}` : 'no card';
 }
 
-function finish(num, out, policy, mergeEvent) {
+function finish(num, out, policy, mergeEvent, kept = new Set()) {
   // A gate is handed to the drain only on a `pull_request` run, where the drain really is the merger and
   // re-checks it. On a `merge_group` run GitHub's queue merges, whatever `strategy` is configured, so no
   // drain re-check follows: evaluate everything. Anything but the exact string 'pull_request' (omitted,
@@ -317,7 +334,7 @@ function finish(num, out, policy, mergeEvent) {
   const drainMerges = mergeEvent === 'pull_request' && policy?.strategy === 'drain-direct';
   const results = DRAIN_GATES.map((g) => {
     const res = out.get(g.id) || r(g.id, 'fail-closed', 'not evaluated');
-    if (g.where === 'merge-gate' && drainMerges && placementOf(policy, g.id) === 'drain') {
+    if (g.where === 'merge-gate' && drainMerges && !kept.has(g.id) && placementOf(policy, g.id) === 'drain') {
       return r(g.id, 'skipped-by-policy', `placement drain (drain-direct merges): ${res.reason}`);
     }
     return res;
@@ -445,6 +462,24 @@ function resolveGateSetting({ allowed, standard, failClosedValue, platform, repo
 /** IO: read the three configurable layers and resolve. Never throws. */
 export function loadMergeGateMode(options = {}) {
   return resolveMergeGateMode(loadGateSetting('mode', MERGE_GATE_MODE_ENV, options));
+}
+
+export const RED_TEAM_IN_QUEUE_ENV = 'MERGE_GATE_RED_TEAM_IN_QUEUE';
+
+/**
+ * PURE: `mergeGate.redTeamInQueue` — `count` prints only; any invalid or unreadable layer means `hold`. Only an absent
+ * key is unset in a settings file (an explicit null or empty value is wrong); an empty Actions variable is unset.
+ */
+export function resolveRedTeamInQueue(layers = {}) {
+  const wrong = ['platform', 'repo'].filter(name => layers[name] === null || layers[name] === '')
+    .map(name => `${name}=${JSON.stringify(layers[name])}`);
+  return resolveGateSetting({ ...layers, readErrors: [...(layers.readErrors ?? []), ...wrong],
+    allowed: ['count', 'hold'], standard: 'count', failClosedValue: 'hold' });
+}
+
+/** IO: read the three layers and resolve. Never throws. */
+export function loadRedTeamInQueue(options = {}) {
+  return resolveRedTeamInQueue(loadGateSetting('redTeamInQueue', RED_TEAM_IN_QUEUE_ENV, options));
 }
 
 /** IO: read the carry layers; a missing platform file leaves that layer unset. Never throws. */

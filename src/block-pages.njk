@@ -55,7 +55,7 @@ eleventyComputed:
 
             {%- set _cardOverview %}
                 <h2>Overview</h2>
-                <p class="text-slate-600">{{ block.summary | safe }}</p>
+                <p class="text-slate-600">{{ block.summary }}</p>
             {% endset -%}
             {{ weCard("", _cardOverview, "", "section-card mt-4") }}
 

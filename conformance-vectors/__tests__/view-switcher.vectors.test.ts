@@ -33,7 +33,7 @@ const lines = section('## Faulty samples')
 describe('view switcher on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(viewSwitcherSuite)).not.toThrow();
-    expect(cases).toHaveLength(84);
+    expect(cases).toHaveLength(87);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

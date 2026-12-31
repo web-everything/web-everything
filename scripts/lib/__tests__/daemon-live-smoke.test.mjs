@@ -2088,6 +2088,20 @@ if (!readLiveFixClaim({ repo: 'we', pr: 900002 })) throw new Error('fixture clai
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, 120_000);
 
+  it('a running daemon whose smoke script hands in no owner reader still passes on the new tree', () => {
+    const root = copyTree();
+    try {
+      const older = DISPATCH_DRY_RUN_SCRIPT.replaceAll(", readOwner: () => 'ours'", '');
+      expect(older).not.toContain('readOwner');
+      const rows = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', older], { cwd: root,
+        encoding: 'utf8', timeout: 60_000, maxBuffer: 4 * 1024 * 1024,
+        env: { ...process.env, WE_SMOKE_DISPATCH_PASSES: '0', WE_WORKER_WRAPPER: 'off',
+          WE_SMOKE_DRYRUN_ONLY: '', WE_COORDINATION_ROOT: join(root, 'coordination') } }));
+      expect(rows.length).toBeGreaterThan(2);
+      expect(rows.filter(row => !row.ok)).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 120_000);
+
   it.each(['held', 'throws'])('still fails the smoke with the reason when dispatch %s', async mode => {
     const root = copyTree();
     try {

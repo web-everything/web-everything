@@ -13,11 +13,17 @@ clipboard can't take it. The **text** is what the part is to copy. The **source*
 The **part's own words** are the words that the part has for itself, in the page's language: the name of the button,
 the name of the field, and what it says for a copy that worked, for a refusal with a field, for a refusal without a
 field, and for nothing to copy. In `en` the button's own word is "Copy". The implementation tells the driver its own
-words for each language a case uses; they may be any words, and the four status words are all different. Where a key
-returns words, it returns the name of the part's own word when the words are exactly that one in the language that the
-case has set last (the page's language), and the words themselves otherwise. The names are `own` for the button and
-the field, and `copied`, `failed` (a refusal with a field), `not-copied` (a refusal without one) and `empty` for what
-is said.
+words for each language a case uses; they may be any words, and the four status words are all different. The names
+are `own` for the button and the field, and `copied`, `failed` (a refusal with a field), `not-copied` (a refusal
+without one) and `empty` for what is said.
+
+Where a key returns words of one of these things, look first at whether the page has set words for that thing at that
+moment, by an attribute or by script: `label` for the button, `field-label` for the field, `copied-label` for
+`copied`, `failed-label` for `failed` and `not-copied`, `empty-label` for `empty`. Where it has, the driver returns the
+words themselves, never a name, also when they happen to be the part's own. Where it has not, it returns the name of
+the part's own word when the words are exactly that one in the language that the case has set last (the page's
+language), and the words themselves otherwise. A text that a case sets must not be one of the implementation's own
+words for that thing: the driver checks this before the case, and where one is, reports the case as incomplete.
 
 ## Steps
 
@@ -26,7 +32,11 @@ After every step, and after `render`, the driver waits until the part is drawn a
 - `render`: build one part and wait until it is drawn. `part` is `copy-button`. `attributes` are its settings; a
   setting with no value of its own is `true`. Set them before the part is connected. Nothing is written inside the
   part. The page is in `en`, or in the language that `lang` names, and reads left to right. Something that can take the
-  focus stands before the part and something after it, and there is a place where nothing takes a press.
+  focus stands before the part and something after it, and there is a place where nothing takes a press. From before the
+  part is connected until the end of the case, also while it is out of the page, the driver listens for `copy-done` on
+  the part itself and on the document.
+  - `beside: "touching"`: what stands before the part and what stands after it are things to press that stand against the
+    part, on its line, with no room between them and the part.
   - `sources` are elements on the page, each with its `id`. `kind` says what it is: `element`, one element that holds
     `text` as text; `blocks`, one element with one paragraph for each of `lines`, with nothing written between them;
     `breaks`, one element with `lines` separated by line-break elements; `marked`, one element holding the first of
@@ -90,8 +100,8 @@ the row says. Prove the driver first: for each key, one sample that breaks that 
 | `name` | the accessible name of the button |
 | `buttonText` | the words that are seen on the button |
 | `focused` | `control` for the button, `field` for the field, `after` for what stands after the part, `null` for nothing of these |
-| `events` | the whole detail of each `copy-done` that reached the document, in order, since the start, one entry each |
-| `eventBubbles` | whether each `copy-done` reached a listener on the document |
+| `events` | the whole detail of each `copy-done` heard on the part itself or on the document, in order, since the start, one entry each; one event heard at both is one entry. It is heard on the part also while the part is out of the page |
+| `eventBubbles` | whether each `copy-done` heard, on the part or on the document, was heard on the part first and then on the document, the very same event, on its way up; `false` where one was heard on only one of the two, or on the document first |
 | `eventCancelable` | whether the page can cancel `copy-done` |
 | `atEvent` | what held while the first `copy-done` was being handled: `clipboard` |
 | `warned` | whether the developer has been given a warning about the part |
@@ -112,7 +122,7 @@ the row says. Prove the driver first: for each key, one sample that breaks that 
 | `oldWay` | how many times the part asked the platform's older copy command (web: `execCommand('copy')`) |
 | `sideways` | whether the page can be scrolled sideways |
 | `cutOff` | the words (of the button, the status or the field's name) that are not seen whole, and the field's text where it can't all be reached |
-| `smallTargets` | the names of the part's own things to press whose area that takes a press is smaller than 24 by 24 CSS pixels (or the platform's own unit) |
+| `smallTargets` | the names of the part's own things to press that do not meet WCAG 2.2, 2.5.8 (PP-4): the area that takes a press is smaller than 24 by 24 CSS pixels (or the platform's own unit) and none of the exceptions of 2.5.8 applies. For the spacing exception: a circle 24 across, centred on the thing's box, meets no other thing to press and no such circle of another small one |
 | `faint` | the words of the part whose contrast with what is behind them is below the one that WCAG 2.2 AA asks |
 | `ownColours` | the words of the part that are drawn in a colour that the theme did not name |
 | `parts` | which of the part names `button`, `status` and `field` the page can style the button, the status and the field by, from outside (on the web, `::part()`), in that order, for those that are shown |
@@ -393,8 +403,8 @@ line. The case names are short for `copy-button/part/<name>`.
 | writes twice for one press | `taken-out-before-the-answer` | `writes` |
 | writes twice for one press | `no-field-taken-away-after-the-press-still-counts` | `saidSeen` `events` |
 | writes twice for one press | `no-field-set-after-the-press-counts` | `saidSeen` `saidToAt` |
-| writes twice for one press | `a-field-made-a-password-field-after-the-press` | `writes` `saidSeen` |
-| writes twice for one press | `a-password-field-at-the-press-counts-after-it-changes` | `saidSeen` |
+| writes twice for one press | `a-field-made-a-password-field-after-the-press` | `writes` `saidSeen` `events` |
+| writes twice for one press | `a-password-field-at-the-press-counts-after-it-changes` | `saidSeen` `events` |
 | keeps the old words at the next press | `the-words-go-at-the-next-press` | `saidSeen` |
 | keeps the words when the focus leaves | `the-words-go-when-the-focus-leaves` | `saidSeen` |
 | keeps the words when the focus leaves | `no-field-words-go-when-the-focus-leaves` | `saidSeen` |
@@ -1002,6 +1012,20 @@ line. The case names are short for `copy-button/part/<name>`.
 | tells the old words after the language changes | `the-words-told-follow-the-language` | `saidToAt` |
 | reads empty-label as markup | `words-with-markup-of-nothing-to-copy` | `saidSeen` `noElement` |
 | reads failed-label as markup without a field | `words-with-markup-after-a-refusal-without-a-field` | `saidSeen` `noElement` |
+| puts the text into the event | `a-password-field-is-copied` | `events` |
+| puts a password into the event of a copy that worked | `a-password-field-is-copied` | `events` |
+| sends the event before the attempt | `a-field-made-a-password-field-after-the-press` | `events` |
+| sends the event before the attempt | `a-password-field-at-the-press-counts-after-it-changes` | `events` |
+| puts the text into the event | `a-field-made-a-password-field-after-the-press` | `events` |
+| puts the text into the event | `a-password-field-at-the-press-counts-after-it-changes` | `events` |
+| says ok when the copy failed | `a-field-made-a-password-field-after-the-press` | `events` |
+| says ok when the copy failed | `a-password-field-at-the-press-counts-after-it-changes` | `events` |
+| sends the event on the document itself, also once the part is out of the page | `the-page-is-told-of-a-copy` | `eventBubbles` |
+| sends the event on the document itself, also once the part is out of the page | `the-page-is-told-of-a-refusal` | `eventBubbles` |
+| sends the event on the document itself, also once the part is out of the page | `taken-out-before-the-answer` | `events` |
+| sends the event on the document itself, also once the part is out of the page | `taken-out-before-a-refusal` | `events` |
+| puts the text into the event after the field changed its kind | `a-field-made-a-password-field-after-the-press` | `events` |
+| puts the text into the event after the field changed its kind | `a-password-field-at-the-press-counts-after-it-changes` | `events` |
 
 ## Running them against an implementation
 
@@ -1019,7 +1043,7 @@ clipboard and what is seen need a real browser; elsewhere report those cases as 
 | CB-3 | `copied-and-said` `pressed-with-a-pointer` `pressed-with-space` `said-again-the-second-time` `the-words-go-at-the-next-press` `the-words-go-when-the-focus-leaves` `the-words-go-at-a-press-elsewhere` `no-clock-takes-the-words` `nothing-says-copied-before-the-answer` `copied-once-the-clipboard-answers` `the-older-answer-comes-last-and-is-a-refusal` `the-older-answer-comes-last-and-is-a-yes` `the-older-answer-comes-first` `an-older-refusal-shows-nothing-while-the-newer-is-out` `an-older-yes-leaves-the-standing-field` `the-words-go-when-the-value-attribute-changes` `the-field-goes-when-the-value-attribute-changes` `the-focus-stays-elsewhere-when-the-value-attribute-changes` `the-words-go-when-the-value-set-by-script-changes` `the-field-goes-when-the-value-set-by-script-changes` `the-focus-stays-elsewhere-when-the-value-set-by-script-changes` `the-words-go-when-from-changes` `the-field-goes-when-from-changes` `the-focus-stays-elsewhere-when-from-changes` `the-words-go-when-label-changes` `the-field-goes-when-label-changes` `the-focus-stays-elsewhere-when-label-changes` `the-same-value-set-again-keeps-the-words` `the-same-value-set-again-keeps-the-field` `the-same-from-and-label-set-again-keep-the-field` `a-yes-after-a-change-shows-nothing` `a-refusal-after-a-change-shows-nothing` `a-rewritten-element-leaves-the-words` `a-rewritten-element-leaves-the-field` `a-yes-after-a-value-set-by-script-shows-nothing` `a-refusal-after-from-changes-shows-nothing` `from-set-by-script` `label-set-by-script` `the-button-keeps-its-name-after-a-refusal` `the-button-keeps-its-name-after-an-empty-press` `no-clock-takes-the-field-or-its-words` | what the words mean; how urgently the words are said; a `value` attribute changed while a value set by script holds |
 | CB-4 | `refused-shows-the-text-in-a-field` `no-clipboard-shows-the-field` `refused-for-an-element-shows-the-field` `a-long-text-scrolls-inside-the-field` `refused-with-the-focus-nowhere` `the-focus-moved-before-the-refusal-stays` `a-second-refusal-puts-the-new-text-in-the-field` `a-later-press-that-works-takes-the-field-away` `a-later-press-without-focus-gives-the-focus-back` `the-failed-words-stay-while-the-field-stands` `the-failed-words-stay-at-a-press-elsewhere` `escape-takes-the-field` `escape-on-the-button-takes-the-field` `a-dialog-does-not-hear-escape` `a-popover-does-not-hear-escape` `a-drawer-does-not-hear-escape` `a-held-escape-counts-once` `a-second-escape-closes-the-dialog` `escape-without-a-field-is-left-alone` `an-empty-press-takes-the-field` `an-empty-press-without-focus-gives-the-focus-back` `escape-from-elsewhere-leaves-the-field` | a lone carriage return in the field, which may become a line break |
 | CB-5 | `the-page-is-told-of-a-copy` `the-page-is-told-of-a-refusal` `taken-out-before-the-answer` `taken-out-before-a-refusal` | |
-| CB-6 | `no-field-refused-says-only-that` `no-field-words-go-when-the-focus-leaves` `the-text-is-nowhere-before-a-press` `the-text-is-nowhere-after-a-copy` `the-text-is-nowhere-while-the-answer-is-out` `no-field-taken-away-after-the-press-still-counts` `no-field-set-after-the-press-counts` `no-field-set-while-the-field-stands-takes-it` `no-field-set-while-the-focus-is-elsewhere-leaves-it-there` `a-password-field-is-copied` `a-refused-password-shows-no-field` `a-field-made-a-password-field-after-the-press` `a-password-field-at-the-press-counts-after-it-changes` `no-field-set-by-script` | that the page does not call `no-field` protection: it is a text of the page, and a person reads it; whether the words are said again when `no-field` takes a standing field; a field made a password field while the part's field stands; `value` together with a `from` that names a password field |
+| CB-6 | `no-field-refused-says-only-that` `no-field-words-go-when-the-focus-leaves` `the-text-is-nowhere-before-a-press` `the-text-is-nowhere-after-a-copy` `the-text-is-nowhere-while-the-answer-is-out` `no-field-taken-away-after-the-press-still-counts` `no-field-set-after-the-press-counts` `no-field-set-while-the-field-stands-takes-it` `no-field-set-while-the-focus-is-elsewhere-leaves-it-there` `a-password-field-is-copied` `a-refused-password-shows-no-field` `a-field-made-a-password-field-after-the-press` `a-password-field-at-the-press-counts-after-it-changes` `no-field-set-by-script` | that the page does not call `no-field` protection: it is a text of the page, and a person reads it; whether the words are said again when `no-field` takes a standing field; a field made a password field while the part's field stands; the event of a copy that works after a field changes its kind (the cases that change the kind end in a refusal); `value` together with a `from` that names a password field |
 | CB-7 | `own-words-in-german` `own-words-of-a-refusal-in-german` `own-words-of-a-refusal-without-a-field-in-german` `own-words-of-nothing-to-copy-in-german` `copied-label-set` `failed-label-set` `failed-label-set-without-a-field` `empty-label-set` `field-label-set` `label-names-the-button` `label-changed-later` `label-taken-away` `the-language-changes-while-the-words-stand` `the-language-changes-while-the-field-stands` `set-words-stay-when-the-language-changes` `words-with-markup-on-the-button` `words-with-markup-after-a-copy` `words-with-markup-after-a-refusal` `copied-label-set-by-script` `failed-label-and-field-label-set-by-script` `empty-label-set-by-script` `the-words-told-follow-the-language` `words-with-markup-of-nothing-to-copy` `words-with-markup-after-a-refusal-without-a-field` | other languages than `en` and `de` |
 | CB-8 | `without-script-nothing-is-drawn` | that the text the page shows is still there to select: it is the page's own element |
 | PP-3 | `long-words-on-the-button` `long-words-after-a-press` `a-long-word-in-the-field` | that a page hides no word of the part: it is asked of the page |

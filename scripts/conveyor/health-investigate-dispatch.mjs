@@ -65,14 +65,14 @@ export const HEALTH_INVESTIGATE_READ_OPERATIONS = Object.freeze(['runner-activit
  *  `run.mjs#OPERATIONS`, so a new operation cannot silently become reachable. */
 export const NON_READ_OPERATIONS = Object.freeze([
   'resource-pool', // Shadow readout stays outside the investigator's allowed command surface.
-  'ai-routing', 'capacity-calendar', 'brief-mode', 'land-human-only', 'mq-requeue-timed-out', 'manual-daemon-pass', 'delivery-flow',
+  'ai-routing', 'capacity-calendar', 'land-human-only', 'mq-requeue-timed-out', 'manual-daemon-pass', 'delivery-flow',
   'operator-override-show', 'operator-override-set', 'operator-override-clear',
   'review-pr', 'review-prep', 'record-verdict', 'verify', 'pr-size', 'mutation-check', 'revert-red-check', 'gap-sweep-status', 'clear-stuck-session',
   'resolve', 'close-items', 'reopen-items', 'scaffold', 'file-item', 'file-held-cards', 'suggest-next', 'pr-status', 'land-advance', 'pr-reconcile', 'pr-ownership', 'pr-sweep',
-  'agent-activity', 'item-activity', 'daemon-status', 'heavy-queue', 'host-capacity', 'delivery-capacity','review-seat-caps', 'gate-health', 'telemetry-summary',
-  'graduation-progress-report', 'graduate-chain', 'judge-sweep-facts', 'route-pr-outcome', 'dispatch-lane', 'claim', 'open-pr', 'explore', 'stage-pr-view',
+  'agent-activity', 'item-activity', 'daemon-status', 'heavy-queue', 'delivery-capacity','review-seat-caps', 'gate-health', 'telemetry-summary',
+  'graduation-progress-report', 'judge-sweep-facts', 'route-pr-outcome', 'dispatch-lane', 'claim', 'open-pr', 'explore', 'stage-pr-view',
   'docket-refresh', 'restart-runner', 'priority-sync', 'live-state', 'live-work', 'sessions', 'record-referral-ruling', 'extend-rounds',
-  'free-scope', 'operator-session-bootstrap', 'maintenance', 'perf-snapshot', 'pre-pr-check', 'resource-status', 'worker-capacity', 'prototype-load', 'codex-audit',
+  'free-scope', 'operator-session-bootstrap', 'maintenance', 'perf-snapshot', 'pre-pr-check', 'prototype-load', 'codex-audit',
   'unpark', 'retry-prepare', 'rearm', 'refresh', 'grant-rounds', 'clear-claim', 'ci-heal-reset', 'routing-override', 'update-branch', 'fix-hold-release',
   'urgent-verify', 'urgent-sweep', 'build-priority-set', 'daemon-host-gate-dryrun',
 ]);

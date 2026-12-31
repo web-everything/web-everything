@@ -1,7 +1,7 @@
 {
   "id": "customtextnodeparser",
   "name": "CustomTextNodeParser",
-  "status": "active",
+  "status": "experimental",
   "type": "Global",
   "summary": "Abstract base class for text node parsers that detect expression syntax and split text into static and expression segments.",
   "projects": [

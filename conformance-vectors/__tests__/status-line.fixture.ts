@@ -60,8 +60,19 @@ export const samples = [
   'does not begin anew when it has said nothing', 'says the text whenever say is taken away',
   'says the new words at a new key', 'counts only the uses since the line came',
   'misses a dialog that another part opened',
+  // LS-10: the tone and its sign
+  'marks a tone by colour alone', 'draws the same sign for every tone', 'gives a line without a tone the neutral sign',
+  'tells the sign to assistive technology', 'keeps the sign when the tone is taken away', 'does not follow a changed tone',
+  'takes an unknown tone for neutral', 'keeps the sign at an unknown tone', 'does not warn about an unknown tone',
+  'warns about every tone', 'warns about the first unknown tone word only', 'draws a sign on an empty line',
+  'says the words again at a changed tone', 'says a changed tone with a second voice',
+  'takes back waiting words at a changed tone', 'says waiting words at once at a changed tone',
+  'says the words of a new line with another tone',
 ] as const;
 export type Sample = (typeof samples)[number];
+
+/** The tone words that the parts share; each has a sign of its own. */
+const TONES = ['neutral', 'info', 'success', 'warning', 'error'];
 
 type Attributes = Record<string, string | boolean | null>;
 type Spec = { id: string; attributes: Attributes; inside?: string; in?: 'dialog'; around?: string; properties?: Attributes };
@@ -92,8 +103,12 @@ type Line = {
   waiting: Waiting[];
   /** What `say` was when last read, for a faulty part that keeps it. */
   keptSay?: string;
+  /** The tone that the line began with, and the last one that it knew. */
+  firstTone?: string | boolean | null;
+  lastTone?: string;
+  /** Whether the developer was told about a tone word of this line. */
 };
-type Kept = { had: string; told: string; waiting: Waiting[] };
+type Kept = { had: string; told: string; waiting: Waiting[]; tone?: string };
 type Region = { name: string; made: number; dialog: boolean; queue: { words: string; line: string; at: number; lang: string | null }[]; first?: boolean;
   /** The language mark that the region carries. */
   mark?: string | null;
@@ -118,6 +133,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
   let modal: boolean | null = null;
   let byPart = false;
   let warned = false;
+  /** The unknown tone words that the developer was told of, each once. */
+  const tonesTold = new Set<string>();
+  const warn = () => {
+    warned = true;
+  };
   let made = 0;
   let lastSaid = -1_000_000;
   const lines: Line[] = [];
@@ -162,6 +182,37 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
     return is('sends an empty language') ? '' : undefined;
   };
   const lineOf = (id: string) => lines.find((l) => l.id === id);
+
+  /** The tone of the line, as one of the shared words; empty: none. */
+  const toneOf = (l: Line): string => (TONES.includes(l.attributes.tone as string) ? (l.attributes.tone as string) : '');
+  /** A tone word was written to the line: a right part remembers it, and tells the developer of one it does not know. */
+  const toneWritten = (l: Line) => {
+    const word = l.attributes.tone;
+    if (toneOf(l)) l.lastTone = toneOf(l);
+    if (typeof word !== 'string') return;
+    if (is('warns about every tone')) {
+      if (!toneOf(l)) tonesTold.add(word);
+      return warn();
+    }
+    if (toneOf(l) || is('does not warn about an unknown tone')) return;
+    if (tonesTold.size && is('warns about the first unknown tone word only')) return;
+    tonesTold.add(word);
+    warn();
+  };
+  /** The tone whose sign is drawn beside the words; `other`: a sign of no tone; empty: none. */
+  const signOf = (l: Line): string => {
+    if (!scripted || (seenOf(l) === '' && !is('draws a sign on an empty line'))) return '';
+    const word = is('does not follow a changed tone') ? l.firstTone : l.attributes.tone;
+    let sign = '';
+    if (TONES.includes(word as string)) sign = word as string;
+    else if (word === undefined || word === null) {
+      if (is('keeps the sign when the tone is taken away')) sign = l.lastTone ?? '';
+      else if (is('gives a line without a tone the neutral sign')) sign = 'neutral';
+    } else if (is('takes an unknown tone for neutral')) sign = 'neutral';
+    else if (is('keeps the sign at an unknown tone')) sign = l.lastTone ?? '';
+    if (is('marks a tone by colour alone')) return '';
+    return sign && is('draws the same sign for every tone') ? 'other' : sign;
+  };
 
   const readAsMarkup = (words: string) => words.split('<')
     .map((piece, i) => (i === 0 ? piece : piece.slice(piece.indexOf('>') + 1))).join('');
@@ -307,7 +358,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
   const keep = (l: Line) => {
     if (l.key === undefined) return;
     kept.delete(l.key);
-    kept.set(l.key, { had: l.had, told: l.told, waiting: l.waiting, at: now });
+    kept.set(l.key, { had: l.had, told: l.told, waiting: l.waiting, tone: toneOf(l), at: now });
     trim();
   };
   const trim = () => {
@@ -357,8 +408,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
     const l: Line = {
       id: spec.id, attributes, born: now, inside: spec.inside, dialog: spec.in === 'dialog',
       tag: `line-${spec.id}`, key: typeof given === 'string' && !is('does not read the key') ? given : undefined,
-      had: '', told: '', first: '', around: spec.around, text: '', waiting: [],
+      had: '', told: '', first: '', around: spec.around, text: '', waiting: [], firstTone: attributes.tone,
     };
+    toneWritten(l);
     if (!hadLine && !heard && !is('takes the reader for at rest when the first line comes')) used = now;
     hadLine = true;
     lines.push(l);
@@ -369,7 +421,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
   /** A new line takes over what its key had; this is done when the turn ends. */
   const begin = (l: Line, rekeyed = false) => {
     if (l.key !== undefined && lines.some((o) => o !== l && !fresh.includes(o) && o.key === l.key)) {
-      if (!is('does not tell of two lines with one key')) warned = true;
+      if (!is('does not tell of two lines with one key')) warn();
       if (is('lets the second line of a key count')) kept.delete(l.key);
       else l.key = undefined;
     }
@@ -392,6 +444,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
       }
       if (l.told !== l.had && !is('says nothing for a new line with a known key')) want(l, l.had);
       else if (is('says the same text again') && l.had) wantAgain(l, l.had);
+      else if (is('says the words of a new line with another tone') && before.tone !== toneOf(l) && l.had) wantAgain(l, l.had);
     } else if (rekeyed && l.had !== last && is('says the new words at a new key')) {
       wantAgain(l, l.had);
     } else if (is('says the first text') || (has(l, 'say-first') && !is('does not read say-first'))) {
@@ -410,7 +463,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
       const given = l.attributes.key;
       const next = typeof given === 'string' && !is('does not read the key') ? given : undefined;
       if (next !== l.key && l.had !== undefined && given !== undefined && !is('does not read a changed key')) {
-        if (is('tells of two lines while rows change places') && lines.some((o) => o !== l && o.key === next)) warned = true;
+        if (is('tells of two lines while rows change places') && lines.some((o) => o !== l && o.key === next)) warn();
         l.key = next;
         l.waiting = [];
         l.dirty = undefined;
@@ -467,6 +520,25 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
     keep(l);
   };
 
+  /** What a faulty part does with the words when the tone changes; a right one does nothing. */
+  const toneChanged = (l: Line) => {
+    if (is('says the words again at a changed tone')) wantAgain(l, voice(l));
+    if (is('says a changed tone with a second voice')) write(voice(l), 'own', false, langOf(l));
+    if (is('takes back waiting words at a changed tone')) {
+      l.waiting = [];
+      for (const region of regions) region.queue = region.queue.filter((q) => q.line !== l.tag);
+      sharedQueue = sharedQueue.filter((m) => m.tag !== l.tag);
+    }
+    if (is('says waiting words at once at a changed tone')) {
+      const out = l.waiting;
+      l.waiting = [];
+      for (const w of out) {
+        l.told = w.words;
+        send(l, w.words);
+      }
+    }
+  };
+
   const apply = (s: Step) => {
     if (s.do === 'set') {
       if (!is(`takes no ${s.property} that a script sets` as Sample)) {
@@ -476,6 +548,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
       const l = lineOf(s.on!);
       if (!l) return;
       const before = { say: sayOf(l) };
+      const toneBefore = l.attributes.tone ?? null;
       if (s.do === 'change') {
         for (const [name, value] of Object.entries(s.attributes!)) {
           if (name === 'keep-room' && value === null && is('keeps the room when keep-room is taken away')) continue;
@@ -493,6 +566,10 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
         sayTouched: (l.dirty?.sayTouched ?? false) || (s.attributes !== undefined && 'say' in s.attributes),
       };
       if (s.attributes && 'lang' in s.attributes && is('says the words again at a changed language')) wantAgain(l, voice(l));
+      if (s.attributes && 'tone' in s.attributes) {
+        toneWritten(l);
+        if ((l.attributes.tone ?? null) !== toneBefore) toneChanged(l);
+      }
     } else if (s.do === 'together') {
       for (const inner of s.steps!) {
         apply(inner);
@@ -523,7 +600,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
       const added = connect(s.line!);
       if (at < 0) return;
       if (is('tells of two lines while one replaces the other') && s.order === 'new-first' && added.key !== undefined) {
-        warned = true;
+        warn();
       }
       lines.splice(at, 1);
     } else if (s.do === 'otherKeys') {
@@ -562,6 +639,11 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
     emptyFirst: () => regions.filter((r) => r.first !== undefined).map((r) => r.first),
     unheard: () => [...unheard],
     warned: () => warned,
+    tonesTold: () => [...tonesTold],
+    sign: () => lines.map(signOf),
+    signsApart: () => lines.every((a) => lines.every((b) => toneOf(a) === toneOf(b) || signOf(a) !== signOf(b))),
+    told: () => lines.map((l) => (signOf(l) && is('tells the sign to assistive technology')
+      ? `${signOf(l)} ${seenOf(l)}` : seenOf(l))),
     noElement: () => (((vector.expect as Record<string, unknown>).noElement ?? []) as string[])
       .filter((tag) => !madeEver.has(tag)),
     sideways: () => long() && is('lets a long word push the page sideways'),

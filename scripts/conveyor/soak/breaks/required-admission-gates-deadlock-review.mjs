@@ -29,7 +29,7 @@ export default {
       if (scenario === 'wrong head') evidence.job.head_sha = 'b'.repeat(40);
       if (scenario === 'unreadable job') evidence.job = null;
       if (scenario === 'other failed step') evidence.job.steps[0].conclusion = 'failure';
-      const pr = { number: 7106, state: 'OPEN', headRefOid: HEAD, headRefName: 'lane/soak-admission',
+      const pr = { number: 7106, state: 'OPEN', requestOwner: 'ours', headRefOid: HEAD, headRefName: 'lane/soak-admission',
         rowsComplete: true, rowsHead: HEAD,
         files: [{ path: '.github/workflows/merge-gate.yml' }],
         mergeStateStatus: 'CLEAN', labels: [{ name: 'review:pending' }], comments: [],

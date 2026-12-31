@@ -81,7 +81,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { SELECTION_FLAG, pinnedMergeBase, decideLocalSelection, referencedTestNeedles, LOCAL_FULL_SUITE_TRIGGERS, findLastGreenAncestor, decideSinceLastGreen } from '../readiness/test-selection.mjs';
 import { isPolicyCorePath } from './gate-config.mjs';
 import { isAllowlistedLitterPath } from './lane-litter.mjs';
-import { isCardOnlyDiff, isCardPath, isDocsPath } from '../ci-card-only.mjs';
+import { isAgentDocsPath, isCardOnlyDiff, isCardPath, isDocsPath } from '../ci-card-only.mjs';
 import { queueLaneOf } from '../readiness/heavy-queue-projection.mjs';
 import { scanCommands } from './repo-scan-tests.mjs';
 import { buildReverseImportGraph, selectRelatedTests, isVitestTestFile, testDepths } from './related-test-selection.mjs';
@@ -1389,5 +1389,5 @@ export function formatVerifyPhases(phases) {
 
 /** A path whose change carries no code: a `.md` under backlog/ (card) or docs/ ONLY — never a root `README.md`. */
 function isCarriedDocPath(f) {
-  return (isCardPath(f) || isDocsPath(f)) && /^(?:backlog|docs)\/.+\.md$/.test(f);
+  return !isAgentDocsPath(f) && (isCardPath(f) || isDocsPath(f)) && /^(?:backlog|docs)\/.+\.md$/.test(f);
 }

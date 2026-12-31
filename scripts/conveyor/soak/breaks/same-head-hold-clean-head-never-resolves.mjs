@@ -29,7 +29,7 @@ const advisory = { author: { login: 'web-everything' }, createdAt: '2026-11-18T1
   body: ['**⚠️ THIS IS AN ADVISORY REVIEW, NOT A RECORDED VERDICT.**','**Verdict:** accept',
     'Net basis: \u0060' + base + '..' + head + '\u0060', '**Advisory outcome:** \u0060accept\u0060'].join('\\n') };
 const scenario = comments => {
-  const pr = { number: 7012, state: 'OPEN', isDraft: false, baseRefName: 'main', headRefName: 'lane/clean-head',
+  const pr = { number: 7012, state: 'OPEN', isDraft: false, requestOwner: 'ours', baseRefName: 'main', headRefName: 'lane/clean-head',
     headRefOid: head, body: '', createdAt: '2026-11-18T11:00:00Z',
     labels: [{ name: 'review:human' }, { name: 'advisory:accepted' }], comments,
     mergeStateStatus: 'CLEAN', statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] };

@@ -1,4 +1,4 @@
-import { beforeEach, afterEach, afterAll, expect } from 'vitest';
+import { beforeEach, afterEach, afterAll, expect, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import os, { tmpdir } from 'node:os';
@@ -159,6 +159,12 @@ if (hermetic) {
     fixtureRootKeys.push(key);
   }
 }
+
+// "Whose request is this?" for suites about something else: their made-up requests are ours. The program itself
+// holds a request nobody answered for. A suite about that answer opts out with `vi.unmock` of both modules.
+vi.mock('./scripts/lib/request-owner-io.mjs', () => import('./scripts/lib/__tests__/helpers/owner-answers.mjs'));
+vi.mock('./scripts/lib/our-account.mjs', async (original) =>
+  (await import('./scripts/lib/__tests__/helpers/owner-answers.mjs')).forFixtureRows(await original<any>()));
 
 process.env.WE_UNDER_TEST = '1';
 // Capacity is unknown by default, independent of host usage and shipped operator readings.

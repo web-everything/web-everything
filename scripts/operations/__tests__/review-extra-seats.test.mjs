@@ -1501,6 +1501,7 @@ describe('#4194 review-job — the seats run AFTER the arc, and can never change
       newActorId: () => 'actor',
       readPrevCompletion: () => null,
       report: (f) => calls.push(['report', f.status]),
+      readRequestOwner: () => 'ours',
       claim: () => { calls.push(['claim']); return { ok: true }; },
       updateRecord: () => calls.push(['update']),
       unclaim: () => calls.push(['unclaim']),
@@ -2151,6 +2152,8 @@ describe('seat answer extraction — realistic provider replies, fail closed', (
       const expected = { summary: 'Real finding', category: VALID_SEAT_FINDING.category, impactIfUnfixed: 'broken', failure_scenario: VALID_SEAT_FINDING.failure_scenario };
       if (key === 'line' ? value > 0 : value) expected[key] = value;
       else delete expected[key];
+      // A red-team "no" needs a class and a basis; this finding has neither. One left with no category says so itself.
+      if (seat === 'red-team' && expected.category) expected.couldBeSecurity = true;
       const text = answer({ [seat]: { verdict: 'changes', findings: [finding] } });
       expect(parseSeatAnswer(text, [{ key: seat, lens: seat }])[seat]).toEqual({ ok: true, verdict: 'changes', findings: [expected] });
     }
@@ -2183,8 +2186,10 @@ describe('seat answer extraction — realistic provider replies, fail closed', (
       { summary: 'Another finding', category: 'failing-input', file: null, line: null, impactIfUnfixed: 'cosmetic', failure_scenario: 'Another concrete failure.' },
     ];
     const text = answer({ 'red-team': { verdict: 'changes', findings } });
+    // Without a class and a basis neither finding is a "no" about security.
     expect(parseSeatAnswer(text, seats)['red-team']).toEqual({ ok: true, verdict: 'changes', findings: [
-      findings[0], { summary: 'Another finding', category: 'failing-input', impactIfUnfixed: 'cosmetic', failure_scenario: 'Another concrete failure.' },
+      { ...findings[0], couldBeSecurity: true },
+      { summary: 'Another finding', category: 'failing-input', impactIfUnfixed: 'cosmetic', failure_scenario: 'Another concrete failure.', couldBeSecurity: true },
     ] });
   });
   it('does not recover an embedded fake answer inside an incomplete string', () => {

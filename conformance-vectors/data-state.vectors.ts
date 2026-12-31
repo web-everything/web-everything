@@ -9,7 +9,7 @@ const contract = '@webeverything/data-state';
 type Attributes = Record<string, string | boolean | null>;
 type Line = { id: string; attributes: Attributes; inside?: string };
 type Thing = { id: string; kind: 'table' | 'panel' | 'group' | 'text'; description?: string };
-type Page = { lang?: string; things?: Thing[]; room?: 'narrow'; script?: 'not run'; redrawAtLate?: number };
+type Page = { lang?: string; zone?: string; things?: Thing[]; room?: 'narrow'; script?: 'not run'; redrawAtLate?: number };
 
 /** The page's clock at the start of every case. */
 const start = Date.parse('2026-12-30T12:00:00Z');
@@ -36,6 +36,9 @@ const add = (thing: Thing): ConformanceStep => ({ do: 'add', thing });
 const read = (...of: string[]): ConformanceStep => ({ do: 'read', of });
 /** The page sets the property `state` to no value. */
 const unset = (value: 'null' | 'undefined'): ConformanceStep => ({ do: 'set', on: 'one', property: 'state', value });
+/** The page sets the property `used` or `of` of a line to no value. */
+const noCount = (name: 'used' | 'of', value: 'null' | 'undefined', on = 'one'): ConformanceStep => (
+  { do: 'set', on, property: name, value });
 /** A moment that lies `seconds` after the start of the case. */
 const after = (seconds: number) => before(-seconds);
 /** The page sets a property of the line. */
@@ -55,6 +58,8 @@ const late = own('late');
 const unread = own('unread');
 const part = own('part');
 const unknown = own('age-unknown');
+/** The exact time of a moment: the time alone, with the day, or with the day and the year. */
+const exact = (at: string, shown: 'time' | 'day' | 'year' = 'time') => ({ own: 'exact', at, shown });
 const by = (words: unknown[], id = 'one') => ({ line: id, words });
 const described = (...things: [string, ...unknown[]][]) => things.map(([id, ...parts]) => ({ id, by: parts }));
 const event = (id = 'one') => ({ line: id, detail: null, bubbles: true });
@@ -71,6 +76,23 @@ const one = (id: string, steps: ConformanceStep[], expect: Record<string, unknow
 };
 
 const why = 'Some records stay on your computer';
+/** The page's words for what is counted. */
+const what = 'logs read';
+const unsettled = own('unsettled');
+/** One line that describes the table, and what the table is then described by. */
+const onTable = (attributes: Attributes, more: Page = {}) => solo({ ...attributes, for: 'orders' }, { things: [table], ...more });
+const describes = (...words: unknown[]) => described(['orders', by(words)]);
+const describesFirst = (...words: unknown[]) => described(['orders', by(words, 's0')]);
+/** A line for each of the seven states, each with the tone and the page's sentence. */
+const states = ['whole', 'part', 'unsettled', 'empty', 'unread', 'withheld', 'reading'];
+const everyState = (tone: string) => render(
+  states.map((state, i) => line({ state, tone, why, ...(state === 'part' ? { used: '3', of: '9' } : {}), ...(i === 0 ? { for: 'orders' } : {}) }, `s${i}`)),
+  { things: [table] },
+);
+const everySeen = [
+  [page(why)], [count(3, 9), page(why)], [unsettled, page(why)], [own('empty'), page(why)], [unread, page(why)],
+  [own('withheld'), page(why)], [own('reading'), page(why)],
+];
 const longWord = 'Pneumonoultramicroscopicsilicovolcanoconiosisandthensomemorelettersthatneverbreakanywhere';
 const longWhy = `${'Some of these records stay on your computer and are not sent here. '.repeat(4)}${longWord}`;
 const ids = Array.from({ length: 20 }, (_, i) => `n${String(i + 1).padStart(2, '0')}`);
@@ -179,13 +201,13 @@ export const dataStateSuite: ConformanceVectorSuite = {
       seen: [[]], warned: false,
     }),
     one('whole-with-more-used-than-there-are-stays-whole', [solo({ state: 'whole', used: '40', of: '36' })], {
-      seen: [[]], warned: false,
+      seen: [[]], warned: true,
     }),
     one('whole-with-one-count-alone-tells-nothing', [
       render([line({ state: 'whole', used: '18' }), line({ state: 'whole', of: '36' }, 'two')]),
     ], { seen: [[], []], warned: false }),
     one('whole-with-a-count-that-cannot-be-read-stays-whole', [solo({ state: 'whole', used: 'many', of: '36' })], {
-      seen: [[]], warned: false,
+      seen: [[]], warned: true,
     }),
     one('whole-taken-away-from-counts-is-part', [
       solo({ state: 'whole', used: '36', of: '36' }), read('seen'), change({ state: null }),
@@ -668,6 +690,9 @@ export const dataStateSuite: ConformanceVectorSuite = {
     }),
 
     // DS-7, again: a sign of life makes it fresh, so it can be late once more.
+    one('late-and-fresh-again-in-one-turn', [
+      solo({ 'as-of': before(62), 'late-after': '300' }), together(change({ 'as-of': before(420) }), change({ 'as-of': before(5) })),
+    ], { seen: [[asOfNow]], events: [] }),
     one('a-sign-of-life-lets-it-be-late-again', [
       solo({ 'as-of': before(10900), 'heard-at': before(750), 'late-after': '600' }), read('events'),
       change({ 'heard-at': before(5) }), pass(600000),
@@ -683,16 +708,225 @@ export const dataStateSuite: ConformanceVectorSuite = {
       render([line({ state: 'unread' }, 'one', 'Read at 11:53')]),
     ], { seen: [[unread]], told: [[unread]] }),
 
+    // DS-1: what is counted. Each case also asks what the described thing gets (DS-5).
+    one('what-stands-behind-the-counts', [onTable({ state: 'part', used: '3', of: '9', what })], {
+      seen: [[count(3, 9), page(what)]], described: describes(count(3, 9), page(what)), warned: false,
+    }),
+    one('what-comes-before-late-the-age-and-why', [
+      onTable({ state: 'part', used: '3', of: '9', what, why, 'as-of': before(420), 'late-after': '300' }),
+    ], {
+      seen: [[count(3, 9), page(what), late, asOf(7, 'minute'), page(why)]],
+      described: describes(count(3, 9), page(what), late, asOf(7, 'minute'), page(why)),
+    }),
+    one('what-without-counts-is-not-shown', [onTable({ state: 'part', what })], {
+      seen: [[part]], described: describes(part), warned: true,
+    }),
+    one('what-with-used-alone-is-not-shown', [onTable({ state: 'part', used: '3', what })], {
+      seen: [[part]], described: describes(part), warned: true,
+    }),
+    one('what-says-nothing-in-other-states', [
+      render([
+        line({ state: 'whole', used: '9', of: '9', what, for: 'orders' }), line({ state: 'empty', used: '3', of: '9', what }, 'two'),
+        line({ state: 'unread', used: '3', of: '9', what }, 'three'), line({ state: 'withheld', used: '3', of: '9', what }, 'four'),
+        line({ state: 'reading', used: '3', of: '9', what }, 'five'),
+      ], { things: [table] }),
+    ], {
+      seen: [[], [own('empty')], [unread], [own('withheld')], [own('reading')]], described: described(['orders']),
+    }),
+    one('what-is-text', [onTable({ state: 'part', used: '3', of: '9', what: '<b>logs</b> read' })], {
+      seen: [[count(3, 9), page('<b>logs</b> read')]], described: describes(count(3, 9), page('<b>logs</b> read')),
+      noElement: ['b', 'i'],
+    }),
+    one('what-in-the-short-form', [onTable({ state: 'part', used: '3', of: '9', what, why, short: true })], {
+      seen: [[count(3, 9), page(what)]], mark: [1], told: [[count(3, 9), page(what), page(why)]],
+      described: describes(count(3, 9), page(what), page(why)),
+    }),
+    one('what-with-whole-and-fewer-used', [onTable({ state: 'whole', used: '3', of: '9', what })], {
+      seen: [[count(3, 9), page(what)]], described: describes(count(3, 9), page(what)), warned: true,
+    }),
+    one('what-taken-away', [
+      onTable({ state: 'part', used: '3', of: '9', what }), read('seen', 'described'), change({ what: null }),
+    ], {
+      readings: [{ seen: [[count(3, 9), page(what)]], described: describes(count(3, 9), page(what)) }],
+      seen: [[count(3, 9)]], described: describes(count(3, 9)),
+    }),
+    one('what-in-german', [onTable({ state: 'part', used: '3', of: '9', what: 'Protokolle gelesen' }, { lang: 'de' })], {
+      seen: [[count(3, 9), page('Protokolle gelesen')]], described: describes(count(3, 9), page('Protokolle gelesen')),
+    }),
+
+    // DS-1: all there, not yet checked.
+    one('unsettled-says-that-it-can-still-change', [onTable({ state: 'unsettled' })], {
+      seen: [[unsettled]], described: describes(unsettled), tone: ['neutral'], takesRoom: [true], warned: false,
+    }),
+    one('unsettled-is-never-alike', [
+      render([
+        line({ state: 'unsettled', for: 'orders' }), line({ state: 'part' }, 'two'), line({ state: 'reading' }, 'three'),
+        line({ state: 'unread' }, 'four'),
+      ], { things: [table] }),
+    ], {
+      seen: [[unsettled], [part], [own('reading')], [unread]], alike: [], described: describes(unsettled),
+    }),
+    one('unsettled-with-why', [onTable({ state: 'unsettled', why })], {
+      seen: [[unsettled, page(why)]], described: describes(unsettled, page(why)), warned: false,
+    }),
+    one('unsettled-with-equal-counts', [onTable({ state: 'unsettled', used: '9', of: '9', what })], {
+      seen: [[unsettled]], digits: [''], described: describes(unsettled), warned: false, contradictions: 0,
+    }),
+    one('unsettled-with-more-used-than-there-are', [onTable({ state: 'unsettled', used: '10', of: '9' })], {
+      seen: [[unsettled]], digits: [''], described: describes(unsettled), warned: true,
+    }),
+    one('unsettled-with-a-count-that-cannot-be-read', [onTable({ state: 'unsettled', used: 'many', of: '9' })], {
+      seen: [[unsettled]], described: describes(unsettled), warned: true,
+    }),
+    one('unsettled-with-fewer-used-is-part', [onTable({ state: 'unsettled', used: '3', of: '9', what })], {
+      seen: [[count(3, 9), page(what)]], described: describes(count(3, 9), page(what)), tone: ['neutral'],
+      warned: true, contradictions: 1,
+    }),
+    one('unsettled-again-when-the-counts-agree', [
+      onTable({ state: 'unsettled', used: '3', of: '9' }), read('seen', 'contradictions'), change({ used: '9' }),
+    ], {
+      readings: [{ seen: [[count(3, 9)]], contradictions: 1 }], seen: [[unsettled]], described: describes(unsettled),
+      contradictions: 1,
+    }),
+    one('unsettled-and-late', [onTable({ state: 'unsettled', 'as-of': before(420), 'late-after': '300' })], {
+      seen: [[unsettled, late, asOf(7, 'minute')]], described: describes(unsettled, late, asOf(7, 'minute')),
+      tone: ['neutral'],
+    }),
+    one('unsettled-asks-for-an-age-at-a-limit', [onTable({ state: 'unsettled', 'late-after': '300' })], {
+      seen: [[unsettled, unknown]], described: describes(unsettled, unknown), tone: ['warning'], warned: true,
+    }),
+    one('unsettled-in-the-short-form', [onTable({ state: 'unsettled', why, short: true })], {
+      seen: [[brief('unsettled')]], mark: [1], told: [[unsettled, page(why)]], described: describes(unsettled, page(why)),
+    }),
+    one('unsettled-and-late-in-the-short-form', [
+      onTable({ state: 'unsettled', 'as-of': before(420), 'late-after': '300', short: true }),
+    ], {
+      seen: [[brief('unsettled'), brief('late')]], told: [[unsettled, late, asOf(7, 'minute')]],
+      described: describes(unsettled, late, asOf(7, 'minute')),
+    }),
+    one('unsettled-in-german', [onTable({ state: 'unsettled' }, { lang: 'de' })], {
+      seen: [[unsettled]], described: describes(unsettled),
+    }),
+
+    // DS-8: a tone that the page gives.
+    one('tone-warning-on-every-state', [everyState('warning')], {
+      seen: everySeen, tone: Array(7).fill('warning'), toneWithoutColour: Array(7).fill('warning'),
+      described: describesFirst(page(why)), warned: false,
+    }),
+    one('tone-error-on-every-state', [everyState('error')], {
+      seen: everySeen, tone: Array(7).fill('error'), toneWithoutColour: Array(7).fill('error'),
+      described: describesFirst(page(why)), warned: false,
+    }),
+    one('a-weaker-tone-on-unread', [
+      render([
+        line({ state: 'unread', tone: 'neutral', why, for: 'orders' }), line({ state: 'unread', tone: 'info', why }, 'two'),
+        line({ state: 'unread', tone: 'success', why }, 'three'),
+      ], { things: [table] }),
+    ], {
+      tone: ['warning', 'warning', 'warning'], toneWithoutColour: ['warning', 'warning', 'warning'],
+      described: describes(unread, page(why)), warned: false,
+    }),
+    one('a-weaker-tone-on-a-very-late-line', [
+      onTable({ 'as-of': before(420), 'late-after': '300', 'very-late-after': '400', tone: 'neutral', why }),
+    ], {
+      seen: [[late, asOf(7, 'minute'), page(why)]], tone: ['warning'],
+      described: describes(late, asOf(7, 'minute'), page(why)), warned: false,
+    }),
+    one('the-words-of-a-weaker-tone-change-nothing', [
+      render([
+        line({ state: 'part', used: '3', of: '9', tone: 'success', why, for: 'orders' }),
+        line({ state: 'part', used: '3', of: '9', tone: 'info' }, 'two'),
+      ], { things: [table] }),
+    ], {
+      tone: ['neutral', 'neutral'], described: describes(count(3, 9), page(why)), warned: false,
+    }),
+    one('a-warning-tone-on-a-late-line', [
+      onTable({ 'as-of': before(420), 'late-after': '300', tone: 'warning', why }),
+    ], {
+      seen: [[late, asOf(7, 'minute'), page(why)]], tone: ['warning'], toneWithoutColour: ['warning'],
+      described: describes(late, asOf(7, 'minute'), page(why)),
+    }),
+    one('an-error-tone-on-a-very-late-line', [
+      onTable({ 'as-of': before(420), 'late-after': '300', 'very-late-after': '400', tone: 'error', why }),
+    ], {
+      tone: ['error'], toneWithoutColour: ['error'], described: describes(late, asOf(7, 'minute'), page(why)),
+    }),
+    one('an-unknown-tone-word', [onTable({ state: 'part', used: '3', of: '9', tone: 'loud', why })], {
+      seen: [[count(3, 9), page(why)]], tone: ['neutral'], described: describes(count(3, 9), page(why)), warned: true,
+    }),
+    one('an-empty-tone', [onTable({ state: 'part', used: '3', of: '9', tone: '', why })], {
+      tone: ['neutral'], described: describes(count(3, 9), page(why)), warned: true,
+    }),
+    one('a-tone-without-why-gives-the-sign-alone', [onTable({ state: 'part', used: '3', of: '9', tone: 'error' })], {
+      seen: [[count(3, 9)]], tone: ['error'], toneWithoutColour: ['error'], told: [[own('error'), count(3, 9)]],
+      described: describes(own('error'), count(3, 9)), warned: true,
+    }),
+    one('a-warning-tone-beside-counts', [onTable({ state: 'part', used: '3', of: '9', tone: 'warning' })], {
+      seen: [[count(3, 9)]], tone: ['warning'], told: [[own('warning'), count(3, 9)]],
+      described: describes(own('warning'), count(3, 9)), warned: true,
+    }),
+    one('a-warning-tone-on-a-line-that-warns-by-itself', [onTable({ state: 'unread', tone: 'warning' })], {
+      seen: [[unread]], tone: ['warning'], told: [[unread]], described: describes(unread), warned: true,
+    }),
+    one('an-error-tone-on-a-line-that-warns-by-itself', [onTable({ state: 'unread', tone: 'error' })], {
+      seen: [[unread]], tone: ['error'], told: [[own('error'), unread]], described: describes(own('error'), unread),
+      warned: true,
+    }),
+    one('the-tone-word-in-the-short-form', [onTable({ state: 'unsettled', tone: 'warning', short: true })], {
+      seen: [[brief('unsettled')]], mark: [1], tone: ['warning'], told: [[own('warning'), unsettled]],
+      described: describes(own('warning'), unsettled), warned: true,
+    }),
+    one('a-tone-on-a-line-with-nothing-to-say', [onTable({ tone: 'warning' })], {
+      seen: [[]], takesRoom: [true], tone: ['warning'], toneWithoutColour: ['warning'],
+      told: [[own('warning')]], described: describes(own('warning')), warned: true,
+    }),
+    one('the-tone-word-in-german', [onTable({ tone: 'error' }, { lang: 'de' })], {
+      seen: [[]], takesRoom: [true], tone: ['error'], told: [[own('error')]], described: describes(own('error')),
+      warned: true,
+    }),
+    one('the-tone-word-goes-with-the-tone', [
+      onTable({ tone: 'error' }), read('takesRoom', 'told', 'described'), change({ tone: null }),
+    ], {
+      readings: [{ takesRoom: [true], told: [[own('error')]], described: describes(own('error')) }],
+      takesRoom: [false], tone: ['neutral'], told: [[]], described: described(['orders']), warned: true,
+    }),
+    one('the-tone-word-gives-way-to-why', [onTable({ tone: 'warning' }), read('told', 'described'), change({ why })], {
+      readings: [{ told: [[own('warning')]], described: describes(own('warning')) }],
+      seen: [[page(why)]], told: [[page(why)]], described: describes(page(why)), tone: ['warning'],
+    }),
+    one('tone-in-the-short-form', [onTable({ state: 'part', used: '3', of: '9', tone: 'error', why, short: true })], {
+      seen: [[count(3, 9)]], mark: [1], tone: ['error'], toneWithoutColour: ['error'], told: [[count(3, 9), page(why)]],
+      described: describes(count(3, 9), page(why)), warned: false,
+    }),
+    one('tone-in-the-short-form-without-why', [onTable({ tone: 'warning', short: true })], {
+      seen: [[]], mark: [1], tone: ['warning'], toneWithoutColour: ['warning'],
+      told: [[own('warning')]], described: describes(own('warning')), warned: true,
+    }),
+    one('tone-taken-away', [
+      onTable({ state: 'part', used: '3', of: '9', tone: 'error', why }), read('tone', 'described'), change({ tone: null }),
+    ], {
+      readings: [{ tone: ['error'], described: describes(count(3, 9), page(why)) }],
+      tone: ['neutral'], described: describes(count(3, 9), page(why)),
+    }),
+    one('the-properties-what-and-tone-are-set', [
+      onTable({ state: 'part', used: '3', of: '9' }), read('seen', 'tone'), property('what', what),
+      property('why', why), property('tone', 'error'),
+    ], {
+      readings: [{ seen: [[count(3, 9)]], tone: ['neutral'] }],
+      seen: [[count(3, 9), page(what), page(why)]], tone: ['error'],
+      described: describes(count(3, 9), page(what), page(why)),
+    }),
+
     // The properties: each is its attribute.
     one('the-properties-are-the-attributes', [
       solo({
-        state: 'part', used: '18', of: '36', 'as-of': before(242), 'heard-at': before(62), 'late-after': '600',
-        'very-late-after': '900', from: before(10), why, for: 'orders', short: true,
+        state: 'part', used: '18', of: '36', what, 'as-of': before(242), 'heard-at': before(62), 'late-after': '600',
+        'very-late-after': '900', from: before(10), why, tone: 'error', for: 'orders', short: true,
       }, { things: [table] }),
     ], {
       properties: [{
-        state: 'part', used: 18, of: 36, asOf: before(242), heardAt: before(62), lateAfter: 600, veryLateAfter: 900,
-        from: before(10), why, htmlFor: 'orders', short: true,
+        state: 'part', used: 18, of: 36, what, asOf: before(242), heardAt: before(62), lateAfter: 600,
+        veryLateAfter: 900, from: before(10), why, tone: 'error', htmlFor: 'orders', short: true,
       }],
     }),
     one('a-property-that-is-set-counts', [
@@ -714,6 +948,198 @@ export const dataStateSuite: ConformanceVectorSuite = {
         { seen: [[count(18, 36), asOf(3, 'minute'), page(why)]] },
       ],
       seen: [[count(18, 36)]], mark: [1],
+    }),
+
+    // DS-1: a part without counts that the page's sentence explains.
+    one('part-without-counts-with-why', [counts({ why })], { seen: [[part, page(why)]], warned: false }),
+    one('part-with-an-empty-why', [counts({ why: '' })], { seen: [[part]], warned: true }),
+    one('part-with-a-why-of-blanks', [counts({ why: '   ' })], { seen: [[part]], warned: true }),
+    one('part-with-used-alone-and-why', [counts({ used: '18', why })], { seen: [[part, page(why)]], warned: true }),
+    one('part-with-of-alone-and-why', [counts({ of: '36', why })], { seen: [[part, page(why)]], warned: true }),
+    one('part-with-a-count-that-cannot-be-read-and-why', [counts({ used: 'many', of: '36', why })], {
+      seen: [[part, page(why)]], warned: true,
+    }),
+    one('part-with-more-used-than-there-are-and-why', [counts({ used: '40', of: '36', why })], {
+      seen: [[part, page(why)]], warned: true,
+    }),
+    one('why-taken-away-from-a-part-without-counts', [
+      counts({ why }), read('seen', 'warned'), change({ why: null }),
+    ], { readings: [{ seen: [[part, page(why)]], warned: false }], seen: [[part]], warned: true }),
+    one('part-without-counts-with-why-in-the-short-form', [counts({ why, short: true })], {
+      seen: [[brief('part')]], mark: [1], told: [[part, page(why)]], warned: false,
+    }),
+
+    // DS-2: the exact time beside the age.
+    one('full-today-says-the-time', [solo({ 'as-of': before(7200), full: true })], {
+      seen: [[asOf(2, 'hour'), exact(before(7200))]], warned: false,
+    }),
+    one('full-on-another-day-says-the-day', [solo({ 'as-of': before(90000), full: true })], {
+      seen: [[asOf(1, 'day'), exact(before(90000), 'day')]],
+    }),
+    one('full-judges-today-in-the-readers-zone', [
+      solo({ 'as-of': before(7200), full: true }, { zone: 'Pacific/Auckland' }),
+    ], { seen: [[asOf(2, 'hour'), exact(before(7200), 'day')]] }),
+    one('full-says-the-year-counted-from-from', [
+      solo({ 'as-of': '2025-12-31T23:30:00Z', from: '2026-01-01T00:30:00Z', full: true }),
+    ], { seen: [[asOf(1, 'hour'), exact('2025-12-31T23:30:00Z', 'year')]], warned: false }),
+    one('full-with-from-judges-today-by-from', [
+      solo({ 'as-of': before(90240), from: before(90000), full: true }),
+    ], { seen: [[asOf(4, 'minute'), exact(before(90240))]] }),
+    one('full-beside-late', [old({ full: true })], {
+      seen: [[late, asOf(7, 'minute'), exact(before(420))]], events: [event()],
+    }),
+    one('full-stands-before-why', [counts({ used: '18', of: '36', 'as-of': before(242), full: true, why })], {
+      seen: [[count(18, 36), asOf(4, 'minute'), exact(before(242)), page(why)]],
+    }),
+    one('full-moves-with-a-new-as-of', [
+      solo({ 'as-of': before(242), full: true }), read('seen'), change({ 'as-of': before(7200) }),
+    ], {
+      readings: [{ seen: [[asOf(4, 'minute'), exact(before(242))]] }], seen: [[asOf(2, 'hour'), exact(before(7200))]],
+    }),
+    one('full-gets-the-day-when-midnight-passes', [
+      solo({ 'as-of': before(240), full: true }, { zone: 'Pacific/Guadalcanal' }), read('seen'), pass(3600000),
+    ], {
+      readings: [{ seen: [[asOf(4, 'minute'), exact(before(240))]] }],
+      seen: [[asOf(1, 'hour'), exact(before(240), 'day')]],
+    }),
+    one('full-taken-away', [solo({ 'as-of': before(242), full: true }), read('seen'), change({ full: null })], {
+      readings: [{ seen: [[asOf(4, 'minute'), exact(before(242))]] }], seen: [[asOf(4, 'minute')]],
+    }),
+    one('full-without-as-of-adds-nothing', [counts({ used: '18', of: '36', full: true })], {
+      seen: [[count(18, 36)]], warned: false,
+    }),
+    one('full-with-heard-at-alone-adds-nothing', [
+      solo({ 'heard-at': before(750), 'late-after': '600', full: true }),
+    ], { seen: [[late, heard(12, 'minute')]] }),
+    one('full-leaves-the-time-of-heard-at-relative', [
+      solo({ 'as-of': before(10900), 'heard-at': before(750), 'late-after': '600', full: true }),
+    ], { seen: [[late, heard(12, 'minute'), asOf(3, 'hour'), exact(before(10900))]] }),
+    one('full-with-an-empty-as-of-adds-nothing', [solo({ 'as-of': '', full: true })], {
+      seen: [[unknown]], warned: true,
+    }),
+    one('full-with-an-as-of-ahead-adds-nothing', [solo({ 'as-of': after(61), full: true })], {
+      seen: [[unknown]], warned: true,
+    }),
+    one('full-in-the-short-form', [onTable({ 'as-of': before(420), 'late-after': '300', full: true, short: true })], {
+      seen: [[brief('late')]], mark: [1], told: [[late, asOf(7, 'minute'), exact(before(420))]],
+      described: describes(late, asOf(7, 'minute'), exact(before(420))),
+    }),
+    one('full-in-the-short-form-at-an-unreadable-limit', [
+      counts({ used: '18', of: '36', 'as-of': before(259260), 'late-after': '10m', full: true, short: true }),
+    ], {
+      seen: [[count(18, 36), asOf(3, 'day')]], told: [[count(18, 36), asOf(3, 'day'), exact(before(259260), 'day')]],
+    }),
+    one('full-in-german', [onTable({ 'as-of': before(242), full: true }, { lang: 'de' })], {
+      seen: [[asOf(4, 'minute'), exact(before(242))]], described: describes(asOf(4, 'minute'), exact(before(242))),
+    }),
+    one('full-set-by-script', [
+      solo({ 'as-of': before(242) }), read('seen'), property('full', true), read('seen'), property('full', false),
+    ], {
+      readings: [{ seen: [[asOf(4, 'minute')]] }, { seen: [[asOf(4, 'minute'), exact(before(242))]] }],
+      seen: [[asOf(4, 'minute')]],
+    }),
+    one('the-property-full-is-the-attribute', [solo({ 'as-of': before(242), full: true })], {
+      properties: [{ asOf: before(242), full: true }],
+    }),
+
+    // DS-2: the source gives no time.
+    one('unknown-says-that-the-age-is-not-known', [solo({ 'as-of': 'unknown' })], {
+      seen: [[unknown]], tone: ['warning'], toneWithoutColour: ['warning'], takesRoom: [true], warned: false,
+    }),
+    one('unknown-beside-part-empty-and-unsettled', [render([
+      line({ state: 'part', used: '18', of: '36', 'as-of': 'unknown' }), line({ state: 'empty', 'as-of': 'unknown' }, 'two'),
+      line({ state: 'unsettled', 'as-of': 'unknown' }, 'three'),
+    ])], {
+      seen: [[count(18, 36), unknown], [own('empty'), unknown], [unsettled, unknown]],
+      tone: ['warning', 'warning', 'warning'], warned: false,
+    }),
+    one('unknown-adds-nothing-to-unread', [solo({ state: 'unread', 'as-of': 'unknown' })], {
+      seen: [[unread]], warned: false,
+    }),
+    one('unknown-adds-nothing-to-reading-or-withheld', [render([
+      line({ state: 'reading', 'as-of': 'unknown' }), line({ state: 'withheld', 'as-of': 'unknown' }, 'two'),
+    ])], { seen: [[own('reading')], [own('withheld')]], tone: ['neutral', 'neutral'], warned: false }),
+    one('unknown-is-judged-by-heard-at', [
+      solo({ 'as-of': 'unknown', 'heard-at': before(598), 'late-after': '600' }), read('seen', 'events'), pass(3000),
+    ], {
+      readings: [{ seen: [[unknown]], events: [] }], seen: [[late, heard(10, 'minute'), unknown]], events: [event()],
+      warned: false,
+    }),
+    one('unknown-at-a-limit-without-heard-at-is-said-once', [solo({ 'as-of': 'unknown', 'late-after': '300' })], {
+      seen: [[unknown]], tone: ['warning'], events: [], warned: false,
+    }),
+    one('unknown-with-full-adds-no-time', [solo({ 'as-of': 'unknown', full: true })], {
+      seen: [[unknown]], warned: false,
+    }),
+    one('unknown-with-a-capital-is-told', [solo({ 'as-of': 'Unknown' })], { seen: [[unknown]], warned: true }),
+    one('unknown-with-blanks-round-it-is-told', [solo({ 'as-of': ' unknown ' })], { seen: [[unknown]], warned: true }),
+    one('unknown-is-no-word-for-heard-at', [solo({ 'as-of': before(242), 'heard-at': 'unknown' })], {
+      seen: [[asOf(4, 'minute')]], warned: true,
+    }),
+    one('unknown-replaced-by-a-moment', [
+      solo({ 'as-of': 'unknown' }), read('seen', 'tone'), change({ 'as-of': before(242) }),
+    ], {
+      readings: [{ seen: [[unknown]], tone: ['warning'] }], seen: [[asOf(4, 'minute')]], tone: ['neutral'], warned: false,
+    }),
+    one('a-moment-replaced-by-unknown', [old(), read('seen', 'tone'), change({ 'as-of': 'unknown' })], {
+      readings: [{ seen: [[late, asOf(7, 'minute')]], tone: ['neutral'] }], seen: [[unknown]], tone: ['warning'],
+      warned: false,
+    }),
+
+    // A count property set to no value takes its attribute away, so the count is absent. Line one gets null, line two
+    // undefined.
+    one('counts-set-to-no-value-are-like-counts-that-are-absent', [
+      render([line({ state: 'part', used: '18', of: '36', why }), line({ state: 'part', used: '18', of: '36', why }, 'two')]),
+      read('seen', 'warned'),
+      together(
+        noCount('used', 'null'), noCount('of', 'null'), noCount('used', 'undefined', 'two'), noCount('of', 'undefined', 'two'),
+      ),
+    ], {
+      readings: [{ seen: [[count(18, 36), page(why)], [count(18, 36), page(why)]], warned: false }],
+      seen: [[part, page(why)], [part, page(why)]], warned: false,
+    }),
+
+    // DS-1: an empty text, or blanks alone, is no whole number from 0, and never a 0.
+    one('part-with-an-empty-count-says-no-number', [render([
+      line({ state: 'part', used: '', of: '36' }), line({ state: 'part', used: '0', of: '' }, 'two'),
+      line({ state: 'part', used: '   ', of: '36' }, 'three'),
+    ])], { seen: [[part], [part], [part]], digits: ['', '', ''], warned: true }),
+    one('whole-with-an-empty-count-stays-whole', [solo({ state: 'whole', used: '', of: '36' })], {
+      seen: [[]], warned: true, contradictions: 0,
+    }),
+
+    // DS-2: a limit that is an empty text, or blanks alone, is no number: it counts as not given, never as 0.
+    one('an-empty-late-after-is-no-limit', [render([
+      line({ 'as-of': before(242), 'late-after': '' }), line({ 'as-of': before(242), 'late-after': '   ' }, 'two'),
+    ])], {
+      seen: [[asOf(4, 'minute')], [asOf(4, 'minute')]], tone: ['neutral', 'neutral'], events: [], warned: true,
+    }),
+    one('an-empty-very-late-after-is-no-limit', [render([
+      line({ 'as-of': before(242), 'late-after': '600', 'very-late-after': '' }),
+      line({ 'as-of': before(242), 'very-late-after': '   ' }, 'two'),
+    ])], {
+      seen: [[asOf(4, 'minute')], [asOf(4, 'minute')]], tone: ['neutral', 'neutral'], events: [], warned: true,
+    }),
+
+    // DS-2: the word is declared for `as-of` alone, and an empty text is not the word.
+    one('unknown-is-no-word-for-from', [
+      solo({ 'as-of': before(242), from: 'unknown' }), read('seen', 'warned'), pass(60000),
+    ], { readings: [{ seen: [[asOf(4, 'minute')]], warned: true }], seen: [[asOf(5, 'minute')]], warned: true }),
+    one('unknown-leaves-unread-a-warning', [solo({ state: 'unread', 'as-of': 'unknown' })], {
+      seen: [[unread]], tone: ['warning'], toneWithoutColour: ['warning'], warned: false,
+    }),
+    one('unknown-with-reading-or-withheld-is-very-late-by-heard-at', [render([
+      line({ state: 'reading', 'as-of': 'unknown', 'heard-at': before(750), 'late-after': '300', 'very-late-after': '600' }),
+      line({ state: 'withheld', 'as-of': 'unknown', 'heard-at': before(750), 'late-after': '300', 'very-late-after': '600' }, 'two'),
+    ])], {
+      seen: [[own('reading'), late, heard(12, 'minute')], [own('withheld'), late, heard(12, 'minute')]],
+      tone: ['warning', 'warning'], toneWithoutColour: ['warning', 'warning'], warned: false,
+    }),
+    one('an-empty-as-of-beside-reading-is-not-unknown', [solo({ state: 'reading', 'as-of': '' })], {
+      seen: [[own('reading'), unknown]], tone: ['warning'], toneWithoutColour: ['warning'], warned: true,
+    }),
+    one('an-empty-as-of-beside-withheld-is-not-unknown', [solo({ state: 'withheld', 'as-of': '' })], {
+      seen: [[own('withheld'), unknown]], tone: ['warning'], toneWithoutColour: ['warning'], warned: true,
     }),
   ],
 };

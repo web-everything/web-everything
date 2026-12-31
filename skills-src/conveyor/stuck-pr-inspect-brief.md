@@ -35,7 +35,8 @@ a completion record, and stop. **You never change a label, write code, or touch 
 ## You have no lane, and you acquire none
 
 Every other dispatched agent in this repo starts with `lane-pool.mjs acquire`. You do not — there is nothing
-for you to build, so there is nothing to isolate. You start in the primary WE checkout, read-only against
+for you to build, so there is nothing to isolate. You start in a scratch folder, not in a checkout, so every
+script command below names the WE checkout by its full path. You work read-only against
 GitHub, `claude`'s own agent listing, and whatever daemon-clone state you can find on this machine. If a step
 below needs a checkout you do not have (e.g. reading `{{REPO}}`'s own working tree), read it through `gh`
 instead of cloning or checking anything out — you do not need a local copy to diagnose a stall.
@@ -43,7 +44,7 @@ instead of cloning or checking anything out — you do not need a local copy to 
 ## Report you started, immediately
 
 ```bash
-node scripts/operations/completion-cli.mjs report --status=started --session={{SESSION_SLUG}} --kind=inspect --pr={{PR}} --json
+node "{{WE_ROOT}}/scripts/operations/completion-cli.mjs" report --status=started --session={{SESSION_SLUG}} --kind=inspect --pr={{PR}} --json
 ```
 
 Do this FIRST, before any investigation — a crash partway through still leaves a `started` record, which is
@@ -66,11 +67,11 @@ Work through these, in whatever order the evidence leads you — this is not a f
 mechanically, it is where the evidence tends to live:
 
 1. **The PR itself.** `gh pr view {{PR}} --repo {{REPO}} --json number,labels,mergeable,mergeStateStatus,headRefName,headRefOid,statusCheckRollup,isDraft` — confirm it is still genuinely stuck (labels, CI state, mergeability). Then read its title, body and comment thread with `node "{{WE_ROOT}}/scripts/conveyor/trusted-pr-text.mjs" {{PR}} --repo={{REPO}}` for context (a stand-down marker, a prior bounce, an existing dispatch marker from this same watch). It prints comments by our own accounts only, and text left out is never fetched another way (exit 3 means title and body were withheld: go on without them).
-2. **The PR's timeline.** `node scripts/conveyor/stuck-pr-watch.mjs timeline --pr={{PR}} --repo={{REPO}}` (a fixed, GET-only read — raw gh api calls are denied to you, because they reach every GitHub write) — the authoritative record of every label/comment/commit/review event and WHEN it happened. This is where "nothing happened for {{MINUTES_SINCE}}m" either holds up or doesn't.
+2. **The PR's timeline.** `node "{{WE_ROOT}}/scripts/conveyor/stuck-pr-watch.mjs" timeline --pr={{PR}} --repo={{REPO}}` (a fixed, GET-only read — raw gh api calls are denied to you, because they reach every GitHub write) — the authoritative record of every label/comment/commit/review event and WHEN it happened. This is where "nothing happened for {{MINUTES_SINCE}}m" either holds up or doesn't.
 3. **Live agent sessions.** `claude agents --json --all` — is a `review-{{PR}}` / `fix-{{PR}}` (or the sibling-repo tagged form) session present at all? If present: what `state`/`status` does it carry — genuinely working, `done` but never reaped, or `waiting` on a permission prompt nobody is there to answer (a real, previously-observed failure mode — see `we:scripts/conveyor/reconcile-core.mjs#assessLiveness`'s own docblock)? If ABSENT: nothing ever dispatched for this PR, or a dispatched session already exited.
-4. **Completion records.** `node scripts/operations/completion-cli.mjs show --session=review-{{PR}} --json` and the `fix-` equivalent (adjust the session-slug tag for a sibling repo, e.g. `review-pa-{{PR}}`) — did a review/fix agent ever report `started` or `done` for this PR? A `started` record with no matching `done` and no live session is a crashed dispatch.
+4. **Completion records.** `node "{{WE_ROOT}}/scripts/operations/completion-cli.mjs" show --session=review-{{PR}} --json` and the `fix-` equivalent (adjust the session-slug tag for a sibling repo, e.g. `review-pa-{{PR}}`) — did a review/fix agent ever report `started` or `done` for this PR? A `started` record with no matching `done` and no live session is a crashed dispatch.
 5. **The daemon(s) that should have acted.** This repo's mechanical passes run resident, off a dedicated daemon clone (never the operator's own primary checkout) — find it (check for a sibling checkout under `~/workspace/` carrying a `.conveyor/` directory, or ask `ps aux | grep -E 'pass-daemon|supervisor|runner.mjs'` which checkout a running process points at) and read its logs: `.conveyor/*.log` under that clone (e.g. `.conveyor/pass-daemon.parked-pr-conflict-watch-we.log`, `.conveyor/pass-daemon.stuck-pr-watch-we.log`) for the tick around when this PR should have been picked up — a crash, a thrown error, or the pass simply not running (no daemon resident at all) all leave a trace here. `we:skills-src/conveyor/daemon-manifest.mjs` names every pass that should be running.
-6. **Lane pools**, if the stage suggests a fix is owed: `node scripts/lane-pool.mjs list --json` (from the primary checkout, read-only — you are not acquiring one) — is the pool fully held, starving a fix dispatch of a free lane?
+6. **Lane pools**, if the stage suggests a fix is owed: `node "{{WE_ROOT}}/scripts/lane-pool.mjs" list --json` (read-only — you are not acquiring one) — is the pool fully held, starving a fix dispatch of a free lane?
 7. **CI**, if relevant: `gh pr checks {{PR}} --repo {{REPO}}` — is the required `test` check red, pending forever, or simply never queued?
 
 ## Post ONE PR comment
@@ -105,7 +106,7 @@ evidence-backed finding ("Cause: already resolved — see comment/label change a
 ## Report done, then stop
 
 ```bash
-node scripts/operations/completion-cli.mjs report --status=done --session={{SESSION_SLUG}} --kind=inspect --pr={{PR}} --outcome=diagnosed --json
+node "{{WE_ROOT}}/scripts/operations/completion-cli.mjs" report --status=done --session={{SESSION_SLUG}} --kind=inspect --pr={{PR}} --outcome=diagnosed --json
 ```
 
 Return a one-line result: `#{{PR}} stuck-inspection → <one-line cause>`. **Do not** change any label, push any

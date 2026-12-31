@@ -30,11 +30,24 @@ const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
 describe('record table on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordTableSuite)).not.toThrow();
-    expect(cases).toHaveLength(74);
+    expect(cases).toHaveLength(85);
+  });
+
+  it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {
+    const before = JSON.stringify(v);
+    const first = runVector(v);
+    expect(runVector(v)).toEqual(first);
+    expect(JSON.stringify(v)).toBe(before);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
     expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  describe.each(['wraps', 'opens'] as const)('a right part that %s', (way) => {
+    it.each(cases.map((v) => [short(v.id), v] as const))('passes %s', (_, v) => {
+      expect(broken(v, runVector(v, undefined, undefined, way))).toEqual([]);
+    });
   });
 
   describe('beside an element, the other cells follow the rules of a table without one', () => {

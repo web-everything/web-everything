@@ -91,10 +91,7 @@ import { PR_OWNERSHIP_OP } from '../pr-ownership.mjs';
 import { PR_SWEEP_OP } from '../pr-sweep.mjs';
 import { DAEMON_STATUS_OP } from '../daemon-status.mjs';
 import { HEAVY_QUEUE_OP } from '../heavy-queue.mjs';
-import { HOST_CAPACITY_OP } from '../host-capacity.mjs';
 import { DELIVERY_CAPACITY_OP } from '../delivery-capacity.mjs';
-import { RESOURCE_STATUS_OP } from '../resource-status.mjs';
-import { WORKER_CAPACITY_OP } from '../worker-capacity.mjs';
 import { PRE_PR_CHECK_OP } from '../pre-pr-check.mjs';
 import { FREE_SCOPE_OP } from '../free-scope.mjs';
 import { MAINTENANCE_OP } from '../maintenance.mjs';
@@ -106,7 +103,6 @@ import { ROUTE_PR_OUTCOME_OP } from '../route-pr-outcome.mjs';
 import { STALE_STATE_OP } from '../stale-state.mjs';
 import { AGENT_ACTIVITY_OP } from '../agent-activity.mjs';
 import { AI_ROUTING_OP } from '../ai-routing.mjs';
-import { BRIEF_MODE_OP } from '../brief-mode.mjs';
 import { ITEM_ACTIVITY_OP } from '../item-activity.mjs';
 import { STAGE_PR_VIEW_OP } from '../stage-pr-view.mjs';
 import { GAP_SWEEP_STATUS_OP } from '../gap-sweep-status.mjs';
@@ -418,8 +414,6 @@ describe('#3036 read-only is a property of the DECLARING MODULE — the part tha
     'capacity-calendar': 'capacity-calendar.mjs',
     // Compute-only inspection; the routing reader is injected by run.mjs.
     [AI_ROUTING_OP]: 'ai-routing.mjs',
-    // Compute-only: prints the delivery mode rules; the settings reader is injected by run.mjs.
-    [BRIEF_MODE_OP]: 'brief-mode.mjs',
     'manual-daemon-pass': 'manual-daemon-pass.mjs',
     'health-respond': 'health-respond.mjs',
     [REVIEW_PR_OP]: 'review-pr.mjs',
@@ -443,7 +437,6 @@ describe('#3036 read-only is a property of the DECLARING MODULE — the part tha
     // express: the declaring module reaches nothing at all, and the io shell reaches `child_process` and NO
     // network — the home is its only route to GitHub.
     [OPEN_PR_OP]: 'open-pr.mjs',
-    'graduate-chain': 'graduate-chain.mjs',
     // #xrk6hmj — `record-verdict`'s `stage` step pushes to the transport branch, so it is emphatically NOT
     // read-only; listed here only for map coverage. Its declaring module still imports nothing that can act
     // (the reader and the git sinks live in `record-verdict-io.mjs`), but that is a discipline its own suite
@@ -504,14 +497,7 @@ describe('#3036 read-only is a property of the DECLARING MODULE — the part tha
     // declaring module imports only `registry.mjs` and `step-kinds.mjs`, and every `admissionStatus`/`ps`/
     // `git`/lane-lease read lives in `heavy-queue-io.mjs` behind the injected `collect` reader.
     [HEAVY_QUEUE_OP]: 'heavy-queue.mjs',
-    // Read-only compute declaration; host probes are injected by run.mjs.
-    [HOST_CAPACITY_OP]: 'host-capacity.mjs',
     [DELIVERY_CAPACITY_OP]: 'delivery-capacity.mjs',
-    // Card xkuflno — READ-ONLY: both steps are `compute`; the declaring module imports only `registry.mjs`,
-    // `step-kinds.mjs` and the pure `../lib/resource-policy.mjs`. The snapshot/policy-file read is bound in run.mjs.
-    [RESOURCE_STATUS_OP]: 'resource-status.mjs',
-    // R313/R349 — READ-ONLY shadow: compute-only; the history read and the jsonl log are bound in run.mjs.
-    [WORKER_CAPACITY_OP]: 'worker-capacity.mjs',
     // xcbwt4r — READ-ONLY: both steps are `compute`; the declaring module imports only `registry.mjs`, `step-kinds.mjs` and
     // the pure `../lib/pre-pr-commands.mjs`. The git/receipt read lives in `pre-pr-check-io.mjs` behind the injected `check` reader.
     [PRE_PR_CHECK_OP]: 'pre-pr-check.mjs',
@@ -654,7 +640,7 @@ describe('#3036 read-only is a property of the DECLARING MODULE — the part tha
   it('every operation registered as read-only declares in a module that reaches nothing that can act', () => {
     const readOnly = Object.keys(OPERATIONS).filter((name) => isReadOnlyOperation(resolveOperation(name).declaration));
     // Pinned, not derived: adding a read-only operation must be a deliberate edit here.
-    expect(readOnly.sort()).toEqual(['resource-pool', 'daemon-host-gate-dryrun', 'capacity-calendar', 'why', 'health-respond', 'operator-session-bootstrap', 'operator-override-show', ADOPTION_MATRIX_OP, JUDGE_SWEEP_FACTS_OP, PR_TRACE_OP, AGENT_ACTIVITY_OP, AI_ROUTING_OP, BRIEF_MODE_OP, DAEMON_STATUS_OP, DISPATCH_ELIGIBILITY_OP, GATE_HEALTH_OP, GRADUATION_PROGRESS_REPORT_OP, FREE_SCOPE_OP, HEAVY_QUEUE_OP, HOST_CAPACITY_OP, DELIVERY_CAPACITY_OP, ITEM_ACTIVITY_OP, LAND_ADVANCE_OP, LIVE_STATE_OP, LIVE_WORK_OP, PR_OWNERSHIP_OP, PR_SWEEP_OP, PR_STATUS_OP, PR_RECONCILE_OP, PRE_PR_CHECK_OP, RESOURCE_STATUS_OP, WORKER_CAPACITY_OP, REVIEW_SEAT_CAPS_OP, ROUTE_PR_OUTCOME_OP, RUNNER_ACTIVITY_OP, SESSIONS_OP, STALE_STATE_OP, SUGGEST_NEXT_OP, TELEMETRY_SUMMARY_OP, VERIFY_OP, PR_SIZE_OP, DELIVERY_FLOW_OP].sort());
+    expect(readOnly.sort()).toEqual(['resource-pool', 'daemon-host-gate-dryrun', 'capacity-calendar', 'why', 'health-respond', 'operator-session-bootstrap', 'operator-override-show', ADOPTION_MATRIX_OP, JUDGE_SWEEP_FACTS_OP, PR_TRACE_OP, AGENT_ACTIVITY_OP, AI_ROUTING_OP, DAEMON_STATUS_OP, DISPATCH_ELIGIBILITY_OP, GATE_HEALTH_OP, GRADUATION_PROGRESS_REPORT_OP, FREE_SCOPE_OP, HEAVY_QUEUE_OP, DELIVERY_CAPACITY_OP, ITEM_ACTIVITY_OP, LAND_ADVANCE_OP, LIVE_STATE_OP, LIVE_WORK_OP, PR_OWNERSHIP_OP, PR_SWEEP_OP, PR_STATUS_OP, PR_RECONCILE_OP, PRE_PR_CHECK_OP, REVIEW_SEAT_CAPS_OP, ROUTE_PR_OUTCOME_OP, RUNNER_ACTIVITY_OP, SESSIONS_OP, STALE_STATE_OP, SUGGEST_NEXT_OP, TELEMETRY_SUMMARY_OP, VERIFY_OP, PR_SIZE_OP, DELIVERY_FLOW_OP].sort());
     for (const name of readOnly) {
       const { external } = importGraph(resolvePath(OPS_DIR, DECLARING_MODULE[name]));
       expect(external, `\`${name}\` declares in ${DECLARING_MODULE[name]}, which must import nothing that can act`)

@@ -4,8 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-  isStandardsOnlyRawDiff, isStandardsPath, resolveQueueGroupBase,
+  isSpecOnlyRawDiff, isStandardsOnlyRawDiff, isStandardsPath, onlyInventoryChanged, resolveQueueGroupBase,
 } from '../../ci-card-only.mjs';
+import { START, END } from '../../gen-inventory.mjs';
 import { STANDARDS_OWN_SCRIPT_TESTS, pickStandardsTests } from '../spec-tests.mjs';
 import { judgeRun, EXPECTED_MATRIX_JOBS, REQUIRED_JOBS, FULL_TEST_RECEIPT } from '../mq-result-reuse.mjs';
 import { requiredChecksGreen } from '../deploy-required-checks.mjs';
@@ -15,6 +16,7 @@ const ALLOWED = [
   'conformance-vectors/tooltip.vectors.ts', 'conformance-vectors/tooltip-harness-contract.md',
   'conformance-vectors/__tests__/tooltip.fixture.ts', 'blocks/__tests__/unit/renderers/crossStrategy.test.ts',
   'src/_includes/block-descriptions/router.njk', 'src/_includes/block-descriptions/router-example/route-view.mjs',
+  'src/_includes/project-webblocks.njk',
   'tests/interaction/router-example.spec.ts', 'tests/interaction/fixtures/router-adapter.mjs',
   'tests/interaction/fixtures/router-example.html', 'tests/interaction/fixtures/router-tab.ts',
 ];
@@ -32,6 +34,9 @@ const REFUSED = [
   'tests/interaction/serve.mjs', 'tests/interaction/helpers.ts', 'tests/content/a.spec.ts', 'tests/visual/home.spec.ts',
   'blocks/renderers/jsx/index.ts', 'src/_data/backlog.js', 'src/_data/weSiteTheme.js', 'src/_data/designKnowledgeWatch.json',
   'src/_data/unknownRegistry/a.json', 'src/_layouts/base.njk', 'src/assets/js/a.js', 'src/_includes/a.js',
+  'src/_includes/project-status.njk', 'src/_includes/project-range-anchor.njk', 'src/_includes/project-suggested-edit.njk',
+  'conformance-vectors/AGENTS.md', 'conformance-vectors/a/CLAUDE.md', 'conformance-vectors/skill.md',
+  'src/_includes/backlog-badges.njk', 'src/_includes/display-toolbar.njk', 'src/_includes/other/project-a.njk', 'src/_includes/project-a/b.njk',
   'src/_includes/block-descriptions/other-example/a.mjs', 'conformance-vectors/run.mjs',
   // Odd spellings.
   'conformance-vectors/../scripts/a.ts', 'conformance-vectors/.hidden.ts', 'conformance-vectors/a b.ts',
@@ -58,13 +63,37 @@ describe('standards tier diff: any doubt means full', () => {
   it('needs at least one standards path: cards and docs alone stay on their own light path', () => {
     expect(isStandardsOnlyRawDiff(record('backlog/12-a-card.md') + record('AGENTS.md'))).toBe(false);
   });
+  it.each(['docs/agent/reviewer-expectations.md', 'docs/agent/a/b.md', 'docs/Agent/a.md', 'CLAUDE.md'])('%s beside it means full, changed or gone', (page) => {
+    expect(isStandardsOnlyRawDiff(good + record(page))).toBe(false);
+    expect(isStandardsOnlyRawDiff(good + record(page, 'D'))).toBe(false);
+  });
+  it('the older spec route leaves the pages our agents work from out too', () => {
+    const spec = record('src/_data/blocks/popover.json');
+    expect(isSpecOnlyRawDiff(spec + record('docs/a/b.md'))).toBe(true);
+    for (const page of ['docs/agent/reviewer-expectations.md', 'CLAUDE.md', 'docs/a/AGENTS.md']) expect(isSpecOnlyRawDiff(spec + record(page))).toBe(false);
+  });
+  it('AGENTS.md may change in its generated counts and nowhere else', () => {
+    const page = (counts, before = 'Rules.', more = '') => `${before}\n${START}\n${counts}\n${END}\nMore rules.\n${more}`;
+    expect(onlyInventoryChanged(page('- 98'), page('- 99'))).toBe(true);
+    expect(onlyInventoryChanged(page('- 98'), page('- 99', 'Other rules.'))).toBe(false);
+    expect(onlyInventoryChanged(page('- 98'), page('- 99', 'Rules.', 'One rule more.'))).toBe(false);
+    expect(onlyInventoryChanged(page('- 98'), page('- 99', 'Rules.', `${START}\nA rule.\n${END}\n`))).toBe(false);
+    expect(onlyInventoryChanged('Rules.\n', 'Rules.\n')).toBe(false);
+    expect(onlyInventoryChanged(page('- 98'), '')).toBe(false);
+  });
+  it('a deleted block or vector source means full: it can take coverage with it', () => {
+    for (const path of ['blocks/__tests__/unit/a.test.ts', 'conformance-vectors/a.vectors.ts', 'conformance-vectors/__tests__/a.fixture.ts']) {
+      expect(isStandardsOnlyRawDiff(good + record(path, 'D'))).toBe(false);
+    }
+  });
   it('one other change means full', () => {
     expect(isStandardsOnlyRawDiff(good + record('scripts/a.mjs'))).toBe(false);
   });
   it('a rename counts both names', () => {
     expect(isStandardsOnlyRawDiff(record('scripts/a.ts', 'D') + record('conformance-vectors/a.ts', 'A'))).toBe(false);
     expect(isStandardsOnlyRawDiff(record('conformance-vectors/a.ts', 'D') + record('blocks/a.ts', 'A'))).toBe(false);
-    expect(isStandardsOnlyRawDiff(record('conformance-vectors/a.ts', 'D') + record('conformance-vectors/b.ts', 'A'))).toBe(true);
+    expect(isStandardsOnlyRawDiff(record('conformance-vectors/a.ts', 'D') + record('conformance-vectors/b.ts', 'A'))).toBe(false);
+    expect(isStandardsOnlyRawDiff(record('conformance-vectors/a.md', 'D') + record('conformance-vectors/b.md', 'A'))).toBe(true);
   });
   it.each([
     ['executable', record('conformance-vectors/a.ts', 'M', '100644', '100755')],
@@ -136,7 +165,15 @@ describe('standards tier tests', () => {
       'scripts/__tests__/intents-plugs-fold-acceptance.test.mjs',
       'scripts/__tests__/intents-plugs-fold-contracts.test.mjs',
       'scripts/__tests__/plug-summary-markup.test.mjs',
+      'scripts/__tests__/repo-scan-tests.test.mjs',
+      'scripts/__tests__/testing-notes-advisory.test.mjs',
+      'scripts/__tests__/undeclared-deps.test.mjs',
+      'scripts/ci/__tests__/shard-assign.test.mjs',
       'scripts/gen-wrapper/__tests__/genWrapper.test.mjs',
+      'scripts/lib/__tests__/could-let-somebody-in.test.mjs',
+      'scripts/lib/__tests__/hermetic-test-scan.test.mjs',
+      'scripts/readiness/__tests__/forge-flagged-name-rule.test.mjs',
+      'scripts/readiness/__tests__/forge-key-structure-tracked.test.mjs',
     ]);
     expect(standards.filter((f) => /^(skills-src|bun-trial)\//.test(f))).toEqual([]);
     expect(standards).toContain('blocks/__tests__/unit/renderers/crossStrategy.test.ts');

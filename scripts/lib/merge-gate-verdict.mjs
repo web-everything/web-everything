@@ -1,6 +1,13 @@
 /** Lightweight job-log contract: operator readers must not import the drain's runtime graph. */
 import { GATE_IDS } from './merge-gate-inventory.mjs';
 
+/**
+ * The start of every `red-team` row reason that only waits for a red-team result (none yet, unreadable thread, not
+ * published). No code change can clear it, so no repair service may treat it as one. An open confirmed break never
+ * starts with this.
+ */
+export const RED_TEAM_WAITING = 'waiting for the red team';
+
 const STATUS_WIDTH = 17;
 const ID_WIDTH = 22;
 export const VERDICT_STATUSES = Object.freeze(['pass', 'hold', 'fail-closed', 'queue', 'enqueue', 'skipped-by-policy']);

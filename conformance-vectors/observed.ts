@@ -8,7 +8,10 @@
 
 const own = (value: object, key: string | number) => Object.prototype.hasOwnProperty.call(value, key);
 
-/** The most values that one key may hold in all, and how deep they may lie in each other. No case comes near either. */
+/**
+ * The most values that one key may hold in all, and how deep they may lie in each other, at every place where a shared
+ * part stands. The own keys of all the objects under one key may be as many again. No case comes near any of these.
+ */
 export const MOST_VALUES = 100_000;
 export const DEEPEST = 100;
 
@@ -28,14 +31,21 @@ export function takeOver(
   for (const key of keys) {
     if (taken.has(key)) continue;
     let value: unknown = NOT_COPIED;
-    try { value = orInherited.includes(key) || own(observed, key) ? copyOf(observed[key], { seen: new Map(), left: MOST_VALUES }, 0) : undefined; } catch { /* it cannot be read or copied, and that is what is judged */ }
+    try { value = orInherited.includes(key) || own(observed, key)
+      ? copyOf(observed[key], { seen: new Map(), left: MOST_VALUES, keysLeft: MOST_VALUES }, 0) : undefined; } catch { /* it cannot be read or copied, and that is what is judged */ }
     taken.set(key, value);
   }
   return taken;
 }
 
-/** The copy of each object met under one key (`null` while it is being copied), and how many more values may be read. */
-interface Copying { readonly seen: Map<object, unknown>; left: number }
+/** A copied list or object, and how many levels of values lie in it: 0 for an empty one. */
+interface Copied { readonly copy: unknown; readonly height: number }
+
+/**
+ * The copy of each object met under one key (`null` while it is being copied), how many more values may be read, and how
+ * many more own keys of objects may be looked at.
+ */
+interface Copying { readonly seen: Map<object, Copied | null>; left: number; keysLeft: number }
 
 /** Whether it is a list of the language itself, also one of another window, and none of a class that extends it. */
 function isPlainList(value: object): value is unknown[] {
@@ -57,8 +67,18 @@ function copyOf(value: unknown, copying: Copying, depth: number): unknown {
   const { seen } = copying;
   const before = seen.get(value);
   if (before === null) throw new TypeError('an object inside itself');
-  if (before !== undefined) return before;
+  if (before !== undefined) {
+    // What lies in a shared part lies as deep below this place as below the first, so the limit is asked again.
+    if (depth + before.height > DEEPEST) throw new RangeError('more than a case can hold');
+    return before.copy;
+  }
   seen.set(value, null);
+  let height = 0;
+  const inner = (one: unknown): unknown => {
+    const copy = copyOf(one, copying, depth + 1);
+    height = Math.max(height, 1 + (typeof one === 'object' && one !== null ? seen.get(one)!.height : 0));
+    return copy;
+  };
   if (Array.isArray(value)) {
     if (!isPlainList(value)) throw new TypeError('not plain data');
     const { length } = value;
@@ -66,9 +86,9 @@ function copyOf(value: unknown, copying: Copying, depth: number): unknown {
     for (let i = 0; i < length; i += 1) {
       // An empty place is no value, and it ends the copy of a list that is long and empty.
       if (!own(value, i)) throw new TypeError('a list with an empty place');
-      list.push(copyOf(value[i], copying, depth + 1));
+      list.push(inner(value[i]));
     }
-    seen.set(value, list);
+    seen.set(value, { copy: list, height });
     return list;
   }
   // A plain object, also one of another window, has nothing above it but the one object where every chain ends.
@@ -77,11 +97,17 @@ function copyOf(value: unknown, copying: Copying, depth: number): unknown {
     throw new TypeError('not plain data');
   }
   const copy = Object.create(null) as Record<string, unknown>;
-  for (const key of Object.keys(value)) {
+  // All own keys count, also those that are not enumerable, and before any descriptor of them is asked for.
+  const all = Reflect.ownKeys(value);
+  copying.keysLeft -= all.length;
+  if (copying.keysLeft < 0) throw new RangeError('more than a case can hold');
+  const keys = all.filter((key): key is string => typeof key === 'string'
+    && Object.getOwnPropertyDescriptor(value, key)?.enumerable === true);
+  for (const key of keys) {
     if (!own(value, key)) throw new TypeError('an object that changes while it is read');
-    copy[key] = copyOf((value as Record<string, unknown>)[key], copying, depth + 1);
+    copy[key] = inner((value as Record<string, unknown>)[key]);
   }
-  seen.set(value, copy);
+  seen.set(value, { copy, height });
   return copy;
 }
 

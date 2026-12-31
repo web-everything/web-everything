@@ -1,0 +1,85 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { dirname, join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { recordRangeSuite } from '../record-range.vectors.js';
+import { assertConformanceSuite } from '../schema.js';
+import { runVector, samples, type Sample } from './record-range.fixture.js';
+
+const short = (id: string) => id.replace('record-range/', '');
+const cases = recordRangeSuite.vectors;
+
+/** The keys of the case that do not come out as expected. */
+function broken(v: (typeof cases)[number], got: Record<string, unknown>) {
+  return v.observeVia.filter((key) => JSON.stringify(got[key]) !== JSON.stringify((v.expect as Record<string, unknown>)[key]));
+}
+
+const contractPath = join(dirname(fileURLToPath(import.meta.url)), '../record-range-harness-contract.md');
+const contract = readFileSync(contractPath, 'utf8');
+const section = (from: string, to: string) => contract.slice(contract.indexOf(from), contract.indexOf(to));
+const quoted = (cell: string) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1] ?? '');
+const lines = section('## Faulty samples', '## Not graded')
+  .split('\n')
+  .filter((line) => line.startsWith('| ') && !line.startsWith('| Faulty'))
+  .map((line) => {
+    const [, words = '', where = '', keys = ''] = line.split('|').map((cell) => cell.trim());
+    return { words: words as Sample, name: quoted(where)[0] ?? '', keys: quoted(keys) };
+  });
+
+describe('record range on the model', () => {
+  it('is a well-formed suite', () => {
+    expect(() => assertConformanceSuite(recordRangeSuite)).not.toThrow();
+    expect(cases).toHaveLength(97);
+    expect(samples).toHaveLength(139);
+  });
+
+  it('every text that must be nowhere stands in the inputs of its case', () => {
+    for (const v of cases) {
+      const { nowhere = [] } = v.expect as { nowhere?: string[] };
+      const inputs = JSON.stringify(v.steps).replaceAll(',', '');
+      for (const text of nowhere) expect(inputs, `${short(v.id)} ${text}`).toContain(text.replaceAll(',', ''));
+    }
+  });
+
+  it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
+    expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  it('every faulty sample has a line, and every line a faulty sample', () => {
+    expect([...new Set(lines.map((line) => line.words))].sort()).toEqual([...samples].sort());
+  });
+
+  it.each([...samples])('%s fails exactly the cases and keys of its lines', (sample) => {
+    const due = lines.filter((line) => line.words === sample).map((line) => `${line.name} ${line.keys.join(' ')}`);
+    const got = cases.flatMap((v) => {
+      const keys = broken(v, runVector(v, sample));
+      return keys.length ? [`${short(v.id)} ${keys.join(' ')}`] : [];
+    });
+    expect(got).toEqual(due);
+  });
+
+  it('every case and every key is broken by a sample', () => {
+    expect(cases.map((v) => short(v.id)).filter((name) => !lines.some((line) => line.name === name))).toEqual([]);
+    const keys = [...new Set(cases.flatMap((v) => v.observeVia))];
+    expect(keys.filter((key) => !lines.some((line) => line.keys.includes(key)))).toEqual([]);
+  });
+
+  it('no two faulty samples give the same result everywhere', () => {
+    const results = samples.map((sample) => JSON.stringify(cases.map((v) => runVector(v, sample))));
+    expect(new Set(results).size).toBe(samples.length);
+  });
+
+  it('every case stands under a rule, and the table names only cases that exist', () => {
+    const table = section('## Rules and cases', '## Running them');
+    const named = quoted(table).filter((name) => name.includes('/'));
+    expect(named.filter((name) => !cases.some((v) => short(v.id) === name))).toEqual([]);
+    expect(cases.map((v) => short(v.id)).filter((name) => !named.includes(name))).toEqual([]);
+    for (let rule = 1; rule <= 9; rule += 1) expect(table).toContain(`| RA-${rule} |`);
+  });
+
+  it('every key of every case has a row that defines it', () => {
+    const table = section('## What a driver returns', '## Faulty samples');
+    const keys = [...new Set(cases.flatMap((v) => v.observeVia))];
+    expect(keys.filter((key) => table.split(`\n| \`${key}\` |`).length !== 2)).toEqual([]);
+  });
+});

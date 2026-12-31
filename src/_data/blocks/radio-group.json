@@ -1,57 +1,48 @@
 {
   "id": "radio-group",
+  "tagName": [
+    { "tag": "we-radio-group", "class": "RadioGroupElement" }
+  ],
   "attributes": [
-    {
-      "name": "name",
-      "type": "string",
-      "description": "Shared `name` across the `<input type=\"radio\">` group — native exclusivity comes free from it."
-    },
-    {
-      "name": "value",
-      "type": "string",
-      "fieldName": "value",
-      "description": "The selected option’s value among the mutually-exclusive choices."
-    },
-    {
-      "name": "disabled",
-      "type": "boolean",
-      "default": false,
-      "description": "Disables the whole group."
-    },
-    {
-      "name": "required",
-      "type": "boolean",
-      "default": false,
-      "description": "Requires a selection for native constraint validation."
-    }
+    { "name": "label", "type": "string", "description": "The name of the group, seen above or beside the choices." },
+    { "name": "label-hidden", "type": "boolean", "description": "The label is only told to assistive technology." },
+    { "name": "help", "type": "string", "description": "Words seen under the choices and told as the description of the group." },
+    { "name": "error", "type": "string", "description": "What is wrong, in the page's words." },
+    { "name": "name", "type": "string", "description": "The name a form sends the value under." },
+    { "name": "value", "type": "string", "description": "The value the group starts with; without it, the option marked selected, else nothing is on." },
+    { "name": "required", "type": "boolean", "description": "One of the choices must be on." },
+    { "name": "disabled", "type": "boolean", "description": "The platform's disabled: not sent, takes no focus." }
   ],
   "properties": [
-    {
-      "name": "value",
-      "type": "string",
-      "reflects": true,
-      "attribute": "value",
-      "description": "Gets or sets the selected value; arrow keys move selection (and focus) within the single Tab stop (roving)."
-    }
+    { "name": "value", "type": "string | null", "description": "The value of the choice that is on, or nothing. Setting it sends no event." },
+    { "name": "options", "type": "{ value: string; label: string; disabled?: boolean; group?: string; help?: string }[]", "description": "The choices. It wins over the page's own options." },
+    { "name": "validity", "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
+    { "name": "checkValidity", "kind": "method", "description": "The input's own check." },
+    { "name": "reportValidity", "kind": "method", "description": "The input's own check, reported to the reader." },
+    { "name": "focus", "type": "(options?: FocusOptions | undefined) => void", "kind": "method", "description": "Moves the focus to the choice that is on, or without one to the first that isn't off." }
   ],
   "slots": [
-    {
-      "name": "",
-      "description": "The radio options (default slot); a `<fieldset>`/`<legend>` names the group."
-    }
+    { "name": "", "description": "The page's own option and optgroup elements; an option may carry data-help. They stay where they are and are neither seen nor told; the group copies them." }
+  ],
+  "events": [
+    { "name": "input", "class": "Event", "description": "The platform's event: the reader chose." },
+    { "name": "change", "class": "Event", "description": "The platform's event: the reader's choice is done." }
   ],
   "name": "Radio Group",
+  "exports": ["RadioGroupElement"],
   "status": "draft",
   "type": "Component",
-  "summary": "Native-first over a `<input type=\"radio\">` group sharing a `name`: single-select among mutually-exclusive choices. Realizes the `selection` intent (model: single) and composes `focus-delegation` (roving — arrow keys move AND select within the group, the group is a single Tab stop). Native exclusivity comes free from the shared `name`; a `<fieldset>` + `<legend>` names the group. Zero JS for the standard case. Sliced from #468 (form-control inventory).",
+  "summary": "A field for choosing one of a few choices that need a sentence each: the platform's own radio buttons under one label, with help, an error and, for each choice, words of help (not built yet). The page's rules RG-1 to RG-7 hold. It realizes the Selection Intent (model: single, not deselectable) and composes Focus Delegation (roving: the group is one stop for Tab, the arrow keys move and choose). Plain radio buttons that share a name in a <fieldset> need no script. Sliced from #468 (form-control inventory).",
   "implementsIntent": "selection",
   "composesIntents": [
+    "selection",
     "focus-delegation"
   ],
   "designDecisions": [
-    "Native-first: a radio group is N `<input type=\"radio\">` sharing a `name`, wrapped in `<fieldset>`/`<legend>` — mutual exclusivity and the single submitted value are the platform's, no JS. The block standardizes the grouping + labelling contract.",
-    "Roving focus is the platform's for native radios: arrow keys move focus AND change selection, and the group is ONE Tab stop (the checked radio, or the first when none). This is exactly the focus-delegation `roving` value — the block composes that intent rather than redefining traversal.",
-    "Single-select, distinct from a checkbox group (#472): radios are mutually exclusive (pick one), a checkbox group is multi-select (pick any). Maps to selection `model: single` vs `multiple`. A radio group has no indeterminate state but can start with none selected."
+    "Native-first: the choices are the platform's radio buttons under one name, so the keys, the form entry and the exclusive choice are the platform's. Where a page needs no more than that, radio buttons in a <fieldset> with a <legend> need no script.",
+    "Roving focus is the platform's for native radios: arrow keys move focus AND change selection, and the group is ONE Tab stop (the choice that is on, else the first that isn't off). This is the focus-delegation `roving` value; the block composes that intent rather than redefining traversal.",
+    "Single-select and not deselectable (Selection `model: single`, `deselectable=false`), as the segmented control: a press on the choice that is on does not take it back. A checkbox group (#472) is the multi-select member.",
+    "Nothing is on until the page or the reader says so: the first choice is never taken for the reader."
   ],
   "webStandards": {
     "rovingTabindex": {

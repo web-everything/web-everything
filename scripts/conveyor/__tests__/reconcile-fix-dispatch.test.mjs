@@ -3315,6 +3315,13 @@ describe('bounced no-findings fresh evidence', () => {
     expect(result.dispatched).toHaveLength(1);
     expect(result.reconcileRefusalDetails).toEqual([]);
   });
+  it('a fresh re-read with an unread owner plans as unknown and dispatches nothing', () => {
+    const { dispatch, reconcile } = run(number => pr(number, { comments: [sendBack], commentsComplete: true }), [pr()],
+      { readRowOwner: () => 'unknown' });
+    expect(reconcile).toHaveBeenCalledTimes(2);
+    expect(reconcile.mock.calls[1][0].readPrs()[0].requestOwner).toBe('unknown');
+    expect(dispatch).not.toHaveBeenCalled();
+  });
   it('applies the existing net-scope gate to recovered fix entries', () => {
     const netScope = vi.fn(plan => ({ ...plan, dispatch: [] }));
     const { dispatch } = run(number => pr(number, { comments: [sendBack], commentsComplete: true }), [pr()], { netScope });
@@ -4558,7 +4565,7 @@ describe('PUSH-GATE-S4 — a live hold read right before launch stops a fixer sp
         releaseClaim: () => { released++; }, stampExecutor: () => {}, postNotice: () => {}, wrapFix: false,
         sessionCwdFor: () => '/scratch/fix', ensureSessionCwd: p => p, isolateSession: () => ({}),
         advisorFor: () => ({ enabled: false }), recordAdvisor: () => {}, resolveSettingsEnv: () => null,
-        grantConflictHelper: () => {}, readPushHoldOptions: { run }, spawnAgent: () => { spawned++; },
+        grantConflictHelper: () => {}, readPushHoldOptions: { run }, spawnAgent: () => { spawned++; }, readOwner: () => 'ours',
       });
       const pass = runReconcileFixDispatch({
         root: '/repo', repo: 'we', dryRun: false, priorityShadow: null, tryResumeRound: null,

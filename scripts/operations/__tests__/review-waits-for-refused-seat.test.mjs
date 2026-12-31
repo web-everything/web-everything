@@ -347,7 +347,7 @@ describe('the review job', () => {
       readPrevCompletion: () => ({ outcome: 'waiting-provider', head: HEAD }),
       codexLimitHold: () => hold,
       report: (flags) => calls.push(['report', flags.status, flags.outcome]),
-      claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
+      readRequestOwner: () => 'ours', claim: () => ({ ok: true }), updateRecord:() => {}, unclaim: () => {},
       prepareLane: () => { calls.push(['lane']); return { head: HEAD }; },
       acquireLane: () => { calls.push(['lane']); return { lanePath: '/lanes/l' }; },
       runLoop: () => { calls.push(['loop']); return { status: 0, stdout: '{}', stderr: '' }; },
@@ -361,7 +361,7 @@ describe('the review job', () => {
     const calls = [];
     const io = {
       root: '/daemon', now: () => NOW, newActorId: () => 'actor',
-      report: (flags) => calls.push(['report', flags]), claim: () => ({ ok: true }), updateRecord: () => {}, unclaim: () => {},
+      report: (flags) => calls.push(['report', flags]), readRequestOwner: () => 'ours', claim: () => ({ ok: true }), updateRecord:() => {}, unclaim: () => {},
       prepareLane: () => ({ head: HEAD }), acquireLane: () => ({ lanePath: '/lanes/l' }), releaseLane: () => {}, log: () => {}, readPrevCompletion: () => null,
       runLoop: () => { calls.push(['loop']); return { status: 0, stderr: '', stdout: JSON.stringify({ runId: 'r', stopped: 'waiting-provider', provider: 'codex', retryAt: 't', reason: 'why' }) }; },
       ...over,

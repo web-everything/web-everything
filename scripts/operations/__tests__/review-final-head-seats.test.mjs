@@ -116,7 +116,7 @@ describe('resolveFinalHeadSeats', () => {
 function job(loopPayload, liveHead, mode, overrides = {}) {
   const io = {
     root: process.cwd(), now: () => 1_000, newActorId: () => 'actor', readPrevCompletion: () => null,
-    claim: () => ({ ok: true }), updateRecord: vi.fn(), unclaim: vi.fn(),
+    readRequestOwner: () => 'ours', claim: () => ({ ok: true }), updateRecord: vi.fn(), unclaim: vi.fn(),
     acquireLane: () => ({ lanePath: join(tmpdir(), 'fhs-lane') }), releaseLane: vi.fn(), prepareLane: () => ({ head }),
     report: vi.fn(), log: vi.fn(),
     runLoop: vi.fn(() => ({ status: 0, stdout: JSON.stringify(loopPayload), stderr: '' })),

@@ -114,5 +114,49 @@
   "scripts/readiness/__tests__/resource-request.test.mjs": {
     "reason": "The script it tests was used by nothing and is gone.",
     "replacedBy": null
+  },
+  "scripts/conveyor/__tests__/main-ref-sync.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/conveyor/__tests__/repo-health.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/conveyor/__tests__/run-quality-route.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/conveyor/__tests__/run-quality-sink.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/__tests__/backlog-placement-trial.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/__tests__/measure-judge-spawn.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/backlog-move/__tests__/reconcile.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/operations/__tests__/host-capacity.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/operations/__tests__/resource-status.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/operations/__tests__/worker-capacity.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
+  },
+  "scripts/operations/__tests__/graduate-chain.test.mjs": {
+    "reason": "The script it tests was used by nothing and is gone.",
+    "replacedBy": null
   }
 }

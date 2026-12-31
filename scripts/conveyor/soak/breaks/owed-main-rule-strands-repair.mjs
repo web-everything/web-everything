@@ -29,7 +29,12 @@ export default {
           mainAccepts: () => variant === 'current' || variant === 'conflict',
           read: () => ({ owed: true, nums: [5994] }) });
         const out = planReconcile({ prs: [pr], agents: [], durableCounts: {}, requiredChecks: ['test', 'soak-replay-gate'], now: Date.parse('2026-10-12T23:00:00Z') });
-        if (out.refusals.some(r => r.kind === 'owed-main-rule') || !out.dispatch.length)
+        // A request from another repository gets nothing started: one refusal that says so, and no dispatch.
+        if (variant === 'fork') {
+          if (out.dispatch.length || out.refusals.length !== 1 || out.refusals[0].kind !== 'not-our-request')
+            violations.push({ variant, tick, detail: `not held as another repository's: ${JSON.stringify(out)}` });
+        }
+        else if (out.refusals.some(r => r.kind === 'owed-main-rule') || !out.dispatch.length)
           violations.push({ variant, tick, detail: JSON.stringify(out.refusals) });
         // The kept heal must still be told the `test` failure is drain-assigned numbers to leave alone.
         else if ((variant === 'other-red' || variant === 'codeql') && !out.dispatch[0].owedMainRule?.nums?.includes(5994))

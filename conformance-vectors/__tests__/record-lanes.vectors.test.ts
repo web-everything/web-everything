@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { recordLanesSuite } from '../record-lanes.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
+import { hides, type Absence } from './absence.js';
 import { runVector, samples, type Sample } from './record-lanes.fixture.js';
 import { eachOnItsOwnPage } from './refused-presses.js';
 
@@ -30,11 +31,45 @@ const lines = rows('## Faulty samples', '## Not graded', '| Faulty')
 describe('record lanes on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(recordLanesSuite)).not.toThrow();
-    expect(cases).toHaveLength(44);
+    expect(cases).toHaveLength(48);
+  });
+
+  it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {
+    const before = JSON.stringify(v);
+    const first = runVector(v);
+    expect(runVector(v)).toEqual(first);
+    expect(JSON.stringify(v)).toBe(before);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
     expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  const hidesAny = (entry: unknown): boolean => (Array.isArray(entry) ? entry.some((one) => hides(one as Absence)) : hides(entry as Absence));
+  const hiddenCases = cases.filter((v) => v.steps.some((step) =>
+    (step.properties as { absences?: unknown[] } | undefined)?.absences?.some(hidesAny)));
+
+  describe.each([
+    ['reason', { reason: 'hidden' }],
+    ['flag', { hidden: true }],
+    ['later entry', [{ reason: 'unknown' }, { reason: 'hidden' }]],
+    ['later flag', [{ reason: 'unknown' }, { hidden: true }]],
+  ] as const)('hidden labels expressed by %s', (_, absence) => {
+    it.each(hiddenCases.map((v) => [short(v.id), v] as const))('preserves every hidden effect in %s', (_, v) => {
+      const equivalent = {
+        ...v,
+        steps: v.steps.map((step) => {
+          const properties = step.properties as Record<string, unknown> | undefined;
+          const absences = properties?.absences as unknown[] | undefined;
+          return absences ? {
+            ...step,
+            properties: { ...properties, absences: absences.map((entry) => hidesAny(entry) ? absence : entry) },
+          } : step;
+        }),
+      };
+      expect(broken(equivalent, runVector(equivalent))).toEqual([]);
+      expect(runVector(equivalent)).toEqual(runVector(v));
+    });
   });
 
   const withLink = (link: string) => {
@@ -107,7 +142,7 @@ describe('record lanes on the model', () => {
 
   it('every rule has a line under rules and cases', () => {
     const named = rows('## Rules and cases', undefined, '| Rule').map(([rule]) => rule);
-    for (const [prefix, count] of [['RN', 10], ['RV', 17], ['RS', 4]] as const) {
+    for (const [prefix, count] of [['RN', 10], ['RV', 18], ['RS', 4]] as const) {
       for (let n = 1; n <= count; n += 1) expect(named).toContain(`${prefix}-${n}`);
     }
   });

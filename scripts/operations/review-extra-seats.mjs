@@ -17,7 +17,7 @@ import { readCompletePrComments } from '../conveyor/pr-comments-complete.mjs';
 import { PR_COMMENTS_PAGE_SIZE } from '../lib/review-label-provider.mjs';
 import { execRead } from '../lib/proc-read.mjs';
 import { syncRedTeamStatusLabels } from '../lib/red-team-status-labels.mjs';
-import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass } from '../lib/review-red-team-policy.mjs';
+import { NO_WAY_IN, RED_TEAM_MISS_DISPATCH_KIND, STORED_TEXT_LIMIT, couldBeSecurity, recheckEntrySaysNo, recheckSaysNo, redTeamBrokePr, redTeamCardOnly, redTeamNoWayIn, redTeamPathsNoWayIn, redTeamUnfinishedTwice, seatFindingSaysNo, finishedWholeRedTeamSeat, wholeRedTeamPass, conflictingBreakFlags, rowsRecordBreak } from '../lib/review-red-team-policy.mjs';
 import { hadSecurityFinding } from '../lib/review-security-history.mjs';
 import { readHistoryRecords, redTeamMayHaveBrokenPr } from '../lib/review-red-team-history.mjs';
 import { acquireSeatSlot, cleanGitEnv, pruneSeatPool } from '../lib/review-seat-pool.mjs';
@@ -102,7 +102,7 @@ import { resolveBuilder as resolveBuilderShared } from '../lib/review-seat-routi
 import { logDelegationTrial } from '../conveyor/log-delegation-trial.mjs';
 import { isTrustedMarkerAuthor } from '../lib/marker-authorship.mjs';
 import { withCommentAccounts } from '../lib/comment-accounts.mjs';
-import { RED_TEAM_UNVERIFIABLE_TAG, readRedTeamProbes, RED_TEAM_COMMENT_MARKER, RED_TEAM_CONFIRMED_TAG, RED_TEAM_UNCONFIRMED_TAG, redTeamMarker, redTeamForHead } from '../lib/red-team-gate.mjs';
+import { RED_TEAM_UNVERIFIABLE_TAG, readRedTeamProbes, RED_TEAM_COMMENT_MARKER, RED_TEAM_CONFIRMED_TAG, RED_TEAM_UNCONFIRMED_TAG, redTeamMarker, redTeamForHead, isRepoPath } from '../lib/red-team-gate.mjs';
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const REPO_ROOT = resolve(dirname(THIS_FILE), '..', '..');
@@ -1543,8 +1543,7 @@ export function buildRecheckRequest({ pr, repo, title, diffText, findings, reads
 function publishableFilesRead(files, clone = null) {
   const root = clone ? realpathSync(clone) : null;
   return [...new Set((Array.isArray(files) ? files : []).slice(0, 100).filter(p => {
-    if (typeof p !== 'string' || !p || p.length > MAX_TEXT || /[^\w./@+-]/u.test(p) || p.startsWith('/')) return false;
-    if (p.split('/').some(part => !part || part === '.' || part === '..' || part === '.git' || part.startsWith('--'))) return false;
+    if (!isRepoPath(p) || p.length > MAX_TEXT) return false;
     if (publishable(p) !== p) return false;
     if (!root) return true;
     try {
@@ -1769,6 +1768,9 @@ async function resumeRedTeam({ pr, repo, rev, title, prior, records, post, recor
   if (!Array.isArray(prior.findings) || !prior.findings.every(isObject)) {
     return { status: 'error', reason: 'completed red-team row has unreadable findings; inspect stored evidence — no call launched' };
   }
+  if (prior.findings.some(conflictingBreakFlags)) {
+    return { status: 'error', reason: 'completed red-team row has conflicting confirmation flags; inspect stored evidence — no call launched' };
+  }
   const confirmedCount = (prior.findings ?? []).filter(f => f?.confirmedByRecheck === true).length;
   if ((prior.confirmedMissCount !== undefined && (!Number.isSafeInteger(prior.confirmedMissCount)
     || prior.confirmedMissCount < 0 || prior.confirmedMissCount !== confirmedCount))
@@ -1909,6 +1911,8 @@ function redTeamRecoveryGuard({ pr, repo, head, redTeamMode, redTeamAdmission, e
   }
   if (redTeamForHead(comments, pr, head) && !ruled) return refuse('red-team result already on head', true);
   if (redTeamMode === 'fresh') {
+    // Asked before the retry is spent.
+    if (!ruled && rowsRecordBreak(rows)) return refuse('a stored row of this head records a break with no ruling on it; not re-run');
     const retry = ruled || failedRedTeamRetry(status, { failedSeatCount: rows.filter(row => !finishedWholeRedTeamSeat(row)).length,
       completedRecorded: Boolean(wholeRedTeamPass(rows)) });
     // The status reader folds a surviving retry marker into retryCount. Check the admitted record too:
@@ -1980,6 +1984,9 @@ export async function speculateRedTeam({
     // reports the row and the job's sequential pass resumes it if, and only if, the review accepts.
     if (prior && !resume) return { status: 'prior-row', reason: `a completed red-team seat row already exists for #${pr} at ${rev.slice(0, 12)}` };
     if (prior) return await resumeRedTeam({ pr, repo, rev, title: read.title, prior, records, post, record }, io);
+    if (!ruledResult && rowsRecordBreak(headRedTeamRows(records, pr, rev, repo))) {
+      return { status: 'error', reason: `a stored red-team row for #${pr} at ${rev.slice(0, 12)} records a break with no ruling on it; inspect stored evidence — no call launched` };
+    }
     if (!ruledResult && redTeamUnfinishedTwice(headRedTeamRows(records, pr, rev, repo))) {
       return { status: 'error', reason: `two red-team passes on #${pr} at ${rev.slice(0, 12)} came out unfinished; inspect stored evidence — no call launched` };
     }

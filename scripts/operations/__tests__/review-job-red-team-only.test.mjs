@@ -193,6 +193,7 @@ describe('review-job CLI --red-team-only', () => {
 function fakeIo(over = {}) {
   return { root: '/daemon', now: () => 1_000, newActorId: () => 'actor',
     liveHead: () => head,
+    readRequestOwner: () => 'ours',
     readPrevCompletion: () => null, claim: vi.fn(() => ({ ok: true })),
     updateRecord: vi.fn(), unclaim: vi.fn(), acquireLane: vi.fn(() => ({ lanePath: '/lanes/lane-7' })),
     releaseLane: vi.fn(), log: vi.fn(), report: vi.fn(), runLoop: vi.fn(), runExtraSeats: vi.fn(),

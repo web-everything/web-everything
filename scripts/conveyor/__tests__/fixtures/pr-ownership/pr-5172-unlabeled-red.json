@@ -400,8 +400,11 @@
    }
   ],
   "author": {
-   "login": "app/web-everything"
+   "login": "app/web-everything",
+   "__typename": "Bot",
+   "databaseId": 332649731
   },
+  "isCrossRepository": false,
   "comments": [
    {
     "author": {

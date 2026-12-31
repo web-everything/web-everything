@@ -62,6 +62,19 @@ describe('deriveScopeCRoutes — scope-C filter over sitemap pathnames (#847/#77
     expect(out).toEqual(['/blocks/', '/blocks/x/']);
   });
 
+  it.each(['/plugs/parity/', '/plugs/parity', '/research/design-references/', '/research/design-references'])(
+    'checks a page with a template of its own beside the detail page of its group, not in its place: %s',
+    (own) => {
+      const group = own.split('/')[1];
+      expect(deriveScopeCRoutes([own, `/${group}/zz/`])).toEqual([`/${group}/${own.split('/')[2]}/`, `/${group}/zz/`]);
+    },
+  );
+
+  it('checks one page of each template under /capabilities/', () => {
+    expect(deriveScopeCRoutes(['/capabilities/anchor/', '/capabilities/zoom/', '/capabilities/adapters/face/', '/capabilities/adapters/ui']))
+      .toEqual(['/capabilities/adapters/face/', '/capabilities/anchor/']);
+  });
+
   it('ignores non-absolute / empty entries', () => {
     expect(deriveScopeCRoutes(['', 'https://x.dev/y', '/ok/'])).toEqual(['/ok/']);
   });
@@ -82,10 +95,10 @@ it('the sitemap must list these 28 index surfaces', () => {
   ]);
 });
 
-it('the sitemap must have a detail page in these 16 groups', () => {
+it('the sitemap must have a detail page in these 17 groups', () => {
   expect([...ALWAYS_GROUPED].sort()).toEqual([
-    '/adapters/', '/assets/', '/backlog/', '/blocks/', '/capabilities/', '/cases/', '/demos/', '/governance/',
-    '/intents/', '/plugs/', '/projects/', '/research/', '/resources/', '/rules/', '/specs/', '/states/',
+    '/adapters/', '/assets/', '/backlog/', '/blocks/', '/capabilities/', '/capabilities/adapters/', '/cases/', '/demos/',
+    '/governance/', '/intents/', '/plugs/', '/projects/', '/research/', '/resources/', '/rules/', '/specs/', '/states/',
   ]);
 });
 
@@ -457,6 +470,12 @@ require('node:http').createServer((req, res) => {
     const listed = ${JSON.stringify(ALWAYS_LISTED)}.concat(own, groups.map((g) => g + 'z/'));
     return res.end(wrap(listed.map((p) => '<url><loc>https://example.test' + p + '</loc></url>').join('') + entry(1)));
   }
+  if (kind === 'bare') {
+    const groups = ${JSON.stringify(ALWAYS_GROUPED)}.filter((g) => !['/adapters/', '/backlog/', '/capabilities/', '/plugs/'].includes(g));
+    const listed = ${JSON.stringify(ALWAYS_LISTED)}.map((p) => (p === '/backlog/resolved/' ? '/backlog/resolved' : p))
+      .concat('/adapters//', '/plugs/parity', groups.map((g) => g + 'z/'));
+    return res.end(wrap(listed.map((p) => '<url><loc>https://example.test' + p + '</loc></url>').join('')));
+  }
   if (kind === 'one') return res.end(wrap(entry(1)));
   if (kind === 'most') return res.end(many(50000));
   if (kind === 'too-many') return res.end(many(50001));
@@ -525,15 +544,21 @@ describe('reading the live sitemap', () => {
   });
 
   it('measures what the sitemap lists', () => {
-    // In two groups the page with its own template sorts first and is the one checked: that is no empty group.
-    const own: Record<string, string> = { '/plugs/': 'parity/', '/research/': 'design-references/' };
-    const detail = ALWAYS_GROUPED.map((group) => `${group}${own[group] ?? 'z/'}`);
-    expect(gatedRoutes(`${site}/whole`)).toEqual([...ALWAYS_LISTED, ...detail, '/p1/'].sort());
+    // In two groups the page with its own template sorts first: it is checked, and so is the group's own page.
+    const own = ['/plugs/parity/', '/research/design-references/'];
+    const detail = ALWAYS_GROUPED.map((group) => `${group}z/`);
+    expect(gatedRoutes(`${site}/whole`)).toEqual([...ALWAYS_LISTED, ...own, ...detail, '/p1/'].sort());
   });
 
   // The archive /backlog/resolved/ and the two pages with their own template are in this sitemap too.
   it('names each group that has no detail page left', () => {
     expect(() => gatedRoutes(`${site}/hollow`)).toThrow('has no detail page under /backlog/, /plugs/, /research/, /rules/.');
+  });
+
+  // Here /backlog/resolved and /plugs/parity stand without the slash at the end, and /adapters// has no name after it.
+  // /capabilities/adapters/z/ is there, and does not stand for a page right under /capabilities/.
+  it('does not take an archive, a page with its own template or a bare slash for a detail page', () => {
+    expect(() => gatedRoutes(`${site}/bare`)).toThrow('has no detail page under /adapters/, /backlog/, /capabilities/, /plugs/.');
   });
 
   it('fails when a well-formed sitemap lacks an index surface that is always there', () => {

@@ -42,7 +42,7 @@ function guardPrReads(row, reads = new Set()) {
 describe('shared open-PR discovery', () => {
   it('pins the deduplicated union and proves every standalone field is included', () => {
     expect(PR_LIST_LIMIT).toBe(200);
-    expect(OPEN_PR_LIST_FIELDS).toBe('number,headRefName,title,body,labels,files,mergeable,mergeStateStatus,headRefOid,baseRefName,baseRefOid,statusCheckRollup,comments,isDraft,createdAt');
+    expect(OPEN_PR_LIST_FIELDS).toBe('number,headRefName,title,body,labels,files,mergeable,mergeStateStatus,headRefOid,baseRefName,baseRefOid,statusCheckRollup,comments,isDraft,createdAt,isCrossRepository');
     const union = OPEN_PR_LIST_FIELDS.split(',');
     expect(new Set(union).size).toBe(union.length);
     const standalone = new Set();

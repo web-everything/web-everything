@@ -322,7 +322,6 @@ describe('runner freshness policy', () => {
         "adoption-matrix",
         "agent-activity",
         "ai-routing",
-        "brief-mode",
         "build-priority-set",
         "capacity-calendar",
         "ci-heal-reset",
@@ -346,12 +345,10 @@ describe('runner freshness policy', () => {
         "free-scope",
         "gap-sweep-status",
         "gate-health",
-        "graduate-chain",
         "graduation-progress-report",
         "grant-rounds",
         "health-respond",
         "heavy-queue",
-        "host-capacity",
         "item-activity",
         "judge-sweep-facts",
         "land-advance",
@@ -382,7 +379,6 @@ describe('runner freshness policy', () => {
         "reopen-items",
         "resolve",
         "resource-pool",
-        "resource-status",
         "restart-runner",
         "retry-prepare",
         "revert-red-check",
@@ -404,10 +400,9 @@ describe('runner freshness policy', () => {
         "urgent-verify",
         "verify",
         "why",
-        "worker-capacity",
       ]
     `);
-    for (const name of ['close-items', 'reopen-items', 'graduate-chain', 'prototype-load', 'routing-override', 'build-priority-set']) {
+    for (const name of ['close-items', 'reopen-items', 'prototype-load', 'routing-override', 'build-priority-set']) {
       expect(isReadOnlyOperation(resolveOperation(name).declaration), name).toBe(false);
     }
     for (const name of names) {

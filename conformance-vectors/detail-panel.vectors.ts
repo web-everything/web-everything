@@ -712,6 +712,14 @@ const open2 = (width: number, more: Record<string, unknown> = {}) => [page(width
 const narrow = (more: Record<string, unknown> = {}) => page(320, { textSize: 200, ...more });
 const fits = { closeInSight: true, sideScroll: false, cutOff: false };
 const swipe = (from: 'left' | 'right' | 'bottom') => ({ do: 'swipe', from });
+// DP-10: a record list with one or two panels on it, each with the prefix of its own links.
+const marksPage = (panels: string[], list: Array<{ title: string; note?: string; action?: string }>) => (
+  { do: 'render-marks', width: 1400, panels, list });
+const opens = (panel: number, id: string) => ({ do: 'call', call: 'open', id, panel });
+const closes = (panel: number) => ({ do: 'call', call: 'close', panel });
+const ONE = ['item-'];
+const TWO = ['item-', 'note-'];
+const TWO_KINDS = ['item-1', 'item-2', 'item-3', 'note-1', 'note-2'].map((title) => ({ title }));
 
 const layout = [
   boundary('narrow-room-in-a-wide-window', 'DP-1', open2(390, { window: 1400 }), { form: 'sheet' }),
@@ -761,6 +769,25 @@ const layout = [
   names('current-row-on-a-shared-address', 'DP-10', [page(1400, { record: '7' })], { currentRow: '7', currentRows: 1 }),
   names('no-current-row-after-closing', 'DP-10', [...open2(390), close('Close')], { currentRows: 0 }),
   names('close-named-in-a-pane', 'DP-10', open2(1400), { closeNamed: true }),
+  names('two-panels-mark-their-own', 'DP-10', [marksPage(TWO, TWO_KINDS), opens(1, '2'), opens(2, '1')],
+    { markedRowsBefore: ['item-2'], markedRows: ['item-2', 'note-1'], panelShows: ['2', '1'] }),
+  names('one-of-two-panels-closes', 'DP-10', [marksPage(TWO, TWO_KINDS), opens(1, '2'), opens(2, '1'), closes(1)],
+    { markedRowsBefore: ['item-2', 'note-1'], markedRows: ['note-1'], panelShows: [null, '1'] }),
+  names('one-of-two-panels-moves-on', 'DP-10', [marksPage(TWO, TWO_KINDS), opens(1, '2'), opens(2, '1'), opens(1, '3')],
+    { markedRowsBefore: ['item-2', 'note-1'], markedRows: ['item-3', 'note-1'], panelShows: ['3', '1'] }),
+  names('two-panels-on-one-record-and-one-closes', 'DP-10',
+    [marksPage(['item-', 'item-'], TWO_KINDS), opens(1, '2'), opens(2, '2'), closes(2)],
+    { markedRowsBefore: ['item-2'], markedRows: ['item-2'], panelShows: ['2', null] }),
+  names('a-link-in-a-note-is-not-the-row', 'DP-10',
+    [marksPage(ONE, [{ title: 'item-5', note: 'item-3' }, { title: 'item-3' }]), opens(1, '3')],
+    { markedRows: ['item-3'], panelShows: ['3'] }),
+  names('a-link-in-an-action-is-not-the-row', 'DP-10',
+    [marksPage(ONE, [{ title: 'item-5', action: 'item-3' }, { title: 'item-3' }]), opens(1, '3')],
+    { markedRows: ['item-3'], panelShows: ['3'] }),
+  names('a-record-with-no-row-has-no-mark', 'DP-10',
+    [marksPage(ONE, [{ title: 'item-5', note: 'item-3', action: 'item-3' }, { title: 'item-7' }]),
+      opens(1, '5'), opens(1, '3')],
+    { markedRowsBefore: ['item-5'], markedRows: [], panelShows: ['3'] }),
 
   small('narrow-full-record', 'DP-12', [narrow({ record: 'full' })], fits),
   small('narrow-after-a-link', 'DP-12', [narrow(), choose('4'), follow], fits),

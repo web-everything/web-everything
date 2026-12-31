@@ -1,5 +1,5 @@
 /**
- * Behavioral conformance vectors for the status line (LS-1 to LS-9).
+ * Behavioral conformance vectors for the status line (LS-1 to LS-10).
  * Steps and keys: `status-line-harness-contract.md`.
  */
 import type { ConformanceStep, ConformanceVectorSuite } from './schema.js';
@@ -76,6 +76,11 @@ const sent = (words: string, tag = 1, lang: string | null = 'en') => (
 /** Two lines with a key each, for a list whose rows are used again. */
 const rows = () => [line({ text: 'Paused', key: 'a' }), line({ text: 'Queued', key: 'b' }, { id: 'two' })];
 const longWord = 'Pneumonoultramicroscopicsilicovolcanoconiosisandthensomemorelettersthatneverbreakanywhere';
+const tones = ['neutral', 'info', 'success', 'warning', 'error'];
+const lost = 'Connection lost, trying again';
+/** One line with a tone. */
+const toned = (tone: string, words = 'Live', page: Page = {}) => render([line({ text: words, tone })], page);
+const tone = (word: string | null) => change({ tone: word });
 const behind = line({ text: 'Paused' });
 const within = line({ text: 'Paused' }, { id: 'in', in: 'dialog' });
 
@@ -452,6 +457,61 @@ export const statusLineSuite: ConformanceVectorSuite = {
       render([behind], { dialog: true }), openFromAPart, text('Saving'), pass(2000), read('said', 'seen'), closeDialog,
       pass(500),
     ], { readings: [{ said: [], seen: ['Saving'] }], said: own('Saving'), unheard: [] }),
+
+    // LS-10 A connection: the tone and its sign, and what is said.
+    one('each-tone-has-its-sign', [
+      render(tones.map((word) => line({ text: 'Live', tone: word }, { id: word }))),
+    ], { sign: tones, signsApart: true, told: tones.map(() => 'Live'), seen: tones.map(() => 'Live'), warned: false }),
+    one('a-line-without-a-tone-has-no-sign', [
+      render([line({ text: 'Live', tone: 'neutral' }), line({ text: 'Live' }, { id: 'two' })]),
+    ], { sign: ['neutral', ''], signsApart: true, told: ['Live', 'Live'], warned: false }),
+    one('a-tone-taken-away-takes-the-sign', [toned('success'), read('sign'), tone(null), pass(500)], {
+      readings: [{ sign: ['success'] }], sign: [''], told: ['Live'], warned: false, said: [],
+    }),
+    one('a-tone-changed-to-an-unknown-word-gives-none', [toned('success'), read('sign', 'warned'), tone('danger'), pass(500)], {
+      readings: [{ sign: ['success'], warned: false }], sign: [''], seen: ['Live'], told: ['Live'], warned: true, said: [],
+    }),
+    one('an-unknown-tone-from-the-start', [
+      render([line({ text: 'Live', tone: 'bright' }), line({ text: 'Live', tone: 'neutral' }, { id: 'two' })]),
+    ], { sign: ['', 'neutral'], signsApart: true, told: ['Live', 'Live'], warned: true }),
+    one('a-second-unknown-word-gives-no-sign-either', [toned('bright'), read('tonesTold'), tone('bright'), tone('danger'), pass(500)], {
+      readings: [{ tonesTold: ['bright'] }], sign: [''], tonesTold: ['bright', 'danger'],
+    }),
+    one('the-tone-set-by-script', [toned('success'), read('sign'), set('tone', 'warning'), pass(500)], {
+      readings: [{ sign: ['success'] }], sign: ['warning'], said: [],
+    }),
+    one('an-emptied-line-draws-no-sign', [toned('success'), read('sign'), text('')], {
+      readings: [{ sign: ['success'] }], sign: [''], takesRoom: [false],
+    }),
+    one('a-changed-tone-alone-says-nothing', [toned('success'), read('sign'), tone('warning'), pass(5000)], {
+      readings: [{ sign: ['success'] }], sign: ['warning'], said: [],
+    }),
+    one('a-changed-tone-alone-sends-nothing', [shared([line({ text: 'Live', tone: 'success' })]), tone('warning'), pass(500)], {
+      sign: ['warning'], said: [], sent: [],
+    }),
+    one('a-change-of-text-and-tone-in-one-turn-says-the-words-once', [
+      toned('success'), together(text(lost), tone('warning')), pass(500),
+    ], { sign: ['warning'], said: own(lost) }),
+    one('a-tone-that-comes-after-the-words-says-nothing-more', [
+      toned('success'), text(lost), pass(500), read('said', 'sign'), tone('warning'), pass(500),
+    ], { readings: [{ said: own(lost), sign: ['success'] }], sign: ['warning'], said: own(lost) }),
+    one('words-that-wait-stay-when-only-the-tone-changes', [
+      idle({ tone: 'success' }), settled, key, text('Saving'), pass(300), tone('warning'), pass(300), read('said', 'sign'),
+      pass(1000),
+    ], { readings: [{ said: [], sign: ['warning'] }], said: own('Saving') }),
+    one('words-at-the-shared-region-stay-when-only-the-tone-changes', [
+      shared([line({ text: 'Live', tone: 'success' })]), text(lost), pass(50), tone('warning'), pass(500),
+    ], { sign: ['warning'], said: through(lost), sent: [sent(lost)] }),
+    one('a-line-built-anew-with-another-tone-says-nothing', [
+      keyed({ tone: 'success' }), read('sign'), rebuild(again({ text: 'Paused', tone: 'warning' })), pass(500),
+    ], { readings: [{ sign: ['success'] }], sign: ['warning'], said: [] }),
+    one('lost-and-live-again-are-each-said-once', [
+      toned('neutral', 'Connecting'), pass(2000), read('said', 'sign'), together(text(lost), tone('warning')), pass(5000),
+      read('said', 'sign'), together(text(lost), tone('warning')), pass(5000), together(text('Live'), tone('success')), pass(500),
+    ], {
+      readings: [{ said: [], sign: ['neutral'] }, { said: own(lost), sign: ['warning'] }], seen: ['Live'], sign: ['success'],
+      said: own(lost, 'Live'),
+    }),
 
     // PP-3 and PP-5: long words.
     one('a-long-word-in-the-text', [render([line({ text: longWord })], { room: 'narrow' })], {

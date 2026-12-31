@@ -31,7 +31,7 @@ export default {
     const { planReconcile } = await import(pathToFileURL(join(sourceRoot, 'scripts/conveyor/reconcile-core.mjs')).href);
     const head = 'b'.repeat(40);
     const pr = {
-      number: 1563, state: 'OPEN', isDraft: false,
+      number: 1563, state: 'OPEN', isDraft: false, requestOwner: 'ours',
       headRefName: 'lane/soak-live-changes', headRefOid: head,
       labels: ['review:changes'], phase: 'queued', mergeStateStatus: 'CLEAN',
       statusCheckRollup: [{ name: 'gate', status: 'completed', conclusion: 'success' }],

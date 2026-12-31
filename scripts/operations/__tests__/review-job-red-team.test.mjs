@@ -46,6 +46,7 @@ function jobIo(loopPayload) {
     newActorId: () => 'actor',
     readPrevCompletion: () => null,
     report: () => {},
+    readRequestOwner: () => 'ours',
     claim: () => ({ ok: true }),
     updateRecord: () => {},
     unclaim: () => {},

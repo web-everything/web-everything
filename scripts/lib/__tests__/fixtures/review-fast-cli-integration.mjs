@@ -80,7 +80,7 @@ export async function exerciseFastCli(kinds = ['writer', 'unreadable', 'quaranti
         optionsIo: { gh: args => args[0] === 'api' ? main : JSON.stringify([current]),
           readLivePr: () => { if (kind === 'cadence-load') clock += 5000; return current; }, readJobs: () => [...jobs],
           readPlan: () => ({ plan: { dispatch: [] }, rawPrs: [], savedAt: 1, mainSha: main }),
-          auth: () => ({ paused: false }), capability: () => null,
+          auth: () => ({ paused: false }), capability: () => null, readOwner: () => 'ours',
           reconcile: () => ({ dispatch: [{ kind: 'review', prNumber: current.number }] }),
           staleness: () => ({ fresh: true }) },
         runDaemonLoop: async effects => {

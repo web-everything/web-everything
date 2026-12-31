@@ -33,7 +33,14 @@ const lines = section('## Faulty samples')
 describe('notification on the model', () => {
   it('is a well-formed suite', () => {
     expect(() => assertConformanceSuite(notificationSuite)).not.toThrow();
-    expect(cases).toHaveLength(34);
+    expect(cases).toHaveLength(35);
+  });
+
+  it.each(cases.map((v) => [short(v.id), v] as const))('running %s twice gives the same result and leaves the case as it was', (_, v) => {
+    const before = JSON.stringify(v);
+    const first = runVector(v);
+    expect(runVector(v)).toEqual(first);
+    expect(JSON.stringify(v)).toBe(before);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {

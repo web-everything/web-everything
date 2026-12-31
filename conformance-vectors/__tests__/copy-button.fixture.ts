@@ -53,8 +53,9 @@ export const samples = [
   'keeps the failed words after Escape', 'tries the old way first', 'reads the text of the field as markup',
   // CB-5
   'sends the event before the attempt', 'sends an event that does not bubble', 'sends an event that can be cancelled',
-  'puts the text into the event', 'says ok when the copy failed', 'sends events after it is taken out',
-  'draws the answer after it is put back',
+  'puts the text into the event', 'puts a password into the event of a copy that worked', 'says ok when the copy failed', 'sends events after it is taken out',
+  'draws the answer after it is put back', 'sends the event on the document itself, also once the part is out of the page',
+  'puts the text into the event after the field changed its kind',
   // CB-6
   'shows a field in spite of no-field', 'says the field words with no-field', 'keeps the no-field words when the focus leaves',
   'shows the text beside the button', 'gives the text to the button as a description',
@@ -135,6 +136,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   let atEvent: unknown = null;
   let eventBubbles = true;
   let eventCancelable = false;
+  let retyped = false;
   const writes: string[] = [];
   /** What a press keeps for its answer. */
   type Sent = { write: number; press: number; text: string; generation: number; noField: boolean; password: boolean };
@@ -175,6 +177,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     };
     const given = setWords(names[what.kind]);
     if (given !== undefined) return given;
+    /* Words that the page has set are read as they stand, so a part that ignores them shows its own, unnamed. */
+    if (attribute(names[what.kind]) !== undefined) return english[what.kind];
     const spoken = is('keeps the words of the old language') ? what.lang : is('says its words in English on every page') ? 'en' : lang;
     return spoken === lang ? what.kind : english[what.kind];
   };
@@ -187,6 +191,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
     if (label !== undefined && is('reads label as markup')) label = withoutMarks(label);
     if (label !== undefined) return label;
+    if (attribute('label') !== undefined) return 'Copy';
     return is('names the button in English on every page') && lang !== 'en' ? 'Copy' : 'own';
   };
 
@@ -238,12 +243,16 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     return is('reads from when it is built') ? builtTexts.get(source) ?? '' : sourceText(source);
   };
 
-  const event = (ok: boolean, text: string) => {
+  const event = (ok: boolean, text: string, secretField = false) => {
     atEvent ??= { clipboard };
     const detail: Record<string, unknown> = { ok: ok || is('says ok when the copy failed') };
     if (is('puts the text into the event')) detail.text = text;
+    if (ok && secretField && is('puts a password into the event of a copy that worked')) detail.text = text;
+    if (retyped && is('puts the text into the event after the field changed its kind')) detail.text = text;
     events.push(detail);
     if (is('sends an event that does not bubble')) eventBubbles = false;
+    /* Sent on the document, it is never heard on the part. */
+    if (is('sends the event on the document itself, also once the part is out of the page')) eventBubbles = false;
     if (is('sends an event that can be cancelled')) eventCancelable = true;
   };
 
@@ -303,7 +312,9 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const { press, text } = sent;
     if (ok) clipboard = text;
     if (!attached) {
-      if (is('sends events after it is taken out')) event(ok, text);
+      /* The document is still there when the part is gone. */
+      if (is('sends events after it is taken out')
+        || is('sends the event on the document itself, also once the part is out of the page')) event(ok, text, sent.password);
       if (is('draws the answer after it is put back')) late = { kind: ok ? 'copied' : 'failed', lang };
       return;
     }
@@ -311,7 +322,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     const before = is('sends the event before the attempt');
     const silent = is('sends one event for two presses') && !newest;
     const stale = sent.generation !== generation;
-    if (!before && !silent && !(stale && is('sends no event for an answer after a change'))) event(ok, text);
+    if (!before && !silent && !(stale && is('sends no event for an answer after a change'))) event(ok, text, sent.password);
     if (stale && !(ok ? is('shows a yes that comes after a change') : is('shows a refusal that comes after a change'))) {
       return;
     }
@@ -492,6 +503,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         if (!field || is('gives the field no name')) return null;
         const given = setWords('field-label');
         if (given !== undefined) return is('reads failed-label as markup') ? withoutMarks(given) : given;
+        if (attribute('field-label') !== undefined) return 'Text to copy';
         return is('says its words in English on every page') && lang !== 'en' ? 'Text to copy' : 'own';
       }
       case 'fieldSelected': return Boolean(field) && !is('selects nothing in the field');
@@ -573,7 +585,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
         break;
       }
       case 'set': case 'change': apply(step); break;
-      case 'retype': sources.filter((s) => s.id === 'cmd').forEach((s) => { s.kind = (step.to as string | undefined) ?? s.kind; }); break;
+      case 'retype': retyped = true; sources.filter((s) => s.id === 'cmd').forEach((s) => { s.kind = (step.to as string | undefined) ?? s.kind; }); break;
       case 'type': typed.set('cmd', step.words ?? ''); break;
       case 'content':
         typed.set('cmd', step.text ?? '');

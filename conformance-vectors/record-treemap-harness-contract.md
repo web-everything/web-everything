@@ -105,7 +105,7 @@ record numbers written as text.
 | `warned` | whether the developer gets a warning while the case runs |
 | `nowhere` | the expected texts found nowhere in the part, what it shows on hover or focus at the end of the case included: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws; the attributes that the page itself set on the part do not count |
 | `sameWhateverHidden` | whether the boxes, their areas, every written number, also in what it shows on hover or focus, and every name of the part are the same as in a second build, taken through the same steps, in which each amount that an entry hides is 7 |
-| `noElement` | the expected element names of which the part has no element made from a host text, what it shows on hover or focus at the end of the case included |
+| `noElement` | the expected element names of which the part has no element made from a host text, in the page or inside a drawing (SVG), what it shows on hover or focus at the end of the case included |
 | `spills` | whether any word drawn for a box stands partly or wholly outside that box |
 | `edgesSeen` | whether between every two boxes that touch an edge is seen, in a second build in which the driver sets every `--tone-*` and `--series-*` colour, and the colour of each box for several records, to one colour |
 | `cutOff` | whether a box, a row or a name of the trail is partly or wholly out of sight without scrolling, or the page scrolls sideways |
@@ -497,6 +497,7 @@ pass every case for which it has no line.
 | ignores caption-hidden | `name/hidden-from-sight-only` | `captionShown` |
 | hides the name from assistive technology too | `name/hidden-from-sight-only` | `partName` |
 | gives the pieces names of its own | `pieces/carry-their-names` | `piecesHeld` `foreignPieces` |
+| reads a text as markup in the drawing | `text/host-text-is-never-markup` | `noElement` |
 | reads a label as markup | `text/host-text-is-never-markup` | `noElement` `text` |
 | reads a label as markup | `text/the-empty-text-is-never-markup` | `noElement` `text` |
 | reads a label as markup | `words/the-text-on-hover-is-never-markup` | `tip` `noElement` |
@@ -527,10 +528,10 @@ pass every case for which it has no line.
 | makes no link of a box | `links/an-object-says-where-it-leads` | `boxLinks` `boxOrigins` `boxWarnings` |
 | makes no link of a box | `links/an-object-of-another-form-is-no-link` | `boxStops` `boxLinks` `boxKeyLinks` |
 | makes no link of a box | `links/the-link-of-a-hidden-record-is-given-nowhere` | `boxLinks` |
-| makes no link of a box | `words/where-a-box-without-words-leads-on-hover` | `boxSays` `boxOrigins` `boxWarnings` `tip` |
-| makes no link of a box | `words/where-a-box-without-words-leads-on-focus` | `boxSays` `boxOrigins` `boxWarnings` `tip` |
-| makes no link of a box | `words/another-site-and-no-warning` | `boxSays` `boxOrigins` `tip` |
-| makes no link of a box | `words/a-warning-and-no-other-site` | `boxSays` `boxWarnings` `tip` |
+| makes no link of a box | `words/where-a-box-without-words-leads-on-hover` | `boxSays` `boxOrigins` `boxWarnings` `tip` `boxLinkNames` |
+| makes no link of a box | `words/where-a-box-without-words-leads-on-focus` | `boxSays` `boxOrigins` `boxWarnings` `tip` `boxLinkNames` |
+| makes no link of a box | `words/another-site-and-no-warning` | `boxSays` `boxOrigins` `tip` `boxLinkNames` |
+| makes no link of a box | `words/a-warning-and-no-other-site` | `boxSays` `boxWarnings` `tip` `boxLinkNames` |
 | gives a linked box to the pointer only | `words/a-box-without-words-still-leads` | `boxStops` `boxKeyLinks` |
 | gives a linked box to the pointer only | `links/a-box-that-opens-nothing-is-its-link` | `boxStops` |
 | gives a linked box to the pointer only | `links/the-keyboard-follows-the-link-of-a-box` | `focusOn` `boxStops` `boxKeyLinks` |
@@ -551,10 +552,10 @@ pass every case for which it has no line.
 | gives a linked box no name | `links/a-box-that-opens-nothing-is-its-link` | `boxLinkNames` `boxSays` |
 | gives a linked box no name | `links/the-keyboard-follows-the-link-of-a-box` | `boxLinkNames` |
 | gives a linked box no name | `links/a-refused-address-leaves-a-plain-box` | `boxLinkNames` |
-| gives a linked box no name | `words/where-a-box-without-words-leads-on-hover` | `boxSays` |
-| gives a linked box no name | `words/where-a-box-without-words-leads-on-focus` | `boxSays` |
-| gives a linked box no name | `words/another-site-and-no-warning` | `boxSays` |
-| gives a linked box no name | `words/a-warning-and-no-other-site` | `boxSays` |
+| gives a linked box no name | `words/where-a-box-without-words-leads-on-hover` | `boxSays` `boxLinkNames` |
+| gives a linked box no name | `words/where-a-box-without-words-leads-on-focus` | `boxSays` `boxLinkNames` |
+| gives a linked box no name | `words/another-site-and-no-warning` | `boxSays` `boxLinkNames` |
+| gives a linked box no name | `words/a-warning-and-no-other-site` | `boxSays` `boxLinkNames` |
 | does not say where a box leads | `links/a-box-that-opens-nothing-is-its-link` | `boxSays` `boxOrigins` |
 | does not say where a box leads | `links/an-object-says-where-it-leads` | `boxOrigins` |
 | does not say where a box leads | `words/where-a-box-without-words-leads-on-hover` | `boxSays` `boxOrigins` `tip` |
@@ -687,10 +688,10 @@ pass every case for which it has no line.
 | shows nothing more on focus | `hidden/the-text-on-focus-gives-no-hidden-number` | `tip` |
 | does not open a box without words | `words/a-box-without-words-still-opens` | `trail` `boxes` `events` |
 | takes the link from a box without words | `words/a-box-without-words-still-leads` | `boxStops` `boxLinks` `boxKeyLinks` |
-| takes the link from a box without words | `words/where-a-box-without-words-leads-on-hover` | `boxSays` `boxOrigins` `boxWarnings` `tip` |
-| takes the link from a box without words | `words/where-a-box-without-words-leads-on-focus` | `boxSays` `boxOrigins` `boxWarnings` `tip` |
-| takes the link from a box without words | `words/another-site-and-no-warning` | `boxSays` `boxOrigins` `tip` |
-| takes the link from a box without words | `words/a-warning-and-no-other-site` | `boxSays` `boxWarnings` `tip` |
+| takes the link from a box without words | `words/where-a-box-without-words-leads-on-hover` | `boxSays` `boxOrigins` `boxWarnings` `tip` `boxLinkNames` |
+| takes the link from a box without words | `words/where-a-box-without-words-leads-on-focus` | `boxSays` `boxOrigins` `boxWarnings` `tip` `boxLinkNames` |
+| takes the link from a box without words | `words/another-site-and-no-warning` | `boxSays` `boxOrigins` `tip` `boxLinkNames` |
+| takes the link from a box without words | `words/a-warning-and-no-other-site` | `boxSays` `boxWarnings` `tip` `boxLinkNames` |
 | puts the unassigned into other before what is smaller | `unassigned/large-stands-by-itself-after-other` | `boxes` `areas` `boxNames` `otherSays` `unassignedBeside` |
 | never puts the unassigned into other | `unassigned/small-goes-into-other-and-is-named` | `boxes` `areas` `otherSays` `unassignedBeside` |
 | never puts the unassigned into other | `unassigned/too-small-is-alone-in-other` | `boxes` `otherSays` `unassignedBeside` |
@@ -776,6 +777,10 @@ pass every case for which it has no line.
 | keeps the total of the level when other is opened | `areas/other-is-opened-and-the-level-stays` | `shares` |
 | does not lead back from other | `areas/the-way-back-from-other` | `boxes` `areas` `rowOrder` `focusOn` |
 | sends an event on the way back from other | `areas/the-way-back-from-other` | `events` |
+| gives a link the whole text as its name where not all words fit | `words/where-a-box-without-words-leads-on-hover` | `boxLinkNames` |
+| gives a link the whole text as its name where not all words fit | `words/where-a-box-without-words-leads-on-focus` | `boxLinkNames` |
+| gives a link the whole text as its name where not all words fit | `words/another-site-and-no-warning` | `boxLinkNames` |
+| gives a link the whole text as its name where not all words fit | `words/a-warning-and-no-other-site` | `boxLinkNames` |
 
 The case names are short for `record-treemap/<name>`.
 

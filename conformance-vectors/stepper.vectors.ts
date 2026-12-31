@@ -29,6 +29,8 @@ const e: Page = { id: 'e', name: 'Invoice', fields: [line('vat')] };
 /** A second step with the name of `b`. */
 const f: Page = { id: 'f', name: 'Address', fields: [line('flat')] };
 const words = ['Account', 'Address', 'Payment'];
+const twins = (more: Record<string, unknown> = {}): ConformanceStep =>
+  freely({ steps: [a, b, f, c], marks: ['Account', 'Address', 'Address', 'Payment', 'Review'], ...more });
 const fourWords = [...words, 'Review'];
 
 const inner: Page = {
@@ -47,8 +49,6 @@ const render = (more: Record<string, unknown> = {}): ConformanceStep => ({
 const marked = (more: Record<string, unknown> = {}): ConformanceStep => render({ marks: words, place: true, ...more });
 const freely = (more: Record<string, unknown> = {}): ConformanceStep =>
   marked({ attributes: { progression: 'free' }, ...more });
-const twins = (more: Record<string, unknown> = {}): ConformanceStep =>
-  freely({ steps: [a, b, f, c], marks: ['Account', 'Address', 'Address', 'Payment', 'Review'], ...more });
 const press = (on: string): ConformanceStep => ({ do: 'press', on });
 const next = press('next');
 const prev = press('prev');
@@ -166,6 +166,12 @@ export const stepperSuite: ConformanceVectorSuite = {
       freely({ steps: four, marks: fourWords }), press('mark4'), read('shown'), press('mark2'),
     ], { readings: [{ shown: ['d'] }], shown: ['b'], unavailable: [], events: [change(1, 4), change(4, 2)] }),
     group('free-the-page-can-jump', [freely(), set(3)], { shown: ['c'], step: 3, events: [change(1, 3)] }),
+    group('free-the-following-step-set-by-the-page-asks', [freely(), set(2)], {
+      shown: ['b'], step: 2, events: moved(1, 2),
+    }),
+    group('free-a-mark-to-the-following-step-asks-nothing', [
+      freely({ steps: [{ ...a, fields: [must('user')] }, b, c] }), press('mark2'),
+    ], { shown: ['b'], events: [change(1, 2)] }),
     group('free-a-jump-asks-nothing', [
       freely({ steps: [{ ...a, fields: [must('user')] }, b, c] }), press('mark3'),
     ], { shown: ['c'], events: [change(1, 3)] }),
@@ -390,6 +396,7 @@ export const stepperSuite: ConformanceVectorSuite = {
     group('redrawn-without-the-last-step', [marked(), next, next, swap([a, b])], {
       shown: ['b'], step: 2, place: '2 of 2', focused: 'step:b', events: [...moved(1, 2), ...moved(2, 3)],
     }),
+
     group('redrawn-two-of-one-name-the-second-stays-current', [twins(), press('mark3'), swap([z, a, b, f, c])], {
       shown: ['f'], step: 4, current: ['mark4'], done: [], place: '4 of 5',
     }),

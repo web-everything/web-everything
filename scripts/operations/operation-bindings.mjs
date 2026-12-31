@@ -30,8 +30,6 @@ import { ruledWeakenedAddOperation, RULED_WEAKENED_ADD_OP, RULED_WEAKENED_ADD_EF
 import { OPERATOR_OVERRIDE_OPS, OPERATOR_OVERRIDE_EFFECT, operatorOverrideOperation } from './operator-override.mjs';
 import { lastOverrideReason, readOperatorOverrides, writeOperatorOverride, clearOperatorOverride } from '../lib/operator-override-store.mjs';
 import { aiRoutingOperation, AI_ROUTING_OP, finishAiRouting } from './ai-routing.mjs';
-import { briefModeOperation, BRIEF_MODE_OP, finishBriefMode } from './brief-mode.mjs';
-import { loadDeliveryRoutes } from '../lib/delivery-routes.mjs';
 import { resolveAiRouting, aiRoutingInputs, AI_ROUTING_ROLES } from '../lib/ai-routing.mjs';
 import { routingOverrideOperation, ROUTING_OVERRIDE_OP } from './routing-override.mjs';
 import { createRoutingOverrideSinks } from './routing-override-file.mjs';
@@ -98,15 +96,9 @@ import { collectDaemonStatus } from './daemon-status-io.mjs';
 import { heavyQueueOperation, HEAVY_QUEUE_OP } from './heavy-queue.mjs';
 import { capacityCalendarOperation, finishCapacityCalendar } from './capacity-calendar.mjs';
 import { capacityCalendar } from './capacity-calendar-io.mjs';
-import { hostCapacityOperation, HOST_CAPACITY_OP, finishHostCapacity } from './host-capacity.mjs';
-import { collectHostCapacity } from '../readiness/host-capacity.mjs';
 import { collectHeavyQueue } from './heavy-queue-io.mjs';
-import { resourceStatusOperation, RESOURCE_STATUS_OP, finishResourceStatus } from './resource-status.mjs';
 import { resourcePoolOperation, RESOURCE_POOL_OP, finishResourcePool } from './resource-pool.mjs';
 import { collectResourcePool, appendShadowRows } from '../lib/resource-pool-io.mjs';
-import { readSnapshot, loadResourcePolicy, resourcePaths, appendResourceLog } from '../lib/resource-admission.mjs';
-import { workerCapacityOperation, finishWorkerCapacity, WORKER_CAPACITY_OP } from './worker-capacity.mjs';
-import { resolveWorkerCapacitySettings } from '../lib/worker-capacity.mjs';
 import { deliveryCapacityOperation, finishDeliveryCapacity, DELIVERY_CAPACITY_OP } from './delivery-capacity.mjs';
 import { DELIVERY_CAPACITY_OVERRIDE_OPS, DELIVERY_CAPACITY_OVERRIDE_EFFECT, deliveryCapacityOverrideOperation } from './delivery-capacity-override.mjs';
 import { createDeliveryCapacityTune } from './delivery-capacity-tune-shell.mjs';
@@ -114,7 +106,6 @@ import { resolveDeliveryCapacity, assessCapacity } from '../lib/delivery-capacit
 import { readSharedOpenPrs } from '../lib/pr-snapshot.mjs';
 import { ghRepoSlug, DEFAULT_REPO_KEY } from '../lib/constellation-repos.mjs';
 import { execFileSyncThrottled, ghThrottleLockRoot, ghThrottleLogPath } from '../lib/gh-throttle.mjs';
-import { readSettings, readSettingsChecked } from '../lib/settings-files.mjs';
 import { prePrCheckOperation, PRE_PR_CHECK_OP, finishPrePrCheckOutcome } from './pre-pr-check.mjs';
 import { createPrePrCheckReader } from './pre-pr-check-io.mjs';
 import { maintenanceOperation, MAINTENANCE_OP } from './maintenance.mjs';
@@ -158,8 +149,6 @@ import { createScaffoldReader, createScaffoldSinks } from './scaffold-io.mjs';
 import { fileItemOperation, FILE_ITEM_OP } from './file-item.mjs';
 import { FILE_HELD_CARDS_OP, fileHeldCardsOperation, createFileHeldCardsSinks, finishFileHeldCards } from './file-held-cards.mjs';
 import { createFileItemReader, createFileItemSinks, checkedFilingRoot } from './file-item-io.mjs';
-import { graduateChainOperation, GRADUATE_CHAIN_OP, finishGraduateChain } from './graduate-chain.mjs';
-import { createGraduateChainSinks } from './graduate-chain-io.mjs';
 import { openPrOperation, OPEN_PR_OP } from './open-pr.mjs';
 import { createOpenPrSinks, deriveLaneRef } from './open-pr-io.mjs';
 import { PARK_LABELS } from '../pr-land.mjs';
@@ -287,8 +276,6 @@ export const CLI_ONLY_OPERATIONS = Object.freeze({
 
 export const OPERATIONS = Object.freeze({
   [HOST_GATE_DRYRUN_OP]: ({ loadPinned = async () => { throw new Error('dryrun: pinned loader unavailable; use the CLI diagnostic'); } } = {}) => ({ declaration: hostGateDryrunOperation({ fs: { readFileSync, readdirSync, lstatSync, statSync }, path: { join, basename }, exec: execFileSync, guard: hostGateGuard, home: homedir(), repoRoot: resolve(dirname(fileURLToPath(import.meta.url)), '../..'), env: process.env, uid: process.getuid(), now: Date.now, nonce: () => crypto.randomUUID(), slug: ghRepoSlug(DEFAULT_REPO_KEY), ledgerPath: env => ghThrottleLogPath(ghThrottleLockRoot(undefined, env)), loadPinned }), sinks: {}, finish: finishHostGateDryrun }),
-  [BRIEF_MODE_OP]: () => ({ declaration: briefModeOperation({ collect: () => loadDeliveryRoutes(readSettingsChecked) }),
-    sinks: {}, finish: finishBriefMode }),
   [AI_ROUTING_OP]: () => ({ declaration: aiRoutingOperation({ collect: () => {
     const routing = resolveAiRouting();
     return { settings: routing.value, sources: routing.sources, invalid: routing.invalid,
@@ -558,13 +545,7 @@ export const OPERATIONS = Object.freeze({
     declaration: daemonStatusOperation({ collect: collectDaemonStatus }),
     sinks: {},
   }),
-  // R258 — measured CPU/memory capacity; read-only, no effect sinks.
   'capacity-calendar': () => ({ declaration: capacityCalendarOperation({ collect: capacityCalendar }), sinks: {}, finish: finishCapacityCalendar }),
-  [HOST_CAPACITY_OP]: () => ({
-    declaration: hostCapacityOperation({ collect: collectHostCapacity }),
-    sinks: {},
-    finish: finishHostCapacity,
-  }),
   // Card xb0iuxq (epic #4075, under #3383) — the mechanical "who's holding/waiting on the heavy-admission pool"
   // report (the operator's own hand-built report, made mechanical). Read-only, same no-sinks reasoning as
   // `daemon-status`/`runner-activity`: every step is `compute`. `collectHeavyQueue`'s real `admissionStatus`/
@@ -573,25 +554,8 @@ export const OPERATIONS = Object.freeze({
     declaration: heavyQueueOperation({ collect: collectHeavyQueue }),
     sinks: {},
   }),
-  // Card xkuflno — read-only resource snapshot and shadow admission verdicts; IO bound here.
-  [RESOURCE_STATUS_OP]: () => ({
-    declaration: resourceStatusOperation({ collect: () => ({ snapshot: readSnapshot(), ...loadResourcePolicy(), nowMs: Date.now() }) }),
-    sinks: {},
-    finish: finishResourceStatus,
-  }),
   [RESOURCE_POOL_OP]: ({ collect = collectResourcePool, log = appendShadowRows } = {}) => ({
     declaration: resourcePoolOperation({ collect }), sinks: {}, finish: finishResourcePool({ log }),
-  }),
-  // R313/R349 — SHADOW measured worker cap beside the step rule; reads resource history, logs one jsonl row per run.
-  [WORKER_CAPACITY_OP]: () => ({
-    declaration: workerCapacityOperation({ collect: () => {
-      const paths = resourcePaths();
-      let historyText = ''; try { historyText = readFileSync(paths.history, 'utf8'); } catch { /* no history yet */ }
-      return { historyText, load1: loadavg()[0], nowMs: Date.now(),
-        settings: resolveWorkerCapacitySettings({ settings: readSettings(), env: process.env }) };
-    } }),
-    sinks: {},
-    finish: finishWorkerCapacity({ log: (row) => appendResourceLog(join(dirname(resourcePaths().history), 'worker-capacity-shadow.jsonl'), row) }),
   }),
   [DELIVERY_CAPACITY_OP]: () => ({
     declaration: deliveryCapacityOperation({ collect: () => {
@@ -807,7 +771,6 @@ export const OPERATIONS = Object.freeze({
   //
   // PARK_LABELS is the home's own, injected rather than restated: a second list here could ask for a park the
   // home refuses.
-  [GRADUATE_CHAIN_OP]: () => ({ declaration: graduateChainOperation({}), sinks: createGraduateChainSinks(), finish: finishGraduateChain }),
   [OPEN_PR_OP]: () => ({
     declaration: openPrOperation({ parkLabels: PARK_LABELS, deriveRef: () => deriveLaneRef() }),
     sinks: createOpenPrSinks(),

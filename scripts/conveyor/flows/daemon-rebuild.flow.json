@@ -15,7 +15,6 @@
     "scripts/lib/daemon-live-smoke.mjs",
     "scripts/lib/daemon-clone-lock.mjs",
     "scripts/lib/main-staleness.mjs",
-    "scripts/conveyor/main-ref-sync.mjs",
     "scripts/conveyor/resolve-runner-checkout.mjs",
     "scripts/lib/lane-pool-paths.mjs",
     "skills-src/conveyor/review-daemon.mjs",

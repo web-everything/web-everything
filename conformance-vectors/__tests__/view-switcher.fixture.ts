@@ -64,7 +64,7 @@ export const samples = [
   'stays open when it is taken out of the page', 'sends an event when it is taken out of the page',
   'throws when focus() is called with no view', 'takes the focus away on focus() with no view',
   'reads the current name on the button as markup', 'reads the notice words as markup', 'reads the label as markup',
-  'reads the names in the list as markup',
+  'reads the names in the list as markup', 'moves the focus on the Up and Left arrows',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -478,11 +478,14 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     if (s.do === 'tab') move(1);
     else if (s.do === 'back-tab') move(-1);
     else if (s.do === 'key') {
-      if (s.key === 'ArrowDown' || s.key === 'ArrowRight') {
-        const moves = is('lets the arrows move the focus');
+      if (s.key === 'ArrowDown' || s.key === 'ArrowRight' || s.key === 'ArrowUp' || s.key === 'ArrowLeft') {
+        const back = s.key === 'ArrowUp' || s.key === 'ArrowLeft';
+        const moves = is('lets the arrows move the focus') || (back && is('moves the focus on the Up and Left arrows'));
         keysLeft.push(!moves && !is('keeps the arrows from the browser'));
         const links = ids(seen());
-        if (moves && links.length) focused = links[(links.indexOf(focused as string) + 1) % links.length];
+        if (moves && links.length) {
+          focused = links[(links.indexOf(focused as string) + (back ? links.length - 1 : 1)) % links.length]!;
+        }
       } else if (s.key === 'Escape') {
         if (!open || is('does not close on Escape')) continue;
         setOpen(false, 'escape');

@@ -1,7 +1,7 @@
 {
   "id": "customcommentregistry",
   "name": "CustomCommentRegistry",
-  "status": "active",
+  "status": "experimental",
   "type": "Global",
   "summary": "Enables attaching behavior to comment nodes, useful for structural directives like virtual elements.",
   "projects": [

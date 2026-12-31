@@ -341,26 +341,26 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     ], {
       boxWords: { 0: [], 1: [] }, boxSays: { 0: everyPart, 1: leading }, boxOrigins: { 1: 'https://other.example' },
       boxWarnings: [1], tipBefore: {},
-      tip: { 1: leading },
+      tip: { 1: leading }, boxLinkNames: { 1: 'Billing' },
     }),
     vector('words/where-a-box-without-words-leads-on-focus', [
       render(flat([5, 3], { links: [null, otherName] }), { fit: noWords }), focus('box', 1),
     ], {
       boxWords: { 0: [], 1: [] }, boxSays: { 0: everyPart, 1: leading }, boxOrigins: { 1: 'https://other.example' },
       boxWarnings: [1], tipBefore: {},
-      tip: { 1: leading }, focusOn: ['box', 1],
+      tip: { 1: leading }, focusOn: ['box', 1], boxLinkNames: { 1: 'Billing' },
     }),
     vector('words/another-site-and-no-warning', [
       render(flat([5, 3], { links: ['https://other.example/search'] }), { fit: noWords }), hover('box', 0),
     ], {
       boxSays: { 0: [...everyPart, 'origin'], 1: everyPart }, boxOrigins: { 0: 'https://other.example' }, boxWarnings: [],
-      tip: { 0: [...everyPart, 'origin'] },
+      tip: { 0: [...everyPart, 'origin'] }, boxLinkNames: { 0: 'Search' },
     }),
     vector('words/a-warning-and-no-other-site', [
       render(flat([5, 3], { links: [null, ownName] }), { fit: noWords }), focus('box', 1),
     ], {
       boxSays: { 0: everyPart, 1: [...everyPart, 'warning'] }, boxOrigins: {}, boxWarnings: [1],
-      tip: { 1: [...everyPart, 'warning'] },
+      tip: { 1: [...everyPart, 'warning'] }, boxLinkNames: { 1: 'Billing' },
     }),
     vector('words/the-text-on-hover-is-never-markup', [
       render(marked(), { fit: { 0: 'none', 1: 'all', 4: 'all' } }), hover('box', 0),
@@ -440,10 +440,10 @@ export const recordTreemapSuite: ConformanceVectorSuite = {
     }),
     map('text/host-text-is-never-markup', {
       keys: ['zq-a', 'zq-b'], labels: ['<i>Search</i>', 'Index'], parents: [null, 'zq-a'], values: [2, 3],
-      notes: [null, '<b>late</b>'],
+      notes: [null, '<b>late</b><ellipse></ellipse>'],
     }, {
-      noElement: ['u', 'i', 'b', 's', 'em'],
-      text: ['<u>Hours</u>', '<i>Search</i>', '<em>All</em>', '<b>setup</b>', '<s>h</s>', '<b>late</b>'],
+      noElement: ['u', 'i', 'b', 's', 'em', 'ellipse'],
+      text: ['<u>Hours</u>', '<i>Search</i>', '<em>All</em>', '<b>setup</b>', '<s>h</s>', '<b>late</b><ellipse></ellipse>'],
     }, {
       attributes: {
         label: '<u>Hours</u>', 'root-label': '<em>All</em>', 'own-label': '<b>setup</b>', unit: '<s>h</s>', level: 'zq-a',

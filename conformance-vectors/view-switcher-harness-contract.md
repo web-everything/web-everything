@@ -992,6 +992,41 @@ The case names are short for `view-switcher/views/<name>`.
 | reads the notice words as markup | `words-with-markup-in-them-stay-words` | `readings` `noElement` |
 | reads the label as markup | `words-with-markup-in-them-stay-words` | `readings` `labelOnButton` `noElement` |
 | reads the names in the list as markup | `words-with-markup-in-them-stay-words` | `linkNames` `noElement` |
+| gives the part no landmark | `views-that-are-all-hidden-are-nothing` | `readings` |
+| does not name the landmark | `views-that-are-all-hidden-are-nothing` | `readings` |
+| keeps a landmark when there is no view | `views-that-are-all-hidden-are-nothing` | `landmark` |
+| keeps an empty row when there is no view | `views-that-are-all-hidden-are-nothing` | `form` |
+| lets the arrows move the focus | `the-up-and-left-arrows-do-nothing-either` | `readings` `keysLeft` `focused` |
+| keeps the arrows from the browser | `the-up-and-left-arrows-do-nothing-either` | `keysLeft` |
+| leaves the links out of the Tab order | `the-up-and-left-arrows-do-nothing-either` | `readings` `focused` `shown` |
+| measures the window and not its own place | `a-view-hidden-so-that-the-row-fits` | `readings` |
+| measures the window and not its own place | `the-up-and-left-arrows-do-nothing-either` | `readings` `focused` `shown` |
+| folds a row that just fits | `a-view-hidden-so-that-the-row-fits` | `form` `rowFault` |
+| keeps a row that just does not fit | `the-up-and-left-arrows-do-nothing-either` | `readings` `focused` `shown` |
+| lets the row be cut off | `a-view-hidden-so-that-the-row-fits` | `readings` |
+| lets the row be cut off | `the-up-and-left-arrows-do-nothing-either` | `readings` `focused` `shown` |
+| lets the row scroll | `a-view-hidden-so-that-the-row-fits` | `readings` |
+| lets the row scroll | `the-up-and-left-arrows-do-nothing-either` | `readings` `focused` `shown` |
+| lets the row wrap | `a-view-hidden-so-that-the-row-fits` | `readings` |
+| lets the row wrap | `the-up-and-left-arrows-do-nothing-either` | `readings` `focused` `shown` |
+| shows the button beside the row | `a-view-hidden-so-that-the-row-fits` | `readings` |
+| shows the button beside the row | `the-up-and-left-arrows-do-nothing-either` | `readings` `shown` |
+| keeps some views beside a More button | `a-view-hidden-so-that-the-row-fits` | `readings` |
+| keeps some views beside a More button | `the-up-and-left-arrows-do-nothing-either` | `readings` `focused` `shown` |
+| does not measure anew when the room changes | `the-up-and-left-arrows-do-nothing-either` | `readings` `focused` `shown` |
+| does not measure anew when the views change | `a-view-hidden-so-that-the-row-fits` | `readings` |
+| does not measure anew when the views change | `views-that-are-all-hidden-are-nothing` | `form` |
+| counts hidden views | `a-view-hidden-so-that-the-row-fits` | `form` `rowFault` |
+| counts hidden views | `views-that-are-all-hidden-are-nothing` | `form` `landmark` |
+| does not open on a press | `the-up-and-left-arrows-do-nothing-either` | `focused` `shown` |
+| moves the focus into the list when it opens | `the-up-and-left-arrows-do-nothing-either` | `focused` |
+| does not let Tab into the list | `the-up-and-left-arrows-do-nothing-either` | `focused` `shown` |
+| closes when Tab goes into the list | `the-up-and-left-arrows-do-nothing-either` | `focused` `shown` |
+| does not take up an added view | `a-view-hidden-so-that-the-row-fits` | `readings` |
+| does not take up a view that is hidden later | `a-view-hidden-so-that-the-row-fits` | `form` `rowFault` |
+| does not take up a view that is hidden later | `views-that-are-all-hidden-are-nothing` | `form` `landmark` |
+| does not move the focus to the button when the row folds | `the-up-and-left-arrows-do-nothing-either` | `readings` |
+| moves the focus on the Up and Left arrows | `the-up-and-left-arrows-do-nothing-either` | `readings` `keysLeft` `focused` |
 
 ## Running them against an implementation
 
@@ -1006,12 +1041,12 @@ browser; elsewhere report those cases as not run.
 |---|---|---|
 | VS-1 | `a-named-row-of-the-pages-links` `tab-goes-through-the-row-and-the-arrows-do-nothing` `no-label-warns` `an-element-that-is-no-link` `a-link-inside-wrappers` `one-view-is-a-row` `one-view-is-a-row-even-where-it-is-tight` `no-view-is-nothing` `without-script-a-row-that-wraps` | what a warning says; a landmark without `label`; a link without an address; where an element that is no link stands; a row without script that fits |
 | VS-2 | `a-link-is-followed-and-nothing-else-happens` `following-a-link-closes` `a-click-that-the-page-cancels` | Back; the middle button of a pointer; `Enter` with a modifier; an event when a link is followed in the row with `Enter` |
-| VS-3 | `a-row-that-just-fits` `a-row-that-just-does-not-fit` `the-room-shrinks-and-grows` `larger-text` `a-wider-typeface` `a-longer-name` `a-view-added-to-a-row-that-fits` `a-view-removed-from-the-button-so-that-the-row-fits` `the-same-width-twice` `one-view-is-a-row` `one-view-is-a-row-even-where-it-is-tight` `no-view-is-nothing` | a width within one unit of `needed`; whether a single view wider than its place is cut off or wraps; a typeface that arrives late; turns that start after the watched second |
+| VS-3 | `a-row-that-just-fits` `a-row-that-just-does-not-fit` `the-room-shrinks-and-grows` `larger-text` `a-wider-typeface` `a-longer-name` `a-view-added-to-a-row-that-fits` `a-view-removed-from-the-button-so-that-the-row-fits` `the-same-width-twice` `one-view-is-a-row` `one-view-is-a-row-even-where-it-is-tight` `no-view-is-nothing` `a-view-hidden-so-that-the-row-fits` `views-that-are-all-hidden-are-nothing` | a width within one unit of `needed`; whether a single view wider than its place is cut off or wraps; a typeface that arrives late; turns that start after the watched second |
 | VS-4 | `the-button-says-name-place-and-number` `the-button-without-a-current-view` `a-hidden-view-is-not-counted` `a-name-longer-than-the-place` `words-with-markup-in-them-stay-words` | the exact words around the two numbers, and their language; that the button is the platform's own element; a press on the button while the list is open |
-| VS-5 | `the-list-has-every-view` `tab-goes-into-the-list-and-the-arrows-do-nothing` `tab-goes-through-the-row-and-the-arrows-do-nothing` | `Home`, `End` and letters; how the current view is marked beyond that it is more than colour |
+| VS-5 | `the-list-has-every-view` `tab-goes-into-the-list-and-the-arrows-do-nothing` `tab-goes-through-the-row-and-the-arrows-do-nothing` `the-up-and-left-arrows-do-nothing-either` | `Home`, `End` and letters; how the current view is marked beyond that it is more than colour |
 | VS-6 | `escape-closes-the-list-only` `a-press-beside-closes` `tab-out-at-the-end-closes` `back-tab-out-at-the-start-closes` `following-a-link-closes` `the-focus-that-the-page-moved-after-a-link` `a-modifier-leaves-the-list-open` `a-link-that-opens-in-a-new-tab-leaves-the-list-open` `a-click-that-the-page-cancels` `opening-and-closing-sends-events-in-order` | a press on the button while the list is open; `Escape` with no list open; where the focus is after a press with a modifier; the focus moved out of the part by the page |
 | VS-7 | `a-notice-on-another-view` `a-notice-on-the-current-view` `notices-on-two-views` `a-notice-that-goes-again` `a-notice-in-the-row-adds-nothing` `a-notice-on-a-view-that-the-page-hides` | the words between the name and the notice words; whether the current view's name on the button has the notice words of its link |
-| VS-8 | `a-view-added-while-closed` `a-view-removed-while-closed` `a-view-hidden-and-shown-again` `the-current-view-renamed` `another-view-becomes-the-current-one` `views-that-change-while-the-list-is-open` `the-row-folds-while-a-link-has-the-focus` `the-row-comes-back-at-the-current-view` `the-row-comes-back-without-a-current-view` `the-row-comes-back-while-a-link-in-the-list-has-the-focus` `the-focus-elsewhere-stays` `the-link-with-the-focus-is-removed` `the-last-link-with-the-focus-is-removed` `the-link-with-the-focus-is-hidden-in-the-list` `two-current-views` | several changes at once |
+| VS-8 | `a-view-added-while-closed` `a-view-removed-while-closed` `a-view-hidden-and-shown-again` `the-current-view-renamed` `another-view-becomes-the-current-one` `views-that-change-while-the-list-is-open` `a-view-hidden-so-that-the-row-fits` `views-that-are-all-hidden-are-nothing` `the-row-folds-while-a-link-has-the-focus` `the-row-comes-back-at-the-current-view` `the-row-comes-back-without-a-current-view` `the-row-comes-back-while-a-link-in-the-list-has-the-focus` `the-focus-elsewhere-stays` `the-link-with-the-focus-is-removed` `the-last-link-with-the-focus-is-removed` `the-link-with-the-focus-is-hidden-in-the-list` `two-current-views` | several changes at once |
 | VS-9 | `near-the-edge-of-the-window` `inside-something-that-cuts-off` `a-narrow-window-with-many-views` | which side the list turns to; the window resized or scrolled while open |
 | VS-10 | `the-part-names-for-styling` `the-size-of-a-control` | that nothing is hidden by the page (PP-3), and colours and dark pages (PP-5): both are asked of the page that styles the part, and need the page's theme |
 | VS-11 | `the-button-sends-an-event-at-each-change` `escape-gives-its-reason` `a-press-beside-gives-its-reason` `the-focus-that-leaves-gives-its-reason` `the-event-of-a-link-comes-before-the-click` `the-row-that-comes-back-gives-its-reason` `the-views-that-all-go-give-the-reason-room` `the-page-opens-and-closes-the-list` `the-page-closes-while-a-link-has-the-focus` `the-page-sets-open-with-the-focus-elsewhere` `open-set-in-a-row-stays-false` `open-set-with-no-view-stays-false` `open-says-what-the-button-did` `the-event-bubbles-and-cannot-be-stopped` `focus-goes-to-the-button` `focus-goes-to-the-current-views-link` `focus-goes-to-the-first-link-without-a-current-view` `focus-brings-the-part-into-sight` `focus-without-scrolling-to-the-button` `focus-without-scrolling-to-a-link` `focus-with-no-view-does-nothing` `taken-out-of-the-page-while-open` | that the property has no attribute; that `focus()` sends no event in a row; `focus()` while the focus is in the part; `open` set to what it is already; the value of `open` while the event is heard; the event's type on the web; an event after a change that the page made to its views or its room other than the list going |

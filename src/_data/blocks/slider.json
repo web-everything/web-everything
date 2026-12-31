@@ -18,7 +18,10 @@
   ],
   "properties": [
     { "name": "value", "type": "number", "description": "The number that is on, never empty. Setting it sends no event." },
-    { "name": "valueText", "type": "string | ((value: number) => string)", "description": "The words for the value, a text or a function from the value to a text. Setting it, also to the same function, asks for the words again." },
+    { "name": "min", "type": "number", "default": 0, "description": "The attribute min. Setting it sends no event." },
+    { "name": "max", "type": "number", "default": 100, "description": "The attribute max. Setting it sends no event." },
+    { "name": "step", "type": "number", "default": 1, "description": "The attribute step. Setting it sends no event." },
+    { "name": "valueText", "type": "string | ((value: number) => string) | null", "description": "The words for the value, a text or a function from the value to a text; `null` takes them away, and the number is told again. Setting it, also to the same function, asks for the words again." },
     { "name": "validity", "type": "ValidityState", "readonly": true, "description": "The input's own validity (read-only)." },
     { "name": "checkValidity", "kind": "method", "description": "The input's own check." },
     { "name": "reportValidity", "kind": "method", "description": "The input's own check, reported to the reader." }
@@ -28,9 +31,14 @@
     { "name": "change", "class": "Event", "description": "The platform's event: the reader let go or pressed a key." }
   ],
   "name": "Slider",
+  "implementedBy": "@frontierui/blocks/slider/index.ts",
+  "exports": [
+    "SliderElement",
+    "registerSlider"
+  ],
   "status": "draft",
   "type": "Component",
-  "summary": "A field for choosing a number by its place along a line: the platform's own <input type=\"range\"> with a label, help, an error and the page's words for the value (not built yet). The page's rules SL-1 to SL-7 hold for this one thumb. It realizes the Selection Intent's range variant and composes the Input, Locale and Translation intents. A dual-thumb (from-to) range, marks along the line and an upright slider are a draft without rules.",
+  "summary": "A field for choosing a number by its place along a line: the platform's own <input type=\"range\"> with a label, help, an error and the page's words for the value. The page's rules SL-1 to SL-7 hold for this one thumb. It realizes the Selection Intent's range variant and composes the Input, Locale and Translation intents. A dual-thumb (from-to) range, marks along the line and an upright slider are a draft without rules.",
   "implementsIntent": "selection",
   "composesIntents": [
     "selection",

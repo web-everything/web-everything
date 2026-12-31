@@ -144,6 +144,14 @@ case names are short for `notification/region/<name>`.
 | gives an error the short time without a duration | `danger-stays-as-long-as-an-error` | `shownEach` |
 | says a danger politely | `danger-is-error` | `said` |
 | gives a danger the short time | `danger-stays-as-long-as-an-error` | `shownEach` |
+| makes a new one wait at a limit of one | `limit-not-a-whole-number` | `shown` `events` |
+| makes a new one wait at a limit of one | `limit-of-zero` | `shown` `events` |
+| makes a new one wait at a limit of one | `limit-below-zero` | `shown` `events` |
+| replaces without an event | `limit-not-a-whole-number` | `events` |
+| replaces without an event | `limit-of-zero` | `events` |
+| replaces without an event | `limit-below-zero` | `events` |
+| returns nothing when no id is given | `an-id-of-the-page-is-never-made-up` | `returned` |
+| makes up an id that the page gave | `an-id-of-the-page-is-never-made-up` | `returned` `shown` |
 
 ## Running them against an implementation
 
@@ -157,7 +165,7 @@ keys and what is seen need a real browser; elsewhere report those cases as not r
 | Rule | Cases | Not graded |
 |---|---|---|
 | NT-1 | `empty-region` `label-changed-later` `showing-takes-no-focus` `region-moved` | which word names a region without a `label`; above the page before a move |
-| NT-2 | `ids` `markup-is-text` `unknown-severity` `danger-is-error` `danger-stays-as-long-as-an-error` `unknown-duration` `same-id-while-shown` `same-id-while-waiting` `first-one-after-loading` | that the developer is warned about an unknown word; an update that changes the severity or the action |
+| NT-2 | `ids` `an-id-of-the-page-is-never-made-up` `markup-is-text` `unknown-severity` `danger-is-error` `danger-stays-as-long-as-an-error` `unknown-duration` `same-id-while-shown` `same-id-while-waiting` `first-one-after-loading` | that the developer is warned about an unknown word; an update that changes the severity or the action |
 | NT-3 | `said-politely-or-at-once` `first-one-after-loading` `same-id-while-shown` `clear-with-some-waiting` | what a real screen reader speaks: a person listens |
 | NT-4 | `kind-without-colour` | whether the word or shape is understood: a person looks |
 | NT-5 | `replaced-at-one` `stack-and-waiting` `limit-not-a-whole-number` `limit-of-zero` `limit-below-zero` `same-id-while-waiting` | that the developer is warned about such a limit; `stack-limit` changed later; which event comes first at a replacement |

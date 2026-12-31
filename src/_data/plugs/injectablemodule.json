@@ -1,7 +1,7 @@
 {
   "id": "injectablemodule",
   "name": "InjectableModule",
-  "status": "active",
+  "status": "experimental",
   "type": "Global",
   "summary": "Ergonomic facade wrapping a ModuleInjector with provide/consume/register methods and a bootstrap lifecycle for module-scoped dependency injection.",
   "projects": [

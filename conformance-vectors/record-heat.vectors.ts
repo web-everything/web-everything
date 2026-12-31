@@ -44,6 +44,9 @@ const unknown = { reason: 'unknown' };
 /** Enough columns, each named with one long word, that a grid does not fit the space unless it is made to wrap. */
 const wide: Entry[] = Array.from({ length: 12 }, (_, i): Entry => ['Ada', `Working_day_number_${i + 1}`, i + 1]);
 
+/** So many columns that no wrapping fits them into a narrow space. */
+const tooWide: Entry[] = Array.from({ length: 60 }, (_, i): Entry => ['Ada', `Day_${i + 1}`, i + 101]);
+
 export const recordHeatSuite: ConformanceVectorSuite = {
   standard: 'record-heat',
   contract,
@@ -74,6 +77,9 @@ export const recordHeatSuite: ConformanceVectorSuite = {
     }),
     grid('shade/the-darkest-shade-is-said', [['Ada', 'Mon', 7], ['Ada', 'Tue', 19], ['Ada', 'Wed', 2]], {
       darkestSaid: '19',
+    }),
+    grid('shade/no-darkest-shade-without-a-value-above-zero', [['Ada', 'Mon', 0], ['Ada', 'Tue', 0]], {
+      fills: [[0, 0]],
     }),
     grid('shade/every-number-stays-readable', [0, 25, 50, 75, 100].map((n): Entry => ['Ada', `Day ${n}`, n]), {
       readable: true,
@@ -111,8 +117,11 @@ export const recordHeatSuite: ConformanceVectorSuite = {
       tableName: 'Hours by day', captionShown: false, text: ['billable hours'],
     }, { attributes: { 'caption-hidden': '', unit: 'billable hours' } }),
     grid('structure/a-wide-grid-scrolls-in-a-reachable-region', wide, {
-      scrollsInside: true, regionReached: true,
+      scrollsInside: true, regionStop: true,
     }, { width: 600 }),
+    grid('structure/a-grid-too-wide-to-fit-scrolls-inside', tooWide, {
+      scrollsInside: true, regionReached: true,
+    }, { width: 320 }),
     grid('structure/empty-says-so', [], {
       text: ['Hours by day', 'No hours yet'],
     }, { attributes: { empty: 'No hours yet' } }),
@@ -136,11 +145,12 @@ export const recordHeatSuite: ConformanceVectorSuite = {
 
     // Redraw.
     vector('redraw/the-region-keeps-focus-and-scroll-place', [
-      render(wide, { width: 600 }),
+      // No wrapping fits this grid, so there is something to focus and to scroll however the part lays it out.
+      render(tooWide, { width: 320 }),
       { do: 'focus', on: 'region' },
       { do: 'scroll' },
-      { do: 'set', properties: { values: wide.map((_, i) => i + 2) } },
-    ], { focusOn: 'region', scrollKept: true }),
+      { do: 'set', properties: { values: tooWide.map((_, i) => i + 2) } },
+    ], { focusOn: 'region', scrollKept: true, cells: [tooWide.map((_, i) => String(i + 2))] }),
     vector('redraw/changes-in-one-turn-are-one-redraw', [
       render([['Ada', 'Mon', 1]]),
       { do: 'set', properties: lists([['Ben', 'Tue', 2]]) },

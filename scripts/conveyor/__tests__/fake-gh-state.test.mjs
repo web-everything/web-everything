@@ -129,7 +129,7 @@ describe('fake-gh generation 2 — stateful fake GitHub (#3383)', () => {
     expect(list).toHaveLength(1);
     expect(list[0]).toMatchObject({
       number: 1, title: 'Thing', headRefName: 'lane/x1-thing', baseRefName: DEFAULT_BRANCH,
-      state: 'OPEN', isDraft: false, author: { login: 'agent' },
+      state: 'OPEN', isDraft: false, author: { login: 'web-everything' },
     });
     expect(list[0].labels).toEqual([{ name: 'review:pending' }]);
 

@@ -104,7 +104,7 @@ The driver's author declares these before the run, and reports them with the res
   reported as not graded.
   `judgeDetailPanel` of `detail-panel.vectors.ts` holds the grading: the driver tells it what it saw read before the
   first choice. For a case that has not been run it passes `not-run`. Where a wrong key is one that a part reading too
-  far ahead gets wrong, the `message` of the judgement names the rule. It reads each key once and copies it before the next. A value that is no plain data (a function, a date, an object or a list of a class, a list with an empty place, one that holds itself, one that throws when it is read) is wrong, and so is one of more than 100,000 values or with more than 100 levels. An object that stands in several places under one key is read once. So is a `failed` that is neither left out, `undefined` nor `false`. That one key is asked several times, before the first other key and after each, and the case has failed if any answer says so.
+  far ahead gets wrong, the `message` of the judgement names the rule. It reads each key once and copies it before the next. A value that is no plain data (a function, a date, an object or a list of a class, a list with an empty place, one that holds itself, one that throws when it is read) is wrong, and so is one of more than 100,000 values or with more than 100 levels, and one whose objects have more than 100,000 keys of their own in all, those that are not enumerable and those named by a symbol included. An object that stands in several places under one key is read once. So is a `failed` that is neither left out, `undefined` nor `false`. That one key is asked several times, before the first other key and after each, and the case has failed if any answer says so.
 - `triesAgain`: whether the part tries a failed read again by itself, and how long until it stops, or, when it doesn't
   stop, until it first says that the record could not be read. The driver waits that long after a step that leads to a
   failed read, before the next step and before it reads a key. With a part that doesn't stop,
@@ -287,6 +287,14 @@ as a record table does (RT-3); and `send`, with content longer than the window, 
   does, if there is room to move from there; else move inward. The touches go to the page: where the system takes the
   gesture, the case has not been run. When the panel does not reach that edge, so that the gesture would start beside it,
   the case has not been run.
+- `render-marks`: open the other page, then, in a window of this `width`, a record list (RL-17) with the rows of `list`,
+  in order, and on it one panel for each entry of `panels`, in order, each with that entry as its `prefix`. A row has a
+  title that links to the fragment `title` and, where given, a note that is a link to the fragment `note` and an action
+  that is a link to the fragment `action`. Every id has its record. In these cases a `call` has `panel`, the place of
+  the panel counted from one, and only that panel is told. No row or link is pressed and the address is not read. After
+  each call, before the next step or the keys, the driver checks that every panel the call did not name still shows what
+  it showed (two panels with one prefix share the address, and the rules do not say what one then does when the other
+  writes it); if one does not, the case has not been run.
 
 The driver also declares `touch`, how it makes touch gestures (without it, a case with a `swipe` has not been run);
 `handle`, how it finds the drag handle of the part, or that the part draws none (somebody else looks at the three forms
@@ -309,6 +317,9 @@ keyboard (without one, that case has not been run; a keyboard drawn by the drive
 | `namedByTitle` | whether the accessible name of that element, from the accessibility tree, is the words of the panel's title |
 | `currentRows` | how many rows of the list have `aria-current` with a value that is neither empty nor `false` |
 | `currentValue` | the value of `aria-current` on the row of the record shown |
+| `markedRows` | in a case with `render-marks`: the `title` of each row, in list order, of which assistive technology is told, on the row or anywhere in it, that it is the current one |
+| `markedRowsBefore` | `markedRows` as read before the last step |
+| `panelShows` | in a case with `render-marks`: for each panel, in order, the id of the record whose title that panel draws, or `null` when it draws none |
 | `closeNamed` | whether the accessible name of the Close control, from the accessibility tree, is a word and not a sign; the letter X as a cross is a sign (a person reads it once) |
 | `tableReached` | whether the last cell of the table can be brought into sight by scrolling as a reader does |
 | `fieldReachable`, `sendReachable` | on the device, with the keyboard up: whether the box of the field, and of the button, can each be scrolled wholly into the part of the window the keyboard leaves (`visualViewport`) |
@@ -875,6 +886,49 @@ As above.
 A browser may close a dialog by itself on `Esc`. Where the panel is such a dialog, the faulty sample "closing does not
 close the panel" has to open it again, as in `address/shared-record-opens/escape-shows-the-list`.
 
+### Which row is marked, with one panel or two (DP-10)
+
+As above, in the cases with a `render-marks`.
+
+| Faulty sample | Cases, after `detail-panel/` | Keys it breaks |
+|---|---|---|
+| `open()` does nothing | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRowsBefore` `markedRows` `panelShows` |
+| `open()` does nothing | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRowsBefore` `markedRows` `panelShows` |
+| `open()` does nothing | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` `panelShows` |
+| `open()` does nothing | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRowsBefore` `markedRows` `panelShows` |
+| `open()` does nothing | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` `panelShows` |
+| `open()` does nothing | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` `panelShows` |
+| `open()` does nothing | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRowsBefore` `panelShows` |
+| `close()` does nothing | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRows` `panelShows` |
+| `close()` does nothing | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `panelShows` |
+| no row is marked as current | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRowsBefore` `markedRows` |
+| no row is marked as current | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRowsBefore` `markedRows` |
+| no row is marked as current | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` |
+| no row is marked as current | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRowsBefore` `markedRows` |
+| no row is marked as current | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` |
+| no row is marked as current | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` |
+| no row is marked as current | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRowsBefore` |
+| the row left stays marked as current | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRows` |
+| the row left stays marked as current | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRows` |
+| a row stays marked after closing | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRows` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRowsBefore` `markedRows` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRowsBefore` `markedRows` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRowsBefore` `markedRows` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` |
+| the row of the record shown is marked with an empty value | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRowsBefore` |
+| a panel that marks a row takes every other mark off the list | `accessibility/roles-names-current-row/two-panels-mark-their-own` | `markedRows` |
+| a panel that marks a row takes every other mark off the list | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRowsBefore` |
+| a panel that marks a row takes every other mark off the list | `accessibility/roles-names-current-row/one-of-two-panels-moves-on` | `markedRowsBefore` `markedRows` |
+| a panel that closes takes every mark off the list | `accessibility/roles-names-current-row/one-of-two-panels-closes` | `markedRows` |
+| a panel that closes takes every mark off the list | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRows` |
+| a panel that leaves a record takes its row's mark although another panel shows the record | `accessibility/roles-names-current-row/two-panels-on-one-record-and-one-closes` | `markedRows` |
+| a link in a row's note is taken for its row | `accessibility/roles-names-current-row/a-link-in-a-note-is-not-the-row` | `markedRows` |
+| a link in a row's note is taken for its row | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRows` |
+| a link in a row's action is taken for its row | `accessibility/roles-names-current-row/a-link-in-an-action-is-not-the-row` | `markedRows` |
+| a link in a row's action is taken for its row | `accessibility/roles-names-current-row/a-record-with-no-row-has-no-mark` | `markedRows` |
+
 ### Where a right part may differ
 
 A right part may put the list under a shared record, so that Back leads from the record to the list
@@ -964,7 +1018,8 @@ These have no vector here either, so a passing run says nothing about them:
   the order of what is inside the page's own content; whether the control that tries again works, in a part that keeps
   trying by itself;
 - **DP-10:** the name of a panel for a record that is not there or could not be read; the name of the control for the
-  record before, beyond the case that asks for it; the name of the Close control of a drawer or a sheet;
+  record before, beyond the case that asks for it; the name of the Close control of a drawer or a sheet; a link to a
+  record elsewhere in a row than its note and its action (no driver page has a place for one that every list builds);
 - **DP-11:** other gestures than a touch that starts at an edge; a handle's look and place; a gesture that starts at the
   dimmed page; a gesture from the bottom edge of a sheet or from the side edge of a drawer (there is no room to move the
   way that closes, so no case could tell). That the Close control closes with no gesture is graded by
@@ -1010,7 +1065,7 @@ case tests its clause, and that a part not graded is marked, was judged by readi
 web's address, history and tabs, `currentRow` from a web
 attribute, and `form` names the web's three forms. `noElementFromText`, `unsafeLinks`, `linkAddresses`,
 `unlinkedWords`, `openerAtTarget`, `referrerBeyondOrigin`, `requestsToAddress`, `dataForm`, `formProperty`, `openId`,
-`changes`, `wentOnTo`, `pieces`, `takesColour`, `nodeKept`, `abortedReads`, `liveReads`, `widthAsSet`, `sameAsUnset`, `panelRole`, `modal`, `currentRows`, `currentValue`
+`changes`, `wentOnTo`, `pieces`, `takesColour`, `nodeKept`, `abortedReads`, `liveReads`, `widthAsSet`, `sameAsUnset`, `panelRole`, `modal`, `currentRows`, `currentValue`, `markedRows`, `markedRowsBefore`
 and `animated` read the web's elements, requests, signals and style properties. A driver
 elsewhere leaves them out, and its own back stands for `back`. A Close after `follow` on a page of its own is not
 graded. A vector with no key left is not graded. A result with keys left out does not say that the part passes the

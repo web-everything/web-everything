@@ -1,6 +1,6 @@
-# Record Chart, split bars and columns: how to grade an implementation
+# Record Chart, split bars and columns and records that open: how to grade an implementation
 
-Suite: `record-chart.vectors.ts`, rules RC-12 to RC-19 of the Record Chart page. It does not grade the other rules of
+Suite: `record-chart.vectors.ts`, rules RC-12 to RC-20 of the Record Chart page. It does not grade the other rules of
 the page. A case asks only for what a reader or a page can observe, and for the `data-` names that the pages give. It
 never asks for class names or a markup shape.
 
@@ -13,6 +13,20 @@ never asks for class names or a markup shape.
   the implementation's own, and a driver does not set it. For a `form` of `line` or `parts`, or an empty `partLabels`,
   the values are plain numbers, unless a case tests one that is not, and the chart is not split.
 - `resize`: set the width of the box to `width`, with the part in place, and wait until it is drawn again.
+- A `render` with `room: "short"` puts the chart in a place of its own that shows its first three records at most and
+  scrolls. The driver scrolls nothing.
+- A `render` with `beside` also builds, after the chart and on the same page, a second chart with the same attributes and
+  lists, except that the lists of `beside` stand in place of those of the same name. `set` and every key but
+  `saysOpensBeside` are about the first chart.
+- `focus`: open what keeps the values from sight, with the keyboard, and put the keyboard focus on the link of the
+  record at place `record`, counted from zero.
+- `set`: with the part in place, set these `properties` in one turn of the script, and wait until it is drawn again.
+  A control that the reader opened stays open.
+
+A case named `link/...` is on records that open. In it the text of the chart is read with every control open, the page
+is served over `https`, and an address that starts with one `/` is on the page's own origin. A record is named by its
+place in the lists as they are after the last step, counted from zero. An answer "by record" is an object with one entry
+for each record that has one, and no entry for the others.
 
 ## What a driver returns
 
@@ -39,9 +53,9 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `firstColourAgain` | whether the marks of the seventh part have the same colour as those of the first |
 | `partLengths` | per record, the length of each of its marks divided by that of the longest stack, from the baseline outward, rounded to two decimals; a gap of up to 2 CSS pixels between two marks counts half with each of them, and of a wider gap 2 pixels are counted so; a length off the expected one by no more than 0.005 and one CSS pixel together is returned as that one |
 | `signOrName` | whether RC-16 holds for small marks, sign or name: every mark shows its sign whole, as `signsMatch` counts it, or is named beside the drawing with its record and part; a part with such marks in more than three records is named once instead, with their number and where their numbers are read; and no words name a mark that is not there |
-| `noElement` | the expected element names of which the chart has no element made from a host text |
+| `noElement` | the expected element names of which the chart has no element made from a host text, in the page or inside a drawing (SVG) |
 | `images` | how many images assistive technology finds in the chart |
-| `nowhere` | the expected texts found nowhere in the chart: not in its words, its names, or a label, title or `data-` name of what it draws |
+| `nowhere` | the expected texts found nowhere in the chart: not in its words, its names, or a label, title or `data-` name of what it draws; what assistive technology is told, as a name, a description or an announcement, counts as words |
 | `whyNot` | the `data-missing` word of each part without a number, in record and part order: `hidden`, `unknown`, `none` or `unreadable`; on a chart that is not split, of each value without one |
 | `marksSeen` | whether every mark is at least 2 CSS pixels long |
 | `markTones` | per part, the `data-tone` of its marks |
@@ -60,12 +74,38 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `summaryPartial` | per part, `[used, of]` that the sentence gives, or `null` |
 | `summaryOwnPartial` | each statement in that sentence of how many records are partial by the host's own count, as `[partial, counted]`; an empty list when it has none |
 | `toneSaid` | per part, its tone when assistive technology gets words that say it with that part (the tone word, or the implementation's wording for it), else `null` |
+| `recordTonesMarked` | per record, the `data-tone` of its mark and of its item in the list or its row in the table, `null` where there is none |
+| `recordToneSaid` | per record, its tone when assistive technology gets words that say it with that record, as a name, a description or an announcement (the tone word, or the implementation's wording for it), else `null` |
+| `recordLooksToned` | per record, whether what a sighted reader gets of the record, its mark and its item or row, differs from what a second build of the case gives, in which no record is given a tone: in colour, shape, pattern, outline or a word |
 | `foldKeyboard` | whether the values table opens with the keyboard from a closed control |
+| `linkNames` | by record, the name that assistive technology gets for the record's link in the list or the table, the same in both; `null` where the name is the words that say, in the place of the name, that the record has none; a tone word that the part writes before the record's name is left out |
+| `linkTargets` | by record, the full address that a press on the record's link in the text follows; a record without a link is not in the answer |
+| `linksReached` | the records whose link the keyboard reaches, smallest number first |
+| `valueRead` | the records with a link whose list item or table row also gives assistive technology the value, or says that it is missing or unreadable, outside the link |
+| `listLinks` | the records whose list item holds their link |
+| `tableLinks` | the records whose table row holds their link |
+| `unlinked` | the records that the list or the table names without a link there |
+| `otherLinked` | whether the part drawn as the rest has a link, as an item of the list or as a press on its mark |
+| `rowRefused` | the records whose item or row says that its link is not allowed, smallest number first |
+| `rowOrigins` | by record, the origin (scheme, host and port) written beside its link |
+| `rowWarnings` | the records whose item or row says that the link's text names another address |
+| `marksDrawn` | how many marks the chart draws for records, or for their parts where they are split |
+| `markPressSafe` | whether a press on the middle of each mark, one after another in the order of the records, follows the link of that same record as it is in the text, or nothing |
+| `drawingStops` | how many places inside the drawing the keyboard stops on |
+| `drawingTold` | whether assistive technology gets anything from inside the drawing |
+| `linksInItem` | by record, the number of links in its list item or table row |
+| `saysOpens` | whether the words of the control that keeps the table differ from the words of the same control in a second build of the case, as it stands after the last step, without `links`; `false` where there is no control |
+| `saysOpensBeside` | `saysOpens` of the second chart of the page |
+| `saysOpensBefore` | `saysOpens` as read before the last `set` |
+| `linkNamesBefore` | `linkNames` as read before the last `set` |
+| `focusBefore` | `focusOn` as read after `focus` and before the next step |
+| `focusInSight` | whether the link that has the keyboard focus is wholly in sight; `false` when no link has it |
+| `focusOn` | where the keyboard focus is after the last step: `["link", n]` on the link of the record at place n; `"part"` on the chart, or on its list or table, which then has the chart's name; `"page"` on neither, such as the top of the page |
 
 A case on `line` or `parts`, or with an empty `partLabels`, reads `rows` as each record's name and its one value, or
 `null` where that value is said to be missing or unreadable, and `keys` as for any chart.
 
-**Web only:** `keys`, `marks`, `markTones`, `noElement`. A case with a key that a driver on another
+**Web only:** `keys`, `marks`, `markTones`, `recordTonesMarked`, `noElement`, `drawingStops`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
@@ -160,6 +200,7 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | splits a line or parts by the part names | `a-line-ignores-part-names` `parts-ignore-part-names` | `rows` `nowhere` |
 | falls back to the tone of the record | `record-tones-give-parts-no-tone` | `markTones` `toneSaid` |
 | reads a part name as markup | `markup-in-host-text-is-text` | `key` `partOrder` `noElement` |
+| reads a text as markup in the drawing | `markup-in-host-text-is-text` | `noElement` |
 | reads a host wording as markup | `markup-in-host-text-is-text` | `rows` `noElement` |
 | counts the values left out of a hidden record | `a-hidden-record-tells-nothing-of-its-list` `columns-hidden-record-tells-nothing-of-its-list` | `leftOutCount` |
 | says an entry of a hidden record is unreadable | `a-hidden-record-tells-nothing-of-its-list` `columns-hidden-record-tells-nothing-of-its-list` | `whyNot` |
@@ -170,6 +211,413 @@ Each sample MUST fail the keys of its line that the case asks, in every case of 
 | reads a wording that is not a list on a split chart | `a-wording-that-is-not-a-list-is-none` `columns-hidden-record-tells-nothing-of-its-list` | `rows` `totals` `nowhere` |
 | reads a list of wordings where the chart is not split | `a-list-of-wordings-is-none-on-a-line` | `rows` `nowhere` |
 | names a mark that is not there | `a-very-small-part-is-seen-and-signed-or-named` | `signOrName` |
+
+### Records that open
+
+One line for each case that a sample fails, with exactly the keys that it fails there. A sample passes every case on
+records that open for which it has no line here.
+
+| Faulty sample | Case | Keys |
+|---|---|---|
+| reads an empty list of part names as split | `link/a-missing-or-unreadable-value-keeps-the-link-bars` | `rows` |
+| reads an empty list of part names as split | `link/a-missing-or-unreadable-value-keeps-the-link-columns` | `rows` |
+| reads an empty list of part names as split | `link/two-alike-records-are-told-apart-by-their-keys-bars` | `rows` |
+| reads an empty list of part names as split | `link/two-alike-records-are-told-apart-by-their-keys-columns` | `rows` |
+| shows a number beside a hidden item | `link/a-hidden-value-has-no-link-bars` | `nowhere` |
+| shows a number beside a hidden item | `link/a-hidden-value-has-no-link-parts` | `nowhere` |
+| shows a number beside a hidden item | `link/a-hidden-value-has-no-link-columns` | `nowhere` |
+| shows a number beside a hidden item | `link/a-hidden-value-has-no-link-line` | `nowhere` |
+| makes no link on a record | `link/the-name-is-the-link-bars` | `linkNames` `linkTargets` `linksReached` `valueRead` `listLinks` |
+| makes no link on a record | `link/the-name-is-the-link-parts` | `linkNames` `linkTargets` `linksReached` `valueRead` `listLinks` |
+| makes no link on a record | `link/the-name-is-the-link-columns` | `linkNames` `linkTargets` `linksReached` `valueRead` `tableLinks` |
+| makes no link on a record | `link/the-name-is-the-link-line` | `linkNames` `linkTargets` `linksReached` `valueRead` `tableLinks` |
+| makes no link on a record | `link/a-note-gives-a-table-too-parts` | `listLinks` `tableLinks` |
+| makes no link on a record | `link/a-record-in-the-rest-is-linked-in-the-table-parts` | `tableLinks` `unlinked` |
+| makes no link on a record | `link/a-link-object-opens-bars` | `linkNames` `linkTargets` `rowOrigins` |
+| makes no link on a record | `link/a-link-object-opens-columns` | `linkNames` `linkTargets` `rowOrigins` |
+| makes no link on a record | `link/fewer-addresses-than-records-bars` | `linkNames` |
+| makes no link on a record | `link/fewer-addresses-than-records-columns` | `linkNames` |
+| makes no link on a record | `link/more-addresses-than-records-bars` | `linkNames` |
+| makes no link on a record | `link/more-addresses-than-records-columns` | `linkNames` |
+| makes no link on a record | `link/refused-absent-and-another-origin-bars` | `linkNames` `rowOrigins` |
+| makes no link on a record | `link/refused-absent-and-another-origin-columns` | `linkNames` `rowOrigins` |
+| makes no link on a record | `link/a-flagged-link-says-so-bars` | `linkNames` `rowOrigins` `rowWarnings` |
+| makes no link on a record | `link/a-flagged-link-says-so-columns` | `linkNames` `rowOrigins` `rowWarnings` |
+| makes no link on a record | `link/a-missing-or-unreadable-value-keeps-the-link-bars` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-missing-or-unreadable-value-keeps-the-link-columns` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-hidden-value-has-no-link-bars` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-hidden-value-has-no-link-parts` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-hidden-value-has-no-link-columns` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-hidden-value-has-no-link-line` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-hidden-name-has-no-link-bars` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-hidden-name-has-no-link-columns` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-missing-name-has-no-link-bars` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-missing-name-has-no-link-columns` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-tone-word-is-no-part-of-the-record-name-bars` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/markup-in-a-name-stays-text-bars` | `linkNames` |
+| makes no link on a record | `link/markup-in-a-name-stays-text-columns` | `linkNames` |
+| makes no link on a record | `link/the-control-says-that-records-open-columns` | `saysOpens` |
+| makes no link on a record | `link/the-control-says-that-records-open-line` | `saysOpens` |
+| makes no link on a record | `link/the-control-says-that-records-open-parts` | `saysOpens` |
+| makes no link on a record | `link/links-taken-away-later-columns` | `saysOpensBefore` `saysOpensBeside` `linkNamesBefore` |
+| makes no link on a record | `link/links-set-later-bars` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/links-set-later-columns` | `linkNames` `linkTargets` `saysOpens` `saysOpensBeside` |
+| makes no link on a record | `link/a-link-refused-later-bars` | `linkNamesBefore` `linkNames` |
+| makes no link on a record | `link/a-link-refused-later-columns` | `linkNamesBefore` `linkNames` |
+| makes no link on a record | `link/the-focus-stays-on-the-record-when-the-order-changes-bars` | `focusBefore` `focusOn` `linkNames` |
+| makes no link on a record | `link/the-focus-stays-on-the-record-when-the-order-changes-columns` | `focusBefore` `focusOn` `linkNames` |
+| makes no link on a record | `link/two-alike-records-are-told-apart-by-their-keys-bars` | `focusBefore` `focusOn` |
+| makes no link on a record | `link/two-alike-records-are-told-apart-by-their-keys-columns` | `focusBefore` `focusOn` |
+| makes no link on a record | `link/the-focus-leaves-a-link-that-goes-bars` | `focusBefore` `linkNames` |
+| makes no link on a record | `link/the-focus-leaves-a-link-that-goes-columns` | `focusBefore` `linkNames` |
+| makes no link on a record | `link/a-split-record-has-one-link-bars` | `linkNames` `linkTargets` `linksInItem` |
+| makes no link on a record | `link/a-split-record-has-one-link-columns` | `linkNames` `linkTargets` `linksInItem` |
+| makes no link on a record | `link/a-split-record-with-a-missing-part-keeps-the-link-bars` | `linkNames` `linksInItem` |
+| makes no link on a record | `link/a-split-record-with-a-missing-part-keeps-the-link-columns` | `linkNames` `linksInItem` |
+| makes no link on a record | `link/a-split-record-hidden-as-a-whole-has-no-link-bars` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-split-record-hidden-as-a-whole-has-no-link-columns` | `linkNames` `linkTargets` |
+| puts the link on the value of a record | `link/the-name-is-the-link-bars` | `linkNames` |
+| puts the link on the value of a record | `link/the-name-is-the-link-parts` | `linkNames` |
+| puts the link on the value of a record | `link/the-name-is-the-link-columns` | `linkNames` |
+| puts the link on the value of a record | `link/the-name-is-the-link-line` | `linkNames` |
+| puts the link on the value of a record | `link/a-link-object-opens-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-link-object-opens-columns` | `linkNames` |
+| puts the link on the value of a record | `link/fewer-addresses-than-records-bars` | `linkNames` |
+| puts the link on the value of a record | `link/fewer-addresses-than-records-columns` | `linkNames` |
+| puts the link on the value of a record | `link/more-addresses-than-records-bars` | `linkNames` |
+| puts the link on the value of a record | `link/more-addresses-than-records-columns` | `linkNames` |
+| puts the link on the value of a record | `link/refused-absent-and-another-origin-bars` | `linkNames` |
+| puts the link on the value of a record | `link/refused-absent-and-another-origin-columns` | `linkNames` |
+| puts the link on the value of a record | `link/a-flagged-link-says-so-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-flagged-link-says-so-columns` | `linkNames` |
+| puts the link on the value of a record | `link/a-missing-or-unreadable-value-keeps-the-link-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-missing-or-unreadable-value-keeps-the-link-columns` | `linkNames` |
+| puts the link on the value of a record | `link/a-hidden-value-has-no-link-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-hidden-value-has-no-link-parts` | `linkNames` |
+| puts the link on the value of a record | `link/a-hidden-value-has-no-link-columns` | `linkNames` |
+| puts the link on the value of a record | `link/a-hidden-value-has-no-link-line` | `linkNames` |
+| puts the link on the value of a record | `link/a-hidden-name-has-no-link-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-hidden-name-has-no-link-columns` | `linkNames` |
+| puts the link on the value of a record | `link/a-missing-name-has-no-link-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-missing-name-has-no-link-columns` | `linkNames` |
+| puts the link on the value of a record | `link/a-tone-word-is-no-part-of-the-record-name-bars` | `linkNames` |
+| puts the link on the value of a record | `link/markup-in-a-name-stays-text-bars` | `linkNames` |
+| puts the link on the value of a record | `link/markup-in-a-name-stays-text-columns` | `linkNames` |
+| puts the link on the value of a record | `link/links-taken-away-later-columns` | `linkNamesBefore` |
+| puts the link on the value of a record | `link/links-set-later-bars` | `linkNames` |
+| puts the link on the value of a record | `link/links-set-later-columns` | `linkNames` |
+| puts the link on the value of a record | `link/a-link-refused-later-bars` | `linkNamesBefore` `linkNames` |
+| puts the link on the value of a record | `link/a-link-refused-later-columns` | `linkNamesBefore` `linkNames` |
+| puts the link on the value of a record | `link/the-focus-stays-on-the-record-when-the-order-changes-bars` | `linkNames` |
+| puts the link on the value of a record | `link/the-focus-stays-on-the-record-when-the-order-changes-columns` | `linkNames` |
+| puts the link on the value of a record | `link/the-focus-leaves-a-link-that-goes-bars` | `linkNames` |
+| puts the link on the value of a record | `link/the-focus-leaves-a-link-that-goes-columns` | `linkNames` |
+| puts the link on the value of a record | `link/a-split-record-has-one-link-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-split-record-has-one-link-columns` | `linkNames` |
+| puts the link on the value of a record | `link/a-split-record-with-a-missing-part-keeps-the-link-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-split-record-with-a-missing-part-keeps-the-link-columns` | `linkNames` |
+| puts the link on the value of a record | `link/a-split-record-hidden-as-a-whole-has-no-link-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-split-record-hidden-as-a-whole-has-no-link-columns` | `linkNames` |
+| takes the value into the name of a link | `link/the-name-is-the-link-bars` | `linkNames` |
+| takes the value into the name of a link | `link/the-name-is-the-link-parts` | `linkNames` |
+| takes the value into the name of a link | `link/the-name-is-the-link-columns` | `linkNames` |
+| takes the value into the name of a link | `link/the-name-is-the-link-line` | `linkNames` |
+| takes the value into the name of a link | `link/a-link-object-opens-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-link-object-opens-columns` | `linkNames` |
+| takes the value into the name of a link | `link/fewer-addresses-than-records-bars` | `linkNames` |
+| takes the value into the name of a link | `link/fewer-addresses-than-records-columns` | `linkNames` |
+| takes the value into the name of a link | `link/more-addresses-than-records-bars` | `linkNames` |
+| takes the value into the name of a link | `link/more-addresses-than-records-columns` | `linkNames` |
+| takes the value into the name of a link | `link/refused-absent-and-another-origin-bars` | `linkNames` |
+| takes the value into the name of a link | `link/refused-absent-and-another-origin-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-flagged-link-says-so-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-flagged-link-says-so-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-missing-or-unreadable-value-keeps-the-link-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-missing-or-unreadable-value-keeps-the-link-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-hidden-value-has-no-link-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-hidden-value-has-no-link-parts` | `linkNames` |
+| takes the value into the name of a link | `link/a-hidden-value-has-no-link-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-hidden-value-has-no-link-line` | `linkNames` |
+| takes the value into the name of a link | `link/a-hidden-name-has-no-link-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-hidden-name-has-no-link-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-missing-name-has-no-link-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-missing-name-has-no-link-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-tone-word-is-no-part-of-the-record-name-bars` | `linkNames` |
+| takes the value into the name of a link | `link/markup-in-a-name-stays-text-bars` | `linkNames` |
+| takes the value into the name of a link | `link/markup-in-a-name-stays-text-columns` | `linkNames` |
+| takes the value into the name of a link | `link/links-taken-away-later-columns` | `linkNamesBefore` |
+| takes the value into the name of a link | `link/links-set-later-bars` | `linkNames` |
+| takes the value into the name of a link | `link/links-set-later-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-link-refused-later-bars` | `linkNamesBefore` `linkNames` |
+| takes the value into the name of a link | `link/a-link-refused-later-columns` | `linkNamesBefore` `linkNames` |
+| takes the value into the name of a link | `link/the-focus-stays-on-the-record-when-the-order-changes-bars` | `linkNames` |
+| takes the value into the name of a link | `link/the-focus-stays-on-the-record-when-the-order-changes-columns` | `linkNames` |
+| takes the value into the name of a link | `link/the-focus-leaves-a-link-that-goes-bars` | `linkNames` |
+| takes the value into the name of a link | `link/the-focus-leaves-a-link-that-goes-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-split-record-has-one-link-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-split-record-has-one-link-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-split-record-with-a-missing-part-keeps-the-link-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-split-record-with-a-missing-part-keeps-the-link-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-split-record-hidden-as-a-whole-has-no-link-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-split-record-hidden-as-a-whole-has-no-link-columns` | `linkNames` |
+| says the value away from its link | `link/the-name-is-the-link-bars` | `valueRead` |
+| says the value away from its link | `link/the-name-is-the-link-parts` | `valueRead` |
+| says the value away from its link | `link/the-name-is-the-link-columns` | `valueRead` |
+| says the value away from its link | `link/the-name-is-the-link-line` | `valueRead` |
+| gives each record the address of the next | `link/the-name-is-the-link-bars` | `linkTargets` |
+| gives each record the address of the next | `link/the-name-is-the-link-parts` | `linkTargets` |
+| gives each record the address of the next | `link/the-name-is-the-link-columns` | `linkTargets` |
+| gives each record the address of the next | `link/the-name-is-the-link-line` | `linkTargets` |
+| gives each record the address of the next | `link/a-link-object-opens-bars` | `linkNames` `linkTargets` `rowOrigins` |
+| gives each record the address of the next | `link/a-link-object-opens-columns` | `linkNames` `linkTargets` `rowOrigins` |
+| gives each record the address of the next | `link/fewer-addresses-than-records-bars` | `linkNames` |
+| gives each record the address of the next | `link/fewer-addresses-than-records-columns` | `linkNames` |
+| gives each record the address of the next | `link/refused-absent-and-another-origin-bars` | `linkNames` `rowRefused` `rowOrigins` |
+| gives each record the address of the next | `link/refused-absent-and-another-origin-columns` | `linkNames` `rowRefused` `rowOrigins` |
+| gives each record the address of the next | `link/a-flagged-link-says-so-bars` | `linkNames` `rowOrigins` `rowWarnings` |
+| gives each record the address of the next | `link/a-flagged-link-says-so-columns` | `linkNames` `rowOrigins` `rowWarnings` |
+| gives each record the address of the next | `link/a-missing-or-unreadable-value-keeps-the-link-bars` | `linkTargets` |
+| gives each record the address of the next | `link/a-missing-or-unreadable-value-keeps-the-link-columns` | `linkTargets` |
+| gives each record the address of the next | `link/a-hidden-value-has-no-link-bars` | `linkTargets` |
+| gives each record the address of the next | `link/a-hidden-value-has-no-link-parts` | `linkTargets` |
+| gives each record the address of the next | `link/a-hidden-value-has-no-link-columns` | `linkTargets` |
+| gives each record the address of the next | `link/a-hidden-value-has-no-link-line` | `linkTargets` |
+| gives each record the address of the next | `link/a-hidden-name-has-no-link-bars` | `linkTargets` |
+| gives each record the address of the next | `link/a-hidden-name-has-no-link-columns` | `linkTargets` |
+| gives each record the address of the next | `link/a-missing-name-has-no-link-bars` | `linkTargets` |
+| gives each record the address of the next | `link/a-missing-name-has-no-link-columns` | `linkTargets` |
+| gives each record the address of the next | `link/a-tone-word-is-no-part-of-the-record-name-bars` | `linkTargets` |
+| gives each record the address of the next | `link/a-link-of-a-hidden-value-changes-no-control-columns` | `saysOpens` |
+| gives each record the address of the next | `link/links-set-later-bars` | `linkTargets` |
+| gives each record the address of the next | `link/links-set-later-columns` | `linkTargets` |
+| gives each record the address of the next | `link/a-link-refused-later-bars` | `linkNames` `rowRefused` |
+| gives each record the address of the next | `link/a-link-refused-later-columns` | `linkNames` `rowRefused` |
+| gives each record the address of the next | `link/the-focus-leaves-a-link-that-goes-bars` | `focusOn` `linkNames` |
+| gives each record the address of the next | `link/the-focus-leaves-a-link-that-goes-columns` | `focusOn` `linkNames` |
+| gives each record the address of the next | `link/a-split-record-has-one-link-bars` | `linkTargets` |
+| gives each record the address of the next | `link/a-split-record-has-one-link-columns` | `linkTargets` |
+| gives each record the address of the next | `link/a-split-record-hidden-as-a-whole-has-no-link-bars` | `linkTargets` |
+| gives each record the address of the next | `link/a-split-record-hidden-as-a-whole-has-no-link-columns` | `linkTargets` |
+| repeats the last address for the records past the list | `link/a-link-object-opens-bars` | `linkNames` `linkTargets` `rowOrigins` |
+| repeats the last address for the records past the list | `link/a-link-object-opens-columns` | `linkNames` `linkTargets` `rowOrigins` |
+| repeats the last address for the records past the list | `link/fewer-addresses-than-records-bars` | `linkNames` |
+| repeats the last address for the records past the list | `link/fewer-addresses-than-records-columns` | `linkNames` |
+| repeats the last address for the records past the list | `link/a-flagged-link-says-so-bars` | `linkNames` `rowOrigins` `rowWarnings` |
+| repeats the last address for the records past the list | `link/a-flagged-link-says-so-columns` | `linkNames` `rowOrigins` `rowWarnings` |
+| writes the addresses past the records into the chart | `link/more-addresses-than-records-bars` | `nowhere` |
+| writes the addresses past the records into the chart | `link/more-addresses-than-records-columns` | `nowhere` |
+| drops the link of a refused address without a word | `link/refused-absent-and-another-origin-bars` | `rowRefused` |
+| drops the link of a refused address without a word | `link/refused-absent-and-another-origin-columns` | `rowRefused` |
+| drops the link of a refused address without a word | `link/addresses-that-may-not-be-linked-bars` | `rowRefused` |
+| drops the link of a refused address without a word | `link/addresses-that-may-not-be-linked-columns` | `rowRefused` |
+| drops the link of a refused address without a word | `link/a-link-refused-later-bars` | `rowRefused` |
+| drops the link of a refused address without a word | `link/a-link-refused-later-columns` | `rowRefused` |
+| links a refused address | `link/refused-absent-and-another-origin-bars` | `linkNames` `rowRefused` |
+| links a refused address | `link/refused-absent-and-another-origin-columns` | `linkNames` `rowRefused` |
+| links a refused address | `link/with-only-refused-links-the-control-keeps-its-words-columns` | `saysOpens` |
+| links a refused address | `link/a-link-refused-later-bars` | `linkNames` `rowRefused` |
+| links a refused address | `link/a-link-refused-later-columns` | `linkNames` `rowRefused` |
+| links a refused address | `link/the-focus-leaves-a-link-that-goes-bars` | `focusOn` `linkNames` |
+| links a refused address | `link/the-focus-leaves-a-link-that-goes-columns` | `focusOn` `linkNames` |
+| links a script address | `link/addresses-that-may-not-be-linked-bars` | `linkNames` `rowRefused` |
+| links a script address | `link/addresses-that-may-not-be-linked-columns` | `linkNames` `rowRefused` |
+| links an address with a user name | `link/addresses-that-may-not-be-linked-bars` | `linkNames` `rowRefused` |
+| links an address with a user name | `link/addresses-that-may-not-be-linked-columns` | `linkNames` `rowRefused` |
+| takes an absent link for a refused one | `link/refused-absent-and-another-origin-bars` | `rowRefused` |
+| takes an absent link for a refused one | `link/refused-absent-and-another-origin-columns` | `rowRefused` |
+| leaves out where the link of a record leads | `link/a-link-object-opens-bars` | `rowOrigins` |
+| leaves out where the link of a record leads | `link/a-link-object-opens-columns` | `rowOrigins` |
+| leaves out where the link of a record leads | `link/refused-absent-and-another-origin-bars` | `rowOrigins` |
+| leaves out where the link of a record leads | `link/refused-absent-and-another-origin-columns` | `rowOrigins` |
+| leaves out where the link of a record leads | `link/a-flagged-link-says-so-bars` | `rowOrigins` |
+| leaves out where the link of a record leads | `link/a-flagged-link-says-so-columns` | `rowOrigins` |
+| does not warn that the link of a record names another address | `link/a-flagged-link-says-so-bars` | `rowWarnings` |
+| does not warn that the link of a record names another address | `link/a-flagged-link-says-so-columns` | `rowWarnings` |
+| drops the link of a missing value | `link/a-missing-or-unreadable-value-keeps-the-link-bars` | `linkNames` `linkTargets` |
+| drops the link of a missing value | `link/a-missing-or-unreadable-value-keeps-the-link-columns` | `linkNames` `linkTargets` |
+| drops the link of an unreadable value | `link/a-missing-or-unreadable-value-keeps-the-link-bars` | `linkNames` `linkTargets` |
+| drops the link of an unreadable value | `link/a-missing-or-unreadable-value-keeps-the-link-columns` | `linkNames` `linkTargets` |
+| keeps the link of a hidden value | `link/a-hidden-value-has-no-link-bars` | `linkNames` `linkTargets` `nowhere` |
+| keeps the link of a hidden value | `link/a-hidden-value-has-no-link-parts` | `linkNames` `linkTargets` `nowhere` |
+| keeps the link of a hidden value | `link/a-hidden-value-has-no-link-columns` | `linkNames` `linkTargets` `nowhere` |
+| keeps the link of a hidden value | `link/a-hidden-value-has-no-link-line` | `linkNames` `linkTargets` `nowhere` |
+| keeps the link of a hidden value | `link/a-link-of-a-hidden-value-changes-no-control-columns` | `saysOpens` |
+| keeps the link of a hidden value | `link/a-split-record-hidden-as-a-whole-has-no-link-bars` | `linkNames` `linkTargets` `nowhere` |
+| keeps the link of a hidden value | `link/a-split-record-hidden-as-a-whole-has-no-link-columns` | `linkNames` `linkTargets` `nowhere` |
+| writes the address of a record with no link into the chart | `link/more-addresses-than-records-bars` | `nowhere` |
+| writes the address of a record with no link into the chart | `link/more-addresses-than-records-columns` | `nowhere` |
+| writes the address of a record with no link into the chart | `link/a-hidden-value-has-no-link-bars` | `nowhere` |
+| writes the address of a record with no link into the chart | `link/a-hidden-value-has-no-link-parts` | `nowhere` |
+| writes the address of a record with no link into the chart | `link/a-hidden-value-has-no-link-columns` | `nowhere` |
+| writes the address of a record with no link into the chart | `link/a-hidden-value-has-no-link-line` | `nowhere` |
+| writes the address of a record with no link into the chart | `link/a-split-record-hidden-as-a-whole-has-no-link-bars` | `nowhere` |
+| writes the address of a record with no link into the chart | `link/a-split-record-hidden-as-a-whole-has-no-link-columns` | `nowhere` |
+| keeps the link of a hidden name | `link/a-hidden-name-has-no-link-bars` | `linkNames` `linkTargets` |
+| keeps the link of a hidden name | `link/a-hidden-name-has-no-link-columns` | `linkNames` `linkTargets` |
+| keeps the link of a record with no name | `link/a-missing-name-has-no-link-bars` | `linkNames` `linkTargets` |
+| keeps the link of a record with no name | `link/a-missing-name-has-no-link-columns` | `linkNames` `linkTargets` |
+| puts the link in the list only | `link/a-note-gives-a-table-too-parts` | `tableLinks` |
+| puts the link in the list only | `link/a-record-in-the-rest-is-linked-in-the-table-parts` | `tableLinks` `unlinked` |
+| puts the link in the list only | `link/the-control-says-that-records-open-parts` | `saysOpens` |
+| puts the link in the table only | `link/a-note-gives-a-table-too-parts` | `listLinks` |
+| puts the link in the table only | `link/a-record-in-the-rest-is-linked-in-the-table-parts` | `unlinked` |
+| links the part drawn as the rest | `link/a-record-in-the-rest-is-linked-in-the-table-parts` | `otherLinked` |
+| drops the link of a record drawn in the rest | `link/a-record-in-the-rest-is-linked-in-the-table-parts` | `tableLinks` `unlinked` |
+| gives each part of a split record a link of its own | `link/a-split-record-has-one-link-bars` | `linksInItem` |
+| gives each part of a split record a link of its own | `link/a-split-record-has-one-link-columns` | `linksInItem` |
+| gives each part of a split record a link of its own | `link/a-split-record-with-a-missing-part-keeps-the-link-bars` | `linksInItem` |
+| gives each part of a split record a link of its own | `link/a-split-record-with-a-missing-part-keeps-the-link-columns` | `linksInItem` |
+| drops the link of a split record with a missing part | `link/a-split-record-with-a-missing-part-keeps-the-link-bars` | `linkNames` `linksInItem` |
+| drops the link of a split record with a missing part | `link/a-split-record-with-a-missing-part-keeps-the-link-columns` | `linkNames` `linksInItem` |
+| says that records open where no link is drawn | `link/with-only-refused-links-the-control-keeps-its-words-columns` | `saysOpens` |
+| says that records open where no link is drawn | `link/a-link-of-a-hidden-value-changes-no-control-columns` | `saysOpens` |
+| keeps the words at the control once the links go | `link/links-taken-away-later-columns` | `saysOpens` |
+| keeps its first links when something is set later | `link/links-taken-away-later-columns` | `saysOpens` `linkNames` |
+| keeps its first links when something is set later | `link/links-set-later-bars` | `linkNames` `linkTargets` |
+| keeps its first links when something is set later | `link/links-set-later-columns` | `linkNames` `linkTargets` `saysOpens` |
+| keeps its first links when something is set later | `link/a-link-refused-later-bars` | `linkNames` `rowRefused` |
+| keeps its first links when something is set later | `link/a-link-refused-later-columns` | `linkNames` `rowRefused` |
+| keeps its first links when something is set later | `link/the-focus-stays-on-the-record-when-the-order-changes-bars` | `focusOn` `linkNames` |
+| keeps its first links when something is set later | `link/the-focus-stays-on-the-record-when-the-order-changes-columns` | `focusOn` `linkNames` |
+| keeps its first links when something is set later | `link/two-alike-records-are-told-apart-by-their-keys-bars` | `focusOn` |
+| keeps its first links when something is set later | `link/two-alike-records-are-told-apart-by-their-keys-columns` | `focusOn` |
+| keeps its first links when something is set later | `link/the-focus-leaves-a-link-that-goes-bars` | `focusOn` `linkNames` |
+| keeps its first links when something is set later | `link/the-focus-leaves-a-link-that-goes-columns` | `focusOn` `linkNames` |
+| sends a press on a mark to the next record | `link/the-name-is-the-link-bars` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/the-name-is-the-link-parts` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/the-name-is-the-link-columns` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/the-name-is-the-link-line` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-record-in-the-rest-is-linked-in-the-table-parts` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/fewer-addresses-than-records-bars` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/fewer-addresses-than-records-columns` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/refused-absent-and-another-origin-bars` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/refused-absent-and-another-origin-columns` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-hidden-value-has-no-link-bars` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-hidden-value-has-no-link-parts` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-hidden-value-has-no-link-columns` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-hidden-value-has-no-link-line` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-hidden-name-has-no-link-bars` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-hidden-name-has-no-link-columns` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-missing-name-has-no-link-bars` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-missing-name-has-no-link-columns` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-link-refused-later-bars` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-link-refused-later-columns` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-split-record-has-one-link-bars` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-split-record-has-one-link-columns` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-split-record-hidden-as-a-whole-has-no-link-bars` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-split-record-hidden-as-a-whole-has-no-link-columns` | `markPressSafe` |
+| follows a refused address from a mark | `link/refused-absent-and-another-origin-bars` | `markPressSafe` |
+| follows a refused address from a mark | `link/refused-absent-and-another-origin-columns` | `markPressSafe` |
+| follows a refused address from a mark | `link/addresses-that-may-not-be-linked-bars` | `markPressSafe` |
+| follows a refused address from a mark | `link/addresses-that-may-not-be-linked-columns` | `markPressSafe` |
+| follows a refused address from a mark | `link/a-link-refused-later-bars` | `markPressSafe` |
+| follows a refused address from a mark | `link/a-link-refused-later-columns` | `markPressSafe` |
+| draws no mark for a record with a link | `link/the-name-is-the-link-bars` | `marksDrawn` |
+| draws no mark for a record with a link | `link/the-name-is-the-link-parts` | `marksDrawn` |
+| draws no mark for a record with a link | `link/the-name-is-the-link-columns` | `marksDrawn` |
+| draws no mark for a record with a link | `link/the-name-is-the-link-line` | `marksDrawn` |
+| draws no mark for a record with a link | `link/a-split-record-has-one-link-bars` | `marksDrawn` |
+| draws no mark for a record with a link | `link/a-split-record-has-one-link-columns` | `marksDrawn` |
+| stops the keyboard on a mark | `link/the-name-is-the-link-bars` | `drawingStops` |
+| stops the keyboard on a mark | `link/the-name-is-the-link-parts` | `drawingStops` |
+| stops the keyboard on a mark | `link/the-name-is-the-link-columns` | `drawingStops` |
+| stops the keyboard on a mark | `link/the-name-is-the-link-line` | `drawingStops` |
+| tells the marks to assistive technology | `link/the-name-is-the-link-bars` | `drawingTold` |
+| tells the marks to assistive technology | `link/the-name-is-the-link-parts` | `drawingTold` |
+| tells the marks to assistive technology | `link/the-name-is-the-link-columns` | `drawingTold` |
+| tells the marks to assistive technology | `link/the-name-is-the-link-line` | `drawingTold` |
+| keeps the keyboard off the links of the table | `link/the-name-is-the-link-columns` | `linksReached` |
+| keeps the keyboard off the links of the table | `link/the-name-is-the-link-line` | `linksReached` |
+| finds the record by its place | `link/the-focus-stays-on-the-record-when-the-order-changes-bars` | `focusOn` |
+| finds the record by its place | `link/the-focus-stays-on-the-record-when-the-order-changes-columns` | `focusOn` |
+| finds the record by its place | `link/two-alike-records-are-told-apart-by-their-keys-bars` | `focusOn` |
+| finds the record by its place | `link/two-alike-records-are-told-apart-by-their-keys-columns` | `focusOn` |
+| loses the focus when the chart draws again | `link/the-focus-stays-on-the-record-when-the-order-changes-bars` | `focusOn` |
+| loses the focus when the chart draws again | `link/the-focus-stays-on-the-record-when-the-order-changes-columns` | `focusOn` |
+| loses the focus when the chart draws again | `link/two-alike-records-are-told-apart-by-their-keys-bars` | `focusOn` |
+| loses the focus when the chart draws again | `link/two-alike-records-are-told-apart-by-their-keys-columns` | `focusOn` |
+| loses the focus to the top of the page when a link goes | `link/the-focus-leaves-a-link-that-goes-bars` | `focusOn` |
+| loses the focus to the top of the page when a link goes | `link/the-focus-leaves-a-link-that-goes-columns` | `focusOn` |
+| moves the focus to another link when a link goes | `link/the-focus-leaves-a-link-that-goes-bars` | `focusOn` |
+| moves the focus to another link when a link goes | `link/the-focus-leaves-a-link-that-goes-columns` | `focusOn` |
+| reads a record name as markup | `link/markup-in-a-name-stays-text-bars` | `linkNames` `noElement` |
+| reads a record name as markup | `link/markup-in-a-name-stays-text-columns` | `linkNames` `noElement` |
+| makes a link where no address is given | `link/a-link-object-opens-bars` | `linkNames` `linkTargets` |
+| makes a link where no address is given | `link/a-link-object-opens-columns` | `linkNames` `linkTargets` |
+| makes a link where no address is given | `link/fewer-addresses-than-records-bars` | `linkNames` |
+| makes a link where no address is given | `link/fewer-addresses-than-records-columns` | `linkNames` |
+| makes a link where no address is given | `link/a-flagged-link-says-so-bars` | `linkNames` |
+| makes a link where no address is given | `link/a-flagged-link-says-so-columns` | `linkNames` |
+| makes a link where no address is given | `link/without-links-the-control-keeps-its-words-columns` | `saysOpens` |
+| makes a link where no address is given | `link/without-links-the-control-keeps-its-words-line` | `saysOpens` |
+| makes a link where no address is given | `link/a-link-of-a-hidden-value-changes-no-control-columns` | `saysOpens` |
+| makes a link where no address is given | `link/links-taken-away-later-columns` | `saysOpens` `linkNames` |
+| makes a link where no address is given | `link/links-set-later-bars` | `linkNamesBefore` |
+| makes a link where no address is given | `link/links-set-later-columns` | `linkNamesBefore` `saysOpensBefore` |
+| makes no link on a record | `link/without-links-the-control-keeps-its-words-columns` | `saysOpensBeside` |
+| makes no link on a record | `link/without-links-the-control-keeps-its-words-line` | `saysOpensBeside` |
+| makes no link on a record | `link/with-only-refused-links-the-control-keeps-its-words-columns` | `saysOpensBeside` |
+| makes no link on a record | `link/a-link-of-a-hidden-value-changes-no-control-columns` | `saysOpensBeside` |
+| makes no link on a record | `link/the-focused-link-stays-in-sight-when-records-come-in-above-bars` | `focusBefore` `focusOn` `focusInSight` |
+| makes no link on a record | `link/a-split-record-with-one-hidden-part-keeps-the-link-bars` | `linkNames` `linkTargets` `linksInItem` |
+| makes no link on a record | `link/a-split-record-with-one-hidden-part-keeps-the-link-columns` | `linkNames` `linkTargets` `linksInItem` |
+| makes no link on a record | `link/a-split-record-with-all-parts-hidden-has-no-link-bars` | `linkNames` `linkTargets` |
+| makes no link on a record | `link/a-split-record-with-all-parts-hidden-has-no-link-columns` | `linkNames` `linkTargets` |
+| puts the link on the value of a record | `link/a-split-record-with-one-hidden-part-keeps-the-link-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-split-record-with-one-hidden-part-keeps-the-link-columns` | `linkNames` |
+| puts the link on the value of a record | `link/a-split-record-with-all-parts-hidden-has-no-link-bars` | `linkNames` |
+| puts the link on the value of a record | `link/a-split-record-with-all-parts-hidden-has-no-link-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-split-record-with-one-hidden-part-keeps-the-link-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-split-record-with-one-hidden-part-keeps-the-link-columns` | `linkNames` |
+| takes the value into the name of a link | `link/a-split-record-with-all-parts-hidden-has-no-link-bars` | `linkNames` |
+| takes the value into the name of a link | `link/a-split-record-with-all-parts-hidden-has-no-link-columns` | `linkNames` |
+| gives each record the address of the next | `link/a-split-record-with-one-hidden-part-keeps-the-link-bars` | `linkTargets` |
+| gives each record the address of the next | `link/a-split-record-with-one-hidden-part-keeps-the-link-columns` | `linkTargets` |
+| gives each record the address of the next | `link/a-split-record-with-all-parts-hidden-has-no-link-bars` | `linkTargets` |
+| gives each record the address of the next | `link/a-split-record-with-all-parts-hidden-has-no-link-columns` | `linkTargets` |
+| keeps the link of a hidden value | `link/a-split-record-with-all-parts-hidden-has-no-link-bars` | `linkNames` `linkTargets` `nowhere` |
+| keeps the link of a hidden value | `link/a-split-record-with-all-parts-hidden-has-no-link-columns` | `linkNames` `linkTargets` `nowhere` |
+| writes the address of a record with no link into the chart | `link/a-split-record-with-all-parts-hidden-has-no-link-bars` | `nowhere` |
+| writes the address of a record with no link into the chart | `link/a-split-record-with-all-parts-hidden-has-no-link-columns` | `nowhere` |
+| gives each part of a split record a link of its own | `link/a-split-record-with-one-hidden-part-keeps-the-link-bars` | `linksInItem` |
+| gives each part of a split record a link of its own | `link/a-split-record-with-one-hidden-part-keeps-the-link-columns` | `linksInItem` |
+| drops the link of a split record with one hidden part | `link/a-split-record-with-one-hidden-part-keeps-the-link-bars` | `linkNames` `linkTargets` `linksInItem` |
+| drops the link of a split record with one hidden part | `link/a-split-record-with-one-hidden-part-keeps-the-link-columns` | `linkNames` `linkTargets` `linksInItem` |
+| keeps the link of a split record whose parts are all hidden | `link/a-split-record-with-all-parts-hidden-has-no-link-bars` | `linkNames` `linkTargets` `nowhere` |
+| keeps the link of a split record whose parts are all hidden | `link/a-split-record-with-all-parts-hidden-has-no-link-columns` | `linkNames` `linkTargets` `nowhere` |
+| says the same at every control, records or none | `link/the-control-says-that-records-open-columns` | `saysOpens` |
+| says the same at every control, records or none | `link/the-control-says-that-records-open-line` | `saysOpens` |
+| says the same at every control, records or none | `link/the-control-says-that-records-open-parts` | `saysOpens` |
+| says the same at every control, records or none | `link/without-links-the-control-keeps-its-words-columns` | `saysOpensBeside` |
+| says the same at every control, records or none | `link/without-links-the-control-keeps-its-words-line` | `saysOpensBeside` |
+| says the same at every control, records or none | `link/with-only-refused-links-the-control-keeps-its-words-columns` | `saysOpensBeside` |
+| says the same at every control, records or none | `link/a-link-of-a-hidden-value-changes-no-control-columns` | `saysOpensBeside` |
+| says the same at every control, records or none | `link/links-taken-away-later-columns` | `saysOpensBefore` `saysOpensBeside` |
+| says the same at every control, records or none | `link/links-set-later-columns` | `saysOpens` `saysOpensBeside` |
+| says that records open at every control once one chart of the page has links | `link/without-links-the-control-keeps-its-words-columns` | `saysOpens` |
+| says that records open at every control once one chart of the page has links | `link/without-links-the-control-keeps-its-words-line` | `saysOpens` |
+| says that records open at every control once one chart of the page has links | `link/with-only-refused-links-the-control-keeps-its-words-columns` | `saysOpens` |
+| says that records open at every control once one chart of the page has links | `link/a-link-of-a-hidden-value-changes-no-control-columns` | `saysOpens` |
+| says that records open at every control once one chart of the page has links | `link/links-taken-away-later-columns` | `saysOpens` |
+| says that records open at every control once one chart of the page has links | `link/links-set-later-columns` | `saysOpensBefore` |
+| keeps its first links when something is set later | `link/the-focused-link-stays-in-sight-when-records-come-in-above-bars` | `focusOn` |
+| sends a press on a mark to the next record | `link/a-split-record-with-one-hidden-part-keeps-the-link-bars` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-split-record-with-one-hidden-part-keeps-the-link-columns` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-split-record-with-all-parts-hidden-has-no-link-bars` | `markPressSafe` |
+| sends a press on a mark to the next record | `link/a-split-record-with-all-parts-hidden-has-no-link-columns` | `markPressSafe` |
+| finds the record by its place | `link/the-focused-link-stays-in-sight-when-records-come-in-above-bars` | `focusOn` |
+| loses the focus when the chart draws again | `link/the-focused-link-stays-in-sight-when-records-come-in-above-bars` | `focusOn` `focusInSight` |
+| leaves the focused link out of sight when records come in above it | `link/the-focused-link-stays-in-sight-when-records-come-in-above-bars` | `focusInSight` |
+| keeps the tone of a record with a hidden name | `only-a-hidden-name-takes-the-record-tone-bars` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` `nowhere` |
+| keeps the tone of a record with a hidden name | `only-a-hidden-name-takes-the-record-tone-parts` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` `nowhere` |
+| says the tone of a hidden name to assistive technology | `only-a-hidden-name-takes-the-record-tone-bars` | `recordToneSaid` `nowhere` |
+| says the tone of a hidden name to assistive technology | `only-a-hidden-name-takes-the-record-tone-parts` | `recordToneSaid` `nowhere` |
+| draws the shape of the tone of a record with a hidden name | `only-a-hidden-name-takes-the-record-tone-bars` | `recordLooksToned` |
+| draws the shape of the tone of a record with a hidden name | `only-a-hidden-name-takes-the-record-tone-parts` | `recordLooksToned` |
+| keeps the tone of a hidden name in a tooltip | `only-a-hidden-name-takes-the-record-tone-bars` | `nowhere` |
+| keeps the tone of a hidden name in a tooltip | `only-a-hidden-name-takes-the-record-tone-parts` | `nowhere` |
+| drops the tone of a record with a missing name | `only-a-hidden-name-takes-the-record-tone-bars` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` |
+| drops the tone of a record with a missing name | `only-a-hidden-name-takes-the-record-tone-parts` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` |
 
 The case names are short for `record-chart/split/<name>`. The sample "adds length for the smallest mark" adds, for each
 small mark, 2% of the longest stack. The sample "keeps the wide drawing after a resize" leaves signs cut off or shrunk at
@@ -182,7 +630,7 @@ mark comes out under 2 pixels.
 ## Not graded
 
 Whether the words of the sentence, of the notices and beside each count mean the right thing: a person reads them. The
-rules of the page that hold for all charts. The table below says which statements of RC-12 to RC-19 have a case and
+rules of the page that hold for all charts. The table below says which statements of RC-12 to RC-20 have a case and
 which have none, and why.
 
 ## Rules and cases
@@ -225,9 +673,25 @@ which have none, and why.
 | RC-19 | it is one sentence | Not graded: where a sentence ends depends on the language and the wording |
 | RC-19 | a sum with a partial record does not look whole (MUST NOT) | `sentence-says-a-record-is-partial` `coverage-beside-a-missing-part` |
 | RC-19 | it says nothing of partial records when none is | `sentence-says-nothing-when-no-record-is-partial` |
+| RC-20 | the link is on the record's name in the list or the table, its name is that name, and the value is read with it | `link/the-name-is-the-link-bars` `link/the-name-is-the-link-parts` `link/the-name-is-the-link-columns` `link/the-name-is-the-link-line` `link/markup-in-a-name-stays-text-bars` `link/markup-in-a-name-stays-text-columns` `link/a-tone-word-is-no-part-of-the-record-name-bars` |
+| RC-20 | a list and a table both hold the link, and a record drawn in the rest has it in the table | `link/a-note-gives-a-table-too-parts` `link/a-record-in-the-rest-is-linked-in-the-table-parts` |
+| RC-20 | one address for each record by its place, a shorter and a longer list | `link/a-link-object-opens-bars` `link/a-link-object-opens-columns` `link/fewer-addresses-than-records-bars` `link/fewer-addresses-than-records-columns` `link/more-addresses-than-records-bars` `link/more-addresses-than-records-columns` |
+| RC-20 | refused, absent and foreign addresses (RV-6 to RV-8) | `link/refused-absent-and-another-origin-bars` `link/refused-absent-and-another-origin-columns` `link/addresses-that-may-not-be-linked-bars` `link/addresses-that-may-not-be-linked-columns` `link/a-flagged-link-says-so-bars` `link/a-flagged-link-says-so-columns` |
+| RC-20 | a missing or unreadable value keeps the link, a hidden one drops it | `link/a-missing-or-unreadable-value-keeps-the-link-bars` `link/a-missing-or-unreadable-value-keeps-the-link-columns` `link/a-hidden-value-has-no-link-bars` `link/a-hidden-value-has-no-link-parts` `link/a-hidden-value-has-no-link-columns` `link/a-hidden-value-has-no-link-line` |
+| RC-20 | a hidden or missing name has no link | `link/a-hidden-name-has-no-link-bars` `link/a-hidden-name-has-no-link-columns` `link/a-missing-name-has-no-link-bars` `link/a-missing-name-has-no-link-columns` |
+| RC-20 | a press on a mark follows the same record's link or nothing, and the drawing is no way in for a keyboard | `link/the-name-is-the-link-bars` `link/the-name-is-the-link-parts` `link/the-name-is-the-link-columns` `link/the-name-is-the-link-line` |
+| RC-20 | the control says that records can be opened, only when one behind it has a link | `link/the-control-says-that-records-open-columns` `link/the-control-says-that-records-open-line` `link/the-control-says-that-records-open-parts` `link/without-links-the-control-keeps-its-words-columns` `link/without-links-the-control-keeps-its-words-line` `link/with-only-refused-links-the-control-keeps-its-words-columns` `link/a-link-of-a-hidden-value-changes-no-control-columns` `link/links-taken-away-later-columns` |
+| RC-20 | set, taken away or refused later, in place | `link/links-set-later-bars` `link/links-set-later-columns` `link/a-link-refused-later-bars` `link/a-link-refused-later-columns` |
+| RC-20 | the focus stays on the same record, and goes to the part when its link goes (RV-16) | `link/the-focus-stays-on-the-record-when-the-order-changes-bars` `link/the-focus-stays-on-the-record-when-the-order-changes-columns` `link/two-alike-records-are-told-apart-by-their-keys-bars` `link/two-alike-records-are-told-apart-by-their-keys-columns` `link/the-focus-leaves-a-link-that-goes-bars` `link/the-focus-leaves-a-link-that-goes-columns` `link/the-focused-link-stays-in-sight-when-records-come-in-above-bars` |
+| RC-20 | with split bars the link is the whole record's, never one part's | `link/a-split-record-has-one-link-bars` `link/a-split-record-has-one-link-columns` `link/a-split-record-with-a-missing-part-keeps-the-link-bars` `link/a-split-record-with-a-missing-part-keeps-the-link-columns` `link/a-split-record-hidden-as-a-whole-has-no-link-bars` `link/a-split-record-hidden-as-a-whole-has-no-link-columns` `link/a-split-record-with-one-hidden-part-keeps-the-link-bars` `link/a-split-record-with-one-hidden-part-keeps-the-link-columns` `link/a-split-record-with-all-parts-hidden-has-no-link-bars` `link/a-split-record-with-all-parts-hidden-has-no-link-columns` |
+| RC-20 | two records with one name and one address and no `keys` | Not graded: nobody can tell them apart after a redraw |
+| RC-20 | a mark below 24 by 24 CSS pixels needs no link | Not graded: it permits, and a press on a mark may follow nothing |
+| RC-20 | the page's own code listens for the press, and the part sends no event | Not graded: that no event is sent under any name cannot be observed |
 | Styling | the names `x-total` and `x-summary` | Not graded yet: the pages give the names, and no case reads them |
 | Styling | `data-series` on each part's value or cell, not on the row | Not graded yet: no case reads it from a value or a cell, only from marks |
 | Styling | two charts that share a part give it one place or one tone | Not graded: it is asked of the page's author, and a case draws one chart |
+| RV-2 | a record whose name is hidden has no tone; one whose name is missing for another reason keeps it | `only-a-hidden-name-takes-the-record-tone-bars` `only-a-hidden-name-takes-the-record-tone-parts` |
+| RV-2 | a record whose name is hidden may be drawn into the rest (RC-7) | Not graded: a choice of the implementation (MAY) |
 
 ## Running them against an implementation
 

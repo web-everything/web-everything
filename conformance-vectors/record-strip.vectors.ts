@@ -3,6 +3,7 @@
  * of the Record Table page that those rules name. Steps and keys: `record-strip-harness-contract.md`.
  */
 import type { ConformanceVectorSuite } from './schema.js';
+import { lostWords, type State } from './meter.vectors.js';
 
 const contract = '@webeverything/record-strip';
 
@@ -39,6 +40,47 @@ const unknown = { reason: 'unknown' };
 /** `count` texts that all differ. */
 const steps = (count: number) => Array.from({ length: count }, (_, i) => `step ${String.fromCharCode(97 + Math.floor(i / 26))}${String.fromCharCode(97 + (i % 26))}`);
 const from = (first: number, last: number) => Array.from({ length: last - first + 1 }, (_, i) => first + i);
+
+/** The words that the page writes beside the strip, for `said-beside`. */
+const spoken = 'Nightly check: Monday passed, Tuesday failed, Wednesday passed';
+type PageStep = Record<string, unknown> & { do: string };
+const beside: PageStep = { do: 'page', id: 'words', text: spoken };
+const week = { texts: ['passed', 'failed', 'passed'] };
+const pointing = () => render(week, { attributes: { 'said-beside': 'words' } });
+const read = (...of: string[]) => ({ do: 'read', of });
+
+/** The words are there for every reader: the picture is hidden from assistive technology and stays in sight. */
+const hidesIt = { images: 0, cellsDrawn: 3 };
+/** The words are not there for every reader: the strip stays a named picture, and the developer is told. */
+const keepsIt = { images: 1, nameStart: 'Nightly check', warned: true };
+
+const once = (id: string, steps: PageStep[], expect: Record<string, unknown>) =>
+  vector(`said-beside/${id}`, steps as unknown as ConformanceVectorSuite['vectors'][number]['steps'], expect);
+/** A case where the words are not there for every reader, from the start. */
+const kept = (id: string, element: PageStep) => once(id, [element, pointing()], keepsIt);
+/** A case where the words are there at first and then are not. */
+const goes = (id: string, element: PageStep, change: Record<string, unknown>) => once(
+  id, [element, pointing(), read('images', 'warned'), { do: 'change', id: 'words', ...change }],
+  { readings: [{ images: 0, warned: false }], ...keepsIt },
+);
+
+const lost = lostWords({
+  full: spoken,
+  signs: ['Nightly check: Monday passed ', ' Tuesday failed, Wednesday passed'],
+  letters: ['Nightly check: Monday passed, Tuesday ', 'failed', ', Wednesday passed'],
+  unshown: ['Nightly check: Monday passed, ', 'Tuesday failed', ', Wednesday passed'],
+  digits: ['Nightly check, week ', '27', ': Monday passed, Tuesday failed, Wednesday passed'],
+  twice: ['Nightly check: ', '3 of 3', 'three of three', ' days run. Monday passed, Tuesday failed, Wednesday passed'],
+}).map(({ id, page, dialog, then = [], readings, end }) => {
+  const state = ([speaks, reach]: State) => ({ images: speaks ? 1 : 0, reach });
+  // Where nothing changes, the developer is told exactly when the strip stays a picture.
+  const told = readings ? {} : { warned: end[0] };
+  return once(id, [
+    page,
+    { ...pointing(), ...(dialog ? { dialog } : {}) },
+    ...then.map((step) => (step.do === 'read' ? read('images', 'reach') : step)),
+  ], { ...(readings ? { readings: readings.map(state) } : {}), ...state(end), ...told });
+});
 
 export const recordStripSuite: ConformanceVectorSuite = {
   standard: 'record-strip',
@@ -201,9 +243,40 @@ export const recordStripSuite: ConformanceVectorSuite = {
     }, { stops: 0, pressable: 0 }),
 
     // Text is text.
-    strip('text/host-text-is-never-markup', { labels: ['<i>Mon</i>'], texts: ['<b>passed</b>'] }, {
-      noElement: ['u', 'b', 'i'], nameHas: ['<u>Check</u>', '<i>Mon</i>', '<b>passed</b>'],
+    strip('text/host-text-is-never-markup', { labels: ['<i>Mon</i>'], texts: ['<b>passed</b><ellipse></ellipse>'] }, {
+      noElement: ['u', 'b', 'i', 'ellipse'], nameHas: ['<u>Check</u>', '<i>Mon</i>', '<b>passed</b><ellipse></ellipse>'],
     }, { attributes: { label: '<u>Check</u>' } }),
+
+    // RP-1: said once (`said-beside`, MT-12 and MT-13).
+    once('words-beside-hide-the-picture', [beside, pointing()], { ...hidesIt, wordsHeard: true, warned: false }),
+    once('without-the-attribute-the-picture-stays', [beside, render(week)], {
+      images: 1, nameStart: 'Nightly check', warned: false,
+    }),
+    once('words-that-come-later', [pointing(), read('images'), beside], { readings: [{ images: 1 }], ...hidesIt }),
+    once('nothing-there', [pointing()], keepsIt),
+    kept('an-element-with-another-id', { ...beside, id: 'other' }),
+    kept('words-that-are-empty', { ...beside, text: '  ' }),
+    kept('words-hidden-from-sight', {
+      ...beside, attributes: { style: 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)' },
+    }),
+    kept('words-not-displayed', { ...beside, attributes: { hidden: '' } }),
+    kept('words-inside-something-not-displayed', { ...beside, within: { style: 'display:none' } }),
+    kept('words-hidden-from-assistive-technology', { ...beside, attributes: { 'aria-hidden': 'true' } }),
+    kept('words-inside-something-hidden-from-assistive-technology', { ...beside, within: { 'aria-hidden': 'true' } }),
+    kept('words-around-the-strip', { ...beside, around: true }),
+    once('words-inside-the-strip', [pointing(), { ...beside, inside: true }], keepsIt),
+    goes('words-that-go', beside, { remove: true }),
+    goes('words-emptied', beside, { text: '' }),
+    goes('words-hidden-from-sight-later', beside, { attributes: { hidden: '' } }),
+    goes('words-hidden-from-assistive-technology-later', beside, { attributes: { 'aria-hidden': 'true' } }),
+    goes('words-hidden-around-later', { ...beside, within: {} }, { within: { 'aria-hidden': 'true' } }),
+    once('what-the-strip-shows-is-still-told', [
+      beside, render({ texts: steps(16) }, { attributes: { 'said-beside': 'words' } }),
+    ], { images: 0, leftOutSaid: 2, shownAndTold: ['2'] }),
+    once('the-empty-text-is-still-told', [
+      beside, render({ texts: [] }, { attributes: { 'said-beside': 'words', empty: 'No runs yet' } }),
+    ], { images: 0, shownAndTold: ['No runs yet'] }),
+    ...lost,
 
     // Redraw.
     vector('redraw/lists-changed-in-one-turn-are-one-redraw', [

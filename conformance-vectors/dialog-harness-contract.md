@@ -19,7 +19,8 @@ close are `Escape`, a press beside and the control named Close.
   settings (`label`, and `open`, which is `true` when the page has it from the start), `content` its content and `actions` its actions, in order, each with an `id` and its `words`. A
   `kind` of `field` is a text field, `button` a button that does nothing by itself, `text` running text, `form-button` a
   button with the value `value` in a form with `method="dialog"` (the `form-button`s of one dialog stand in the same
-  form, in their order), and `send-button` the button of another form of the
+  form, in their order), `library-button` a Button of the Button block with `type="submit"` and the value `value` in that
+  same form (on a platform without that block, the case is reported as incomplete), and `send-button` the button of another form of the
   page's own, which the page records and then keeps from leaving the page. `autofocus` marks an element with
   `autofocus`. `main: false` is a page without main content. `raised: true` puts something on the page that stands above
   the rest of it. `width: narrow` is a window 320 CSS pixels wide; `textSize: large` is text at twice the usual size;
@@ -78,6 +79,7 @@ key MUST fail.
 | `cancelReasons` | the `detail.reason` of each `dialog-cancel`, in order; `null`: none was given |
 | `tabReached` | where the focus was after each of the first three `tab` steps, in the words of `focused`, sorted alphabetically; a place reached twice stands twice |
 | `tabAgain` | whether the fourth `tab` step put the focus where the first one did |
+| `contentFirst` | whether a `tab` step put the focus on `note` before any put it on `done`, wherever Close stands |
 | `focusAtClosed` | for each `dialog-closed`, in order, where the focus was when the page heard it, in the words of `focused` |
 | `typed` | the text that is in the field `note`; empty: none |
 | `returnValue` | what the page reads as `returnValue` of `first`; empty: nothing |
@@ -121,7 +123,7 @@ The case names are short for `dialog/modal/<name>`.
 | does not open by the property | `the-focus-goes-to-the-title` | `focused` |
 | does not open by the property | `the-focus-goes-to-autofocus` | `focused` |
 | does not open by the property | `without-a-title-the-focus-goes-to-close` | `focused` |
-| does not open by the property | `tab-stays-in-the-dialog` | `tabReached` `tabAgain` |
+| does not open by the property | `tab-stays-in-the-dialog` | `tabReached` `tabAgain` `contentFirst` |
 | does not open by the property | `the-close-control-closes` | `readings` `events` `reasons` `focusAtClosed` |
 | does not open by the property | `escape-closes` | `readings` `events` `reasons` |
 | does not open by the property | `a-press-beside-closes` | `readings` `events` `reasons` |
@@ -213,6 +215,7 @@ The case names are short for `dialog/modal/<name>`.
 | puts the focus on Close first | `the-focus-goes-to-the-title` | `focused` |
 | does not look for autofocus | `the-focus-goes-to-autofocus` | `focused` |
 | lets Tab leave the dialog | `tab-stays-in-the-dialog` | `tabAgain` |
+| reaches the actions before the content | `tab-stays-in-the-dialog` | `contentFirst` |
 | shows no Close control | `the-label-is-the-title-and-the-name` | `closeSeen` |
 | shows no Close control | `tab-stays-in-the-dialog` | `tabReached` `tabAgain` |
 | shows no Close control | `the-close-control-closes` | `shown` `openProperty` `events` `reasons` `focused` `focusAtClosed` |
@@ -408,6 +411,33 @@ The case names are short for `dialog/modal/<name>`.
 | closes the lower one before the one inside it | `the-page-closes-the-lower-one-with-one-opened-from-it` | `closedOrder` |
 | takes the value of the first button of the form | `a-dialog-form-closes-with-the-value` | `returnValue` |
 | closes first only those that stand inside the one the page closes | `the-page-closes-the-lower-one-with-one-opened-from-it` | `shown` `closedOrder` |
+| does not open by the property | `closed-by-the-reader-it-reads-closed-and-opens-again` | `readings` `events` |
+| does not open by the property | `a-button-of-the-library-gives-its-value` | `readings` `returnValue` `events` `reasons` |
+| does not open by the attribute | `open-from-the-start-holds-the-reader-as-any-opening` | `shown` `focused` `readerReaches` `pageScrolls` |
+| says it is closed while it is shown | `closed-by-the-reader-it-reads-closed-and-opens-again` | `readings` |
+| sends no dialog-opened | `closed-by-the-reader-it-reads-closed-and-opens-again` | `events` |
+| sends no dialog-opened | `a-button-of-the-library-gives-its-value` | `events` |
+| sends dialog-opened twice | `closed-by-the-reader-it-reads-closed-and-opens-again` | `events` |
+| sends dialog-opened twice | `a-button-of-the-library-gives-its-value` | `events` |
+| lets assistive technology reach the page behind | `open-from-the-start-holds-the-reader-as-any-opening` | `readerReaches` |
+| lets the page behind scroll | `open-from-the-start-holds-the-reader-as-any-opening` | `pageScrolls` |
+| does not move the focus into the dialog | `open-from-the-start-holds-the-reader-as-any-opening` | `focused` |
+| puts the focus on Close first | `open-from-the-start-holds-the-reader-as-any-opening` | `focused` |
+| does not close on Escape | `closed-by-the-reader-it-reads-closed-and-opens-again` | `readings` `events` |
+| does not close on a press beside | `closed-by-the-reader-it-reads-closed-and-opens-again` | `openProperty` `shown` `events` |
+| sends no dialog-cancel | `closed-by-the-reader-it-reads-closed-and-opens-again` | `events` |
+| asks before a form closes it | `a-button-of-the-library-gives-its-value` | `events` |
+| says it is open after it closed | `closed-by-the-reader-it-reads-closed-and-opens-again` | `readings` `openProperty` |
+| does not say why it closed | `a-button-of-the-library-gives-its-value` | `reasons` |
+| sends dialog-closed twice | `closed-by-the-reader-it-reads-closed-and-opens-again` | `events` |
+| sends dialog-closed twice | `a-button-of-the-library-gives-its-value` | `events` `reasons` |
+| does not close for a dialog form | `a-button-of-the-library-gives-its-value` | `shown` `returnValue` `events` `reasons` |
+| does not take the value of the pressed button | `a-button-of-the-library-gives-its-value` | `returnValue` |
+| calls closing by a form a press beside | `a-button-of-the-library-gives-its-value` | `reasons` |
+| does not open from the start | `open-from-the-start-holds-the-reader-as-any-opening` | `shown` `focused` `readerReaches` `pageScrolls` |
+| does not open again after the reader closed it | `closed-by-the-reader-it-reads-closed-and-opens-again` | `readings` `events` |
+| does not take in a dialog that is open from the start | `open-from-the-start-holds-the-reader-as-any-opening` | `focused` |
+| loses the value of a button of the library | `a-button-of-the-library-gives-its-value` | `returnValue` |
 
 ## Running them against an implementation
 
@@ -421,12 +451,12 @@ is seen need a real browser or device; elsewhere report those cases as not run.
 | Rule | Cases | Not graded |
 |---|---|---|
 | DG-1 | `the-label-is-the-title-and-the-name` `no-label-warns` | what the warning says; what a dialog without `label` shows |
-| DG-2 | `open-from-the-start` `opened-by-property` `opened-by-attribute` `the-page-behind-is-out-of-reach` `the-page-behind-does-not-scroll` | whether a dialog that has `open` from the start sends `dialog-opened`; the keyboard reaching the page behind other than by `Tab` |
-| DG-3 | `the-focus-goes-to-the-title` `the-focus-goes-to-autofocus` `without-a-title-the-focus-goes-to-close` `tab-stays-in-the-dialog` | `Shift` with `Tab`; the browser's own controls |
+| DG-2 | `open-from-the-start` `open-from-the-start-holds-the-reader-as-any-opening` `closed-by-the-reader-it-reads-closed-and-opens-again` `opened-by-property` `opened-by-attribute` `the-page-behind-is-out-of-reach` `the-page-behind-does-not-scroll` | whether a dialog that has `open` from the start sends `dialog-opened`; the keyboard reaching the page behind other than by `Tab` |
+| DG-3 | `open-from-the-start-holds-the-reader-as-any-opening` `the-focus-goes-to-the-title` `the-focus-goes-to-autofocus` `without-a-title-the-focus-goes-to-close` `tab-stays-in-the-dialog` | `Shift` with `Tab`; the browser's own controls |
 | DG-4 | `the-close-control-closes` `escape-closes` `a-press-beside-closes` `a-press-begun-inside-does-not-close` | a press that began outside and ended inside; where Close stands |
 | DG-5 | `escape-stopped` `a-press-beside-stopped` `the-close-control-stopped` `the-back-gesture-is-asked-first` `closed-by-property-asks-nothing` `closed-by-attribute-asks-nothing` `escape-stopped-twice` `a-press-beside-stopped-twice` | a second back gesture, after which the browser may close without asking |
 | DG-6 | `back-to-the-control-pressed-last` `gone-and-a-dialog-below` `the-earlier-element-is-gone` `gone-and-no-main-content` `the-close-control-closes` `closed-by-property-asks-nothing` `the-back-gesture-closes` | an earlier element that is still there and cannot take the focus |
-| DG-7 | `a-dialog-form-closes-with-the-value` `a-form-sends-no-cancel` `a-form-that-the-page-stops` `the-value-is-empty-at-each-opening` `another-form-works-as-anywhere` | a form that closes it with `Enter` in a field |
+| DG-7 | `a-button-of-the-library-gives-its-value` `a-dialog-form-closes-with-the-value` `a-form-sends-no-cancel` `a-form-that-the-page-stops` `the-value-is-empty-at-each-opening` `another-form-works-as-anywhere` | a form that closes it with `Enter` in a field |
 | DG-8 | `escape-closes-the-one-on-top` `a-press-beside-closes-the-one-on-top` `the-page-closes-the-lower-one` `the-page-closes-the-lower-one-with-one-opened-from-it` | how the lower one looks; closing the lower one first; more than two |
 | DG-9 | `long-content-scrolls-inside` `narrow-with-large-text` | how it wraps; a window very low in height; actions that are many |
 | DG-10 | `content-and-label-change-while-open` `removed-while-open` `put-back-it-is-open-again` | what is removed from the content while it has the focus; focus after the dialog is taken out or put back; whether `dialog-opened` is sent when it is put back |

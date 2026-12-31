@@ -94,6 +94,9 @@ import { DEFAULT_LENS, REVIEW_EFFECTS, SECURITY_SEAT_STEP, scopedRereviewFacts, 
 import { parallelSeatsEnabled, seatsByTouchSetEnabled, resolveCardOnlyReviewSettings } from '../lib/review-seat-settings.mjs';
 import { classifyFromGit, resolveUiFastLaneSettings } from '../lib/review-ui-fast-lane.mjs';
 import { planReviewDispatch } from './review-dispatch.mjs';
+import { readRequestOwner } from '../lib/request-owner-io.mjs';
+import { OWN_REQUESTS_ONLY } from '../lib/our-account.mjs';
+import { repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { READ_SINK_ENV, withReadSink } from '../lib/review-speculative-red-team.mjs';
 // #4493 — this file's own mechanized prevention filing had the SAME orphaned-card bug `we:scripts/review-set-
 // label.mjs#fileApprovalPreventionCard` was fixed for under #4317: `fileItemForPrevention` below drives
@@ -1234,6 +1237,38 @@ function renderReviewOutcome({ outcome, json = false, declaration = null }) {
   return { code: 1, lines: json ? [JSON.stringify(payload, null, 2)] : diagnosticLines(outcome.reviewError) };
 }
 
+/**
+ * The line that refuses a start, or `null` when the request is ours. The PR and repository come from the flags, else
+ * from the saved run being resumed. With no PR at all there is nothing to ask about: the run refuses on its own input.
+ * @param {string[]} argv
+ * @param {{store?:{read:Function}, cwd?:string, readOwner?:Function}} [o]
+ */
+export function reviewStartRefusal(argv, { store, cwd, readOwner = readRequestOwner } = {}) {
+  const resumeId = argvFlag(argv, 'resume');
+  let saved = null;
+  const refuse = why => `review-loop: not started (${why}). ${OWN_REQUESTS_ONLY}`;
+  const given = v => v !== undefined && v !== null && v !== '';
+  // One request per start: a flag that names it may stand only once, so this check and the run read the same value.
+  const times = name => (argv ?? []).filter(a => a === `--${name}` || String(a).startsWith(`--${name}=`)).length;
+  const twice = ['repo', 'pr', 'resume'].find(name => times(name) > 1);
+  if (twice) return refuse(`--${twice} given more than once`);
+  let pr = argvFlag(argv, 'pr');
+  let repo = argvFlag(argv, 'repo') || null;
+  if (resumeId) {
+    // A resume executes the SAVED run: check its repository and number, and refuse flags that name another.
+    try { saved = store?.read(resumeId)?.input ?? null; } catch { saved = null; }
+    if (!given(saved?.pr)) return refuse('owner-unread');
+    const same = v => String(repoKeyForSlug(String(v)) ?? v).toLowerCase();
+    if (repo && saved.repo && same(repo) !== same(saved.repo)) return refuse('resume-names-another-repository');
+    if (given(pr) && Number(pr) !== Number(saved.pr)) return refuse('resume-names-another-request');
+    pr = saved.pr;
+    repo = saved.repo || null;
+  }
+  if (!given(pr)) return null;
+  const owner = readOwner({ pr, repo, cwd });
+  return owner === 'ours' ? null : refuse(owner === 'unknown' ? 'owner-unread' : 'not-our-request');
+}
+
 /** Executable boundary: report replay refusals and other thrown errors with a nonzero CLI result. */
 export async function runReviewLoopCliOnce(options) {
   try { return await runReviewLoopOnce(options); }
@@ -2104,6 +2139,12 @@ if (IS_CLI) {
     REVIEW_LOOP_OP, { json: hasJsonFlag(argv), cwd: cwdFlagValue(argv), securitySeat: seating.securitySeat, cardOnlyLight: seating.cardOnlyLight, resumeId: argvFlag(argv, 'resume') },
   );
   const prFlag = Number(argvFlag(argv, 'pr'));
+  // Asked again at the start, before any AI seat.
+  const refusal = reviewStartRefusal(argv, { store, cwd: cwdFlagValue(argv) ?? undefined });
+  if (refusal) {
+    writeAllSync(2, `${refusal}\n`);
+    process.exit(1);
+  }
   runReviewLoopCliOnce({
     declaration,
     registry,

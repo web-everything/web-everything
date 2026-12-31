@@ -35,7 +35,7 @@ const idleWitness = () => ({ rawWriter: { parsed: null }, seats: [], markers: { 
 const clearA = `<!-- we:red-team-advisory pr=1 rev=${a} -->\n\nRed team not required on this head: not owed (stored review)`;
 const gateA = redTeamGateMarker(1, a, 'card-queued', redTeamResultId(parseRedTeamComment(clearA)));
 function fixture() {
-  return { root: '.', now: () => 0, claim: () => ({ ok: true }), unclaim: vi.fn(), report: vi.fn(), log: vi.fn(),
+  return { root: '.', now: () => 0, readRequestOwner: () => 'ours', claim: () => ({ ok: true }), unclaim: vi.fn(), report: vi.fn(), log: vi.fn(),
     redTeamStatus: () => {},
     readPrevCompletion: () => null, newActorId: () => 'actor', prepareLane: () => ({ head: 'a'.repeat(40) }), acquireLane: () => ({ lanePath: 'fake-lane' }), updateRecord: vi.fn(), releaseLane: vi.fn(),
     carryAcrossRebaseSetting: () => ({ value: 'on', source: 'test' }),

@@ -1209,9 +1209,17 @@ describe('the command', () => {
     const box = createFileOutbox(join(state, 'conveyor-state', 'follow-up-outbox'), probes(100));
     box.owe(ident, 'review-pr-gone');
     const command = fileURLToPath(new URL('../review-loop-cli.mjs', import.meta.url));
-    // A resume of a run that does not exist: the start finishes what is owed and then stops, with no network.
-    const start = () => spawnSync(process.execPath, [command, '--resume=review-pr-missing'],
-      { env: { PATH: process.env.PATH, HOME: root, WE_DAEMON_STATE_DIR: state }, encoding: 'utf8', timeout: 60_000 });
+    // A resume of another operation's run on one of our requests: the start asks a stand-in for GitHub whose request it
+    // is, finishes what is owed and then stops, with no network.
+    const runs = join(root, 'runs');
+    const bin = join(root, 'bin');
+    for (const folder of [runs, bin]) mkdirSync(folder, { recursive: true });
+    writeFileSync(join(runs, 'other-op-run.json'), JSON.stringify({ v: 1, id: 'other-op-run', op: 'other-op',
+      input: { repo: 'web-everything/web-everything', pr: 7 }, cursor: 0, findings: {}, effects: [], pending: null }));
+    const pull = { user: { id: 332649731, type: 'Bot' }, head: { repo: { full_name: 'o/r' } }, base: { repo: { full_name: 'o/r' } } };
+    writeFileSync(join(bin, 'gh'), `#!/bin/sh\necho '${JSON.stringify(pull)}'\n`, { mode: 0o755 });
+    const start = () => spawnSync(process.execPath, [command, '--resume=other-op-run'],
+      { env: { PATH: `${bin}:${process.env.PATH}`, HOME: root, WE_DAEMON_STATE_DIR: state, OPERATION_RUNS_DIR: runs }, encoding: 'utf8', timeout: 60_000 });
     for (const tries of [1, 2]) {
       const out = start();
       expect(box.list().records, out.stderr).toMatchObject([{ tries, runs: ['review-pr-gone'] }]);

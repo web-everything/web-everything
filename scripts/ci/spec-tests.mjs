@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** Picks the tests of the two light CI tiers.
- * --tier=spec (default): the tests that name spec data, themselves or in a file they name directly. This saves time; it is not proof. A test that reads spec data in any other way is left out on purpose, and the full run in the merge group covers it. So a merge group must never use this list. Do not add loading forms here.
+ * --tier=spec (default): the tests that name spec data, themselves or in a file they name directly. This saves time; it is not proof. A test that reads spec data in any other way is left out on purpose, and the full run covers it: in the merge group, or on main where the group runs the standards tier. So a merge group must never use this list. Do not add loading forms here.
  * --tier=standards: see pickStandardsTests. A merge group may use it; the full suite then runs on main.
  * Usage: spec-tests.mjs --list | --part=<i>/<N> [--tier=spec|standards] [--root=<checkout>]
  * Incomplete or empty evidence is an error: callers must run the full suite instead.
@@ -36,7 +36,15 @@ export const STANDARDS_OWN_SCRIPT_TESTS = Object.freeze([
   'scripts/__tests__/intents-plugs-fold-acceptance.test.mjs', // intent and plug data
   'scripts/__tests__/intents-plugs-fold-contracts.test.mjs', // plug data
   'scripts/__tests__/plug-summary-markup.test.mjs', // only safe markup in plug data and descriptions
+  'scripts/__tests__/repo-scan-tests.test.mjs', // a new test that reads the whole repository must be registered
+  'scripts/__tests__/testing-notes-advisory.test.mjs', // the anchors AGENTS.md points to
+  'scripts/__tests__/undeclared-deps.test.mjs', // imports of the code under src/
+  'scripts/ci/__tests__/shard-assign.test.mjs', // a removed test needs its line in removed-tests.json
   'scripts/gen-wrapper/__tests__/genWrapper.test.mjs', // custom-elements.json and block data give working wrappers
+  'scripts/lib/__tests__/could-let-somebody-in.test.mjs', // names refused anywhere in the tree
+  'scripts/lib/__tests__/hermetic-test-scan.test.mjs', // live reads in any test file
+  'scripts/readiness/__tests__/forge-flagged-name-rule.test.mjs', // content of any file with a credential-like name
+  'scripts/readiness/__tests__/forge-key-structure-tracked.test.mjs', // custom-elements.json holds no key-like data
 ]);
 
 export function pickStandardsTests(files) {

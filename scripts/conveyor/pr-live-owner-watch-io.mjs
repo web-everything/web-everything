@@ -12,6 +12,7 @@ import { writeJsonAtomic } from '../lib/atomic-json-file.mjs';
 import { CONSTELLATION_REPOS, DEFAULT_REPO_KEY, repoKeyForSlug } from '../lib/constellation-repos.mjs';
 import { resolveCoordinationRoot } from '../operations/coordination-root.mjs';
 import { acquireLiveOwnerWatchLock } from './pr-live-owner-lock.mjs';
+import { defaultReadOwner } from '../lib/request-owner-io.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -100,6 +101,9 @@ export async function createLiveOwnerWatchIo({ env = process.env, now = Date.now
       timeout: Math.min(5000, deadline - Date.now()), maxBuffer: MAX_BYTES });
   };
   const readGh = args => JSON.parse(readGhText(args));
+  const readOwner = adapters.readOwner ?? defaultReadOwner();
+  // The observed row carries no owner facts: read them, or the planner holds the request.
+  const owned = pr => pr.requestOwner !== undefined ? pr : { ...pr, requestOwner: readOwner({ pr: pr.number, repo: pr.repo }) };
   const probe = adapters.probePid ?? (row => {
     if (row?.host && row.host !== hostname()) return { alive: null };
     if (row?.pidNamespace && row.pidNamespace !== pid.pidNamespace()) return { alive: null };
@@ -345,7 +349,7 @@ export async function createLiveOwnerWatchIo({ env = process.env, now = Date.now
         }
         // Same planner, scope/capacity/claim gates and dispatcher as the daemon, restricted to ONE PR.
         const result = (adapters.reconcileFixDispatch ?? runReconcileFixDispatch)({ repo: repoKey, root,
-          readPrs: () => [{ ...pr, comments }], queueAdmission, dispatchThrottle, dryRun: false });
+          readPrs: () => [owned({ ...pr, comments })], queueAdmission, dispatchThrottle, dryRun: false });
         return { ok: result.dispatched?.some(d => Number(d.pr ?? d.prNumber) === pr.number) === true,
           reason: 'fix daemon planner refused or did not prove a dispatch' };
       }
@@ -381,7 +385,7 @@ export async function createLiveOwnerWatchIo({ env = process.env, now = Date.now
           agents = await readAgents();
           if (!Array.isArray(agents)) throw Error('review ownership unavailable');
           const plan = await (adapters.reconcileReview ?? runReconcilePass)({ repo: pr.repo, env, now,
-            readPrs: () => [{ ...pr, comments }], readAgents: () => agents,
+            readPrs: () => [owned({ ...pr, comments })], readAgents: () => agents,
           });
           if (!Array.isArray(plan?.dispatch) || !Array.isArray(plan?.refusals)
             || !plan.dispatch.some(d => d.kind === 'review' && Number(d.prNumber) === pr.number))

@@ -48,7 +48,7 @@ function settledResult({ repo, pr, head, comments, labels, env = process.env,
 export function readLiveRedTeamPr({ repo, pr }) {
   if (isUnderTest()) return null; // Hermetic callers inject evidence; never spawn gh under tests.
   const live = JSON.parse(runGhSync(['pr', 'view', String(pr), '--repo', repo, '--json',
-    'number,state,isDraft,headRefOid,headRefName,baseRefName,mergeStateStatus,mergeable,reviewDecision,labels,statusCheckRollup,body,title,url,author,createdAt,updatedAt,files'],
+    'number,state,isDraft,headRefOid,headRefName,baseRefName,mergeStateStatus,mergeable,reviewDecision,labels,statusCheckRollup,body,title,url,author,isCrossRepository,createdAt,updatedAt,files'],
     { encoding: 'utf8', timeout: 15000, maxBuffer: 1024 * 1024, throttle: { maxAttempts: 1 } }));
   if (live.state === 'OPEN') {
     try { live.comments = readCompletePrComments(pr, { repo,

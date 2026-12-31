@@ -372,6 +372,8 @@ test('an address with a login is not followed, and an address with another @ is'
     await page.evaluate(([name, to]) => { (document.querySelector('route-view') as any)[name](to); }, [how, address]);
     await poll(() => errors.get(page)!.length, `${how} ${address}`).toBe(before + 1);
   }
+  // Refused, so the person is where they were, and the view was not drawn again.
+  expect(await page.evaluate(() => [location.pathname, (window as any).before === document.querySelector('h1')])).toEqual(['/app/leave', true]);
   await set(page, 'leave', '() => "//secret@example.org/"');
   await go(page, '/app/a');
   await set(page, 'leave', '() => true');
@@ -412,8 +414,9 @@ test('no message shows a query or a login', async ({ page }) => {
   expect(errors.get(page)!.length).toBeGreaterThan(2);
   const before = errors.get(page)!.length;
   await start(page, '/app/asked?secret');
-  await poll(() => read(page, 'count')).toBeGreaterThan(inARow); // up to the limit in a row, and then a report
-  await poll(() => errors.get(page)!.length).toBeGreaterThan(before);
+  await poll(() => read(page, 'count')).toBeGreaterThan(inARow); // up to the limit in a row, and then its own report
+  await poll(() => errors.get(page)!.slice(before).some((report) => (
+    adapter.reports.tooManyRedirects(report, '/app/asked', '/app/asked')))).toBe(true);
   expect(errors.get(page)!.join()).not.toContain('secret');
 });
 
@@ -457,6 +460,21 @@ test.describe('enter guards', () => {
     await poll(() => state(page)).toEqual({ n: 1 });
     await shows(page, 'b');
     expect(await place(page)).toBe(700);
+    expect(errors.get(page)).toEqual([]);
+  });
+
+  test('a refusal goes back to the same page, whatever its path looks like', async ({ page }) => {
+    await open(page);
+    await add(page, '<template route="*"><h1>any</h1></template>');
+    const here = await page.evaluate(() => `${location.origin}//app.example/b?q=1#x`);
+    await go(page, here);
+    await shows(page, 'any');
+    await set(page, 'answer', '() => false');
+    await go(page, '/app/asked');
+    await poll(async () => (await read(page, 'asked')).length).toBeGreaterThan(0);
+    await settled(page);
+    await poll(() => page.evaluate(() => location.href)).toBe(here);
+    await shows(page, 'any');
     expect(errors.get(page)).toEqual([]);
   });
 
@@ -3336,12 +3354,23 @@ test.describe('a change of account in place', () => {
     await set(page, 'load', 't.wait');
     await change(page, 'ben');
     await waiting(page, 2);
+    // The loaders of the account that is left, which run at the next change.
+    const old = await page.evaluate(() => (window as any).t.open.flatMap((one: any, index: number) => (one.ended || one.signal.aborted ? [] : [index])) as number[]);
+    expect(old.length).toBe(2);
     const before = await opened(page);
     await change(page, 'cat');
     const last = await running(page, 2, 6, before);
+    expect(await page.evaluate((at) => at.map((index) => (window as any).t.open[index].signal.aborted), old), 'the loaders of before are stopped').toEqual([true, true]);
+    // They answer late, with data of their own.
+    for (const index of old) await answer(page, index, 'of ben');
+    await settled(page);
+    const held = () => page.evaluate(() => (window as any).t.routers.map((view: any) => view.route?.data ?? null));
+    expect(await held()).not.toContain('of ben');
+    expect(await screen(page)).toEqual(['hidden', 'hidden']);
     expect(await hidden(page)).toEqual(['', '', '']);
     for (const index of last) await answer(page, index, 'of cat');
     await poll(() => hidden(page)).toEqual(['', 'until-found', null]);
+    await poll(held).toEqual(['of cat', 'of cat']);
   });
 
   test('4. a page that was being drawn at the change does not count: its router stays hidden, and no draft is saved from it', async ({ page }) => {
@@ -3373,23 +3402,30 @@ test.describe('a change of account in place', () => {
     expect(await screen(page)).toEqual(['loaded: data', 'hidden']);
   });
 
-  test('5. a whole new document is loaded when a step to another document overtakes the reload and brings none', async ({ page }) => {
-    const none = '**/app/export';
-    await page.route(none, (route) => route.fulfill({ status: 204 }));
-    try {
-      await inPlace(page);
-      await set(page, 'load', 't.wait');
-      await page.evaluate(() => { (window as any).place.app.limit = 100; });
-      await change(page, 'ben');
-      await waiting(page, 2);
-      // As a link does it. After navigation.navigate() to an answer without a document, WebKit 26.0 runs no timer of the page.
-      await page.evaluate(() => { location.href = '/app/export'; });
-      await page.waitForFunction(() => !('old' in window) && 't' in window);
-      await shows(page, 'home');
-    } finally {
-      await page.unroute(none);
-    }
-  });
+  // With a real timer and a short limit, for both ways to leave: as a link does it, and by the Navigation API.
+  for (const [by, leave] of [
+    ['', (page: Page) => page.evaluate(() => { location.href = '/app/export'; })],
+    [', and the step is navigation.navigate()', (page: Page) => start(page, '/app/export')],
+  ] as const) {
+    test(`5. a whole new document is loaded when a step to another document overtakes the reload and brings none${by}`, async ({ page, browser, browserName }) => {
+      // Not repaired: after navigation.navigate() to an answer without a document, WebKit 26.0 runs no timer of the page.
+      test.skip(by !== '' && browserName === 'webkit' && /^26\.0(\.|$)/.test(browser.version()), 'the time limit never comes in WebKit 26.0');
+      const none = '**/app/export';
+      await page.route(none, (route) => route.fulfill({ status: 204 }));
+      try {
+        await inPlace(page);
+        await set(page, 'load', 't.wait');
+        await page.evaluate(() => { (window as any).place.app.limit = 100; });
+        await change(page, 'ben');
+        await waiting(page, 2);
+        await leave(page);
+        await page.waitForFunction(() => !('old' in window) && 't' in window);
+        await shows(page, 'home');
+      } finally {
+        await page.unroute(none);
+      }
+    });
+  }
 
   test('5. a page that every router has drawn by then stays, though the step that overtook the reload brought no document', async ({ page }) => {
     const none = '**/app/export';

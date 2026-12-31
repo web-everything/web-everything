@@ -1,7 +1,7 @@
 {
   "id": "documentfragment-patch",
   "name": "DocumentFragment.ownerTemplate",
-  "status": "active",
+  "status": "experimental",
   "type": "Patch",
   "summary": "Adds ownerTemplate property to DocumentFragment for template ownership tracking.",
   "projects": [
