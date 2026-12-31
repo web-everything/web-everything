@@ -79,6 +79,7 @@ export const LOGIN_LINES_ALLOWED = Object.freeze({
   'scripts/lib/review-precedents-io.mjs': [2, `${CLAIM} (stored status events; a captured comment has passed the account check)`],
   'scripts/lib/review-precedents.mjs': [2, NARROW],
   'scripts/lib/ruling-ledger.mjs': [1, CLAIM],
+  'scripts/merge-gate-check.mjs': [1, `${OTHER} (requires account number and type; never grants trust)`],
   'scripts/operations/extend-rounds-io.mjs': [1, OWN],
   'scripts/operations/extend-rounds.mjs': [1, CLAIM],
   'scripts/operations/graduate-chain.mjs': [2, SAME],
