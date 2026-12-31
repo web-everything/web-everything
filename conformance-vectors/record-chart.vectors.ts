@@ -520,5 +520,14 @@ export const recordChartSuite: ConformanceVectorSuite = {
       rows: plainRows, nowhere: ['999', '998'],
     }),
     ...linkVectors,
+
+    // A record whose name is hidden counts as one without a tone (RV-2, RC-7).
+    ...(['bars', 'parts'] as Form[]).map((form) => split(`only-a-hidden-name-takes-the-record-tone-${form}`, form, {
+      partLabels: [], values: plain, labels: ['Zed clinic', null, 'Wed'],
+      labelAbsences: [{ reason: 'hidden' }, { reason: 'unknown' }, null], tones: ['error', 'warning', 'success'],
+    }, {
+      recordTonesMarked: [[null, null], ['warning', 'warning'], ['success', 'success']],
+      recordToneSaid: [null, 'warning', 'success'], recordLooksToned: [false, true, true], nowhere: ['error'],
+    })),
   ],
 };

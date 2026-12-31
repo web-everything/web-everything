@@ -143,6 +143,14 @@ export const samples = [
   'lifts the open row above what the page lays over it',
   "lets the open row's press area reach over what the page lays over it",
   "draws the open row's edge over what the page lays over it",
+  'keeps the tone of a row with a hidden title',
+  'says the tone of a hidden title to assistive technology',
+  'draws the shape of the tone of a row with a hidden title',
+  'keeps the tone of a hidden title in a tooltip',
+  'drops the tone of a row with a missing title',
+  'drops the tone of state words beside a hidden title',
+  "drops the tone beside the page's state element where the title is hidden",
+  "keeps a hidden title's tone beside any words of the page",
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -710,6 +718,28 @@ function rowFacts(vector: ConformanceVector, row: RowGiven, fault?: Sample, kind
   };
 }
 
+/** What one row shows and tells of the tone that it was given (RV-2, RL-4). */
+function rowTone(row: RowGiven, fault?: Sample) {
+  const is = (sample: Sample) => fault === sample;
+  const a = row.attributes;
+  const given = ['neutral', 'info', 'success', 'warning', 'error'].includes(a.tone ?? '') ? a.tone ?? null : null;
+  const hidden = hides(row.properties?.absence, is('hides a title only where the reason is the word hidden'));
+  const element = (row.elements ?? []).some((one) => one.slot === 'state');
+  const stateShown = (Boolean(a.state) && !is('drops the tone of state words beside a hidden title'))
+    || (element && !is("drops the tone beside the page's state element where the title is hidden"))
+    || (Boolean(a.note || a.end) && is("keeps a hidden title's tone beside any words of the page"));
+  let tone = hidden && !stateShown && !is('keeps the tone of a row with a hidden title') ? null : given;
+  if (!hidden && !a.title && is('drops the tone of a row with a missing title')) tone = null;
+  const under = hidden && tone === null ? given : null;
+  return {
+    marked: tone,
+    // Where a state word stands beside the title, the tone needs no words of its own (RV-5).
+    said: a.state || element ? null : tone ?? (is('says the tone of a hidden title to assistive technology') ? under : null),
+    looks: tone !== null || (under !== null && is('draws the shape of the tone of a row with a hidden title')),
+    tooltip: is('keeps the tone of a hidden title in a tooltip') ? under : null,
+  };
+}
+
 /** A record list with the row that is open, as a right part or a part with one named fault has it. */
 function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
@@ -895,7 +925,14 @@ function runCurrent(vector: ConformanceVector, fault?: Sample, kind?: RightKind)
   const onTop = over !== null && isCurrent(over);
   const lifted = onTop && is('lifts the open row above what the page lays over it');
   const otherWarnings = warned || all.some((one) => one.warned);
+  const tones = rows.map((one) => rowTone(one, fault));
+  const toneWritten = JSON.stringify([tones, rows.map((one, n) => (all[n]?.hidden ? '' : one.attributes.title ?? ''))]);
   return {
+    tonesMarked: tones.map((one) => one.marked),
+    toneSaid: tones.map((one) => one.said),
+    looksToned: tones.map((one) => one.looks),
+    nowhere: (((vector.expect as Record<string, unknown>).nowhere as string[] | undefined) ?? [])
+      .filter((text) => !toneWritten.includes(text)),
     wordsMoved: movedNow(),
     wordsMovedBefore: movedBefore,
     signWhole: looks.map((one, n) => (isCurrent(n) ? one && !cutPart : null)),

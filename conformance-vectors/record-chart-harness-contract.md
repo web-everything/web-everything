@@ -55,7 +55,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `signOrName` | whether RC-16 holds for small marks, sign or name: every mark shows its sign whole, as `signsMatch` counts it, or is named beside the drawing with its record and part; a part with such marks in more than three records is named once instead, with their number and where their numbers are read; and no words name a mark that is not there |
 | `noElement` | the expected element names of which the chart has no element made from a host text, in the page or inside a drawing (SVG) |
 | `images` | how many images assistive technology finds in the chart |
-| `nowhere` | the expected texts found nowhere in the chart: not in its words, its names, or a label, title or `data-` name of what it draws |
+| `nowhere` | the expected texts found nowhere in the chart: not in its words, its names, or a label, title or `data-` name of what it draws; what assistive technology is told, as a name, a description or an announcement, counts as words |
 | `whyNot` | the `data-missing` word of each part without a number, in record and part order: `hidden`, `unknown`, `none` or `unreadable`; on a chart that is not split, of each value without one |
 | `marksSeen` | whether every mark is at least 2 CSS pixels long |
 | `markTones` | per part, the `data-tone` of its marks |
@@ -74,6 +74,9 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 | `summaryPartial` | per part, `[used, of]` that the sentence gives, or `null` |
 | `summaryOwnPartial` | each statement in that sentence of how many records are partial by the host's own count, as `[partial, counted]`; an empty list when it has none |
 | `toneSaid` | per part, its tone when assistive technology gets words that say it with that part (the tone word, or the implementation's wording for it), else `null` |
+| `recordTonesMarked` | per record, the `data-tone` of its mark and of its item in the list or its row in the table, `null` where there is none |
+| `recordToneSaid` | per record, its tone when assistive technology gets words that say it with that record, as a name, a description or an announcement (the tone word, or the implementation's wording for it), else `null` |
+| `recordLooksToned` | per record, whether what a sighted reader gets of the record, its mark and its item or row, differs from what a second build of the case gives, in which no record is given a tone: in colour, shape, pattern, outline or a word |
 | `foldKeyboard` | whether the values table opens with the keyboard from a closed control |
 | `linkNames` | by record, the name that assistive technology gets for the record's link in the list or the table, the same in both; `null` where the name is the words that say, in the place of the name, that the record has none; a tone word that the part writes before the record's name is left out |
 | `linkTargets` | by record, the full address that a press on the record's link in the text follows; a record without a link is not in the answer |
@@ -102,7 +105,7 @@ pixels after 0.005 is taken off. Sizes are read at 100 % zoom: zoomed, a browser
 A case on `line` or `parts`, or with an empty `partLabels`, reads `rows` as each record's name and its one value, or
 `null` where that value is said to be missing or unreadable, and `keys` as for any chart.
 
-**Web only:** `keys`, `marks`, `markTones`, `noElement`, `drawingStops`. A case with a key that a driver on another
+**Web only:** `keys`, `marks`, `markTones`, `recordTonesMarked`, `noElement`, `drawingStops`. A case with a key that a driver on another
 platform cannot read is reported as incomplete, with the name of each such key, and never as passed.
 
 ## Faulty samples
@@ -605,6 +608,16 @@ records that open for which it has no line here.
 | finds the record by its place | `link/the-focused-link-stays-in-sight-when-records-come-in-above-bars` | `focusOn` |
 | loses the focus when the chart draws again | `link/the-focused-link-stays-in-sight-when-records-come-in-above-bars` | `focusOn` `focusInSight` |
 | leaves the focused link out of sight when records come in above it | `link/the-focused-link-stays-in-sight-when-records-come-in-above-bars` | `focusInSight` |
+| keeps the tone of a record with a hidden name | `only-a-hidden-name-takes-the-record-tone-bars` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` `nowhere` |
+| keeps the tone of a record with a hidden name | `only-a-hidden-name-takes-the-record-tone-parts` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` `nowhere` |
+| says the tone of a hidden name to assistive technology | `only-a-hidden-name-takes-the-record-tone-bars` | `recordToneSaid` `nowhere` |
+| says the tone of a hidden name to assistive technology | `only-a-hidden-name-takes-the-record-tone-parts` | `recordToneSaid` `nowhere` |
+| draws the shape of the tone of a record with a hidden name | `only-a-hidden-name-takes-the-record-tone-bars` | `recordLooksToned` |
+| draws the shape of the tone of a record with a hidden name | `only-a-hidden-name-takes-the-record-tone-parts` | `recordLooksToned` |
+| keeps the tone of a hidden name in a tooltip | `only-a-hidden-name-takes-the-record-tone-bars` | `nowhere` |
+| keeps the tone of a hidden name in a tooltip | `only-a-hidden-name-takes-the-record-tone-parts` | `nowhere` |
+| drops the tone of a record with a missing name | `only-a-hidden-name-takes-the-record-tone-bars` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` |
+| drops the tone of a record with a missing name | `only-a-hidden-name-takes-the-record-tone-parts` | `recordTonesMarked` `recordToneSaid` `recordLooksToned` |
 
 The case names are short for `record-chart/split/<name>`. The sample "adds length for the smallest mark" adds, for each
 small mark, 2% of the longest stack. The sample "keeps the wide drawing after a resize" leaves signs cut off or shrunk at
@@ -677,6 +690,8 @@ which have none, and why.
 | Styling | the names `x-total` and `x-summary` | Not graded yet: the pages give the names, and no case reads them |
 | Styling | `data-series` on each part's value or cell, not on the row | Not graded yet: no case reads it from a value or a cell, only from marks |
 | Styling | two charts that share a part give it one place or one tone | Not graded: it is asked of the page's author, and a case draws one chart |
+| RV-2 | a record whose name is hidden has no tone; one whose name is missing for another reason keeps it | `only-a-hidden-name-takes-the-record-tone-bars` `only-a-hidden-name-takes-the-record-tone-parts` |
+| RV-2 | a record whose name is hidden may be drawn into the rest (RC-7) | Not graded: a choice of the implementation (MAY) |
 
 ## Running them against an implementation
 

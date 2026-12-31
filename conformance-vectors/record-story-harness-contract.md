@@ -54,7 +54,7 @@ driver reads them out of the words the part wrote, in whatever form the words ha
 | `goesOn` | the entries that say that they still go on |
 | `changed` | whether any word that is seen or told in the part changed during a `wait` |
 | `zoneSaid` | `unknown`: whether the part says that it does not know the name of the zone; `readers`: whether it says that its times are in the reader's zone |
-| `nowhere` | the expected texts that stand nowhere in what the part drew: not in a word that is seen or told, not in a name or a tooltip, not in an attribute that the part wrote. What the page itself set is not looked at |
+| `nowhere` | the expected texts that stand nowhere in what the part drew: not in a word that is seen or told, not in a name or a tooltip, not in an attribute that the part wrote. What the page itself set is not looked at; what assistive technology is told, as a name, a description or an announcement, counts as words |
 | `gaps` | each stretch without an entry that is said, in the order shown: `before`, the entry that comes next after the words, and `seconds`, the length said (`unknown` when the words give none). Only words that say a stretch without an entry count, whatever they are |
 | `gapsToldFirst` | the entries whose first words told are those of a gap |
 | `gapsBetween` | the entries whose gap words are seen between them and the entry before them in the story, also where that one stands in the list of another day |
@@ -62,6 +62,9 @@ driver reads them out of the words the part wrote, in whatever form the words ha
 | `who` | by `id`, the name said as whose entry it is, or `hidden` when the part says that the name is hidden |
 | `whoBeforeTitle` | the entries where that stands before the title |
 | `states` | by `id`, the state word that is both seen and told |
+| `tonesMarked` | by `id`, the tone word that the entry carries as a name for styling (`data-tone`); an entry that carries none has no member |
+| `toneSaid` | by `id`, the tone when assistive technology gets words of the part that say it with that entry, as a name, a description or an announcement (the tone word, or the implementation's wording for it); an entry without such words has no member, and one whose state word says its state needs none |
+| `looksToned` | the `id`s of the entries of which what a sighted reader gets differs from what a second build of the case gives, in which no entry is given a tone: in colour, shape, pattern, outline or a word |
 | `textInOrder` | the expected texts that the seen text of the part contains in this order (stop at the first that it does not) |
 | `text` | the expected texts that the seen text contains |
 | `noText` | the expected texts that it does not contain |
@@ -482,6 +485,12 @@ The case names are short for `record-story/entries/<name>`.
 | keeps the count of a cut that the page has changed | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `cuts` |
 | warns about entries added later | `earlier-entries-shown-stand-above-in-their-order` | `warned` |
 | warns about entries added later | `earlier-entries-shown-stand-below-in-their-order-newest-first` | `warned` |
+| keeps the tone of an entry with a hidden title | `only-a-hidden-title-takes-the-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
+| says the tone of a hidden title to assistive technology | `only-a-hidden-title-takes-the-tone` | `toneSaid` `nowhere` |
+| draws the shape of the tone of an entry with a hidden title | `only-a-hidden-title-takes-the-tone` | `looksToned` |
+| keeps the tone of a hidden title in a tooltip | `only-a-hidden-title-takes-the-tone` | `nowhere` |
+| drops the tone of an entry with a missing title | `only-a-hidden-title-takes-the-tone` | `tonesMarked` `toneSaid` `looksToned` |
+| drops the tone of a state word beside a hidden title | `only-a-hidden-title-takes-the-tone` | `tonesMarked` `looksToned` |
 
 ## Rules and their cases
 
@@ -497,6 +506,7 @@ The case names are short for `record-story/entries/<name>`.
 | RO-8 | `who-stands-before-the-title-each-time` `a-hidden-who-is-said-to-be-hidden` | |
 | RO-9 | `empty-says-the-pages-words` `empty-without-words-says-that-nothing-is-recorded` `entries-added-keep-the-focus-and-the-place` `entries-added-above-the-focus` `the-words-for-empty-with-markup-stay-words` | Entries taken away or changed (RV-16 says where the focus goes) |
 | RO-10 | `a-narrow-window` `names-for-styling` `the-state-is-said-in-a-word` `an-unknown-zone-is-said` `words-with-markup-in-them-stay-words` | PP-3 to PP-5 and the custom properties; the other shared rules where no case above meets them |
+| RV-2 | `only-a-hidden-title-takes-the-tone` | |
 
 Also not graded: whether words for a missing, hidden or unreadable time mean the right thing beyond what the keys ask,
 and elements of the page's own in a row (RL-14).

@@ -89,6 +89,8 @@ An element's `kind` says what the driver builds:
 
 With `decoration`, the page marks the element as decoration (on the web `aria-hidden="true"` on that element).
 
+An attribute `tone` of a row in `render-rows` is the row's tone.
+
 ## What a driver returns
 
 Each name in `observeVia` is a key of `expect`. The driver returns one value for it, read from the built row, never
@@ -119,6 +121,10 @@ table is applied. Sizes are read at 100 % zoom: zoomed, a browser can lay out a 
 | `actionBigEnough` | whether the action's press area is at least 24 by 24 CSS pixels |
 | `saysRefused` | whether the row says in words that the link isn't allowed; an origin shown beside a link isn't that |
 | `saysHidden` | whether the row shows words where its title would stand |
+| `tonesMarked` | per row, in order, the tone word that the row carries as a name for styling (`data-tone`), `null` where it carries none |
+| `toneSaid` | per row, the tone when assistive technology gets words of the part that say it with that row, as a name, a description or an announcement (the tone word, or the implementation's wording for it), else `null`; a row whose state word says its state needs none |
+| `looksToned` | per row, whether what a sighted reader gets of the row differs from what a second build of the case gives, in which no record is given a tone: in colour, shape, pattern, outline or a word |
+| `nowhere` | the expected texts found nowhere in the list: not in its words, its names, its descriptions or announcements, a tooltip, or a `data-` name or other attribute of what it draws |
 | `actionShown` | whether the action is visible |
 | `sideScroll` | whether the row or the page needs sideways scrolling |
 | `endOnTitleLine` | whether what is drawn for `end` (its words, or the page's element in its place) shares some of the height of the first line of the title's words and lies beside those words, no part of it over them; `null` in a row without `end` |
@@ -1207,6 +1213,20 @@ The case names are short for `record-list/row/<name>`, `list/<name>` for `record
 | looks for a link only at the element itself | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
 | does not look again into an element that was changed | `an-element-that-gets-a-link-later-is-kept-out` | `elementsShown` `followed` `warned` |
 | keeps an element without a link out where the link is refused | `an-element-that-gets-a-link-later-is-kept-out` | `readings` |
+| leaves the place of a hidden title blank | `only-a-hidden-title-takes-the-row-tone` | `nowhere` |
+| leaves the place of a hidden title blank | `a-tone-of-state-words-stays-beside-a-hidden-title` | `nowhere` |
+| keeps the tone of a row with a hidden title | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
+| keeps the tone of a row with a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` `nowhere` |
+| says the tone of a hidden title to assistive technology | `only-a-hidden-title-takes-the-row-tone` | `toneSaid` `nowhere` |
+| says the tone of a hidden title to assistive technology | `a-tone-of-state-words-stays-beside-a-hidden-title` | `nowhere` |
+| draws the shape of the tone of a row with a hidden title | `only-a-hidden-title-takes-the-row-tone` | `looksToned` |
+| draws the shape of the tone of a row with a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `looksToned` |
+| keeps the tone of a hidden title in a tooltip | `only-a-hidden-title-takes-the-row-tone` | `nowhere` |
+| keeps the tone of a hidden title in a tooltip | `a-tone-of-state-words-stays-beside-a-hidden-title` | `nowhere` |
+| drops the tone of a row with a missing title | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` |
+| drops the tone of state words beside a hidden title | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
+| drops the tone beside the page's state element where the title is hidden | `a-tone-of-state-words-stays-beside-a-hidden-title` | `tonesMarked` `looksToned` |
+| keeps a hidden title's tone beside any words of the page | `only-a-hidden-title-takes-the-row-tone` | `tonesMarked` `toneSaid` `looksToned` `nowhere` |
 
 ## Not graded
 
@@ -1270,6 +1290,8 @@ addresses, names, sizes and colours is asked of the page.
 | RL-17 | only in a list that cuts off and whose rows have no padding do the open row's words give way, and the developer is told once for the list | `current/without-padding-in-a-list-that-cuts-off-only-the-open-row-gives-way` |
 | RL-17 | the open row lies no higher than any other row: what the page lays above it is seen there and takes the press | `current/a-menu-of-the-row-before-lies-over-the-open-row` `current/a-heading-that-stays-lies-over-the-open-row` |
 | RV-18 | where the title's link is refused, an element that is a link, holds one or cannot be looked into is not shown, also when the link comes into it later | `a-refused-link-does-not-come-back-in-an-element` `a-refusal-that-comes-later-takes-the-element-out` `an-element-that-holds-a-link-is-kept-out-too` `a-closed-element-beside-a-refused-link-is-kept-out` `an-element-that-gets-a-link-later-is-kept-out` |
+| RV-2 | a row with a hidden title has no tone; a title missing for another reason keeps it | `only-a-hidden-title-takes-the-row-tone` `a-tone-of-state-words-stays-beside-a-hidden-title` |
+| RL-4 | state words of the page, as `state` or an element in that slot, keep the tone beside a hidden title; other words of the page don't | `only-a-hidden-title-takes-the-row-tone` `a-tone-of-state-words-stays-beside-a-hidden-title` |
 
 ## Running them against an implementation
 

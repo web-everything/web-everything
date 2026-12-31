@@ -73,6 +73,11 @@ export const samples = [
   'loses the focus to the top of the page when a link goes', 'moves the focus to another link when a link goes',
   'leaves the focused link out of sight when records come in above it',
   'reads a record name as markup', 'makes a link where no address is given',
+  'keeps the tone of a record with a hidden name',
+  'says the tone of a hidden name to assistive technology',
+  'draws the shape of the tone of a record with a hidden name',
+  'keeps the tone of a hidden name in a tooltip',
+  'drops the tone of a record with a missing name',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -336,6 +341,33 @@ function runLinks(vector: ConformanceVector, base: Record<string, unknown>, faul
   };
 }
 
+/** What each record shows and tells of the tone that the host gave it (RV-2, RC-7). */
+function recordTones(p: LinkInputs, expected: Record<string, unknown>, fault?: Sample): Record<string, unknown> {
+  const is = (sample: Sample) => fault === sample;
+  const words = ['neutral', 'info', 'success', 'warning', 'error'];
+  const records = p.labels.map((label, i) => {
+    const hidden = saysHiddenHere(p.labelAbsences?.[i]);
+    const given = p.tones?.[i];
+    const known = given !== undefined && words.includes(given) ? given : null;
+    let tone = hidden && !is('keeps the tone of a record with a hidden name') ? null : known;
+    if (!hidden && (label === null || label === undefined) && is('drops the tone of a record with a missing name')) tone = null;
+    const under = hidden ? known : null;
+    return {
+      marked: tone,
+      said: tone ?? (is('says the tone of a hidden name to assistive technology') ? under : null),
+      looks: tone !== null || (under !== null && is('draws the shape of the tone of a record with a hidden name')),
+      tooltip: is('keeps the tone of a hidden name in a tooltip') ? under : null,
+    };
+  });
+  const wrote = JSON.stringify(records);
+  return {
+    recordTonesMarked: records.map((r) => [r.marked, r.marked]),
+    recordToneSaid: records.map((r) => r.said),
+    recordLooksToned: records.map((r) => r.looks),
+    ...(expected.recordToneSaid ? { nowhere: ((expected.nowhere as string[] | undefined) ?? []).filter((text) => !wrote.includes(text)) } : {}),
+  };
+}
+
 export function runVector(
   vector: ConformanceVector, fault?: Sample, kind?: RightKind, drawing: Drawing = {},
 ): Record<string, unknown> {
@@ -344,7 +376,11 @@ export function runVector(
   const [first, ...later] = vector.steps as unknown as [AnyStep, ...AnyStep[]];
   const properties = later.filter((one) => one.do === 'set').reduce((all, one) => ({ ...all, ...one.properties }), first.properties);
   const base = runDrawing({ ...vector, steps: [{ ...first, properties }, ...later] } as ConformanceVector, fault, kind, drawing);
-  return runLinks(vector, base, fault);
+  const expected = vector.expect as Record<string, unknown>;
+  const toned = recordTones(properties as LinkInputs, expected, fault);
+  const observed = runLinks(vector, base, fault);
+  // A right part's other words are searched by the drawing; its tone words by what it writes of the tones.
+  return { ...observed, ...toned };
 }
 
 function runDrawing(

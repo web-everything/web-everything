@@ -88,7 +88,7 @@ is reported as incomplete, naming each such key, and never as passed.
 | `redraws` | how many times, after the first drawing, what the part shows was drawn anew. Every change that can be observed counts, also one that another replaces in the same turn. The driver does not only look when the turn has ended: it keeps a record of the changes as they are made (on the web, for instance, a `MutationObserver` that keeps what was there before). It reads that record after each step of a `together`, at once and again in a microtask queued behind the step, without waiting, and once more when the part is drawn. Each reading that holds a change to what is shown counts one. Where one reading shows that a word, a figure or a sign was written and then taken away or written over, that earlier drawing counts too |
 | `focus` | the place of the entry whose link has the keyboard focus, `part` when the part itself has it, or `null` when the focus is on neither |
 | `noElement` | the expected element names of which the part has no element made from a text of the page |
-| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, a label, a title, an address or a `data-` attribute, nor in anything that assistive technology gets from it |
+| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, a label, a title, an address or a `data-` attribute, nor in anything that assistive technology is told, as a name, a description or an announcement |
 | `noted` | the keys of the `note` step, as they were read then, under their names |
 
 **Web only:** `names`, `records`, `noElement`, `inPlace`.
@@ -479,6 +479,32 @@ has no line.
 | links the words of a missing label | `a-hidden-label-that-was-given` | `links` `origins` `stops` `nowhere` |
 | lets the keyboard stop on every entry | `a-hidden-label-that-was-given` | `stops` |
 | reads no absence for a label that is there | `a-hidden-label-that-was-given` | `words` `labelWhy` `links` `origins` `stops` `nowhere` |
+| reads no absence for a label that is there | `a-hidden-label-takes-the-tone-of-a-glyph` | `words` `shapes` `colour` `names` `nowhere` |
+| reads no absence for a label that is there | `a-hidden-label-takes-the-tone-of-a-fill` | `words` `labelWhy` `colour` `names` `nowhere` |
+| sorts the entries by their words | `a-hidden-label-takes-the-tone-of-a-glyph` | `words` `shapes` `colour` `names` |
+| draws a fill for every shape | `a-hidden-label-takes-the-tone-of-a-glyph` | `shapes` `colour` `names` |
+| draws a glyph without a tone as neutral | `a-hidden-label-takes-the-tone-of-a-glyph` | `shapes` `colour` `names` |
+| numbers glyphs | `a-hidden-label-takes-the-tone-of-a-glyph` | `names` |
+| draws no sign beside a missing label | `a-hidden-label-takes-the-tone-of-a-glyph` | `shapes` `colour` `names` |
+| leaves the shape out of the names | `a-hidden-label-takes-the-tone-of-a-glyph` | `names` |
+| keeps the tone of a hidden label | `a-hidden-label-takes-the-tone-of-a-glyph` | `shapes` `colour` `names` `nowhere` |
+| keeps the tone of a hidden label in a tooltip | `a-hidden-label-takes-the-tone-of-a-glyph` | `nowhere` |
+| drops the tone of a missing label | `a-hidden-label-takes-the-tone-of-a-glyph` | `shapes` `colour` `names` |
+| sorts the entries by their words | `a-hidden-label-takes-the-tone-of-a-fill` | `words` `labelWhy` `colour` `names` |
+| counts series from zero | `a-hidden-label-takes-the-tone-of-a-fill` | `colour` `names` |
+| tells two fills apart by colour alone | `a-hidden-label-takes-the-tone-of-a-fill` | `names` |
+| leaves the pattern out of the names | `a-hidden-label-takes-the-tone-of-a-fill` | `names` |
+| numbers every fill | `a-hidden-label-takes-the-tone-of-a-fill` | `names` |
+| takes the colour from the place and not the tone | `a-hidden-label-takes-the-tone-of-a-fill` | `colour` |
+| leaves a missing label blank | `a-hidden-label-takes-the-tone-of-a-fill` | `labelWhy` |
+| calls every missing label no value | `a-hidden-label-takes-the-tone-of-a-fill` | `labelWhy` |
+| draws no sign beside a missing label | `a-hidden-label-takes-the-tone-of-a-fill` | `shapes` `colour` `names` |
+| leaves the shape out of the names | `a-hidden-label-takes-the-tone-of-a-fill` | `names` |
+| keeps the tone of a hidden label | `a-hidden-label-takes-the-tone-of-a-fill` | `colour` `names` `nowhere` |
+| keeps the tone of a hidden label in a tooltip | `a-hidden-label-takes-the-tone-of-a-fill` | `nowhere` |
+| colours a hidden entry by its tone | `a-hidden-label-takes-the-tone-of-a-fill` | `colour` |
+| drops the tone of a missing label | `a-hidden-label-takes-the-tone-of-a-fill` | `colour` `names` |
+| counts only the entries without a tone | `a-hidden-label-takes-the-tone-of-a-fill` | `colour` |
 
 ## Not graded
 
@@ -493,13 +519,14 @@ has no line.
 | two entries with one key, or two alike without keys, leave the focus on the part (RV-16) | the rule of all record parts, graded with them; no case builds two alike |
 | two drawings made one after the other after the page's script has ended, that write no word, figure or sign twice (CK-11) | a record of changes can't tell them from one drawing |
 | the data names of the pieces for styling | the names are the web's; `names` reads only the six that key and picture share |
+| a page that puts a key beside a chart in parts gives `series` with the chart's numbers (CK-2) | asked of the page's author, and a case builds one key |
 
 ## Rules, their cases
 
 | Rule | What it asks | Cases |
 |---|---|---|
 | CK-1 | a named list, one entry per record, in order, sign and words | `a-list-with-its-name` `without-a-label` `no-entry` `a-missing-label` `markup-is-text` |
-| CK-2 | the shape and the colour of the sign | `each-shape` `series-counts-from-one` `series-above-six-starts-again` `a-tone-gives-the-colour-before-a-series` |
+| CK-2 | the shape and the colour of the sign | `each-shape` `series-counts-from-one` `series-above-six-starts-again` `a-tone-gives-the-colour-before-a-series` `a-hidden-label-takes-the-tone-of-a-fill` `a-hidden-label-takes-the-tone-of-a-glyph` |
 | CK-3 | no two entries differ by colour alone, and nothing is guessed | `two-fills-with-two-colours` `two-bands-with-two-colours` `eight-fills-show-no-number` `nine-fills-the-ninth-shows-a-number` `one-line-shows-no-number` `two-lines-show-numbers` `dashed-dotted-and-points-twice` `one-tone-and-one-shape-twice` `glyphs-of-two-tones` `an-unknown-shape` `an-unknown-tone` `series-zero` `series-one-and-a-half` `series-as-a-text` `a-glyph-without-a-tone` |
 | CK-4 | the sign of a gap | `five-gaps-have-five-signs` `a-gap-reads-the-reason-as-a-value-does` `one-reason-has-one-sign-wherever-it-stands` `a-gap-with-no-reason` `a-gap-whose-reason-cannot-be-read` |
 | CK-5 | the names that key and picture share | `the-same-with-colours-taken-away` `a-shape-set-anew` |

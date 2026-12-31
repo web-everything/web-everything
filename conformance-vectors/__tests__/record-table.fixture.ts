@@ -77,6 +77,10 @@ export const samples = [
   'tells nothing of an element beside a trend line',
   'hides a picture of the page and says its name as text',
   'hides a picture of the page and offers the trend line in its place',
+  'keeps the tone of a hidden value',
+  'draws the shape of the tone of a hidden value',
+  'keeps the tone of a hidden value in a tooltip',
+  'takes the tone from every cell of a row with a hidden name',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -456,7 +460,9 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
 
     let tone = p.tones?.[i] ?? null;
     if (tone !== null && !TONES.includes(tone) && !is('passes an unknown tone word on')) tone = null;
-    if (words === null && !is('puts a tone on a missing value')) tone = null;
+    /** What was given for a hidden cell: only a faulty part makes anything of it. */
+    const under = hidden ? tone : null;
+    if (words === null && !is('puts a tone on a missing value') && !(hidden && is('keeps the tone of a hidden value'))) tone = null;
 
     let target: string | null = null;
     let refusedNote = false;
@@ -515,7 +521,7 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
       && is('drops the text with the address it will not link')) words = '';
     const unreadableShown = hidden && !empty && read(value, column.attributes) === null && is('shows what it cannot read beside a hidden entry')
       ? (typeof value === 'object' ? JSON.stringify(value) : String(value ?? '')) : '';
-    return { key: column.attributes.key, refused, words, missing, hidden, coverage, tone, target, refusedNote, origin, warns, note, value, unreadableShown, link };
+    return { key: column.attributes.key, refused, words, missing, hidden, coverage, tone, under, target, refusedNote, origin, warns, note, value, unreadableShown, link };
   };
 
   let records = Array.from({ length: count }, (_, i) => ({ place: i, cells: shownColumns.map((c) => cell(c, i)) }));
@@ -524,6 +530,10 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
   if (is('merges two records that read alike') && columns[0]?.attributes.key === 'name') {
     records = records.filter((r, i) => r.cells.length !== 1 || r.cells[0].link !== undefined || firstWords(r) === ''
       || records.findIndex((other) => firstWords(other) === firstWords(r)) === i);
+  }
+
+  if (is('takes the tone from every cell of a row with a hidden name')) {
+    records = records.map((r) => (r.cells[0]?.hidden ? { ...r, cells: r.cells.map((c) => ({ ...c, tone: null })) } : r));
   }
 
   const cells = records.flatMap((r) => r.cells);
@@ -569,7 +579,8 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     });
   }
   if (is('writes the key on the row')) attributes.push(...(keys ?? []).map(String));
-  attributes.push(...cells.map((c) => c.target ?? ''));
+  attributes.push(...cells.map((c) => c.target ?? ''), ...cells.map((c) => c.tone ?? ''));
+  if (is('keeps the tone of a hidden value in a tooltip')) attributes.push(...cells.map((c) => c.under ?? ''));
   const everything = [seenText, ...onlyRead, ...attributes].join(' ');
 
   const trendAt = Math.max(shownColumns.findIndex((c) => c.properties.trends), 0);
@@ -707,6 +718,8 @@ function runPlain(vector: ConformanceVector, fault: Sample | undefined, runs: Ru
     markersOutside: stated && is('puts the shape of a tone before the state word') ? cells.filter((c) => c.tone).length : 0,
     drawnInTurn: !is('draws only in the next frame') && !(steps.at(-1)!.do === 'set' && is('draws a change only in the next frame')),
     toneSeen: !is('shows a tone by colour alone'),
+    cellLooksToned: records.map((r) => r.cells.map((c) => c.tone !== null
+      || (c.under !== null && is('draws the shape of the tone of a hidden value')))),
     times: dates,
     saysUnknownZone: !zoneKnown && !is('says nothing of a zone name it does not know'),
     saysReaderZone: !zoneKnown && !is('does not say whose zone the times are in'),

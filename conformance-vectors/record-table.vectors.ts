@@ -540,5 +540,15 @@ export const recordTableSuite: ConformanceVectorSuite = {
     withElements('what-names-a-row-is-no-decoration', [column('name', 'Name', [null]), column('owner', 'Owner', ['night shift'])], [
       el('d', 'drawing', { decoration: true }, ['name', 0]),
     ], { whyNot: ['none'], warned: true }),
+
+    // A tone belongs to its cell (RT-12): a hidden name takes it from no other cell, and keeps none of its own (RV-2).
+    table('tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells', [
+      names([null, null, 'Cy'], { absences: [hidden, unknown, null], tones: ['info', 'neutral', 'success'] }),
+      column('open', 'Open', [12, 40, 7], { tones: ['error', 'warning', 'success'] }, { format: 'number' }),
+    ], {
+      cellTones: [[null, 'error'], [null, 'warning'], ['success', 'success']],
+      cellLooksToned: [[false, true], [false, true], [true, true]],
+      toneSaid: [null, null, 'success'], nowhere: ['info'],
+    }),
   ],
 };

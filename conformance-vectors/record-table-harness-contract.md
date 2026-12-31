@@ -62,7 +62,7 @@ by column.
 | `whyNot` | the `data-missing` word of each cell without a value, per cell: `hidden`, `unknown`, `none` or `unreadable` |
 | `readings` | what the `read` steps noted, in order: for each one its keys and their values |
 | `reasonsSaid` | the reason that the visible words of each cell without a value give, per cell: `hidden`, `unknown`, `none` (no value) or `unreadable` |
-| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws |
+| `nowhere` | the expected texts found nowhere in the part: not in its words, its names, or a label, title, `data-` name or other attribute of what it draws; what assistive technology is told, as a name, a description or an announcement, counts as words |
 | `text` | the expected texts that the visible text of the part contains |
 | `noText` | the expected texts that it does not contain |
 | `textRead` | the expected texts that assistive technology gets from the part |
@@ -87,6 +87,7 @@ by column.
 | `regionReachedIfScrolled` | the driver reads `regionReached`: where something in the part scrolls sideways, whether the keyboard stops on it and it has a name; `null` where nothing does. The key is `true` for `true` and `null`, `false` for `false` |
 | `cellTones` | per record, the `data-tone` of each cell, `null` where a cell has none |
 | `toneSaid` | per record, the tone of its first cell when assistive technology gets words that say it with that cell (the tone word, or the implementation's wording for it), else `null` |
+| `cellLooksToned` | per record, and in it per cell, whether what a sighted reader gets of each cell differs from what a second build of the case gives, in which no cell is given a tone: in colour, shape, pattern, outline or a word |
 | `toneSeen` | whether each cell with a tone shows a sighted reader a word or a shape for it, and two different tones do not share one |
 | `stateWords` | per record, how many `state` pieces its cell of the column with `format: status` holds |
 | `markersOutside` | in the cells that hold a `state` piece, how many `marker` pieces stand outside of it; 0 also where the tone has no shape |
@@ -404,6 +405,12 @@ The case names are short for `record-table/<name>`.
 | keeps an element without a link out where the link is refused | `element/a-refused-link-does-not-come-back-in-an-element` | `elementsIn` |
 | keeps an element without a link out where the link is refused | `element/a-holder-of-a-link-is-kept-out-from-the-first-drawing` | `elementsIn` |
 | keeps an element without a link out where the link is refused | `element/an-element-that-gets-a-link-later-is-kept-out` | `readings` `elementsIn` |
+| gives a tone to the eye only | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `toneSaid` |
+| puts a tone on a missing value | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `cellTones` `cellLooksToned` `toneSaid` `nowhere` |
+| keeps the tone of a hidden value | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `cellTones` `cellLooksToned` `toneSaid` `nowhere` |
+| draws the shape of the tone of a hidden value | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `cellLooksToned` |
+| keeps the tone of a hidden value in a tooltip | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `nowhere` |
+| takes the tone from every cell of a row with a hidden name | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | `cellTones` `cellLooksToned` |
 
 ## Not graded
 
@@ -415,7 +422,7 @@ reads them. Each rule below says what has no case.
 | Rule | Cases | Not graded |
 |---|---|---|
 | RV-1 | `hidden/*`, `values/each-of-the-three-reasons-is-said`, `values/an-empty-text-is-missing`, `values/zero-false-and-the-text-0-are-values` | a value that wins over an entry that does not say hidden; scales and totals, which a table has none of |
-| RV-2 | `tones/an-unknown-word-or-a-missing-value-has-no-tone`, `trend/*`, `hidden/a-value-beside-a-hidden-entry-is-nowhere` | a link on a value missing for another reason than hidden |
+| RV-2 | `tones/an-unknown-word-or-a-missing-value-has-no-tone`, `trend/*`, `hidden/a-value-beside-a-hidden-entry-is-nowhere`, `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | a link on a value missing for another reason than hidden |
 | RV-3 | `values/unreadable-is-said-and-not-called-missing`, `hidden/hidden-is-not-called-unreadable` | a record left out, which a table never does |
 | RV-4 | `values/a-partial-figure-says-how-many-of-how-many`, `values/no-partial-count-when-nothing-is-missing`, `hidden/a-hidden-figure-shows-no-partial-count` | |
 | RV-5 | `tones/*` | a status column whose word already says its state |
@@ -447,6 +454,7 @@ reads them. Each rule below says what has no case.
 | RT-9 | `trend/the-line-is-decoration-beside-its-text`, `trend/hidden-trend-text-never-hides-a-missing-value`, `element/a-trend-cell-that-is-an-element-is-told-by-its-name` | hidden trend text beside a link or a state word |
 | RT-10 | `trend/a-gap-stays-a-gap`, `trend/the-last-mark-is-for-the-newest-reading-only`, `trend/an-unreadable-newest-reading-passes-its-mark-to-no-other` | |
 | RT-11 | `element/*` | a partial count beside an element; a column with `format` `date-time` or `status`; a search that reads the element's words |
+| RT-12 | `tones/a-hidden-name-has-no-tone-and-takes-none-from-other-cells` | |
 
 ## Running them against an implementation
 
