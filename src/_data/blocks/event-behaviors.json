@@ -18,20 +18,20 @@
       "on:change=\"update(value, @form.field)\""
     ]
   },
-  "configuration": {
-    "getHandlers": "Required. Function returning handler registry for an element",
-    "getContexts": "Optional. Function returning named contexts Map",
-    "getState": "Optional. Function returning default state object",
-    "parserName": "Optional. Name of parser in CustomAttributeParserRegistry (default: 'handler')"
+  "contextResolution": {
+    "description": "Each name in the expression is looked up through the injectors above the element when the event happens; the factory takes no settings",
+    "handlers": "customContexts:handlers",
+    "state": "customContexts:state, for a bare path and for @state",
+    "named": "customContexts:<name>, for @<name>",
+    "filters": "customContexts:filters"
   },
   "parserResolution": {
-    "description": "HandlerExpressionParser is resolved from CustomAttributeParserRegistry in the injector chain",
-    "registryProvider": "customAttributeParsers",
-    "defaultParserName": "handler",
+    "description": "The expression is parsed by the CustomExpressionParserRegistry found through the injectors above the element",
+    "registryProvider": "customExpressionParsers",
     "required": true,
-    "error": "MissingParserError thrown if no parser found in registry"
+    "error": "MissingParsersError thrown if no registry is found"
   },
-  "designRationale": "Parser registry allows different DOM subtrees to use different parser configurations. Parsers extend CustomAttributeParser for consistency with the attribute parsing system.",
+  "designRationale": "The parsers and the contexts come from the injectors above the element, so different parts of a page can use different ones.",
   "webStandards": {
     "customEvent": {
       "usage": "Declarative event-to-action mapping: maps DOM/`CustomEvent`s to actions with expression-resolved context, over the standard event model.",

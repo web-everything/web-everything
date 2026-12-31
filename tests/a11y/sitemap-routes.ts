@@ -74,14 +74,15 @@ const groupOf = (path: string): string =>
  * single-segment page, and the archives above) and **every page with a template of its own**, plus **the
  * lexicographically-first other detail page per group** (one representative sample per
  * collection-template, keyed by `groupOf`). Pure + deterministic (sorted output, stable "first"
- * pick) so the gate's route set can't drift run-to-run.
+ * pick) so the gate's route set can't drift run-to-run. A path with an empty segment, such as `/blocks//`, names
+ * no page and is left out, so that it can't stand for its group.
  */
 export function deriveScopeCRoutes(paths: string[]): string[] {
   const wholePages = new Set<string>(); // each of these is checked itself
   const firstDetailByGroup = new Map<string, string>();
 
   for (const raw of paths) {
-    if (!raw || !raw.startsWith('/')) continue;
+    if (!raw || !raw.startsWith('/') || raw.includes('//')) continue;
     const path = withSlash(raw);
     if (!isGroupDetail(path)) {
       wholePages.add(path); // '/', '/intents/', '/mission/', '/plugs/parity/', …
@@ -162,8 +163,9 @@ export function parseSitemap(xml: string, url: string): string[] {
     } catch {
       // The template writes whole addresses, so anything else stays empty and is refused below.
     }
-    // Two slashes at the start name a host, not a page of this site.
-    if (!/^\/(?![/\\])/.test(path)) throw fail(`has an entry without a usable address (${place()})`);
+    // Two slashes at the start name a host, not a page of this site, and further on they are a page without its name.
+    // Left out in silence, such an entry would be a page that nobody checks.
+    if (!/^\/(?![/\\])/.test(path) || path.includes('//')) throw fail(`has an entry without a usable address (${place()})`);
     paths.push(path);
     position = SITEMAP_ENTRY.lastIndex;
   }
