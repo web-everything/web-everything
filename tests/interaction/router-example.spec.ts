@@ -2377,6 +2377,9 @@ test.describe('fetched ahead', () => {
     await go(page, '/app/loaded');
     await shows(page, 'loaded');
     expect([(await read(page, 'loads')).length, await page.evaluate(() => (document.querySelector('route-view') as any).route.data)]).toEqual([2, 'load 2']);
+    // The same time runs out after the visit too, and leaves the visit's own loader alone.
+    await settled(page);
+    expect(await page.evaluate(() => (window as any).t.signals.map((signal: AbortSignal) => signal.aborted))).toEqual([true, false]);
   });
 
   test('a router outside the document fetches nothing ahead', async ({ page }) => {
