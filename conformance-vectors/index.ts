@@ -42,6 +42,7 @@ export { meterSuite } from './meter.vectors.js';
 export { disclosureSuite } from './disclosure.vectors.js';
 export { tooltipSuite } from './tooltip.vectors.js';
 export { checkboxSuite } from './checkbox.vectors.js';
+export { fileFieldSuite } from './file-field.vectors.js';
 export { segmentedControlSuite } from './segmented-control.vectors.js';
 export { autocompleteSuite } from './autocomplete.vectors.js';
 export { menuSuite } from './menu.vectors.js';
@@ -116,6 +117,7 @@ import { meterSuite } from './meter.vectors.js';
 import { disclosureSuite } from './disclosure.vectors.js';
 import { tooltipSuite } from './tooltip.vectors.js';
 import { checkboxSuite } from './checkbox.vectors.js';
+import { fileFieldSuite } from './file-field.vectors.js';
 import { segmentedControlSuite } from './segmented-control.vectors.js';
 import { autocompleteSuite } from './autocomplete.vectors.js';
 import { menuSuite } from './menu.vectors.js';
@@ -174,6 +176,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   disclosureSuite,
   tooltipSuite,
   checkboxSuite,
+  fileFieldSuite,
   segmentedControlSuite,
   autocompleteSuite,
   menuSuite,
