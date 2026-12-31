@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { dataStateSuite } from '../data-state.vectors.js';
 import { assertConformanceSuite } from '../schema.js';
 import { conformanceSuites } from '../index.js';
-import { runVector, samples, type Sample } from './data-state.fixture.js';
+import { runVector, samples, variants, type Sample } from './data-state.fixture.js';
 
 const short = (id: string) => id.replace('data-state/line/', '');
 const cases = dataStateSuite.vectors;
@@ -35,11 +35,15 @@ describe('the state of the data on the model', () => {
   it('is a well-formed suite, and registered', () => {
     expect(() => assertConformanceSuite(dataStateSuite)).not.toThrow();
     expect(conformanceSuites).toContain(dataStateSuite);
-    expect(cases).toHaveLength(268);
+    expect(cases).toHaveLength(273);
   });
 
   it.each(cases.map((v) => [short(v.id), v] as const))('a right part passes %s', (_, v) => {
     expect(broken(v, runVector(v))).toEqual([]);
+  });
+
+  it.each(variants)('passes every case: a right part that %s', (way) => {
+    expect(cases.filter((v) => broken(v, runVector(v, undefined, way)).length > 0).map((v) => short(v.id))).toEqual([]);
   });
 
   it('every faulty sample has a line, and every line a faulty sample', () => {

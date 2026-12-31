@@ -244,6 +244,22 @@ export const dataStateSuite: ConformanceVectorSuite = {
     one('a-day-alone-is-no-moment', [solo({ state: 'unread', 'as-of': '2026-12-29' })], {
       seen: [[unread, unknown]], digits: [''], warned: true,
     }),
+    // A day or a time that does not exist is no moment, also where the platform would roll it over (RE-1).
+    one('a-day-that-does-not-exist-is-no-moment', [solo({ 'as-of': '2026-02-30T11:00:00Z', 'late-after': '300' })], {
+      seen: [[unknown]], tone: ['warning'], events: [], warned: true,
+    }),
+    one('a-29th-of-february-of-a-leap-year-is-a-moment', [
+      solo({ 'as-of': '2024-02-29T11:00:00Z', from: '2024-02-29T12:00:00Z' }),
+    ], { seen: [[asOf(1, 'hour')]], tone: ['neutral'], warned: false }),
+    one('a-month-that-does-not-exist-is-no-moment', [solo({ 'as-of': '2025-13-01T11:00:00Z' })], {
+      seen: [[unknown]], tone: ['warning'], warned: true,
+    }),
+    one('a-minute-or-an-offset-that-does-not-exist-is-no-moment', [render([
+      line({ 'as-of': '2026-12-30T10:60:00Z' }), line({ 'as-of': '2026-12-29T10:00:00+24:00' }, 'two'),
+    ])], { seen: [[unknown], [unknown]], tone: ['warning', 'warning'], warned: true }),
+    one('a-heard-at-at-a-time-that-does-not-exist', [
+      solo({ 'as-of': before(7300), 'heard-at': '2026-12-30T11:60:00Z', 'late-after': '600' }),
+    ], { seen: [[late, asOf(2, 'hour')]], events: [event()], warned: true }),
 
     one('an-empty-as-of', [solo({ 'as-of': '' })], {
       seen: [[unknown]], tone: ['warning'], toneWithoutColour: ['warning'], warned: true,

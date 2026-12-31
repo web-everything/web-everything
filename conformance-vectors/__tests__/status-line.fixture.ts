@@ -68,6 +68,8 @@ export const samples = [
   'says the words again at a changed tone', 'says a changed tone with a second voice',
   'takes back waiting words at a changed tone', 'says waiting words at once at a changed tone',
   'says the words of a new line with another tone',
+  // LS-5 with LS-3: a new line that brings back what was said
+  'keeps the waiting words when a new line brings back what was said',
 ] as const;
 export type Sample = (typeof samples)[number];
 
@@ -117,11 +119,13 @@ type Region = { name: string; made: number; dialog: boolean; queue: { words: str
 /**
  * `heard`: a part may have heard the reader before the page had a line. Without that it takes the coming of the first
  * line for a use of the reader, so that its first second counts as busy. Both are right.
+ * `reverse`: of lines whose words come to be said at one time, the last one in the page goes first. No rule gives an
+ * order between them, so that is right too.
  */
-export function runVector(vector: ConformanceVector, fault?: Sample, heard = false): Record<string, unknown> {
+export function runVector(vector: ConformanceVector, fault?: Sample, heard = false, reverse = false): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
   const steps = vector.steps as unknown as Step[];
-  const page = steps[0];
+  const page = steps[0]!;
   const pageLang = page.lang === null ? null : 'en';
   let hadLine = false;
   /** What a region has written last, by tag. */
@@ -316,7 +320,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
 
   /** Everything whose time has come. */
   const run = () => {
-    for (const l of lines) {
+    for (const l of reverse ? [...lines].reverse() : lines) {
       const [first] = l.waiting;
       if (!first) continue;
       const behind = modal !== null && !l.dialog && !(byPart && is('misses a dialog that another part opened'))
@@ -442,6 +446,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
         l.told = before.waiting.at(-1)?.words ?? before.told;
         l.waiting = [];
       }
+      /* What the new line says is what was said last: the older words that waited are no longer what it says. */
+      if (l.told === l.had && !is('keeps the waiting words when a new line brings back what was said')) l.waiting = [];
       if (l.told !== l.had && !is('says nothing for a new line with a known key')) want(l, l.had);
       else if (is('says the same text again') && l.had) wantAgain(l, l.had);
       else if (is('says the words of a new line with another tone') && before.tone !== toneOf(l) && l.had) wantAgain(l, l.had);
@@ -604,8 +610,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
       }
       lines.splice(at, 1);
     } else if (s.do === 'otherKeys') {
-      for (let n = 0; n < s.count!; n++) kept.set(`other-${n}`, { had: 'x', told: 'x', waiting: [], at: now });
-      trim();
+      /* One after another, each a line like any other: the turn ends when it is in, and again when it is out. */
+      for (let n = 0; n < s.count!; n++) {
+        const temporary = connect({ id: `other-${n}`, attributes: { key: `other-${n}` } });
+        turn();
+        lines.splice(lines.indexOf(temporary), 1);
+        turn();
+      }
     } else if (s.do === 'openDialog') { modal = s.modal!; byPart = s.from === 'part'; }
     else if (s.do === 'closeDialog') {
       modal = null;
@@ -616,7 +627,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
       if (page.shared === 'takes') sharedQueue.push({ words: s.words!, tag: 'other', at: now + 150, lang: pageLang });
     } else if (s.do === 'read') {
       const view = observe();
-      readings.push(Object.fromEntries(s.of!.map((k) => [k, view[k]()])));
+      readings.push(Object.fromEntries(s.of!.map((k) => [k, view[k]!()])));
     }
   };
 
@@ -631,6 +642,8 @@ export function runVector(vector: ConformanceVector, fault?: Sample, heard = fal
       ? true
       : has(l, 'keep-room') ? !is('takes no room although keep-room is set') : is('keeps room for an empty line')),
     said: () => said.map((s) => ({ ...s })),
+    saidByWords: () => said.map((s) => ({ ...s })).sort((a, b) => (
+      a.words === b.words ? Number(a.from > b.from) - Number(a.from < b.from) : a.words < b.words ? -1 : 1)),
     saidIn: () => [...saidIn],
     politeness: () => [...politeness],
     sent: () => [...sent],

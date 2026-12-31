@@ -149,8 +149,16 @@ export const samples = [
   'takes unknown as a word of from too', 'stands still at unknown in from', 'takes the warning of unread away at unknown',
   'does not judge by heard-at for reading at unknown', 'does not judge by heard-at for withheld at unknown',
   'takes an empty as-of of reading for unknown', 'takes an empty as-of of withheld for unknown',
+  // DS-2: a day or a time that does not exist
+  'takes a day that does not exist', 'takes a month that does not exist', 'takes a time that does not exist',
+  'takes no 29 February for a day',
 ] as const;
 export type Sample = (typeof samples)[number];
+/** Things that a right part may also do. Each passes every case. */
+export const variants = [
+  'sends the events of many lines in the other order', 'draws the word of a warning on a line that warns by itself',
+] as const;
+export type Variant = (typeof variants)[number];
 
 type Attributes = Record<string, string | boolean | null>;
 type Spec = { id: string; attributes: Attributes; inside?: string };
@@ -236,8 +244,9 @@ const relatives = (lang: string, options: Intl.RelativeTimeFormatOptions) =>
   kept('relative', lang, options, () => new Intl.RelativeTimeFormat(lang, options));
 const numbers = (lang: string) => kept('number', lang, {}, () => new Intl.NumberFormat(lang));
 
-export function runVector(vector: ConformanceVector, fault?: Sample): Record<string, unknown> {
+export function runVector(vector: ConformanceVector, fault?: Sample, variant?: Variant): Record<string, unknown> {
   const is = (sample: Sample) => fault === sample;
+  const also = (way: Variant) => variant === way;
   const steps = vector.steps as unknown as Step[];
   const page = steps[0]!;
   const scripted = page.script !== 'not run';
@@ -301,15 +310,37 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     let given = is('takes small letters') ? asGiven.toUpperCase() : asGiven;
     if (!is('takes only a T between the date and the time')) given = given.replace(/^(\d{4}-\d\d-\d\d) /, '$1T');
     if (given.includes('T') && !is('takes only an offset with a colon')) given = given.replace(/([+-]\d\d)(\d\d)$/, '$1:$2');
+    const missing = () => {
+      const silent = is('does not tell of a time that is no moment')
+        || (name === 'heard-at' && is('does not tell of a heard-at that is no moment'))
+        || (name === 'from' && is('does not tell of a from that is no moment'));
+      if (!silent) warn();
+      return name === 'heard-at' && is('takes a heard-at that is no moment for a sign of life') ? l.clock : undefined;
+    };
+    /* The day and the time must exist: the platform would roll some of them over, and read others as no number. */
+    const fields = /^(\d{4})-(\d\d)-(\d\d)(?:T(\d\d):(\d\d)(?::(\d\d)(?:\.\d+)?)?(?:Z|([+-])(\d\d):(\d\d))?)?$/.exec(given);
+    if (fields) {
+      const [year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0] = fields.slice(1, 7).map((f) => Number(f ?? 0));
+      const offsetHour = Number(fields[8] ?? 0);
+      const offsetMinute = Number(fields[9] ?? 0);
+      const noMonth = month < 1 || month > 12;
+      const noDay = day < 1 || (!noMonth && day > new Date(Date.UTC(year, month, 0)).getUTCDate())
+        || (month === 2 && day === 29 && is('takes no 29 February for a day'));
+      const noTime = hour > 23 || minute > 59 || second > 59 || offsetHour > 23 || offsetMinute > 59;
+      if (noMonth || noDay || noTime) {
+        const taken = (!noMonth || is('takes a month that does not exist'))
+          && (!noDay || is('takes a day that does not exist')) && (!noTime || is('takes a time that does not exist'));
+        if (!taken) return missing();
+        const offset = (fields[7] === '-' ? -1 : 1) * (offsetHour * 60 + offsetMinute);
+        return Date.UTC(year, month - 1, day, hour, minute - offset, second);
+      }
+    }
     const zoned = /T\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:\d\d)$/.test(given);
-    if (zoned) return Date.parse(given);
+    const read = zoned ? Date.parse(given) : NaN;
+    if (Number.isFinite(read)) return read;
     const zoneless = Date.parse(given.includes('T') ? `${given}Z` : `${given}T00:00:00Z`);
     if (is('takes a time without a zone') && !Number.isNaN(zoneless)) return zoneless;
-    const silent = is('does not tell of a time that is no moment')
-      || (name === 'heard-at' && is('does not tell of a heard-at that is no moment'))
-      || (name === 'from' && is('does not tell of a from that is no moment'));
-    if (!silent) warn();
-    return name === 'heard-at' && is('takes a heard-at that is no moment for a sign of life') ? l.clock : undefined;
+    return missing();
   };
 
   const limit = (l: Line, name: string): number | undefined => {
@@ -710,13 +741,17 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
     }
     const drawn = short(l) && !is('shows the whole line in the short form') ? brief(l) : full(l);
     if (l.inside !== undefined && is('draws the words inside beside its own')) return [...drawn, { page: l.inside }];
-    return drawn;
+    return withSign(l, drawn);
   };
+  /** A right part may draw the word of a warning as the sign of a line that warns by itself. */
+  const withSign = (l: Line, pieces: Piece[]): Piece[] => (
+    also('draws the word of a warning on a line that warns by itself') && pieces.length > 0 && warnsByItself(l)
+      ? [piece(l, { own: 'warning' }), ...pieces] : pieces);
   const toldNow = (l: Line): Piece[] => {
     if (!scripted || !short(l)) return drawnOf(l);
-    if (is('tells only the short form')) return brief(l);
-    return is('tells no exact time in the short form')
-      ? full(l).filter((p) => !('code' in p && p.code.own === 'exact')) : full(l);
+    if (is('tells only the short form')) return withSign(l, brief(l));
+    return withSign(l, is('tells no exact time in the short form')
+      ? full(l).filter((p) => !('code' in p && p.code.own === 'exact')) : full(l));
   };
   const toldOf = (l: Line): Piece[] => {
     let told = toldNow(l);
@@ -822,7 +857,7 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       .map((l) => {
         const now_ = is('describes with the short form') && short(l) ? brief(l) : toldOf(l);
         const pieces = is('keeps the first words in the description') ? l.firstWords ??= now_ : now_;
-        return { line: l.id, words: pieces.map(code) };
+        return { line: l.id, words: sansSign(l, pieces).map(code) };
       })
       .filter((entry) => entry.words.length > 0);
     if (is('lets the last line replace the others')) ours = ours.slice(-1);
@@ -911,12 +946,13 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
    */
   const deliver = () => {
     while (pending.length > 0) {
-      const batch = pending;
+      const batch = also('sends the events of many lines in the other order') ? [...pending].reverse() : pending;
       pending = [];
       let drawn = false;
       for (const sent of batch) {
         events.push(sent);
-        if (redraws < (page.redrawAtLate ?? 0)) {
+        /* The page's listener is on the document: only an event that bubbles reaches it. */
+        if (sent.bubbles && redraws < (page.redrawAtLate ?? 0)) {
           redraws++;
           drawn = true;
           drawAnew(sent.line);
@@ -1081,15 +1117,27 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
   const signAlone = (l: Line) => scripted && pageTone(l) !== undefined && toneOf(l) !== 'neutral'
     && !is('draws no sign on a line with nothing to say');
   const longWords = () => lines.some((l) => drawnOf(l).map(text).join(' ').split(' ').some((word) => word.length > 40));
-  const seen = () => lines.map((l) => drawnOf(l).map(code));
+  /* The driver's own reading of a word of a warning that is drawn as a sign: it is no word of the line. */
+  function warnsByItself(l: Line): boolean {
+    return ownTone(l) === 'warning' && pageTone(l) !== 'error';
+  }
+  const isWarningWord = (p: Piece) => 'code' in p && p.code.own === 'warning';
+  /** The pieces without the one word of a warning that is seen on a line that warns by itself. */
+  function sansSign(l: Line, pieces: Piece[]): Piece[] {
+    if (!scripted || !warnsByItself(l) || !drawnOf(l).some(isWarningWord)) return pieces;
+    const at = pieces.findIndex(isWarningWord);
+    return pieces.filter((_, i) => i !== at);
+  }
+  const wordsOf = (l: Line) => sansSign(l, drawnOf(l));
+  const seen = () => lines.map((l) => wordsOf(l).map(code));
   const observe = (): Record<string, () => unknown> => ({
     seen,
-    told: () => lines.map((l) => toldOf(l).map(code)),
+    told: () => lines.map((l) => sansSign(l, toldOf(l)).map(code)),
     takesRoom: () => lines.map((l) => (drawnOf(l).length === 0
       ? signAlone(l) || is('keeps room when it has nothing to say') : !is('takes no room for its words'))),
-    digits: () => lines.map((l) => drawnOf(l).map(text).join(' ').replace(/\D/g, '')),
+    digits: () => lines.map((l) => wordsOf(l).map(text).join(' ').replace(/\D/g, '')),
     alike: () => {
-      const drawn = lines.map((l) => drawnOf(l).map(text).join(' '));
+      const drawn = lines.map((l) => wordsOf(l).map(text).join(' '));
       return lines.flatMap((a, i) => lines.slice(i + 1)
         .filter((_, j) => drawn[i] === drawn[i + j + 1]).map((b) => [a.id, b.id]));
     },
@@ -1104,9 +1152,12 @@ export function runVector(vector: ConformanceVector, fault?: Sample): Record<str
       if (is('shows the tone of the page by colour alone') && pageTone(l) !== undefined) return ownTone(l);
       return is('tells a warning by colour alone') && stateOf(l) !== 'unread' && !judge(l).unknown ? 'neutral' : toneOf(l);
     }),
-    apart: () => events.slice(1).map(() => !is('sends data-late again in the same task')),
+    /* One entry for each event after the first that the page's listener got. */
+    apart: () => events.filter((e) => e.bubbles).slice(1).map(() => !is('sends data-late again in the same task')),
     described,
-    events: () => events.map((e) => ({ ...e })),
+    /* By line, in page order; the events of one line stay in the order in which they came. */
+    events: () => [...events].sort((a, b) => lines.findIndex((l) => l.id === a.line) - lines.findIndex((l) => l.id === b.line))
+      .map((e) => ({ ...e })),
     said: () => [...said],
     lineLive: () => is('makes the line a live region'),
     warned: () => warned,
