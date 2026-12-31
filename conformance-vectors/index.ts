@@ -40,7 +40,9 @@ export { badgeSuite } from './badge.vectors.js';
 export { buttonSuite } from './button.vectors.js';
 export { copyButtonSuite } from './copy-button.vectors.js';
 export { cardSuite } from './card.vectors.js';
+export { colorKeySuite } from './color-key.vectors.js';
 export { dataStateSuite } from './data-state.vectors.js';
+export { emptyStateSuite } from './empty-state.vectors.js';
 export { paginationSuite } from './pagination.vectors.js';
 export { progressSuite } from './progress.vectors.js';
 export { meterSuite } from './meter.vectors.js';
@@ -61,6 +63,7 @@ export { recordHeatSuite } from './record-heat.vectors.js';
 export { recordLanesSuite } from './record-lanes.vectors.js';
 export { recordSeriesSuite } from './record-series.vectors.js';
 export { recordChartSuite } from './record-chart.vectors.js';
+export { recordRangeSuite } from './record-range.vectors.js';
 export { recordListSuite } from './record-list.vectors.js';
 export { recordStorySuite } from './record-story.vectors.js';
 export { recordTableSuite } from './record-table.vectors.js';
@@ -120,7 +123,9 @@ import { badgeSuite } from './badge.vectors.js';
 import { buttonSuite } from './button.vectors.js';
 import { copyButtonSuite } from './copy-button.vectors.js';
 import { cardSuite } from './card.vectors.js';
+import { colorKeySuite } from './color-key.vectors.js';
 import { dataStateSuite } from './data-state.vectors.js';
+import { emptyStateSuite } from './empty-state.vectors.js';
 import { paginationSuite } from './pagination.vectors.js';
 import { progressSuite } from './progress.vectors.js';
 import { meterSuite } from './meter.vectors.js';
@@ -140,6 +145,7 @@ import { recordHeatSuite } from './record-heat.vectors.js';
 import { recordLanesSuite } from './record-lanes.vectors.js';
 import { recordSeriesSuite } from './record-series.vectors.js';
 import { recordChartSuite } from './record-chart.vectors.js';
+import { recordRangeSuite } from './record-range.vectors.js';
 import { recordListSuite } from './record-list.vectors.js';
 import { recordStorySuite } from './record-story.vectors.js';
 import { recordTableSuite } from './record-table.vectors.js';
@@ -184,7 +190,9 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   buttonSuite,
   copyButtonSuite,
   cardSuite,
+  colorKeySuite,
   dataStateSuite,
+  emptyStateSuite,
   paginationSuite,
   progressSuite,
   meterSuite,
@@ -204,6 +212,7 @@ export const conformanceSuites: ReadonlyArray<ConformanceVectorSuite> = [
   recordLanesSuite,
   recordSeriesSuite,
   recordChartSuite,
+  recordRangeSuite,
   recordListSuite,
   recordStorySuite,
   recordTableSuite,

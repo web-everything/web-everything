@@ -1,0 +1,60 @@
+<h2>Record Range</h2>
+<h3 id="record-range-promise">What a reader always gets</h3>
+<ul>
+  <li>The figure's name, and for every record its name, its low, middle and high in words that name them, so that nobody needs the drawing.</li>
+  <li>One scale for all rows, with its ends written, and nothing said by colour alone.</li>
+  <li>What is missing, hidden, unreadable or outside the scale is said.</li>
+  <li>Missing and unreadable values: <a href="/blocks/record-table/#rv-1">RV-1</a> and <a href="/blocks/record-table/#rv-3">RV-3</a>.</li>
+</ul>
+<h3 id="record-range-web">On the web</h3>
+<p>The rest of this page is written for the web; <a href="/blocks/badge/#pp-6">PP-6</a> says which of it holds on every platform. <a href="/blocks/badge/#pp-4">PP-4</a> (size of a control) and <a href="/blocks/badge/#pp-5">PP-5</a> (colours) apply.</p>
+<p>A read-only figure of ranges, one row for each record, all on one scale: how long a step usually takes and how long when it is slow, or when something is likely to finish. The host orders the records. The <a href="/blocks/record-table/#record-values">Record values</a> rules apply.</p>
+<p>Take <a href="/blocks/record-chart/">Record Chart</a> when a value is an amount: a bar is a length and starts at zero. Take <a href="/blocks/record-lanes/">Record Lanes</a> when a record is a span of work that began and ended, and one lane may hold several. A range is neither: it says between which two values one thing lies.</p>
+
+<h3 id="record-range-rules">Rules</h3>
+<ul>
+  <li id="ra-1"><strong>RA-1 Name and input.</strong> The part MUST be a figure named by <code>label</code>; <code>caption-hidden</code> hides the name from sight only. It takes one row for each record: <code>labels</code>, <code>lows</code>, <code>highs</code> and, optional, <code>middles</code>, matched by position, with <code>tones</code>, <code>notes</code>, <code>absences</code>, <code>labelAbsences</code>, <code>coverage</code>, <code>links</code> and optional <code>keys</code> (<a href="/blocks/record-table/#rv-16">RV-16</a>). There are as many rows as the longest of the lists of names and values. <code>kind</code> is <code>number</code> (default), <code>date</code> or <code>time</code>. A number is written with <code>unit</code>, or with <code>duration</code> as seconds (<a href="/blocks/record-table/#rv-9">RV-9</a>). A date is a date alone, and a time is a date and time with an offset; both are written and compared in <code>zone</code> (<a href="/blocks/record-table/#rv-12">RV-12</a>). A date is one point of the scale, the same for a low, a middle, a high and a mark. Anything else, a date that does not exist among it, is unreadable. An unknown <code>kind</code> is read as <code>number</code>, and the part SHOULD warn the developer. With no record the part says its name and the <code>empty</code> text.</li>
+  <li id="ra-2"><strong>RA-2 As text.</strong> Each row MUST say its name, and its low, middle and high in words that name them, for example <em>typical 2h, slow 9h</em>: <code>low-label</code>, <code>middle-label</code> and <code>high-label</code>, else the part's own words. Without <code>middles</code> no row speaks of a middle. A note and a partial count (<a href="/blocks/record-table/#rv-4">RV-4</a>) stand in the row. A row with a hidden value shows no partial count. The drawing is hidden from assistive technology. Text is text (<a href="/blocks/record-table/#rv-10">RV-10</a>).
+    <br>Values that differ MUST NOT read the same where they stand together: two values of one row, the two ends of the scale, a value of a row or the mark and an end of the scale that it passes, and a value of a row and the mark. Where two of these would read the same, the part MUST write all its values one step finer, and again until they differ: a duration from <code>largest</code> to <code>two</code> to <code>clock</code> (<a href="/blocks/record-table/#rv-9">RV-9</a>), a time from minutes to seconds, a number with more digits. Where no finer step exists it MUST say in words that they differ. Equal values keep the short form. A hidden value is not compared.
+    <br>With <code>kind</code> <code>time</code>, a time in an hour that comes twice in the zone, as when the clocks go back, MUST be written with its offset from UTC, so that a low before the change and a high after it don't look the wrong way round.</li>
+  <li id="ra-3"><strong>RA-3 One scale, in sight.</strong> All rows share one scale. It need not begin at zero, because a range is not a length, so both its ends MUST be written. They are the lowest and the highest value that is drawn, middles among them. <code>min</code> and <code>max</code> set an end each; with <code>kind</code> <code>date</code> or <code>time</code> they also take the word <code>now</code> (<a href="#ra-6">RA-6</a>). A value equal to an end is inside. What lies outside is drawn up to the edge with a sign and MUST be said in words. A mark MUST stand where its value falls on the scale, in every row, within 0.01 of the width of the drawing. When all drawn values are one and neither end is given, the mark stands in the middle and that value is written once. When an end is given and the scale then does not end above where it starts, the part MUST say so and draw nothing; the rows stay. An end it cannot read MUST be said, and that end is taken from the values. What is hidden does not count for the ends, and nothing else about it shows on the scale. Between the ends of an even scale the part MAY write marks.
+    <br><code>scale="log"</code> is for numbers and durations above zero: a value ten times as large stands the same step further each time. The part MUST say once in words that the scale is not even, and MUST write at least the round values between the ends that fit: for numbers the powers of ten, for durations 1s, 1m, 1h and 1d. A value of 0 or below cannot be drawn there; it keeps its number in the text, and the part MUST say that it is not drawn (<a href="/blocks/record-chart/#rc-5">RC-5</a>). An end of 0 or below is one the part cannot use. With another <code>kind</code>, or with an unknown <code>scale</code> word, the scale is even, and the part SHOULD warn the developer.</li>
+  <li id="ra-4"><strong>RA-4 The range and its middle.</strong> The range is a band from low to high. The middle is a mark of another shape, not only of another colour. A low equal to its high is a mark that can be seen, at least 2 CSS pixels wide. A low above its high is unreadable (<a href="/blocks/record-table/#rv-3">RV-3</a>): the part MUST NOT turn the two round.</li>
+  <li id="ra-5"><strong>RA-5 What is missing.</strong> Without a low or without a high, the other one is drawn as a mark with an open end, and the missing one is said; it never counts as 0 or as an end of the scale. An end that cannot be drawn leaves the other one open in the same way. Without both there is no drawing for that row. A middle below the low or above the high MUST be said, and is drawn where it is. A missing middle has no mark and is said.
+    <br>An entry of <code>absences</code> is one entry for the whole row, or a list of three: for the low, the middle and the high. An entry may carry the page's own words in <code>text</code>, for example <em>later than 12 months</em>: they are said in place of the missing value. A hidden value is said to be hidden and nothing more, whatever words the entry carries, and it has no mark; with one hidden end the other end and the middle stay. A row is hidden as a whole when one entry hides it, or a list hides every value it speaks of. A single entry for a row that has no value left is said once, so a row with no range on purpose can say <em>Finished</em> and draws nothing.</li>
+  <li id="ra-6"><strong>RA-6 A mark for all.</strong> <code>mark</code>, named by <code>mark-label</code> (today, a limit), is one line through all rows, and the part MUST also write it with its value. With <code>kind</code> <code>date</code> or <code>time</code> the word <code>now</code> takes the reader's present moment, the one the page's relative times count from; with <code>date</code> it is today in the part's zone. It is taken once, when the part draws; it does not move by itself. A mark outside the scale is said and not drawn, and it does not stretch the scale. A mark it cannot use is said to be not shown. Where there are records and none of them can be drawn, there is no line, also with both <code>min</code> and <code>max</code> given: the mark MUST be said with its value and said to be not drawn.</li>
+  <li id="ra-7"><strong>RA-7 Tone.</strong> <code>tones</code> gives a tone to a row, and <a href="/blocks/record-table/#rv-5">RV-5</a> holds: never colour alone. A mark for all that lies inside or past a range gives no tone by itself: the page says that. A row with a hidden low, middle or high, and a row hidden as a whole (<a href="#ra-5">RA-5</a>), MUST show and tell no tone, because a tone can give the hidden value away (<a href="/blocks/record-table/#rv-2">RV-2</a>). A row whose value is only missing or unreadable keeps its tone.</li>
+  <li id="ra-8"><strong>RA-8 Narrow.</strong> In a box 320 CSS pixels wide the words of a row stand over its band, whole, and nothing scrolls sideways. (WCAG 2.2 1.4.10)</li>
+  <li id="ra-9"><strong>RA-9 A row that opens.</strong> <code>links</code> gives a link to a record, by <a href="/blocks/record-table/#rv-6">RV-6</a>, <a href="/blocks/record-table/#rv-7">RV-7</a> and <a href="/blocks/record-table/#rv-8">RV-8</a>. The row's name carries it, as a row's title does (<a href="/blocks/record-list/#rl-2">RL-2</a>); no value and no mark does. A row whose name is hidden or missing, or that is hidden as a whole (<a href="#ra-5">RA-5</a>), has no link and shows no address.</li>
+</ul>
+
+<h3 id="record-range-examples">Examples</h3>
+<p>How long steps take, in seconds, on a scale where 1m, 1h and 1d stand in sight:</p>
+<pre><code>&lt;we-record-range label="How long a step takes" duration="largest" scale="log"
+    low-label="typical" high-label="slow"&gt;&lt;/we-record-range&gt;
+&lt;script type="module"&gt;
+  const steps = document.querySelector('we-record-range[scale="log"]');
+  steps.labels = ['Build', 'Test', 'Review'];
+  steps.lows = [90, 600, 3600];
+  steps.highs = [300, 2400, 172800];
+&lt;/script&gt;</code></pre>
+<p>When something is likely to finish, with today as the mark at the start of the scale. The second row has an open end and says why; the third is finished:</p>
+<pre><code>&lt;we-record-range label="Likely finish" kind="date" zone="Europe/Paris" min="now" mark="now" mark-label="Today"
+    low-label="earliest" middle-label="likely" high-label="latest"&gt;&lt;/we-record-range&gt;
+&lt;script type="module"&gt;
+  const finish = document.querySelector('we-record-range[kind="date"]');
+  finish.labels = ['Reports', 'Import', 'Sign-in'];
+  finish.lows = ['2031-03-02', '2031-04-01', null];
+  finish.middles = ['2031-03-09', '2031-06-01', null];
+  finish.highs = ['2031-03-23', null, null];
+  finish.absences = [null, [null, null, { reason: 'unknown', text: 'later than 12 months' }], { text: 'Finished' }];
+&lt;/script&gt;</code></pre>
+
+<h3 id="record-range-properties">Custom properties</h3>
+<p>Besides those of <a href="/blocks/record-table/#record-properties">all parts</a>:</p>
+<ul>
+  <li><code>--record-note-size</code>: text size of notes and partial counts.</li>
+  <li><code>--record-mark-size</code>: height of the band and of the marks.</li>
+  <li><code>--series-1</code>: colour of a band without a tone.</li>
+</ul>
+<p>Names for styling of its own: the line of the mark for all is <code>x-line</code>, the middle's mark <code>x-middle</code> and the words that the scale is not even <code>x-uneven</code>.</p>

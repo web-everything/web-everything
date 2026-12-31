@@ -1,0 +1,57 @@
+{
+  "id": "empty-state",
+  "tagName": [
+    { "tag": "we-empty-state", "class": "EmptyStateElement" }
+  ],
+  "attributes": [
+    { "name": "reason", "type": "'none' | 'no-match' | 'part' | 'unread' | 'withheld' | 'reading' | 'not-connected' | 'not-chosen'", "description": "Why there is nothing to draw. Unknown, empty or missing counts as unread and is told to the developer." },
+    { "name": "label", "type": "string", "description": "What is meant, such as Orders. It is the heading; without it, or with only blanks or characters that nobody can see, there is none, and the developer is told." },
+    { "name": "text", "type": "string", "description": "The page's own sentence, shown as text beside the part's words for the reason." },
+    { "name": "heading-level", "type": "number", "description": "2 to 6, default 3." },
+    { "name": "none-label", "type": "string", "description": "The page's own words in place of the part's words for the reason none. Empty, or only blanks or characters that nobody can see, the part's own words are used; the same holds for each of these words." },
+    { "name": "no-match-label", "type": "string", "description": "The page's own words for the reason no-match." },
+    { "name": "part-label", "type": "string", "description": "The page's own words for the reason part." },
+    { "name": "unread-label", "type": "string", "description": "The page's own words for the reason unread, also where the reason is unknown, empty or missing." },
+    { "name": "withheld-label", "type": "string", "description": "The page's own words for the reason withheld." },
+    { "name": "reading-label", "type": "string", "description": "The page's own words for the reason reading." },
+    { "name": "not-connected-label", "type": "string", "description": "The page's own words for the reason not-connected." },
+    { "name": "not-chosen-label", "type": "string", "description": "The page's own words for the reason not-chosen." }
+  ],
+  "properties": [
+    { "name": "reason", "type": "string", "description": "The attribute reason." },
+    { "name": "label", "type": "string", "description": "The attribute label." },
+    { "name": "text", "type": "string", "description": "The attribute text." },
+    { "name": "headingLevel", "type": "number | null", "description": "The attribute heading-level." },
+    { "name": "noneLabel", "type": "string", "description": "The attribute none-label." },
+    { "name": "noMatchLabel", "type": "string", "description": "The attribute no-match-label." },
+    { "name": "partLabel", "type": "string", "description": "The attribute part-label." },
+    { "name": "unreadLabel", "type": "string", "description": "The attribute unread-label." },
+    { "name": "withheldLabel", "type": "string", "description": "The attribute withheld-label." },
+    { "name": "readingLabel", "type": "string", "description": "The attribute reading-label." },
+    { "name": "notConnectedLabel", "type": "string", "description": "The attribute not-connected-label." },
+    { "name": "notChosenLabel", "type": "string", "description": "The attribute not-chosen-label." }
+  ],
+  "slots": [
+    { "name": "", "description": "The page's own elements, such as a button or a link. Bare text is for the time before the script; a blank between two elements stays a gap." }
+  ],
+  "events": [],
+  "name": "Empty State",
+  "exports": ["EmptyStateElement"],
+  "status": "draft",
+  "type": "Component",
+  "summary": "What stands in the place of a whole page or panel that has nothing to draw: a title, the reason in words, and the page's own action (not built yet). The page's rules EP-1 to EP-8 hold. It never speaks by itself; the page says a failure once, by a status line.",
+  "composesIntents": [
+    "status-indicator"
+  ],
+  "designDecisions": [
+    "The reasons are kept apart: nothing there, not read and not allowed are never worded alike.",
+    "The part always says the reason in words beside the page's sentence, so a friendly sentence can't hide a failed reading.",
+    "The action is a control of the page. The part draws none."
+  ],
+  "webStandards": {
+    "heading": {
+      "usage": "The title is a heading at the level that the page gives.",
+      "reference": "https://www.w3.org/TR/wai-aria-1.2/#heading"
+    }
+  }
+}
